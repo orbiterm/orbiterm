@@ -614,7 +614,7 @@ window.Profile = (() => {
       ? `<p class="pp-status"><span class="pp-pres">${esc(Social?.PRESENCE[cardPresence]?.label || cardPresence)}</span>${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}` +
         `<span class="pp-acct">${A?.signedIn ? `${esc(t('profile.signedIn'))}${A.github ? ` · GitHub ${esc(A.github)}` : ''}` : esc(t('profile.notSignedIn'))}</span></p>`
       : isFriend
-        ? `<p class="pp-status">${cardPresence ? `<span class="pp-pres">${Social.dot(cardPresence, afk)} ${esc(Social.label(cardPresence, afk))}</span>` : ''}${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}${sinceStr ? `<span class="pp-acct">${esc(t('profile.friendsSince', { date: sinceStr }))}</span>` : ''}</p>`
+        ? `<p class="pp-status">${cardPresence ? `<span class="pp-pres">${Social.dot(cardPresence, afk)} ${esc(Social.presenceLabel(cardPresence, afk))}</span>` : ''}${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}${sinceStr ? `<span class="pp-acct">${esc(t('profile.friendsSince', { date: sinceStr }))}</span>` : ''}</p>`
         : '';
 
     const heroHTML =
