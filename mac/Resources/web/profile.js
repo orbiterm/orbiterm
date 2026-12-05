@@ -43,12 +43,12 @@ window.Profile = (() => {
   // and how to say what one looks like when an address isn't one (`what`, `fix`). Anything else isn't a link here: a
   // card never links somewhere these didn't make. In the order cards show them, GitHub first for developers.
   const SITES = [
-    { id: 'github', label: 'GitHub', glyph: ICONS.github, hosts: ['github.com'], handle: /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, page: (n) => `/${n}`, path: /^\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/?$/, what: 'a GitHub profile', fix: 'github.com/your-name' },
-    { id: 'linkedin', label: 'LinkedIn', glyph: ICONS.linkedin, hosts: ['linkedin.com'], handle: /^[A-Za-z0-9_-]{3,100}$/, page: (n) => `/in/${n}`, path: /^\/in\/([A-Za-z0-9_-]{3,100})\/?$/, what: 'a LinkedIn profile', fix: 'linkedin.com/in/your-name' },
-    { id: 'x', label: 'X', glyph: ICONS.x, hosts: ['x.com', 'twitter.com'], handle: /^[A-Za-z0-9_]{1,15}$/, page: (n) => `/${n}`, path: /^\/([A-Za-z0-9_]{1,15})\/?$/, what: 'an X profile', fix: 'x.com/your-name' },
-    { id: 'instagram', label: 'Instagram', glyph: ICONS.instagram, hosts: ['instagram.com'], handle: /^[A-Za-z0-9._]{1,30}$/, page: (n) => `/${n}`, path: /^\/([A-Za-z0-9._]{1,30})\/?$/, what: 'an Instagram profile', fix: 'instagram.com/your-name' },
-    { id: 'youtube', label: 'YouTube', glyph: ICONS.youtube, hosts: ['youtube.com'], handle: /^@?[A-Za-z0-9._-]{3,30}$/, page: (n) => `/@${n.replace(/^@/, '')}`, path: /^\/(@[A-Za-z0-9._-]{3,30})\/?$/, what: 'a YouTube channel', fix: 'youtube.com/@your-channel' },
-    { id: 'website', label: 'Website', glyph: ICONS.website, what: 'a website', fix: 'https://your-site.com' },
+    { id: 'github', label: 'GitHub', glyph: ICONS.github, hosts: ['github.com'], handle: /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, page: (n) => `/${n}`, path: /^\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/?$/, get what() { return t('profile.site.github.what'); }, fix: 'github.com/your-name' },
+    { id: 'linkedin', label: 'LinkedIn', glyph: ICONS.linkedin, hosts: ['linkedin.com'], handle: /^[A-Za-z0-9_-]{3,100}$/, page: (n) => `/in/${n}`, path: /^\/in\/([A-Za-z0-9_-]{3,100})\/?$/, get what() { return t('profile.site.linkedin.what'); }, fix: 'linkedin.com/in/your-name' },
+    { id: 'x', label: 'X', glyph: ICONS.x, hosts: ['x.com', 'twitter.com'], handle: /^[A-Za-z0-9_]{1,15}$/, page: (n) => `/${n}`, path: /^\/([A-Za-z0-9_]{1,15})\/?$/, get what() { return t('profile.site.x.what'); }, fix: 'x.com/your-name' },
+    { id: 'instagram', label: 'Instagram', glyph: ICONS.instagram, hosts: ['instagram.com'], handle: /^[A-Za-z0-9._]{1,30}$/, page: (n) => `/${n}`, path: /^\/([A-Za-z0-9._]{1,30})\/?$/, get what() { return t('profile.site.instagram.what'); }, fix: 'instagram.com/your-name' },
+    { id: 'youtube', label: 'YouTube', glyph: ICONS.youtube, hosts: ['youtube.com'], handle: /^@?[A-Za-z0-9._-]{3,30}$/, page: (n) => `/@${n.replace(/^@/, '')}`, path: /^\/(@[A-Za-z0-9._-]{3,30})\/?$/, get what() { return t('profile.site.youtube.what'); }, fix: 'youtube.com/@your-channel' },
+    { id: 'website', label: 'Website', glyph: ICONS.website, get what() { return t('profile.site.website.what'); }, fix: 'https://your-site.com' },
   ];
   const site = (id) => SITES.find((s) => s.id === id);
   const MAX_URL = 200;
@@ -96,20 +96,20 @@ window.Profile = (() => {
   function detect(raw) {
     const v = String(raw ?? '').trim();
     if (!v) return null;
-    if (v.length > MAX_URL) return { id: null, error: `That address is too long · ${MAX_URL} characters at most` };
+    if (v.length > MAX_URL) return { id: null, error: t('profile.detect.tooLong', { max: MAX_URL }) };
     if (!/[./:]/.test(v)) return { id: null, names: SITES.filter((s) => s.handle && normalize(s.id, v)).map((s) => s.id) };
     let u;
     try {
       u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(v) ? v : `https://${v}`);
     } catch {
-      return { id: null, error: `That isn't a web address · it looks like ${site('website').fix}` };
+      return { id: null, error: t('profile.detect.notAddress', { fix: site('website').fix }) };
     }
     const s = SITES.find((x) => x.hosts && canonHost(x, u.hostname)) || site('website');
     const url = normalize(s.id, v);
     if (url) return { id: s.id, url };
-    if (u.username || u.password) return { id: s.id, error: "An address with a user name or password in it can't go on your card" };
-    if (s.id === 'website' && /^http:$/.test(u.protocol)) return { id: s.id, error: `Only https addresses work · try https://${u.host}${u.pathname === '/' ? '' : u.pathname}` };
-    return { id: s.id, error: `That isn't ${s.what} address · it looks like ${s.fix}` };
+    if (u.username || u.password) return { id: s.id, error: t('profile.detect.credentials') };
+    if (s.id === 'website' && /^http:$/.test(u.protocol)) return { id: s.id, error: t('profile.detect.httpsOnly', { fix: `https://${u.host}${u.pathname === '/' ? '' : u.pathname}` }) };
+    return { id: s.id, error: t('profile.detect.wrongSite', { what: s.what, fix: s.fix }) };
   }
 
   // Someone's link as the card shows it: made again by normalize(), so a card only ever links to an address of these
@@ -156,7 +156,7 @@ window.Profile = (() => {
     zoomEl = document.createElement('div');
     zoomEl.className = 'pic-zoom';
     zoomEl.setAttribute('role', 'dialog');
-    zoomEl.setAttribute('aria-label', 'Profile picture');
+    zoomEl.setAttribute('aria-label', t('profile.picture'));
     if (rc) zoomEl.style.setProperty('--rc', rc);
     const big = document.createElement('img');
     big.alt = '';
@@ -203,19 +203,19 @@ window.Profile = (() => {
     return !!(a && a.signedIn && a.methods && a.methods.profile);
   };
   const ERRORS = {
-    bad_link: "One of the links isn't a page of its site",
-    too_large: 'The picture must be smaller than 15 MB',
-    FST_ERR_CTP_BODY_TOO_LARGE: "Couldn't upload the picture · try again",
-    http_413: "Couldn't upload the picture · try again",
-    bad_type: 'The file must be a PNG, JPEG, WebP or GIF',
-    bad_image: 'This file is empty or damaged',
-    rate_limited: 'Too many tries in a minute · wait a moment and try again',
-    sign_in: 'Sign in first · Settings › Account',
-    signed_out: 'Not signed in to the server yet',
-    offline: "Can't reach the server · try again",
+    bad_link: 'profile.err.badLink',
+    too_large: 'profile.err.tooLarge',
+    FST_ERR_CTP_BODY_TOO_LARGE: 'profile.err.upload',
+    http_413: 'profile.err.upload',
+    bad_type: 'profile.err.badType',
+    bad_image: 'profile.err.badImage',
+    rate_limited: 'profile.err.rateLimited',
+    sign_in: 'profile.err.signIn',
+    signed_out: 'profile.err.signedOut',
+    offline: 'profile.err.offline',
   };
-  // An answer with no words of its own says its code, so a failure always says why.
-  const errText = (e) => ERRORS[e] || (e ? `The server said no (${e})` : 'Something went wrong · try again');
+  // An answer with no words of its own gets the API's code in `errors.<code>` (W1a), else the generic line, so a failure always says something.
+  const errText = (e) => (ERRORS[e] ? t(ERRORS[e]) : e && I18N.has(`errors.${e}`) ? t(`errors.${e}`) : t('common.error.generic'));
 
   // ---------- the picture: opened, then cut square ----------
   // PNG, JPEG, WebP and GIF (a GIF's first frame: a picture moving on every card is too much), and on the Mac an
@@ -297,15 +297,14 @@ window.Profile = (() => {
 
   // ---------- unified profile page (self, friend, friend with hidden hours, stranger) ----------
   const BACK_LABELS = {
-    board: 'Leaderboard',
-    friends: 'Friends',
-    dash: 'Dashboard',
-    themes: 'Themes',
-    notifications: 'Notifications',
-    roadmap: 'Roadmap',
-    notes: 'Notes',
+    get board() { return t('profile.back.board'); },
+    get friends() { return t('profile.back.friends'); },
+    get dash() { return t('profile.back.dash'); },
+    get themes() { return t('profile.back.themes'); },
+    get notifications() { return t('profile.back.notifications'); },
+    get roadmap() { return t('profile.back.roadmap'); },
+    get notes() { return t('profile.back.notes'); },
   };
-  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const PV_ICONS = {
     prev: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg>',
     up: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>',
@@ -321,7 +320,7 @@ window.Profile = (() => {
 
   // Viktoria on a profile (araştırma/viktoria-profil/SPEC.md): Off, or her Mischief level by the same four names as
   // her control in Settings and Themes; nothing when it isn't known (prof.mascot null: an app from before 0.24.x).
-  const MISCHIEF = ['Calm', 'Playful', 'Naughty', 'Crazy'];
+  const MISCHIEF = [t('profile.mischief.0'), t('profile.mischief.1'), t('profile.mischief.2'), t('profile.mischief.3')];
   // Yours, from this app (what its next heartbeat sends): -1 off (switched off or not downloaded), 0..3 on. Until the
   // app has told the page (window.__mascotEnabled not set yet), the server's copy.
   function ownMascot(fromServer) {
@@ -333,14 +332,14 @@ window.Profile = (() => {
   function viktoriaCell(level, isSelf) {
     if (!Number.isInteger(level) || level < -1 || level > 3) return '';
     if (level === -1) {
-      return '<div class="pv-cell" title="Viktoria is off"><label>VIKTORIA</label><span class="pv-val"><b class="off">Off</b></span></div>';
+      return `<div class="pv-cell" title="${esc(t('profile.viktoria.off'))}"><label>VIKTORIA</label><span class="pv-val"><b class="off">${esc(t('common.off'))}</b></span></div>`;
     }
     const name = MISCHIEF[level];
     const dots = [0, 1, 2, 3].map((i) => `<i${i <= level ? ' class="on"' : ''}></i>`).join('');
     const same = !isSelf && ownMascot(null) === level;
-    return `<div class="pv-cell" title="Mischief: ${name} (${level + 1} of 4)"><label>VIKTORIA</label>` +
+    return `<div class="pv-cell" title="${esc(t('profile.viktoria.mischief', { name, n: level + 1 }))}"><label>VIKTORIA</label>` +
       `<span class="pv-val"><b>${name}</b><span class="pv-dots" aria-hidden="true">${dots}</span>` +
-      `<span class="pv-sr">, mischief ${level + 1} of 4</span></span>${same ? '<em>same as you</em>' : ''}</div>`;
+      `<span class="pv-sr">, ${esc(t('profile.viktoria.sr', { n: level + 1 }))}</span></span>${same ? `<em>${esc(t('profile.sameAsYou'))}</em>` : ''}</div>`;
   }
 
   let currentId = null; // null when closed, 'me' or UUID when open
@@ -358,7 +357,7 @@ window.Profile = (() => {
     if (!iso) return '';
     const d = new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso);
     if (Number.isNaN(d.getTime())) return '';
-    return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+    return I18N.fmtDate(d, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
   };
   const tok = (n) => {
     n = Math.max(0, Math.floor(n || 0));
@@ -404,15 +403,15 @@ window.Profile = (() => {
     if (!Xp) return '';
     const ranks = Xp.RANKS.map((k) => {
       const state = level > k.to ? 'done' : level >= k.from ? 'now' : 'next';
-      return `<div class="pf-rk ${state}" style="--rc:${k.color}"><i></i><b>${k.name}</b><span>level ${k.from}–${k.to}</span><em>${state === 'done' ? '✓' : state === 'now' ? 'you' : ''}</em></div>`;
+      return `<div class="pf-rk ${state}" style="--rc:${k.color}"><i></i><b>${esc(k.name)}</b><span>${esc(t('profile.how.levels', { from: k.from, to: k.to }))}</span><em>${state === 'done' ? '✓' : state === 'now' ? esc(t('profile.how.you')) : ''}</em></div>`;
     }).join('');
     return (
-      '<details class="pp-how"><summary>How XP and ranks work</summary><div class="pp-how-in">' +
-      `<div><h3 class="pp-h">RANKS</h3><div class="pf-ranks">${ranks}</div></div>` +
-      '<div><h3 class="pp-h">XP</h3><ul class="pp-rules"><li>1 XP for every active minute</li><li>The first 2 hours a day count double, past 8 hours half</li>' +
-      '<li>+50 XP for showing up</li>' +
-      `<li>${goal || 3} days a week with 30+ minutes keep a streak · +10% XP for every week of it</li>` +
-      '<li>16 hours a day and 70 hours in 7 days count at most</li></ul></div></div></details>'
+      `<details class="pp-how"><summary>${esc(t('profile.how.title'))}</summary><div class="pp-how-in">` +
+      `<div><h3 class="pp-h">${esc(t('profile.how.ranks'))}</h3><div class="pf-ranks">${ranks}</div></div>` +
+      `<div><h3 class="pp-h">XP</h3><ul class="pp-rules"><li>${esc(t('profile.how.r1'))}</li><li>${esc(t('profile.how.r2'))}</li>` +
+      `<li>${esc(t('profile.how.r3'))}</li>` +
+      `<li>${esc(t('profile.how.r4', { goal: goal || 3 }))}</li>` +
+      `<li>${esc(t('profile.how.r5'))}</li></ul></div></div></details>`
     );
   }
 
@@ -435,8 +434,8 @@ window.Profile = (() => {
     }).join('');
     if (!tokData.week.tokens && !tokData.all?.tokens && !tools.length) return '';
     return (
-      `<section class="pv-tok" style="--rc:${rc}"><h2>TOKENS<span>· input, output and cache writes · cache reads and reasoning apart</span></h2>` +
-      `<div class="pf-stats">${stat('THIS WEEK', tok(tokData.week.tokens))}${stat('ALL TIME', tok(tokData.all?.tokens || 0))}${stat('CACHE READS', tok(tokData.week.cache_read || 0))}${stat('REASONING', tok(tokData.week.reasoning || 0))}</div>` +
+      `<section class="pv-tok" style="--rc:${rc}"><h2>${esc(t('profile.tokens.title'))}<span>${esc(t('profile.tokens.sub'))}</span></h2>` +
+      `<div class="pf-stats">${stat(t('profile.thisWeek'), tok(tokData.week.tokens))}${stat(t('profile.allTime'), tok(tokData.all?.tokens || 0))}${stat(t('profile.tokens.cacheReads'), tok(tokData.week.cache_read || 0))}${stat(t('profile.tokens.reasoning'), tok(tokData.week.reasoning || 0))}</div>` +
       (rows ? `<div class="tk-ai">${rows}</div>` : '') +
       '</section>'
     );
@@ -473,10 +472,10 @@ window.Profile = (() => {
       host.classList.add('pv-body');
       host.classList.remove('pv-visit');
       document.body.classList.remove('pv-visiting');
-      const backLabel = BACK_LABELS[currentOpts.from] || 'Leaderboard';
+      const backLabel = BACK_LABELS[currentOpts.from] || t('profile.back.board');
       host.innerHTML =
-        `<div class="pv-top"><button type="button" class="bd-glassbtn" data-pv-back title="Back · Esc">${PV_ICONS.prev}${esc(backLabel)}</button></div>` +
-        `<div class="pv-avail">This profile isn't available.</div>`;
+        `<div class="pv-top"><button type="button" class="bd-glassbtn" data-pv-back title="${esc(t('profile.backEsc'))}">${PV_ICONS.prev}${esc(backLabel)}</button></div>` +
+        `<div class="pv-avail">${esc(t('profile.unavailable'))}</div>`;
       if (metaEl) metaEl.textContent = '';
       return;
     }
@@ -487,10 +486,10 @@ window.Profile = (() => {
     const A = window.Account?.state();
     const look = isSelf ? (window.ProfileEdit?.look(A) || null) : null;
     const src = prof || seed || f || {};
-    const name = (isSelf ? (src.name || A?.name) : (src.name || f?.name)) || 'hacker';
+    const name = (isSelf ? (src.name || A?.name) : (src.name || f?.name)) || t('profile.defaultName');
     const tag = src.tag ?? f?.tag;
     const level = src.level ?? f?.xp?.level ?? 1;
-    const r = Xp ? Xp.rank(level) : { name: 'Hacker', color: '248, 128, 8' };
+    const r = Xp ? Xp.rank(level) : { name: t('profile.defaultRank'), color: '248, 128, 8' };
     const rc = r.color;
     const isFriend = relation === 'friend';
     const profLoading = !prof && !cachedEntry?.data?.error;
@@ -512,7 +511,7 @@ window.Profile = (() => {
 
     if (isSelf) window.ProfileEdit?.sync({ name, tag: tagText(tag), rc });
 
-    const backLabel = BACK_LABELS[currentOpts.from] || 'Leaderboard';
+    const backLabel = BACK_LABELS[currentOpts.from] || t('profile.back.board');
     const list = Array.isArray(currentOpts.list) ? currentOpts.list : null;
     let stepper = '';
     if (list && list.length) {
@@ -522,35 +521,35 @@ window.Profile = (() => {
       let nextIdx = -1;
       for (let i = idx + 1; i < list.length; i++) { if (!list[i].anon && list[i].id) { nextIdx = i; break; } }
       stepper =
-        `<div class="bd-glassbtn pv-step" role="group" aria-label="The board, one by one">` +
-        `${idx >= 0 ? `<b>#${idx + 1}</b>&nbsp;of ${list.length}` : ''}&nbsp;` +
-        `<button type="button" data-pv-go="${prevIdx >= 0 ? esc(list[prevIdx].id) : ''}" aria-label="Previous on the board" title="Previous on the board"${prevIdx >= 0 ? '' : ' disabled'}>${PV_ICONS.up}</button>` +
-        `<button type="button" data-pv-go="${nextIdx >= 0 ? esc(list[nextIdx].id) : ''}" aria-label="Next on the board" title="Next on the board"${nextIdx >= 0 ? '' : ' disabled'}>${PV_ICONS.down}</button></div>`;
+        `<div class="bd-glassbtn pv-step" role="group" aria-label="${esc(t('profile.step.label'))}">` +
+        `${idx >= 0 ? `<b>#${idx + 1}</b>&nbsp;${esc(t('profile.step.of', { total: list.length }))}` : ''}&nbsp;` +
+        `<button type="button" data-pv-go="${prevIdx >= 0 ? esc(list[prevIdx].id) : ''}" aria-label="${esc(t('profile.step.prev'))}" title="${esc(t('profile.step.prev'))}"${prevIdx >= 0 ? '' : ' disabled'}>${PV_ICONS.up}</button>` +
+        `<button type="button" data-pv-go="${nextIdx >= 0 ? esc(list[nextIdx].id) : ''}" aria-label="${esc(t('profile.step.next'))}" title="${esc(t('profile.step.next'))}"${nextIdx >= 0 ? '' : ' disabled'}>${PV_ICONS.down}</button></div>`;
     }
 
     const acts = isSelf
-      ? '<div class="pp-acts">' + (window.ShareCard ? `<button type="button" class="pp-share" data-me="share" aria-haspopup="dialog">${window.ShareCard.icon}<span>Share</span></button>` : '') +
-        `<button type="button" class="pp-edit" data-me="edit" aria-expanded="${!!look}">${PV_ICONS.pen}<span>Edit profile</span></button></div>`
+      ? '<div class="pp-acts">' + (window.ShareCard ? `<button type="button" class="pp-share" data-me="share" aria-haspopup="dialog">${window.ShareCard.icon}<span>${esc(t('profile.share'))}</span></button>` : '') +
+        `<button type="button" class="pp-edit" data-me="edit" aria-expanded="${!!look}">${PV_ICONS.pen}<span>${esc(t('profile.edit'))}</span></button></div>`
       : '<div class="pv-acts">' + (isFriend
-        ? `<button type="button" class="bd-primary" data-pv-act="msg">${PV_ICONS.msg}Message</button>` +
+        ? `<button type="button" class="bd-primary" data-pv-act="msg">${PV_ICONS.msg}${esc(t('profile.message'))}</button>` +
           // A spaceship at them (attack.js): secondary, dimmed with its reason when they can't be fired at.
           `${window.Attack?.button && f ? window.Attack.button(f, 'pv') : ''}` +
-          `<button type="button" class="bd-glassbtn pv-more" data-pv-act="more" aria-label="More: set a nickname, remove friend" title="More">${PV_ICONS.more}</button>`
+          `<button type="button" class="bd-glassbtn pv-more" data-pv-act="more" aria-label="${esc(t('profile.more.label'))}" title="${esc(t('profile.more'))}">${PV_ICONS.more}</button>`
         : relation === 'requested'
-          ? '<span class="pv-state">Request sent</span>'
+          ? `<span class="pv-state">${esc(t('profile.requestSent'))}</span>`
           : relation === 'asked'
-            ? `<button type="button" class="bd-primary" data-pv-act="accept">${PV_ICONS.check}Accept request</button>`
-            : `<button type="button" class="bd-primary" data-pv-act="add">${PV_ICONS.add}Add friend</button>`) + '</div>';
+            ? `<button type="button" class="bd-primary" data-pv-act="accept">${PV_ICONS.check}${esc(t('profile.accept'))}</button>`
+            : `<button type="button" class="bd-primary" data-pv-act="add">${PV_ICONS.add}${esc(t('profile.addFriend'))}</button>`) + '</div>';
 
     const xpObj = prof?.xp || src.xp || null;
     const totalXp = prof?.totalXp ?? (typeof src.xp === 'number' ? src.xp : src.xp?.total) ?? 0;
     const pct = xpObj && Xp ? Xp.pct(xpObj) : 0;
     const xpLine = isSelf && xpObj
-      ? `<p class="pp-xp">${xpObj.to ? `<span>${Xp.num(xpObj.xp - xpObj.from)} / ${Xp.num(xpObj.to - xpObj.from)} XP</span><b>${Xp.num(xpObj.to - xpObj.xp)} XP to level ${level + 1}</b>` : `<span>${Xp.num(xpObj.xp)} XP</span><b>top level</b>`}</p>`
-      : `<p class="pp-xp"><span>${Math.round(pct)}% of level ${level}</span><b>${Xp ? Xp.num(totalXp) : totalXp} XP in all</b></p>`;
+      ? `<p class="pp-xp">${xpObj.to ? `<span>${Xp.num(xpObj.xp - xpObj.from)} / ${Xp.num(xpObj.to - xpObj.from)} XP</span><b>${esc(t('profile.xp.toLevel', { xp: Xp.num(xpObj.to - xpObj.xp), level: level + 1 }))}</b>` : `<span>${Xp.num(xpObj.xp)} XP</span><b>${esc(t('profile.xp.top'))}</b>`}</p>`
+      : `<p class="pp-xp"><span>${esc(t('profile.xp.pctOfLevel', { pct: Math.round(pct), level }))}</span><b>${esc(t('profile.xp.inAll', { xp: Xp ? Xp.num(totalXp) : totalXp }))}</b></p>`;
 
     const fireChip = fire
-      ? `<span class="pv-fire${fire === 2 ? ' f2' : ''}">${PV_ICONS.flame}${fire === 2 ? 'The hottest flame · 5 fire days this week' : 'On fire today'}</span>`
+      ? `<span class="pv-fire${fire === 2 ? ' f2' : ''}">${PV_ICONS.flame}${esc(fire === 2 ? t('profile.fire.hottest') : t('profile.fire.today'))}</span>`
       : '';
     const flameCanvas = fire && !reduced()
       ? `<canvas class="pp-fire" data-look="${fire === 2 ? 'blue' : 'orange'}" data-reach="26" aria-hidden="true"></canvas>`
@@ -558,14 +557,14 @@ window.Profile = (() => {
 
     const board = prof?.board;
     const standTile = (label, b, fmtScore) => b
-      ? `<div class="pv-tile${b.pos <= 3 ? ' gold' : ''}"><label>${label}</label><b>#${b.pos}<small>of ${b.total}</small></b><span>${fmtScore(b.score)}</span></div>`
-      : `<div class="pv-tile"><label>${label}</label><b>—</b><span>not ranked</span></div>`;
+      ? `<div class="pv-tile${b.pos <= 3 ? ' gold' : ''}"><label>${label}</label><b>#${b.pos}<small>${esc(t('profile.stand.of', { total: b.total }))}</small></b><span>${fmtScore(b.score)}</span></div>`
+      : `<div class="pv-tile"><label>${label}</label><b>—</b><span>${esc(t('profile.stand.notRanked'))}</span></div>`;
     const standSkel = (label) =>
       `<div class="pv-tile"><label>${label}</label><i class="bd-skel" style="width:4rem;height:1.25rem;margin:.1875rem 0"></i><i class="bd-skel" style="width:5.25rem;height:.75rem"></i></div>`;
     const standHTML = board
-      ? `<div class="pv-stand">${standTile('THIS WEEK', board.week, (s) => `+${Xp.num(s)} XP`)}${standTile('ALL TIME', board.all, (s) => `${Xp.num(s)} XP`)}</div>`
+      ? `<div class="pv-stand">${standTile(t('profile.thisWeek'), board.week, (s) => `+${Xp.num(s)} XP`)}${standTile(t('profile.allTime'), board.all, (s) => `${Xp.num(s)} XP`)}</div>`
       : profLoading
-        ? `<div class="pv-stand">${standSkel('THIS WEEK')}${standSkel('ALL TIME')}</div>`
+        ? `<div class="pv-stand">${standSkel(t('profile.thisWeek'))}${standSkel(t('profile.allTime'))}</div>`
         : '';
 
     const picHTML = avatar
@@ -573,7 +572,7 @@ window.Profile = (() => {
       : `<span class="me-pic pp-mono" aria-hidden="true">${esc(name.trim().charAt(0).toUpperCase() || '?')}</span>`;
     const dotHTML = presence ? Social.dot(presence) : '';
     const nameHTML = `<h1 class="pp-name"><span>${esc(name)}</span><i class="pp-tag">${tagText(tag)}</i></h1>` +
-      (nick ? `<span class="pv-nick">You call them <b>${esc(nick)}</b></span>` : '');
+      (nick ? `<span class="pv-nick">${I18N.html('profile.nick.callThem', { nick })}</span>` : '');
     const linksHTML = isSelf
       ? (look ? links({ links: look.links }) : (A?.signedIn ? links(A) : ''))
       : links({ links: prof?.links || src.links });
@@ -583,10 +582,10 @@ window.Profile = (() => {
     let themeCell = '';
     const rowThemeId = isSelf ? (themesCache?.chosen ?? themeId) : themeId;
     if (rowThemeId && themesCache?.themes) {
-      const t = themesCache.themes.find((x) => x.id === rowThemeId) || themesCache.themes[0];
-      if (t) {
-        themeCell = `<div class="pv-cell" title="${esc(t.name)}"><label>THEME</label><span class="pv-val"><b>${esc(t.name)}</b></span>` +
-          `${!isSelf && t.id === themesCache.chosen ? '<em>you use it too</em>' : ''}</div>`;
+      const th = themesCache.themes.find((x) => x.id === rowThemeId) || themesCache.themes[0];
+      if (th) {
+        themeCell = `<div class="pv-cell" title="${esc(th.name)}"><label>${esc(t('profile.theme'))}</label><span class="pv-val"><b>${esc(th.name)}</b></span>` +
+          `${!isSelf && th.id === themesCache.chosen ? `<em>${esc(t('profile.theme.same'))}</em>` : ''}</div>`;
       }
     }
     let mascotCell = viktoriaCell(isSelf ? ownMascot(prof?.mascot) : prof?.mascot, isSelf);
@@ -597,18 +596,18 @@ window.Profile = (() => {
     const joinedStr = formatDate(prof?.joined);
     const sinceStr = formatDate(prof?.friendsSince);
     const statusHTML = isSelf
-      ? `<p class="pp-status"><span class="pp-pres">${esc(Social?.PRESENCE[presence]?.label || presence)}</span>${joinedStr ? `<span class="pp-joined">joined ${esc(joinedStr)}</span>` : ''}` +
-        `<span class="pp-acct">${A?.signedIn ? `✓ signed in${A.github ? ` · GitHub ${esc(A.github)}` : ''}` : 'not signed in · badges need an account'}</span></p>`
+      ? `<p class="pp-status"><span class="pp-pres">${esc(Social?.PRESENCE[presence]?.label || presence)}</span>${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}` +
+        `<span class="pp-acct">${A?.signedIn ? `${esc(t('profile.signedIn'))}${A.github ? ` · GitHub ${esc(A.github)}` : ''}` : esc(t('profile.notSignedIn'))}</span></p>`
       : isFriend
-        ? `<p class="pp-status">${presence ? `<span class="pp-pres">${esc(Social?.PRESENCE[presence]?.label || presence)}</span>` : ''}${joinedStr ? `<span class="pp-joined">joined ${esc(joinedStr)}</span>` : ''}${sinceStr ? `<span class="pp-acct">✓ friends since ${esc(sinceStr)}</span>` : ''}</p>`
+        ? `<p class="pp-status">${presence ? `<span class="pp-pres">${esc(Social?.PRESENCE[presence]?.label || presence)}</span>` : ''}${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}${sinceStr ? `<span class="pp-acct">${esc(t('profile.friendsSince', { date: sinceStr }))}</span>` : ''}</p>`
         : '';
 
     const heroHTML =
       `<section class="pp-hero pv-hero" style="--rc:${rc}">${flameCanvas}` +
-      `<div class="pp-pic">${picHTML}${dotHTML}${look ? '<span class="pe-over" aria-hidden="true">Drop to use this picture</span>' : ''}</div>` +
+      `<div class="pp-pic">${picHTML}${dotHTML}${look ? `<span class="pe-over" aria-hidden="true">${esc(t('profile.dropPicture'))}</span>` : ''}</div>` +
       `${acts}<div class="pp-who">${nameHTML}` +
-      `<p class="pp-rank"><span class="pp-dl"><span>${esc(r.name.toUpperCase())}</span><span>LEVEL ${level}</span></span></p>` +
-      `<div class="pf-bar pp-bar" role="progressbar" aria-label="XP in this level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><i style="width:${pct.toFixed(1)}%"></i></div>` +
+      `<p class="pp-rank"><span class="pp-dl"><span>${esc(r.name.toUpperCase())}</span><span>${esc(t('profile.levelCaps', { level }))}</span></span></p>` +
+      `<div class="pf-bar pp-bar" role="progressbar" aria-label="${esc(t('profile.xp.bar'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><i style="width:${pct.toFixed(1)}%"></i></div>` +
       `${xpLine}${fireChip}${isSelf && window.Attack?.shieldChip ? window.Attack.shieldChip() : ''}</div>${standHTML}<div class="me-show"></div>` +
       (!isHidden ? (window.ProfileStats?.ai(targetKey) || '') : '') +
       (linksHTML ? `<div class="pp-links">${linksHTML}</div>` : '') +
@@ -616,21 +615,21 @@ window.Profile = (() => {
 
     const lockHTML = isFriend
       ? `<section class="pv-lock" style="--rc:${rc}"><div class="pv-lock-art">${[40, 70, 55, 90, 30, 62, 48].map((h) => `<i style="height:${h}%"></i>`).join('')}${PV_ICONS.lock}</div>` +
-        `<h2>${esc(name)} keeps their hours to themselves</h2><p>Their level, their place on the board and their badges still show.</p></section>`
+        `<h2>${esc(t('profile.lock.friendTitle', { name }))}</h2><p>${esc(t('profile.lock.friendBody'))}</p></section>`
       : `<section class="pv-lock" style="--rc:${rc}"><div class="pv-lock-art">${[40, 70, 55, 90, 30, 62, 48].map((h) => `<i style="height:${h}%"></i>`).join('')}${PV_ICONS.lock}</div>` +
-        `<h2>Hours are for friends</h2><p>${esc(name)}'s days, weeks and AIs show to their friends. Their level, their place on the board and their badges are here for everyone.</p></section>`;
+        `<h2>${esc(t('profile.lock.title'))}</h2><p>${esc(t('profile.lock.body', { name }))}</p></section>`;
 
     const tokEntry = tokensCache.get(targetKey);
     const tokData = !isHidden ? tokEntry?.data : null;
     const tokSkel = !isHidden && !tokEntry
-      ? `<section class="pv-tok" style="--rc:${rc}"><h2>TOKENS</h2><div class="pf-stats">${Array.from({ length: 4 }, () => '<div><i class="bd-skel" style="display:block;width:4.5rem;height:.625rem;margin-bottom:.375rem"></i><i class="bd-skel" style="display:block;width:5.5rem;height:1.25rem"></i></div>').join('')}</div><div class="tk-ai"><i class="bd-skel" style="display:block;height:1.125rem;margin-bottom:.5rem"></i><i class="bd-skel" style="display:block;width:78%;height:.875rem"></i></div></section>`
+      ? `<section class="pv-tok" style="--rc:${rc}"><h2>${esc(t('profile.tokens.title'))}</h2><div class="pf-stats">${Array.from({ length: 4 }, () => '<div><i class="bd-skel" style="display:block;width:4.5rem;height:.625rem;margin-bottom:.375rem"></i><i class="bd-skel" style="display:block;width:5.5rem;height:1.25rem"></i></div>').join('')}</div><div class="tk-ai"><i class="bd-skel" style="display:block;height:1.125rem;margin-bottom:.5rem"></i><i class="bd-skel" style="display:block;width:78%;height:.875rem"></i></div></section>`
       : '';
     const tokSection = !isHidden ? (tokensHTML(tokData, rc) || tokSkel) : '';
     const howSection = isSelf ? howXPHTML(level, prof?.strip?.goal || 3) : '';
 
     if (metaEl) {
       const pos = board?.week?.pos;
-      metaEl.textContent = isSelf ? 'you' : `${isFriend ? 'friend' : 'not a friend yet'}${pos ? ` · #${pos} this week` : ''}`;
+      metaEl.textContent = isSelf ? t('profile.meta.you') : `${isFriend ? t('profile.meta.friend') : t('profile.meta.notFriend')}${pos ? ` · ${t('profile.meta.pos', { pos })}` : ''}`;
     }
 
     const prevGrid = host.querySelector('.me-grid');
@@ -639,7 +638,7 @@ window.Profile = (() => {
     const sameLayout = samePerson && prevGrid.dataset.hidden === String(!showMainHours) && prevGrid.dataset.friend === String(isFriend);
     if (!sameLayout) {
       host.innerHTML =
-        `<div class="pv-top"><button type="button" class="bd-glassbtn" data-pv-back title="Back · Esc">${PV_ICONS.prev}${esc(backLabel)}</button>${stepper}</div>` +
+        `<div class="pv-top"><button type="button" class="bd-glassbtn" data-pv-back title="${esc(t('profile.backEsc'))}">${PV_ICONS.prev}${esc(backLabel)}</button>${stepper}</div>` +
         `<div class="me-grid${!samePerson && animate && !reduced() ? ' pv-in' : ''}" data-pid="${esc(targetKey)}" data-hidden="${!showMainHours}" data-friend="${isFriend}">` +
         `<div class="me-top">${heroHTML}</div>` +
         `<div class="me-main">${showMainHours ? '<div class="me-more"></div>' : lockHTML}` +
@@ -693,7 +692,7 @@ window.Profile = (() => {
     window.GhCal?.mount(host.querySelector('.pv-gh-host'), targetKey, prof?.github || null, isSelf);
     if (isFriend) {
       const h2hEl = host.querySelector('.pv-h2h-host');
-      const meObj = { name: Social?.state()?.me?.name || 'You', avatar: A?.avatar || null, level: prof?.level || 1 };
+      const meObj = { name: Social?.state()?.me?.name || t('profile.you'), avatar: A?.avatar || null, level: prof?.level || 1 };
       const themObj = { id: currentId, name, nick, avatar, level };
       if (h2hEl) window.Community?.mountRivalry(h2hEl, themObj, meObj, { skipFetch: true });
     }
@@ -780,7 +779,7 @@ window.Profile = (() => {
     if (live) {
       const { prof, seed, f } = buildPersonData(rawId, opts);
       const who = prof?.name || seed?.name || f?.name;
-      if (who) live.textContent = `Profile: ${who}`;
+      if (who) live.textContent = t('profile.live', { name: who });
     }
 
     fetchPerson(rawId, rawId);
@@ -845,13 +844,13 @@ window.Profile = (() => {
         : await window.Social.request(window.Social.handle(person));
       if (r && r.error && r.error !== 'already_requested' && r.error !== 'already_friends') {
         if (btn) btn.disabled = false;
-        return say(r.error === 'offline' ? "can't reach the server · try again" : `couldn't do it (${r.error})`);
+        return say(errText(r.error));
       }
       window.Sfx?.play('accept');
       const nowFriend = !!(r?.friend || r?.error === 'already_friends');
       const pEntry = profileCache.get(id);
       if (pEntry?.data && !pEntry.data.error) pEntry.data.relation = nowFriend ? 'friend' : 'requested';
-      say(nowFriend ? `you and ${window.Social.handle(person)} are friends now` : `request sent to ${window.Social.handle(person)}`);
+      say(nowFriend ? t('profile.toast.friends', { name: window.Social.handle(person) }) : t('profile.toast.requested', { name: window.Social.handle(person) }));
       if (currentId === id) renderPerson(false);
       fetchPerson(id, id, nowFriend);
     }
@@ -869,17 +868,17 @@ window.Profile = (() => {
     m.style.top = `${Math.max(8, Math.min(r.bottom + 6, innerHeight - 100))}px`;
     const curNick = window.Social?.nick(currentId) || '';
     m.innerHTML =
-      `<button type="button" role="menuitem" data-pvm="nick">${curNick ? 'Change nickname…' : 'Set a nickname…'}</button>` +
-      '<button type="button" role="menuitem" class="danger" data-pvm="remove">Remove friend</button>';
+      `<button type="button" role="menuitem" data-pvm="nick">${esc(curNick ? t('profile.menu.changeNick') : t('profile.menu.setNick'))}</button>` +
+      `<button type="button" role="menuitem" class="danger" data-pvm="remove">${esc(t('profile.menu.remove'))}</button>`;
     m.onclick = async (ev) => {
       const item = ev.target.closest('[data-pvm]');
       if (!item) return;
       if (item.dataset.pvm === 'nick') {
         m.innerHTML =
-          `<form class="pv-nick-pop"><input type="text" maxlength="32" placeholder="Nickname for ${esc(person.name)}" value="${esc(curNick)}">` +
+          `<form class="pv-nick-pop"><input type="text" maxlength="32" placeholder="${esc(t('profile.nick.placeholder', { name: person.name }))}" value="${esc(curNick)}">` +
           '<div class="pv-nick-row">' +
-          (curNick ? '<button type="button" class="pe-btn" data-pvn="clear">Clear</button>' : '') +
-          '<button type="submit" class="pe-btn pe-primary">Save</button></div></form>';
+          (curNick ? `<button type="button" class="pe-btn" data-pvn="clear">${esc(t('profile.nick.clear'))}</button>` : '') +
+          `<button type="submit" class="pe-btn pe-primary">${esc(t('common.save'))}</button></div></form>`;
         const input = m.querySelector('input');
         input.focus();
         input.select();
@@ -899,7 +898,7 @@ window.Profile = (() => {
         m.remove();
         const id = currentId;
         const res = await window.Social.unfriend(id);
-        if (res?.error) return say("couldn't remove friend · try again");
+        if (res?.error) return say(t('profile.toast.removeFailed'));
         const pEntry = profileCache.get(id);
         if (pEntry?.data && !pEntry.data.error) pEntry.data.relation = 'none';
         renderPerson(false);

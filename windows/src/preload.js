@@ -35,6 +35,29 @@ contextBridge.exposeInMainWorld('__platform', process.platform);
 // This app shares notes (notessync.js): social.js shows the shared notes' invites, as on the Mac (the corner notice, the bell,
 // the notes board). Every page with the full set of handlers, as the notices and chat panels have their own social.js.
 if (full) contextBridge.exposeInMainWorld('__notesSharing', true);
+// The UI language's dictionaries (i18n.js, main.js's atl:boot) before the page's scripts, as window.__i18n. The pages beside the app's
+// code (windows/pages) don't sit in the web folder, so main.js hands them web/i18n.js's source to run here; the others load it by a tag.
+if (boot.i18n) {
+  contextBridge.executeInMainWorld({ func: (d) => { window.__i18n = d; }, args: [boot.i18n] });
+  if (/[\\/]pages[\\/][^\\/]*$/.test(location.pathname)) {
+    const src = ipcRenderer.sendSync('atl:i18n-source');
+    // Run here and now, in the page's world, before its first <script> (executeInMainWorld returns only once it has run;
+    // webFrame.executeJavaScript promises no such order). These pages carry no CSP, so eval is allowed.
+    if (src) {
+      try {
+        contextBridge.executeInMainWorld({ func: (code) => { (0, eval)(code); }, args: [src] });
+      } catch {
+        webFrame.executeJavaScript(src).catch(() => {});
+      }
+    }
+  }
+  // A page that stays open (a terminal window) takes the new language's text without loading again.
+  ipcRenderer.on('atl:i18n', (_e, d) => {
+    try {
+      contextBridge.executeInMainWorld({ func: (next) => { if (window.I18N) window.I18N._set(next); }, args: [d] });
+    } catch {}
+  });
+}
 // The terminal look is set by a function run in the page's own world: exposeInMainWorld would hand the page a frozen
 // object, and fonts.js assigns window.__terminalLook.font when the family changes.
 if (boot.look) contextBridge.executeInMainWorld({ func: (look) => { window.__terminalLook = { ...look }; }, args: [boot.look] });

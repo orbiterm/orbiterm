@@ -11,6 +11,7 @@
 // archiving or deleting several at once.
 const os = require('os');
 const path = require('path');
+const i18n = require('./i18n');
 const { daysLeft, expired } = require('./chattrash');
 
 const HOME = os.homedir();
@@ -114,7 +115,7 @@ function createChatList({ settings, trashOps, onErased, renamedAt, onNames }) {
       if (!b.cwd || known.has(b.sessionId) || (b.convId && known.has(b.convId))) continue;
       known.add(b.sessionId);
       const tool = b.name === 'Antigravity' ? 'antigravity' : b.name === 'Codex' ? 'codex' : b.name === 'Cursor' ? 'cursor' : 'claude';
-      all.push({ id: b.sessionId, cwd: b.cwd, mtime: Infinity, size: 0, title: b.title || `new chat · ${b.name}`, lastPrompt: '', tool });
+      all.push({ id: b.sessionId, cwd: b.cwd, mtime: Infinity, size: 0, title: b.title || i18n.t('chat.newChat', { name: b.name }), lastPrompt: '', tool });
     }
     return all.sort((a, b) => (a.mtime === b.mtime ? 0 : a.mtime > b.mtime ? -1 : 1));
   }

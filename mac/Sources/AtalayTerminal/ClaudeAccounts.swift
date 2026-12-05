@@ -232,8 +232,8 @@ enum ClaudeAccounts {
     static func remove(_ id: String) -> String? {
         io.lock(); defer { io.unlock() }
         let (current, saved) = read()
-        guard let a = current.first(where: { $0.id == id }), let dir = a.dir else { return "The default account can't be removed." }
-        guard ownFolder(dir) else { return "Unexpected folder." }
+        guard let a = current.first(where: { $0.id == id }), let dir = a.dir else { return L("claudeAccounts.err.default") }
+        guard ownFolder(dir) else { return L("claudeAccounts.err.folder") }
         // Out of the list first (nothing polls, hooks or syncs it any more); its folder goes once Claude Code has signed it
         // out, so the sign-out finds it and a later account with the same name can't start signed in to this one.
         write(current.filter { $0.id != id }, saved.filter { $0.value != id })

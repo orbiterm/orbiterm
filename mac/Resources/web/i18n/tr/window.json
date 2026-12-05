@@ -1,0 +1,14 @@
+{
+  "terminal": "terminal",
+  "wt.deleted": "silindi",
+  "wt.closed": "#{n} kapatıldı",
+  "wt.draft": "taslak",
+  "wt.merged": "merge edildi",
+  "wt.gone": "klasör yok",
+  "restart.anAi": "Bir AI sohbeti",
+  "restart.waiting": "{what} (seni bekliyor)",
+  "restart.working": "{what} (çalışıyor)",
+  "restart.noResume": "{what} (devam ettirilemez)",
+  "update.restarting": "{version} sürümüne yeniden başlatılıyor…",
+  "badge.waiting": "{count} seni bekliyor"
+}

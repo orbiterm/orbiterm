@@ -111,10 +111,10 @@ final class DiscordPresence {
         for b in busy where !tools.contains(Self.tool(b)) { tools.append(Self.tool(b)) }
         tools.sort()
 
-        let details = tools.isEmpty ? (live.isEmpty ? "Idle" : "Between turns") : "Working with " + tools.joined(separator: ", ")
-        var parts = [live.isEmpty ? "no sessions" : live.count == 1 ? "1 session" : "\(live.count) sessions"]
-        if !busy.isEmpty, live.count > 1 { parts.append("\(busy.count) at work") }
-        if waiting > 0 { parts.append("\(waiting) waiting") }
+        let details = tools.isEmpty ? L(live.isEmpty ? "discord.idle" : "discord.between") : L("discord.working", ["tools": tools.joined(separator: ", ")])
+        var parts = [live.isEmpty ? L("discord.sessions.none") : L("discord.sessions", ["count": live.count])]
+        if !busy.isEmpty, live.count > 1 { parts.append(L("discord.atWork", ["count": busy.count])) }
+        if waiting > 0 { parts.append(L("discord.waiting", ["count": waiting])) }
 
         // The sessions at work (else all of them), the latest first: the first one's project and tool's picture lead.
         let pool = (busy.isEmpty ? live : busy).sorted { $0.statusSince > $1.statusSince }
@@ -123,10 +123,10 @@ final class DiscordPresence {
         if showProject, let first = projects.first { parts.insert(projects.count > 1 ? "\(first) +\(projects.count - 1)" : first, at: 0) }
 
         let xp = Cloud.shared.state.xp
-        if showActive, let today = xp?.today, today >= 60 { parts.append("\(Self.duration(today)) today") }
+        if showActive, let today = xp?.today, today >= 60 { parts.append(L("discord.today", ["duration": Self.duration(today)])) }
 
         var assets: [String: Any] = ["large_image": "logo",
-                                     "large_text": xp.map { "Level \($0.level) · \($0.rank)" } ?? "Orbiterm"]
+                                     "large_text": xp.map { L("discord.level", ["level": $0.level, "rank": $0.rank]) } ?? "Orbiterm"]
         if let lead = pool.first, let key = Self.asset(Self.tool(lead)) {
             assets["small_image"] = key
             let all = showProject && projects.count > 1 ? " · " + projects.joined(separator: ", ") : ""
@@ -139,7 +139,7 @@ final class DiscordPresence {
     /// 4h 12m, 35m.
     private static func duration(_ seconds: Int) -> String {
         let h = seconds / 3600, m = seconds % 3600 / 60
-        return h > 0 ? "\(h)h \(m)m" : "\(m)m"
+        return h > 0 ? L("discord.duration.hm", ["h": h, "m": m]) : L("discord.duration.m", ["m": m])
     }
 
     /// A folder's name, not the home folder or the disk's root.

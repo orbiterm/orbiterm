@@ -18,10 +18,10 @@ window.Danger = (() => {
   };
   const dur = (ms) => {
     const s = Math.max(0, Math.round(ms / 1000));
-    if (s < 60) return `${s} s`;
-    if (s < 3600) return `${Math.floor(s / 60)} min`;
+    if (s < 60) return t('cloud.danger.s', { n: s });
+    if (s < 3600) return t('cloud.danger.min', { n: Math.floor(s / 60) });
     const h = s / 3600;
-    return `${h < 10 ? h.toFixed(1).replace(/\.0$/, '') : Math.round(h)} h`;
+    return t('cloud.danger.h', { n: h < 10 ? h.toFixed(1).replace(/\.0$/, '') : Math.round(h) });
   };
 
   function update(next) {
@@ -39,10 +39,10 @@ window.Danger = (() => {
     window.Orbit?.focusRunaway?.(pid ?? list[0].pid);
   }
 
-  function openLeft(t) {
-    if (!t) return;
-    if (left?.id !== t.id) sure = null;
-    left = t;
+  function openLeft(entry) {
+    if (!entry) return;
+    if (left?.id !== entry.id) sure = null;
+    left = entry;
     mount();
     render();
   }
@@ -73,8 +73,8 @@ window.Danger = (() => {
   }
 
   function endButton(k) {
-    return ending.has(k) ? '<button type="button" class="dp-end" disabled>ENDING…</button>'
-      : `<button type="button" class="dp-end${sure === k ? ' sure' : ''}">${sure === k ? 'SURE?' : 'END IT'}</button>`;
+    return ending.has(k) ? `<button type="button" class="dp-end" disabled>${esc(t('cloud.danger.ending'))}</button>`
+      : `<button type="button" class="dp-end${sure === k ? ' sure' : ''}">${esc(sure === k ? t('cloud.danger.sure') : t('cloud.danger.endIt'))}</button>`;
   }
 
   function render() {
@@ -82,27 +82,27 @@ window.Danger = (() => {
     if (!list.length) return close();
     const now = Date.now(), first = !panel.firstElementChild;
     panel.innerHTML =
-      `<div class="dp${first ? ' in' : ''}"><div class="dp-head"><b>⚠ ENGINE FAILURE</b><button type="button" class="dp-x" title="Close (Esc)">✕</button></div>` +
-      `<p class="dp-sub">${list.length === 1 ? 'A process was' : `${list.length} processes were`} left running with no terminal, burning the CPU.</p>` +
+      `<div class="dp${first ? ' in' : ''}"><div class="dp-head"><b>⚠ ${esc(t('cloud.danger.title'))}</b><button type="button" class="dp-x" title="${esc(t('cloud.danger.closeTip'))}">✕</button></div>` +
+      `<p class="dp-sub">${esc(t('cloud.danger.sub', { count: list.length }))}</p>` +
       list.map((r) => {
         const k = key(r);
         const btn = endButton(k);
         return (
           `<div class="dp-row" data-key="${esc(k)}"><div class="dp-l1"><b>${esc(r.name)}</b><span class="dp-cpu">${Math.round(r.cpu)}%</span>${btn}</div>` +
-          `<div class="dp-l2" title="${esc(r.cmd)}">PID ${r.pid} · for ${dur(now - r.since)} · ${esc(r.cmd)}</div></div>`
+          `<div class="dp-l2" title="${esc(r.cmd)}">${esc(t('cloud.danger.line', { pid: r.pid, dur: dur(now - r.since) }))} · ${esc(r.cmd)}</div></div>`
         );
       }).join('') +
-      '<button type="button" class="dp-more">Open Clean Up ›</button></div>';
+      `<button type="button" class="dp-more">${esc(t('cloud.danger.more'))}</button></div>`;
   }
 
   function renderLeft() {
-    const t = left, k = `${t.pid}:${t.started}`, first = !panel.firstElementChild;
+    const lf = left, k = `${lf.pid}:${lf.started}`, first = !panel.firstElementChild;
     panel.innerHTML =
-      `<div class="dp left${first ? ' in' : ''}"><div class="dp-head"><b>⚠ LEFT RUNNING</b><button type="button" class="dp-x" title="Close (Esc)">✕</button></div>` +
-      '<p class="dp-sub">Its terminal closed, but this kept running.</p>' +
-      `<div class="dp-row" data-key="${esc(k)}"><div class="dp-l1"><b>${esc(t.cmd)}</b>${endButton(k)}</div>` +
-      `<div class="dp-l2" title="${esc(t.cwd)}">PID ${t.pid} · for ${dur(Date.now() - t.started)} · ${esc(t.cwd)}</div></div>` +
-      '<button type="button" class="dp-more">Open Clean Up ›</button></div>';
+      `<div class="dp left${first ? ' in' : ''}"><div class="dp-head"><b>⚠ ${esc(t('cloud.danger.leftTitle'))}</b><button type="button" class="dp-x" title="${esc(t('cloud.danger.closeTip'))}">✕</button></div>` +
+      `<p class="dp-sub">${esc(t('cloud.danger.leftSub'))}</p>` +
+      `<div class="dp-row" data-key="${esc(k)}"><div class="dp-l1"><b>${esc(lf.cmd)}</b>${endButton(k)}</div>` +
+      `<div class="dp-l2" title="${esc(lf.cwd)}">${esc(t('cloud.danger.line', { pid: lf.pid, dur: dur(Date.now() - lf.started) }))} · ${esc(lf.cwd)}</div></div>` +
+      `<button type="button" class="dp-more">${esc(t('cloud.danger.more'))}</button></div>`;
   }
 
   function onClick(e) {
@@ -135,7 +135,7 @@ window.Danger = (() => {
   }
 
   function onLeftClick(e) {
-    const t = left, k = `${t.pid}:${t.started}`;
+    const lf = left, k = `${lf.pid}:${lf.started}`;
     if (!e.target.closest('.dp-end') || ending.has(k)) return;
     if (sure !== k) {
       sure = k;
@@ -148,13 +148,13 @@ window.Danger = (() => {
     }
     sure = null;
     ending.add(k);
-    send({ type: 'endLeftover', pid: t.pid, started: t.started });
+    send({ type: 'endLeftover', pid: lf.pid, started: lf.started });
     impact(e.target.closest('.dp-end'));
-    window.Orbit?.terminalGone?.(t.id);
+    window.Orbit?.terminalGone?.(lf.id);
     render();
     setTimeout(() => {
       ending.delete(k);
-      if (left === t) close();
+      if (left === lf) close();
     }, 900);
   }
 

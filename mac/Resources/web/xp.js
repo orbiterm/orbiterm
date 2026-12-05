@@ -6,34 +6,36 @@ window.Xp = (() => {
   // Naruto's ninja ranks: the levels each one spans, and its colour (r, g, b, for CSS's rgb(var(--rc))). All in the
   // app's warm tones, heating up rank by rank: sand, light orange, the app's orange, amber, red-orange, red, white-gold.
   const RANKS = [
-    { name: 'Academy Student', from: 1, to: 4, color: '196, 168, 140' },
-    { name: 'Genin', from: 5, to: 14, color: '255, 176, 87' },
-    { name: 'Chunin', from: 15, to: 24, color: '248, 128, 8' },
-    { name: 'Jonin', from: 25, to: 34, color: '255, 210, 63' },
-    { name: 'ANBU', from: 35, to: 44, color: '255, 99, 56' },
-    { name: 'Sannin', from: 45, to: 54, color: '255, 77, 77' },
-    { name: 'Kage', from: 55, to: 60, color: '255, 236, 179' },
+    { id: 'academy', en: 'Academy Student', name: t('xp.rank.academy'), from: 1, to: 4, color: '196, 168, 140' },
+    { id: 'genin', en: 'Genin', name: t('xp.rank.genin'), from: 5, to: 14, color: '255, 176, 87' },
+    { id: 'chunin', en: 'Chunin', name: t('xp.rank.chunin'), from: 15, to: 24, color: '248, 128, 8' },
+    { id: 'jonin', en: 'Jonin', name: t('xp.rank.jonin'), from: 25, to: 34, color: '255, 210, 63' },
+    { id: 'anbu', en: 'ANBU', name: t('xp.rank.anbu'), from: 35, to: 44, color: '255, 99, 56' },
+    { id: 'sannin', en: 'Sannin', name: t('xp.rank.sannin'), from: 45, to: 54, color: '255, 77, 77' },
+    { id: 'kage', en: 'Kage', name: t('xp.rank.kage'), from: 55, to: 60, color: '255, 236, 179' },
   ];
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  // `name` is shown; `id` and `en` (the English name) stay the same in every language, for code and themes (data-rank).
   const rank = (level) => [...RANKS].reverse().find((r) => level >= r.from) || RANKS[0];
 
   // 2h 40m · 2h · 45m
   const dur = (s) => {
     const m = Math.floor((s || 0) / 60);
-    if (m < 60) return `${m}m`;
-    return m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m / 60}h`;
+    if (m < 60) return t('xp.dur.m', { m });
+    return m % 60 ? t('xp.dur.hm', { h: Math.floor(m / 60), m: m % 60 }) : t('xp.dur.h', { h: m / 60 });
   };
   // Time ever: whole hours once there are many.
-  const hours = (s) => (s >= 36_000 ? `${Math.floor(s / 3600).toLocaleString('en-US')}h` : dur(s));
-  const num = (n) => Number(n || 0).toLocaleString('en-US');
+  const hours = (s) => (s >= 36_000 ? t('xp.dur.h', { h: I18N.fmtNumber(Math.floor(s / 3600)) }) : dur(s));
+  const num = (n) => I18N.fmtNumber(Number(n || 0));
   // How far into the current level, 0–100 (full at the last level).
   const pct = (x) => (x.to ? Math.max(0, Math.min(100, ((x.xp - x.from) / (x.to - x.from)) * 100)) : 100);
 
   // The last 7 days' active time as bars, today last (a hidden day, null, stays empty), in the rank's colour, each
   // named by its weekday and date. Someone else's days are theirs, in their time zone: `end` is their today
   // (YYYY-MM-DD); "today" shows only when it's yours too, and a note says which day it is for them when it isn't.
-  const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  // (The dates are UTC noon of the day in question, so the weekday and date are the day's own whatever this computer's zone.)
+  const short = (d) => I18N.fmtDate(d, { weekday: 'short', day: 'numeric', timeZone: 'UTC' });
+  const full = (d) => I18N.fmtDate(d, { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
   // `fmt` and `floor`: another measure on the same bars (the leaderboard's tokens), its numbers and the least top.
   const week = (days, color, end, fmt = dur, floor = 4 * 3600) => {
     if (!days || !days.length) return '';
@@ -48,21 +50,21 @@ window.Xp = (() => {
         .map((s, i) => {
           const d = dayOf(days.length - 1 - i);
           const isLast = i === days.length - 1;
-          const name = isLast && mine ? 'today' : `${DAYS[d.getUTCDay()]} ${d.getUTCDate()}`;
+          const name = isLast && mine ? t('xp.today') : short(d);
           const h = s ? Math.max(3, (s / max) * 100) : 0;
-          return `<div class="xw-d${isLast ? ' today' : ''}" title="${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}: ${s == null ? 'hidden' : fmt(s)}"><em>${s ? fmt(s) : ''}</em>` +
+          return `<div class="xw-d${isLast ? ' today' : ''}" title="${esc(t('xp.week.day', { day: I18N.fmtDate(d, { weekday: 'short', day: 'numeric', month: 'long', timeZone: 'UTC' }), value: s == null ? t('xp.hidden') : fmt(s) }))}"><em>${s ? fmt(s) : ''}</em>` +
             `<b><i style="height:${h.toFixed(1)}%"></i></b><span>${name}</span></div>`;
         })
         .join('') +
       '</div>' +
-      (mine ? '' : `<p class="xw-note">their time zone · it's ${WEEKDAYS[last.getUTCDay()]}, ${last.getUTCDate()} ${MONTHS[last.getUTCMonth()]} for them</p>`)
+      (mine ? '' : `<p class="xw-note">${esc(t('xp.week.note', { date: full(last) }))}</p>`)
     );
   };
 
   // "Lv 23" in the rank's colour, next to a name.
   const badge = (level, act) => {
     const r = rank(level);
-    return `<span class="lvb" style="--rc:${r.color}" title="Level ${level} · ${r.name}"${act ? ` data-act="${act}"` : ''}>Lv ${level}</span>`;
+    return `<span class="lvb" style="--rc:${r.color}" title="${esc(t('xp.level.title', { level, rank: r.name }))}"${act ? ` data-act="${act}"` : ''}>${esc(t('xp.level.short', { level }))}</span>`;
   };
 
   // A ninja headband in the rank's colour: a polished metal plate with the app's logo engraved, on a stitched cloth

@@ -25,37 +25,37 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
   const CROSSFADE_SEC = 0.25;
 
   const FIRST_GREETINGS = [
-    'You look lonely. I can fix that.',
-    'Missed me? I missed you more.',
-    "I'm here now. You're not coding alone.",
+    'mascot.l.lonely',
+    'mascot.l.missed',
+    'mascot.l.here',
   ];
 
   const GREETINGS = [
-    'Everything you want to hear... except "build failed".',
-    "You're special. Your commits say so.",
-    "I'm so happy when I'm with you.",
-    'Real enough for you? \u{1F60A}',
-    'Yare yare... another merge conflict?',
+    'mascot.l.hear',
+    'mascot.l.special',
+    'mascot.l.happy',
+    'mascot.l.real',
+    'mascot.l.yare',
   ];
 
   // Only from 23:00 to 04:59 local time; half of the random greetings then come from here.
   const LATE_NIGHT = [
-    "Still up? I'll keep you company.",
-    "Don't stay up too late, okay?",
+    'mascot.l.up',
+    'mascot.l.late',
   ];
 
-  const LINES_BACK = ['You came back. I knew you would.'];
-  const LINES_WAITING = ["Your agent's waiting. So am I."];
-  const LINES_SUCCESS = ['See? I always believed in you.'];
-  const LINES_BUG = ["Hey. It's just a bug. I'm still here."];
-  const LINES_SLEEP = ['Dreaming of you... and green builds.'];
+  const LINES_BACK = ['mascot.l.back'];
+  const LINES_WAITING = ['mascot.l.waiting'];
+  const LINES_SUCCESS = ['mascot.l.success'];
+  const LINES_BUG = ['mascot.l.bug'];
+  const LINES_SLEEP = ['mascot.l.sleep'];
 
   const CHEEKY_BUBBLES = [
-    'Oops 😇',
-    'What does this do?',
-    "Don't mind me!",
-    'Just looking!',
-    'Ooh, shiny!',
+    'mascot.l.oops',
+    'mascot.l.what',
+    'mascot.l.mind',
+    'mascot.l.looking',
+    'mascot.l.shiny',
   ];
 
   // ---- VRMA motions (the owner's picks), all tunable here ----
@@ -88,19 +88,19 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
   };
   // Line -> motion. A line that is not here keeps playing no motion. The same motion may serve several lines.
   const LINE_MOTIONS = {
-    'You look lonely. I can fix that.': 'wink',
-    'Missed me? I missed you more.': 'kiss',
-    "I'm here now. You're not coding alone.": 'greet', // first appearance (the others of FIRST_GREETINGS are mapped above)
-    'Everything you want to hear... except "build failed".': 'hello',
-    "You're special. Your commits say so.": 'pose',
-    "I'm so happy when I'm with you.": 'kiss',
-    'Real enough for you? \u{1F60A}': 'pose',
-    'Yare yare... another merge conflict?': 'hello',
-    "Still up? I'll keep you company.": 'wink',
-    "Don't stay up too late, okay?": 'wink',
-    'You came back. I knew you would.': 'hello', // back from idle
-    'See? I always believed in you.': 'spin',
-    'New badge!': 'heart',
+    'mascot.l.lonely': 'wink',
+    'mascot.l.missed': 'kiss',
+    'mascot.l.here': 'greet', // first appearance (the others of FIRST_GREETINGS are mapped above)
+    'mascot.l.hear': 'hello',
+    'mascot.l.special': 'pose',
+    'mascot.l.happy': 'kiss',
+    'mascot.l.real': 'pose',
+    'mascot.l.yare': 'hello',
+    'mascot.l.up': 'wink',
+    'mascot.l.late': 'wink',
+    'mascot.l.back': 'hello', // back from idle
+    'mascot.l.success': 'spin',
+    'mascot.l.badge': 'heart',
   };
   // Events whose line changes (level number, streak count) or that have no fixed line.
   const EVENT_MOTIONS = { levelup: 'spin', streak: 'heart' };
@@ -193,7 +193,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
     return line;
   };
   // "Bug spotted! file:line" when there is a location, else one of the bug lines (loc is ' file:line' or '').
-  const bugLine = (loc) => (loc ? `Bug spotted!${loc}` : pickNew(LINES_BUG));
+  const bugLine = (loc) => (loc ? I18N.t('mascot.bug.at', { loc: loc.trim() }) : pickNew(LINES_BUG));
 
   // The panel covers one screen's visible area; native tells the size and which edges have a neighbouring screen.
   // edges.left / edges.right: [[y0, y1], ...] in panel px where the neighbour meets this edge.
@@ -294,7 +294,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
   let slide = null; // { vx } sliding on friction after a hard landing
   let flightRoll = 0;
   let hitSquash = 0;
-  const OUCH = ['Ouch!', 'Hey, careful!', 'Rude!'];
+  const OUCH = ['mascot.l.ouch1', 'mascot.l.ouch2', 'mascot.l.ouch3'];
   const THROW_MIN = 150;
   const THROW_MAX = 3500;
   let landSquash = 0;
@@ -322,7 +322,8 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
       bubbleUntil = 0;
       return;
     }
-    bubbleEl.textContent = text;
+    // Lines are catalog keys (mascot.l.*, so a line keeps its motion in any language); anything else is already text.
+    bubbleEl.textContent = String(text).startsWith('mascot.l.') ? I18N.t(text) : text;
     bubbleEl.classList.toggle('alert', !!alert);
     bubbleEl.classList.remove('hidden', 'side-left', 'side-right');
     bubbleUntil = elapsed + ms / 1000;
@@ -735,17 +736,17 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
     startFall(false);
   }
 
-  const GRAB_LINES = ["No no no! Don't replace me! \u{1F624}", "Wait! You'd really switch me off?", "Hmph. I'm not letting go!"];
+  const GRAB_LINES = ['mascot.l.grab1', 'mascot.l.grab2', 'mascot.l.grab3'];
 
   function actTerm(m) {
     if (!m.ignoreBusy && anyBusy()) return false;
     const t = terminals.find((x) => x.status === 'idle' && x.canClose !== false);
     if (!t) return false;
-    startHide(t, 'Peekaboo!');
+    startHide(t, 'mascot.l.peekaboo');
     return true;
   }
 
-  const TYPING_LINES = ['Shh. Look at me instead.'];
+  const TYPING_LINES = ['mascot.l.typing'];
   function actTyping() {
     const tp = typingPending;
     typingPending = null;
@@ -879,7 +880,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
             pendingFirstGreeting = false;
             showFirstGreeting();
           } else if (hard > 900 && Math.random() < 0.7) {
-            say('Oof!', 1600);
+            say('mascot.l.oof', 1600);
           }
           return;
         }
@@ -1329,7 +1330,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
             cheerClipName = 'cheer';
             setMode('cheer', 3.0);
             spawnSparkles(9);
-            say(`Streak x${res.mark}!`, 2800);
+            say(I18N.t('mascot.streak', { n: res.mark }), 2800);
             startMotion(EVENT_MOTIONS.streak, { force: true });
           }
         }
@@ -1354,7 +1355,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
         cheerClipName = 'cheer';
         setMode('cheer', 3.5);
         spawnSparkles(12);
-        say(ev.level ? `Level ${ev.level}!` : 'Level up!', 3200);
+        say(ev.level ? I18N.t('mascot.levelup.n', { n: ev.level }) : I18N.t('mascot.levelup'), 3200);
         startMotion(EVENT_MOTIONS.levelup, { force: true });
         break;
       }
@@ -1362,8 +1363,8 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
         cheerClipName = 'cheer';
         setMode('cheer', 3.2);
         spawnSparkles(10);
-        say('New badge!', 3000);
-        startMotion(LINE_MOTIONS['New badge!'], { force: true });
+        say('mascot.l.badge', 3000);
+        startMotion(LINE_MOTIONS['mascot.l.badge'], { force: true });
         break;
       }
       case 'idle': {
@@ -1639,7 +1640,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
       }
       console.info('mascot: motions', Object.keys(motionDefs));
       // Typos in the tuning tables show up here instead of as a silent "no motion".
-      const known = new Set([...FIRST_GREETINGS, ...GREETINGS, ...LATE_NIGHT, ...LINES_BACK, ...LINES_SUCCESS, 'New badge!']);
+      const known = new Set([...FIRST_GREETINGS, ...GREETINGS, ...LATE_NIGHT, ...LINES_BACK, ...LINES_SUCCESS, 'mascot.l.badge']);
       for (const [line, key] of Object.entries(LINE_MOTIONS)) {
         if (!known.has(line)) console.warn('mascot: LINE_MOTIONS has an unknown line', line);
         if (!MOTIONS[key]) console.warn('mascot: LINE_MOTIONS has an unknown motion', key);

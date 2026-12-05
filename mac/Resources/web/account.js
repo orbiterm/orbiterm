@@ -28,25 +28,18 @@ window.Account = (() => {
       v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v);
     } catch {}
   };
-  const ERRORS = {
-    bad_email: "that doesn't look like an e-mail address",
-    too_many_codes: 'too many codes for now · try again in an hour',
-    email_failed: "the e-mail didn't go out · try again",
-    email_unavailable: 'e-mail sign-in is off on this server',
-    github_unavailable: 'GitHub sign-in is off on this server',
-    // A GitHub sign-in that came back without signing in (the API's githubFailed).
-    github_denied: "GitHub didn't sign you in · try again",
-    github_failed: "GitHub didn't finish the sign-in · try again",
-    github_expired: 'that took too long · try again',
-    code_expired: 'that code expired · send a new one',
-    wrong_code: "that code isn't right",
-    too_many_attempts: 'too many tries · send a new code',
-    other_github: 'this account already uses another GitHub account',
-    other_email: 'this account already uses another address',
-    merge_expired: 'that took too long · sign in again',
-    offline: "can't reach the server",
+  // Every string below comes from the catalogs (i18n/<lang>/account.json, sync.json); `te` is escaped for innerHTML,
+  // `th` takes the few inline tags the catalogs allow (b, em, code ...) with its params escaped.
+  const te = (k, p) => esc(t(k, p));
+  const th = (k, p) => I18N.html(k, p);
+  // The API's error codes: errors.<code> (the shared catalog), else this file's own line for it, else a plain "something
+  // went wrong".
+  const errText = (e) => {
+    const code = String(e || '');
+    if (code && I18N.has(`errors.${code}`)) return t(`errors.${code}`);
+    if (code && I18N.has(`account.err.${code}`)) return t(`account.err.${code}`);
+    return t('account.err.generic');
   };
-  const errText = (e) => ERRORS[e] || String(e || 'something went wrong');
 
   let A = null; // GET v1/account
   let host = null; // Settings' ACCOUNT section while the menu is open
@@ -66,7 +59,10 @@ window.Account = (() => {
     window.dispatchEvent(new CustomEvent('account'));
     if (A.pending && (!was || !was.pending || was.pending.id !== A.pending.id)) mergeDialog();
     if (A.signedIn) Sync.start(A);
-    else Sync.stop();
+    else {
+      Sync.stop();
+      guestLanguage();
+    }
     termsAsk();
     return A;
   }
@@ -74,37 +70,33 @@ window.Account = (() => {
   // Where the message keys' block was (that encryption was retired on 2026-11-15): one honest line about where messages
   // are kept. They're encrypted on the way and at rest on the server (api/src/msgcrypt.ts), which can read them, so the
   // history shows on every computer.
-  const msgsLine = () =>
-    '<p class="acct-why acct-msgs">Messages are encrypted on the way and on our servers, so your history shows on all your computers.</p>';
+  const msgsLine = () => `<p class="acct-why acct-msgs">${te('account.msgs')}</p>`;
 
   // ---------- Settings → ACCOUNT ----------
-  const ago = (at) => {
-    const s = Math.max(0, (Date.now() - new Date(at)) / 1000);
-    return s < 120 ? 'now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`;
-  };
+  const ago = (at) => I18N.fmtRelative(new Date(at));
   const isWin = (os) => /windows/i.test(os || '');
   const GH = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>';
 
   function render() {
     paintDanger();
     if (!host || !host.isConnected) return;
-    if (!A) return setHTML(host, '<p class="acct-why">loading…</p>');
+    if (!A) return setHTML(host, `<p class="acct-why">${te('account.loading')}</p>`);
     const status = form.msg ? `<p class="hk-status acct-status ${form.bad ? 'bad' : 'ok'}">${esc(form.msg)}</p>` : '';
     const mail =
         form.mode === 'email'
           ? '<div class="acct-form"><label class="hk-field"><span class="hk-prompt">@</span><input class="acct-email" type="email" maxlength="254" spellcheck="false" autocomplete="email" placeholder="you@example.com"></label>' +
-            `<button type="button" class="mn-btn go" data-acct="send"${form.busy ? ' disabled' : ''}>send code</button></div>`
+            `<button type="button" class="mn-btn go" data-acct="send"${form.busy ? ' disabled' : ''}>${te('account.sendCode')}</button></div>`
           : form.mode === 'code'
-            ? `<div class="acct-form"><label class="hk-field"><span class="hk-prompt">#</span><input class="acct-code" inputmode="numeric" maxlength="6" spellcheck="false" autocomplete="one-time-code" placeholder="6-digit code sent to ${esc(form.email)}"></label>` +
-              `<button type="button" class="mn-btn go" data-acct="verify"${form.busy ? ' disabled' : ''}>sign in</button></div>`
+            ? `<div class="acct-form"><label class="hk-field"><span class="hk-prompt">#</span><input class="acct-code" inputmode="numeric" maxlength="6" spellcheck="false" autocomplete="one-time-code" placeholder="${te('account.code.placeholder', { email: form.email })}"></label>` +
+              `<button type="button" class="mn-btn go" data-acct="verify"${form.busy ? ' disabled' : ''}>${te('account.signIn')}</button></div>`
             : '';
     if (!A.signedIn) {
       setHTML(
         host,
-        '<p class="acct-why">One name, XP, friends and settings on all your computers, Mac and Windows. Optional: everything works without it.</p>' +
+        `<p class="acct-why">${te('account.why')}</p>` +
           '<div class="acct-btns">' +
-          (A.methods.github ? `<button type="button" class="acct-btn" data-acct="github">${GH}Sign in with GitHub</button>` : '') +
-          (A.methods.email ? '<button type="button" class="acct-btn" data-acct="email">✉ Sign in with e-mail</button>' : '') +
+          (A.methods.github ? `<button type="button" class="acct-btn" data-acct="github">${GH}${te('account.signInGithub')}</button>` : '') +
+          (A.methods.email ? `<button type="button" class="acct-btn" data-acct="email">✉ ${te('account.signInEmail')}</button>` : '') +
           '</div>' +
           mail +
           status +
@@ -123,9 +115,9 @@ window.Account = (() => {
       .map(
         (d) =>
           `<div class="acct-dev${d.current ? ' me' : ''}"><span class="acct-os">${isWin(d.os) ? '⊞' : ''}</span>` +
-          `<span class="acct-dev-main"><b>${d.current ? 'this computer' : isWin(d.os) ? 'Windows PC' : 'Mac'}</b><small>${esc(d.os || 'unknown system')}${d.app ? ` · app ${esc(d.app)}` : ''}</small></span>` +
-          `<small class="acct-seen">${d.current ? 'in use' : ago(d.lastSeen)}</small>` +
-          (d.current ? '' : `<button type="button" class="mn-btn mn-del" data-acct="remove" data-id="${esc(d.id)}" title="Take this computer off your account (lost or sold): it starts over as someone new">remove</button>`) +
+          `<span class="acct-dev-main"><b>${te(d.current ? 'account.dev.this' : isWin(d.os) ? 'account.dev.win' : 'account.dev.mac')}</b><small>${esc(d.os || t('account.dev.unknown'))}${d.app ? ` · ${te('account.dev.app', { version: d.app })}` : ''}</small></span>` +
+          `<small class="acct-seen">${d.current ? te('account.dev.inUse') : esc(ago(d.lastSeen))}</small>` +
+          (d.current ? '' : `<button type="button" class="mn-btn mn-del" data-acct="remove" data-id="${esc(d.id)}" title="${te('account.dev.removeTitle')}">${te('common.remove')}</button>`) +
           '</div>',
       )
       .join('');
@@ -133,23 +125,23 @@ window.Account = (() => {
     // GitHub says an address of theirs, verified, is another account's: join it once a code to that address proves it
     // (never on the address alone).
     const hint = A.emailHint && !form.mode
-      ? `<div class="acct-hint"><span><b>${esc(A.emailHint)}</b> already has an account of yours. Send a code to it to join the two?</span>` +
-        '<button type="button" class="mn-btn go" data-acct="hintsend">send code</button><button type="button" class="mn-btn" data-acct="hintno">not mine</button></div>'
+      ? `<div class="acct-hint"><span>${th('account.hint', { email: A.emailHint })}</span>` +
+        `<button type="button" class="mn-btn go" data-acct="hintsend">${te('account.sendCode')}</button><button type="button" class="mn-btn" data-acct="hintno">${te('account.hint.no')}</button></div>`
       : '';
     // The other way in, added to this account.
-    const add = (!A.email && !A.emailHint ? '<button type="button" class="mn-btn" data-acct="email">✉ add e-mail</button>' : '') +
-      (!A.github && A.methods.github ? `<button type="button" class="mn-btn acct-addgh" data-acct="github">${GH}add GitHub</button>` : '');
+    const add = (!A.email && !A.emailHint ? `<button type="button" class="mn-btn" data-acct="email">✉ ${te('account.addEmail')}</button>` : '') +
+      (!A.github && A.methods.github ? `<button type="button" class="mn-btn acct-addgh" data-acct="github">${GH}${te('account.addGithub')}</button>` : '');
     setHTML(
       host,
-      `<div class="acct-who"><span class="acct-ok">✓ signed in</span>${who}</div>` +
+      `<div class="acct-who"><span class="acct-ok">✓ ${te('account.signedIn')}</span>${who}</div>` +
         hint +
         (add || mail ? `<div class="acct-add">${add}</div>${mail}` : '') +
         `<div class="acct-devs">${devices}</div>` +
-        '<div class="hk-row"><span>sync settings across your computers<small>theme, interface and terminal fonts and text sizes, sound, token savers, AI colours, updates · as VS Code\'s Settings Sync</small></span>' +
-        `<button type="button" class="hk-sw acct-sync${on ? ' on' : ''}" role="switch" aria-checked="${on}" title="Sync settings across your computers"><i></i></button></div>` +
+        `<div class="hk-row"><span>${te('account.sync.title')}<small>${te('account.sync.hint')}</small></span>` +
+        `<button type="button" class="hk-sw acct-sync${on ? ' on' : ''}" role="switch" aria-checked="${on}" title="${te('account.sync.switchTitle')}"><i></i></button></div>` +
         status +
         msgsLine() +
-        '<div class="acct-end"><button type="button" class="mn-btn" data-acct="signout">sign out on this computer</button></div>',
+        `<div class="acct-end"><button type="button" class="mn-btn" data-acct="signout">${te('account.signOutHere')}</button></div>`,
     );
   }
 
@@ -186,11 +178,11 @@ window.Account = (() => {
   }
 
   async function github() {
-    say2('opening GitHub in your browser…');
+    say2(t('account.github.opening'));
     const r = await api('POST', 'v1/auth/github', {});
     if (!r || r.error) return say2(errText(r?.error), true);
     await cloud({ type: 'openSignIn', url: r.url });
-    say2('finish signing in in your browser · this page follows');
+    say2(t('account.github.finish'));
     clearInterval(waiting);
     const until = Date.now() + 10 * 60_000;
     // Done once this computer is signed in, or once GitHub joined the account it's already signed in to (add GitHub).
@@ -221,7 +213,7 @@ window.Account = (() => {
     form.mode = '';
     if (A.pending) return say2('');
     say2('');
-    say(`signed in${A.github ? ` as ${A.github}` : A.email ? ` as ${A.email}` : ''}`);
+    say(A.github || A.email ? t('account.toast.signedInAs', { who: A.github || A.email }) : t('account.toast.signedIn'));
     refreshCloud();
   }
 
@@ -230,12 +222,12 @@ window.Account = (() => {
     form.email = (input ? input.value : form.email).trim();
     if (!form.email) return;
     form.busy = true;
-    say2('sending the code…');
+    say2(t('account.code.sending'));
     const r = await api('POST', 'v1/auth/email', { email: form.email });
     form.busy = false;
     if (!r || r.error) return say2(errText(r?.error), true);
     form.mode = 'code';
-    say2(`a 6-digit code is on its way to ${form.email}`);
+    say2(t('account.code.sent', { email: form.email }));
   }
 
   async function verify() {
@@ -243,7 +235,7 @@ window.Account = (() => {
     const code = (input ? input.value : '').replace(/\D/g, '');
     if (code.length !== 6) return;
     form.busy = true;
-    say2('checking…');
+    say2(t('account.code.checking'));
     const r = await api('POST', 'v1/auth/email/verify', { email: form.email, code });
     form.busy = false;
     if (!r || r.error) return say2(errText(r?.error), true);
@@ -267,7 +259,7 @@ window.Account = (() => {
     if (!r || r.error) return say(errText(r?.error));
     A = r.account;
     render();
-    say(`${isWin(d.os) ? 'Windows PC' : 'Mac'} taken off your account`);
+    say(t('account.dev.removed', { device: t(isWin(d.os) ? 'account.dev.win' : 'account.dev.mac') }));
   }
 
   function onClick(e) {
@@ -328,11 +320,11 @@ window.Account = (() => {
     const all = A.signedIn;
     setHTML(
       dangerHost,
-      '<div class="hk-h danger-h">DANGER ZONE</div><div class="danger-zone"><div class="hk-row">' +
-        `<span>${all ? 'delete account' : 'delete my data'}<small>${all ? 'your name, XP, friends, messages and synced settings, on all your computers' : 'your name, XP, friends and messages, here and on the server'} · chats and terminals stay on this computer</small></span>` +
-        `<button type="button" class="mn-btn acct-del" data-danger="delete">${all ? 'delete account…' : 'delete my data…'}</button></div></div>` +
-        '<p class="st-note"><a class="st-ln" href="https://orbiterm.dev/privacy/" target="_blank" rel="noopener noreferrer">Privacy Notice</a> \u00b7 ' +
-        '<a class="st-ln" href="https://orbiterm.dev/terms/" target="_blank" rel="noopener noreferrer">Terms of Use</a></p>',
+      `<div class="hk-h danger-h">${te('account.danger.title')}</div><div class="danger-zone"><div class="hk-row">` +
+        `<span>${te(all ? 'account.danger.deleteAccount' : 'account.danger.deleteData')}<small>${te(all ? 'account.danger.whatAccount' : 'account.danger.whatData')} · ${te('account.danger.chatsStay')}</small></span>` +
+        `<button type="button" class="mn-btn acct-del" data-danger="delete">${te(all ? 'account.danger.deleteAccountBtn' : 'account.danger.deleteDataBtn')}</button></div></div>` +
+        `<p class="st-note"><a class="st-ln" href="https://orbiterm.dev/privacy/" target="_blank" rel="noopener noreferrer">${te('account.privacy')}</a> \u00b7 ` +
+        `<a class="st-ln" href="https://orbiterm.dev/terms/" target="_blank" rel="noopener noreferrer">${te('account.terms')}</a></p>`,
     );
   }
   function mountDanger(el) {
@@ -405,8 +397,8 @@ window.Account = (() => {
     if (!A) return say(errText('offline'));
     const ab = anchor || document.querySelector('#top .id-me');
     const line = A.signedIn
-      ? `<span class="acct-ok-t">✓ signed in</span> · ${esc(A.github ? `GitHub · ${A.github}` : A.email)}${A.devices.length > 1 ? ` · ${A.devices.length} computers` : ''}`
-      : 'not signed in · this computer only';
+      ? `<span class="acct-ok-t">✓ ${te('account.signedIn')}</span> · ${esc(A.github ? `GitHub · ${A.github}` : A.email)}${A.devices.length > 1 ? ` · ${te('account.menu.computers', { count: A.devices.length })}` : ''}`
+      : te('account.menu.guest');
     // A picture, square as on Steam: the GitHub one once signed in with it, the name's first letter otherwise.
     const pic = A.signedIn && A.avatar
       ? `<img class="acct-avatar" alt="" src="${esc(A.avatar)}">`
@@ -414,24 +406,24 @@ window.Account = (() => {
     const me = window.Social?.state()?.me;
     const st = (me && me.status) || 'offline';
     const status = window.Social
-      ? `<div class="acct-st"><button type="button" data-m="status" aria-haspopup="menu" aria-expanded="false" title="Your status: what friends see">${window.Social.dot(st)}<span>${esc(window.Social.PRESENCE[st]?.label || st)}</span><em aria-hidden="true">▸</em></button></div><hr>`
+      ? `<div class="acct-st"><button type="button" data-m="status" aria-haspopup="menu" aria-expanded="false" title="${te('account.menu.statusTitle')}">${window.Social.dot(st)}<span>${esc(window.Social.PRESENCE[st]?.label || st)}</span><em aria-hidden="true">▸</em></button></div><hr>`
       : '<hr>';
     const items =
-      `<button type="button" data-m="profile">${icon(0xea67)}Profile</button>` +
-      `<button type="button" data-m="settings">${icon(0xeb99)}Settings…</button>` +
+      `<button type="button" data-m="profile">${icon(0xea67)}${te('account.menu.profile')}</button>` +
+      `<button type="button" data-m="settings">${icon(0xeb99)}${te('account.menu.settings')}</button>` +
       (A.signedIn
-        ? `<button type="button" data-m="sync">${icon(0xea77)}Settings sync<em>${Sync.enabled() ? 'on' : 'off'}</em></button>` +
-          `<button type="button" data-m="signout">${icon(0xea6e)}Sign out on this computer</button>`
+        ? `<button type="button" data-m="sync">${icon(0xea77)}${te('account.menu.sync')}<em>${te(Sync.enabled() ? 'common.on' : 'common.off')}</em></button>` +
+          `<button type="button" data-m="signout">${icon(0xea6e)}${te('account.signOutHere')}</button>`
         : (A.methods.github || A.methods.email ? '<hr>' : '') +
-          (A.methods.github ? `<button type="button" data-m="github">${GH}Sign in with GitHub</button>` : '') +
-          (A.methods.email ? `<button type="button" data-m="email">${icon(0xeb1c)}Sign in with e-mail…</button>` : ''));
+          (A.methods.github ? `<button type="button" data-m="github">${GH}${te('account.signInGithub')}</button>` : '') +
+          (A.methods.email ? `<button type="button" data-m="email">${icon(0xeb1c)}${te('account.menu.email')}</button>` : ''));
     menuEl = document.createElement('div');
     menuEl.className = 'acct-menu';
     menuEl.innerHTML =
       '<div class="acct-me">' +
-      `<button type="button" class="acct-me-open" data-m="profile" title="Your profile"><span class="acct-me-pic">${pic}</span>` +
+      `<button type="button" class="acct-me-open" data-m="profile" title="${te('account.menu.yourProfile')}"><span class="acct-me-pic">${pic}</span>` +
       `<span class="acct-me-txt"><b>${esc(A.name)}<i>${tagText(A.tag)}</i></b><small>${line}</small></span></button>` +
-      '<button type="button" class="acct-copy" data-m="copy" title="Copy your name#tag, so friends can add you" aria-label="Copy your name#tag">⧉</button>' +
+      `<button type="button" class="acct-copy" data-m="copy" title="${te('account.menu.copyTitle')}" aria-label="${te('account.menu.copyLabel')}">⧉</button>` +
       '</div>' +
       status +
       items;
@@ -478,7 +470,7 @@ window.Account = (() => {
       document.querySelector('.acct-confirm')?.remove();
       const el = document.createElement('div');
       el.className = `mn-confirm acct-merge acct-confirm`;
-      el.innerHTML = `<div class="mn-ask acct-ask ${cls}">${html}<div class="mn-ask-btns"><button type="button" class="mn-btn" data-ans="no">cancel</button><button type="button" class="mn-btn ${cls === 'danger' ? 'mn-del' : 'go'}" data-ans="yes">${yes}</button></div></div>`;
+      el.innerHTML = `<div class="mn-ask acct-ask ${cls}">${html}<div class="mn-ask-btns"><button type="button" class="mn-btn" data-ans="no">${te('common.cancel')}</button><button type="button" class="mn-btn ${cls === 'danger' ? 'mn-del' : 'go'}" data-ans="yes">${yes}</button></div></div>`;
       const done = (v) => {
         el.remove();
         document.removeEventListener('keydown', key, true);
@@ -500,10 +492,10 @@ window.Account = (() => {
     if (!A || !A.signedIn) return;
     const ok = await confirmBox(
       '',
-      '<b>Sign out on this computer?</b>' +
-        `<p>Your account stays as it is${A.devices.length > 1 ? ', on your other computers too' : ''}: name, XP, friends, messages and settings. ` +
-        `This computer goes on as a guest, ${esc(A.name)} with a new tag; sign in again any time to bring it back.</p>`,
-      'sign out',
+      `<b>${te('account.signOut.title')}</b>` +
+        `<p>${te(A.devices.length > 1 ? 'account.signOut.bodyMany' : 'account.signOut.body')} ` +
+        `${te('account.signOut.guest', { name: A.name })}</p>`,
+      te('account.signOut.btn'),
     );
     if (!ok) return;
     const r = await cloud({ type: 'signOut' });
@@ -511,7 +503,7 @@ window.Account = (() => {
     if (r.state) window.Cloud?.render(r.state);
     Sync.stop();
     await load();
-    say(`signed out · this computer is ${A ? A.name + tagText(A.tag) : 'a guest'} now`);
+    say(t('account.toast.signedOut', { name: A ? A.name + tagText(A.tag) : t('account.guest') }));
   }
 
   async function deleteData() {
@@ -522,35 +514,37 @@ window.Account = (() => {
     // the way. Its reasons are the admin panel's: the box opens at once with this copy of them and takes the server's when
     // they come (unless one was picked already), as it takes the server's number of days.
     const DEFAULT_REASONS = [
-      { id: 'not_using', label: "I don't use Orbiterm anymore" },
-      { id: 'broken', label: "Something didn't work right" },
-      { id: 'missing', label: "It's missing something I need" },
-      { id: 'privacy', label: "I don't want my data on a server" },
-      { id: 'other_account', label: 'I have another account' },
+      { id: 'not_using', label: t('account.reason.not_using') },
+      { id: 'broken', label: t('account.reason.broken') },
+      { id: 'missing', label: t('account.reason.missing') },
+      { id: 'privacy', label: t('account.reason.privacy') },
+      { id: 'other_account', label: t('account.reason.other_account') },
     ];
     const fetching = api('GET', 'v1/account/leave-reasons');
     let days = 30;
     const D = () => `<span class="leave-days">${days}</span>`;
     const n = A.devices.length;
-    const back = [A.github && `GitHub (${esc(A.github)})`, A.email && `your e-mail (${esc(A.email)})`].filter(Boolean).join(' or ');
+    const back = [A.github && t('account.leave.viaGithub', { name: A.github }), A.email && t('account.leave.viaEmail', { email: A.email })].filter(Boolean).join(t('account.leave.or'));
+    // The days come in a span the server's number replaces later: the line is made with a marker, then escaped.
+    const withDays = (key, p = {}) => esc(t(key, { ...p, days: '\u0001' })).replace(/\u0001/g, D());
     const facts = all
-      ? `<li><em>Right away</em>You're signed out on ${n > 2 ? `all ${n} of your computers` : n === 2 ? 'both your computers' : 'this computer'}, and nobody sees you anymore: not on the leaderboards, not in friends' lists.</li>` +
-        `<li><em>Changed your mind?</em>Sign in again with ${back} within ${D()} days and it all comes back.</li>` +
-        `<li class="leave-end"><em>After ${D()} days</em>It's erased for good: your name, XP and hours, friends and messages, votes, badges and synced settings. Server backups keep a copy until they're replaced.</li>`
-      : '<li><em>Right away</em>This computer starts over, and nobody sees you anymore: not on the leaderboards, not in friends\' lists.</li>' +
-        `<li class="leave-end"><em>After ${D()} days</em>It's erased from the server for good: your name, XP and hours, friends and messages, votes and badges. A guest has no sign-in, so there's no way to get it back. Server backups keep a copy until they're replaced.</li>`;
-    const options = (reasons) => [...reasons, { id: 'other', label: 'Something else' }]
+      ? `<li><em>${te('account.leave.now')}</em>${te('account.leave.nowAll', { where: t(n > 2 ? 'account.leave.where.many' : n === 2 ? 'account.leave.where.two' : 'account.leave.where.one', { n }) })}</li>` +
+        `<li><em>${te('account.leave.changed')}</em>${withDays('account.leave.changedBody', { back })}</li>` +
+        `<li class="leave-end"><em>${withDays('account.leave.afterHead')}</em>${te('account.leave.afterAll')}</li>`
+      : `<li><em>${te('account.leave.now')}</em>${te('account.leave.nowGuest')}</li>` +
+        `<li class="leave-end"><em>${withDays('account.leave.afterHead')}</em>${te('account.leave.afterGuest')}</li>`;
+    const options = (reasons) => [...reasons, { id: 'other', label: t('account.reason.other') }]
       .map((x) => `<label class="leave-opt"><input type="radio" name="leave" value="${esc(x.id)}"><span>${esc(x.label)}</span></label>`)
       .join('');
     const asking = confirmBox(
       'danger',
-      `<b>${all ? 'Delete your account?' : 'Delete your data?'}</b>` +
+      `<b>${te(all ? 'account.leave.titleAccount' : 'account.leave.titleData')}</b>` +
         `<ul class="leave-facts">${facts}</ul>` +
-        `<fieldset class="leave-why"><legend>Why are you leaving? <small>optional</small></legend><div class="leave-opts">${options(DEFAULT_REASONS)}</div>` +
-        '<div class="leave-more" hidden><label for="leave-text">In your own words</label><textarea id="leave-text" rows="3" maxlength="1000"></textarea></div>' +
-        `<p class="leave-note">Your answer stays after ${all ? 'the account is' : 'your data is'} erased, without your name.</p></fieldset>` +
-        '<p class="leave-keep">Chats and terminals on this computer stay; they were never on the server.</p>',
-      all ? 'delete account' : 'delete data',
+        `<fieldset class="leave-why"><legend>${te('account.leave.why')} <small>${te('account.leave.optional')}</small></legend><div class="leave-opts">${options(DEFAULT_REASONS)}</div>` +
+        `<div class="leave-more" hidden><label for="leave-text">${te('account.leave.words')}</label><textarea id="leave-text" rows="3" maxlength="1000"></textarea></div>` +
+        `<p class="leave-note">${te(all ? 'account.leave.noteAccount' : 'account.leave.noteData')}</p></fieldset>` +
+        `<p class="leave-keep">${te('account.leave.keep')}</p>`,
+      te(all ? 'account.leave.btnAccount' : 'account.leave.btnData'),
     );
     const box = document.querySelector('.acct-confirm');
     box.querySelector('.acct-ask').classList.add('acct-leave');
@@ -591,11 +585,11 @@ window.Account = (() => {
     const picked = box.querySelector('input[name=leave]:checked')?.value || '';
     const text = picked === 'other' ? words.value.trim().slice(0, 1000) : '';
     const r = await cloud({ type: 'deleteAccount', reason: picked, text });
-    if (r?.error === 'last_admin') return say("you're the admin panel's only admin · add someone to its team first");
+    if (r?.error === 'last_admin') return say(t('account.err.last_admin'));
     if (!r || r.error) return say(errText(r?.error || 'offline'));
     Sync.stop();
     A = null;
-    say(all ? `your account is deleted · sign in within ${days} days to get it back` : 'your data is deleted');
+    say(all ? t('account.toast.accountDeleted', { days }) : t('account.toast.dataDeleted'));
     window.Cloud?.close?.();
     if (r.state) window.Cloud?.render(r.state);
   }
@@ -614,26 +608,26 @@ window.Account = (() => {
     if (!p || !p.mine || !p.theirs) return;
     document.querySelector('.acct-merge')?.remove();
     const side = (who, keep, label) =>
-      `<button type="button" class="acct-side" data-keep="${keep}"><small>${label}</small><b>${esc(who.name)}<i>${tagText(who.tag)}</i></b>` +
-      `<span>Level ${who.level} · ${esc(who.rank)}</span><em>${who.hours} h · ${who.friends} ${who.friends === 1 ? 'friend' : 'friends'} · ${who.devices} ${who.devices === 1 ? 'computer' : 'computers'}</em></button>`;
+      `<button type="button" class="acct-side" data-keep="${keep}"><small>${esc(label)}</small><b>${esc(who.name)}<i>${tagText(who.tag)}</i></b>` +
+      `<span>${te('account.merge.level', { level: who.level })} · ${esc(who.rank)}</span><em>${te('account.merge.hours', { hours: I18N.fmtNumber(who.hours) })} · ${te('account.merge.friends', { count: who.friends })} · ${te('account.merge.computers', { count: who.devices })}</em></button>`;
     const el = document.createElement('div');
     el.className = 'mn-confirm acct-merge';
-    const via = p.kind === 'github' ? 'This GitHub account' : 'This e-mail address';
+    const viaKey = p.kind === 'github' ? 'github' : 'email';
     // The other one is an account its owner deleted (the API's leaving.ts), kept for them: this brings it back, under its
     // own name unless they pick this computer's.
     const back = !!p.theirs.deleted;
-    const until = back && p.theirs.keptUntil ? new Date(p.theirs.keptUntil).toLocaleDateString(undefined, { day: 'numeric', month: 'long' }) : '';
+    const until = back && p.theirs.keptUntil ? I18N.fmtDate(new Date(p.theirs.keptUntil), { day: 'numeric', month: 'long' }) : '';
     el.innerHTML = back
-      ? '<div class="mn-ask acct-ask"><b>Bring back your deleted account</b>' +
-        `<p>${via} belongs to the account you deleted${until ? `, kept until ${esc(until)}` : ''}. Bring it back under its own name, or pick this computer's.</p>` +
-        `<div class="acct-sides">${side(p.theirs, 'theirs', 'your deleted account')}${side(p.mine, 'mine', 'this computer')}</div>` +
-        '<ul class="acct-fine"><li>its friends, messages and badges come back</li><li>hours and XP add up (time on both at once counts once)</li><li>the other name is freed</li></ul>' +
-        '<div class="mn-ask-btns"><button type="button" class="mn-btn" data-ans="cancel">not now</button><button type="button" class="mn-btn go" data-ans="merge">bring it back</button></div></div>'
-      : '<div class="mn-ask acct-ask"><b>Join your other computer\'s account</b>' +
-        `<p>${via} is already used by another of your computers. Pick the name to keep: the two become one account.</p>` +
-        `<div class="acct-sides">${side(p.mine, 'mine', 'this computer')}${side(p.theirs, 'theirs', 'your other computer')}</div>` +
-        '<ul class="acct-fine"><li>hours and XP add up (time on both at once counts once)</li><li>friends and messages come together</li><li>the other name is freed</li></ul>' +
-        '<div class="mn-ask-btns"><button type="button" class="mn-btn" data-ans="cancel">not now</button><button type="button" class="mn-btn go" data-ans="merge" disabled>merge</button></div></div>';
+      ? `<div class="mn-ask acct-ask"><b>${te('account.merge.back.title')}</b>` +
+        `<p>${te(until ? `account.merge.back.body.${viaKey}.until` : `account.merge.back.body.${viaKey}`, { until })}</p>` +
+        `<div class="acct-sides">${side(p.theirs, 'theirs', t('account.merge.deleted'))}${side(p.mine, 'mine', t('account.dev.this'))}</div>` +
+        `<ul class="acct-fine"><li>${te('account.merge.back.f1')}</li><li>${te('account.merge.f.hours')}</li><li>${te('account.merge.f.freed')}</li></ul>` +
+        `<div class="mn-ask-btns"><button type="button" class="mn-btn" data-ans="cancel">${te('account.notNow')}</button><button type="button" class="mn-btn go" data-ans="merge">${te('account.merge.back.btn')}</button></div></div>`
+      : `<div class="mn-ask acct-ask"><b>${te('account.merge.join.title')}</b>` +
+        `<p>${te(`account.merge.join.body.${viaKey}`)}</p>` +
+        `<div class="acct-sides">${side(p.mine, 'mine', t('account.dev.this'))}${side(p.theirs, 'theirs', t('account.merge.other'))}</div>` +
+        `<ul class="acct-fine"><li>${te('account.merge.f.hours')}</li><li>${te('account.merge.join.f1')}</li><li>${te('account.merge.f.freed')}</li></ul>` +
+        `<div class="mn-ask-btns"><button type="button" class="mn-btn" data-ans="cancel">${te('account.notNow')}</button><button type="button" class="mn-btn go" data-ans="merge" disabled>${te('account.merge.btn')}</button></div></div>`;
     let keep = back ? 'theirs' : '';
     if (back) el.querySelector('.acct-side[data-keep=theirs]').classList.add('on');
     el.onclick = async (e) => {
@@ -652,14 +646,14 @@ window.Account = (() => {
         return render();
       }
       b.disabled = true;
-      b.textContent = 'merging…';
+      b.textContent = t('account.merge.merging');
       const r = await api('POST', 'v1/account/merge', { id: p.id, keep });
       el.remove();
       if (!r || r.error) return say(errText(r?.error));
       A = r.account;
       render();
       paintIcon();
-      say(back ? `your account is back: ${A.name}${tagText(A.tag)}` : `one account now: ${A.name}${tagText(A.tag)}`);
+      say(t(back ? 'account.toast.back' : 'account.toast.merged', { name: `${A.name}${tagText(A.tag)}` }));
       refreshCloud();
       window.Social?.load();
       Sync.restart(A);
@@ -700,14 +694,13 @@ window.Account = (() => {
     termsShown = true;
     const el = document.createElement('div');
     el.className = 'mn-confirm acct-terms-box';
-    const L = (path, label) => `<a href="https://orbiterm.dev/${path}/" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    const link = (path, label) => `<a href="https://orbiterm.dev/${path}/" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`;
     el.innerHTML =
-      '<div class="mn-ask acct-ask acct-terms" role="dialog" aria-modal="true" aria-labelledby="acct-terms-h"><b id="acct-terms-h">Privacy Notice and Terms</b>' +
-      '<p>Orbiterm now has a Privacy Notice and Terms of Use. They put in writing what the app sends to its server, why, and how to delete it. ' +
-      'The Terms add one rule: Orbiterm is free and comes as is, and you stay in charge of what your terminals and AI tools do.</p>' +
-      `<p class="acct-terms-links">${L('privacy', 'Privacy Notice')} \u00b7 ${L('terms', 'Terms of Use')}</p>` +
-      '<div class="mn-ask-btns"><button type="button" class="acct-terms-del" data-ans="delete">Delete my account instead</button>' +
-      '<button type="button" class="mn-btn" data-ans="later">Not now</button><button type="button" class="mn-btn go" data-ans="agree">Agree to the Terms</button></div></div>';
+      `<div class="mn-ask acct-ask acct-terms" role="dialog" aria-modal="true" aria-labelledby="acct-terms-h"><b id="acct-terms-h">${te('account.terms.title')}</b>` +
+      `<p>${te('account.terms.p1')} ${te('account.terms.p2')}</p>` +
+      `<p class="acct-terms-links">${link('privacy', t('account.privacy'))} \u00b7 ${link('terms', t('account.terms'))}</p>` +
+      `<div class="mn-ask-btns"><button type="button" class="acct-terms-del" data-ans="delete">${te('account.terms.delete')}</button>` +
+      `<button type="button" class="mn-btn" data-ans="later">${te('account.notNow')}</button><button type="button" class="mn-btn go" data-ans="agree">${te('account.terms.agree')}</button></div></div>`;
     const done = () => {
       el.remove();
       document.removeEventListener('keydown', key, true);
@@ -744,36 +737,172 @@ window.Account = (() => {
   }
 
   // ---------- settings sync ----------
-  // Each synced setting: how to read it here (undefined: not set here, the account's comes in), how to set one from
-  // another computer, how to show it in the question, and its default (a value never changed here counts as not set).
+  // The settings follow the account from computer to computer. Each synced setting: how to read it here (undefined: not
+  // set here, the account's comes in), how to set one from another computer, which group it is asked about, and its
+  // default (a value never changed here counts as not set). The layout of the dashboard is one of them
+  // (`layout.dashboard`, layout.js). Mac and Windows share the web side; what is platform's own (the shortcuts, the Ring,
+  // Esc) has a key per platform and a computer only reads and writes its own. Never synced, because they belong to the
+  // computer: window places and sizes, terminal tabs and panes, the chats list's favourites and archive, power save, clean
+  // up, "use my chats in Claude" (it installs things), sharing token counts, folded cards, one-off notices.
+  //
+  // How it keeps in step:
+  //   - a change here goes out at once (a setting's own event, a click in Settings, a layout or view saved), with the 5 s
+  //     poll as the net under it;
+  //   - every PUT says which revision of each key it saw (`base`); the server skips a key someone else changed since and
+  //     answers it in `conflicts`, which then apply here as the account's value;
+  //   - on start and whenever the connection comes back the account is read FIRST and what is newer there applies, before
+  //     anything of this computer goes out: a computer that was offline never overwrites a newer value.
+  const PLAT = window.__platform === 'win32' ? 'win' : 'mac';
+  const radarPost = (msg) => {
+    try {
+      h.radar && h.radar.postMessage(msg);
+    } catch {}
+  };
+  const handlerCall = (name, msg) => (h[name] ? h[name].postMessage(msg).catch(() => null) : Promise.resolve(null));
+  const keysCall = (msg) => handlerCall('keys', msg);
+  const notesCall = (msg) => handlerCall('notesai', msg);
+  const chatsCall = (msg) => handlerCall('chats', msg);
+  const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+  const same = (a, b) => canon(a) === canon(b);
+  const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+  const rank = { off: 0, read: 1, write: 2 };
+
+  // The views' own little settings, kept in this page's storage by git.js, cloud.js (the leaderboard) and app.js (spend).
+  const VIEWS = {
+    'view.git': {
+      def: { collapse: '0', graphHeight: '0', ignoreTrim: '1', inline: '0', sideWidth: '300', smartCommit: '' },
+      keys: { collapse: 'git.collapse', graphHeight: 'git.graphHeight', ignoreTrim: 'git.ignoreTrim', inline: 'git.inline', sideWidth: 'git.sideWidth', smartCommit: 'git.smartCommit' },
+    },
+    'view.leaderboard': { def: { by: 'week', metric: 'xp', who: 'everyone' }, keys: { by: 'lb-by', metric: 'lb-metric', who: 'lb-who' } },
+    'view.spend': { def: { range: 'today' }, keys: { range: 'spend.range' } },
+  };
+  const WATCHED = new Set(Object.values(VIEWS).flatMap((v) => Object.values(v.keys)));
+  const viewGet = (name) => {
+    const v = VIEWS[name];
+    return Object.fromEntries(Object.entries(v.keys).map(([f, k]) => [f, String(stored(k) ?? v.def[f])]));
+  };
+  const viewSet = (name, val) => {
+    const v = VIEWS[name];
+    if (!isObj(val)) return;
+    for (const [f, k] of Object.entries(v.keys)) if (f in val && typeof val[f] === 'string') store(k, val[f] === v.def[f] ? null : val[f]);
+    window.dispatchEvent(new CustomEvent('viewsync', { detail: name }));
+  };
+
   let themeNames = {};
+  const langName = (v) => (v === 'system' ? t('sync.lang.system') : (I18N.languages().find((l) => l.code === v) || {}).name || v);
+  // `cat`: the group the first-sign-in question asks about. `late`: setting it reloads the pages, so it goes last, with the
+  // state saved first. A set() that answers false did not take the value (a computer keeps what is safer for it).
   const ITEMS = [
-    { key: 'theme', label: 'theme', def: 'atalay', show: (v) => themeNames[v] || v, set: (v) => themeCall({ type: 'choose', id: v }) },
-    { key: 'uiFont', label: 'interface font', def: 'mono', set: (v) => themeCall({ type: 'setUI', font: v }) },
-    { key: 'uiScale', label: 'text size', def: 1, show: (v) => `${Math.round(v * 100)}%`, set: (v) => themeCall({ type: 'setUI', scale: v }) },
-    { key: 'aiColors', label: "AI tools in the theme's colours", def: true, set: (v) => themeCall({ type: 'setUI', aiColors: v }) },
-    { key: 'rtk', label: 'rtk', def: true, set: (v) => saversCall({ type: 'set', which: 'rtk', on: v }) },
-    { key: 'caveman', label: 'caveman', def: true, set: (v) => saversCall({ type: 'set', which: 'caveman', on: v }) },
-    { key: 'updateRightAway', label: 'install updates right away', def: false, set: (v) => cloud({ type: 'updateRightAway', on: v }).then((s) => s && window.Cloud?.render(s)) },
-    { key: 'terminalFontSize', label: 'terminal text size', def: undefined, show: (v) => `${v} pt`, set: (v) => cloud({ type: 'terminalFont', size: v }) },
+    { key: 'theme', cat: 'appearance', def: 'atalay', show: (v) => themeNames[v] || v, set: (v) => themeCall({ type: 'choose', id: v }) },
+    { key: 'uiFont', cat: 'appearance', def: 'mono', set: (v) => themeCall({ type: 'setUI', font: v }) },
+    { key: 'uiScale', cat: 'appearance', def: 1, show: (v) => I18N.fmtNumber((Math.round(v * 100)) / 100, { style: 'percent' }), set: (v) => themeCall({ type: 'setUI', scale: v }) },
+    { key: 'aiColors', cat: 'appearance', def: true, set: (v) => themeCall({ type: 'setUI', aiColors: v }) },
+    { key: 'terminalFontSize', cat: 'appearance', def: undefined, show: (v) => `${v} pt`, set: (v) => cloud({ type: 'terminalFont', size: v }) },
     // Only a picked one, as the size: a computer without that font refuses it (TerminalFont.swift) and keeps its own,
     // without sending it back.
-    { key: 'terminalFont', label: 'terminal font', def: undefined, set: (v) => cloud({ type: 'terminalFont', family: v }) },
-    { key: 'sound', label: 'sound', def: false, set: (v) => window.__sound?.set(v) },
+    { key: 'terminalFont', cat: 'appearance', def: undefined, set: (v) => cloud({ type: 'terminalFont', family: v }) },
+    { key: 'sound', cat: 'appearance', def: false, set: (v) => window.__sound?.set(v) },
+    { key: 'language', cat: 'appearance', def: 'system', late: true, show: langName, set: (v) => (['system', ...I18N.languages().map((l) => l.code)].includes(v) && v !== I18N.setting ? I18N.setLanguage(v) : undefined) },
+    {
+      key: 'mascot.enabled', cat: 'appearance', def: false,
+      set: (v) => {
+        window.__mascotEnabled = v === true;
+        window.dispatchEvent(new Event('mascotchange'));
+        radarPost({ type: 'mascotEnabled', on: v === true });
+      },
+    },
+    {
+      key: 'mascot.mischief', cat: 'appearance', def: 3,
+      set: (v) => {
+        const level = Math.min(3, Math.max(0, Math.round(Number(v))));
+        if (!Number.isFinite(level)) return false;
+        window.__mascotMischief = level;
+        window.dispatchEvent(new Event('mascotchange'));
+        radarPost({ type: 'mascotMischief', level });
+      },
+    },
+    { key: `keys.${PLAT}`, id: 'keys', cat: 'keys', def: {}, show: (v) => t('sync.keysChanged', { count: isObj(v) ? Object.keys(v).length : 0 }), set: (v) => setKeys(v) },
+    PLAT === 'mac'
+      ? { key: 'ring.mac', id: 'ring', cat: 'keys', def: 4, show: (v) => (v ? t('sync.ring.fingers', { count: v }) : t('common.off')), set: (v) => ([0, 3, 4].includes(Number(v)) ? keysCall({ type: 'fingers', fingers: Number(v) }) : false) }
+      : { key: 'ring.win', id: 'ring', cat: 'keys', def: 'ctrl', show: (v) => t(`sync.ring.${v}`), set: (v) => (['ctrl', 'plain', 'off'].includes(v) ? keysCall({ type: 'ringMouse', mode: v }) : false) },
+    { key: `escClose.${PLAT}`, id: 'escClose', cat: 'keys', def: false, set: (v) => keysCall({ type: 'escClose', on: v === true }) },
+    { key: 'layout.dashboard', cat: 'layout', def: null, accountWins: true, show: (v) => t(v ? 'sync.layout.custom' : 'sync.layout.default'), set: (v) => window.PanelLayout?.import?.(isObj(v) ? v : null) },
+    {
+      key: 'ui.sidebarHidden', cat: 'layout', def: false,
+      set: (v) => {
+        window.__chats?.fold?.(v === true);
+        // The app keeps it too (a fold from the page is told to it, as the list's own tag does).
+        chatsCall({ type: 'closed', on: v === true });
+      },
+    },
+    { key: 'view.git', cat: 'layout', def: VIEWS['view.git'].def, show: () => t('sync.custom'), set: (v) => viewSet('view.git', v) },
+    { key: 'view.leaderboard', cat: 'layout', def: VIEWS['view.leaderboard'].def, show: () => t('sync.custom'), set: (v) => viewSet('view.leaderboard', v) },
+    { key: 'view.spend', cat: 'layout', def: VIEWS['view.spend'].def, show: (v) => (isObj(v) ? String(v.range) : t('sync.custom')), set: (v) => viewSet('view.spend', v) },
+    { key: 'rtk', cat: 'other', def: true, set: (v) => saversCall({ type: 'set', which: 'rtk', on: v }) },
+    { key: 'caveman', cat: 'other', def: true, set: (v) => saversCall({ type: 'set', which: 'caveman', on: v }) },
+    { key: 'updateRightAway', cat: 'other', def: false, set: (v) => cloud({ type: 'updateRightAway', on: v }).then((s) => s && window.Cloud?.render(s)) },
+    {
+      key: 'chats.worktreeNudge', cat: 'other', def: true,
+      set: (v) => {
+        window.__worktreeNudge = v !== false;
+        radarPost({ type: 'worktreeNudge', on: v !== false });
+      },
+    },
+    // Who may read the notes is the user's call on each computer: another computer can switch it off or down, never up
+    // (raising goes through the app's own question, in Settings or the notes).
+    {
+      key: 'notes.ai', cat: 'other', def: 'off', show: (v) => t(`sync.notesAi.${v}`),
+      set: async (v) => {
+        if (!(v in rank)) return false;
+        const cur = await notesCall({ type: 'state' });
+        if (!cur || !(cur.mode in rank) || rank[v] >= rank[cur.mode]) return rank[v] === rank[cur?.mode];
+        await notesCall({ type: 'mode', mode: v });
+      },
+    },
+    { key: 'discord.presence', cat: 'other', def: true, set: (v) => radarPost({ type: 'discordPresence', on: v === true }) },
+    { key: 'discord.active', cat: 'other', def: true, set: (v) => radarPost({ type: 'discordActive', on: v === true }) },
+    { key: 'discord.project', cat: 'other', def: false, set: (v) => radarPost({ type: 'discordProject', on: v === true }) },
   ];
-  const show = (it, v) => (typeof v === 'boolean' ? (v ? 'on' : 'off') : it.show ? it.show(v) : String(v));
-  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const CATS = ['appearance', 'keys', 'layout', 'other'];
+  const labelOf = (it) => t(`sync.label.${it.id || it.key}`);
+  const show = (it, v) => (typeof v === 'boolean' ? t(v ? 'common.on' : 'common.off') : it.show ? it.show(v) : String(v));
+
+  // Shortcuts (this platform's own): the ones changed from how they came, as { action id: keys }. The account's set comes
+  // in as the app's own requests: the ones not in it go back to how they came, then the others are set (twice over, for
+  // keys two actions swap).
+  async function setKeys(want) {
+    want = isObj(want) ? want : {};
+    let st = await keysCall({ type: 'list' });
+    if (!st || !Array.isArray(st.shortcuts)) return false;
+    for (const a of st.shortcuts) if (a.changed && !(a.id in want)) await keysCall({ type: 'reset', id: a.id });
+    for (let pass = 0; pass < 2; pass++) {
+      st = await keysCall({ type: 'list' });
+      const have = Object.fromEntries((st?.shortcuts || []).map((a) => [a.id, a.combo]));
+      let left = 0;
+      for (const [id, combo] of Object.entries(want)) {
+        if (!(id in have) || have[id] === combo) continue;
+        const r = await keysCall({ type: 'set', id, combo: String(combo) });
+        if (r && r.error) left++;
+      }
+      if (!left) break;
+    }
+  }
 
   async function collect() {
-    const [ui, list, sav, font, st] = await Promise.all([
+    const [ui, list, sav, font, st, keys, nai] = await Promise.all([
       themeCall({ type: 'ui' }),
       themeCall({ type: 'list' }),
       saversCall({ type: 'state' }),
       cloud({ type: 'terminalFont' }),
       cloud({ type: 'state' }),
+      keysCall({ type: 'list' }),
+      notesCall({ type: 'state' }),
     ]);
     if (list && list.themes) themeNames = Object.fromEntries(list.themes.map((t) => [t.id, t.name]));
-    return {
+    const shortcuts = keys && Array.isArray(keys.shortcuts) ? Object.fromEntries(keys.shortcuts.filter((a) => a.changed).map((a) => [a.id, a.combo])) : undefined;
+    const dc = window.__discord;
+    const mis = Number(window.__mascotMischief);
+    const out = {
       theme: list ? list.chosen : undefined,
       uiFont: ui ? ui.font : undefined,
       uiScale: ui ? ui.scale : undefined,
@@ -784,34 +913,82 @@ window.Account = (() => {
       terminalFontSize: font && font.chosen ? font.size : undefined,
       terminalFont: font && font.family ? font.family : undefined,
       sound: window.__sound ? window.__sound.on() : undefined,
+      language: I18N.setting,
+      'mascot.enabled': typeof window.__mascotEnabled === 'boolean' ? window.__mascotEnabled : undefined,
+      'mascot.mischief': Number.isFinite(mis) && window.__mascotMischief !== undefined ? mis : undefined,
+      'chats.worktreeNudge': typeof window.__worktreeNudge === 'boolean' ? window.__worktreeNudge : undefined,
+      'notes.ai': nai && nai.mode in rank ? nai.mode : undefined,
+      'discord.presence': dc && typeof dc.on === 'boolean' ? dc.on : undefined,
+      'discord.active': dc && typeof dc.active === 'boolean' ? dc.active : undefined,
+      'discord.project': dc && typeof dc.project === 'boolean' ? dc.project : undefined,
+      [`keys.${PLAT}`]: shortcuts,
+      'ring.mac': keys && typeof keys.ringFingers === 'number' ? keys.ringFingers : undefined,
+      'ring.win': keys && typeof keys.ringMouse === 'string' ? keys.ringMouse : undefined,
+      [`escClose.${PLAT}`]: keys && typeof keys.escClose === 'boolean' ? keys.escClose : undefined,
+      'layout.dashboard': window.PanelLayout && window.PanelLayout.export ? window.PanelLayout.export() : undefined,
+      'ui.sidebarHidden': window.__chats ? document.documentElement.classList.contains('chats-closed') : undefined,
+      'view.git': viewGet('view.git'),
+      'view.leaderboard': viewGet('view.leaderboard'),
+      'view.spend': viewGet('view.spend'),
     };
+    return out;
   }
 
   const Sync = {
     acct: null,
     base: null, // what was last in step with the account, per key
+    revs: {}, // the server's revision of each key as last seen here
     timer: 0,
-    quietUntil: 0,
+    kt: 0,
+    q: Promise.resolve(),
+    quiet: {}, // key -> until when a value just set from the account isn't read back as a change of this computer
+    resyncAt: 0,
     enabled: () => stored('sync.on') !== '0',
     enable(on) {
       store('sync.on', on ? null : '0');
       if (on && A && A.signedIn) this.start(A);
       else this.stop();
-      say(on ? 'settings sync on' : 'settings sync off · settings stay as they are on this computer');
+      say(t(on ? 'sync.toast.on' : 'sync.toast.off'));
     },
     me: () => (A && A.devices.find((d) => d.current)?.id) || null,
+    // One thing at a time: a poll, a change, a pull and a live value never overlap.
+    run(fn) {
+      this.q = this.q.then(fn).catch(() => {});
+      return this.q;
+    },
+    // A tick, unless one is already waiting its turn (the poll and the kicks keep coming while the queue is held, e.g. by
+    // the first-sign-in question): never a pile of them.
+    soon() {
+      if (this.tq) return this.q;
+      this.tq = true;
+      return this.run(() => {
+        this.tq = false;
+        return this.tick();
+      });
+    },
     async start(a) {
       if (!this.enabled() || !a || !a.signedIn) return this.stop();
       if (this.acct === a.id && this.timer) return;
       this.stop();
       this.acct = a.id;
+      // In step under a build before revisions (no sync.revs yet): the settings this build adds were never compared, so
+      // the first sync's merge runs once more (what is already the same asks nothing) instead of taking the account's.
+      const older = stored(`sync.revs.${a.id}`) == null;
       try {
         this.base = JSON.parse(stored(`sync.base.${a.id}`) || 'null');
+        this.revs = JSON.parse(stored(`sync.revs.${a.id}`) || 'null') || {};
       } catch {
         this.base = null;
+        this.revs = {};
       }
-      if (!this.base) await this.first();
-      this.timer = setInterval(() => this.tick(), 5000);
+      this.timer = setInterval(() => this.soon(), 5000);
+      // The account first, then this computer's changes.
+      await this.run(async () => {
+        if (this.acct !== a.id) return;
+        if (!this.base || older) await this.first();
+        else await this.pull();
+        await this.tick();
+      });
     },
     restart(a) {
       this.stop();
@@ -819,30 +996,99 @@ window.Account = (() => {
     },
     stop() {
       clearInterval(this.timer);
+      clearTimeout(this.kt);
       this.timer = 0;
       this.acct = null;
     },
     save() {
+      if (!this.acct) return;
       store(`sync.base.${this.acct}`, JSON.stringify(this.base));
+      store(`sync.revs.${this.acct}`, JSON.stringify(this.revs));
+    },
+    // A change here: it goes out in a moment. A guest only has its language to send (the server writes its notices and
+    // e-mails in it).
+    kick() {
+      clearTimeout(this.kt);
+      this.kt = setTimeout(() => {
+        if (this.acct && this.base) this.soon();
+        else if (!this.acct) guestLanguage();
+      }, 450);
+    },
+    // The connection came back (the socket's `hello`, the network, the window in sight again): the account is read first.
+    resync() {
+      if (!this.acct || !this.base || Date.now() - this.resyncAt < 8000) return;
+      this.resyncAt = Date.now();
+      this.run(async () => {
+        await this.pull();
+        await this.tick();
+      });
+    },
+    // One value from the account, set here. `late` ones (the language reloads the pages) go after the state is saved.
+    async take(it, value, rev) {
+      this.quiet[it.key] = Date.now() + 4000;
+      if (rev !== undefined) this.revs[it.key] = rev;
+      this.base[it.key] = value;
+      if (it.late) {
+        this.save();
+        return it.set(value);
+      }
+      const r = await it.set(value);
+      // This computer kept its own (set answered false): that is what is in step now, not the account's.
+      if (r === false) this.base[it.key] = (await collect())[it.key];
+    },
+    // Whatever the account has that is newer than what this computer last saw, applied here before any of this
+    // computer's own changes go out.
+    async pull() {
+      const remote = await api('GET', 'v1/settings');
+      if (!remote || remote.error) return;
+      const r = remote.settings || {};
+      const revs = remote.revs || {};
+      const cur = await collect();
+      const later = [];
+      for (const it of ITEMS) {
+        const rv = r[it.key];
+        if (rv === undefined) continue;
+        const rrev = revs[it.key];
+        const known = this.revs[it.key];
+        // Newer on the server: its revision is past the one seen here, or (an API without revisions) its value differs.
+        const newer = rrev !== undefined ? known === undefined || rrev > known : !same(rv, this.base[it.key]);
+        if (!newer) continue;
+        if (cur[it.key] !== undefined && same(cur[it.key], rv)) {
+          this.base[it.key] = rv;
+          if (rrev !== undefined) this.revs[it.key] = rrev;
+          continue;
+        }
+        // Without revisions a value changed here as well is not settled by guessing: this computer's goes out as before.
+        if (rrev === undefined && cur[it.key] !== undefined && !same(cur[it.key], this.base[it.key])) continue;
+        if (it.late) later.push(it);
+        else await this.take(it, rv, rrev);
+      }
+      this.save();
+      for (const it of later) await this.take(it, r[it.key], revs[it.key]);
+      this.save();
     },
     // The first time on this computer, as VS Code: a setting on one side only goes to the other; one never changed here
-    // takes the account's; one that differs is asked once.
+    // takes the account's; one that differs is asked once, by group. The dashboard's layout is the account's whenever it
+    // has one.
     async first() {
       const remote = await api('GET', 'v1/settings');
       if (!remote || remote.error) return;
       const r = remote.settings || {};
       const local = await collect();
-      const up = {}, conflicts = [];
-      const merged = { ...r };
+      const up = {}, conflicts = [], apply = [];
+      // An older build's sync (start: `older`): a setting it kept in step and not changed here since is the account's now.
+      const prev = isObj(this.base) ? this.base : null;
+      this.base = { ...r };
+      this.revs = { ...(remote.revs || {}) };
       for (const it of ITEMS) {
         const lv = local[it.key], rv = r[it.key];
-        const unset = lv === undefined || same(lv, it.def);
+        const unset = lv === undefined || same(lv, it.def) || (prev && it.key in prev && same(lv, prev[it.key]));
         if (rv === undefined) {
-          if (!unset) up[it.key] = merged[it.key] = lv;
+          if (!unset && lv !== undefined) up[it.key] = this.base[it.key] = lv;
         } else if (lv !== undefined && same(lv, rv)) {
           // in step already
-        } else if (unset) {
-          await it.set(rv);
+        } else if (unset || it.accountWins) {
+          apply.push(it);
         } else {
           conflicts.push({ it, lv, rv });
         }
@@ -850,66 +1096,149 @@ window.Account = (() => {
       if (conflicts.length) {
         const pick = await ask(conflicts);
         for (const c of conflicts) {
-          if (pick === 'account') await c.it.set(c.rv);
-          else up[c.it.key] = merged[c.it.key] = c.lv;
+          if (pick[c.it.cat] === 'account') apply.push(c.it);
+          else up[c.it.key] = this.base[c.it.key] = c.lv;
         }
       }
-      if (Object.keys(up).length) await api('PUT', 'v1/settings', { set: up });
-      this.quietUntil = Date.now() + 4000;
-      this.base = merged;
+      // A value kept here is told to the server as the account's own newer one.
+      const early = apply.filter((it) => !it.late), late = apply.filter((it) => it.late);
+      for (const it of early) await this.take(it, r[it.key], (remote.revs || {})[it.key]);
+      this.save();
+      if (Object.keys(up).length) await this.put(up);
+      this.save();
+      for (const it of late) await this.take(it, r[it.key], (remote.revs || {})[it.key]);
       this.save();
     },
-    // Every few seconds: what changed here since goes to the account.
-    async tick() {
-      if (!this.acct || !this.base || Date.now() < this.quietUntil) return;
-      const cur = await collect();
-      const set = {};
-      for (const it of ITEMS) if (cur[it.key] !== undefined && !same(cur[it.key], this.base[it.key])) set[it.key] = cur[it.key];
-      if (!Object.keys(set).length) return;
-      const r = await api('PUT', 'v1/settings', { set });
-      if (!r || r.error) return;
-      Object.assign(this.base, set);
-      this.save();
-    },
-    // Another computer changed some: they apply here.
-    async apply(set, from) {
-      if (!this.acct || !this.base || from === this.me()) return;
-      this.quietUntil = Date.now() + 4000;
-      for (const it of ITEMS) {
-        if (!(it.key in set)) continue;
-        await it.set(set[it.key]);
-        this.base[it.key] = set[it.key];
+    // What changed here goes to the account; a key the server holds newer comes back in `conflicts` and applies here.
+    async put(set) {
+      const base = {};
+      for (const k of Object.keys(set)) if (this.revs[k] !== undefined) base[k] = this.revs[k];
+      const r = await api('PUT', 'v1/settings', Object.keys(base).length ? { set, base } : { set });
+      if (!r || r.error) return false;
+      const revs = r.revs && typeof r.revs === 'object' ? r.revs : {};
+      const lost = r.conflicts && typeof r.conflicts === 'object' ? r.conflicts : {};
+      for (const k of Object.keys(set)) {
+        const it = ITEMS.find((x) => x.key === k);
+        if (!it) continue;
+        if (lost[k]) await this.take(it, lost[k].value, lost[k].rev);
+        else {
+          this.base[k] = set[k];
+          // Only the keys written here: `revs` has every key's, and a newer one this computer hasn't applied yet would
+          // hide that change from pull().
+          if (typeof revs[k] === 'number') this.revs[k] = revs[k];
+        }
       }
       this.save();
+      return true;
+    },
+    // Every few seconds, and at once on a change: what changed here since goes to the account.
+    async tick() {
+      if (!this.acct || !this.base) return;
+      const cur = await collect();
+      const set = {};
+      const now = Date.now();
+      for (const it of ITEMS) {
+        if (cur[it.key] === undefined || same(cur[it.key], this.base[it.key]) || this.quiet[it.key] > now) continue;
+        set[it.key] = cur[it.key];
+      }
+      if (Object.keys(set).length) await this.put(set);
+    },
+    // Another computer changed some (the live event, with the revisions it carries): they apply here.
+    apply(set, from, revs) {
+      if (!this.acct || !this.base || from === this.me()) return;
+      return this.run(async () => {
+        const later = [];
+        for (const it of ITEMS) {
+          if (!(it.key in set)) continue;
+          if (it.late) later.push(it);
+          else await this.take(it, set[it.key], revs && revs[it.key]);
+        }
+        this.save();
+        for (const it of later) await this.take(it, set[it.key], revs && revs[it.key]);
+        this.save();
+      });
     },
   };
 
-  // The settings that differ, once: the account's or this computer's.
+  // A guest has no account to follow, but the server still writes its notices and e-mails in its language.
+  async function guestLanguage() {
+    if (!A || A.signedIn) return;
+    const v = I18N.setting;
+    if (stored('sync.guestLang') === v) return;
+    const r = await api('PUT', 'v1/settings', { set: { language: v } });
+    if (r && !r.error) store('sync.guestLang', v);
+  }
+
+  // A change here goes out at once: the settings' own events, a click or a key in Settings, the dashboard's layout or the
+  // views' storage changing, the chats list folding.
+  for (const ev of ['settingschange', 'mascotchange', 'notesaichange', 'layoutchange', 'viewsync']) window.addEventListener(ev, () => Sync.kick());
+  for (const ev of ['click', 'change']) document.addEventListener(ev, () => Sync.kick(), true);
+  // Keys: only in a page of the dashboard's menus (Settings' shortcuts are set by the keyboard), not every key typed.
+  document.addEventListener('keyup', (e) => e.target.closest?.('.mn-page') && Sync.kick(), true);
+  const nativeSet = Storage.prototype.setItem, nativeRemove = Storage.prototype.removeItem;
+  try {
+    Storage.prototype.setItem = function (k, v) {
+      nativeSet.call(this, k, v);
+      if (this === window.localStorage && WATCHED.has(k)) Sync.kick();
+    };
+    Storage.prototype.removeItem = function (k) {
+      nativeRemove.call(this, k);
+      if (this === window.localStorage && WATCHED.has(k)) Sync.kick();
+    };
+  } catch {}
+  // The chats list folding (⌘B or Ctrl+B, its tag, its bar) is the html element's `chats-closed` class.
+  let folded = document.documentElement.classList.contains('chats-closed');
+  new MutationObserver(() => {
+    const now = document.documentElement.classList.contains('chats-closed');
+    if (now !== folded) {
+      folded = now;
+      Sync.kick();
+    }
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+  window.addEventListener('online', () => Sync.resync());
+  document.addEventListener('visibilitychange', () => !document.hidden && Sync.resync());
+
+  // The settings that differ, once, by group: for each one the account's or this computer's.
   function ask(conflicts) {
     return new Promise((resolve) => {
       document.querySelector('.acct-conflict')?.remove();
       const el = document.createElement('div');
       el.className = 'mn-confirm acct-conflict';
+      const groups = CATS.map((cat) => ({ cat, list: conflicts.filter((c) => c.it.cat === cat) })).filter((g) => g.list.length);
+      const picks = Object.fromEntries(groups.map((g) => [g.cat, 'account']));
+      const row = (g) =>
+        `<div class="acct-cat" data-cat="${g.cat}"><div class="hk-row"><span>${te(`sync.cat.${g.cat}`)}<small>${esc(g.list.map((c) => labelOf(c.it)).join(' · '))}</small></span>` +
+        `<span class="lb-seg ui-seg"><button type="button" class="on" data-pick="account">${te('sync.ask.account')}</button><button type="button" data-pick="device">${te('sync.ask.device')}</button></span></div>` +
+        `<details><summary>${te('sync.ask.details')}</summary><div class="acct-diff"><span></span><small>${te('sync.ask.account')}</small><small>${te('sync.ask.device')}</small>` +
+        g.list.map((c) => `<span>${esc(labelOf(c.it))}</span><b>${esc(show(c.it, c.rv))}</b><b>${esc(show(c.it, c.lv))}</b>`).join('') +
+        '</div></details></div>';
       el.innerHTML =
-        '<div class="mn-ask acct-ask"><b>Your settings differ</b><p>This computer and your account have different settings. Which should both use?</p>' +
-        '<div class="acct-diff"><span></span><small>your account</small><small>this computer</small>' +
-        conflicts.map((c) => `<span>${esc(c.it.label)}</span><b>${esc(show(c.it, c.rv))}</b><b>${esc(show(c.it, c.lv))}</b>`).join('') +
-        '</div><div class="mn-ask-btns"><button type="button" class="mn-btn" data-ans="device">use this computer\'s</button><button type="button" class="mn-btn go" data-ans="account">use the account\'s</button></div></div>';
+        `<div class="mn-ask acct-ask"><b>${te('sync.ask.title')}</b><p>${te('sync.ask.body')}</p>` +
+        groups.map(row).join('') +
+        `<div class="mn-ask-btns"><button type="button" class="mn-btn go" data-ans="ok">${te('sync.ask.ok')}</button></div></div>`;
       el.onclick = (e) => {
-        const b = e.target.closest('[data-ans]');
-        if (!b) return;
+        const p = e.target.closest('[data-pick]');
+        if (p) {
+          const cat = p.closest('[data-cat]').dataset.cat;
+          picks[cat] = p.dataset.pick;
+          p.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === p));
+          return;
+        }
+        if (!e.target.closest('[data-ans]')) return;
         el.remove();
-        resolve(b.dataset.ans);
+        resolve(picks);
       };
       document.body.appendChild(el);
     });
   }
 
-  // Live: a sign-in finished in the browser, a merge, a computer removed; settings from another computer.
+  // Live: a sign-in finished in the browser, a merge, a computer removed; settings from another computer. The socket's
+  // `hello` also comes again after the connection was lost: the account is read first.
   window.Social?.on((ev) => {
     if (ev.type === 'account' || ev.type === 'hello') load();
+    if (ev.type === 'hello') Sync.resync();
     if (ev.type === 'status' || ev.type === 'snapshot' || ev.type === 'hello') paintIcon();
-    if (ev.type === 'settings' && ev.set) Sync.apply(ev.set, ev.from);
+    if (ev.type === 'settings' && ev.set) Sync.apply(ev.set, ev.from, ev.revs);
   });
   setTimeout(load, 2500);
 

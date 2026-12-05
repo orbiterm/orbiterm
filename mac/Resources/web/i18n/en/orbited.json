@@ -1,0 +1,8 @@
+{
+  "card.ready": "Your {season} Orbited is ready",
+  "card.sub_one": "{count} card · {min} min",
+  "card.sub_other": "{count} cards · {min} min",
+  "card.watch": "Watch",
+  "icon.title": "Orbited {season} · watch your season again",
+  "icon.label": "Orbited {season}: watch your season again"
+}

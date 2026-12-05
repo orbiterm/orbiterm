@@ -27,6 +27,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { t } = require('./i18n');
 
 const WIN = process.platform === 'win32';
 const PARALLEL = Math.max(1, typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length);
@@ -188,13 +189,13 @@ async function read(dir, args, max = 8 << 20) {
 // A change to the repo; when it fails, git's last words for the page to show.
 async function change(dir, args) {
   const r = await exec(dir, args, { timeout: 60000, locks: true });
-  if (!r) return { error: "git didn't start" };
+  if (!r) return { error: t('gitNative.git.didntStart') };
   if (r.status === 0) return { ok: true };
   // Git's reason ("fatal: …"), or the last lines it wrote (a hook's, or "nothing to commit" on its output).
   const said = (r.err.length ? r.err : r.out).toString('utf8').split('\n').map((l) => l.trim()).filter(Boolean);
   const reason = said.find((l) => l.startsWith('fatal: ') || l.startsWith('error: '));
   if (reason) return { error: reason.slice(7) };
-  return { error: said.length ? said.slice(-3).join(' ') : 'git failed' };
+  return { error: said.length ? said.slice(-3).join(' ') : t('gitNative.git.failed') };
 }
 
 // Windows takes a command line of up to 32767 characters, so a long list of paths (Stage All on a big change) goes to
@@ -424,11 +425,11 @@ function inside(root, file) {
 
 async function diff(root, file, staged, commit) {
   const abs = inside(root, file);
-  if (!abs) return { error: 'outside the repo' };
+  if (!abs) return { error: t('gitNative.err.outsideRepo') };
   if (commit) {
-    if (!isHash(commit)) return { error: 'bad commit' };
+    if (!isHash(commit)) return { error: t('gitNative.err.badCommit') };
     const shown = await read(root, ['show', '--first-parent', '-m', '--no-color', '--no-ext-diff', '--no-textconv', '-U1000000', '--pretty=format:', commit, '--', file], 32 << 20);
-    return shown ? { diff: shown, abs } : { abs, note: 'no differences' };
+    return shown ? { diff: shown, abs } : { abs, note: t('gitNative.note.noDifferences') };
   }
   const out = await read(root, ['diff', ...(staged ? ['--cached'] : []), '--no-color', '--no-ext-diff', '--no-textconv', '-U1000000', '--', file], 32 << 20);
   if (out) return { diff: out, abs };
@@ -437,11 +438,11 @@ async function diff(root, file, staged, commit) {
   if (!st) return { abs, note: out == null ? 'no diff' : 'deleted' };
   // A link is shown as what it points to, so that's what has to be small enough.
   const target = st.isSymbolicLink() ? await fsp.stat(abs).catch(() => null) : st;
-  if (!target) return { abs, note: 'no diff' };
-  if (target.size > 2 << 20) return { abs, note: 'file too large to show' };
+  if (!target) return { abs, note: t('gitNative.note.noDiff') };
+  if (target.size > 2 << 20) return { abs, note: t('gitNative.note.tooLarge') };
   const data = await fsp.readFile(abs).catch(() => null);
-  if (!data) return { abs, note: 'no diff' };
-  if (data.includes(0)) return { abs, note: 'binary file' };
+  if (!data) return { abs, note: t('gitNative.note.noDiff') };
+  if (data.includes(0)) return { abs, note: t('gitNative.note.binary') };
   const all = data.toString('utf8').split('\n');
   if (all[all.length - 1] === '') all.pop();
   return { abs, diff: `@@ -0,0 +1,${all.length} @@\n${all.map((l) => `+${l}`).join('\n')}\n`, untracked: true };
@@ -494,7 +495,7 @@ async function log(root, n, all) {
 
 // Who last changed a line, and when and why (GitLens's line blame): in the working tree, or as of a commit.
 async function blame(root, file, line, commit) {
-  if (!inside(root, file) || !(line > 0)) return { error: 'bad line' };
+  if (!inside(root, file) || !(line > 0)) return { error: t('gitNative.err.badLine') };
   const out = (await read(root, ['blame', '--no-textconv', '--porcelain', '-L', `${line},${line}`, ...(commit ? [commit] : []), '--', file])) ?? '';
   const info = {};
   out.split('\n').forEach((raw, i) => {
@@ -505,7 +506,7 @@ async function blame(root, file, line, commit) {
     else if (l.startsWith('author-time ')) info.time = Number(l.slice(12)) || 0;
     else if (l.startsWith('summary ')) info.summary = l.slice(8);
   });
-  if (info.hash == null || info.author == null) return { error: 'no blame' };
+  if (info.hash == null || info.author == null) return { error: t('gitNative.err.noBlame') };
   const me = await read(root, ['config', 'user.name']);
   info.me = me == null ? '' : me.trim();
   return info;
@@ -514,9 +515,9 @@ async function blame(root, file, line, commit) {
 // One commit: its message, author and the files it changed, with their counts.
 async function show(root, hash) {
   const head = await read(root, ['show', '-s', '--date=iso-strict', '--pretty=format:%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%B', hash]);
-  if (head == null) return { error: 'no such commit' };
+  if (head == null) return { error: t('gitNative.err.noSuchCommit') };
   const f = head.split('\x1f');
-  if (f.length < 6) return { error: 'no such commit' };
+  if (f.length < 6) return { error: t('gitNative.err.noSuchCommit') };
   const [names, counts] = await Promise.all([
     read(root, ['show', '--first-parent', '-m', '--name-status', '--pretty=format:', hash]),
     read(root, ['show', '--first-parent', '-m', '--numstat', '--pretty=format:', hash]),
@@ -604,7 +605,7 @@ function createGit({ folders = () => [], written = null, confirm = async () => -
       let i;
       try {
         i = await confirm({
-          type: 'warning', message: str(body.message), detail: str(body.detail), buttons: [...buttons, 'Cancel'],
+          type: 'warning', message: str(body.message), detail: str(body.detail), buttons: [...buttons, t('common.cancel')],
           defaultId: 0, cancelId: buttons.length, noLink: true, destructive: body.destructive !== false,
         });
       } catch {
@@ -633,7 +634,7 @@ function createGit({ folders = () => [], written = null, confirm = async () => -
     if (type === 'repos') return gitFound() ? { repos: known } : { repos: known, noGit: true };
     // Only today's repos: the page can't point git anywhere else.
     const root = typeof body.root === 'string' ? body.root : null;
-    if (root == null || !known.some((r) => r.root === root)) return { error: 'unknown repo' };
+    if (root == null || !known.some((r) => r.root === root)) return { error: t('gitNative.err.unknownRepo') };
     switch (type) {
       case 'diff':
         return diff(root, str(body.path), body.staged === true, str(body.commit));
@@ -641,11 +642,11 @@ function createGit({ folders = () => [], written = null, confirm = async () => -
         return log(root, Math.max(1, Math.min(1000, Number.isInteger(body.n) ? body.n : 50)), body.all === true);
       case 'show': {
         const hash = str(body.hash);
-        return isHash(hash) ? show(root, hash) : { error: 'unknown commit' };
+        return isHash(hash) ? show(root, hash) : { error: t('gitNative.err.unknownCommit') };
       }
       case 'blame': {
         const commit = str(body.commit);
-        if (commit && !isHash(commit)) return { error: 'bad commit' };
+        if (commit && !isHash(commit)) return { error: t('gitNative.err.badCommit') };
         return blame(root, str(body.path), Math.trunc(number(body.line)), commit);
       }
       default:
@@ -655,13 +656,13 @@ function createGit({ folders = () => [], written = null, confirm = async () => -
     let r;
     switch (type) {
       case 'stage':
-        r = paths.length ? await changeEach(root, ['add', '-A'], paths) : { error: 'nothing to stage' };
+        r = paths.length ? await changeEach(root, ['add', '-A'], paths) : { error: t('gitNative.err.nothingStage') };
         break;
       case 'unstage':
-        r = paths.length ? await changeEach(root, ['restore', '--staged'], paths) : { error: 'nothing to unstage' };
+        r = paths.length ? await changeEach(root, ['restore', '--staged'], paths) : { error: t('gitNative.err.nothingUnstage') };
         break;
       case 'discard': {
-        if (!paths.length) return { error: 'nothing to discard' };
+        if (!paths.length) return { error: t('gitNative.err.nothingDiscard') };
         // Tracked files go back to their last commit; new (untracked) ones are thrown away.
         const untracked = new Set();
         for (const part of batches(root, paths)) {
@@ -685,7 +686,7 @@ function createGit({ folders = () => [], written = null, confirm = async () => -
       }
       case 'commit': {
         const message = str(body.message).trim();
-        if (!message) return { error: 'write a commit message' };
+        if (!message) return { error: t('gitNative.err.writeMessage') };
         if (body.all === true) {
           const added = await change(root, ['add', '-A']);
           if (added.error) return added;
@@ -707,7 +708,7 @@ function createGit({ folders = () => [], written = null, confirm = async () => -
         r = await change(root, ['push', '-u', 'origin', 'HEAD']);
         break;
       default:
-        return { error: 'unknown request' };
+        return { error: t('gitNative.err.unknownRequest') };
     }
     changed();
     return r;

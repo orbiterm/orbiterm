@@ -159,6 +159,7 @@ final class ThemeStore: ObservableObject {
     /// Gives a page the theme before it loads and keeps it current. Call before the page loads. `zooms`: the interface's
     /// size applies to it (the dashboard).
     func attach(_ page: WKWebView, zooms: Bool = false) {
+        I18n.attach(page) // the UI language's dictionaries go in the same place as the theme
         Self.install(script, in: page.configuration.userContentController)
         pages.add(page)
         if zooms {
@@ -376,6 +377,11 @@ final class ThemeBridge: NSObject, WKScriptMessageHandlerWithReply {
         case "preview": store.preview(id); replyHandler(true, nil)
         case "choose": store.choose(id); replyHandler(true, nil)
         case "revert": store.revert(); replyHandler(true, nil)
+        // Settings' language picker (web/i18n.js setLanguage): the AppDelegate observes I18n.changed and reloads everything.
+        case "setLanguage":
+            let v = body["value"] as? String ?? "system"
+            if v != I18n.setting { I18n.setting = v }
+            replyHandler(true, nil)
         // Settings' interface font and text size.
         case "ui": replyHandler(store.uiJSON, nil)
         case "setUI":

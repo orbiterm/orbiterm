@@ -7,6 +7,9 @@
 // and in the gaps, where a divider is dragged. A chip pressed and moved past a few pixels is dragged instead: this page only
 // reports the pointer's phases (term:drag) and where the chips are (geom); main decides where the drop would land.
 (() => {
+  // The page's translator (a local name: `t` is a tab in most loops below). A language change sends the new dictionaries
+  // (preload.js atl:i18n); without them (i18n.js didn't run) the key shows instead of the page failing.
+  const tr = (key, params) => (window.t ? window.t(key, params) : key);
   const bar = document.getElementById('bar');
   const chips = document.getElementById('chips');
   const more = document.getElementById('more');
@@ -40,7 +43,7 @@
       chip.setAttribute('aria-selected', String(on));
       const st = t.status === 'busy' || t.status === 'waiting' ? t.status : '';
       const s = t.stats;
-      chip.title = [t.title, st === 'busy' ? 'working' : st === 'waiting' ? 'needs you' : '', s ? `${s.tools} tools · ${s.web} web · ${s.errors} err` : '', t.panes > 1 ? `${t.panes} panes` : '']
+      chip.title = [t.title, st === 'busy' ? tr('tabs.working') : st === 'waiting' ? tr('tabs.needsYou') : '', s ? tr('tabs.counts', { tools: s.tools, web: s.web, errors: s.errors }) : '', t.panes > 1 ? tr('tabs.panes', { count: t.panes }) : '']
         .filter(Boolean).join(' · ');
       if (i < 9) chip.append(el('span', 'n', String(i + 1)));
       if (st) chip.append(el('span', `dot ${st}`));
@@ -48,7 +51,7 @@
       if (t.acct && /^\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*$/.test(String(t.acct.hue))) {
         const ac = el('i', 'ac', String(t.acct.initial || '').slice(0, 2));
         ac.style.setProperty('--ah', t.acct.hue);
-        ac.title = `Claude account: ${t.acct.label}`;
+        ac.title = tr('tabs.claudeAccount', { label: t.acct.label });
         chip.append(ac);
         chip.title += ` · ${t.acct.label}`;
       }
@@ -64,8 +67,8 @@
       }
       const x = el('button', 'x', '×');
       x.type = 'button';
-      x.title = 'End this tab';
-      x.setAttribute('aria-label', `End tab ${i + 1}`);
+      x.title = tr('tabs.endTab');
+      x.setAttribute('aria-label', tr('tabs.endTabN', { n: i + 1 }));
       x.addEventListener('click', (e) => {
         e.stopPropagation();
         tell({ type: 'close', i });
@@ -239,7 +242,7 @@
     const name = chip.querySelector('.name');
     const input = el('input');
     input.value = t.title;
-    input.setAttribute('aria-label', 'Tab name');
+    input.setAttribute('aria-label', tr('tabs.tabName'));
     name.replaceWith(input);
     let done = false;
     const finish = (keep) => {
@@ -323,7 +326,7 @@
   const shipMain = $('shipMain');
   const shipMore = $('shipMore');
   // The Mac's Theme.statusLabel and statusHex (starting and ended in the ended colour).
-  const STATUS = { busy: ['WORKING', '--accent'], idle: ['YOUR TURN', '--cyan'], waiting: ['NEEDS YOU', '--warn'], starting: ['STARTING', '--ended'], terminal: ['TERMINAL', '--cyan'], ended: ['ENDED', '--ended'] };
+  const STATUS = { busy: ['tabs.status.busy', '--accent'], idle: ['tabs.status.idle', '--cyan'], waiting: ['tabs.status.waiting', '--warn'], starting: ['tabs.status.starting', '--ended'], terminal: ['tabs.status.terminal', '--cyan'], ended: ['tabs.status.ended', '--ended'] };
   // A tool call's colour by its kind (the Mac's Theme.catHex), a plan's for the rest.
   const CAT = { web: '--sky', browser: '--blue', read: '--green', search: '--lime', edit: '--amber', bash: '--orange', agent: '--violet', mcp: '--magenta', plan: '--lavender' };
   // Money, durations and clocks as the Mac's header writes them: $0.42, $12; 45s, 3m07, 1h05; 0:42, 1:02:33.
@@ -361,7 +364,7 @@
     const timed = ['busy', 'idle', 'waiting'].includes(hudStatus) && hudSince > 0;
     const dur = actionEl.querySelector('.dur');
     const was = pill.textContent.length + dur.textContent.length;
-    pill.textContent = STATUS[hudStatus][0] + (timed ? ` ${clock(now - hudSince)}` : '');
+    pill.textContent = tr(STATUS[hudStatus][0]) + (timed ? ` ${clock(now - hudSince)}` : '');
     pill.classList.toggle('blink', hudStatus === 'waiting' && Math.trunc(now / 1000) % 2 === 0);
     dur.textContent = hudAction && hudAction.since > 0 ? fmtDur(now - hudAction.since) : '';
     if (pill.textContent.length + dur.textContent.length !== was) fitHud();
@@ -413,15 +416,15 @@
     const m = c.mark;
     const low = typeof c.left === 'number' && c.left < 20;
     let words = '';
-    if (c.pending) words = `<span class="sep"></span><span class="next words">${CLOCK}<span>→</span>${disc(c.pending)}<span>after this reply</span></span>`;
-    else if (c.out) words = '<span class="sep"></span><span class="pct">limit</span>';
+    if (c.pending) words = `<span class="sep"></span><span class="next words">${CLOCK}<span>→</span>${disc(c.pending)}<span>${esc(tr('tabs.afterReply'))}</span></span>`;
+    else if (c.out) words = '<span class="sep"></span><span class="pct">' + esc(tr('tabs.limit')) + '</span>';
     else if (low) words = `<span class="sep"></span><span class="pct">${Math.round(c.left)}%</span>`;
     const html = `${disc(m)}<span class="lab">${esc(m.label)}</span>${words}<svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg>`;
     acctEl.style.setProperty('--ah', hueOf(m.hue));
     if (c.pending) acctEl.style.setProperty('--ah2', hueOf(c.pending.hue));
     acctEl.classList.toggle('out', !!c.out);
     acctEl.classList.toggle('pending', !!c.pending);
-    tip(acctEl, `Claude account: ${m.label}${c.out ? ', out of its limit' : low ? `, ${Math.round(c.left)}% left` : ''}${c.pending ? `, moves to ${c.pending.label} when this reply ends` : ''}`);
+    tip(acctEl, tr('tabs.claudeAccount', { label: m.label }) + (c.out ? ', ' + tr('tabs.outOfLimit') : low ? ', ' + tr('tabs.percentLeft', { n: Math.round(c.left) }) : '') + (c.pending ? ', ' + tr('tabs.movesTo', { label: c.pending.label }) : ''));
     if (html !== acctEl.__html) acctEl.innerHTML = acctEl.__html = html;
   }
   // A linked worktree: the chip and the split button (the strip's, terminal.js drawShip; main's worktreeship.js view).
@@ -448,13 +451,13 @@
     let tail = '';
     if (t) {
       const sep = '<span class="sep"></span>';
-      if (t.type === 'deleted' || t.type === 'gone') tail = `<span class="tail">${sep}<span class="gone">${t.type === 'deleted' ? 'deleted' : 'folder gone'}</span></span>`;
+      if (t.type === 'deleted' || t.type === 'gone') tail = `<span class="tail">${sep}<span class="gone">${esc(t.type === 'deleted' ? tr('window.wt.deleted') : tr('window.wt.gone'))}</span></span>`;
       else if (t.type === 'nums') tail = `<span class="tail nums">${sep}<span>+${esc(t.add)}</span><span class="del">−${esc(t.del)}</span></span>`;
-      else if (t.type === 'closed') tail = `<span class="tail">${sep}<span class="pr">#${esc(t.number)} closed</span></span>`;
-      else if (t.type === 'pr') tail = `<span class="tail">${sep}<span class="pr">#${esc(t.number)}${t.draft ? ' draft' : ''}</span>${t.draft ? '' : checksMark(t.checks)}</span>`;
-      else if (t.type === 'merged') tail = `<span class="tail">${sep}<span class="pr">merged</span>${WT_ICON.ok}</span>`;
+      else if (t.type === 'closed') tail = `<span class="tail">${sep}<span class="pr">${esc(tr('window.wt.closed', { n: t.number }))}</span></span>`;
+      else if (t.type === 'pr') tail = `<span class="tail">${sep}<span class="pr">#${esc(t.number)}${t.draft ? ' ' + esc(tr('window.wt.draft')) : ''}</span>${t.draft ? '' : checksMark(t.checks)}</span>`;
+      else if (t.type === 'merged') tail = `<span class="tail">${sep}<span class="pr">${esc(tr('window.wt.merged'))}</span>${WT_ICON.ok}</span>`;
     }
-    wtEl.innerHTML = `${WT_ICON.branch}<span class="word">worktree ·</span><span class="br">${esc(v.branch)}</span>${tail}`;
+    wtEl.innerHTML = `${WT_ICON.branch}<span class="word">${esc(tr('tabs.wt.word'))} ·</span><span class="br">${esc(v.branch)}</span>${tail}`;
     const dim = v.deleted || v.phase === 'gone';
     wtEl.classList.toggle('dim', dim);
     wtEl.classList.toggle('flat', !dim && !v.clickable);
@@ -467,7 +470,7 @@
     shipMain.title = v.busy ? '' : v.face.tip || '';
     shipMain.setAttribute('aria-label', v.busy || `${v.face.label}. ${v.face.tip || ''}`);
     shipMain.setAttribute('aria-disabled', String(!!v.busy || !v.face.enabled));
-    shipMore.setAttribute('aria-label', v.more || 'More actions for this worktree');
+    shipMore.setAttribute('aria-label', v.more || tr('tabs.wt.more'));
   }
   function drawHud() {
     const h = state.hud;
@@ -483,7 +486,7 @@
     // TitleRow: the hexagon, the project's name, the worktree's chip, the account's, "·", the title (a plain terminal's
     // folder), the split button, the status pill.
     const term = st === 'terminal';
-    $('project').textContent = i.project || 'chat';
+    $('project').textContent = i.project || tr('tabs.chat');
     const title = term ? i.cwd || '' : i.title || '';
     hudTitle.textContent = title;
     hudTitle.title = title;
@@ -499,7 +502,7 @@
     const s = i.stats;
     const brief = !term && !!i.chat;
     $('where').hidden = !term;
-    $('where').textContent = term ? `terminal in ${i.cwd || ''}` : '';
+    $('where').textContent = term ? tr('tabs.terminalIn', { cwd: i.cwd || '' }) : '';
     const ctx = $('ctx');
     ctx.hidden = !brief || perTab || !s;
     if (!ctx.hidden) {
@@ -517,7 +520,7 @@
     counts.hidden = !brief || perTab || !s;
     if (!counts.hidden) {
       const agents = Math.trunc(Number(i.agentsRunning) || 0);
-      counts.innerHTML = `<b>${esc(s.tools)}</b><i> tools · </i><b>${esc(s.web)}</b><i> web · </i><b${s.errors > 0 ? ' class="err"' : ''}>${esc(s.errors)}</b><i> err</i>` +
+      counts.innerHTML = `<b>${esc(s.tools)}</b><i> ${esc(tr('tabs.tools'))} · </i><b>${esc(s.web)}</b><i> ${esc(tr('tabs.web'))} · </i><b${s.errors > 0 ? ' class="err"' : ''}>${esc(s.errors)}</b><i> ${esc(tr('tabs.err'))}</i>` +
         (agents > 0 ? `<span class="ag"> · ⤷${agents}</span>` : '');
     }
     // The tool call it's on ("▸ Bash"), what it's doing (not in streamer mode: it can name a file or a command), how long.
@@ -531,7 +534,7 @@
       actionEl.title = i.streamer ? '' : [a.name, a.label].filter(Boolean).join(' ');
     }
     $('starting').hidden = term || !!i.chat || st !== 'starting';
-    $('starting').textContent = 'starting claude…';
+    $('starting').textContent = tr('tabs.startingClaude');
     const spark = brief && !split && Array.isArray(i.spark) ? i.spark.map(Number).filter(Number.isFinite) : [];
     sparkEl.hidden = !spark.length;
     if (spark.length) drawSpark(spark);
@@ -540,25 +543,25 @@
     const keys = h.keys || {};
     const copy = $('copy');
     copy.hidden = term || split;
-    tip(copy, `Copy the AI's last reply, all of it${keys.copyReply ? ` (${keys.copyReply})` : ''}`);
+    tip(copy, tr('tabs.copyReply') + (keys.copyReply ? ` (${keys.copyReply})` : ''));
     const env = $('env');
     const envOpen = !!(h.env && h.env.open), envDirty = !!(h.env && h.env.dirty);
     env.hidden = split && !envOpen;
     env.classList.toggle('on', envOpen);
     env.classList.toggle('dirty', envDirty);
     const ek = keys.envFiles ? ` (${keys.envFiles})` : '';
-    env.title = envOpen ? `Back to the terminal${ek}` : `The env files in this folder and the ones in it: open one to edit or copy from it${ek}.${envDirty ? ' It has changes not saved.' : ''}`;
-    env.setAttribute('aria-label', envDirty ? 'env files, unsaved changes' : 'env files');
+    env.title = envOpen ? tr('tabs.backToTerminal') + ek : tr('tabs.envFiles') + ek + '.' + (envDirty ? ' ' + tr('tabs.envUnsaved') : '');
+    env.setAttribute('aria-label', envDirty ? tr('tabs.envA11yDirty') : tr('tabs.envA11y'));
     const star = $('star');
     star.hidden = h.tabs >= 2 || split;
     star.classList.toggle('on', !!i.fav);
-    tip(star, i.fav ? 'Remove this chat from your favorites' : 'Add this chat to your favorites in the sidebar');
+    tip(star, i.fav ? tr('tabs.favorite.remove') : tr('tabs.favorite.add'));
     const pin = $('pin');
     pin.classList.toggle('on', !!h.pinned);
-    tip(pin, h.pinned ? 'Stop keeping this window above all other apps' : 'Keep this window above all other apps');
+    tip(pin, h.pinned ? tr('tabs.unpin') : tr('tabs.pin'));
     const end = $('end');
     end.hidden = h.tabs > 1 || split;
-    tip(end, term ? 'Close this terminal' : 'End this chat and stop the AI');
+    tip(end, term ? tr('tabs.closeTerminal') : tr('tabs.endChat'));
     tickHud();
     fitHud();
   }

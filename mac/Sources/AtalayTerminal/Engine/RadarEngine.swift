@@ -655,7 +655,7 @@ final class RadarEngine {
         let content = m["content"] as? [[String: Any]] ?? []
         if (rec["isApiErrorMessage"] as? Bool) == true || model == "<synthetic>" {
             let txt = clip(redact(content.compactMap { $0["text"] as? String }.joined(separator: " ")), 100)
-            emit(ev("sys", ts, S, A, ["l": txt.isEmpty ? "API error" : txt, "err": true]), today)
+            emit(ev("sys", ts, S, A, ["l": txt.isEmpty ? L("engine.event.apiError") : txt, "err": true]), today)
             // A 429 on the account's usage limit: the chat window offers to go on with another account, on a click.
             if A == nil, rec["error"] as? String == "rate_limit" { S.limitHitAt = max(S.limitHitAt, ts) }
             // A subagent that died on a quota or API error writes nothing more.
@@ -846,11 +846,11 @@ final class RadarEngine {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.isEmpty { return }
         if t.hasPrefix("[Request interrupted") {
-            emit(ev("sys", ts, S, nil, ["l": "interrupted by user", "err": true]), today)
+            emit(ev("sys", ts, S, nil, ["l": L("engine.event.interrupted"), "err": true]), today)
             return
         }
         if t.hasPrefix("<task-notification") {
-            emit(ev("sys", ts, S, nil, ["l": "background task reported back"]), today)
+            emit(ev("sys", ts, S, nil, ["l": L("engine.event.backgroundDone")]), today)
             return
         }
         if t.hasPrefix("<") || t.hasPrefix("Caveat:") {
@@ -951,7 +951,7 @@ final class RadarEngine {
             // Claude just replaced the running context with a summary: the old `ctx` from the last usage is stale (a
             // 180k/200k bar for a 5k context). Drop it to 0, and the next assistant usage writes the summary's size.
             if A == nil { S.ctx = 0 }
-            emit(ev("sys", ts, S, nil, ["l": "context compacted"]), today)
+            emit(ev("sys", ts, S, nil, ["l": L("engine.event.compacted")]), today)
         } else if rec["level"] as? String == "error" || subtype == "api_error" {
             emit(ev("sys", ts, S, nil, ["l": clip(redact((rec["content"] as? String) ?? subtype), 100), "err": true]), today)
         }
@@ -1414,7 +1414,7 @@ final class RadarEngine {
         let command = otherCommand(O)
         guard let open = O.turnOpen else { return ((O.tool != "Antigravity" && O.busy) || command != nil ? "busy" : "idle", nil) }
         if O.waitsForUser || O.agentWaiting != nil {
-            return ("waiting", "approval: " + ((O.waitsForUser ? O.call?.p : O.agentWaiting)?.l ?? "a step"))
+            return ("waiting", "approval: " + ((O.waitsForUser ? O.call?.p : O.agentWaiting)?.l ?? L("engine.pending.step")))
         }
         // A recorded Codex turn is authoritative. UI redraws, MCP servers and leftover shells must not
         // restart a completed turn, nor does low CPU prove that an active tool needs approval.
@@ -2486,7 +2486,7 @@ final class RadarEngine {
                     call = plan.calls.last.map { Self.agyTool($0, at: plan.ts) }
                 }
             }
-            if waits, waiting == nil { waiting = call ?? Pending(n: "Agent", c: "agent", l: "a step", t: now) }
+            if waits, waiting == nil { waiting = call ?? Pending(n: "Agent", c: "agent", l: L("engine.pending.step"), t: now) }
             let asked = O.agentRoles[id]
             let firstLine = (asked?.prompt.isEmpty == false ? asked!.prompt : log.prompt).split(whereSeparator: \.isNewline).first.map(String.init)
             let desc = [asked?.role, title, firstLine, agent].compactMap { $0 }.first { !$0.isEmpty } ?? "subagent"
@@ -2728,11 +2728,11 @@ final class RadarEngine {
     /// A Codex tool call as a pending tool: its shell command, the files it patches, or what it looks up on the web.
     private static func codexCall(name: String, p: [String: Any], at: Double) -> Pending {
         let input = (p["input"] as? String) ?? (p["arguments"] as? String) ?? ""
-        if name.contains("patch") { return Pending(n: "Edit", c: "edit", l: "apply patch", t: at) }
+        if name.contains("patch") { return Pending(n: "Edit", c: "edit", l: L("engine.pending.patch"), t: at) }
         if name.contains("web_search") {
             let action = p["action"] as? [String: Any] ?? [:]
             let what = [action["query"], action["url"]].compactMap { $0 as? String }.first { !$0.isEmpty }
-            return Pending(n: "WebSearch", c: "web", l: clip(what ?? "web search", 120), t: at)
+            return Pending(n: "WebSearch", c: "web", l: clip(what ?? L("engine.pending.webSearch"), 120), t: at)
         }
         // `tools.exec_command({"cmd":"…"})`, or the older shell call's {"command":["bash","-lc","…"]}.
         var command = ""

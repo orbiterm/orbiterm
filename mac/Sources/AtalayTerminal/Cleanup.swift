@@ -301,10 +301,10 @@ final class Cleanup {
             let seen = cpuState(key: "\(j.pid):\(j.started)", sub: j.sub, snap)
             var note: String?
             if let o = owner {
-                if o.status == "busy" { note = "\(o.aiName) is using it" }
+                if o.status == "busy" { note = L("cleanupNative.note.using", ["ai": o.aiName]) }
                 else if let ai = snap.infos[o.pid], let ci = snap.infos[j.pid],
                         abs(Double(ci.started) - Double(ai.started)) < 10_000_000, j.bytes >= 300 * Self.MiB {
-                    note = "\(o.aiName) may need it"
+                    note = L("cleanupNative.note.mayNeed", ["ai": o.aiName])
                 }
             }
             let quiet = max(0, now - seen.quietSince)
@@ -319,7 +319,7 @@ final class Cleanup {
             if let o = owner { json["chat"] = o.sid } else { json["terminal"] = true }
             if !j.ports.isEmpty { json["ports"] = j.ports.map { Int($0) } }
             if let note { json["note"] = note }
-            if d.compose { json["extra"] = "Its containers stop too" }
+            if d.compose { json["extra"] = L("cleanupNative.extra.containers") }
             out.append(ProgRow(id: "\(j.pid):\(j.started)", pid: j.pid, started: j.started, bytes: j.bytes, pre: pre, chat: owner?.sid, json: json))
         }
         for l in loose {
@@ -337,17 +337,17 @@ final class Cleanup {
                 json["name"] = Proc.name(l.pid) ?? item.name
                 json["burn"] = true
                 json["where"] = Self.burning(item.cpuTime, item.cpu)
-                json["folder"] = "no terminal"
+                json["folder"] = L("cleanupNative.folder.noTerminal")
                 if isLeft { json["folder"] = Streamer.on ? Streamer.project(cwd) : (cwd as NSString).lastPathComponent }
             } else {
                 let d = describe(l.sub, snap)
                 json["kind"] = d.kind
                 json["name"] = d.name
-                json["where"] = "Left running after its terminal closed"
+                json["where"] = L("cleanupNative.where.left")
                 json["folder"] = Streamer.on ? Streamer.project(cwd) : (cwd as NSString).lastPathComponent
-                if d.compose { json["extra"] = "Its containers stop too" }
+                if d.compose { json["extra"] = L("cleanupNative.extra.containers") }
             }
-            if isLeft, item != nil { json["where"] = "Left running after its terminal closed" }
+            if isLeft, item != nil { json["where"] = L("cleanupNative.where.left") }
             let ports = portsOf(l.sub, snap)
             if !ports.isEmpty { json["ports"] = ports.map { Int($0) } }
             out.append(ProgRow(id: json["id"] as? String ?? "", pid: l.pid, started: info.started, bytes: l.bytes, pre: isLeft, chat: nil, json: json))
@@ -371,23 +371,23 @@ final class Cleanup {
     private var manager: MainWindowController? { MainWindowController.shared }
 
     private static func burning(_ cpuTime: Double, _ cpu: Double) -> String {
-        if cpuTime >= 3600 { return "Using a full CPU core for \(duration(cpuTime))" }
-        return "Using \(Int(cpu.rounded()))% of a CPU core"
+        if cpuTime >= 3600 { return L("cleanupNative.burn.fullCore", ["duration": duration(cpuTime)]) }
+        return L("cleanupNative.burn.pct", ["pct": Int(cpu.rounded())])
     }
 
     private static func duration(_ seconds: Double) -> String {
         let h = seconds / 3600
-        if h >= 48 { return "\(Int((h / 24).rounded())) days" }
-        if h >= 24 { return "a day" }
-        if h >= 2 { return "\(Int(h.rounded())) hours" }
-        if h >= 1 { return "an hour" }
-        return "\(max(1, Int((seconds / 60).rounded()))) minutes"
+        if h >= 48 { return L("cleanupNative.duration.days", ["count": Int((h / 24).rounded())]) }
+        if h >= 24 { return L("cleanupNative.duration.aDay") }
+        if h >= 2 { return L("cleanupNative.duration.hours", ["count": Int(h.rounded())]) }
+        if h >= 1 { return L("cleanupNative.duration.anHour") }
+        return L("cleanupNative.duration.minutes", ["count": max(1, Int((seconds / 60).rounded()))])
     }
 
     /// The name an app has in Activity Monitor: the outermost `.app` the process runs from (Chrome's helpers are Google Chrome),
     /// else its own name.
     private static func appName(_ pid: Int32) -> String {
-        guard let path = Proc.path(pid) else { return Proc.name(pid) ?? "Other" }
+        guard let path = Proc.path(pid) else { return Proc.name(pid) ?? L("cleanupNative.name.other") }
         if let r = path.range(of: ".app/") {
             let app = String(path[..<r.lowerBound])
             return (app as NSString).lastPathComponent
@@ -471,12 +471,12 @@ final class Cleanup {
         if titles.contains(where: { $0.hasPrefix("next-server") }) || any({ $0.contains("next-server (v") })
             || lines.indices.contains(where: { lines[$0].contains("next/dist/bin/next") && hasToken($0, ["dev"]) })
             || any({ $0.contains("next-render-worker") }) {
-            d.name = "Next.js dev server"; d.kind = "server"; return d
+            d.name = L("cleanupNative.name.devServer", ["name": "Next.js"]); d.kind = "server"; return d
         }
         if let i = lines.firstIndex(where: { $0.contains("vitest") }) {
             let workers = count("vitest/dist/workers/forks.js")
             d.name = "Vitest"
-            if workers > 1 { d.name += ", \(workers) workers" }
+            if workers > 1 { d.name = L("cleanupNative.name.workers", ["name": d.name, "count": workers]) }
             let running = lines.indices.contains { lines[$0].contains("vitest") && hasToken($0, ["run", "--run"]) }
             _ = i
             if !running { d.name += ", watching"; d.watching = true }
@@ -486,16 +486,16 @@ final class Cleanup {
         if any({ $0.contains("jest-worker/build/workers/processchild.js") || $0.range(of: #"(^|[/ ])jest([ .]|$)"#, options: .regularExpression) != nil }) {
             let workers = count("jest-worker/build/workers/processchild.js")
             d.name = "Jest"
-            if workers > 1 { d.name += ", \(workers) workers" }
-            if lines.indices.contains(where: { hasToken($0, ["--watch", "--watchall"]) }) { d.name += ", watching"; d.watching = true }
+            if workers > 1 { d.name = L("cleanupNative.name.workers", ["name": d.name, "count": workers]) }
+            if lines.indices.contains(where: { hasToken($0, ["--watch", "--watchall"]) }) { d.name = L("cleanupNative.name.watching", ["name": d.name]); d.watching = true }
             d.kind = "test"
             return d
         }
         if procs.indices.contains(where: { i in tokens[i].contains { ($0 as NSString).lastPathComponent == "vite" } || lines[i].contains("/vite/bin/vite.js") }) {
-            d.name = "Vite dev server"; d.kind = "server"; return d
+            d.name = L("cleanupNative.name.devServer", ["name": "Vite"]); d.kind = "server"; return d
         }
         if any({ $0.contains("webpack serve") || $0.contains("webpack-dev-server") }) || lines.indices.contains(where: { lines[$0].contains("webpack") && hasToken($0, ["serve"]) }) {
-            d.name = "webpack dev server"; d.kind = "server"; return d
+            d.name = L("cleanupNative.name.devServer", ["name": "webpack"]); d.kind = "server"; return d
         }
         if any({ $0.contains("storybook") }) { d.name = "Storybook"; d.kind = "server"; return d }
         if any({ $0.contains("chrome-headless-shell") || $0.contains("google chrome for testing") || $0.contains("ms-playwright/") }) {
@@ -509,7 +509,7 @@ final class Cleanup {
             d.name = "docker compose"; d.compose = true; return d
         }
         let servers: [(String, String)] = [("uvicorn", "Uvicorn"), ("flask run", "Flask"), ("manage.py runserver", "Django"), ("rails s", "Rails"), ("php artisan serve", "Laravel")]
-        for (needle, label) in servers where any({ $0.contains(needle) }) { d.name = "\(label) server"; d.kind = "server"; return d }
+        for (needle, label) in servers where any({ $0.contains(needle) }) { d.name = L("cleanupNative.name.server", ["name": label]); d.kind = "server"; return d }
         // Otherwise the first process that isn't only a wrapper: a node script by its file name, else the program.
         let wrappers: Set<String> = ["zsh", "bash", "fish", "sh", "env", "npm", "npx", "pnpm", "yarn", "bun", "login", "caffeinate"]
         for (i, p) in procs.enumerated() where !wrappers.contains(p.name) && !p.name.isEmpty {
@@ -531,7 +531,7 @@ final class Cleanup {
             }
             return d
         }
-        d.name = procs.first?.name.isEmpty == false ? procs[0].name : "A program"
+        d.name = procs.first?.name.isEmpty == false ? procs[0].name : L("cleanupNative.name.aProgram")
         return d
     }
 
@@ -713,11 +713,11 @@ final class Cleanup {
             if pid == getpid() { continue }
             if let idx = scan.owner[pid] {
                 if let sids = chatSids[idx], !sids.isEmpty { for s in sids where !o.chats.contains(s) { o.chats.append(s) } }
-                else if o.blocker == nil { o.blocker = "A terminal is open in it" }
+                else if o.blocker == nil { o.blocker = L("cleanupNative.blocker.terminal") }
             } else if let b = byPid[pid] {
-                if o.blocker == nil { o.blocker = "\(WorktreeNudge.name(b)) is open in it" }
+                if o.blocker == nil { o.blocker = L("cleanupNative.blocker.ai", ["name": WorktreeNudge.name(b)]) }
             } else if o.blocker == nil {
-                o.blocker = "\(Proc.name(pid) ?? "A program") is running in it"
+                o.blocker = L("cleanupNative.blocker.program", ["name": Proc.name(pid) ?? L("cleanupNative.name.aProgram")])
             }
         }
         // A live AI whose own folder is in it holds it too, wherever its process was started from (`codex --cd <worktree>`).
@@ -727,7 +727,7 @@ final class Cleanup {
             if let pid = b.pid, let idx = scan.owner[pid], let sids = chatSids[idx], !sids.isEmpty {
                 for s in sids where !o.chats.contains(s) { o.chats.append(s) }
             } else if o.blocker == nil {
-                o.blocker = "\(WorktreeNudge.name(b)) is open in it"
+                o.blocker = L("cleanupNative.blocker.ai", ["name": WorktreeNudge.name(b)])
             }
         }
         return o
@@ -752,9 +752,9 @@ final class Cleanup {
             var j: [String: Any] = ["id": w.top, "branch": shownBranch, "repo": repo]
             if let l = wtLast[w.top], l > 0 { j["lastMs"] = nowMs() - l }
             if let s = wtSize[w.top] { j["size"] = s.bytes } else if !w.prunable { measuring = true }
-            if w.locked { j["state"] = "locked"; j["st"] = "Git has it locked"; rows.append(j); continue }
+            if w.locked { j["state"] = "locked"; j["st"] = L("cleanupNative.wt.locked"); rows.append(j); continue }
             if w.prunable {
-                j["state"] = "gone"; j["st"] = "Its folder is already gone"; j["pre"] = true
+                j["state"] = "gone"; j["st"] = L("cleanupNative.wt.gone"); j["pre"] = true
                 rows.append(j); continue
             }
             let o = owners(of: w.top, cwds: cwds, scan: sc, chatSids: sidsByRoot)
@@ -763,7 +763,7 @@ final class Cleanup {
                 rows.append(j); continue
             }
             if !o.chats.isEmpty { j["users"] = o.chats }
-            guard let p = wtProof[w.top]?.proof else { j["state"] = "checking"; j["st"] = "Checking\u{2026}"; rows.append(j); continue }
+            guard let p = wtProof[w.top]?.proof else { j["state"] = "checking"; j["st"] = L("cleanupNative.wt.checking"); rows.append(j); continue }
             if p.unknown {
                 j["state"] = "unknown"; j["st"] = p.text
             } else if !o.chats.isEmpty {
@@ -886,12 +886,12 @@ final class Cleanup {
                 return out
             }
             for (id, pid, started, r, bytes) in results {
-                let name = names[id] ?? "program"
+                let name = names[id] ?? L("cleanupNative.name.program")
                 switch r {
                 case .stopped: ok += 1; freed += bytes; self.step(id, "program", "done", freed: bytes)
                     Self.log(["stop", "program", "\"\(name)\"", "pid=\(pid) started=\(Self.stamp(started))", "ok", "freed=\(Self.gib(bytes))"])
                 case .gone: self.step(id, "program", "gone"); Self.log(["stop", "program", "\"\(name)\"", "pid=\(pid)", "already gone"])
-                case .failed: bad += 1; self.step(id, "program", "bad", text: "\(name) didn't stop. Try again in a moment.")
+                case .failed: bad += 1; self.step(id, "program", "bad", text: L("cleanupNative.step.stopFail", ["name": name]))
                     Self.log(["stop", "program", "\"\(name)\"", "pid=\(pid) started=\(Self.stamp(started))", "fail", "still running"])
                 }
             }
@@ -901,12 +901,12 @@ final class Cleanup {
             for sid in sids {
                 guard let row = current.first(where: { $0.sid == sid }) else { self.step(sid, "chat", "gone"); continue }
                 guard let b = self.manager?.cleanupBrief(sid), b.status == "idle", b.pid == row.pid else {
-                    self.step(sid, "chat", "skip", text: "\(row.json["title"] as? String ?? row.title) started working, so it was left alone.")
+                    self.step(sid, "chat", "skip", text: L("cleanupNative.step.startedWorking", ["title": row.json["title"] as? String ?? row.title]))
                     Self.log(["end", "chat", row.ai, "\"\(row.title)\"", "sid=\(sid)", "skipped", "not idle any more"])
                     continue
                 }
                 if row.json["blocker"] != nil {
-                    self.step(sid, "chat", "skip", text: "\(row.json["title"] as? String ?? row.title) was left alone: \((row.json["blocker"] as? String ?? "").lowercased()).")
+                    self.step(sid, "chat", "skip", text: L("cleanupNative.step.leftAlone", ["title": row.json["title"] as? String ?? row.title, "why": (row.json["blocker"] as? String ?? "").lowercased(with: I18n.locale)]))
                     Self.log(["end", "chat", row.ai, "\"\(row.title)\"", "sid=\(sid)", "skipped", "would end more than listed"])
                     continue
                 }
@@ -915,7 +915,7 @@ final class Cleanup {
                 self.step(sid, "chat", "now")
                 if self.manager?.cleanupEnd(sid) == true { ending.append((row, bytes, root.pid, root.started)) } else {
                     bad += 1
-                    self.step(sid, "chat", "bad", text: "\(row.aiName) didn't stop. Try again in a moment.")
+                    self.step(sid, "chat", "bad", text: L("cleanupNative.step.stopFail", ["name": row.aiName]))
                     Self.log(["end", "chat", row.ai, "\"\(row.title)\"", "sid=\(sid)", "fail", "no window to end it"])
                 }
             }
@@ -933,7 +933,7 @@ final class Cleanup {
             }
             for p in pending {
                 bad += 1
-                self.step(p.row.sid, "chat", "bad", text: "\(p.row.aiName) didn't stop. Try again in a moment.")
+                self.step(p.row.sid, "chat", "bad", text: L("cleanupNative.step.stopFail", ["name": p.row.aiName]))
                 Self.log(["end", "chat", p.row.ai, "\"\(p.row.title)\"", "sid=\(p.row.sid)", "pid=\(p.row.pid)", "fail", "still running after 8s"])
             }
             // C: worktrees, one by one (git's locks), each looked at again right before.
@@ -952,8 +952,8 @@ final class Cleanup {
                 for c in self.chats { if let idx = sc.owner[c.pid] { sids[idx, default: []].append(c.sid) } }
                 let o = self.owners(of: top, cwds: cwds, scan: sc, chatSids: sids)
                 if !o.chats.isEmpty || o.blocker != nil {
-                    let why = o.blocker ?? "a chat is open in it"
-                    self.step(top, "worktree", "use", text: "\(shown) is in use again (\(why)), so it was left alone.")
+                    let why = o.blocker ?? L("cleanupNative.blocker.chat")
+                    self.step(top, "worktree", "use", text: L("cleanupNative.step.inUse", ["shown": shown, "why": why]))
                     Self.log(["trash", "worktree", name, top, "skipped", "in use: \(why)"])
                     continue
                 }
@@ -967,10 +967,10 @@ final class Cleanup {
                     Self.log(["trash", "worktree", name, top.replacingOccurrences(of: HOME, with: "~"), "branch=\(w.branch)@\(sha) kept", "ok", "size=\(Self.gb(size))"])
                 } else {
                     bad += 1
-                    let title = r["title"] as? String ?? "Couldn't move"
+                    let title = r["title"] as? String ?? L("cleanupNative.step.couldntMove")
                     let text = r["text"] as? String ?? ""
                     // Git's sentences name the real branch and folder: in streamer mode only the plain verdict is shown.
-                    self.step(top, "worktree", "bad", text: Streamer.on ? "Couldn\u{2019}t move" : [title, text].filter { !$0.isEmpty }.joined(separator: " "))
+                    self.step(top, "worktree", "bad", text: Streamer.on ? L("cleanupNative.step.couldntMove") : [title, text].filter { !$0.isEmpty }.joined(separator: " "))
                     Self.log(["trash", "worktree", name, top.replacingOccurrences(of: HOME, with: "~"), "fail", title])
                 }
                 self.wtList.removeAll { $0.top == top && r["ok"] != nil }

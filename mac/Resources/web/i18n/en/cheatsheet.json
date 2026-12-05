@@ -1,0 +1,23 @@
+{
+  "group.chats": "Chats",
+  "group.editor": "Editor",
+  "group.tabs": "Tabs and panes",
+  "group.terminal": "Terminal",
+  "group.view": "View",
+  "fixed.tab19": "Tab 1 to 9 of the window",
+  "fixed.tabNext": "Next and previous tab",
+  "fixed.rewind": "Rewind a chat (Claude Code, Antigravity)",
+  "ring.mouse.ctrl": "Ctrl + middle click",
+  "ring.mouse.plain": "middle click",
+  "ring.fingers": "{n}-finger click",
+  "sendEsc": "Send Esc to the terminal",
+  "or": "or",
+  "none": "none",
+  "close": "Close",
+  "title": "KEYBOARD SHORTCUTS",
+  "filter.placeholder": "type to filter",
+  "filter.label": "Filter shortcuts",
+  "foot.esc": "esc to close",
+  "change": "Change shortcuts…",
+  "nomatch": "no shortcut has “{q}”"
+}

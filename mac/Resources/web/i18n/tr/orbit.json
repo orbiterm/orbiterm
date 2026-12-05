@@ -1,0 +1,21 @@
+{
+  "callsToday": "bugün {n} çağrı",
+  "toolsMin": "ARAÇ / DK",
+  "okCache": "başarı %{ok} · önbellek %{cache}",
+  "idle": "boşta · {n}dk",
+  "subagent": "alt ajan",
+  "live": "● {n} canlı",
+  "term.left": "çalışır durumda bırakıldı · {dir}",
+  "term.idle": "boşta shell",
+  "cpu": "%{n} cpu",
+  "cpu.warn": "⚠ {name}",
+  "runaway.tip": "kimse görmeden bir çekirdeği yakıyor · sonlandırmak için tıkla",
+  "cine.tag": "◉ sinematik · devralmak için fareyi oynat",
+  "cine.on": "Sen yokken sinematik kamera (5 dk): açık · kapatmak için tıkla",
+  "cine.off": "Sinematik kamera: kapalı · açmak için tıkla",
+  "spawn": "◆ başlattı · {what}",
+  "failed": "✗ başarısız",
+  "out": "+{out} çıktı · {usd}",
+  "dismiss": "Kapat",
+  "parked": "{n} beklemede"
+}

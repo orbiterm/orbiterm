@@ -533,7 +533,7 @@
 #activity .vs-ab.vs-ab-foot::before { content: ""; position: absolute; inset: -1px; border-radius: inherit; box-shadow: 0 0 20px rgba(var(--accent-rgb), 0.6); opacity: 0; animation: fbk-beacon 3s ease-in-out infinite; pointer-events: none; }
 #activity .vs-ab.vs-ab-foot:hover::before { animation: none; }
 #activity .vs-ab.vs-ab-foot .vs-ci { color: var(--accent); font-size: 20px; }
-#activity .vs-ab.vs-ab-foot::after { content: "feedback"; position: absolute; top: calc(100% + 4px); left: 50%; color: var(--accent-soft); font: 700 8px/1 var(--font); letter-spacing: 0.04em; white-space: nowrap; transform: translateX(-50%); pointer-events: none; }
+#activity .vs-ab.vs-ab-foot::after { content: attr(data-fb); position: absolute; top: calc(100% + 4px); left: 50%; color: var(--accent-soft); font: 700 8px/1 var(--font); letter-spacing: 0.04em; white-space: nowrap; transform: translateX(-50%); pointer-events: none; }
 #activity .vs-ab.vs-ab-foot:hover { background: var(--accent); box-shadow: 0 0 22px rgba(var(--accent-rgb), 0.75); }
 #activity .vs-ab.vs-ab-foot:hover .vs-ci { color: var(--ink); }
 @keyframes fbk-beacon { 50% { opacity: 1; } }

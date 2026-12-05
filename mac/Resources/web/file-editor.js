@@ -16,6 +16,8 @@ window.FileEditor = (() => {
   const WIN = window.__platform === 'win32';
   const SEP = WIN ? '\\' : '/';
   const KEY = { save: WIN ? 'Ctrl+S' : '⌘S', preview: WIN ? 'Ctrl+Shift+V' : '⇧⌘V' };
+  // `t` is a tab in most functions here, so the translator goes by `tr`.
+  const tr = (key, params) => window.t(key, params);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const files = (type, q = {}) =>
     window.webkit.messageHandlers.files.postMessage({ type, ...q }).catch((e) => ({ error: String((e && e.message) || e) }));
@@ -315,7 +317,7 @@ window.FileEditor = (() => {
   function newFile(text = '', n = 0) {
     const used = new Set(tabs.filter((t) => t.untitled).map((t) => t.n));
     if (!n) for (n = 1; used.has(n); n++);
-    const t = { id: `f${++seq}`, path: null, name: `Untitled-${n}`, untitled: true, n, scope: null, md: false, mode: 'code', text0: text };
+    const t = { id: `f${++seq}`, path: null, name: tr('editor.untitled', { n }), untitled: true, n, scope: null, md: false, mode: 'code', text0: text };
     tabs.push(t);
     notify(true);
     return t.id;
@@ -449,7 +451,7 @@ window.FileEditor = (() => {
     await model(t);
     const r = await files('saveAs', { name: `${t.name}.txt`, text: t.model.getValue() });
     if (r.cancelled) return false;
-    if (r.error || !r.path) return say(`Couldn't save ${t.name}: ${r.error || 'no file'}`), false;
+    if (r.error || !r.path) return say(tr('editor.saveFailed', { name: t.name, error: r.error || tr('editor.noFile') })), false;
     Object.assign(t, { untitled: false, n: 0, path: r.path, name: name(r.path), mtime: r.mtime, app: r.app, bom: false });
     t.scope = scopeOf(r.path);
     t.md = t.scope === 'text.html.markdown';
@@ -523,7 +525,7 @@ window.FileEditor = (() => {
     const t = byId(id);
     if (!t) return true;
     if (t.untitled && dirty(t)) {
-      const i = await ask(`Do you want to save the changes you made to ${t.name}?`, "Your changes will be lost if you don't save them.", ['Save', "Don't Save"]);
+      const i = await ask(tr('editor.saveAsk.title', { name: t.name }), tr('editor.saveAsk.detail'), [tr('editor.save'), tr('editor.dontSave')]);
       if (i < 0 || (i === 0 && !(await saveAs(t)))) return false;
     } else if (!t.untitled) {
       await save(t);
@@ -593,7 +595,7 @@ window.FileEditor = (() => {
     marked ||= new window.MonacoExtras.Marked({ gfm: true });
     const scroll = keepScroll ? previewEl.scrollTop : t.scroll || 0;
     const text = t.model.getValue();
-    const body = text.trim() ? window.MonacoExtras.purify.sanitize(marked.parse(text)) : '<p class="fe-empty">This file is empty.</p>';
+    const body = text.trim() ? window.MonacoExtras.purify.sanitize(marked.parse(text)) : `<p class="fe-empty">${esc(tr('editor.empty'))}</p>`;
     previewEl.innerHTML = `<div class="fe-md">${body}</div>`;
     // GitHub's anchors on the headings, for the links to them.
     const seen = {};
@@ -641,9 +643,9 @@ window.FileEditor = (() => {
     bannerEl.hidden = !(t && (t.conflict || t.error));
     if (bannerEl.hidden) return;
     bannerEl.innerHTML = t.conflict
-      ? `<span>${esc(t.name)} changed on disk while it had unsaved changes.</span>` +
-        '<button type="button" data-fe="take-disk">Use the file on disk</button><button type="button" data-fe="keep-mine">Keep my changes</button>'
-      : `<span>Couldn't save ${esc(t.name)}: ${esc(t.error)}</span><button type="button" data-fe="retry">Try again</button>`;
+      ? `<span>${esc(tr('editor.conflict', { name: t.name }))}</span>` +
+        `<button type="button" data-fe="take-disk">${esc(tr('editor.useDisk'))}</button><button type="button" data-fe="keep-mine">${esc(tr('editor.keepMine'))}</button>`
+      : `<span>${esc(tr('editor.saveFailed', { name: t.name, error: t.error }))}</span><button type="button" data-fe="retry">${esc(tr('common.retry'))}</button>`;
   }
   bannerEl.addEventListener('click', (e) => {
     const a = e.target.closest('[data-fe]')?.dataset.fe, t = cur();
@@ -675,13 +677,13 @@ window.FileEditor = (() => {
     const out = [];
     if (t.md) {
       out.push(t.mode === 'preview'
-        ? { act: 'mode', icon: 'edit', title: `Edit the Markdown (${KEY.preview})`, label: 'Edit' }
-        : { act: 'mode', icon: 'open-preview', title: `Open Preview (${KEY.preview})`, label: 'Preview' });
+        ? { act: 'mode', icon: 'edit', title: tr('editor.edit.title', { key: KEY.preview }), label: tr('common.edit') }
+        : { act: 'mode', icon: 'open-preview', title: tr('editor.preview.title', { key: KEY.preview }), label: tr('editor.preview') });
     }
-    if (t.untitled) out.push({ act: 'save', icon: 'save', title: `Save As… (${KEY.save})` });
+    if (t.untitled) out.push({ act: 'save', icon: 'save', title: tr('editor.saveAs.title', { key: KEY.save }) });
     else {
-      out.push({ act: 'external', icon: 'go-to-file', title: `Open in ${t.app || 'its app'}` });
-      out.push({ act: 'reveal', icon: 'folder-opened', title: WIN ? 'Reveal in File Explorer' : 'Reveal in Finder' });
+      out.push({ act: 'external', icon: 'go-to-file', title: tr('editor.openIn', { app: t.app || tr('editor.itsApp') }) });
+      out.push({ act: 'reveal', icon: 'folder-opened', title: tr(WIN ? 'editor.reveal.win' : 'editor.reveal.mac') });
     }
     return out;
   }
@@ -717,7 +719,7 @@ window.FileEditor = (() => {
       preview: t.mode === 'preview',
       encoding: t.bom ? 'UTF-8 with BOM' : 'UTF-8',
       eol: t.model.getEOL() === '\r\n' ? 'CRLF' : 'LF',
-      language: t.scope ? TM().label(t.path) : 'Plain Text',
+      language: t.scope ? TM().label(t.path) : tr('editor.plainText'),
     };
     if (t.mode === 'code' && editor.getModel() === t.model) {
       const pos = editor.getPosition() || { lineNumber: 1, column: 1 };
@@ -727,7 +729,7 @@ window.FileEditor = (() => {
         line: pos.lineNumber,
         col: pos.column,
         selected: sel && !sel.isEmpty() ? t.model.getValueInRange(sel).length : 0,
-        indent: o.insertSpaces ? `Spaces: ${o.indentSize}` : `Tab Size: ${o.tabSize}`,
+        indent: o.insertSpaces ? tr('editor.indent.spaces', { n: o.indentSize }) : tr('editor.indent.tab', { n: o.tabSize }),
       });
     }
     return out;

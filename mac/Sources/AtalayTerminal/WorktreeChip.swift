@@ -49,31 +49,31 @@ struct ChecksMark: View {
 extension WorktreeStatus {
     /// The chip's tooltip (spec 11).
     func chipTip(deleted: Bool) -> String {
-        if deleted { return "This worktree was deleted. Its folder is in the Trash." }
+        if deleted { return L("wtship.chip.tip.deleted.mac") }
         switch phase {
-        case "gone": return "The folder of \(branch) is gone."
-        case "merged": return "\(branch) is merged into \(base)"
-        case "nothing", "detached": return "\(branch) has no changes yet. Made from \(base)."
+        case "gone": return L("wtship.chip.tip.gone", ["branch": branch])
+        case "merged": return L("wtship.chip.tip.merged", ["branch": branch, "base": base])
+        case "nothing", "detached": return L("wtship.chip.tip.nothing", ["branch": branch, "base": base])
         case "pr":
             let c = pr?.checks.kind ?? "none"
             let n = pr?.checks.passed.count ?? 0
-            let tail = c == "run" ? " · checks running" : c == "pass" ? " · \(n) check\(n == 1 ? "" : "s") passed" : c == "fail" ? " · \(pr?.checks.failed.count ?? 1) check failed" : ""
-            return "Show \(branch)'s changes · PR #\(pr?.number ?? 0) into \(base)\(tail)"
+            let tail = c == "run" ? L("wtship.chip.tip.checksRunning") : c == "pass" ? L("wtship.chip.tip.checksPassed", ["count": n]) : c == "fail" ? L("wtship.chip.tip.checksFailed", ["count": pr?.checks.failed.count ?? 1]) : ""
+            return L("wtship.chip.tip.pr", ["branch": branch, "number": pr?.number ?? 0, "base": base, "tail": tail])
         default:
-            let commits = "\(ahead) commit\(ahead == 1 ? "" : "s")"
-            let loose = dirty > 0 ? ", \(dirty) file\(dirty == 1 ? "" : "s") not committed" : ""
-            return "Show \(branch)'s changes · \(commits)\(loose) · +\(add) \u{2212}\(del) since \(base)"
+            let commits = L("wtship.chip.commits", ["count": ahead])
+            let loose = dirty > 0 ? ", " + L("wtship.chip.loose", ["files": L("wtship.chip.files", ["count": dirty])]) : ""
+            return L("wtship.chip.tip.work", ["branch": branch, "commits": commits, "loose": loose, "add": add, "del": del, "base": base])
         }
     }
 
     /// What VoiceOver reads for the chip (spec 16).
     func chipLabel(deleted: Bool) -> String {
-        if deleted { return "\(branch) worktree, deleted." }
-        var s = "\(branch) worktree."
+        if deleted { return L("wtship.chip.label.deleted", ["branch": branch]) }
+        var s = L("wtship.chip.label.base", ["branch": branch])
         switch phase {
-        case "work": s += " \(ahead) commit\(ahead == 1 ? "" : "s") and \(dirty) file\(dirty == 1 ? "" : "s") not committed. \(add) lines added, \(del) removed. Show changes."
-        case "pr": s += " Pull request \(pr?.number ?? 0). Show changes."
-        case "merged": s += " Merged."
+        case "work": s += " " + L("wtship.chip.label.work", ["commits": L("wtship.chip.commits", ["count": ahead]), "files": L("wtship.chip.files", ["count": dirty]), "add": add, "del": del])
+        case "pr": s += " " + L("wtship.chip.label.pr", ["number": pr?.number ?? 0])
+        case "merged": s += " " + L("wtship.chip.label.merged")
         default: break
         }
         return s
@@ -100,7 +100,7 @@ struct WorktreeChipView: View {
         Button(action: { if clickable { action() } }) {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.triangle.branch").font(.system(size: 9)).foregroundColor(dim ? Theme.cDim : soft)
-                if wide { Text("worktree \u{00B7}").fontWeight(.regular).foregroundColor(tx3) }
+                if wide { Text(L("wtship.chip.worktree") + " \u{00B7}").fontWeight(.regular).foregroundColor(tx3) }
                 Text(branch).fontWeight(.semibold).foregroundColor(dim ? Theme.cDim : soft).lineLimit(1)
                 tail(phase: phase, soft: soft)
             }
@@ -116,7 +116,7 @@ struct WorktreeChipView: View {
         .onHover { hover = $0 }
         // Streamer mode: nothing real in a tooltip or for VoiceOver.
         .help(streamer ? "" : st?.chipTip(deleted: deleted) ?? "")
-        .accessibilityLabel(streamer ? "\(branch) worktree" : st?.chipLabel(deleted: deleted) ?? "\(branch) worktree")
+        .accessibilityLabel(streamer ? L("wtship.chip.name", ["branch": branch]) : st?.chipLabel(deleted: deleted) ?? L("wtship.chip.name", ["branch": branch]))
         .accessibilityAddTraits(clickable ? .isButton : [])
     }
 
@@ -126,14 +126,14 @@ struct WorktreeChipView: View {
         let numbers = !compact
         if deleted {
             sep.opacity(0.6)
-            Text("deleted").foregroundColor(Theme.cDim)
+            Text(L("wtship.chip.deleted")).foregroundColor(Theme.cDim)
         } else if phase == "gone" {
             sep.opacity(0.6)
-            Text("folder gone").foregroundColor(Theme.cDim)
+            Text(L("wtship.chip.folderGone")).foregroundColor(Theme.cDim)
         } else if phase == "work", let st {
             if st.pr?.state == "CLOSED", let pr = st.pr {
                 sep
-                Text("#\(pr.number) closed").fontWeight(.semibold).foregroundColor(ThemeStore.shared.swiftUI("--txt2"))
+                Text(L("wtship.chip.closed", ["number": pr.number])).fontWeight(.semibold).foregroundColor(ThemeStore.shared.swiftUI("--txt2"))
             } else if numbers {
                 sep
                 Text("+\(st.add)").foregroundColor(soft)
@@ -142,13 +142,13 @@ struct WorktreeChipView: View {
         } else if phase == "pr", let pr = st?.pr {
             sep
             HStack(spacing: 4) {
-                Text("#\(pr.number)\(pr.draft ? " draft" : "")").fontWeight(.semibold).foregroundColor(ThemeStore.shared.swiftUI("--txt2"))
+                Text(pr.draft ? L("wtship.chip.draft", ["number": pr.number]) : "#\(pr.number)").fontWeight(.semibold).foregroundColor(ThemeStore.shared.swiftUI("--txt2"))
                 if !pr.draft { ChecksMark(kind: pr.checks.kind) }
             }
         } else if phase == "merged" {
             sep
             HStack(spacing: 4) {
-                Text("merged").fontWeight(.semibold).foregroundColor(ThemeStore.shared.swiftUI("--txt2"))
+                Text(L("wtship.chip.merged")).fontWeight(.semibold).foregroundColor(ThemeStore.shared.swiftUI("--txt2"))
                 ChecksMark(kind: "pass")
             }
         }
@@ -205,8 +205,8 @@ struct WorktreeShipButton: View {
             }
             .buttonStyle(.plain)
             .onHover { hoverMore = $0 }
-            .help("More for this worktree")
-            .accessibilityLabel(streamer ? "More actions for this worktree" : "More actions for the \(st.branch) worktree")
+            .help(L("wtship.chip.more.tip"))
+            .accessibilityLabel(streamer ? L("wtship.chip.more.label") : L("wtship.chip.more.labelBranch", ["branch": st.branch]))
         }
         .frame(height: 24)
         .clipShape(RoundedRectangle(cornerRadius: 6))

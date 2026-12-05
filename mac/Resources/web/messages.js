@@ -17,7 +17,7 @@ window.Messages = (() => {
   const NOTICES = ROLE === 'notices', CHAT = ROLE === 'chat';
   const post = (msg) => window.webkit.messageHandlers.messages.postMessage(msg);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-  const time = (at) => new Date(at).toTimeString().slice(0, 5);
+  const time = (at) => I18N.fmtDate(new Date(at), { hour: '2-digit', minute: '2-digit' });
   // A friend's level shows next to their name (from the friends list; live events carry only the name).
   const who = (p) => {
     if (!p) return '';
@@ -30,6 +30,8 @@ window.Messages = (() => {
   // The nudge (nudge.ts): its mark, a chat bubble with two buzz lines, and Reduce Motion (the page's CSS and the native shake
   // both follow the system's setting; nothing moves, only the sound, the line and the card come).
   const GLYPH = '<svg class="ndg-g" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.6h6a1.6 1.6 0 0 1 1.6 1.6v4.2A1.6 1.6 0 0 1 11 11H8.2L6 12.8V11H5a1.6 1.6 0 0 1-1.6-1.6V5.2A1.6 1.6 0 0 1 5 3.6z"/><path d="M1.6 5.8c-.6 1-.6 2.6 0 3.6M14.4 5.8c.6 1 .6 2.6 0 3.6"/></svg>';
+  const EXPAND_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.75h3.75v3.75M13.25 2.75 9 7M6.5 13.25H2.75V9.5M2.75 13.25 7 9"/></svg>';
+  const expandBtn = () => `<button class="mb-x mb-expand" data-act="open" aria-label="${esc(t('messages.openChat'))}" title="${esc(t('messages.openChat'))}">${EXPAND_SVG}</button>`;
   const reducedMotion = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
   const STRIP_MS = 6000; // a strip (the daily bonus, a friend online) goes sooner
   const NOTE_MS = 30_000; // a notification from the developer stays longer: it's rare, and it's for reading
@@ -160,95 +162,95 @@ window.Messages = (() => {
     const head = (tag, person, at, expand) =>
       `<div class="mb-head"><span class="mb-tag">${tag}</span><span class="mb-who">${who(person)}</span>` +
       `<span class="mb-time">${at ? time(at) : ''}</span>` +
-      `${expand ? '<button class="mb-x mb-expand" data-act="open" aria-label="Open the chat" title="Open the chat"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.75h3.75v3.75M13.25 2.75 9 7M6.5 13.25H2.75V9.5M2.75 13.25 7 9"/></svg></button>' : ''}` +
-      `<button class="mb-x" data-act="close" title="Close">×</button></div>`;
+      `${expand ? expandBtn() : ''}` +
+      `<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}">×</button></div>`;
     let body;
     if (p.kind === 'message') {
-      body = head('INCOMING', p.from, p.at, true) + `<div class="mb-text" data-act="open" title="Open the chat">${esc(p.body)}</div>` + inputHTML('reply…', '⏎');
+      body = head(t('messages.incoming'), p.from, p.at, true) + `<div class="mb-text" data-act="open" title="${esc(t('messages.openChat'))}">${esc(p.body)}</div>` + inputHTML(t('messages.reply.placeholder'), '⏎');
     } else if (p.kind === 'request') {
       body =
-        head('FRIEND REQUEST', p.request.from, p.request.at) +
-        `<div class="mb-text"><em>${esc(Social.handle(p.request.from))}</em> wants to be your friend</div>` +
-        `<div class="mb-actions"><button class="go" data-act="accept">accept</button><button data-act="decline">decline</button></div>`;
+        head(t('messages.request.tag'), p.request.from, p.request.at) +
+        `<div class="mb-text">${I18N.html('messages.request.text', { name: Social.handle(p.request.from) })}</div>` +
+        `<div class="mb-actions"><button class="go" data-act="accept">${esc(t('messages.accept'))}</button><button data-act="decline">${esc(t('messages.decline'))}</button></div>`;
     } else if (p.kind === 'noteInvite') {
       // A friend shared a note with you: open it (this accepts) or decline.
       const n = p.note;
       body =
-        head('SHARED NOTE', n.owner, p.at) +
-        `<div class="mb-text"><em>${esc(Social.handle(n.owner))}</em> wants to write “${esc(n.title || 'a note')}” with you</div>` +
-        `<div class="mb-actions"><button class="go" data-act="noteOpen">accept</button><button data-act="noteDecline">decline</button></div>`;
+        head(t('messages.noteInvite.tag'), n.owner, p.at) +
+        `<div class="mb-text">${I18N.html('messages.noteInvite.text', { name: Social.handle(n.owner), title: n.title || t('messages.noteInvite.fallback') })}</div>` +
+        `<div class="mb-actions"><button class="go" data-act="noteOpen">${esc(t('messages.accept'))}</button><button data-act="noteDecline">${esc(t('messages.decline'))}</button></div>`;
     } else if (p.kind === 'nudge') {
       return nudgeHTML(p);
     } else if (p.kind === 'fired') {
       return firedHTML();
     } else if (p.kind === 'update') {
       return (
-        `<div class="mb peek update in" data-act="update" title="See what's new"><div class="mb-border"></div>` +
-        `<div class="mb-head"><span class="mb-tag">UPDATE</span><span class="mb-who"><span>Version ${esc(p.version)} is out</span>` +
-        `<small>see what's new ›</small></span></div></div>`
+        `<div class="mb peek update in" data-act="update" title="${esc(t('messages.update.title'))}"><div class="mb-border"></div>` +
+        `<div class="mb-head"><span class="mb-tag">${esc(t('messages.update.tag'))}</span><span class="mb-who"><span>${esc(t('messages.update.out', { version: p.version }))}</span>` +
+        `<small>${esc(t('messages.update.see'))}</small></span></div></div>`
       );
     } else if (p.kind === 'updated') {
       // The app updated itself since it last ran (maybe while you were away): what's new in it, the top changes a short
       // line each (whatsnew.js). It stays until it's closed; a click shows all of it on the dashboard.
       const news = (p.lines || []).map((l) => `<li>${esc(l)}</li>`).join('');
       return (
-        `<div class="mb peek update updated in" data-act="whatsnew" title="See what's new"><div class="mb-border"></div>` +
-        `<div class="mb-head"><span class="mb-tag">UPDATED</span><span class="mb-who"><span>You're on version ${esc(p.version)}</span></span>` +
-        `<button class="mb-x" data-act="close" title="Close">×</button></div>` +
+        `<div class="mb peek update updated in" data-act="whatsnew" title="${esc(t('messages.update.title'))}"><div class="mb-border"></div>` +
+        `<div class="mb-head"><span class="mb-tag">${esc(t('messages.updated.tag'))}</span><span class="mb-who"><span>${esc(t('messages.updated.on', { version: p.version }))}</span></span>` +
+        `<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}">×</button></div>` +
         `${news ? `<ul class="mb-news">${news}</ul>` : ''}` +
-        `<div class="mb-foot"><small>updated by itself · your chats kept running</small><span>see what's new ›</span></div></div>`
+        `<div class="mb-foot"><small>${esc(t('messages.updated.foot'))}</small><span>${esc(t('messages.update.see'))}</span></div></div>`
       );
     } else if (p.kind === 'note') {
       // A notification from the developer (the admin page): a click opens the notifications on the dashboard.
       return (
-        `<div class="mb peek note in" data-act="notes" title="See your notifications"><div class="mb-border"></div>` +
-        `<div class="mb-head"><span class="mb-tag">NOTICE</span><span class="mb-who"><span>${esc(p.title)}</span>` +
-        `<small>${p.body ? esc(p.body.length > 110 ? `${p.body.slice(0, 110)}…` : p.body) : 'from the developer ›'}</small></span></div></div>`
+        `<div class="mb peek note in" data-act="notes" title="${esc(t('messages.note.title'))}"><div class="mb-border"></div>` +
+        `<div class="mb-head"><span class="mb-tag">${esc(t('messages.note.tag'))}</span><span class="mb-who"><span>${esc(p.title)}</span>` +
+        `<small>${p.body ? esc(p.body.length > 110 ? `${p.body.slice(0, 110)}…` : p.body) : esc(t('messages.note.from'))}</small></span></div></div>`
       );
     } else if (p.kind === 'xp') {
       return (
-        `<div class="mb peek xp in" data-act="profile" title="See your profile"><div class="mb-border"></div>` +
-        `<div class="mb-head"><span class="mb-tag">+${p.gained} XP</span><span class="mb-who"><span>Daily bonus</span>` +
-        `<small>welcome back${p.level ? ` · level ${p.level}` : ''}</small></span></div></div>`
+        `<div class="mb peek xp in" data-act="profile" title="${esc(t('messages.profile.title'))}"><div class="mb-border"></div>` +
+        `<div class="mb-head"><span class="mb-tag">+${p.gained} XP</span><span class="mb-who"><span>${esc(t('messages.xp.daily'))}</span>` +
+        `<small>${esc(p.level ? t('messages.xp.welcomeLevel', { level: p.level }) : t('messages.xp.welcome'))}</small></span></div></div>`
       );
     } else if (p.kind === 'fire') {
       const hot = p.tier === 2;
       return (
-        `<div class="mb peek fire${hot ? ' f2' : ''} in" data-act="profile" title="See your profile"><div class="mb-border"></div>` +
-        `<div class="mb-head"><span class="mb-tag"><i class="mb-flame"></i>ON FIRE</span><span class="mb-who">` +
+        `<div class="mb peek fire${hot ? ' f2' : ''} in" data-act="profile" title="${esc(t('messages.profile.title'))}"><div class="mb-border"></div>` +
+        `<div class="mb-head"><span class="mb-tag"><i class="mb-flame"></i>${esc(t('messages.fire.tag'))}</span><span class="mb-who">` +
         (hot
-          ? '<span>5 days on fire this week</span><small>the hottest flame · keep it burning</small>'
-          : "<span>In today's top 20%</span><small>5+ hours today · you're on fire · keep it burning</small>") +
+          ? `<span>${esc(t('messages.fire.hot.week'))}</span><small>${esc(t('messages.fire.hot.sub'))}</small>`
+          : `<span>${esc(t('messages.fire.top'))}</span><small>${esc(t('messages.fire.top.sub'))}</small>`) +
         '</span></div></div>'
       );
     } else if (p.kind === 'rare') {
       // A friend's rare badge (the community feed's line, the API's feed.ts), as thin as "is now online": a click opens
       // the chat.
       const b = p.line.badge || {};
-      const name = (window.BadgeArt && BadgeArt.name(b.id)) || b.name || 'a badge';
+      const name = (window.BadgeArt && BadgeArt.name(b.id)) || b.name || t('messages.rare.badge');
       const tier = window.BadgeArt ? BadgeArt.tierName(b.id, b.tier, b.tiered ?? b.tiers) : '';
       const f = Social.friend(p.line.who.id) || p.line.who;
       return (
-        `<div class="mb peek rare in" data-act="open" title="Open the chat"><div class="mb-border"></div>` +
-        `<div class="mb-head"><span class="mb-tag">◆ RARE BADGE</span><span class="mb-who">${who(f)}` +
-        `<small>unlocked ${esc(name)}${tier ? ` · ${esc(tier)}` : ''} · ${esc(b.rare)}% have it</small></span></div></div>`
+        `<div class="mb peek rare in" data-act="open" title="${esc(t('messages.openChat'))}"><div class="mb-border"></div>` +
+        `<div class="mb-head"><span class="mb-tag">${esc(t('messages.rare.tag'))}</span><span class="mb-who">${who(f)}` +
+        `<small>${esc(t('messages.rare.text', { badge: `${name}${tier ? ` · ${tier}` : ''}`, rare: b.rare }))}</small></span></div></div>`
       );
     } else if (p.kind === 'online') {
       // As on Steam: one thin strip, no buttons, a click opens the chat. Friends coming online together share it.
       const more = p.friends.length - 1;
       return (
-        `<div class="mb peek online in" data-act="open" title="Open the chat"><div class="mb-border"></div>` +
-        `<div class="mb-head"><span class="mb-tag">ONLINE</span><span class="mb-who">${who(p.friends[more])}` +
-        `<small>${more ? `and ${more} more are` : 'is'} now online</small></span></div></div>`
+        `<div class="mb peek online in" data-act="open" title="${esc(t('messages.openChat'))}"><div class="mb-border"></div>` +
+        `<div class="mb-head"><span class="mb-tag">${esc(t('messages.online.tag'))}</span><span class="mb-who">${who(p.friends[more])}` +
+        `<small>${esc(more ? t('messages.online.more', { count: more }) : t('messages.online.one'))}</small></span></div></div>`
       );
     } else if (p.kind === 'wait') {
       // A chat that needs you: which one, where, what it asks for, how many more wait. A click opens it.
       const w = p.item;
       return (
-        `<div class="mb peek wait in" data-act="wait" title="Open the chat"><div class="mb-border"></div>` +
-        `<div class="mb-head"><span class="mb-tag">NEEDS YOU</span><span class="mb-who"><span>${esc(w.title)}</span>` +
-        `<small>${esc(w.folder)}${p.more ? ` · ${p.more} more waiting` : ''}</small></span>` +
-        `<button class="mb-x" data-act="close" title="Close">×</button></div>` +
+        `<div class="mb peek wait in" data-act="wait" title="${esc(t('messages.openChat'))}"><div class="mb-border"></div>` +
+        `<div class="mb-head"><span class="mb-tag">${esc(t('messages.wait.tag'))}</span><span class="mb-who"><span>${esc(w.title)}</span>` +
+        `<small>${esc(w.folder)}${p.more ? ` · ${esc(t('messages.wait.more', { count: p.more }))}` : ''}</small></span>` +
+        `<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}">×</button></div>` +
         `<div class="mb-text">${esc(w.what)}</div></div>`
       );
     } else if (p.kind === 'clash') {
@@ -256,10 +258,10 @@ window.Messages = (() => {
       // the dashboard.
       const c = p.item;
       return (
-        `<div class="mb peek wait clash in" data-act="clash" title="Show it on the dashboard"><div class="mb-border"></div>` +
-        `<div class="mb-head"><span class="mb-tag">⚠ SAME FILE</span><span class="mb-who"><span>${esc(c.file)}</span>` +
-        `<small>${esc((c.chats || []).join(' and '))} are both writing it${p.more ? ` · ${p.more} more` : ''}</small></span>` +
-        `<button class="mb-x" data-act="close" title="Close">×</button></div>` +
+        `<div class="mb peek wait clash in" data-act="clash" title="${esc(t('messages.clash.title'))}"><div class="mb-border"></div>` +
+        `<div class="mb-head"><span class="mb-tag">${esc(t('messages.clash.tag'))}</span><span class="mb-who"><span>${esc(c.file)}</span>` +
+        `<small>${esc(t('messages.clash.both', { chats: listNames(c.chats || []) }))}${p.more ? ` · ${esc(t('messages.clash.more', { count: p.more }))}` : ''}</small></span>` +
+        `<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}">×</button></div>` +
         `<div class="mb-text">${esc(c.path)}</div></div>`
       );
     } else if (p.kind === 'restart') {
@@ -267,16 +269,16 @@ window.Messages = (() => {
       // "restart now" goes in at once; × and "ok" only put the notice away, the restart still comes.
       return (
         `<div class="mb peek restart in"><div class="mb-border"></div>` +
-        `<div class="mb-head"><span class="mb-tag">UPDATE</span><span class="mb-who"><span>Restarting at ${esc(time(p.at))} to update</span></span>` +
-        `<button class="mb-x" data-act="close" title="Close">×</button></div>` +
-        `<div class="mb-text">Version ${esc(p.version)} is required. Running chats and terminals will be closed then; the conversations stay saved and can be resumed.</div>` +
-        `<div class="mb-actions"><button class="go" data-act="restart">restart now</button><button data-act="close">ok</button></div></div>`
+        `<div class="mb-head"><span class="mb-tag">${esc(t('messages.restart.tag'))}</span><span class="mb-who"><span>${esc(t('messages.restart.at', { time: time(p.at) }))}</span></span>` +
+        `<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}">×</button></div>` +
+        `<div class="mb-text">${esc(t('messages.restart.text', { version: p.version }))}</div>` +
+        `<div class="mb-actions"><button class="go" data-act="restart">${esc(t('messages.restart.now'))}</button><button data-act="close">${esc(t('messages.ok'))}</button></div></div>`
       );
     } else {
       body =
-        head('NEW FRIEND', p.friend, null) +
-        `<div class="mb-text"><em>${esc(Social.handle(p.friend))}</em> accepted your request</div>` +
-        `<div class="mb-actions"><button class="go" data-act="open">say hi</button><button data-act="close">later</button></div>`;
+        head(t('messages.friend.tag'), p.friend, null) +
+        `<div class="mb-text">${I18N.html('messages.friend.accepted', { name: Social.handle(p.friend) })}</div>` +
+        `<div class="mb-actions"><button class="go" data-act="open">${esc(t('messages.friend.sayHi'))}</button><button data-act="close">${esc(t('messages.friend.later'))}</button></div>`;
     }
     return `<div class="mb peek in"><div class="mb-border"></div>${body}</div>`;
   }
@@ -287,7 +289,7 @@ window.Messages = (() => {
   // The card's second line, the same on the nudge's and the attack's: the last words between you, for context.
   function lastSaid(f) {
     const said = f && f.last && Social.preview(f.last);
-    return said ? `${f.last.mine ? 'you said' : 'last said'} <q>${esc(said)}</q> \u00b7 ${esc(ago(new Date(f.last.at).getTime()))}` : 'no messages yet';
+    return said ? I18N.html(f.last.mine ? 'messages.last.you' : 'messages.last.them', { said, ago: ago(new Date(f.last.at).getTime()) }) : esc(t('messages.last.none'));
   }
   function nudgeHTML(p) {
     const id = p.from.id;
@@ -295,16 +297,16 @@ window.Messages = (() => {
     const f = Social.friend(id);
     const said = f && f.last && Social.preview(f.last);
     const meta = lastSaid(f);
-    const line = `${per.short} sent you a nudge`;
+    const line = t('messages.nudge.line', { name: per.short });
     return (
-      `<div class="mb peek nudge in${p.quiet ? ' quiet' : ''}" role="group" aria-label="${esc(`${line} just now.${said ? ` Their last message: ${said}` : ''}`)}"><div class="mb-border"></div>` +
-      `<div class="mb-head"><span class="mb-tag">${GLYPH}NUDGE</span><span class="mb-who">${who(f || p.from)}</span>` +
-      `<time class="mb-time" datetime="${esc(new Date(p.at).toISOString())}" title="${esc(new Date(p.at).toLocaleString())}">${time(p.at)}</time>` +
-      '<button class="mb-x mb-expand" data-act="open" aria-label="Open the chat" title="Open the chat"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.75h3.75v3.75M13.25 2.75 9 7M6.5 13.25H2.75V9.5M2.75 13.25 7 9"/></svg></button>' +
-      '<button class="mb-x" data-act="close" title="Close" aria-label="Close">\u00d7</button></div>' +
-      `<div class="nd-one" data-act="open" title="Open the chat"><span class="nd-pic">${pic(per, 'fc-pic')}<i class="nd-mark" aria-hidden="true">${GLYPH}</i></span>` +
+      `<div class="mb peek nudge in${p.quiet ? ' quiet' : ''}" role="group" aria-label="${esc(said ? t('messages.nudge.aria.last', { line, said }) : t('messages.nudge.aria', { line }))}"><div class="mb-border"></div>` +
+      `<div class="mb-head"><span class="mb-tag">${GLYPH}${esc(t('messages.nudge.tag'))}</span><span class="mb-who">${who(f || p.from)}</span>` +
+      `<time class="mb-time" datetime="${esc(new Date(p.at).toISOString())}" title="${esc(I18N.fmtDate(new Date(p.at), { dateStyle: 'medium', timeStyle: 'short' }))}">${time(p.at)}</time>` +
+      expandBtn() +
+      `<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}" aria-label="${esc(t('messages.close'))}">\u00d7</button></div>` +
+      `<div class="nd-one" data-act="open" title="${esc(t('messages.openChat'))}"><span class="nd-pic">${pic(per, 'fc-pic')}<i class="nd-mark" aria-hidden="true">${GLYPH}</i></span>` +
       `<span><b class="nd-line">${esc(line)}</b><small class="nd-meta">${meta}</small></span></div>` +
-      `${inputHTML('reply\u2026', '\u23ce')}</div>`
+      `${inputHTML(t('messages.reply.placeholder'), '\u23ce')}</div>`
     );
   }
 
@@ -441,7 +443,7 @@ window.Messages = (() => {
     // Answering it means it was read: the unread count (the friends badge) goes with it, here and on the server.
     if (Social.unreadOf(Social.friend(to))) Social.read(to);
     const r = await Social.send(to, text);
-    if (r.error) say(r.error === 'offline' ? "not sent · you're offline" : "not sent · you're not friends anymore");
+    if (r.error) say(r.error === 'offline' ? t('messages.notSent.offline') : t('messages.notSent.notFriends'));
   }
 
   // A new version of the app (from Swift): after whatever is on screen, and not on do-not-disturb.
@@ -482,52 +484,50 @@ window.Messages = (() => {
   // `attack_landed` comes 10 s after the fire, once the blast has come.
   const HIT_WAIT_MS = 20_000; // no DANGER by then: the card comes anyway
   const HIT_AFTER_MS = 30_000; // a DANGER that ended this recently was this attack's
-  const hitName = (h) => Social.nick(h.fid) || h.nick || (h.from && h.from.name) || 'a friend';
-  const ago = (t) => {
-    const m = Math.floor((Date.now() - t) / 60000);
-    return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''} ago`;
-  };
-  const fullTime = (t) => new Date(t).toLocaleString('en-US', { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' });
+  const hitName = (h) => Social.nick(h.fid) || h.nick || (h.from && h.from.name) || t('messages.fired.friend');
+  const ago = (ts) => I18N.fmtRelative(new Date(ts));
+  const fullTime = (ts) => I18N.fmtDate(new Date(ts), { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' });
+  const listNames = (list) => new Intl.ListFormat(I18N.locale, { style: 'long', type: 'conjunction' }).format(list);
   const firedList = () => [...hits].sort((a, b) => b.at - a.at);
 
   function firedHTML() {
     const list = firedList();
     const A = window.Attack;
     const left = A && A.shieldLeft ? A.shieldLeft() : 0;
-    const shieldSay = left ? ` Shielded for ${A.clock(left)}.` : '';
+    const shieldSay = left ? t('messages.fired.shield', { clock: A.clock(left) }) : '';
     const shield = A && A.shield ? A.shield() : '';
     const friendOf = (h) => Social.friend(h.fid);
     const fire = (h, mini) => {
       const f = friendOf(h);
       if (A && A.button && f) return A.button(f, mini);
-      return `<button type="button" class="fd-fire${mini ? ' mini' : ''} atk-off" aria-disabled="true" title="${esc(hitName(h))} isn't your friend anymore">\u{1F680}${mini ? '' : ' Fire back <small>· not friends</small>'}</button>`;
+      return `<button type="button" class="fd-fire${mini ? ' mini' : ''} atk-off" aria-disabled="true" title="${esc(t('messages.fired.notFriend', { name: hitName(h) }))}">\u{1F680}${mini ? '' : I18N.html('messages.fired.fireBack')}</button>`;
     };
     const picOf = (h) => {
       const f = friendOf(h);
       return pic({ short: hitName(h), avatar: f && f.avatar, xp: f && f.xp }, 'fc-pic');
     };
-    const timeEl = (t, cls) => `<time ${cls ? `class="${cls}" ` : ''}data-t="${t}" datetime="${new Date(t).toISOString()}" title="${esc(fullTime(t))}">${ago(t)}</time>`;
-    const expand = '<button class="mb-x mb-expand" data-act="open" aria-label="Open the chat" title="Open the chat"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.75h3.75v3.75M13.25 2.75 9 7M6.5 13.25H2.75V9.5M2.75 13.25 7 9"/></svg></button>';
+    const timeEl = (ts, cls) => `<time ${cls ? `class="${cls}" ` : ''}data-t="${ts}" datetime="${new Date(ts).toISOString()}" title="${esc(fullTime(ts))}">${ago(ts)}</time>`;
+    const expand = expandBtn();
     if (list.length === 1) {
       const h = list[0];
       const f = friendOf(h) || { ...h.from, presence: 'offline' };
       const name = hitName(h);
-      return `<div class="mb peek fired in" data-act="open" role="group" aria-label="${esc(`${name} fired a rocket at you ${ago(h.at)}.${shieldSay}`)}" title="Open the chat"><div class="mb-border"></div>` +
-        `<div class="mb-head"><span class="mb-tag">\u{1F680} ATTACK</span><span class="mb-who">${who(f)}</span><time class="mb-time" datetime="${new Date(h.at).toISOString()}" title="${esc(fullTime(h.at))}">${time(h.at)}</time>` +
-        `${expand}<button class="mb-x" data-act="close" title="Close" aria-label="Close">×</button></div>` +
+      return `<div class="mb peek fired in" data-act="open" role="group" aria-label="${esc(t('messages.fired.aria', { name, ago: ago(h.at), shield: shieldSay }))}" title="${esc(t('messages.openChat'))}"><div class="mb-border"></div>` +
+        `<div class="mb-head"><span class="mb-tag">${esc(t('messages.fired.tag'))}</span><span class="mb-who">${who(f)}</span><time class="mb-time" datetime="${new Date(h.at).toISOString()}" title="${esc(fullTime(h.at))}">${time(h.at)}</time>` +
+        `${expand}<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}" aria-label="${esc(t('messages.close'))}">×</button></div>` +
         `<div class="fd-one"><span class="fd-pic">${picOf(h)}<i class="fd-mark" aria-hidden="true">\u{1F680}</i></span>` +
-        `<span><b class="fd-line">${esc(name)} fired a rocket at you</b><small class="fd-meta">${lastSaid(f)}</small></span></div>` +
+        `<span><b class="fd-line">${esc(t('messages.fired.line', { name }))}</b><small class="fd-meta">${lastSaid(f)}</small></span></div>` +
         `<div class="fd-foot">${shield}${fire(h, false)}</div></div>`;
     }
     const names = list.map(hitName);
-    const who2 = names.length === 2 ? `${names[0]} and ${names[1]}` : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-    return `<div class="mb peek fired in" role="group" aria-label="${esc(`${list.length} attacks: ${who2}. ${shieldSay.trim()}`.trim())}"><div class="mb-border"></div>` +
-      `<div class="mb-head"><span class="mb-tag">\u{1F680} ${list.length} ATTACKS</span><span class="mb-who"><small>since ${esc(clock(list[list.length - 1].at))}</small></span>` +
-      `<button class="mb-x" data-act="close" title="Close" aria-label="Close" style="margin-left:auto">×</button></div>` +
+    const who2 = listNames(names);
+    return `<div class="mb peek fired in" role="group" aria-label="${esc(`${t('messages.fired.many', { count: list.length, names: who2 })} ${shieldSay.trim()}`.trim())}"><div class="mb-border"></div>` +
+      `<div class="mb-head"><span class="mb-tag">${esc(t('messages.fired.manyTag', { count: list.length }))}</span><span class="mb-who"><small>${esc(t('messages.fired.since', { clock: clock(list[list.length - 1].at) }))}</small></span>` +
+      `<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}" aria-label="${esc(t('messages.close'))}" style="margin-left:auto">×</button></div>` +
       '<ul class="fd-list">' + list.map((h) =>
-        `<li class="fd-row" tabindex="0" data-act="open" data-fid="${esc(h.fid)}" title="Open the chat with ${esc(hitName(h))}" aria-label="${esc(`${hitName(h)} fired a rocket at you ${ago(h.at)}`)}">` +
+        `<li class="fd-row" tabindex="0" data-act="open" data-fid="${esc(h.fid)}" title="${esc(t('messages.fired.openWith', { name: hitName(h) }))}" aria-label="${esc(t('messages.fired.rowAria', { name: hitName(h), ago: ago(h.at) }))}">` +
         `<span class="fd-pic">${picOf(h)}<i class="fd-mark" aria-hidden="true">\u{1F680}</i></span>` +
-        `<span class="fd-line">${esc(hitName(h))} fired a rocket</span>${timeEl(h.at)}${fire(h, true)}</li>`).join('') +
+        `<span class="fd-line">${esc(t('messages.fired.row', { name: hitName(h) }))}</span>${timeEl(h.at)}${fire(h, true)}</li>`).join('') +
       `</ul><div class="fd-foot">${shield}</div></div>`;
   }
 
@@ -647,9 +647,9 @@ window.Messages = (() => {
   if (NOTICES) {
     setInterval(() => {
       if (!peek || peek.kind !== 'fired') return;
-      notes.querySelectorAll('time[data-t]').forEach((t) => {
-        const v = ago(Number(t.dataset.t));
-        if (t.textContent !== v) t.textContent = v;
+      notes.querySelectorAll('time[data-t]').forEach((el) => {
+        const v = ago(Number(el.dataset.t));
+        if (el.textContent !== v) el.textContent = v;
       });
     }, 20_000);
   }
@@ -790,7 +790,7 @@ window.Messages = (() => {
     const x = ev.xp;
     if (x && x.level) {
       Hooks.set('level', x.level);
-      Hooks.set('rank', Xp.rank(x.level).name);
+      Hooks.set('rank', Xp.rank(x.level).en); // themes match the English name (docs/theme-hooks.md)
       if (seenLevel && x.level > seenLevel) {
         const from = pending ? pending.from : seenLevel;
         pending = { level: x.level, from, rankUp: Xp.rank(x.level).name !== Xp.rank(from).name };
@@ -891,17 +891,19 @@ window.Messages = (() => {
 
   function showTakeover(c) {
     const r = Xp.rank(c.level);
-    const word = c.rankUp ? 'RANK UP' : 'LEVEL UP';
+    const up = (s) => String(s).toLocaleUpperCase(I18N.locale);
+    const word = t(c.rankUp ? 'messages.takeover.rankUp' : 'messages.takeover.levelUp');
     const article = /^[AEIOU]/.test(r.name) ? 'AN' : 'A';
-    const sub = c.rankUp ? `YOU ARE NOW ${article} ${r.name.toUpperCase()}` : `LEVEL ${c.level}`;
-    const lv = c.rankUp ? `LEVEL ${c.level}` : r.name.toUpperCase();
+    const subHTML = c.rankUp ? I18N.html('messages.takeover.now', { article, rank: up(r.name) }) : I18N.html('messages.takeover.level', { level: c.level });
+    const sub = subHTML.replace(/<[^>]+>/g, '');
+    const lv = c.rankUp ? t('messages.takeover.lv', { level: c.level }) : up(r.name);
     const me = Social.state()?.me;
     const lines = [
-      '[!] INTRUSION DETECTED',
-      `> operator ${me ? Social.handle(me).toLowerCase() : 'unknown'}`,
-      '> injecting experience ......... OK',
-      c.rankUp ? `> rank ${Xp.rank(c.from).name.toUpperCase()} → ${r.name.toUpperCase()} .... OK` : `> level ${c.from} → ${c.level} .................. OK`,
-      '> ACCESS GRANTED',
+      t('messages.takeover.log.intrusion'),
+      t('messages.takeover.log.operator', { name: me ? Social.handle(me).toLocaleLowerCase(I18N.locale) : t('messages.takeover.log.unknown') }),
+      t('messages.takeover.log.inject'),
+      c.rankUp ? t('messages.takeover.log.rank', { from: up(Xp.rank(c.from).name), to: up(r.name) }) : t('messages.takeover.log.level', { from: c.from, to: c.level }),
+      t('messages.takeover.log.access'),
     ];
     // Time to read it all once it's on screen: every character but the dot leaders.
     const chars = [word, sub, lv, ...lines].join('').replace(/\.{2,}/g, '').length;
@@ -923,10 +925,10 @@ window.Messages = (() => {
       '<pre class="tk-log"></pre><div class="tk-center">' +
       (c.rankUp ? Xp.headband(c.level, 'tk-band') : '') +
       '<div class="tk-title" data-text=""><span></span></div>' +
-      `<div class="tk-sub">${c.rankUp ? `YOU ARE NOW ${article} <b>${esc(r.name.toUpperCase())}</b>` : `LEVEL <b>${c.level}</b>`}</div>` +
-      `<div class="tk-lv">${esc(lv)}</div></div><div class="tk-hint">press any key to continue</div><div class="tk-scan"></div>`;
+      `<div class="tk-sub">${subHTML}</div>` +
+      `<div class="tk-lv">${esc(lv)}</div></div><div class="tk-hint">${esc(t('messages.takeover.hint'))}</div><div class="tk-scan"></div>`;
     document.body.appendChild(el);
-    const t = { el, timers, free: false, stop: () => {} };
+    const tk = { el, timers, free: false, stop: () => {} };
     lockKeys(lockMs);
     Sfx.play('glitch');
 
@@ -937,12 +939,12 @@ window.Messages = (() => {
 
     // Out: it glitches away, then it's gone (a key or a click after the lock brings this forward).
     let leaving = false;
-    t.out = () => {
+    tk.out = () => {
       if (leaving) return;
       leaving = true;
       timers.forEach(clearTimeout);
       el.classList.add('out');
-      at(500, () => endTakeover(t));
+      at(500, () => endTakeover(tk));
     };
 
     // LEVEL UP decrypts from noise and lands; from then on it stays for the reading time.
@@ -965,18 +967,18 @@ window.Messages = (() => {
       // An aftershock halfway through, then out once it could be read.
       at(readMs / 2, () => el.classList.add('glitch'));
       at(readMs / 2 + 130, () => el.classList.remove('glitch'));
-      at(readMs, t.out);
+      at(readMs, tk.out);
     };
     at(260, decrypt);
-    at(900, () => (t.stop = confetti(el.querySelector('.tk-confetti'), r.color)));
+    at(900, () => (tk.stop = confetti(el.querySelector('.tk-confetti'), r.color)));
     // The lock ends: keys and clicks are back, and any of them ends it.
     at(lockMs, () => {
-      t.free = true;
+      tk.free = true;
       el.classList.add('free');
       unlockKeys();
     });
     el.addEventListener('mousedown', () => skip());
-    return t;
+    return tk;
   }
 
   function endTakeover(t) {
@@ -1035,8 +1037,8 @@ window.Messages = (() => {
     const grand = Art.grand(main.id, main.tier);
     const [rc, rs] = Art.glow(main.id, main.tier);
     // Founder tells its number ("#4 of the first 1,000"; badges.ts sends it).
-    const tier = main.no ? `#${main.no} of the first 1,000` : Art.tierName(main.id, main.tier);
-    const kicker = main.id.startsWith('service-') ? 'MEDAL EARNED' : main.tier > 1 ? 'BADGE UPGRADED' : 'BADGE UNLOCKED';
+    const tier = main.no ? t('messages.reveal.founder', { no: main.no }) : Art.tierName(main.id, main.tier);
+    const kicker = t(main.id.startsWith('service-') ? 'messages.reveal.medal' : main.tier > 1 ? 'messages.reveal.upgraded' : 'messages.reveal.unlocked');
     const left = c.of - c.n;
     // The moment the badge shows: the impact's burst.
     const IMPACT = Sfx.hit('badge-impact');
@@ -1056,14 +1058,14 @@ window.Messages = (() => {
       `<div class="rv-ring"></div><div class="rv-ring b"></div><div class="rv-art">${Art.svg(main.id, main.tier, 320)}${Art.gleam(main.id, main.tier, 'rv-shine')}</div></div>` +
       `<div class="rv-kicker">${esc(kicker)}</div><div class="rv-name">${esc(Art.name(main.id))}</div>` +
       (tier ? `<div class="rv-tier">${esc(tier)}</div>` : '') +
-      (c.quiet ? '<div class="rv-note">from what you\'ve done so far · right click one in your profile to display it</div>' : '') +
-      `</div><div class="tk-hint">${left > 0 ? `press any key for the next badge · ${left} more` : 'press any key to continue'}</div>`;
+      (c.quiet ? `<div class="rv-note">${esc(t('messages.reveal.note'))}</div>` : '') +
+      `</div><div class="tk-hint">${esc(left > 0 ? t('messages.reveal.next', { left }) : t('messages.takeover.hint'))}</div>`;
     Hooks.pulse('badge-reveal', { value: main.id, tier: main.tier, n: c.n, of: c.of });
     // Straight on from the one before: under it, already dark, while it fades away on top.
     const prev = c.cont && takeover && takeover.el.isConnected ? takeover.el : null;
     if (prev) document.body.insertBefore(el, prev);
     else document.body.appendChild(el);
-    const t = { el, timers, free: false, stop: () => {} };
+    const tk = { el, timers, free: false, stop: () => {} };
     // Keys only wait a moment (one pressed for the badge before can't skip this one); from then on a key or a click
     // before the burst jumps to it, and one after it brings the next.
     lockKeys(KEY_GUARD);
@@ -1076,10 +1078,10 @@ window.Messages = (() => {
       at(Math.max(0, IMPACT - Sfx.hit(name)), () => Sfx.sample(name, vol));
     }
     const light = sparks(el.querySelector('.rv-sparks'), el.querySelector('.rv-art'), rc, rs, grand, IMPACT);
-    t.stop = light.stop;
+    tk.stop = light.stop;
 
     let leaving = false;
-    t.out = () => {
+    tk.out = () => {
       if (leaving) return;
       leaving = true;
       timers.forEach(clearTimeout);
@@ -1088,11 +1090,11 @@ window.Messages = (() => {
       if (badgesWaiting && focused && !Social.dnd()) {
         revealNext(true);
         return setTimeout(() => {
-          t.stop();
+          tk.stop();
           el.remove();
         }, 450);
       }
-      at(450, () => endTakeover(t));
+      at(450, () => endTakeover(tk));
     };
     // The burst: the badge shows, the flash and the shake; the text after. `fast`: a key brought it forward, so the
     // sounds jump to their moments, the sparks burst now and the text is there at once.
@@ -1112,16 +1114,16 @@ window.Messages = (() => {
       } else {
         lines.forEach((q, i) => at([220, 340, 460, 700][i], () => el.querySelector(q)?.classList.add('on')));
       }
-      at(readMs - IMPACT, t.out);
+      at(readMs - IMPACT, tk.out);
       at(fast ? KEY_GUARD : 250, () => {
-        t.free = true;
+        tk.free = true;
         el.classList.add('free');
       });
     };
     at(IMPACT, () => land(false));
-    t.skip = () => (landed ? t.free && t.out() : land(true));
+    tk.skip = () => (landed ? tk.free && tk.out() : land(true));
     el.addEventListener('mousedown', () => skip());
-    return t;
+    return tk;
   }
 
   // The reveal's light: sparks pulled in from all around to the middle until `impact` ms, then a burst out from it
@@ -1528,20 +1530,20 @@ window.Messages = (() => {
   function frameHTML() {
     return `<div class="mb open chat fc in"><div class="mb-border"></div>` +
       `<div class="fc-tabs"><div class="fc-tablist" role="tablist"></div>` +
-      '<button class="fc-more" data-act="tabmore" title="More chats" aria-label="More chats" hidden>▾</button><span class="fc-fill"></span>' +
-      '<button class="fc-x" data-act="closeall" title="Close the window and its chats" aria-label="Close the window">×</button></div>' +
+      `<button class="fc-more" data-act="tabmore" title="${esc(t('messages.chat.moreTitle'))}" aria-label="${esc(t('messages.chat.moreTitle'))}" hidden>▾</button><span class="fc-fill"></span>` +
+      `<button class="fc-x" data-act="closeall" title="${esc(t('messages.chat.closeAllTitle'))}" aria-label="${esc(t('messages.chat.closeWindow'))}">×</button></div>` +
       `<div class="fc-strip"></div><div class="mb-switch"></div><div class="mb-list" role="log"></div>` +
-      `<div class="mb-gone" hidden>you're not friends anymore · messages won't be delivered</div>` +
+      `<div class="mb-gone" hidden>${esc(t('messages.chat.notFriends'))}</div>` +
       `<div class="fc-compose">` +
-      `<div class="mb-reply" hidden><span class="mb-reply-t"><b></b><small></small></span><button class="mb-x" data-act="unreply" title="Don't reply (esc)">×</button></div>` +
-      `<div class="mb-codebar" hidden><span class="mb-codebar-t">&lt;/&gt; code</span><select class="mb-lang" title="The code's language"></select>` +
-      `<span class="mb-codebar-k">⌘↩ send · ↩ new line</span><button data-act="astext" title="Send it as plain text">send as text</button></div>` +
+      `<div class="mb-reply" hidden><span class="mb-reply-t"><b></b><small></small></span><button class="mb-x" data-act="unreply" title="${esc(t('messages.chat.unreplyTitle'))}">×</button></div>` +
+      `<div class="mb-codebar" hidden><span class="mb-codebar-t">${esc(t('messages.chat.codeLabel')).replace(/&amp;/g, '&')}</span><select class="mb-lang" title="${esc(t('messages.chat.langTitle'))}"></select>` +
+      `<span class="mb-codebar-k">${esc(t('messages.chat.codeKeys'))}</span><button data-act="astext" title="${esc(t('messages.chat.asTextTitle'))}">${esc(t('messages.chat.asText'))}</button></div>` +
       `<div class="mb-suggest" hidden></div><div class="mb-emoji" hidden></div>` +
       `<div class="fc-input"><div class="fc-box"><textarea rows="1" maxlength="${TEXT_MAX}" spellcheck="false"></textarea>` +
-      `<button class="fc-send" data-act="send" title="Send (↩)" aria-label="Send" disabled>${ICON_SEND}</button></div>` +
-      `<div class="fc-well"><button class="mb-tool" data-act="emoji" title="Emoji (type : and a name, too)" aria-label="Emoji">${ICON_EMOJI}</button>` +
-      `<button class="mb-tool" data-act="code" title="Code: kept as it is, coloured, with a Copy button" aria-label="Code">${ICON_CODE}</button>` +
-      `<button type="button" class="mb-tool ndg-btn" data-act="nudge" aria-label="Nudge" title="Nudge: their chat shakes for a moment \u00b7 or type /nudge">${GLYPH}</button></div></div></div>` +
+      `<button class="fc-send" data-act="send" title="${esc(t('messages.chat.sendTitle'))}" aria-label="${esc(t('messages.chat.send'))}" disabled>${ICON_SEND}</button></div>` +
+      `<div class="fc-well"><button class="mb-tool" data-act="emoji" title="${esc(t('messages.chat.emojiTitle'))}" aria-label="${esc(t('messages.chat.emoji'))}">${ICON_EMOJI}</button>` +
+      `<button class="mb-tool" data-act="code" title="${esc(t('messages.chat.codeTitle'))}" aria-label="${esc(t('messages.chat.code'))}">${ICON_CODE}</button>` +
+      `<button type="button" class="mb-tool ndg-btn" data-act="nudge" aria-label="${esc(t('messages.chat.nudge'))}" title="${esc(t('messages.chat.nudgeTitle'))}">${GLYPH}</button></div></div></div>` +
       `<div class="mb-menu" hidden></div><div class="mb-toast" hidden></div><div class="fc-card" hidden></div><div class="fc-ask" hidden></div></div>` +
       GRIPS.map((g) => `<i class="fc-grip ${g}" data-grip="${g}"></i>`).join('');
   }
@@ -1573,7 +1575,7 @@ window.Messages = (() => {
     }
     const f = Social.friend(id);
     if (f) return { id, name: f.name, tag: f.tag, nick: f.nick, short: f.nick || f.name, presence: f.presence || 'offline', avatar: f.avatar, xp: f.xp, badge: f.badge };
-    const name = convs.get(id)?.name || 'them';
+    const name = convs.get(id)?.name || t('messages.chat.them');
     return { id, gone: true, name, short: name.replace(/#\d+$/, ''), presence: 'offline' };
   }
   const stateLabel = (p) => Social.PRESENCE[p.presence]?.label || p.presence;
@@ -1584,20 +1586,20 @@ window.Messages = (() => {
     '</span>';
 
   // ---------- times, as Steam writes them ----------
-  const clock = (at) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const clock = (at) => I18N.fmtDate(new Date(at), { hour: 'numeric', minute: '2-digit' });
   const daysAgo = (at) => Math.round((new Date(new Date().toDateString()) - new Date(new Date(at).toDateString())) / 864e5);
   // A block's: "3:45 PM" today, "Yesterday 3:45 PM", the weekday within five days, else the date.
   const stamp = (at) => {
     const n = daysAgo(at);
     if (n <= 0) return clock(at);
-    if (n === 1) return `Yesterday ${clock(at)}`;
-    if (n < 5) return `${new Date(at).toLocaleDateString('en-US', { weekday: 'long' })} ${clock(at)}`;
-    return `${new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} ${clock(at)}`;
+    if (n === 1) return t('messages.stamp.yesterday', { time: clock(at) });
+    if (n < 5) return t('messages.stamp.at', { day: I18N.fmtDate(new Date(at), { weekday: 'long' }), time: clock(at) });
+    return t('messages.stamp.at', { day: I18N.fmtDate(new Date(at), { month: 'short', day: 'numeric', year: 'numeric' }), time: clock(at) });
   };
   // A day's line: "Wednesday, November 12, 2025".
-  const dayLine = (at) => new Date(at).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  const dayLine = (at) => I18N.fmtDate(new Date(at), { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
   // A line's own time, beside it on hover: the clock without AM/PM (it has the indent's 30 px).
-  const gutterFmt = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+  const gutterFmt = new Intl.DateTimeFormat(I18N.locale, { hour: 'numeric', minute: '2-digit' });
   const gutter = (at) => gutterFmt.formatToParts(new Date(at)).filter((x) => x.type !== 'dayPeriod').map((x) => x.value).join('').trim();
   const GROUP_GAP = 5 * 60_000; // a new block after this much quiet
   const QUIET_GAP = 60 * 60_000; // and a dashed line between two blocks of the same day after this much
@@ -1761,17 +1763,17 @@ window.Messages = (() => {
     for (const t of ['pointerup', 'pointercancel', 'blur']) addEventListener(t, () => (pointerDown = false), true);
   }
   const NDG_WHY = {
-    offline: (n) => `${n} is offline. You can nudge when they're online.`,
-    dnd: (n) => `${n} is on do not disturb. You can nudge when it's off.`,
-    off: (n) => `${n} turned nudges off.`,
+    offline: (n) => t('messages.ndg.offline', { name: n }),
+    dnd: (n) => t('messages.ndg.dnd', { name: n }),
+    off: (n) => t('messages.ndg.off', { name: n }),
     // Their app is too old to show a nudge (the API's `outdated`): nothing is sent or charged.
-    outdated: (n) => `${n} needs to update Orbiterm. You can nudge when they have.`,
+    outdated: (n) => t('messages.ndg.outdated', { name: n }),
     // Their app says your chat isn't open on their screen (the API's `away`): a nudge only works while they are in it; nothing is charged.
-    away: (n) => `Works when ${n} has your chat open.`,
-    mine_off: () => "Nudges are off for you, so you can't send one either. Turn them on in Settings > Privacy.",
-    down: () => "Can't reach the server.",
-    not_friends: () => "You're not friends anymore.",
-    orb: () => { const o = nudgeOrb(); return o ? `Not enough ORB. A nudge costs ${Social.orbText(o.nudgePrice)} ORB, you have ${Social.orbText(o.balance)}.` : 'Not enough ORB.'; },
+    away: (n) => t('messages.ndg.away', { name: n }),
+    mine_off: () => t('messages.ndg.mine_off'),
+    down: () => t('messages.ndg.down'),
+    not_friends: () => t('messages.ndg.not_friends'),
+    orb: () => { const o = nudgeOrb(); return o ? t('messages.ndg.orb', { price: Social.orbText(o.nudgePrice), balance: Social.orbText(o.balance) }) : t('messages.ndg.orb.plain'); },
   };
   // A nudge costs ORB (nudge_price, set in the admin panel); the app's copy of the economy (Social.orb) says how much, once the API has told it.
   const nudgeOrb = () => {
@@ -1800,8 +1802,8 @@ window.Messages = (() => {
     return { k: 'ready' };
   }
   const ndgText = (s, name) =>
-    s.k === 'streak' ? `${name} hasn't answered your last 3 nudges. You can nudge again when they write, or in ${mmss(s.left)}.`
-      : s.k === 'wait' ? `You can nudge ${name} again in ${mmss(s.left)}.`
+    s.k === 'streak' ? t('messages.ndg.streak', { name, time: mmss(s.left) })
+      : s.k === 'wait' ? t('messages.ndg.wait', { name, time: mmss(s.left) })
       : NDG_WHY[s.k] ? NDG_WHY[s.k](name) : '';
   let ndgTimer = 0;
   let ndgBusy = false; // a nudge on its way to the API
@@ -1825,8 +1827,11 @@ window.Messages = (() => {
     const ready = s.k === 'ready';
     if (ready) b.removeAttribute('aria-disabled');
     else b.setAttribute('aria-disabled', 'true');
-    b.setAttribute('aria-label', ready ? `Nudge ${name}${nudgePriceText() ? `, ${nudgePriceText()}` : ''}` : `Nudge ${name}: ${s.k === 'wait' ? `you can again in ${s.left} seconds` : s.k === 'streak' ? `no answer to your last 3 yet, you can again in ${Math.ceil(s.left / 60)} minutes` : ndgText(s, name).replace(/\.$/, '')}`);
-    b.title = ready ? `Nudge ${name}: their chat shakes for a moment${nudgePriceText() ? ` \u00b7 ${nudgePriceText()}` : ''} \u00b7 or type /nudge` : ndgText(s, name);
+    b.setAttribute('aria-label', ready ? (nudgePriceText() ? t('messages.ndg.aria.ready.price', { name, price: nudgePriceText() }) : t('messages.ndg.aria.ready', { name }))
+      : s.k === 'wait' ? t('messages.ndg.aria.wait', { name, count: s.left })
+      : s.k === 'streak' ? t('messages.ndg.aria.streak', { name, count: Math.ceil(s.left / 60) })
+      : t('messages.ndg.aria.other', { name, why: ndgText(s, name).replace(/\.$/, '') }));
+    b.title = ready ? (nudgePriceText() ? t('messages.ndg.title.ready.price', { name, price: nudgePriceText() }) : t('messages.ndg.title.ready', { name })) : ndgText(s, name);
     if (wait) ndgTimer = setTimeout(paintNudge, 1000);
   }
   // Send one: your line at once, the send sound (nothing shakes for the sender); then the API. False when it didn't go (the reason is in
@@ -1868,7 +1873,7 @@ window.Messages = (() => {
       if (isOpen && current === id) {
         paintNudge();
         const st = fr ? ndgState(fr) : { k: why };
-        flash(ndgText(st.k === 'ready' ? { k: why } : st, name) || "Couldn't send it.");
+        flash(ndgText(st.k === 'ready' ? { k: why } : st, name) || t('messages.ndg.fail'));
       }
       return false;
     }
@@ -1882,7 +1887,7 @@ window.Messages = (() => {
     return true;
   }
 
-  const holder = (f) => (!f ? 'not friends anymore' : draft.code ? 'paste or write code…' : `message ${f.nick || f.name}…`);
+  const holder = (f) => (!f ? t('messages.holder.gone') : draft.code ? t('messages.holder.code') : t('messages.holder.message', { name: f.nick || f.name }));
 
   function paint(stick) {
     if (!isOpen) return;
@@ -1901,7 +1906,7 @@ window.Messages = (() => {
     // Other friends' unread messages, one click away (their chat opens as a tab).
     const others = (Social.state()?.friends || []).filter((x) => !tabs.includes(x.id) && Social.unreadOf(x));
     const sw = others.length
-      ? '<span class="mb-switch-t">new messages from</span>' +
+      ? `<span class="mb-switch-t">${esc(t('messages.switch.label'))}</span>` +
         others.map((x) => `<button data-act="switch" data-id="${esc(x.id)}">${Social.dot(x.presence)}${esc(x.nick || x.name)} <i class="cnt hot">${Social.unreadOf(x)}</i></button>`).join('')
       : '';
     const switcher = q('.mb-switch');
@@ -1919,11 +1924,11 @@ window.Messages = (() => {
     const f = Social.friend(id);
     const unread = !on && f && Social.unreadOf(f);
     const hasNudge = !on && nudged.has(id);
-    const line = p.gone ? 'not friends anymore' : hasNudge ? 'sent you a nudge' : `${stateLabel(p)}${p.xp ? ` · Lv ${p.xp.level}` : ''}`;
+    const line = p.gone ? t('messages.tab.gone') : hasNudge ? t('messages.tab.nudged') : `${stateLabel(p)}${p.xp ? t('messages.tab.lv', { level: p.xp.level }) : ''}`;
     return `<div class="fc-tab${on ? ' on' : ''}${unread ? ' unread' : ''}${hasNudge ? ' ndg' : ''}" role="tab" aria-selected="${on}" data-st="${esc(p.presence)}" data-act="tab" data-tab="${esc(id)}" data-who="${esc(id)}">` +
       `<span class="fc-tav" data-act="who">${pic(p, 'fc-pic')}<i class="fc-bar"></i></span>` +
       `<span class="fc-tl"><b data-act="who">${esc(p.short)}</b><small>${esc(line)}</small></span>` +
-      `<button class="fc-tx" data-act="tabclose" title="Close this chat (⌘W)" aria-label="Close this chat">×</button></div>`;
+      `<button class="fc-tx" data-act="tabclose" title="${esc(t('messages.tab.closeTitle'))}" aria-label="${esc(t('messages.tab.close'))}">×</button></div>`;
   }
 
   function paintTabs() {
@@ -2018,10 +2023,10 @@ window.Messages = (() => {
     const box = el('div', 'mb-code');
     box.__code = code;
     const head = el('div', 'mb-code-h');
-    head.append(el('span', '', langName(shown) || 'code'));
-    const copy = el('button', 'mb-copy', 'Copy');
+    head.append(el('span', '', langName(shown) || t('messages.code')));
+    const copy = el('button', 'mb-copy', t('common.copy'));
     copy.dataset.act = 'copy';
-    copy.title = 'Copy the code';
+    copy.title = t('messages.copyCode');
     head.append(copy);
     const pre = el('pre');
     const codeEl = el('code', 'hljs');
@@ -2033,7 +2038,7 @@ window.Messages = (() => {
     const lines = code.split('\n').length;
     if (lines > 15) {
       box.classList.add('long');
-      const more = el('button', 'mb-code-more', `Show all (${lines} lines)`);
+      const more = el('button', 'mb-code-more', t('messages.showAll', { lines }));
       more.dataset.act = 'expand';
       box.append(more);
     }
@@ -2094,15 +2099,12 @@ window.Messages = (() => {
     const body = m.body || '';
     const code = /```([A-Za-z0-9_+#.-]*)/.exec(body);
     const text = body.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/^> .*$/gm, '').replace(/\s+/g, ' ').trim();
-    if (code && !text) return `</> ${langName(code[1].toLowerCase()) || 'code'}`;
-    return (text || (code ? '</> code' : '')).slice(0, 100);
+    if (code && !text) return `</> ${langName(code[1].toLowerCase()) || t('messages.code')}`;
+    return (text || (code ? `</> ${t('messages.code')}` : '')).slice(0, 100);
   };
 
   // ---------- the list ----------
-  const NOTES = {
-    not_friends: "not delivered · you're not friends",
-    too_long: 'not sent · too long',
-  };
+  const noteFor = (error) => (error === 'not_friends' ? t('messages.note.not_friends') : error === 'too_long' ? t('messages.note.too_long') : t('messages.note.retry'));
   const canRetry = (m) => m.state === 'failed' && m.error !== 'not_friends' && m.error !== 'too_long';
 
   // A block's header: its writer's picture with their status on its edge, their name in their status's colour, the
@@ -2114,7 +2116,7 @@ window.Messages = (() => {
     h.innerHTML =
       `<span class="fc-avw" data-act="who" data-who="${esc(who)}">${pic(p, 'fc-pic')}<i class="fc-bar"></i></span>` +
       `<span class="fc-name" data-act="who" data-who="${esc(who)}">${esc(p.short)}</span>` +
-      `<time class="fc-time" title="${esc(new Date(m.at).toLocaleString())}">${esc(stamp(m.at))}</time>`;
+      `<time class="fc-time" title="${esc(I18N.fmtDate(new Date(m.at), { dateStyle: 'medium', timeStyle: 'short' }))}">${esc(stamp(m.at))}</time>`;
     return h;
   }
   const headSig = (m, p) => `${m.mine ? 1 : 0}|${p.short}|${p.presence}|${p.avatar || ''}|${p.xp ? p.xp.level : ''}|${stamp(m.at)}`;
@@ -2130,18 +2132,18 @@ window.Messages = (() => {
     const row = el('div', `mb-msg${m.mine ? ' mine' : ''}`);
     const b = el('div', 'b');
     if (m.reply) {
-      const who = m.reply.who === 'me' ? 'You' : Social.friend(current)?.nick || Social.friend(current)?.name || 'them';
+      const who = m.reply.who === 'me' ? t('messages.you') : Social.friend(current)?.nick || Social.friend(current)?.name || t('messages.chat.them');
       const qb = el('button', 'mb-quote');
       qb.dataset.act = 'jump';
       qb.dataset.key = m.reply.uuid;
-      qb.title = 'Show that message';
+      qb.title = t('messages.showThat');
       qb.append(el('b', '', who), el('span', '', m.reply.text || '…'));
       b.append(qb);
     }
     if (Social.sealed(m)) {
       // Sealed end to end before that was retired, and nobody opened it on a Mac that still has its key.
       row.classList.add('locked');
-      b.append(el('span', 'mb-lockmsg', '🔒 older encrypted message'));
+      b.append(el('span', 'mb-lockmsg', t('messages.sealed')));
     } else {
       renderBody(b, m.body || '');
       if (!m.reply && onlyEmoji(m.body)) row.classList.add('jumbo');
@@ -2166,7 +2168,7 @@ window.Messages = (() => {
     const g = gutter(m.at);
     if (at.textContent !== g) at.textContent = g;
     const note = row.querySelector('.fc-note');
-    const n = m.state === 'failed' ? NOTES[m.error] || 'not sent · click to retry' : '';
+    const n = m.state === 'failed' ? noteFor(m.error) : '';
     if (note.textContent !== n) note.textContent = n;
   }
 
@@ -2178,18 +2180,15 @@ window.Messages = (() => {
   function sysRow(kind, a, name) {
     const mine = !!a.mine;
     const atk = kind === 'atk';
-    const bold = `<b>${esc(name)}</b>`;
-    const html = atk
-      ? (mine ? `<b>You</b> fired a rocket at ${bold}` : `${bold} fired a rocket at you`)
-      : (mine ? `<b>You</b> sent a nudge` : `${bold} sent you a nudge`);
-    const say = atk
-      ? (mine ? `You fired a rocket at ${name}` : `${name} fired a rocket at you`)
-      : (mine ? 'You sent a nudge' : `${name} sent you a nudge`);
+    const html = I18N.html(`messages.sys.${atk ? 'atk' : 'ndg'}${mine ? '.mine' : ''}`, { name });
+    const plain = document.createElement('div');
+    plain.innerHTML = html;
+    const say = plain.textContent;
     const row = el('div', `fc-ndg${atk ? ' atk' : ''}${mine ? ' mine' : ''}`);
     row.setAttribute('role', 'note');
     row.setAttribute('aria-label', `${say}, ${fullTime(a.at)}`);
     row.innerHTML = `<span class="fc-ndg-i">${atk ? '<i class="rk" aria-hidden="true">\u{1F680}</i>' : GLYPH}</span><span class="fc-ndg-t">${html}</span>` +
-      `<time datetime="${new Date(a.at).toISOString()}" title="${esc(new Date(a.at).toLocaleString())}">${esc(clock(a.at))}</time>`;
+      `<time datetime="${new Date(a.at).toISOString()}" title="${esc(I18N.fmtDate(new Date(a.at), { dateStyle: 'medium', timeStyle: 'short' }))}">${esc(clock(a.at))}</time>`;
     return row;
   }
   const atkRow = (a, name) => sysRow('atk', a, name);
@@ -2229,20 +2228,20 @@ window.Messages = (() => {
     const rows = list.__rows;
     const near = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
     const items = [];
-    if (c.more) items.push({ key: 'more', make: () => Object.assign(el('button', 'mb-more', 'earlier messages'), { title: 'Show earlier messages' }), sig: 'more' });
+    if (c.more) items.push({ key: 'more', make: () => Object.assign(el('button', 'mb-more', t('messages.earlier')), { title: t('messages.earlierTitle') }), sig: 'more' });
     // Nothing written yet: the line says so, under any attack's line there is (it can be the first thing in the chat).
     const empty = () => {
       const name = Social.friend(current)?.name || '';
-      return { key: 'empty', make: () => el('div', 'mb-empty', `no messages yet · say hi to ${name}`), sig: name };
+      return { key: 'empty', make: () => el('div', 'mb-empty', t('messages.empty', { name })), sig: name };
     };
     if (c.loaded && !c.list.length && !c.attacks.length && !c.nudges.length) items.push(empty());
     // Not here yet: placeholder blocks in the shape of the real ones, or a line saying why nothing came.
     if (!c.loaded && !c.list.length) {
-      if (c.failed) items.push({ key: 'failed', make: () => el('div', 'mb-empty', "couldn't load messages · they'll show when you're back online"), sig: 'failed' });
+      if (c.failed) items.push({ key: 'failed', make: () => el('div', 'mb-empty', t('messages.loadFailed')), sig: 'failed' });
       else items.push({ key: 'skel', make: skeleton, sig: 'skel' });
     }
     const them = person(current);
-    const me = person('me') || { short: 'you', presence: 'online' };
+    const me = person('me') || { short: t('messages.me.short'), presence: 'online' };
     let day = '';
     let prev = null;
     // Fired attacks go in among the messages by time: a line of their own that ends the block (the next message starts a
@@ -2251,20 +2250,20 @@ window.Messages = (() => {
     let ai = 0;
     const lastIn = atks.filter((x) => !x.mine && !x.ndg).pop();
     const atkItem = (a) => {
-      const t = new Date(a.at).getTime();
+      const ts = new Date(a.at).getTime();
       const d = new Date(a.at).toDateString();
       if (d !== day) {
         day = d;
         items.push({ key: `day:${d}`, make: () => dayRow(a.at), sig: dayLine(a.at) });
       }
-      if (c.newKey && c.newKey === lineKey(a)) items.push({ key: 'new', make: () => el('div', 'fc-new', 'new messages'), sig: 'new' });
+      if (c.newKey && c.newKey === lineKey(a)) items.push({ key: 'new', make: () => el('div', 'fc-new', t('messages.newMessages')), sig: 'new' });
       const name = them.short;
       if (a.ndg) {
-        items.push({ key: lineKey(a), make: () => ndgRow(a, name), sig: `${a.mine ? 1 : 0}|${name}|${t}`, ndg: a });
+        items.push({ key: lineKey(a), make: () => ndgRow(a, name), sig: `${a.mine ? 1 : 0}|${name}|${ts}`, ndg: a });
         prev = null;
         return;
       }
-      items.push({ key: `atk:${a.id}`, make: () => atkRow(a, name), sig: `${a.mine ? 1 : 0}|${name}|${t}`, atk: a });
+      items.push({ key: `atk:${a.id}`, make: () => atkRow(a, name), sig: `${a.mine ? 1 : 0}|${name}|${ts}`, atk: a });
       // Under the newest one fired at you, while your shield runs: the shield and Fire back.
       if (lastIn === a && window.Attack && Attack.shieldLeft && Attack.shieldLeft() > 0) {
         items.push({ key: `act:${a.id}`, make: () => atkAct(current), sig: `act|${current}` });
@@ -2288,7 +2287,7 @@ window.Messages = (() => {
       }
       if (c.newKey && keyOf(m) === c.newKey) {
         block = true;
-        items.push({ key: 'new', make: () => el('div', 'fc-new', 'new messages'), sig: 'new' });
+        items.push({ key: 'new', make: () => el('div', 'fc-new', t('messages.newMessages')), sig: 'new' });
       }
       if (block) {
         const p = m.mine ? me : them;
@@ -2396,7 +2395,7 @@ window.Messages = (() => {
       }
       if (!conv(current).more || !(await loadMore())) break;
     }
-    flash('that message is further back than the chat goes');
+    flash(t('messages.jump.far'));
   }
 
   // ---------- writing ----------
@@ -2412,7 +2411,7 @@ window.Messages = (() => {
     const f = Social.friend(current);
     draft.reply = { uuid: keyOf(m), mine: !!m.mine, text: preview(m) };
     const strip = q('.mb-reply');
-    strip.querySelector('b').textContent = m.mine ? 'Replying to yourself' : `Replying to ${f ? f.nick || f.name : 'them'}`;
+    strip.querySelector('b').textContent = m.mine ? t('messages.reply.self') : t('messages.reply.to', { name: f ? f.nick || f.name : t('messages.chat.them') });
     strip.querySelector('small').textContent = draft.reply.text || '…';
     strip.hidden = false;
     q('.fc-input textarea').focus();
@@ -2435,7 +2434,7 @@ window.Messages = (() => {
     if (on) {
       const sel = q('.mb-lang');
       if (!sel.options.length) {
-        sel.innerHTML = '<option value="">guess the language</option>' + LANGS.map((l) => `<option value="${l}">${esc(langName(l))}</option>`).join('');
+        sel.innerHTML = `<option value="">${esc(t('messages.lang.guess'))}</option>` + LANGS.map((l) => `<option value="${l}">${esc(langName(l))}</option>`).join('');
       }
       draft.lang = text ? guessLang(text) : draft.lang;
       sel.value = draft.lang;
@@ -2556,11 +2555,11 @@ window.Messages = (() => {
     const firsts = groups.map((_, i) => EMO().find((x) => x[0] === i)?.[1] || '·');
     const rec = recent();
     box.innerHTML =
-      '<div class="mb-e-top"><input class="mb-e-find" type="text" spellcheck="false" placeholder="find an emoji (fire, heart, laugh…)">' +
-      '<button class="mb-x" data-act="emojiclose" title="Close (esc)">×</button></div>' +
-      `<div class="mb-e-tabs">${rec.length ? '<button data-act="etab" data-g="r" title="Recent">🕘</button>' : ''}${firsts.map((f, i) => `<button data-act="etab" data-g="${i}" title="${esc(groups[i])}">${f}</button>`).join('')}</div>` +
+      `<div class="mb-e-top"><input class="mb-e-find" type="text" spellcheck="false" placeholder="${esc(t('messages.emoji.find'))}">` +
+      `<button class="mb-x" data-act="emojiclose" title="${esc(t('messages.emoji.closeTitle'))}">×</button></div>` +
+      `<div class="mb-e-tabs">${rec.length ? `<button data-act="etab" data-g="r" title="${esc(t('messages.emoji.recentTitle'))}">🕘</button>` : ''}${firsts.map((f, i) => `<button data-act="etab" data-g="${i}" title="${esc(groups[i])}">${f}</button>`).join('')}</div>` +
       '<div class="mb-e-grid">' +
-      (rec.length ? `<div class="mb-e-h" data-g="r">Recent</div><div class="mb-e-cells">${rec.map((e) => `<button class="mb-e" data-act="pick" data-e="${esc(e)}">${e}</button>`).join('')}</div>` : '') +
+      (rec.length ? `<div class="mb-e-h" data-g="r">${esc(t('messages.emoji.recent'))}</div><div class="mb-e-cells">${rec.map((e) => `<button class="mb-e" data-act="pick" data-e="${esc(e)}">${e}</button>`).join('')}</div>` : '') +
       groups.map((g, i) => `<div class="mb-e-h" data-g="${i}">${esc(g)}</div><div class="mb-e-cells">${emojiCells(EMO().filter((x) => x[0] === i))}</div>`).join('') +
       '</div>';
     box.hidden = false;
@@ -2588,7 +2587,7 @@ window.Messages = (() => {
     const words = text.toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length) return showEmoji();
     const hits = EMO().filter((x) => matches(x, words)).slice(0, 160);
-    grid.innerHTML = hits.length ? `<div class="mb-e-cells">${emojiCells(hits)}</div>` : '<div class="mb-e-none">no emoji by that name</div>';
+    grid.innerHTML = hits.length ? `<div class="mb-e-cells">${emojiCells(hits)}</div>` : `<div class="mb-e-none">${esc(t('messages.emoji.none'))}</div>`;
   }
 
   // `:fi` → the emoji whose short name or name starts with it, the best first.
@@ -2620,7 +2619,7 @@ window.Messages = (() => {
     box.__from = before.length - m[2].length - 1;
     box.innerHTML = suggested
       .map((x, i) => `<button class="${i === suggestAt ? 'on' : ''}" data-act="sugg" data-i="${i}"><span>${x[1]}</span>${esc(x[4].split(' ')[0] || x[2])}</button>`)
-      .join('') + '<small>↩ or tab to pick</small>';
+      .join('') + `<small>${esc(t('messages.emoji.pick'))}</small>`;
     box.hidden = false;
   }
 
@@ -2657,9 +2656,9 @@ window.Messages = (() => {
     if (!menu || !m) return;
     const code = row.querySelector('.mb-code');
     menu.innerHTML =
-      (row.classList.contains('canreply') ? '<button data-act="mreply">↩ Reply</button>' : '') +
-      (m.body && !Social.sealed(m) ? '<button data-act="mcopy">Copy text</button>' : '') +
-      (code ? '<button data-act="mcode">Copy code</button>' : '');
+      (row.classList.contains('canreply') ? `<button data-act="mreply">${esc(t('messages.menu.reply'))}</button>` : '') +
+      (m.body && !Social.sealed(m) ? `<button data-act="mcopy">${esc(t('messages.menu.copyText'))}</button>` : '') +
+      (code ? `<button data-act="mcode">${esc(t('messages.menu.copyCode'))}</button>` : '');
     if (!menu.innerHTML) return;
     menu.__key = row.dataset.key;
     placeMenu(menu, x, y);
@@ -2671,17 +2670,17 @@ window.Messages = (() => {
     const menu = q('.mb-menu');
     const p = person(id);
     if (!menu || !p) return;
-    const shut = tabs.includes(id) ? `<button data-act="tabclose" data-tab="${esc(id)}">Close this chat</button>` : '';
-    if (p.me) menu.innerHTML = `<div class="fc-mt">${esc(p.short)}</div><button data-act="pprofile" data-who="me">View your profile</button>`;
+    const shut = tabs.includes(id) ? `<button data-act="tabclose" data-tab="${esc(id)}">${esc(t('messages.menu.closeChat'))}</button>` : '';
+    if (p.me) menu.innerHTML = `<div class="fc-mt">${esc(p.short)}</div><button data-act="pprofile" data-who="me">${esc(t('messages.menu.viewYours'))}</button>`;
     else if (p.gone) menu.innerHTML = `<div class="fc-mt">${esc(p.short)}</div>${shut}`;
     else {
       menu.innerHTML =
         `<div class="fc-mt">${esc(p.short)}</div>` +
-        `<button data-act="pchat" data-who="${esc(id)}">Send message</button><button data-act="pprofile" data-who="${esc(id)}">View profile</button>` +
-        `<button data-act="pnick" data-who="${esc(id)}">${p.nick ? 'Change nickname…' : 'Add nickname…'}</button>` +
-        (p.nick ? `<button data-act="punnick" data-who="${esc(id)}">Remove nickname</button>` : '') +
-        `<button data-act="pcopy" data-who="${esc(id)}">Copy name#tag</button>${shut}<hr>` +
-        `<button class="danger" data-act="premove" data-who="${esc(id)}">Remove friend…</button>`;
+        `<button data-act="pchat" data-who="${esc(id)}">${esc(t('messages.menu.send'))}</button><button data-act="pprofile" data-who="${esc(id)}">${esc(t('messages.menu.view'))}</button>` +
+        `<button data-act="pnick" data-who="${esc(id)}">${esc(p.nick ? t('messages.menu.nick.change') : t('messages.menu.nick.add'))}</button>` +
+        (p.nick ? `<button data-act="punnick" data-who="${esc(id)}">${esc(t('messages.menu.nick.remove'))}</button>` : '') +
+        `<button data-act="pcopy" data-who="${esc(id)}">${esc(t('messages.menu.copyTag'))}</button>${shut}<hr>` +
+        `<button class="danger" data-act="premove" data-who="${esc(id)}">${esc(t('messages.menu.remove'))}</button>`;
     }
     menu.__key = null;
     placeMenu(menu, x, y);
@@ -2711,19 +2710,19 @@ window.Messages = (() => {
     const r = Xp.rank(level);
     // Their active time unless they keep it to themselves (as their card in the friends view); yours, today and in all.
     const acts = p.me
-      ? x ? [['TODAY', Xp.dur(x.today || 0)], ['TOTAL', Xp.hours(x.total || 0)]] : []
-      : x && x.total != null ? [['LAST 24H', x.last24 == null ? '—' : Xp.dur(x.last24)], ['THIS WEEK', `${x.week}/3 days`], ['TOTAL', Xp.hours(x.total)]] : null;
+      ? x ? [[t('messages.card.today'), Xp.dur(x.today || 0)], [t('messages.card.total'), Xp.hours(x.total || 0)]] : []
+      : x && x.total != null ? [[t('messages.card.last24'), x.last24 == null ? '—' : Xp.dur(x.last24)], [t('messages.card.week'), t('messages.card.days', { n: x.week })], [t('messages.card.total'), Xp.hours(x.total)]] : null;
     const b = p.badge && p.badge.tier && window.BadgeArt ? p.badge : null;
     const tag = p.tag != null ? Social.handle(p) : '';
     return `<div class="fc-card-in" data-st="${esc(p.presence)}" style="--rc:${r.color}">` +
       `<div class="fc-card-top"><span class="fc-card-av">${pic(p, 'fc-pic')}<i class="fc-bar"></i></span>` +
       `<span class="fc-card-who"><b>${esc(p.short)}</b>${tag && (p.nick || p.me) ? `<em>${esc(tag)}</em>` : tag ? `<em>#${esc(String(p.tag).padStart(4, '0'))}</em>` : ''}` +
       `<span class="fc-card-st">${esc(stateLabel(p))}</span></span></div>` +
-      `<div class="fc-card-act">${acts === null ? '<span class="fc-card-none">keeps their active time to themselves</span>' : acts.map(([k, v]) => `<span><small>${k}</small><b>${esc(v)}</b></span>`).join('')}</div>` +
+      `<div class="fc-card-act">${acts === null ? `<span class="fc-card-none">${esc(t('messages.card.private'))}</span>` : acts.map(([k, v]) => `<span><small>${k}</small><b>${esc(v)}</b></span>`).join('')}</div>` +
       '<div class="fc-card-foot">' +
-      (b ? `<span class="fc-card-badge">${BadgeArt.svg(b.id, b.tier, 34)}</span><span class="fc-card-bt"><b>${esc(BadgeArt.name(b.id))}</b><small>${esc(BadgeArt.tierName(b.id, b.tier) || 'displayed badge')}</small></span>` : '<span class="fc-card-bt"></span>') +
-      `<span class="fc-card-rank"><small>${esc(r.name)}</small><b class="fc-card-lv" title="Level ${level}">${level}</b></span></div>` +
-      `<div class="fc-card-hint">${p.me ? 'click for your profile' : 'click for their profile · right-click for more'}</div></div>`;
+      (b ? `<span class="fc-card-badge">${BadgeArt.svg(b.id, b.tier, 34)}</span><span class="fc-card-bt"><b>${esc(BadgeArt.name(b.id))}</b><small>${esc(BadgeArt.tierName(b.id, b.tier) || t('messages.card.displayed'))}</small></span>` : '<span class="fc-card-bt"></span>') +
+      `<span class="fc-card-rank"><small>${esc(r.name)}</small><b class="fc-card-lv" title="${esc(t('messages.card.level', { level }))}">${level}</b></span></div>` +
+      `<div class="fc-card-hint">${esc(p.me ? t('messages.card.hint.me') : t('messages.card.hint.them'))}</div></div>`;
   }
 
   function showCard(t) {
@@ -2776,9 +2775,9 @@ window.Messages = (() => {
     const m = conv(current).list.find((v) => keyOf(v) === row.dataset.key);
     if (!m) return tools.remove();
     tools.innerHTML =
-      (row.classList.contains('canreply') ? `<button data-act="reply" title="Reply" aria-label="Reply">${ICON_REPLY}</button>` : '') +
-      (m.body && !Social.sealed(m) ? `<button data-act="lcopy" title="Copy text" aria-label="Copy text">${ICON_COPY}</button>` : '') +
-      (row.querySelector('.mb-code') ? `<button data-act="lcode" title="Copy code" aria-label="Copy code">${ICON_CODE}</button>` : '');
+      (row.classList.contains('canreply') ? `<button data-act="reply" title="${esc(t('messages.tool.reply'))}" aria-label="${esc(t('messages.tool.reply'))}">${ICON_REPLY}</button>` : '') +
+      (m.body && !Social.sealed(m) ? `<button data-act="lcopy" title="${esc(t('messages.tool.copy'))}" aria-label="${esc(t('messages.tool.copy'))}">${ICON_COPY}</button>` : '') +
+      (row.querySelector('.mb-code') ? `<button data-act="lcode" title="${esc(t('messages.tool.copyCode'))}" aria-label="${esc(t('messages.tool.copyCode'))}">${ICON_CODE}</button>` : '');
     if (!tools.innerHTML) return tools.remove();
     row.append(tools);
   }
@@ -2804,16 +2803,16 @@ window.Messages = (() => {
     const f = Social.friend(id);
     if (!f) return;
     ask(
-      `<b>remove ${esc(Social.handle(f))}?</b><p>you'll stop seeing each other's status and can't message each other, until one of you sends a new request.</p>` +
-        '<div class="fc-ask-btns"><button data-ans="no">cancel</button><button class="danger" data-ans="yes">remove</button></div>',
+      `<b>${esc(t('messages.remove.title', { name: Social.handle(f) }))}</b><p>${esc(t('messages.remove.text'))}</p>` +
+        `<div class="fc-ask-btns"><button data-ans="no">${esc(t('messages.cancel'))}</button><button class="danger" data-ans="yes">${esc(t('messages.removeBtn'))}</button></div>`,
       async (ans, btn) => {
         if (ans !== 'yes') return hideAsk();
         btn.disabled = true;
         const r = await Social.unfriend(id);
         hideAsk();
-        if (r.error) return flash(r.error === 'offline' ? "can't reach the server" : "couldn't remove them · try again");
+        if (r.error) return flash(r.error === 'offline' ? t('messages.remove.offline') : t('messages.remove.fail'));
         Sfx.play('decline');
-        flash(`removed ${Social.handle(f)}`);
+        flash(t('messages.remove.done', { name: Social.handle(f) }));
       },
     );
   }
@@ -2822,18 +2821,18 @@ window.Messages = (() => {
     const f = Social.friend(id);
     if (!f) return;
     ask(
-      `<b>${f.nick ? 'Change the nickname' : 'Add a nickname'} for ${esc(Social.handle(f))}</b>` +
-        '<p>What you call them on your screens. Only you see it, on all your computers; their own name stays beside it.</p>' +
-        '<input class="fc-ask-input" maxlength="32" spellcheck="false" autocomplete="off" placeholder="yunus emre öztürk">' +
-        '<div class="fc-ask-btns"><button data-ans="no">cancel</button><button class="go" data-ans="yes">save</button></div>',
+      `<b>${esc(t(f.nick ? 'messages.nick.change' : 'messages.nick.add', { name: Social.handle(f) }))}</b>` +
+        `<p>${esc(t('messages.nick.text'))}</p>` +
+        `<input class="fc-ask-input" maxlength="32" spellcheck="false" autocomplete="off" placeholder="${esc(t('messages.nick.placeholder'))}">` +
+        `<div class="fc-ask-btns"><button data-ans="no">${esc(t('messages.cancel'))}</button><button class="go" data-ans="yes">${esc(t('messages.save'))}</button></div>`,
       async (ans) => {
         if (ans !== 'yes') return hideAsk();
         const nick = q('.fc-ask-input').value.trim();
         hideAsk();
         if (nick === (f.nick || '')) return;
         const r = await Social.setNick(id, nick);
-        if (r.error) return flash(r.error === 'offline' ? "can't reach the server" : "couldn't save it · try again");
-        flash(nick ? `${Social.handle(f)} is ${nick} to you now` : `nickname removed · ${Social.handle(f)} again`);
+        if (r.error) return flash(r.error === 'offline' ? t('messages.remove.offline') : t('messages.nick.fail'));
+        flash(nick ? t('messages.nick.set', { name: Social.handle(f), nick }) : t('messages.nick.removed', { name: Social.handle(f) }));
       },
     );
     q('.fc-ask-input').value = f.nick || '';
@@ -2853,10 +2852,10 @@ window.Messages = (() => {
 
   function copied(btn) {
     if (!btn) return;
-    btn.textContent = 'Copied ✓';
+    btn.textContent = `${t('common.copied')} ✓`;
     btn.classList.add('done');
     setTimeout(() => {
-      btn.textContent = 'Copy';
+      btn.textContent = t('common.copy');
       btn.classList.remove('done');
     }, 1500);
   }
@@ -2865,7 +2864,7 @@ window.Messages = (() => {
   function copyCode(row) {
     const codes = row ? [...row.querySelectorAll('.mb-code')].map((b) => b.__code) : [];
     if (codes.length) post({ type: 'copyText', text: codes.join('\n\n') });
-    flash('code copied');
+    flash(t('messages.codeCopied'));
   }
 
   function chatEvent(ev) {
@@ -3178,7 +3177,7 @@ window.Messages = (() => {
           const row = el2.closest('.mb-msg');
           const m = row && msgOf(row.dataset.key);
           if (m) post({ type: 'copyText', text: m.body });
-          return flash('copied');
+          return flash(t('common.copied'));
         }
         case 'lcode':
           return copyCode(el2.closest('.mb-msg'));
@@ -3228,7 +3227,7 @@ window.Messages = (() => {
           const m = msgOf(q('.mb-menu').__key);
           hideMenu();
           if (m) post({ type: 'copyText', text: m.body });
-          return flash('copied');
+          return flash(t('common.copied'));
         }
         case 'mcode': {
           const row = q(`.mb-msg[data-key="${CSS.escape(q('.mb-menu').__key)}"]`);
@@ -3250,13 +3249,13 @@ window.Messages = (() => {
           hideMenu();
           const f = Social.friend(el2.dataset.who);
           if (!f) return;
-          return Social.setNick(f.id, '').then((r) => flash(r.error ? "couldn't remove it · try again" : `nickname removed · ${Social.handle(f)} again`));
+          return Social.setNick(f.id, '').then((r) => flash(r.error ? t('messages.nick.removeFail') : t('messages.nick.removed', { name: Social.handle(f) })));
         }
         case 'pcopy': {
           hideMenu();
           const f = Social.friend(el2.dataset.who);
           if (f) post({ type: 'copyText', text: Social.handle(f) });
-          return f && flash(`copied ${Social.handle(f)}`);
+          return f && flash(t('messages.copiedTag', { name: Social.handle(f) }));
         }
         case 'premove':
           hideMenu();
@@ -3442,10 +3441,10 @@ window.Messages = (() => {
     const list = loud();
     alertOn = list[0];
     const top = Math.round(Math.max(...list.map((r) => r.cpu)));
-    const line = list.length === 1 ? `1 process is using ${top}% CPU` : `${list.length} processes are burning the CPU, up to ${top}%`;
+    const line = list.length === 1 ? t('messages.danger.one', { top }) : t('messages.danger.many', { count: list.length, top });
     alertBox.innerHTML =
-      `<div class="dg${sound ? ' in' : ''}"><b class="dg-big"><i>⚠</i> DANGER</b><div class="dg-line">${esc(line)}</div>` +
-      '<div class="dg-acts"><button data-act="dg-ignore">Ignore</button><button class="go" data-act="dg-show">Details</button></div></div>';
+      `<div class="dg${sound ? ' in' : ''}"><b class="dg-big"><i>⚠</i> ${esc(t('messages.danger.big'))}</b><div class="dg-line">${esc(line)}</div>` +
+      `<div class="dg-acts"><button data-act="dg-ignore">${esc(t('messages.danger.ignore'))}</button><button class="go" data-act="dg-show">${esc(t('messages.danger.details'))}</button></div></div>`;
     document.body.classList.add('danger-on');
     sizeNotes();
     if (sound) Sfx.play('alarm');

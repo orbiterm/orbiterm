@@ -3,6 +3,7 @@
 // VS Code draws its terminal; typing and resizing go to the app, its output comes back. The strip on top shows the
 // session's name and status from the dashboard's data.
 (() => {
+  const tr = (k, p) => (window.t ? window.t(k, p) : k);
   const css = () => getComputedStyle(document.documentElement);
   const token = (k, d) => css().getPropertyValue(k).trim() || d;
   const palette = () => {
@@ -113,7 +114,7 @@
             range: { start: { x: cells[l.start], y }, end: { x: cells[l.start + l.text.length - 1], y } },
             text: l.text,
             activate: (e) => e.ctrlKey && atl.send('term:openFile', q),
-            hover: () => (termEl.title = 'Ctrl+click to open'),
+            hover: () => (termEl.title = tr('chat.ctrlClick')),
             leave: () => (termEl.title = ''),
           });
         });
@@ -243,11 +244,11 @@
     if (Date.now() < copyUntil) return;
     const text = term.hasSelection() && findEl.hidden ? term.getSelection() : '';
     const n = text ? lineCount(text) : 0;
-    setBadge(!text ? '' : n === 1 ? `1 LINE SELECTED · ${text.length} CHAR${text.length === 1 ? '' : 'S'}` : `${n} LINES SELECTED`);
+    setBadge(!text ? '' : tr('chat.selection', { count: n, chars: text.length }).trim().toLocaleUpperCase(window.I18N ? window.I18N.locale : undefined));
   };
   const showCopied = (n) => {
     if (!(n > 0)) return;
-    setBadge(`COPIED ${n} CHAR${n === 1 ? '' : 'S'}`);
+    setBadge(tr('chat.copied.chars', { count: n }).toLocaleUpperCase(window.I18N ? window.I18N.locale : undefined));
     copyUntil = Date.now() + 2200;
     clearTimeout(copyTimer);
     copyTimer = setTimeout(() => {
@@ -486,7 +487,7 @@
   // Its end, said as the Mac's window says it (processTerminated): a chat's when an AI was what ran in it last, else a
   // terminal's.
   let wasAI = false;
-  atl.on('term:exit', () => term.write(`\r\n\x1b[2m[${wasAI ? 'chat' : 'terminal'} ended · close it to remove it]\x1b[0m\r\n`));
+  atl.on('term:exit', () => term.write(`\r\n\x1b[2m${wasAI ? tr('chat.ended.chat') : tr('chat.ended.terminal')}\x1b[0m\r\n`));
   // The bell (BEL) to the app, which rings it; a program spilling bells (binary output) rings it a few times a second.
   let bellAt = 0;
   term.onBell(() => {
@@ -554,7 +555,7 @@
     findMissed = null;
     if (!(dir < 0 ? search.findPrevious(q, opts) : search.findNext(q, opts))) {
       findMissed = q;
-      findN.textContent = 'no match';
+      findN.textContent = tr('chat.find.noMatch');
       findEl.classList.add('none');
     }
   };
@@ -563,7 +564,7 @@
   search.onDidChangeResults(({ resultIndex, resultCount }) => {
     if (!findQ.value || findMissed === findQ.value) return;
     // Past the search's limit of lit matches (1,000) it counts no further and says which one is in front no more.
-    findN.textContent = !resultCount ? 'no match' : resultIndex < 0 ? `${resultCount}${resultCount >= 1000 ? '+' : ''}` : `${resultIndex + 1}/${resultCount}`;
+    findN.textContent = !resultCount ? tr('chat.find.noMatch') : resultIndex < 0 ? `${resultCount}${resultCount >= 1000 ? '+' : ''}` : `${resultIndex + 1}/${resultCount}`;
     findEl.classList.toggle('none', !resultCount);
   });
   const showFind = () => {
@@ -673,7 +674,7 @@
     const h = Math.trunc(s / 3600), m = Math.trunc((s % 3600) / 60);
     return h > 0 ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
   };
-  const STATUS = { busy: ['WORKING', '--accent'], idle: ['YOUR TURN', '--cyan'], waiting: ['⚠ NEEDS YOU', '--warn'], terminal: ['TERMINAL', '--cyan'], ended: ['ENDED', '--ended'] };
+  const STATUS = { busy: ['chat.win.status.working', '--accent'], idle: ['chat.win.status.idle', '--cyan'], waiting: ['chat.win.status.waiting', '--warn'], terminal: ['chat.win.status.terminal', '--cyan'], ended: ['chat.win.status.ended', '--ended'] };
   // A tool call's colour by its kind (the Mac's Theme.catHex), a plan's for the rest.
   const CAT = { web: '--sky', browser: '--blue', read: '--green', search: '--lime', edit: '--amber', bash: '--orange', agent: '--violet', mcp: '--magenta', plan: '--lavender' };
   const hudEl = document.getElementById('hud');
@@ -727,7 +728,7 @@
   };
   const setPin = (on) => {
     pinEl.classList.toggle('on', on);
-    pinEl.title = on ? 'Stop keeping this window above all other apps' : 'Keep this window above all other apps';
+    pinEl.title = on ? tr('chat.help.pinOff') : tr('chat.help.pinOn');
   };
   // The pin is the window's, once (the Mac's HUD pin): in a split the window's bar over the panes has it, and the slim
   // strips don't (terminal.css).
@@ -742,11 +743,11 @@
     const st = !info.chat ? '' : info.status === 'terminal' && info.tool ? info.toolStatus || '' : info.status || '';
     const dot = st === 'busy' || st === 'waiting' ? st : '';
     hudEl.dataset.dot = dot;
-    hudEl.title = split && dot ? (dot === 'busy' ? 'Working' : 'Needs you') : '';
+    hudEl.title = split && dot ? (dot === 'busy' ? tr('chat.win.dot.working') : tr('chat.win.dot.waiting')) : '';
     document.getElementById('copyreply').hidden = split ? !info.chat : info.canCopyReply !== true;
     const star = document.getElementById('star');
-    star.title = split ? (info.fav ? 'Remove this chat from your favorites' : 'Add this chat to your favorites in the sidebar')
-      : info.fav ? "Starred. Click to take it out of the chats list's favourites." : "Star this chat in the chats list's favourites.";
+    star.title = split ? (info.fav ? tr('chat.help.favRemove') : tr('chat.help.favAdd'))
+      : info.fav ? tr('chat.star.on') : tr('chat.star.off');
     star.setAttribute('aria-label', star.title);
   };
   atl.on('term:info', (got) => {
@@ -756,7 +757,8 @@
     if (info.status !== 'ended') wasAI = aiOn();
     titleEl.textContent = i.title || 'terminal';
     document.title = `${i.title || 'terminal'} · Orbiterm`;
-    const [label, color] = STATUS[i.status] || ['', '--dim'];
+    const [labelKey, color] = STATUS[i.status] || ['', '--dim'];
+    const label = labelKey ? (i.status === 'waiting' ? '⚠ ' : '') + tr(labelKey) : '';
     // Why it waits (a permission, a question) after the label, as the Mac's footer has it, and as the status's tooltip.
     // Streamer mode leaves it out: it can name a file or a command.
     const why = i.status === 'waiting' && !i.streamer && typeof i.waitingFor === 'string' ? i.waitingFor : '';
@@ -772,7 +774,7 @@
     const star = document.getElementById('star');
     star.hidden = !i.chat;
     star.classList.toggle('on', !!i.fav);
-    star.title = i.fav ? "Starred. Click to take it out of the chats list's favourites." : "Star this chat in the chats list's favourites.";
+    star.title = i.fav ? tr('chat.star.on') : tr('chat.star.off');
     const st = i.stats;
     const ctxEl = document.getElementById('ctx');
     const countsEl = document.getElementById('counts');
@@ -784,7 +786,7 @@
       ctxEl.querySelector('.s').textContent = fmtTok(st.ctx);
       // Its subagents at work after the counts, as the Mac's "⤷2".
       const agents = Math.trunc(Number(i.agentsRunning) || 0);
-      countsEl.innerHTML = `<b>${st.tools}</b><i> tools · </i><b>${st.web}</b><i> web · </i><b${st.errors > 0 ? ' class="err"' : ''}>${st.errors}</b><i> err</i>` +
+      countsEl.innerHTML = `<b>${st.tools}</b><i> ${escA(tr('chat.hud.tools'))} · </i><b>${st.web}</b><i> ${escA(tr('chat.hud.web'))} · </i><b${st.errors > 0 ? ' class="err"' : ''}>${st.errors}</b><i> ${escA(tr('chat.hud.err'))}</i>` +
         (agents > 0 ? `<span class="ag"> · ⤷${agents}</span>` : '');
     }
     // The tool call the AI is on ("▸ Bash"), what it's doing and for how long, in its kind's colour. Streamer mode keeps
@@ -843,10 +845,10 @@
     const m = c.mark;
     const low = typeof c.left === 'number' && c.left < 20;
     let words = '';
-    if (c.pending) words = `<span class="sep"></span><span class="next words">${CLOCK}<span>→</span>${disc(c.pending)}<span>after this reply</span></span>`;
-    else if (c.out) words = '<span class="sep"></span><span class="pct">limit</span>';
+    if (c.pending) words = `<span class="sep"></span><span class="next words">${CLOCK}<span>→</span>${disc(c.pending)}<span>${escA(tr('claudeAccounts.chip.after'))}</span></span>`;
+    else if (c.out) words = `<span class="sep"></span><span class="pct">${escA(tr('claudeAccounts.chip.limit'))}</span>`;
     else if (low) words = `<span class="sep"></span><span class="pct">${Math.round(c.left)}%</span>`;
-    const label = `Claude account: ${m.label}${c.out ? ', out of its limit' : low ? `, ${Math.round(c.left)}% left` : ''}${c.pending ? `, moves to ${c.pending.label} when this reply ends` : ''}`;
+    const label = `${tr('claudeAccounts.chip.a11y', { label: m.label })}${c.out ? tr('claudeAccounts.chip.a11y.out') : low ? tr('claudeAccounts.chip.a11y.left', { n: Math.round(c.left) }) : ''}${c.pending ? tr('claudeAccounts.chip.a11y.pending', { label: c.pending.label }) : ''}`;
     const html = `${disc(m)}<span class="lab">${escA(m.label)}</span>${words}<svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg>`;
     acctEl.style.setProperty('--ah', hueOf(m.hue));
     if (c.pending) acctEl.style.setProperty('--ah2', hueOf(c.pending.hue));
@@ -869,20 +871,23 @@
   }
   const noteHTML = (n) => {
     const btn = (act, to, label, cls) => `<button type="button" class="${cls || ''}" data-act="${act}"${to ? ` data-to="${escA(to.id)}"` : ''}>${to ? disc(to) : ''}<span>${label}</span></button>`;
+    const notNow = () => btn('notNow', null, escA(tr('claudeAccounts.notNow')), 'quiet');
     if (n.kind === 'limit') {
+      const outKey = `claudeAccounts.limit.out.${n.what}`;
       const text = n.to
-        ? `<b>${escA(n.from.label)} is out of its ${n.what}.</b> <span class="more">It fills again ${escA(n.fills)}.</span>`
-        : `<b>${escA(n.from.label)} is out of its ${n.what} until ${escA(n.fills.replace(/^(at|on) /, ''))}.</b> <span class="more">${escA(n.otherOut || '')}</span>`;
-      return { cls: 'limit', say: `${n.from.label} is out of its ${n.what}.`, html: `${GAUGE}<span class="msg">${text}</span>${n.to ? btn('continue', n.to, `Continue with ${escA(n.to.label)}`) + btn('notNow', null, 'Not now', 'quiet') : btn('notNow', null, 'Not now', 'quiet')}` };
+        ? `<b>${escA(tr(outKey, { label: n.from.label }))}</b> <span class="more">${escA(tr('claudeAccounts.limit.fills', { when: n.fills }).trim())}</span>`
+        : `<b>${escA(tr(`claudeAccounts.limit.outUntil.${n.what}`, { label: n.from.label, when: n.when || n.fills }))}</b> <span class="more">${escA(n.otherOut || '')}</span>`;
+      return { cls: 'limit', say: tr(outKey, { label: n.from.label }), html: `${GAUGE}<span class="msg">${text}</span>${n.to ? btn('continue', n.to, escA(tr('claudeAccounts.go.continue', { label: n.to.label }))) + notNow() : notNow()}` };
     }
     if (n.kind === 'low') {
-      const week = n.what === 'week';
-      const text = `<b>${escA(n.from.label)} has 5% ${week ? 'of its week ' : ''}left.</b> <span class="more">${n.idle ? `Continue with ${escA(n.to.label)}?` : `Switch to ${escA(n.to.label)} when this reply ends?`}</span>`;
-      return { cls: 'low', say: `${n.from.label} has 5% left.`, html: `${GAUGE}<span class="msg">${text}</span>${btn('continue', n.to, n.idle ? `Continue with ${escA(n.to.label)}` : 'After this reply')}${btn('notNow', null, 'Not now', 'quiet')}` };
+      const lowKey = `claudeAccounts.low.${n.what}`;
+      const more = n.idle ? tr('claudeAccounts.limit.continue', { label: n.to.label }) : tr('claudeAccounts.low.switchEnd', { label: n.to.label });
+      const text = `<b>${escA(tr(lowKey, { label: n.from.label }))}</b> <span class="more">${escA(more.trim())}</span>`;
+      return { cls: 'low', say: tr(lowKey, { label: n.from.label }), html: `${GAUGE}<span class="msg">${text}</span>${btn('continue', n.to, n.idle ? escA(tr('claudeAccounts.go.continue', { label: n.to.label })) : escA(tr('claudeAccounts.go.after')))}${notNow()}` };
     }
-    if (n.kind === 'switching') return { cls: 'switching', say: '', html: `${CLOCK}<span class="msg"><b>Switching to ${escA(n.to.label)}…</b></span>` };
-    return { cls: 'went', say: `This chat went on with ${n.to.label}.`, html: `${TICK}<span class="msg"><b>This chat went on with ${escA(n.to.label)}.</b>${n.fromLabel ? ` <span class="more">${escA(n.fromLabel)} fills again ${escA(n.fills || 'later')}.</span>` : ''}</span><button type="button" class="quiet" data-act="dismiss">Dismiss</button>` };
-  }
+    if (n.kind === 'switching') return { cls: 'switching', say: '', html: `${CLOCK}<span class="msg"><b>${escA(tr('claudeAccounts.switching', { label: n.to.label }))}</b></span>` };
+    return { cls: 'went', say: tr('claudeAccounts.went.main', { label: n.to.label }), html: `${TICK}<span class="msg"><b>${escA(tr('claudeAccounts.went.main', { label: n.to.label }))}</b>${n.fromLabel ? ` <span class="more">${escA(tr('claudeAccounts.went.fills', { from: n.fromLabel, when: n.fills || tr('claudeAccounts.fills.later') }).trim())}</span>` : ''}</span><button type="button" class="quiet" data-act="dismiss">${escA(tr('claudeAccounts.dismiss'))}</button>` };
+  };
   function drawNote(n) {
     if (!n) {
       acctNote.hidden = true;
@@ -946,13 +951,14 @@
     let tail = '';
     if (t) {
       const sep = '<span class="sep"></span>';
-      if (t.type === 'deleted' || t.type === 'gone') tail = `<span class="tail">${sep}<span class="gone">${t.type === 'deleted' ? 'deleted' : 'folder gone'}</span></span>`;
+      // The Mac's WorktreeChipView words (wtship.chip.*); main sends only the type and numbers.
+      if (t.type === 'deleted' || t.type === 'gone') tail = `<span class="tail">${sep}<span class="gone">${esc(tr(t.type === 'deleted' ? 'wtship.chip.deleted' : 'wtship.chip.folderGone'))}</span></span>`;
       else if (t.type === 'nums') tail = `<span class="tail nums">${sep}<span>+${t.add}</span><span class="del">−${t.del}</span></span>`;
-      else if (t.type === 'closed') tail = `<span class="tail">${sep}<span class="pr">#${t.number} closed</span></span>`;
-      else if (t.type === 'pr') tail = `<span class="tail">${sep}<span class="pr">#${t.number}${t.draft ? ' draft' : ''}</span>${t.draft ? '' : checksMark(t.checks)}</span>`;
-      else if (t.type === 'merged') tail = `<span class="tail">${sep}<span class="pr">merged</span>${WT_ICON.ok}</span>`;
+      else if (t.type === 'closed') tail = `<span class="tail">${sep}<span class="pr">${esc(tr('wtship.chip.closed', { number: t.number }))}</span></span>`;
+      else if (t.type === 'pr') tail = `<span class="tail">${sep}<span class="pr">${t.draft ? esc(tr('wtship.chip.draft', { number: t.number })) : `#${esc(t.number)}`}</span>${t.draft ? '' : checksMark(t.checks)}</span>`;
+      else if (t.type === 'merged') tail = `<span class="tail">${sep}<span class="pr">${esc(tr('wtship.chip.merged'))}</span>${WT_ICON.ok}</span>`;
     }
-    wtEl.innerHTML = `${WT_ICON.branch}<span class="word">worktree ·</span><span class="br">${esc(v.branch)}</span>${tail}`;
+    wtEl.innerHTML = `${WT_ICON.branch}<span class="word">${esc(tr('wtship.chip.worktree'))} ·</span><span class="br">${esc(v.branch)}</span>${tail}`;
     const dim = v.deleted || v.phase === 'gone';
     wtEl.classList.toggle('dim', dim);
     wtEl.classList.toggle('flat', !dim && !v.clickable);
@@ -966,7 +972,7 @@
     shipMain.title = v.busy ? '' : v.face.tip || '';
     shipMain.setAttribute('aria-label', v.busy || `${v.face.label}. ${v.face.tip || ''}`);
     shipMain.setAttribute('aria-disabled', String(!!v.busy || !v.face.enabled));
-    shipMore.setAttribute('aria-label', v.more || 'More actions for this worktree');
+    shipMore.setAttribute('aria-label', v.more || tr('chat.help.shipMore'));
   }
   atl.on('term:ship', (v) => {
     const old = ship && ship.tail && ship.tail.type === 'pr' ? ship.tail : null;
@@ -1025,8 +1031,8 @@
     document.body.classList.toggle('pane-split', several);
     document.body.classList.toggle('pane-off', several && !p.focused);
     document.body.classList.toggle('pane-accts', several && !!p.accounts);
-    endEl.textContent = several ? '×' : 'end';
-    endEl.title = several ? 'End this chat and stop the AI (a terminal: close it)' : 'End this terminal';
+    endEl.textContent = several ? '×' : tr('chat.hud.end');
+    endEl.title = several ? tr('chat.help.endSeveral') : tr('chat.help.endTerminalWin');
     endEl.setAttribute('aria-label', endEl.title);
     paintSlim();
     fitHud();
@@ -1038,7 +1044,7 @@
     const input = document.createElement('input');
     input.id = 'rename';
     input.value = info.title || '';
-    input.setAttribute('aria-label', 'Name');
+    input.setAttribute('aria-label', tr('chat.rename.aria'));
     titleEl.hidden = true;
     titleEl.after(input);
     let done = false;

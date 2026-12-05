@@ -27,10 +27,10 @@ final class NotesStore {
 
         var description: String {
             switch self {
-            case .keyMissing: return "the notes' key is missing"
-            case .keyFile: return "the notes' key couldn't be read or saved"
-            case .notANote(let name): return "\(name) isn't a note"
-            case .badRequest: return "bad request"
+            case .keyMissing: return L("notewin.err.keyMissing")
+            case .keyFile: return L("notewin.err.keyFile")
+            case .notANote(let name): return L("notewin.err.notANote", ["name": name])
+            case .badRequest: return L("notewin.err.badRequest")
             }
         }
     }

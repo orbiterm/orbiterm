@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const i18n = require('./i18n');
 
 const MAX_FILE = 20 * 1024 * 1024;
 // Programs, installers and links that run something: not added, to keep friends safe (the server checks the name, this the
@@ -223,7 +224,7 @@ function createAttachments({ store, cloud, fetch: fetcher, dialog, shell, downlo
   // The app's file picker (the page never sees a path): 10 files at most, each one's size looked at before it is read.
   async function pick(sender) {
     const win = parent ? parent(sender) : null;
-    const options = { title: 'Choose files to add to the note', buttonLabel: 'Add', properties: ['openFile', 'multiSelections'] };
+    const options = { title: i18n.t('attach.pick.message'), buttonLabel: i18n.t('attach.pick.add'), properties: ['openFile', 'multiSelections'] };
     const r = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
     if (r.canceled || !Array.isArray(r.filePaths)) return { files: [], errors: [] };
     const files = [];

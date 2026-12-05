@@ -8,8 +8,8 @@
 <body>
 <!-- A terminal window's tabs (main.js's frames), the Mac's PaneTabBar: shown with two tabs or more. -->
 <nav id="bar" hidden>
-  <div id="chips" role="tablist" aria-label="Tabs"></div>
-  <button id="more" type="button" title="All tabs" aria-label="All tabs" hidden>»</button>
+  <div id="chips" role="tablist" data-i18n-aria-label="tabs.bar" aria-label="Tabs"></div>
+  <button id="more" type="button" data-i18n-title="tabs.allTabs" data-i18n-aria-label="tabs.allTabs" title="All tabs" aria-label="All tabs" hidden>»</button>
 </nav>
 <!-- Over a split: the window's bar, the Mac's header (ChatWindow.swift: TitleRow over HUDRow), for the pane with the keys;
      each pane keeps a slim strip of its own (the Mac's PaneTitleBar). Its buttons act for that pane (main.js hudOf). -->
@@ -25,7 +25,7 @@
     <span id="title"></span>
     <span class="spacer"></span>
     <!-- The worktree's next step and ▾ for everything (the Mac's WorktreeShipButton). -->
-    <span id="ship" hidden><button id="shipMain" type="button"></button><button id="shipMore" type="button" aria-haspopup="menu" title="More for this worktree"></button></span>
+    <span id="ship" hidden><button id="shipMain" type="button"></button><button id="shipMore" type="button" aria-haspopup="menu" data-i18n-title="tabs.wt.moreTitle" title="More for this worktree"></button></span>
     <!-- The status and how long it's been so (the Mac's StatusPill); why it waits in its tooltip. -->
     <span id="pill"></span>
   </div>

@@ -339,6 +339,8 @@ final class Mascot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         config.setURLSchemeHandler(ViktoriaSchemeHandler(), forURLScheme: "viktoria")
 
         let wv = MascotWebView(frame: NSRect(origin: .zero, size: frame.size), configuration: config)
+        // The UI language's dictionaries, replaced when the language changes (her page reloads with the new one).
+        I18n.attach(wv)
         wv.unregisterDraggedTypes() // nothing can be dropped onto her
         wv.lockInspector()
         wv.setValue(false, forKey: "drawsBackground")

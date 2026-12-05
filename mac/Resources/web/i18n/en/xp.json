@@ -1,0 +1,18 @@
+{
+  "rank.academy": "Academy Student",
+  "rank.genin": "Genin",
+  "rank.chunin": "Chunin",
+  "rank.jonin": "Jonin",
+  "rank.anbu": "ANBU",
+  "rank.sannin": "Sannin",
+  "rank.kage": "Kage",
+  "dur.m": "{m}m",
+  "dur.hm": "{h}h {m}m",
+  "dur.h": "{h}h",
+  "today": "today",
+  "hidden": "hidden",
+  "week.day": "{day}: {value}",
+  "week.note": "their time zone · it's {date} for them",
+  "level.title": "Level {level} · {rank}",
+  "level.short": "Lv {level}"
+}

@@ -1,0 +1,19 @@
+{
+  "menu.connected.mac_one": "A browser is connected to this Mac",
+  "menu.connected.mac_other": "{count} browsers are connected to this Mac",
+  "menu.connected.win_one": "A browser is connected to this PC",
+  "menu.connected.win_other": "{count} browsers are connected to this PC",
+  "menu.disconnect": "Disconnect browsers",
+  "menu.turnOff": "Turn off remote control",
+  "confirm.title": "Turn on remote control from the web?",
+  "confirm.body.mac": "A browser you pair with this Mac, by opening its link or scanning its QR code, will see your Claude Code, Codex, Antigravity, Cursor and Gemini CLI sessions: their names, folders and whether they are waiting for you. Everything is encrypted between this Mac and that browser; Orbiterm's server only passes it on. You can hide a session, forget a browser or turn this off at any time.",
+  "confirm.body.win": "A browser you pair with this PC, by opening its link, will see your Claude Code, Codex, Antigravity, Cursor and Gemini CLI sessions: their names, folders and whether they are waiting for you. Everything is encrypted between this PC and that browser; Orbiterm’s server only passes it on. You can hide a session, forget a browser or turn this off at any time.",
+  "confirm.turnOn": "Turn on",
+  "reply.approvalClosed": "That approval isn't open any more. Nothing was pressed.",
+  "reply.answerPending": "Another answer to this session is on its way. Nothing was pressed.",
+  "reply.approvalOld": "That approval was offered more than 10 minutes ago. Nothing was pressed.",
+  "reply.badOption": "That isn't one of the options offered. Nothing was pressed.",
+  "reply.notShown": "That session isn't shown on the web.",
+  "reply.noTerminal": "This session's terminal can't be shown on the web.",
+  "reply.checkFail": "Couldn't check the session ({why}). Nothing was pressed."
+}

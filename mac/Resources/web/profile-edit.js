@@ -114,8 +114,8 @@ window.ProfileEdit = (() => {
     box.setAttribute('aria-labelledby', 'pe-ask-t');
     box.setAttribute('aria-describedby', 'pe-ask-p');
     box.innerHTML =
-      '<div class="pe-ask-in"><b id="pe-ask-t">Discard changes?</b><p id="pe-ask-p">Your picture, links and badge stay as they were.</p>' +
-      '<div class="pe-row"><button type="button" class="pe-btn" data-ask="keep">Keep editing</button><button type="button" class="pe-btn pe-danger" data-ask="discard">Discard</button></div></div>';
+      `<div class="pe-ask-in"><b id="pe-ask-t">${esc(t('profile.edit.discard.title'))}</b><p id="pe-ask-p">${esc(t('profile.edit.discard.body'))}</p>` +
+      `<div class="pe-row"><button type="button" class="pe-btn" data-ask="keep">${esc(t('profile.edit.discard.keep'))}</button><button type="button" class="pe-btn pe-danger" data-ask="discard">${esc(t('profile.edit.discard.go'))}</button></div></div>`;
     box.addEventListener('click', (e) => {
       const b = e.target.closest('[data-ask]');
       if (!b) return;
@@ -129,24 +129,24 @@ window.ProfileEdit = (() => {
 
   // ---------- the panel ----------
   const skeleton = () =>
-    '<div class="pe-head"><h2 id="pe-title">Edit profile</h2><button type="button" class="pe-x" data-pe="cancel" aria-label="Close" title="Close · Esc">✕</button></div>' +
+    `<div class="pe-head"><h2 id="pe-title">${esc(t('profile.edit'))}</h2><button type="button" class="pe-x" data-pe="cancel" aria-label="${esc(t('common.close'))}" title="${esc(t('profile.edit.closeEsc'))}">✕</button></div>` +
     '<div class="pe-body">' +
     '<div class="pe-signin" hidden></div>' +
-    '<section class="pe-sec pe-need" aria-labelledby="pe-h-pic"><h3 class="pe-h" id="pe-h-pic">PICTURE</h3><div class="pe-pic-host"></div>' +
+    `<section class="pe-sec pe-need" aria-labelledby="pe-h-pic"><h3 class="pe-h" id="pe-h-pic">${esc(t('profile.edit.picture'))}</h3><div class="pe-pic-host"></div>` +
     '<input class="pe-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,.heic,.heif" hidden></section>' +
-    '<section class="pe-sec" aria-labelledby="pe-h-name"><h3 class="pe-h" id="pe-h-name">NAME</h3><div class="pe-name-host"></div></section>' +
-    '<section class="pe-sec pe-need" aria-labelledby="pe-h-links"><h3 class="pe-h" id="pe-h-links">LINKS</h3><ul class="pe-list"></ul><div class="pe-linkerr"></div><div class="pe-suggest-host"></div>' +
-    '<div class="pe-add"><label class="pe-label" for="pe-add-in">Add a link</label>' +
+    `<section class="pe-sec" aria-labelledby="pe-h-name"><h3 class="pe-h" id="pe-h-name">${esc(t('profile.edit.name'))}</h3><div class="pe-name-host"></div></section>` +
+    `<section class="pe-sec pe-need" aria-labelledby="pe-h-links"><h3 class="pe-h" id="pe-h-links">${esc(t('profile.edit.links'))}</h3><ul class="pe-list"></ul><div class="pe-linkerr"></div><div class="pe-suggest-host"></div>` +
+    `<div class="pe-add"><label class="pe-label" for="pe-add-in">${esc(t('profile.edit.addLink'))}</label>` +
     '<div class="pe-field"><span class="pe-fi" aria-hidden="true"></span><input id="pe-add-in" class="pe-in" type="text" maxlength="200" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="pe-live pe-add-hint">' +
-    '<button type="button" class="pe-btn" data-pe="add" disabled>Add</button></div>' +
+    `<button type="button" class="pe-btn" data-pe="add" disabled>${esc(t('profile.edit.add'))}</button></div>` +
     '<div class="pe-live" id="pe-live" aria-live="polite"></div>' +
-    '<p class="pe-hint" id="pe-add-hint">Paste a GitHub, LinkedIn, X, Instagram, YouTube or website address</p></div>' +
-    '<p class="pe-hint pe-full" hidden>6 of 6 · remove one to add another</p>' +
-    '<p class="pe-hint pe-privacy">Everyone who sees your card sees these links.</p></section>' +
-    '<section class="pe-sec pe-need" aria-labelledby="pe-h-badge"><h3 class="pe-h" id="pe-h-badge">DISPLAYED BADGE</h3><div class="pe-badges-host"></div></section>' +
+    `<p class="pe-hint" id="pe-add-hint">${esc(t('profile.edit.addHint'))}</p></div>` +
+    `<p class="pe-hint pe-full" hidden>${esc(t('profile.edit.full', { max: P.SITES.length }))}</p>` +
+    `<p class="pe-hint pe-privacy">${esc(t('profile.edit.privacy'))}</p></section>` +
+    `<section class="pe-sec pe-need" aria-labelledby="pe-h-badge"><h3 class="pe-h" id="pe-h-badge">${esc(t('profile.edit.badge'))}</h3><div class="pe-badges-host"></div></section>` +
     '</div>' +
-    '<div class="pe-foot"><p class="pe-status" aria-live="polite"></p><button type="button" class="pe-btn" data-pe="cancel">Cancel</button>' +
-    '<button type="button" class="pe-btn pe-primary" data-pe="save" disabled>Save</button></div>';
+    `<div class="pe-foot"><p class="pe-status" aria-live="polite"></p><button type="button" class="pe-btn" data-pe="cancel">${esc(t('common.cancel'))}</button>` +
+    `<button type="button" class="pe-btn pe-primary" data-pe="save" disabled>${esc(t('common.save'))}</button></div>`;
 
   function paint() {
     if (!D || !el) return;
@@ -157,8 +157,8 @@ window.ProfileEdit = (() => {
     signin.innerHTML = can
       ? ''
       : a && a.signedIn
-        ? '<p class="pe-note">Your server doesn\'t keep pictures and links yet.</p>'
-        : '<p class="pe-note">Sign in to put a picture, links and a badge on your card. What you\'ve done so far counts at once.</p><button type="button" class="pe-btn pe-primary" data-pe="signin">Sign in…</button>';
+        ? `<p class="pe-note">${esc(t('profile.edit.noServer'))}</p>`
+        : `<p class="pe-note">${esc(t('profile.edit.signInNote'))}</p><button type="button" class="pe-btn pe-primary" data-pe="signin">${esc(t('profile.edit.signIn'))}</button>`;
     el.querySelectorAll('.pe-need').forEach((s) => (s.hidden = !can));
     paintPic();
     paintName();
@@ -177,12 +177,12 @@ window.ProfileEdit = (() => {
       ? `<img class="pe-pic" alt="" src="${esc(v.avatar)}">`
       : `<span class="pe-pic pe-mono" aria-hidden="true">${esc((who.name || '?').trim().charAt(0).toUpperCase() || '?')}</span>`;
     host.innerHTML =
-      `<div class="pe-drop">${pic}<div class="pe-drop-txt"><p>Drop a picture here, or</p><div class="pe-row">` +
-      `<button type="button" class="pe-btn" data-pe="choose"${D.busy ? ' disabled' : ''}>Choose…</button>` +
-      (own ? `<button type="button" class="pe-btn" data-pe="remove"${D.busy ? ' disabled' : ''}>${a && a.github ? 'Use GitHub picture' : 'Remove'}</button>` : '') +
-      '</div></div><span class="pe-over" aria-hidden="true">Drop to use this picture</span></div>' +
-      '<p class="pe-hint">PNG, JPEG, WebP or GIF, up to 15 MB</p>' +
-      (D.picErr ? warn(D.picErr) : D.small ? warn('This picture is small and may look blurry', 'pe-warn') : '');
+      `<div class="pe-drop">${pic}<div class="pe-drop-txt"><p>${esc(t('profile.edit.drop'))}</p><div class="pe-row">` +
+      `<button type="button" class="pe-btn" data-pe="choose"${D.busy ? ' disabled' : ''}>${esc(t('profile.edit.choose'))}</button>` +
+      (own ? `<button type="button" class="pe-btn" data-pe="remove"${D.busy ? ' disabled' : ''}>${esc(a && a.github ? t('profile.edit.useGithub') : t('common.remove'))}</button>` : '') +
+      `</div></div><span class="pe-over" aria-hidden="true">${esc(t('profile.dropPicture'))}</span></div>` +
+      `<p class="pe-hint">${esc(t('profile.edit.formats'))}</p>` +
+      (D.picErr ? warn(D.picErr) : D.small ? warn(t('profile.edit.small'), 'pe-warn') : '');
   }
 
   // The field is made once a panel and kept (cloud.js redraws the page, and calls this, as your XP moves): what's typed
@@ -192,9 +192,9 @@ window.ProfileEdit = (() => {
     let input = host.querySelector('.pe-nm');
     if (!input) {
       host.innerHTML =
-        '<label class="pe-label" for="pe-nm">Hacker name</label>' +
-        `<div class="pe-field pe-nmf"><input id="pe-nm" class="pe-nm" type="text" maxlength="${NAME_MAX()}" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="pe-nm-hint"><i class="pe-tag" title="Your tag: names can repeat, name + tag can't"></i><span class="pe-count" aria-hidden="true"></span></div>` +
-        '<div class="pe-nmerr"></div><p class="pe-hint" id="pe-nm-hint">Friends add you with your name and tag · names can repeat, name + tag can\'t</p>';
+        `<label class="pe-label" for="pe-nm">${esc(t('profile.edit.hackerName'))}</label>` +
+        `<div class="pe-field pe-nmf"><input id="pe-nm" class="pe-nm" type="text" maxlength="${NAME_MAX()}" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="pe-nm-hint"><i class="pe-tag" title="${esc(t('profile.edit.tagTitle'))}"></i><span class="pe-count" aria-hidden="true"></span></div>` +
+        `<div class="pe-nmerr"></div><p class="pe-hint" id="pe-nm-hint">${esc(t('profile.edit.nameHint'))}</p>`;
       input = host.querySelector('.pe-nm');
     }
     host.querySelector('.pe-tag').textContent = who.tag;
@@ -207,20 +207,20 @@ window.ProfileEdit = (() => {
 
   function paintLinks() {
     const ids = P.SITES.filter((s) => D.links[s.id]);
-    el.querySelector('#pe-h-links').textContent = `LINKS · ${ids.length} of ${P.SITES.length}`;
+    el.querySelector('#pe-h-links').textContent = t('profile.edit.linksCount', { n: ids.length, max: P.SITES.length });
     const list = el.querySelector('.pe-list');
     list.hidden = !ids.length;
     list.innerHTML = ids.map((s) => {
       const url = D.links[s.id];
       return `<li class="pe-li" title="${esc(url)}"><span class="pe-ic">${s.glyph}</span><span class="pe-lt"><b>${s.label}</b><small>${esc(P.shortText(s.id, url))}</small></span>` +
-        `<button type="button" class="pe-del" data-del="${s.id}" aria-label="Remove the ${s.label} link" title="Remove"${D.busy ? ' disabled' : ''}>✕</button></li>`;
+        `<button type="button" class="pe-del" data-del="${s.id}" aria-label="${esc(t('profile.edit.removeLink', { site: s.label }))}" title="${esc(t('common.remove'))}"${D.busy ? ' disabled' : ''}>✕</button></li>`;
     }).join('');
     el.querySelector('.pe-linkerr').innerHTML = D.linkErr ? warn(D.linkErr) : '';
     // Signed in with GitHub and no GitHub link: offer it (Apple: don't ask for what the system knows).
     const a = A();
     const gh = a && a.github && !D.links.github && !D.noSuggest ? P.normalize('github', a.github) : null;
     el.querySelector('.pe-suggest-host').innerHTML = gh
-      ? `<div class="pe-suggest"><span class="pe-ic">${P.ICONS.github}</span><span>Add <b>${esc(gh.replace(/^https:\/\//, ''))}</b>?</span><button type="button" class="pe-btn" data-pe="suggest">Add</button></div>`
+      ? `<div class="pe-suggest"><span class="pe-ic">${P.ICONS.github}</span><span>${I18N.html('profile.edit.suggest', { url: gh.replace(/^https:\/\//, '') })}</span><button type="button" class="pe-btn" data-pe="suggest">${esc(t('profile.edit.add'))}</button></div>`
       : '';
     const full = ids.length >= P.SITES.length;
     el.querySelector('.pe-add').hidden = full;
@@ -240,18 +240,18 @@ window.ProfileEdit = (() => {
     let html = '', bad = false;
     if (d && d.names) {
       if (d.names.length) {
-        html = `<div class="pe-which"><span>Which site?</span>${d.names.map((id) => `<button type="button" class="pe-chip" data-site="${id}"><span class="pe-ic">${P.site(id).glyph}</span>${P.site(id).label}</button>`).join('')}</div>`;
+        html = `<div class="pe-which"><span>${esc(t('profile.edit.whichSite'))}</span>${d.names.map((id) => `<button type="button" class="pe-chip" data-site="${id}"><span class="pe-ic">${P.site(id).glyph}</span>${P.site(id).label}</button>`).join('')}</div>`;
       } else if (D.showErr) {
         bad = true;
-        html = warn(`That isn't a link · paste the page's address, like ${P.site('github').fix}`);
+        html = warn(t('profile.edit.notLink', { fix: P.site('github').fix }));
       }
     } else if (d && d.error) {
       bad = D.showErr;
       html = D.showErr ? warn(d.error) : s ? `<p class="pe-det"><b>${s.label}</b></p>` : '';
     } else if (d && d.url) {
       const had = D.links[d.id];
-      html = `<p class="pe-det"><b>${s.label}</b> · press Return to add</p>` +
-        (had === d.url ? '<p class="pe-det pe-repl">Already on your card</p>' : had ? `<p class="pe-det pe-repl">Replaces your ${s.label} link</p>` : '');
+      html = `<p class="pe-det"><b>${s.label}</b> · ${esc(t('profile.edit.pressReturn'))}</p>` +
+        (had === d.url ? `<p class="pe-det pe-repl">${esc(t('profile.edit.already'))}</p>` : had ? `<p class="pe-det pe-repl">${esc(t('profile.edit.replaces', { site: s.label }))}</p>` : '');
     }
     // Same HTML: leave it, or a chip being clicked is replaced under the mouse and the click is lost.
     const live = el.querySelector('.pe-live');
@@ -265,23 +265,23 @@ window.ProfileEdit = (() => {
   function paintBadges() {
     const host = el.querySelector('.pe-badges-host');
     const m = B();
-    if (!window.Badges || !m) return (host.innerHTML = '<p class="pe-hint">Loading…</p>');
+    if (!window.Badges || !m) return (host.innerHTML = `<p class="pe-hint">${esc(t('common.loading'))}</p>`);
     const list = m.badges.filter((b) => b.tier).sort((x, y) => x.rare - y.rare);
-    if (!list.length) return (host.innerHTML = '<p class="pe-hint">No badges yet · they come as you work</p>');
+    if (!list.length) return (host.innerHTML = `<p class="pe-hint">${esc(t('profile.edit.noBadges'))}</p>`);
     const cur = D.featured !== undefined ? D.featured : m.featured ?? null;
     const opt = (id, art, name) =>
       `<button type="button" role="radio" class="pe-bdg" data-badge="${esc(id)}" aria-checked="${(cur || '') === id}" tabindex="${(cur || '') === id ? 0 : -1}" title="${esc(name)}">${art}<span>${esc(name)}</span></button>`;
     host.innerHTML =
       '<div class="pe-badges" role="radiogroup" aria-labelledby="pe-h-badge">' +
-      opt('', '<i class="pe-none" aria-hidden="true"></i>', 'None') +
-      list.map((b) => opt(b.id, window.BadgeArt.svg(b.id, b.tier, 30), b.name)).join('') +
-      '</div><p class="pe-hint">Shows beside your name: the top bar, friends\' lists, the leaderboard.</p>';
+      opt('', '<i class="pe-none" aria-hidden="true"></i>', t('profile.edit.noneBadge')) +
+      list.map((b) => opt(b.id, window.BadgeArt.svg(b.id, b.tier, 30), window.BadgeArt.name(b.id, b.name))).join('') +
+      `</div><p class="pe-hint">${esc(t('profile.edit.badgeHint'))}</p>`;
   }
 
   function paintFoot() {
     const save = el.querySelector('[data-pe=save]');
     save.disabled = D.busy || !(dirty() || typed());
-    save.textContent = D.busy ? 'Saving…' : 'Save';
+    save.textContent = D.busy ? t('profile.edit.saving') : t('common.save');
     el.querySelectorAll('[data-pe=cancel]').forEach((b) => (b.disabled = D.busy));
     const st = el.querySelector('.pe-status');
     st.textContent = D.status;
@@ -331,18 +331,18 @@ window.ProfileEdit = (() => {
   }
 
   // ---------- save ----------
-  const PIC_ERRORS = { offline: "Can't reach the server · try again", rate_limited: 'Too many tries in a minute · wait a moment and try again', sign_in: 'Sign in first · Settings › Account' };
+  const PIC_ERRORS = { offline: 'profile.err.offline', rate_limited: 'profile.err.rateLimited', sign_in: 'profile.err.signIn' };
   async function save() {
     if (!D || D.busy) return;
     if (!addTyped()) return;
     if (nameChanged() && D.name.trim().length < 2) {
-      D.nameErr = 'Use at least 2 characters';
+      D.nameErr = t('profile.edit.nameShort');
       paintName();
       return el.querySelector('.pe-nm')?.focus();
     }
     if (!dirty()) return close(true);
     D.busy = true;
-    D.status = 'Saving…';
+    D.status = t('profile.edit.saving');
     D.picErr = D.linkErr = D.nameErr = '';
     paint();
     let failed = '';
@@ -350,7 +350,7 @@ window.ProfileEdit = (() => {
       const r = window.Cloud?.rename ? await window.Cloud.rename(D.name.trim()) : { error: 'offline' };
       if (!r || r.error) {
         failed = 'name';
-        D.nameErr = (r && r.text) || "Couldn't change the name · try again";
+        D.nameErr = (r && r.text) || t('profile.edit.nameFailed');
       } else D.name = undefined;
     }
     if (D.pic !== undefined) {
@@ -358,7 +358,7 @@ window.ProfileEdit = (() => {
       const r = removing ? await P.api('DELETE', 'v1/me/avatar') : await P.api('PUT', 'v1/me/avatar', { image: D.pic.data });
       if (!r || r.error) {
         failed = 'picture';
-        D.picErr = PIC_ERRORS[r && r.error] || (removing ? "Couldn't remove the picture · try again" : "Couldn't upload the picture · try again");
+        D.picErr = PIC_ERRORS[r && r.error] ? t(PIC_ERRORS[r.error]) : t(removing ? 'profile.edit.removeFailed' : 'profile.err.upload');
       } else {
         D.pic = undefined;
         D.small = false;
@@ -369,22 +369,22 @@ window.ProfileEdit = (() => {
       const r = await P.api('PUT', 'v1/me/profile', { links: D.links, sites: P.SITES.map((s) => s.id) });
       if (!r || r.error) {
         failed = failed || 'links';
-        D.linkErr = r && r.error === 'bad_link' ? "One of the links isn't a page of its site · remove it and add it again" : P.errText(r && r.error);
+        D.linkErr = r && r.error === 'bad_link' ? t('profile.edit.badLink') : P.errText(r && r.error);
       }
     }
     if (D.featured !== undefined && D.featured !== savedFeatured() && window.Badges) {
       const r = await window.Badges.feature(D.featured, true);
-      if (!r || r.error) failed = failed || (r && r.error === 'not_yours' ? "That badge isn't earned yet" : "Couldn't change the displayed badge · try again");
+      if (!r || r.error) failed = failed || (r && r.error === 'not_yours' ? t('profile.edit.notEarned') : t('profile.edit.badgeFailed'));
     }
     await window.Account?.load();
     if (!D) return;
     D.base = savedLinks();
     D.busy = false;
     if (!failed) {
-      P.say('Profile saved');
+      P.say(t('profile.edit.saved'));
       return close(true);
     }
-    D.status = failed === 'picture' || failed === 'links' || failed === 'name' ? "Some changes weren't saved · see above" : failed;
+    D.status = failed === 'picture' || failed === 'links' || failed === 'name' ? t('profile.edit.partial') : failed;
     paint();
     emit();
   }
@@ -584,17 +584,17 @@ window.ProfileEdit = (() => {
     wrap.className = 'pe-crop-wrap';
     wrap.innerHTML =
       `<div class="pe-crop" role="dialog" aria-modal="true" aria-labelledby="pe-crop-t" style="--rc:${who.rc}">` +
-      '<h2 id="pe-crop-t">Adjust picture</h2>' +
-      '<div class="pe-stage" tabindex="0" role="img" aria-roledescription="picture frame" aria-label="Your picture in its frame · drag it or use the arrow keys to move it" aria-describedby="pe-crop-hint">' +
+      `<h2 id="pe-crop-t">${esc(t('profile.crop.title'))}</h2>` +
+      `<div class="pe-stage" tabindex="0" role="img" aria-roledescription="${esc(t('profile.crop.role'))}" aria-label="${esc(t('profile.crop.label'))}" aria-describedby="pe-crop-hint">` +
       `<img class="pe-stage-img" alt="" src="${esc(p.url)}" draggable="false"><i class="pe-mask" aria-hidden="true"></i></div>` +
-      '<p class="pe-hint" id="pe-crop-hint">Drag to move it · the arrow keys move it too, Shift for bigger steps</p>' +
-      '<div class="pe-zoom"><button type="button" class="pe-btn pe-sq" data-z="out" aria-label="Zoom out" title="Zoom out">−</button>' +
-      '<input class="pe-range" type="range" min="1" max="4" step="0.01" value="1" aria-label="Zoom">' +
-      '<button type="button" class="pe-btn pe-sq" data-z="in" aria-label="Zoom in" title="Zoom in">+</button><button type="button" class="pe-btn" data-z="reset">Reset</button></div>' +
-      '<div class="pe-sizes" aria-hidden="true"><figure><i data-s="96"></i><figcaption>96 · card</figcaption></figure><figure><i data-s="40"></i><figcaption>40 · list</figcaption></figure>' +
-      '<figure><i data-s="24"></i><figcaption>24 · top bar</figcaption></figure></div>' +
-      `<div class="pe-crop-warn" hidden>${warn('This picture is small and may look blurry', 'pe-warn')}</div>` +
-      '<div class="pe-crop-foot"><button type="button" class="pe-btn" data-c="cancel">Cancel</button><button type="button" class="pe-btn pe-primary" data-c="apply">Apply</button></div></div>';
+      `<p class="pe-hint" id="pe-crop-hint">${esc(t('profile.crop.hint'))}</p>` +
+      `<div class="pe-zoom"><button type="button" class="pe-btn pe-sq" data-z="out" aria-label="${esc(t('profile.crop.zoomOut'))}" title="${esc(t('profile.crop.zoomOut'))}">−</button>` +
+      `<input class="pe-range" type="range" min="1" max="4" step="0.01" value="1" aria-label="${esc(t('profile.crop.zoom'))}">` +
+      `<button type="button" class="pe-btn pe-sq" data-z="in" aria-label="${esc(t('profile.crop.zoomIn'))}" title="${esc(t('profile.crop.zoomIn'))}">+</button><button type="button" class="pe-btn" data-z="reset">${esc(t('profile.crop.reset'))}</button></div>` +
+      `<div class="pe-sizes" aria-hidden="true"><figure><i data-s="96"></i><figcaption>${esc(t('profile.crop.sizeCard'))}</figcaption></figure><figure><i data-s="40"></i><figcaption>${esc(t('profile.crop.sizeList'))}</figcaption></figure>` +
+      `<figure><i data-s="24"></i><figcaption>${esc(t('profile.crop.sizeBar'))}</figcaption></figure></div>` +
+      `<div class="pe-crop-warn" hidden>${warn(t('profile.edit.small'), 'pe-warn')}</div>` +
+      `<div class="pe-crop-foot"><button type="button" class="pe-btn" data-c="cancel">${esc(t('common.cancel'))}</button><button type="button" class="pe-btn pe-primary" data-c="apply">${esc(t('profile.crop.apply'))}</button></div></div>`;
     document.body.appendChild(wrap);
     C = { wrap, p, z: 1, cx: p.w / 2, cy: p.h / 2, base: FRAME / Math.min(p.w, p.h) };
     C.img = wrap.querySelector('.pe-stage-img');
@@ -719,7 +719,7 @@ window.ProfileEdit = (() => {
       D.small = b.side < 256;
       D.picErr = '';
     } catch {
-      D.picErr = "Couldn't make the picture small enough to send · try another";
+      D.picErr = t('profile.crop.tooBig');
     }
     closeCrop();
     paintPic();

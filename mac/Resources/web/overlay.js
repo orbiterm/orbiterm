@@ -31,8 +31,8 @@ window.Overlay = {
     window.Worktree?.close();
     const wt = !!(opts && opts.worktree);
     window.Picker.open({
-      title: wt ? 'NEW WORKTREE' : 'NEW TERMINAL',
-      forLabel: 'choose the folder',
+      title: wt ? t('overlay.worktree.title') : t('overlay.terminal.title'),
+      forLabel: t('overlay.choose'),
       around: 'picker',
       mode: wt ? 'wt' : 'term',
       onPick: (dir, meta) => {

@@ -289,8 +289,8 @@ function createClaudeAccounts({ dataDir, claudeDir, limitsFile, names, installSt
   function remove(id) {
     const { list, projects } = read();
     const a = list.find((x) => x.id === id);
-    if (!a || !a.dir) throw new Error("The default account can't be removed.");
-    if (!ownFolder(a.dir)) throw new Error('Unexpected folder.');
+    if (!a || !a.dir) throw new Error(require('./i18n').t('claudeAccounts.err.default'));
+    if (!ownFolder(a.dir)) throw new Error(require('./i18n').t('claudeAccounts.err.folder'));
     // Out of the list first (nothing polls, hooks or syncs it any more); its folder goes once Claude Code has signed it out,
     // so the sign-out finds it and a later account with the same name can't start signed in to this one.
     write(list.filter((x) => x.id !== id), Object.fromEntries(Object.entries(projects).filter(([, v]) => v !== id)));
@@ -495,7 +495,7 @@ function createClaudeAccounts({ dataDir, claudeDir, limitsFile, names, installSt
     } catch {
       return '';
     }
-    return 'Uses its own copy of your Claude settings: changes to the default account’s settings don’t reach it.';
+    return require('./i18n').t('claudeAccounts.copyNote');
   }
 
   /** The accounts with what they have left, for Settings and the popover: { accounts, multiple }. */
@@ -553,7 +553,7 @@ function createClaudeAccounts({ dataDir, claudeDir, limitsFile, names, installSt
         return state();
       case 'add': {
         const a = create(body.label, validHue(body.hue) ? body.hue : null);
-        if (!a) throw new Error('Give the account a name.');
+        if (!a) throw new Error(require('./i18n').t('claudeAccounts.err.needName'));
         startSignIn(a);
         return state();
       }
@@ -573,7 +573,7 @@ function createClaudeAccounts({ dataDir, claudeDir, limitsFile, names, installSt
         return state();
       case 'remove':
         // Never while one of its chats runs: those would lose their sign-in under them.
-        if (typeof runningChats === 'function' && runningChats(id) > 0) throw new Error('A chat is running with this account. End it first.');
+        if (typeof runningChats === 'function' && runningChats(id) > 0) throw new Error(require('./i18n').t('claudeAccounts.err.chatRunning'));
         stopWatching(id);
         remove(id);
         return state();

@@ -1,0 +1,14 @@
+{
+  "idle": "Boşta",
+  "between": "Yanıtlar arasında",
+  "working": "{tools} ile çalışıyor",
+  "sessions.none": "oturum yok",
+  "sessions_one": "1 oturum",
+  "sessions_other": "{count} oturum",
+  "atWork": "{count} çalışıyor",
+  "waiting": "{count} bekliyor",
+  "today": "bugün {duration}",
+  "level": "Seviye {level} · {rank}",
+  "duration.hm": "{h} sa {m} dk",
+  "duration.m": "{m} dk"
+}

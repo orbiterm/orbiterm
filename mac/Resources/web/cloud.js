@@ -8,26 +8,33 @@ window.Cloud = (() => {
   // The computer and the command key, as this platform names them (the Windows app sets __platform, preload.js).
   const MACHINE = window.__platform === 'win32' ? 'PC' : 'Mac';
   const MOD = window.__platform === 'win32' ? 'Ctrl+' : '⌘';
+  // A place in the app's menus, in the words the menus use (i18n/<lang>/menu.json): the Ring is in the Mac's Chat menu
+  // and the Windows app's File menu (AppDelegate.swift, windows/src/main.js buildMenu).
+  const menuPath = (...keys) => keys.map((k) => t(k)).join(' › ');
+  const RING_PATH = () => menuPath(window.__platform === 'win32' ? 'menu.title.file' : 'menu.title.chat', 'menu.shortcutsWheel');
   const call = (type, payload) => window.webkit.messageHandlers.cloud.postMessage(Object.assign({ type }, payload || {}));
   const MAX = 16;
-  const ERRORS = {
-    name_full: 'too many hackers use this name · try another',
-    offline: "can't reach the server · try again",
-    unauthorized: `this ${MACHINE} lost its sign-in · restart the app`,
-    too_many: "That's a lot of feedback for now, please try again a bit later.",
-    rate_limited: "That's a lot of feedback for now, please try again a bit later.",
-  };
+  // An API or app error code as a friendly line: errors.<code>, else the generic one.
+  const errMsg = (code) => (code && I18N.has(`errors.${code}`) ? t(`errors.${code}`, { machine: MACHINE }) : t('common.error.generic'));
   // "December 11, 2026 at 3:20 PM", or '' for no date.
   const longDate = (iso) => {
-    const t = iso ? new Date(iso) : null;
-    return t && !isNaN(t) ? t.toLocaleString('en-US', { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    const d = iso ? new Date(iso) : null;
+    return d && !isNaN(d) ? I18N.fmtDate(d, { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  };
+  // The sentence's list items and links: the translated text is escaped whole, then {name} marks become the given HTML.
+  const withLinks = (key, links, params) => {
+    const marks = {};
+    Object.keys(links).forEach((k) => (marks[k] = `\u0001${k}\u0001`));
+    let s = esc(t(key, Object.assign({}, params, marks)));
+    for (const k of Object.keys(links)) s = s.split(marks[k]).join(links[k]);
+    return s;
   };
   const errorText = (code, until) => {
     if (code === 'feedback_banned') {
-      const t = longDate(until);
-      return t ? `You can't send feedback until ${t}.` : "You can't send feedback anymore.";
+      const d = longDate(until);
+      return d ? t('errors.feedback_banned.until', { date: d }) : t('errors.feedback_banned');
     }
-    return ERRORS[code] || `didn't work (${code})`;
+    return errMsg(code);
   };
   // The app moves the chat windows pinned above the dashboard out of the way while a menu is open.
   const tellModal = (open) => {
@@ -91,7 +98,7 @@ window.Cloud = (() => {
   // 12.40 up to 99,999.99, then 123.45K and 1.23M so the top bar still fits.
   const orbNum = (units) => {
     const v = Math.floor(Math.max(0, Number(units) || 0) / 100) / 100;
-    if (v < 1e5) return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    if (v < 1e5) return I18N.fmtNumber(v, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const [d, u] = v < 1e6 ? [1e3, 'K'] : [1e6, 'M'];
     return `${(Math.floor((v / d) * 100) / 100).toFixed(2)}${u}`;
   };
@@ -121,12 +128,12 @@ window.Cloud = (() => {
     renderUpdate();
     renderUpdateModal();
     if (s.updateError && s.updateError !== shownError) {
-      toast(s.updateError === 'not_writable' ? "can't replace the app where it is · move it to Applications" : 'update failed · try again later');
+      toast(s.updateError === 'not_writable' ? t('cloud.update.notWritable') : t('cloud.update.failed'));
     }
     shownError = s.updateError;
     // A name picked offline that the API refused once it was back.
     if (s.nameError && s.nameError !== shownNameError) {
-      toast(s.nameError === 'name_full' ? "couldn't save your new name · too many hackers use it" : "couldn't save your new name");
+      toast(s.nameError === 'name_full' ? t('cloud.name.fullSaved') : t('cloud.name.saveFailed'));
     }
     shownNameError = s.nameError;
     // The welcome until there's a name: a token taken to sign in with (the welcome's "begin") has none yet.
@@ -156,7 +163,7 @@ window.Cloud = (() => {
     if (!s) return;
     if (!s.hackerName) {
       if (!$id('.id-logo')) brand.innerHTML = BRAND;
-      brand.title = 'Your profile';
+      brand.title = t('cloud.brand.profile');
       return;
     }
     brand.removeAttribute('title');
@@ -187,7 +194,7 @@ window.Cloud = (() => {
     $id('.id-name b').textContent = s.hackerName;
     $id('.id-tag').textContent = tagText(s.tag);
     $id('.id-rn').textContent = x ? `${r.name} · ` : '';
-    $id('.id-lv').textContent = x ? `Lv ${x.level}` : '';
+    $id('.id-lv').textContent = x ? t('cloud.id.lv', { level: x.level }) : '';
     const bar = $id('.id-xp');
     bar.hidden = !x;
     if (x) bar.firstChild.style.width = `${Xp.pct(x).toFixed(1)}%`;
@@ -206,12 +213,12 @@ window.Cloud = (() => {
     dot.hidden = !st;
     dot.className = `id-st${st ? ` p-${st}` : ''}`;
     av.classList.toggle('has-st', !!st);
-    const word = st === 'offline' ? "Offline · can't reach the server" : st && Social.PRESENCE[st] ? Social.PRESENCE[st].label : st;
+    const word = st === 'offline' ? t('cloud.status.offline') : st && Social.PRESENCE[st] ? Social.PRESENCE[st].label : st;
     const x = S.xp, r = Xp.rank(x ? x.level : 1);
     const xpTip = !x ? '' : x.to ? `${Xp.num(x.xp - x.from)} / ${Xp.num(x.to - x.from)} XP` : `${Xp.num(x.xp)} XP`;
-    const xpSay = !x ? '' : x.to ? `${Xp.num(x.xp - x.from)} of ${Xp.num(x.to - x.from)} XP` : `${Xp.num(x.xp)} XP`;
-    me.title = `Account menu${word ? ` · ${word}` : ''}${x ? ` · level ${x.level} · ${r.name} · ${xpTip} · today ${Xp.dur(x.today)}` : ''}`;
-    me.setAttribute('aria-label', `${S.hackerName}${tagText(S.tag)}${word ? `, ${word}` : ''}.${x ? ` Level ${x.level}, ${r.name}, ${xpSay}.` : ''} Account menu`);
+    const xpSay = !x ? '' : x.to ? t('cloud.xp.of', { a: Xp.num(x.xp - x.from), b: Xp.num(x.to - x.from) }) : t('cloud.xp.n', { n: Xp.num(x.xp) });
+    me.title = `${t('cloud.me.menu')}${word ? ` · ${word}` : ''}${x ? ` · ${t('cloud.me.levelLine', { level: x.level, rank: r.name, xp: xpTip, today: Xp.dur(x.today) })}` : ''}`;
+    me.setAttribute('aria-label', `${S.hackerName}${tagText(S.tag)}${word ? `, ${word}` : ''}.${x ? ` ${t('cloud.me.levelAria', { level: x.level, rank: r.name, xp: xpSay })}` : ''} ${t('cloud.me.menu')}`);
   }
 
   // Your ORB capsule: added once the balance is known, after the badge slot, and never removed (the economy can be off
@@ -222,13 +229,13 @@ window.Cloud = (() => {
     orbShown = o.balance;
     $id('.id-bdg').insertAdjacentHTML(
       'afterend',
-      `<button class="orb-chip" type="button" aria-haspopup="dialog" aria-expanded="${orbPopEl ? 'true' : 'false'}" aria-label="${esc(`ORB balance ${Social.orbText(o.balance)}. Details`)}" title="Your ORB">` +
+      `<button class="orb-chip" type="button" aria-haspopup="dialog" aria-expanded="${orbPopEl ? 'true' : 'false'}" aria-label="${esc(t('cloud.orb.aria', { amount: Social.orbText(o.balance) }))}" title="${esc(t('cloud.orb.title'))}">` +
         `<img src="orb.png" alt=""><span class="orb-v"><span class="orb-n">${orbNum(o.balance)}</span><i class="orb-tick" aria-hidden="true"></i></span></button>`,
     );
   }
 
   // How much of the update has downloaded, " 42%" (nothing when it isn't downloading).
-  const pct = () => (S.updateProgress == null ? '' : ` ${Math.round(S.updateProgress * 100)}%`);
+  const pct = () => (S.updateProgress == null ? '' : ` ${I18N.fmtNumber((Math.round(S.updateProgress * 100)) / 100, { style: 'percent' })}`);
   function renderUpdate() {
     const b = $('update');
     const busy = !!S.updating;
@@ -238,15 +245,15 @@ window.Cloud = (() => {
     // A day after a newer version came out, an older one earns no XP (the API): the button says so.
     b.classList.toggle('paused', !busy && !!S.xpPaused);
     // Short label so the top bar fits; the version and progress are in the tooltip and in settings.
-    setHTML(b, `${ARROW}<span>${busy ? `updating${pct() || '…'}` : S.xpPaused ? 'update · XP paused' : 'update'}</span>`);
+    setHTML(b, `${ARROW}<span>${esc(busy ? `${t('cloud.update.updating')}${pct() || '…'}` : S.xpPaused ? t('cloud.update.btnPaused') : t('cloud.update.btn'))}</span>`);
     b.title = busy
       ? S.updating + pct()
       : S.update
         ? S.xpPaused
-          ? `Version ${S.update.version} is out · XP is paused until you update · click to see what's new`
+          ? t('cloud.update.tipPaused', { version: S.update.version })
           : S.updateReady
-            ? `Version ${S.update.version} is ready · it installs when you step away, your chats keep running · click to see what's new`
-            : `Version ${S.update.version} is out · click to see what's new`
+            ? t('cloud.update.tipReady', { version: S.update.version })
+            : t('cloud.update.tipOut', { version: S.update.version })
         : '';
   }
 
@@ -302,14 +309,14 @@ window.Cloud = (() => {
     root.innerHTML = `
       <div class="pk hk upd crt-on">
         <div class="pk-border"></div>
-        <div class="pk-title"><img class="hk-logo" src="logo.png" alt=""><b>UPDATE AVAILABLE</b><span class="for">${esc(S.version || '?')} → ${esc(u.version)}</span></div>
+        <div class="pk-title"><img class="hk-logo" src="logo.png" alt=""><b>${esc(t('cloud.update.title'))}</b><span class="for">${esc(S.version || '?')} → ${esc(u.version)}</span></div>
         <div class="hk-body">
-          <div class="hk-h">WHAT'S NEW IN ${esc(u.version)}</div>
-          <ul class="up-notes">${(lines.length ? lines : ['fixes and improvements']).map((l) => `<li>${richText(l)}</li>`).join('')}</ul>
+          <div class="hk-h">${esc(t('cloud.update.whatsNew', { version: u.version }))}</div>
+          <ul class="up-notes">${(lines.length ? lines : [t('cloud.update.fixes')]).map((l) => `<li>${richText(l)}</li>`).join('')}</ul>
           <div class="up-bar" hidden><i></i></div>
           <p class="hk-status up-status"></p>
         </div>
-        <div class="pk-foot"><span class="pk-sel note">restarts the app · chats keep running</span><button class="pk-cancel">later</button><button class="pk-ok up-go">update now</button></div>
+        <div class="pk-foot"><span class="pk-sel note">${esc(t('cloud.update.restartNote'))}</span><button class="pk-cancel">${esc(t('cloud.update.later'))}</button><button class="pk-ok up-go">${esc(t('cloud.update.now'))}</button></div>
       </div>`;
     q('.pk-cancel').onclick = close;
     q('.up-go').onclick = update;
@@ -325,7 +332,7 @@ window.Cloud = (() => {
     if (!busy && !S.update) return close();
     const go = q('.up-go'), st = q('.up-status');
     go.disabled = q('.pk-cancel').disabled = busy;
-    go.textContent = busy ? 'updating…' : 'update now';
+    go.textContent = busy ? t('cloud.update.updatingDots') : t('cloud.update.now');
     st.className = `hk-status up-status${busy ? ' ok' : ''}`;
     st.textContent = busy ? S.updating + pct() : '';
     // The download as a bar, so a long one never looks frozen.
@@ -348,12 +355,12 @@ window.Cloud = (() => {
     const r = version ? WhatsNew.find(await WhatsNew.releases(), version) : await WhatsNew.release(S.version, S.build);
     const list = await WhatsNew.releases();
     wnList = list || wnList;
-    if (!r) return toast(list ? 'no notes for this version yet' : errorText('offline'));
+    if (!r) return toast(list ? t('cloud.whatsnew.none') : errorText('offline'));
     const items = await WhatsNew.voted(r.version).catch(() => []);
     if (modal === 'first' || modal === 'update') return;
     const { top, more } = WhatsNew.arrange(r, items);
     const li = (l, rest) =>
-      `<li${rest ? ' class="wn-rest" hidden' : ''}>${richText(l.text)}${l.voted ? ' <em class="wn-voted">YOU VOTED FOR THIS</em>' : ''}</li>`;
+      `<li${rest ? ' class="wn-rest" hidden' : ''}>${richText(l.text)}${l.voted ? ` <em class="wn-voted">${esc(t('cloud.whatsnew.voted'))}</em>` : ''}</li>`;
     wnBack = modal === 'menu' ? window.Settings?.current() || 'settings' : modal === 'whatsnew' || modal === 'tips' ? wnBack : null;
     modal = 'whatsnew';
     tellModal(true);
@@ -363,11 +370,11 @@ window.Cloud = (() => {
         <div class="pk-border"></div>
         <div class="pk-title"><img class="hk-logo" src="logo.png" alt=""><b>ORBITERM</b><span class="for">${esc(r.version)}</span></div>
         <div class="hk-body">
-          <div class="hk-h">WHAT'S NEW IN ${esc(r.version)}</div>
-          <ul class="up-notes">${(top.length ? top : [{ text: 'fixes and improvements' }]).map((l) => li(l)).join('')}${more.map((l) => li(l, true)).join('')}</ul>
-          ${more.length ? `<button type="button" class="wn-more">all changes (${top.length + more.length}) ›</button>` : ''}
+          <div class="hk-h">${esc(t('cloud.update.whatsNew', { version: r.version }))}</div>
+          <ul class="up-notes">${(top.length ? top : [{ text: t('cloud.update.fixes') }]).map((l) => li(l)).join('')}${more.map((l) => li(l, true)).join('')}</ul>
+          ${more.length ? `<button type="button" class="wn-more">${esc(t('cloud.whatsnew.all', { count: top.length + more.length }))}</button>` : ''}
         </div>
-        <div class="pk-foot"><span class="pk-sel note" title="${esc(new Date(r.publishedAt).toLocaleString())}">came out ${ago(r.publishedAt)}</span><button class="pk-ok wn-ok">ok</button></div>
+        <div class="pk-foot"><span class="pk-sel note" title="${esc(I18N.fmtDate(new Date(r.publishedAt), { dateStyle: 'medium', timeStyle: 'short' }))}">${esc(t('cloud.whatsnew.cameOut', { when: ago(r.publishedAt) }))}</span><button class="pk-ok wn-ok">${esc(t('common.ok'))}</button></div>
       </div>`;
     const all = q('.wn-more');
     if (all) {
@@ -400,12 +407,12 @@ window.Cloud = (() => {
     root.innerHTML = `
       <div class="pk hk upd crt-on">
         <div class="pk-border"></div>
-        <div class="pk-title"><img class="hk-logo" src="logo.png" alt=""><b>TIPS</b></div>
+        <div class="pk-title"><img class="hk-logo" src="logo.png" alt=""><b>${esc(t('cloud.tips.title'))}</b></div>
         <div class="hk-body">
-          <div class="hk-h">THINGS YOU MIGHT NOT KNOW</div>
+          <div class="hk-h">${esc(t('cloud.tips.head'))}</div>
           <ul class="up-notes">${WhatsNew.tips(keyOf).map((t) => `<li><b>${esc(t.title)}</b> · ${esc(t.text)}</li>`).join('')}</ul>
         </div>
-        <div class="pk-foot"><span class="pk-sel note">Help → Tips, any time</span><button class="pk-ok wn-ok">ok</button></div>
+        <div class="pk-foot"><span class="pk-sel note">${esc(t('cloud.tips.foot'))}</span><button class="pk-ok wn-ok">${esc(t('common.ok'))}</button></div>
       </div>`;
     q('.wn-ok').onclick = closeWhatsNew;
     root.onmousedown = (e) => {
@@ -478,7 +485,7 @@ window.Cloud = (() => {
       if (ok.disabled) return f.nudge();
       const name = f.input.value.trim();
       ok.disabled = true;
-      f.set('wait', type === 'register' ? 'registering' : 'saving');
+      f.set('wait', type === 'register' ? t('cloud.name.registering') : t('cloud.name.saving'));
       const r = await call(type, { name }).catch(() => ({ error: 'offline' }));
       if (r.error) {
         f.set('bad', errorText(r.error));
@@ -486,7 +493,7 @@ window.Cloud = (() => {
         return f.nudge();
       }
       if (r.queued) {
-        toast(`saved on this ${MACHINE} · syncs when you're back online`);
+        toast(t('cloud.name.queued', { machine: MACHINE }));
         return close();
       }
       done(name);
@@ -504,16 +511,18 @@ window.Cloud = (() => {
   let wel = null; // { step, email, timer, busy }: the step shown, the address a code went to, the wait for GitHub
   const welErr = (code) => (window.Account?.errText ? Account.errText(code) : errorText(code));
   const nameInput = () =>
-    `<label class="hk-field"><span class="hk-prompt">$</span><input class="hk-input" maxlength="${MAX}" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="hacker name"><span class="hk-count"></span></label>`;
+    `<label class="hk-field"><span class="hk-prompt">$</span><input class="hk-input" maxlength="${MAX}" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="${esc(t('cloud.name.placeholder'))}"><span class="hk-count"></span></label>`;
   // Under it, who sees the name: the choice of a name is where it becomes public (GDPR art. 25), so it's said here.
-  const nameHint = `<p class="hk-hint">2–${MAX} characters · letters, digits, spaces, _ . - · plus a #tag</p>` +
-    '<p class="hk-hint">Friends, the leaderboard and orbiterm.dev see this name · hide it in Settings › Privacy</p>';
+  const nameHint = `<p class="hk-hint">${esc(t('cloud.name.hint1', { max: MAX }))}</p>` +
+    `<p class="hk-hint">${esc(t('cloud.name.hint2'))}</p>`;
   // Under the three ways in: pressing one of them is agreeing to the Terms. The Privacy Notice is only information, so
   // there's no checkbox (the Terms are recorded by the API when the welcome ends: Account.agreeTerms).
   const LEGAL = 'https://orbiterm.dev';
-  const termsLine =
-    `<p class="hk-hint wel-terms">By continuing, you agree to the <a href="${LEGAL}/terms/" target="_blank" rel="noopener noreferrer">Terms</a>. ` +
-    `The <a href="${LEGAL}/privacy/" target="_blank" rel="noopener noreferrer">Privacy Notice</a> explains what we store.</p>`;
+  const termsLine = () =>
+    `<p class="hk-hint wel-terms">${withLinks('cloud.terms.line', {
+      terms: `<a href="${LEGAL}/terms/" target="_blank" rel="noopener noreferrer">${esc(t('cloud.terms.terms'))}</a>`,
+      privacy: `<a href="${LEGAL}/privacy/" target="_blank" rel="noopener noreferrer">${esc(t('cloud.terms.privacy'))}</a>`,
+    })}</p>`;
 
   function openFirst() {
     if (modal === 'first') return;
@@ -523,7 +532,7 @@ window.Cloud = (() => {
     root.innerHTML = `
       <div class="pk hk wel crt-on">
         <div class="pk-border"></div>
-        <div class="pk-title"><img class="hk-logo" src="logo.png" alt=""><b>ORBITERM</b><span class="for">welcome</span></div>
+        <div class="pk-title"><img class="hk-logo" src="logo.png" alt=""><b>ORBITERM</b><span class="for">${esc(t('cloud.welcome.for'))}</span></div>
         <div class="wel-step"></div>
       </div>`;
     const box = q('.wel');
@@ -549,56 +558,58 @@ window.Cloud = (() => {
     wel.step = step;
     const A = window.Account?.state();
     const GH = window.Account?.GH || '';
-    const back = '<button type="button" class="pk-cancel" data-w="pick">‹ back</button>';
+    const back = `<button type="button" class="pk-cancel" data-w="pick">${esc(t('cloud.welcome.back'))}</button>`;
     let body = '', foot = '';
     if (step === 'pick') {
       body =
-        '<p class="hk-line dim" style="--n:18;--d:0.25s"><span>&gt; link established</span></p>' +
-        '<p class="hk-line" style="--n:29;--d:0.95s"><span>&gt; identify yourself, hacker_</span></p>' +
+        `<p class="hk-line dim" style="--n:18;--d:0.25s"><span>&gt; ${esc(t('cloud.welcome.link'))}</span></p>` +
+        `<p class="hk-line" style="--n:29;--d:0.95s"><span>&gt; ${esc(t('cloud.welcome.identify'))}</span></p>` +
         '<div class="wel-ways">' +
-        `<button type="button" class="wel-way" data-w="github">${GH}<span><b>Sign in with GitHub</b><small>in your browser</small></span></button>` +
-        '<button type="button" class="wel-way" data-w="email"><i>@</i><span><b>Sign in with e-mail</b><small>we send you a 6-digit code · no password</small></span></button>' +
-        `<button type="button" class="wel-way" data-w="name"><i>$</i><span><b>Pick a hacker name</b><small>no account · this ${MACHINE} only</small></span></button>` +
-        '</div><p class="hk-status"></p>' +
-        '<p class="hk-hint">Have an account? Sign in: your name, XP and friends come back.</p>' + termsLine;
-      foot = '<span class="pk-sel note">just a name for now? sign in later from the account menu</span>';
+        `<button type="button" class="wel-way" data-w="github">${GH}<span><b>${esc(t('cloud.welcome.github'))}</b><small>${esc(t('cloud.welcome.githubSub'))}</small></span></button>` +
+        `<button type="button" class="wel-way" data-w="email"><i>@</i><span><b>${esc(t('cloud.welcome.email'))}</b><small>${esc(t('cloud.welcome.emailSub'))}</small></span></button>` +
+        `<button type="button" class="wel-way" data-w="name"><i>$</i><span><b>${esc(t('cloud.welcome.name'))}</b><small>${esc(t('cloud.welcome.nameSub', { machine: MACHINE }))}</small></span></button>` +
+        `</div><p class="hk-status"></p><p class="hk-hint">${esc(t('cloud.welcome.haveAccount'))}</p>${termsLine()}`;
+      foot = `<span class="pk-sel note">${esc(t('cloud.welcome.footPick'))}</span>`;
     } else if (step === 'name') {
-      body = `<div class="hk-h">PICK A HACKER NAME</div>${nameInput()}<p class="hk-status"></p>${nameHint}`;
-      foot = `${back}<span class="pk-sel note">no account · tied to this ${MACHINE}</span><button type="button" class="pk-ok" disabled>enter ⏎</button>`;
+      body = `<div class="hk-h">${esc(t('cloud.welcome.nameHead'))}</div>${nameInput()}<p class="hk-status"></p>${nameHint}`;
+      foot = `${back}<span class="pk-sel note">${esc(t('cloud.welcome.footName', { machine: MACHINE }))}</span><button type="button" class="pk-ok" disabled>${esc(t('cloud.welcome.enter'))}</button>`;
     } else if (step === 'email') {
       body =
-        '<div class="hk-h">SIGN IN WITH E-MAIL</div>' +
-        '<label class="hk-field"><span class="hk-prompt">@</span><input class="hk-input wel-email" type="email" maxlength="254" spellcheck="false" autocomplete="email" autocapitalize="off" placeholder="you@example.com"></label>' +
-        '<p class="hk-status"></p><p class="hk-hint">We e-mail you a 6-digit code to sign in with. No password.</p>';
-      foot = `${back}<span class="pk-sel note"></span><button type="button" class="pk-ok" data-w="send">send code</button>`;
+        `<div class="hk-h">${esc(t('cloud.welcome.emailHead'))}</div>` +
+        `<label class="hk-field"><span class="hk-prompt">@</span><input class="hk-input wel-email" type="email" maxlength="254" spellcheck="false" autocomplete="email" autocapitalize="off" placeholder="${esc(t('cloud.welcome.emailPlaceholder'))}"></label>` +
+        `<p class="hk-status"></p><p class="hk-hint">${esc(t('cloud.welcome.emailHint'))}</p>`;
+      foot = `${back}<span class="pk-sel note"></span><button type="button" class="pk-ok" data-w="send">${esc(t('cloud.welcome.sendCode'))}</button>`;
     } else if (step === 'code') {
       body =
-        '<div class="hk-h">TYPE THE CODE</div>' +
-        `<p class="wel-p">We sent a 6-digit code to <b>${esc(wel.email)}</b>. It works for 10 minutes.</p>` +
-        '<label class="hk-field"><span class="hk-prompt">#</span><input class="hk-input wel-code" inputmode="numeric" maxlength="6" spellcheck="false" autocomplete="one-time-code" placeholder="6 digits"></label>' +
+        `<div class="hk-h">${esc(t('cloud.welcome.codeHead'))}</div>` +
+        `<p class="wel-p">${I18N.html('cloud.welcome.codeSent', { email: wel.email })}</p>` +
+        `<label class="hk-field"><span class="hk-prompt">#</span><input class="hk-input wel-code" inputmode="numeric" maxlength="6" spellcheck="false" autocomplete="one-time-code" placeholder="${esc(t('cloud.welcome.codePlaceholder'))}"></label>` +
         '<p class="hk-status"></p>' +
-        '<p class="hk-hint">Nothing came? <button type="button" class="wel-link" data-w="send">send a new code</button> · <button type="button" class="wel-link" data-w="email">use another address</button></p>';
-      foot = `${back}<span class="pk-sel note"></span><button type="button" class="pk-ok" data-w="verify">sign in</button>`;
+        `<p class="hk-hint">${withLinks('cloud.welcome.noCode', {
+          again: `<button type="button" class="wel-link" data-w="send">${esc(t('cloud.welcome.newCode'))}</button>`,
+          other: `<button type="button" class="wel-link" data-w="email">${esc(t('cloud.welcome.otherAddress'))}</button>`,
+        })}</p>`;
+      foot = `${back}<span class="pk-sel note"></span><button type="button" class="pk-ok" data-w="verify">${esc(t('cloud.welcome.signIn'))}</button>`;
     } else if (step === 'github') {
       body =
-        '<div class="hk-h">SIGN IN WITH GITHUB</div>' +
-        '<p class="wel-p">Finish signing in in your browser. This window goes on by itself.</p>' +
+        `<div class="hk-h">${esc(t('cloud.welcome.githubHead'))}</div>` +
+        `<p class="wel-p">${esc(t('cloud.welcome.githubWait'))}</p>` +
         '<p class="hk-status"></p>' +
-        '<p class="hk-hint">No GitHub tab? <button type="button" class="wel-link" data-w="github">open it again</button></p>';
+        `<p class="hk-hint">${withLinks('cloud.welcome.noTab', { again: `<button type="button" class="wel-link" data-w="github">${esc(t('cloud.welcome.openAgain'))}</button>` })}</p>`;
       foot = `${back}<span class="pk-sel note"></span>`;
     } else if (step === 'newname') {
       // Signed in to a new account: its name, the last step. GitHub's login offered; an address's other account offered
       // instead (GitHub said that address is theirs; a code to it proves it, then the two are one, account.js's hint).
       const who = A && A.github ? `${GH}<b>${esc(A.github)}</b>` : `@ <b>${esc(A && A.email)}</b>`;
       body =
-        `<div class="hk-h">NEW ACCOUNT</div><p class="wel-p"><span class="acct-ok">✓ signed in</span> ${who}</p>` +
-        '<p class="wel-p">Last step: your hacker name, the one friends and the leaderboard see.</p>' +
+        `<div class="hk-h">${esc(t('cloud.welcome.newHead'))}</div><p class="wel-p"><span class="acct-ok">${esc(t('cloud.welcome.signedIn'))}</span> ${who}</p>` +
+        `<p class="wel-p">${esc(t('cloud.welcome.lastStep'))}</p>` +
         `${nameInput()}<p class="hk-status"></p>${nameHint}` +
         (A && A.emailHint
-          ? `<div class="wel-other"><span><b>${esc(A.emailHint)}</b> already has an account of yours.</span><button type="button" class="mn-btn go" data-w="hint">sign in to that one</button></div>`
+          ? `<div class="wel-other"><span>${I18N.html('cloud.welcome.hintOther', { email: A.emailHint })}</span><button type="button" class="mn-btn go" data-w="hint">${esc(t('cloud.welcome.hintGo'))}</button></div>`
           : '');
       // Back: another way in (the address of an account you already have, or just a name).
-      foot = `${back}<span class="pk-sel note">you can change it any time in Settings</span><button type="button" class="pk-ok" disabled>enter ⏎</button>`;
+      foot = `${back}<span class="pk-sel note">${esc(t('cloud.welcome.footNew'))}</span><button type="button" class="pk-ok" disabled>${esc(t('cloud.welcome.enter'))}</button>`;
     }
     const host = q('.wel-step');
     host.innerHTML = `<div class="hk-body">${body}</div><div class="pk-foot">${foot}</div>`;
@@ -613,7 +624,7 @@ window.Cloud = (() => {
       if (login.length >= 2) input.value = login;
       const f = nameField(host, null, (ready) => (ok.disabled = !ready));
       const submit = submitter('register', f, ok, (name) =>
-        whenState((s) => s.registered && s.hackerName === name, (s) => toast(`welcome, ${s.hackerName}${tagText(s.tag)}`)),
+        whenState((s) => s.registered && s.hackerName === name, (s) => toast(t('cloud.welcome.hello', { name: `${s.hackerName}${tagText(s.tag)}` }))),
       );
       ok.onclick = submit;
       f.input.addEventListener('keydown', (e) => {
@@ -665,13 +676,13 @@ window.Cloud = (() => {
   }
 
   async function welGithub() {
-    welcome('github', 'opening GitHub in your browser', 'wait');
+    welcome('github', t('cloud.welcome.opening'), 'wait');
     if (!(await welBegin())) return;
     const r = await call('social', { method: 'POST', path: 'v1/auth/github', body: {} }).catch(() => ({ error: 'offline' }));
     if (!wel || wel.step !== 'github') return;
     if (!r || r.error) return welSay(welErr(r?.error), 'bad');
     await call('openSignIn', { url: r.url }).catch(() => {});
-    welSay('waiting for GitHub', 'wait');
+    welSay(t('cloud.welcome.waiting'), 'wait');
     // The browser comes back to the API, not here: ask the account every 2 s (and when the app comes to the front).
     const until = Date.now() + 10 * 60_000;
     clearInterval(wel.timer);
@@ -679,7 +690,7 @@ window.Cloud = (() => {
       if (modal !== 'first' || !wel || wel.step !== 'github') return clearInterval(wel?.timer);
       if (Date.now() > until) {
         clearInterval(wel.timer);
-        return welSay('that took too long · try again', 'bad');
+        return welSay(t('cloud.welcome.tooLong'), 'bad');
       }
       window.Account?.load();
     }, 2000);
@@ -691,13 +702,13 @@ window.Cloud = (() => {
     if (!wel.email) return welcome('email');
     if (wel.busy) return;
     wel.busy = true;
-    welSay('sending the code', 'wait');
+    welSay(t('cloud.welcome.sending'), 'wait');
     const ok = await welBegin();
     const r = ok ? await call('social', { method: 'POST', path: 'v1/auth/email', body: { email: wel.email } }).catch(() => ({ error: 'offline' })) : null;
     wel.busy = false;
     if (!ok) return;
     if (!r || r.error) return welSay(welErr(r?.error), 'bad');
-    welcome('code', `a code is on its way to ${wel.email}`, 'ok');
+    welcome('code', t('cloud.welcome.codeOnWay', { email: wel.email }), 'ok');
   }
 
   async function welVerify() {
@@ -706,7 +717,7 @@ window.Cloud = (() => {
     if (code.length !== 6) return input?.focus();
     if (wel.busy) return;
     wel.busy = true;
-    welSay('checking', 'wait');
+    welSay(t('cloud.welcome.checking'), 'wait');
     const r = await call('social', { method: 'POST', path: 'v1/auth/email/verify', body: { email: wel.email, code } }).catch(() => ({ error: 'offline' }));
     wel.busy = false;
     if (!r || r.error) {
@@ -715,7 +726,7 @@ window.Cloud = (() => {
     }
     // The account says what's next (welAccount): its name and XP, or a name for a new one; a merge question if this
     // computer had its own (account.js).
-    welSay('signed in', 'ok');
+    welSay(t('cloud.welcome.signedInShort'), 'ok');
     window.Account?.load();
   }
 
@@ -727,7 +738,7 @@ window.Cloud = (() => {
     const resume = wel.resume;
     wel.resume = false;
     // This computer had something of its own: account.js asks which name to keep (or to bring back a deleted account).
-    if (A.pending) return welSay('one more step · answer the question in front', 'wait');
+    if (A.pending) return welSay(t('cloud.welcome.oneMore'), 'wait');
     // GitHub came back without signing in (turned down, cut short, refused): why, at once, not after 10 minutes.
     if (wel.step === 'github' && A.githubFailed) {
       clearInterval(wel.timer);
@@ -740,8 +751,8 @@ window.Cloud = (() => {
     // An account with its name: it's back. The app takes it in (name, XP), and the window closes once it has.
     clearInterval(wel.timer);
     wel.step = 'done';
-    welSay(`signed in · welcome back, ${A.name}${tagText(A.tag)}`, 'ok');
-    whenState((s) => s.registered && !!s.hackerName, (s) => toast(`welcome back, ${s.hackerName}${tagText(s.tag)}`));
+    welSay(t('cloud.welcome.backSay', { name: `${A.name}${tagText(A.tag)}` }), 'ok');
+    whenState((s) => s.registered && !!s.hackerName, (s) => toast(t('cloud.welcome.back2', { name: `${s.hackerName}${tagText(s.tag)}` })));
     call('refresh').then((s) => s && render(s)).catch(() => {});
   }
   window.addEventListener('account', welAccount);
@@ -770,11 +781,11 @@ window.Cloud = (() => {
     root.innerHTML = `
       <div class="mn-wrap"><div class="pk hk menu crt-on">
         <div class="pk-border"></div>
-        <div class="pk-title"><span class="lights"><i class="l-close" title="Close"></i><i class="l-min off" aria-hidden="true"></i><i class="l-max off" aria-hidden="true"></i></span><img class="hk-logo" src="logo.png" alt=""><b>SETTINGS</b></div>
+        <div class="pk-title"><span class="lights"><i class="l-close" title="${esc(t('common.close'))}"></i><i class="l-min off" aria-hidden="true"></i><i class="l-max off" aria-hidden="true"></i></span><img class="hk-logo" src="logo.png" alt=""><b>${esc(t('cloud.settings.title'))}</b></div>
         <div class="mn-body">
           <section class="mn-page mn-settings" data-page="settings">${window.Settings.html({ max: MAX, tag: tagText(S.tag), ui: UI, savers: SAVERS, notesai: NOTESAI, archive: ARCHIVE(), trash: TRASH(), keys: KEYS })}</section>
         </div>
-        <div class="pk-foot"><span class="pk-sel note">esc to close</span></div>
+        <div class="pk-foot"><span class="pk-sel note">${esc(t('cloud.settings.escClose'))}</span></div>
       </div></div>`;
 
     // settings: its categories (settings.js). The hacker name is changed on your profile ("Edit profile", rename below).
@@ -847,11 +858,11 @@ window.Cloud = (() => {
     root.innerHTML = `
       <div class="pk hk fbk crt-on">
         <div class="pk-border"></div>
-        <div class="pk-title"><span class="lights"><i class="l-close" title="Close"></i><i class="l-min"></i><i class="l-max"></i></span>${BUBBLE}<b>FEEDBACK</b></div>
+        <div class="pk-title"><span class="lights"><i class="l-close" title="${esc(t('common.close'))}"></i><i class="l-min"></i><i class="l-max"></i></span>${BUBBLE}<b>${esc(t('cloud.feedback.title'))}</b></div>
         <div class="hk-body">
-          <label class="hk-field fbk-field"><textarea class="fbk-in" maxlength="${FEEDBACK_MAX}" placeholder="A bug, an idea, something that bothers you…&#10;It goes straight to the developer with your name#tag, no e-mail needed."></textarea></label>
+          <label class="hk-field fbk-field"><textarea class="fbk-in" maxlength="${FEEDBACK_MAX}" placeholder="${esc(t('cloud.feedback.placeholder'))}"></textarea></label>
         </div>
-        <div class="pk-foot"><span class="pk-sel hk-status fbk-status"></span><button class="pk-ok fbk-send" title="${MOD}↩" disabled>send</button></div>
+        <div class="pk-foot"><span class="pk-sel hk-status fbk-status"></span><button class="pk-ok fbk-send" title="${MOD}↩" disabled>${esc(t('cloud.feedback.send'))}</button></div>
       </div>`;
     const $ = (sel) => root.querySelector(sel);
     const box = $('.fbk-in'), send = $('.fbk-send'), status = $('.fbk-status');
@@ -874,7 +885,7 @@ window.Cloud = (() => {
       const text = box.value.trim();
       if (!text || send.disabled) return;
       send.disabled = true;
-      say('wait', 'sending');
+      say('wait', t('cloud.feedback.sending'));
       const r = await Social.feedback(text);
       if (r.error) {
         send.disabled = false;
@@ -883,7 +894,7 @@ window.Cloud = (() => {
       }
       feedbackDraft = '';
       close();
-      toast('feedback sent · thank you, every one is read');
+      toast(t('cloud.feedback.sent'));
     };
     send.onclick = submit;
     box.addEventListener('keydown', (e) => {
@@ -902,18 +913,12 @@ window.Cloud = (() => {
   // ---------- restrictions and appeals ----------
   // A shield: the restriction window's title.
   const SHIELD = '<svg viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/><path d="M12 8v5"/><circle cx="12" cy="16.2" r="0.6"/></svg>';
-  const SX_WHAT = {
-    full: ['Account suspended', `Your account can't use Orbiterm's online features: the leaderboard, friends, messages, feedback and sync. The terminal and everything on this ${MACHINE} keep working.`],
-    social: ['Social features restricted', "Others don't see you online, and your messages and friend requests don't reach anyone."],
-    feedback: ['Feedback restricted', "You can't send feedback."],
-  };
-  const SX_REASON = 'Unusual activity was found on this account.';
-  const SX_ERRORS = {
-    appeal_open: 'Your appeal is already waiting for a reply.',
-    appeal_limit: 'This restriction was already appealed.',
-    not_found: 'This restriction has ended.',
-    empty: 'Write what happened first.',
-  };
+  const sxWhat = (scope) => ({
+    full: [t('cloud.sx.full.title'), t('cloud.sx.full.what', { machine: MACHINE })],
+    social: [t('cloud.sx.social.title'), t('cloud.sx.social.what')],
+    feedback: [t('cloud.sx.feedback.title'), t('cloud.sx.feedback.what')],
+  }[scope] || [t('cloud.sx.other.title'), '']);
+  const sxErr = (code) => (I18N.has(`cloud.sx.err.${code}`) ? t(`cloud.sx.err.${code}`) : errorText(code));
   const SX_MAX = 2000;
   const SX_SEEN = 'sanctionsSeen'; // the lifted ones already shown, by id
   const sxSeen = () => {
@@ -955,12 +960,12 @@ window.Cloud = (() => {
     }
     const full = active.some((s) => s.scope === 'full');
     const cls = full ? 'full' : active.length ? 'on' : 'ok';
-    const word = full ? 'suspended' : active.length ? 'restricted' : 'appeal accepted';
+    const word = full ? t('cloud.sx.chip.full') : active.length ? t('cloud.sx.chip.on') : t('cloud.sx.chip.ok');
     if (chip.dataset.k === cls) return;
     chip.dataset.k = cls;
     chip.className = `sx-chip ${cls}`;
     chip.textContent = word;
-    chip.title = active.length ? 'Your account is restricted · details and appeal' : 'Your appeal was accepted';
+    chip.title = active.length ? t('cloud.sx.chip.titleOn') : t('cloud.sx.chip.titleOk');
   }
 
   function openSanctions() {
@@ -988,36 +993,36 @@ window.Cloud = (() => {
 
   function renderSanctions(first) {
     // Rebuilt after an appeal or a new answer from the API: keep what's typed.
-    root.querySelectorAll('.sx-in').forEach((t) => (sxDrafts[t.dataset.id] = t.value));
+    root.querySelectorAll('.sx-in').forEach((ta) => (sxDrafts[ta.dataset.id] = ta.value));
     const list = sx.filter((s) => s.state === 'active' || s.appeal?.state === 'accepted');
     const item = (s) => {
-      const [title, what] = SX_WHAT[s.scope] || ['Account restricted', ''];
+      const [title, what] = sxWhat(s.scope);
       const a = s.appeal;
       if (s.state === 'lifted') {
-        return `<section class="sx-item ok"><h3>${esc(title)} · lifted</h3>
-          <p class="sx-ap ok">Your appeal was accepted${a.decided_at ? ` on ${esc(longDate(a.decided_at))}` : ''}. The restriction was lifted and anything it took was given back.</p>
+        return `<section class="sx-item ok"><h3>${esc(t('cloud.sx.lifted', { title }))}</h3>
+          <p class="sx-ap ok">${esc(a.decided_at ? t('cloud.sx.acceptedOn', { date: longDate(a.decided_at) }) : t('cloud.sx.accepted'))}</p>
           ${a.reply ? `<blockquote class="sx-reply">${esc(a.reply)}</blockquote>` : ''}</section>`;
       }
-      const until = s.ends_at ? `until ${esc(longDate(s.ends_at))}` : 'with no end date';
+      const until = s.ends_at ? esc(t('cloud.sx.until', { date: longDate(s.ends_at) })) : esc(t('cloud.sx.noEnd'));
       let ap = '';
-      if (a && a.state === 'open') ap = `<p class="sx-ap wait">Appeal sent on ${esc(longDate(a.created_at))} · waiting for a reply</p>`;
-      else if (a && a.state === 'rejected') ap = `<p class="sx-ap bad">Appeal rejected${a.decided_at ? ` on ${esc(longDate(a.decided_at))}` : ''}</p>${a.reply ? `<blockquote class="sx-reply">${esc(a.reply)}</blockquote>` : ''}`;
+      if (a && a.state === 'open') ap = `<p class="sx-ap wait">${esc(t('cloud.sx.appealSent', { date: longDate(a.created_at) }))}</p>`;
+      else if (a && a.state === 'rejected') ap = `<p class="sx-ap bad">${esc(a.decided_at ? t('cloud.sx.rejectedOn', { date: longDate(a.decided_at) }) : t('cloud.sx.rejected'))}</p>${a.reply ? `<blockquote class="sx-reply">${esc(a.reply)}</blockquote>` : ''}`;
       else if (s.appeals_left > 0) {
-        ap = `<label class="hk-field fbk-field sx-field"><textarea class="sx-in" data-id="${esc(s.id)}" maxlength="${SX_MAX}" placeholder="Think this is a mistake? Tell us what happened.&#10;You can appeal once. A person reads every appeal."></textarea></label>
-          <div class="sx-row"><span class="hk-status sx-say" data-id="${esc(s.id)}"></span><button class="sx-send" type="button" data-id="${esc(s.id)}" disabled>send appeal</button></div>`;
+        ap = `<label class="hk-field fbk-field sx-field"><textarea class="sx-in" data-id="${esc(s.id)}" maxlength="${SX_MAX}" placeholder="${esc(t('cloud.sx.placeholder'))}"></textarea></label>
+          <div class="sx-row"><span class="hk-status sx-say" data-id="${esc(s.id)}"></span><button class="sx-send" type="button" data-id="${esc(s.id)}" disabled>${esc(t('cloud.sx.send'))}</button></div>`;
       }
       return `<section class="sx-item ${s.scope === 'full' ? 'full' : ''}"><h3>${esc(title)}</h3>
         <p class="sx-what">${esc(what)}</p>
-        <dl><dt>Ends</dt><dd>${until}</dd><dt>Reason</dt><dd>${esc(s.notice || SX_REASON)}</dd></dl>${ap}</section>`;
+        <dl><dt>${esc(t('cloud.sx.ends'))}</dt><dd>${until}</dd><dt>${esc(t('cloud.sx.reasonLabel'))}</dt><dd>${esc(s.notice || t('cloud.sx.reason'))}</dd></dl>${ap}</section>`;
     };
-    const body = list.length ? list.map(item).join('') : '<p class="sx-none">Your account has no restrictions.</p>';
+    const body = list.length ? list.map(item).join('') : `<p class="sx-none">${esc(t('cloud.sx.none'))}</p>`;
     if (first) {
       root.innerHTML = `
-        <div class="pk hk fbk sx crt-on" role="dialog" aria-modal="true" aria-label="Account restrictions">
+        <div class="pk hk fbk sx crt-on" role="dialog" aria-modal="true" aria-label="${esc(t('cloud.sx.aria'))}">
           <div class="pk-border"></div>
-          <div class="pk-title"><span class="lights"><i class="l-close" title="Close"></i><i class="l-min"></i><i class="l-max"></i></span>${SHIELD}<b>ACCOUNT</b></div>
+          <div class="pk-title"><span class="lights"><i class="l-close" title="${esc(t('common.close'))}"></i><i class="l-min"></i><i class="l-max"></i></span>${SHIELD}<b>${esc(t('cloud.sx.title'))}</b></div>
           <div class="hk-body sx-body"></div>
-          <div class="pk-foot"><span class="pk-sel hk-status"></span><button class="pk-ok sx-ok">ok</button></div>
+          <div class="pk-foot"><span class="pk-sel hk-status"></span><button class="pk-ok sx-ok">${esc(t('common.ok'))}</button></div>
         </div>`;
       root.querySelector('.l-close').onclick = close;
       root.querySelector('.sx-ok').onclick = close;
@@ -1025,37 +1030,37 @@ window.Cloud = (() => {
     const box = root.querySelector('.sx-body');
     if (!box) return;
     box.innerHTML = body;
-    box.querySelectorAll('.sx-in').forEach((t) => {
-      const id = t.dataset.id;
+    box.querySelectorAll('.sx-in').forEach((ta) => {
+      const id = ta.dataset.id;
       const send = box.querySelector(`.sx-send[data-id="${id}"]`), say = box.querySelector(`.sx-say[data-id="${id}"]`);
       const update = () => {
-        sxDrafts[id] = t.value;
-        send.disabled = !t.value.trim();
-        say.className = `hk-status sx-say${t.value.length >= SX_MAX ? ' full' : ''}`;
-        say.textContent = t.value.length > SX_MAX - 300 ? `${t.value.length} / ${SX_MAX}` : '';
+        sxDrafts[id] = ta.value;
+        send.disabled = !ta.value.trim();
+        say.className = `hk-status sx-say${ta.value.length >= SX_MAX ? ' full' : ''}`;
+        say.textContent = ta.value.length > SX_MAX - 300 ? `${ta.value.length} / ${SX_MAX}` : '';
       };
-      t.value = sxDrafts[id] || '';
+      ta.value = sxDrafts[id] || '';
       update();
-      t.addEventListener('input', update);
+      ta.addEventListener('input', update);
       const submit = async () => {
-        const text = t.value.trim();
+        const text = ta.value.trim();
         if (!text || send.disabled) return;
         send.disabled = true;
         say.className = 'hk-status sx-say wait';
-        say.textContent = 'sending';
+        say.textContent = t('cloud.feedback.sending');
         const r = await call('social', { method: 'POST', path: 'v1/appeals', body: { sanction_id: id, text } }).catch(() => ({ error: 'offline' }));
         if (r.error) {
           send.disabled = false;
           say.className = 'hk-status sx-say bad';
-          say.textContent = SX_ERRORS[r.error] || errorText(r.error);
+          say.textContent = sxErr(r.error);
           return;
         }
         delete sxDrafts[id];
-        toast('appeal sent · a person will read it');
+        toast(t('cloud.sx.sentToast'));
         await loadSanctions();
       };
       send.onclick = submit;
-      t.addEventListener('keydown', (e) => {
+      ta.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
           e.preventDefault();
           submit();
@@ -1065,15 +1070,8 @@ window.Cloud = (() => {
     if (first) setTimeout(() => (box.querySelector('.sx-in') || root.querySelector('.sx-ok'))?.focus(), 60);
   }
 
-  const REQUEST_ERRORS = {
-    not_found: 'no hacker with that name#tag',
-    self: "that's you",
-    already_friends: 'you are friends already',
-    already_requested: 'request already sent',
-    bad_handle: 'write it as name#0427',
-    too_many_requests: 'too many requests waiting · cancel some first',
-    signed_out: 'pick a hacker name first',
-  };
+  // A friend request's refusal: the line for this place when there is one, else the general one.
+  const REQUEST_ERRORS = new Proxy({}, { get: (_, code) => (typeof code === 'string' && I18N.has(`cloud.request.err.${code}`) ? t(`cloud.request.err.${code}`) : undefined) });
 
   // Settings in front: on `pane` when it's opened for one (not remembered: the gear and the app menu keep the one used last),
   // then the field or the category settings.js picks, once nameField has had its turn (never a hidden field).
@@ -1095,7 +1093,7 @@ window.Cloud = (() => {
   const archiveCall = (msg) => window.webkit.messageHandlers.archive.postMessage(msg);
   function openArchive() {
     if (!ARCHIVE()) return;
-    chatsWindow('ARCHIVED CHATS');
+    chatsWindow(t('cloud.archive.title'));
     renderArchive();
   }
   // The window the archived chats and the deleted ones (below) open in, one at a time.
@@ -1109,9 +1107,9 @@ window.Cloud = (() => {
     }
     layer.innerHTML =
       '<div class="pk hk arc-pk crt-on"><div class="pk-border"></div>' +
-      `<div class="pk-title"><img class="hk-logo" src="logo.png" alt=""><b>${title}</b></div>` +
+      `<div class="pk-title"><img class="hk-logo" src="logo.png" alt=""><b>${esc(title)}</b></div>` +
       '<div class="hk-body"><div class="arc"></div></div>' +
-      '<div class="pk-foot"><span class="pk-sel note">esc to close</span><button type="button" class="pk-cancel arc-close">close</button></div></div>';
+      `<div class="pk-foot"><span class="pk-sel note">${esc(t('cloud.settings.escClose'))}</span><button type="button" class="pk-cancel arc-close">${esc(t('common.close'))}</button></div></div>`;
     layer.onmousedown = (e) => e.target === layer && closeArchive();
     layer.querySelector('.arc-close').onclick = closeArchive;
   }
@@ -1133,14 +1131,14 @@ window.Cloud = (() => {
     const folders = (r && r.folders) || [];
     const total = folders.reduce((n, f) => n + f.chats.length, 0);
     box.innerHTML = !total
-      ? '<p class="arc-none">nothing archived · right-click a chat or a folder in the chats list to archive it</p>'
-      : `<div class="arc-head"><span>${total} archived chat${total === 1 ? '' : 's'}</span><button type="button" class="arc-btn" data-act="all">unarchive all</button></div>` +
+      ? `<p class="arc-none">${esc(t('cloud.archive.none'))}</p>`
+      : `<div class="arc-head"><span>${esc(t('cloud.archive.count', { count: total }))}</span><button type="button" class="arc-btn" data-act="all">${esc(t('cloud.archive.all'))}</button></div>` +
         '<div class="arc-list">' +
         folders.map((f) =>
           `<div class="arc-folder"><div class="arc-f"><span title="${esc(f.cwd)}">${esc(f.label)}<i>${f.chats.length}</i></span>` +
-          `<button type="button" class="arc-btn" data-act="folder" data-cwd="${esc(f.cwd)}">unarchive folder</button></div>` +
-          f.chats.map((c) => `<div class="arc-c"><span title="${esc(c.title || '')}">${esc(c.title || 'untitled')}</span>` +
-            `<button type="button" class="arc-btn" data-act="chat" data-id="${esc(c.id)}">unarchive</button></div>`).join('') +
+          `<button type="button" class="arc-btn" data-act="folder" data-cwd="${esc(f.cwd)}">${esc(t('cloud.archive.folder'))}</button></div>` +
+          f.chats.map((c) => `<div class="arc-c"><span title="${esc(c.title || '')}">${esc(c.title || t('cloud.chat.untitled'))}</span>` +
+            `<button type="button" class="arc-btn" data-act="chat" data-id="${esc(c.id)}">${esc(t('cloud.archive.one'))}</button></div>`).join('') +
           '</div>').join('') +
         '</div>';
     box.onclick = async (e) => {
@@ -1160,7 +1158,7 @@ window.Cloud = (() => {
   const trashCall = (msg) => window.webkit.messageHandlers.trash.postMessage(msg);
   function openTrash() {
     if (!TRASH()) return;
-    chatsWindow('DELETED CHATS');
+    chatsWindow(t('cloud.trash.title'));
     renderTrash();
   }
   async function renderTrash(r) {
@@ -1170,20 +1168,20 @@ window.Cloud = (() => {
     const folders = (r && r.folders) || [];
     const keep = (r && r.days) || 30;
     const total = folders.reduce((n, f) => n + f.chats.length, 0);
-    const left = (d) => (d <= 1 ? 'last day' : `${d} days left`);
+    const left = (d) => (d <= 1 ? t('cloud.trash.lastDay') : t('cloud.trash.left', { count: d }));
     box.innerHTML = !total
-      ? `<p class="arc-none">nothing deleted · right-click a chat in the chats list to delete it: it stays here ${keep} days</p>`
-      : `<div class="arc-head"><span>${total} deleted chat${total === 1 ? '' : 's'}</span><span class="arc-acts">` +
-        '<button type="button" class="arc-btn" data-act="backAll">put all back</button>' +
-        '<button type="button" class="arc-btn arc-del" data-act="eraseAll">delete all now</button></span></div>' +
+      ? `<p class="arc-none">${esc(t('cloud.trash.none', { count: keep }))}</p>`
+      : `<div class="arc-head"><span>${esc(t('cloud.trash.count', { count: total }))}</span><span class="arc-acts">` +
+        `<button type="button" class="arc-btn" data-act="backAll">${esc(t('cloud.trash.backAll'))}</button>` +
+        `<button type="button" class="arc-btn arc-del" data-act="eraseAll">${esc(t('cloud.trash.eraseAll'))}</button></span></div>` +
         '<div class="arc-list arc-trash">' +
         folders.map((f) =>
           `<div class="arc-folder"><div class="arc-f"><span title="${esc(f.cwd)}">${esc(f.label)}<i>${f.chats.length}</i></span></div>` +
-          f.chats.map((c) => `<div class="arc-c"><span title="${esc(c.title || '')}">${esc(c.title || 'untitled')}</span>` +
+          f.chats.map((c) => `<div class="arc-c"><span title="${esc(c.title || '')}">${esc(c.title || t('cloud.chat.untitled'))}</span>` +
             (c.tool === 'codex' || c.tool === 'antigravity' || c.tool === 'cursor' ? `<i class="arc-tool">${c.tool === 'antigravity' ? 'agy' : c.tool}</i>` : '') +
             `<i class="arc-left">${left(c.days)}</i>` +
-            `<button type="button" class="arc-btn" data-act="back" data-id="${esc(c.id)}">put back</button>` +
-            `<button type="button" class="arc-btn arc-del" data-act="erase" data-id="${esc(c.id)}">delete now</button></div>`).join('') +
+            `<button type="button" class="arc-btn" data-act="back" data-id="${esc(c.id)}">${esc(t('cloud.trash.back'))}</button>` +
+            `<button type="button" class="arc-btn arc-del" data-act="erase" data-id="${esc(c.id)}">${esc(t('cloud.trash.erase'))}</button></div>`).join('') +
           '</div>').join('') +
         '</div>';
     box.onclick = async (e) => {
@@ -1205,7 +1203,7 @@ window.Cloud = (() => {
     const font = q('.ui-font'), scale = q('.ui-scale');
     if (!ui || !ui.fonts || !font || !scale) return;
     setHTML(font, ui.fonts.map((f) => `<button type="button" data-font="${esc(f.id)}" class="${f.id === ui.font ? 'on' : ''}">${esc(f.name)}</button>`).join(''));
-    setHTML(scale, ui.scales.map((x) => `<button type="button" data-scale="${x}" class="${x === ui.scale ? 'on' : ''}">${Math.round(x * 100)}%</button>`).join(''));
+    setHTML(scale, ui.scales.map((x) => `<button type="button" data-scale="${x}" class="${x === ui.scale ? 'on' : ''}">${I18N.fmtNumber((Math.round(x * 100)) / 100, { style: 'percent' })}</button>`).join(''));
     const ai = q('.ui-ai');
     if (ai) {
       ai.setAttribute('aria-checked', ui.aiColors === false ? 'false' : 'true');
@@ -1238,8 +1236,8 @@ window.Cloud = (() => {
   // a switch each, and what rtk saved. One the user set up themselves switches the same way.
   const SAVERS = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.savers);
   const saversCall = (msg) => window.webkit.messageHandlers.savers.postMessage(msg);
-  const compact = (n) => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
-  const SAVER_OFF = { rtk: "off · Claude Code, Codex and Antigravity read commands' output in full", caveman: 'off · full-length answers' };
+  const compact = (n) => I18N.fmtNumber(n, { notation: 'compact', maximumFractionDigits: 1 });
+  const saverOff = (which) => t(`cloud.saver.off.${which}`);
   function showSavers(all) {
     if (!all) return;
     for (const which of ['rtk', 'caveman']) {
@@ -1247,10 +1245,10 @@ window.Cloud = (() => {
       if (!st || !sw || !note) continue;
       sw.setAttribute('aria-checked', st.on ? 'true' : 'false');
       sw.disabled = !st.available;
-      sw.title = `Turn ${which} on or off`;
-      note.textContent = !st.available ? 'not in this build'
-        : st.saved != null ? `saved ${compact(st.saved)} tokens so far, ${Math.round(st.pct)}% of what ${compact(st.commands)} commands printed`
-        : st.on ? (which === 'caveman' ? 'on · about two thirds fewer output tokens, from the next chat' : 'on · nothing saved yet') : SAVER_OFF[which];
+      sw.title = t('cloud.saver.turn', { which });
+      note.textContent = !st.available ? t('cloud.saver.unavailable')
+        : st.saved != null ? t('cloud.saver.saved', { saved: compact(st.saved), pct: Math.round(st.pct), commands: compact(st.commands) })
+        : st.on ? (which === 'caveman' ? t('cloud.saver.on.caveman') : t('cloud.saver.on.rtk')) : saverOff(which);
     }
   }
   async function renderSaver() {
@@ -1260,7 +1258,7 @@ window.Cloud = (() => {
       sw.onclick = async () => {
         const which = sw.dataset.which, on = sw.getAttribute('aria-checked') !== 'true';
         sw.disabled = true;
-        q(`.ts-note[data-which="${which}"]`).textContent = on ? `turning ${which} on…` : `turning ${which} off…`;
+        q(`.ts-note[data-which="${which}"]`).textContent = on ? t('cloud.saver.turningOn', { which }) : t('cloud.saver.turningOff', { which });
         showSavers(await saversCall({ type: 'set', which, on }).catch(() => null));
       };
     });
@@ -1272,9 +1270,9 @@ window.Cloud = (() => {
   const NOTESAI = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.notesai);
   const notesAiCall = (msg) => window.webkit.messageHandlers.notesai.postMessage(msg);
   const NA_NOTE = {
-    off: "off · AI can't see your notes",
-    read: 'AI can read your notes, never change them',
-    write: 'AI, Claude Desktop too, can read, add to and change your notes · every change can be undone',
+    get off() { return t('cloud.notesai.off'); },
+    get read() { return t('cloud.notesai.read'); },
+    get write() { return t('cloud.notesai.write'); },
   };
   function showNotesAI(st) {
     const note = q('.na-note');
@@ -1318,49 +1316,43 @@ window.Cloud = (() => {
   // How the shortcut wheel opens, on top of the page, as VS Code shows a command's keys: the primary way, the trackpad's
   // four-finger click, and a secondary one you set: keys, or a mouse button with modifiers held (⌃ and the middle
   // button to begin with, as on Windows).
-  const RING_HELP = {
-    4: 'Click with four fingers anywhere in the app.',
-    3: 'Click with three fingers. If Look up or three-finger drag is on in System Settings › Trackpad, they can clash: use 4 fingers then.',
-    0: "The trackpad won't open the Ring.",
-  };
+  const ringHelp = (n) => t(`cloud.ring.help.${[0, 3, 4].includes(n) ? n : 4}`);
   // Windows (its shortcuts.js sends ringMouse): no trackpad click to read, so the middle mouse button is the first way,
   // with Ctrl as it came, alone (a touchpad's three-finger tap can be one, in Windows' touchpad settings) or not at all;
   // the second way is keys only.
-  const RING_MOUSE_HELP = {
-    ctrl: 'Hold Ctrl and click the middle mouse button anywhere in the app.',
-    plain: 'Click the middle mouse button anywhere in the app. For a three-finger tap, set Taps to Middle mouse button in Windows touchpad settings.',
-    off: "The mouse won't open the Ring.",
-  };
+  const ringMouseHelp = (m) => t(`cloud.ring.mouse.${['ctrl', 'plain', 'off'].includes(m) ? m : 'ctrl'}`);
   function wheelCardWin(k, mouse) {
     const label = k?.label || '';
-    const seg = [['ctrl', 'Ctrl + middle'], ['plain', 'Middle'], ['off', 'Off']].map(([m, t]) =>
-      `<button type="button" class="ksw-opt${m === mouse ? ' on' : ''}" data-ring-mouse="${m}" aria-pressed="${m === mouse}">${t}</button>`).join('');
+    const seg = [['ctrl', t('cloud.ring.seg.ctrl')], ['plain', t('cloud.ring.seg.middle')], ['off', t('common.off')]].map(([m, name]) =>
+      `<button type="button" class="ksw-opt${m === mouse ? ' on' : ''}" data-ring-mouse="${m}" aria-pressed="${m === mouse}">${esc(name)}</button>`).join('');
+    const back = esc(t('cloud.keys.back'));
     return (
-      `<div class="ks-wheel">${WHEEL_ICON}<div class="ksw-txt"><b>Ring</b><span>Your folders around the pointer: pick one and a chat opens there.</span><span class="ksw-help">${esc(mouse === 'off' && !label ? 'Open it from File › Ring, or set keys below.' : RING_MOUSE_HELP[mouse] || RING_MOUSE_HELP.ctrl)}</span></div>` +
+      `<div class="ks-wheel">${WHEEL_ICON}<div class="ksw-txt"><b>${esc(t('menu.shortcutsWheel'))}</b><span>${esc(t('cloud.ring.lead'))}</span><span class="ksw-help">${esc(mouse === 'off' && !label ? t('cloud.ring.openFromMenu', { path: RING_PATH() }) : ringMouseHelp(mouse))}</span></div>` +
       '<div class="ksw-how">' +
-      '<div><small>middle click</small>' +
-      (mouse !== 'ctrl' ? '<button type="button" class="ks-undo" data-ring-mouse="ctrl" title="Back to how it came" aria-label="Middle click: back to Ctrl + middle">↺</button>' : '') +
-      `<span class="ksw-seg" role="group" aria-label="Middle click">${seg}</span></div>` +
-      '<div><small>keys</small>' +
-      (k?.changed ? '<button type="button" class="ks-undo" data-id="shortcutsWheel" title="Back to how it came">↺</button>' : '') +
-      `<button type="button" class="ks-key${label ? '' : ' none'}" data-id="shortcutsWheel" title="Click, then press the new keys · Delete: none">${label ? esc(label) : '—'}</button></div>` +
+      `<div><small>${esc(t('cloud.ring.middleClick'))}</small>` +
+      (mouse !== 'ctrl' ? `<button type="button" class="ks-undo" data-ring-mouse="ctrl" title="${back}" aria-label="${esc(t('cloud.ring.middleBack'))}">↺</button>` : '') +
+      `<span class="ksw-seg" role="group" aria-label="${esc(t('cloud.ring.middleClick'))}">${seg}</span></div>` +
+      `<div><small>${esc(t('cloud.ring.keys'))}</small>` +
+      (k?.changed ? `<button type="button" class="ks-undo" data-id="shortcutsWheel" title="${back}">↺</button>` : '') +
+      `<button type="button" class="ks-key${label ? '' : ' none'}" data-id="shortcutsWheel" title="${esc(t('cloud.keys.clickHint'))}">${label ? esc(label) : '—'}</button></div>` +
       '</div></div>'
     );
   }
   function wheelCard(k, fingers = 4, mouse) {
     if (typeof mouse === 'string') return wheelCardWin(k, mouse);
     const label = k?.label || '';
-    const seg = [[4, '4 fingers'], [3, '3 fingers'], [0, 'Off']].map(([n, t]) =>
-      `<button type="button" class="ksw-opt${n === fingers ? ' on' : ''}" data-fingers="${n}" aria-pressed="${n === fingers}">${t}</button>`).join('');
+    const seg = [[4, t('cloud.ring.seg.four')], [3, t('cloud.ring.seg.three')], [0, t('common.off')]].map(([n, name]) =>
+      `<button type="button" class="ksw-opt${n === fingers ? ' on' : ''}" data-fingers="${n}" aria-pressed="${n === fingers}">${esc(name)}</button>`).join('');
+    const back = esc(t('cloud.keys.back'));
     return (
-      `<div class="ks-wheel">${WHEEL_ICON}<div class="ksw-txt"><b>Ring</b><span>Your folders around the pointer: pick one and a chat opens there.</span><span class="ksw-help">${esc(fingers === 0 && !label ? 'Open it from File › Ring, or set keys below.' : RING_HELP[fingers] || RING_HELP[4])}</span></div>` +
+      `<div class="ks-wheel">${WHEEL_ICON}<div class="ksw-txt"><b>${esc(t('menu.shortcutsWheel'))}</b><span>${esc(t('cloud.ring.lead'))}</span><span class="ksw-help">${esc(fingers === 0 && !label ? t('cloud.ring.openFromMenu', { path: RING_PATH() }) : ringHelp(fingers))}</span></div>` +
       '<div class="ksw-how">' +
-      '<div><small>trackpad click</small>' +
-      (fingers !== 4 ? '<button type="button" class="ks-undo" data-fingers="4" title="Back to how it came" aria-label="Trackpad click: back to 4 fingers">↺</button>' : '') +
-      `<span class="ksw-seg" role="group" aria-label="Trackpad click">${seg}</span></div>` +
-      '<div><small>keys or mouse</small>' +
-      (k?.changed ? '<button type="button" class="ks-undo" data-id="shortcutsWheel" title="Back to how it came">↺</button>' : '') +
-      `<button type="button" class="ks-key${label ? '' : ' none'}" data-id="shortcutsWheel" data-mouse="1" title="Click, then press keys or a mouse button (a plain middle click works). Delete: none">${label ? esc(label) : '—'}</button></div>` +
+      `<div><small>${esc(t('cloud.ring.trackpadClick'))}</small>` +
+      (fingers !== 4 ? `<button type="button" class="ks-undo" data-fingers="4" title="${back}" aria-label="${esc(t('cloud.ring.trackpadBack'))}">↺</button>` : '') +
+      `<span class="ksw-seg" role="group" aria-label="${esc(t('cloud.ring.trackpadClick'))}">${seg}</span></div>` +
+      `<div><small>${esc(t('cloud.ring.keysOrMouse'))}</small>` +
+      (k?.changed ? `<button type="button" class="ks-undo" data-id="shortcutsWheel" title="${back}">↺</button>` : '') +
+      `<button type="button" class="ks-key${label ? '' : ' none'}" data-id="shortcutsWheel" data-mouse="1" title="${esc(t('cloud.keys.clickMouseHint'))}">${label ? esc(label) : '—'}</button></div>` +
       '</div></div>'
     );
   }
@@ -1394,10 +1386,11 @@ window.Cloud = (() => {
   // Esc and the close shortcut swap places (EscClose.swift): a switch a step in under "Close the tab or pane", off until
   // turned on and confirmed (escAsk). Only where the app answers it (the Mac app's keys handler sends escClose).
   const escRow = (on, keys) => {
-    const cmd = keys || 'Close';
-    return '<div class="ks-row ks-esc-row st-sub" data-find="swap esc and close escape the tab or pane chats" data-keys="esc escape">' +
-      `<span class="st-l"><b>Swap Esc and ${esc(cmd)}</b><small>${keys ? `Esc hides the terminal, ${esc(keys)} sends Esc to Claude, Codex or agy` : 'Close has no keys, so nothing sends Esc to the terminal.'}</small></span>` +
-      `<button type="button" class="hk-sw ks-esc${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="Swap Esc and ${esc(cmd)}" title="Swap Esc and ${esc(cmd)}"><i></i></button></div>`;
+    const cmd = keys || t('cloud.keys.close');
+    const swap = esc(t('cloud.keys.swap', { cmd }));
+    return `<div class="ks-row ks-esc-row st-sub" data-find="${esc(`${t('cloud.keys.swapFind')} swap esc and close escape`)}" data-keys="esc escape">` +
+      `<span class="st-l"><b>${swap}</b><small>${esc(keys ? t('cloud.keys.swapHint', { keys }) : t('cloud.keys.swapNone'))}</small></span>` +
+      `<button type="button" class="hk-sw ks-esc${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="${swap}" title="${swap}"><i></i></button></div>`;
   };
   async function renderKeys(st) {
     const page = q('.mn-keys');
@@ -1417,13 +1410,13 @@ window.Cloud = (() => {
       wheelCard(wheel, st.ringFingers ?? 4, st.ringMouse) + msg('shortcutsWheel') +
       groups.map((g) => `<section class="st-group ks-group"><h3 class="st-h">${esc(g.name)}</h3><div class="st-box">` + g.items.map((k) =>
         `<div class="ks-row" data-find="${esc(`${k.title} ${g.name} ${k.label || ''}${k.id === 'closePane' && hasEsc ? ' esc escape' : ''}`.toLowerCase())}" data-keys="${esc(keyFind.keys([k.label]))}"><span>${esc(k.title)}</span>` +
-        (k.changed ? `<button type="button" class="ks-undo" data-id="${esc(k.id)}" title="Back to how it came" aria-label="${esc(k.title)}: back to how it came">↺</button>` : '') +
-        `<button type="button" class="ks-key${k.label ? '' : ' none'}" data-id="${esc(k.id)}" title="Click, then press the new keys · Delete: none" aria-label="${esc(k.title)}: ${k.label ? esc(k.label) : 'no keys'}">${k.label ? esc(k.label) : '—'}</button></div>` +
+        (k.changed ? `<button type="button" class="ks-undo" data-id="${esc(k.id)}" title="${esc(t('cloud.keys.back'))}" aria-label="${esc(t('cloud.keys.backAria', { title: k.title }))}">↺</button>` : '') +
+        `<button type="button" class="ks-key${k.label ? '' : ' none'}" data-id="${esc(k.id)}" title="${esc(t('cloud.keys.clickHint'))}" aria-label="${esc(`${k.title}: ${k.label || t('cloud.keys.noKeys')}`)}">${k.label ? esc(k.label) : '—'}</button></div>` +
         msg(k.id) + (k.id === 'closePane' && hasEsc ? escRow(st.escClose, k.label) : '')).join('') + '</div></section>').join('') +
       '<p class="ks-none" hidden></p>' +
       '<div class="ks-foot">' +
-      `<p class="st-note">${sheet ? `see them all any time with <kbd>${esc(sheet)}</kbd>` : 'see them all any time in Help › Keyboard Shortcuts'}</p>` +
-      (all.some((k) => k.changed) || (st.ringFingers ?? 4) !== 4 || (st.ringMouse && st.ringMouse !== 'ctrl') || st.escClose === true ? '<button type="button" class="st-btn ks-all" title="Every shortcut back to how it came">reset all</button>' : '') +
+      `<p class="st-note">${sheet ? I18N.html('cloud.keys.seeAllWith', { keys: sheet }) : esc(t('cloud.keys.seeAllMenu', { path: menuPath('menu.title.help', 'menu.keyboardShortcuts') }))}</p>` +
+      (all.some((k) => k.changed) || (st.ringFingers ?? 4) !== 4 || (st.ringMouse && st.ringMouse !== 'ctrl') || st.escClose === true ? `<button type="button" class="st-btn ks-all" title="${esc(t('cloud.keys.resetAllTip'))}">${esc(t('cloud.keys.resetAll'))}</button>` : '') +
       '</div>';
     const card = page.querySelector('.ks-wheel');
     if (card) {
@@ -1450,7 +1443,7 @@ window.Cloud = (() => {
     const none = page.querySelector('.ks-none');
     if (none) {
       none.hidden = n > 0;
-      none.textContent = n ? '' : `no shortcut has “${find.value.trim()}”`;
+      none.textContent = n ? '' : t('cloud.keys.noMatch', { query: find.value.trim() });
     }
   }
   async function onKeysClick(e) {
@@ -1480,7 +1473,7 @@ window.Cloud = (() => {
     if (key.classList.contains('rec') || key.classList.contains('fixed')) return;
     key.classList.add('rec');
     const mouse = !!key.dataset.mouse;
-    key.textContent = mouse ? 'keys or a mouse button…' : 'press keys…';
+    key.textContent = mouse ? t('cloud.keys.recordMouse') : t('cloud.keys.record');
     const r = await keysCall({ type: 'record', mouse }).catch(() => ({ cancel: true }));
     if (r.cancel) return renderKeys();
     const done = await keysCall({ type: 'set', id: key.dataset.id, combo: r.combo });
@@ -1508,11 +1501,11 @@ window.Cloud = (() => {
     ask.className = 'mn-confirm';
     ask.innerHTML =
       '<div class="mn-ask esc-ask" role="alertdialog" aria-modal="true" aria-labelledby="esc-ask-t" aria-describedby="esc-ask-p">' +
-      `<b id="esc-ask-t">Swap Esc and ${esc(cmd || 'Close')}?</b>` +
-      `<p id="esc-ask-p">Esc will hide the terminal, like ${esc(cmd || 'Close')}. Your AI keeps working. ` +
-      (cmd ? `To send Esc to Claude, Codex or agy (stop, Esc Esc to rewind), press ${esc(cmd)} instead.` : 'Close has no keys, so nothing sends Esc to the terminal.') + '</p>' +
-      '<div class="mn-ask-btns"><button type="button" class="mn-btn" data-ans="no">cancel</button>' +
-      '<button type="button" class="mn-btn go" data-ans="yes">swap</button></div></div>';
+      `<b id="esc-ask-t">${esc(t('cloud.keys.askTitle', { cmd: cmd || t('cloud.keys.close') }))}</b>` +
+      `<p id="esc-ask-p">${esc(t('cloud.keys.askBody', { cmd: cmd || t('cloud.keys.close') }))} ` +
+      esc(cmd ? t('cloud.keys.askSend', { cmd }) : t('cloud.keys.swapNone')) + '</p>' +
+      `<div class="mn-ask-btns"><button type="button" class="mn-btn" data-ans="no">${esc(t('common.cancel'))}</button>` +
+      `<button type="button" class="mn-btn go" data-ans="yes">${esc(t('cloud.keys.askSwap'))}</button></div></div>`;
     return new Promise((resolve) => {
       let done = false;
       const finish = (v) => {
@@ -1539,7 +1532,7 @@ window.Cloud = (() => {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
-      toast(`copied ${text} · send it to a friend`);
+      toast(t('cloud.friends.copied', { text }));
     } catch {
       toast(text);
     }
@@ -1555,7 +1548,7 @@ window.Cloud = (() => {
     const pick = document.createElement('div');
     pick.className = 'mn-pick';
     pick.setAttribute('role', 'menu');
-    pick.setAttribute('aria-label', 'Your status');
+    pick.setAttribute('aria-label', t('cloud.status.yours'));
     pick.innerHTML = ['online', 'idle', 'dnd', 'invisible']
       .map((st) => `<button type="button" role="menuitemradio" aria-checked="${!!me && me.status === st}" data-status="${st}" class="${me && me.status === st ? 'on' : ''}">${Social.dot(st)}<span><b>${Social.PRESENCE[st].label}</b><small>${Social.PRESENCE[st].hint}</small></span></button>`)
       .join('');
@@ -1571,10 +1564,7 @@ window.Cloud = (() => {
     return pick;
   }
 
-  const ago = (at) => {
-    const s = Math.max(0, (Date.now() - new Date(at)) / 1000);
-    return s < 60 ? 'now' : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`;
-  };
+  const ago = (at) => I18N.fmtRelative(new Date(at));
   const tagged = (p) => `<b>${esc(p.name)}<i>#${String(p.tag).padStart(4, '0')}</i></b>`;
 
   // Friends and requests (their view), from Social's snapshot. Your status is in the account menu (account.js).
@@ -1586,11 +1576,11 @@ window.Cloud = (() => {
     meCard();
     const unread = Social.unread(), requests = Social.requests();
     const online = s ? s.friends.filter((f) => f.presence && f.presence !== 'offline').length : 0;
-    setText(fq('.cv-friends .meta'), s ? `${s.friends.length} friends · ${online} online${unread ? ` · ${unread} unread` : ''}` : '');
-    setText(fq('.cv-requests .meta'), requests ? `${requests} waiting for you` : '');
+    setText(fq('.cv-friends .meta'), s ? `${t('cloud.friends.meta', { count: s.friends.length, online })}${unread ? ` · ${t('cloud.friends.unread', { count: unread })}` : ''}` : '');
+    setText(fq('.cv-requests .meta'), requests ? t('cloud.friends.waiting', { count: requests }) : '');
     if (!s) {
-      const why = S && S.reachable ? 'loading…' : "can't reach the server · friends come back with the connection";
-      setHTML(fq('.mn-friends'), `<div class="mn-empty">${why}</div>`);
+      const why = S && S.reachable ? t('common.loading') : t('cloud.friends.offline');
+      setHTML(fq('.mn-friends'), `<div class="mn-empty">${esc(why)}</div>`);
       return;
     }
     // A friend's row, as Discord's and Steam's: their picture (GitHub's once they signed in with it, their initial in
@@ -1600,7 +1590,7 @@ window.Cloud = (() => {
     const friendRow = (f, i) => {
       const x = f.xp;
       const r = Xp.rank(x ? x.level : 1);
-      const line = f.last ? `${f.last.mine ? 'you: ' : ''}${esc(Social.preview(f.last))}` : `${esc(Social.PRESENCE[f.presence].label)}${x ? ` · Lv ${x.level} · ${esc(r.name)}` : ''}`;
+      const line = f.last ? `${f.last.mine ? esc(t('cloud.friends.you')) : ''}${esc(Social.preview(f.last))}` : `${esc(Social.PRESENCE[f.presence].label)}${x ? ` · ${esc(t('cloud.id.lv', { level: x.level }))} · ${esc(r.name)}` : ''}`;
       // Who fired at me (messages.js, attack.js): whichever is newer, the last message or the last attack between you, as in a
       // chat's own order; theirs counts as unread until you open the chat. Short ages (2m, 3h, 2d).
       // A nudge (messages.js, nudge.ts) the same way: the newest of the three says it.
@@ -1611,19 +1601,19 @@ window.Cloud = (() => {
       const msgAt = f.last ? new Date(f.last.at).getTime() : 0;
       const ndgNew = !!ndg && ndgAt > msgAt && ndgAt > atkAt;
       const atkNew = !ndgNew && !!atk && atkAt > msgAt;
-      const ageShort = (t) => {
-        const m = Math.max(1, Math.floor((Date.now() - t) / 60000));
-        return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
+      const ageShort = (at) => {
+        const m = Math.max(1, Math.floor((Date.now() - at) / 60000));
+        return m < 60 ? t('cloud.age.m', { n: m }) : m < 1440 ? t('cloud.age.h', { n: Math.floor(m / 60) }) : t('cloud.age.d', { n: Math.floor(m / 1440) });
       };
       const sub = ndgNew
-        ? `<span class="fr-ndg">${FR_NDG}${ndg.mine ? 'you sent a nudge' : 'sent you a nudge'} \u00b7 ${ageShort(ndgAt)}</span>`
-        : atkNew ? `<span class="fr-atk"><i aria-hidden="true">\u{1F680}</i>${atk.mine ? 'you fired a rocket' : 'fired a rocket at you'} \u00b7 ${ageShort(atkAt)}</span>` : line;
+        ? `<span class="fr-ndg">${FR_NDG}${esc(ndg.mine ? t('cloud.friends.nudgeMine') : t('cloud.friends.nudgeTheirs'))} \u00b7 ${ageShort(ndgAt)}</span>`
+        : atkNew ? `<span class="fr-atk"><i aria-hidden="true">\u{1F680}</i>${esc(atk.mine ? t('cloud.friends.rocketMine') : t('cloud.friends.rocketTheirs'))} \u00b7 ${ageShort(atkAt)}</span>` : line;
       const unseen = (f.attack && f.attack.unseen) || 0;
       const nudges = (f.nudge && f.nudge.unread) || 0;
       const count = (f.unread || 0) + unseen + nudges;
       // Their last 24 hours, not their today: that ends at their own midnight, wherever they live.
       const last24 = x && x.last24;
-      const today = last24 ? `<span class="mn-today" title="Active in the last 24 hours"><b>${Xp.dur(last24)}</b><small>24h</small></span>` : '';
+      const today = last24 ? `<span class="mn-today" title="${esc(t('cloud.friends.last24'))}"><b>${Xp.dur(last24)}</b><small>${esc(t('cloud.friends.h24'))}</small></span>` : '';
       // The flames, though, are a daily stat as in games: their card's flame today (fireBits).
       const fire = fireBits(fireTier(x && x.fire, i), i);
       const tag = `#${String(f.tag).padStart(4, '0')}`;
@@ -1634,38 +1624,38 @@ window.Cloud = (() => {
       const hover = f.nick ? `${f.name}${tag} · ` : '';
       return `<div class="mn-row fr-row${fire.cls}" data-id="${esc(f.id)}"${fire.tip}>` +
         `${fire.canvas}<span class="fr-av st-${esc(f.presence || 'offline')}" style="--rc:${r.color}">${pic}${Social.dot(f.presence)}</span>` +
-        `<div class="mn-main" title="${esc(hover)}Click for their profile"><span class="lb-l1">${name}` +
+        `<div class="mn-main" title="${esc(hover)}${esc(t('cloud.friends.clickProfile'))}"><span class="lb-l1">${name}` +
         `${window.Badges && f.badge ? window.Badges.small(f.badge, 24, f.id) : ''}${fire.mark}</span><small${(ndgNew && nudges) || (atkNew && unseen) || (f.last && f.unread) ? ' class="fr-new"' : ''}>${sub}</small></div>` +
-        `${today}${count ? `<i class="cnt hot">${count}</i>` : ''}<span class="fr-btns">${window.Attack?.button ? window.Attack.button(f, 'row') : ''}<button class="mn-btn mn-ic" type="button" data-act="profile" aria-label="Profile" title="Profile">${FR_IC.person}</button>` +
-        `<button class="mn-btn mn-ic" type="button" data-act="chat" aria-label="Message" title="Message (right-click for more)">${FR_IC.bubble}</button></span></div>`;
+        `${today}${count ? `<i class="cnt hot">${count}</i>` : ''}<span class="fr-btns">${window.Attack?.button ? window.Attack.button(f, 'row') : ''}<button class="mn-btn mn-ic" type="button" data-act="profile" aria-label="${esc(t('cloud.friends.profile'))}" title="${esc(t('cloud.friends.profile'))}">${FR_IC.person}</button>` +
+        `<button class="mn-btn mn-ic" type="button" data-act="chat" aria-label="${esc(t('cloud.friends.message'))}" title="${esc(t('cloud.friends.messageTip'))}">${FR_IC.bubble}</button></span></div>`;
     };
     const on = s.friends.filter((f) => f.presence && f.presence !== 'offline');
     const off = s.friends.filter((f) => !f.presence || f.presence === 'offline');
-    const section = (label, list) => (list.length ? `<div class="fr-sec">${label} — ${list.length}</div>${list.map(friendRow).join('')}` : '');
+    const section = (label, list) => (list.length ? `<div class="fr-sec">${esc(label)} — ${list.length}</div>${list.map(friendRow).join('')}` : '');
     setHTML(
       fq('.mn-friends'),
       s.friends.length
-        ? section('ONLINE', on) + section('OFFLINE', off)
-        : `<div class="mn-empty">no friends yet · send them your tag: <b>${esc(S.hackerName || '')}${tagText(S.tag)}</b></div>`,
+        ? section(t('cloud.friends.online'), on) + section(t('cloud.friends.offlineSec'), off)
+        : `<div class="mn-empty">${I18N.html('cloud.friends.none', { tag: `${S.hackerName || ''}${tagText(S.tag)}` })}</div>`,
     );
     lightFires(fq('.mn-friends'));
     setHTML(
       fq('.mn-in'),
       s.incoming.length
         ? s.incoming
-            .map((r) => `<div class="mn-row" data-id="${esc(r.id)}">${Social.dot(r.from.presence)}<div class="mn-main">${tagged(r.from)}<small>wants to be your friend · ${ago(r.at)}</small></div>` +
-              `<button class="mn-btn go" type="button" data-act="accept" title="Accept">✓</button><button class="mn-btn mn-del" type="button" data-act="decline" title="Decline">✕</button></div>`)
+            .map((r) => `<div class="mn-row" data-id="${esc(r.id)}">${Social.dot(r.from.presence)}<div class="mn-main">${tagged(r.from)}<small>${esc(t('cloud.friends.wants', { when: ago(r.at) }))}</small></div>` +
+              `<button class="mn-btn go" type="button" data-act="accept" title="${esc(t('cloud.friends.accept'))}">✓</button><button class="mn-btn mn-del" type="button" data-act="decline" title="${esc(t('cloud.friends.decline'))}">✕</button></div>`)
             .join('')
-        : '<div class="mn-empty">no requests</div>',
+        : `<div class="mn-empty">${esc(t('cloud.friends.noRequests'))}</div>`,
     );
     setHTML(
       fq('.mn-out'),
       s.outgoing.length
         ? s.outgoing
-            .map((r) => `<div class="mn-row" data-id="${esc(r.id)}"><i class="pdot p-offline"></i><div class="mn-main">${tagged(r.to)}<small>waiting · ${ago(r.at)}</small></div>` +
-              `<button class="mn-btn mn-del" type="button" data-act="cancel" title="Take back">✕</button></div>`)
+            .map((r) => `<div class="mn-row" data-id="${esc(r.id)}"><i class="pdot p-offline"></i><div class="mn-main">${tagged(r.to)}<small>${esc(t('cloud.friends.waitingSince', { when: ago(r.at) }))}</small></div>` +
+              `<button class="mn-btn mn-del" type="button" data-act="cancel" title="${esc(t('cloud.friends.takeBack'))}">✕</button></div>`)
             .join('')
-        : '<div class="mn-empty">nothing sent</div>',
+        : `<div class="mn-empty">${esc(t('cloud.friends.nothingSent'))}</div>`,
     );
   }
 
@@ -1711,13 +1701,13 @@ window.Cloud = (() => {
     const menu = document.createElement('div');
     menu.className = 'mn-ctx';
     menu.innerHTML =
-      `<button type="button" data-ctx="chat">${FR_IC.bubble}message</button><button type="button" data-ctx="profile">${FR_IC.person}view profile</button>` +
+      `<button type="button" data-ctx="chat">${FR_IC.bubble}${esc(t('cloud.ctx.message'))}</button><button type="button" data-ctx="profile">${FR_IC.person}${esc(t('cloud.ctx.profile'))}</button>` +
       // A spaceship at them, for fun (attack.js draws it, dimmed with its reason when they can't be fired at; its document
       // click handler does the rest, the menu only closes).
       (window.Attack?.button ? window.Attack.button(f, 'menu') : '') +
-      `<button type="button" data-ctx="nick">✎ ${f.nick ? 'change nickname' : 'add nickname'}</button>` +
-      (f.nick ? '<button type="button" data-ctx="unnick">⌫ remove nickname</button>' : '') +
-      '<button type="button" data-ctx="copy">⧉ copy name#tag</button><hr><button type="button" class="danger" data-ctx="remove">✕ remove friend</button>';
+      `<button type="button" data-ctx="nick">✎ ${esc(f.nick ? t('cloud.ctx.nickChange') : t('cloud.ctx.nickAdd'))}</button>` +
+      (f.nick ? `<button type="button" data-ctx="unnick">⌫ ${esc(t('cloud.ctx.nickRemove'))}</button>` : '') +
+      `<button type="button" data-ctx="copy">⧉ ${esc(t('cloud.ctx.copy'))}</button><hr><button type="button" class="danger" data-ctx="remove">✕ ${esc(t('cloud.ctx.remove'))}</button>`;
     menu.style.left = `${Math.min(e.clientX - box.left, box.width - 190)}px`;
     menu.style.top = `${Math.min(e.clientY - box.top, box.height - 150)}px`;
     menu.onclick = async (ev) => {
@@ -1730,12 +1720,12 @@ window.Cloud = (() => {
       if (b.dataset.ctx === 'nick') return nickBox(f);
       if (b.dataset.ctx === 'unnick') {
         const r = await Social.setNick(f.id, '');
-        return r.error ? toast(errorText(r.error)) : toast(`nickname removed · ${Social.handle(f)} again`);
+        return r.error ? toast(errorText(r.error)) : toast(t('cloud.nick.removed', { handle: Social.handle(f) }));
       }
       if (b.dataset.ctx === 'copy') {
         try {
           await navigator.clipboard.writeText(Social.handle(f));
-          toast(`copied ${Social.handle(f)}`);
+          toast(t('cloud.nick.copied', { handle: Social.handle(f) }));
         } catch {}
         return;
       }
@@ -1748,9 +1738,9 @@ window.Cloud = (() => {
     const ask = document.createElement('div');
     ask.className = 'mn-confirm';
     ask.innerHTML =
-      `<div class="mn-ask"><b>remove ${esc(Social.handle(f))}?</b>` +
-      "<p>you'll stop seeing each other's status and can't message each other, until one of you sends a new request.</p>" +
-      '<div class="mn-ask-btns"><button type="button" class="mn-btn" data-ans="no">cancel</button><button type="button" class="mn-btn danger" data-ans="yes">remove</button></div></div>';
+      `<div class="mn-ask"><b>${esc(t('cloud.remove.title', { handle: Social.handle(f) }))}</b>` +
+      `<p>${esc(t('cloud.remove.body'))}</p>` +
+      `<div class="mn-ask-btns"><button type="button" class="mn-btn" data-ans="no">${esc(t('common.cancel'))}</button><button type="button" class="mn-btn danger" data-ans="yes">${esc(t('common.remove'))}</button></div></div>`;
     ask.onclick = async (e) => {
       const b = e.target.closest('[data-ans]');
       if (e.target === ask || (b && b.dataset.ans === 'no')) return ask.remove();
@@ -1760,7 +1750,7 @@ window.Cloud = (() => {
       ask.remove();
       if (r.error) return toast(errorText(r.error));
       Sfx.play('decline');
-      toast(`removed ${Social.handle(f)}`);
+      toast(t('cloud.remove.done', { handle: Social.handle(f) }));
     };
     views.friends.appendChild(ask);
     ask.querySelector('[data-ans="no"]').focus();
@@ -1776,10 +1766,10 @@ window.Cloud = (() => {
     const box = document.createElement('div');
     box.className = 'mn-confirm';
     box.innerHTML =
-      `<div class="mn-ask nick-ask"><b>${f.nick ? 'Change the nickname' : 'Add a nickname'} for ${tagged(f)}</b>` +
-      '<p>What you call them on your screens. Only you see it, on all your computers; their own name stays beside it.</p>' +
-      `<label class="hk-field"><span class="hk-prompt">✎</span><input class="hk-input nick-in" maxlength="32" spellcheck="false" autocomplete="off" placeholder="yunus emre öztürk"><span class="hk-count nick-count"></span></label>` +
-      '<div class="mn-ask-btns"><button type="button" class="mn-btn" data-ans="close">cancel</button><button type="button" class="mn-btn go" data-ans="save">save</button></div></div>';
+      `<div class="mn-ask nick-ask"><b>${withLinks(f.nick ? 'cloud.nick.changeFor' : 'cloud.nick.addFor', { who: tagged(f) })}</b>` +
+      `<p>${esc(t('cloud.nick.body'))}</p>` +
+      `<label class="hk-field"><span class="hk-prompt">✎</span><input class="hk-input nick-in" maxlength="32" spellcheck="false" autocomplete="off" placeholder="${esc(t('cloud.nick.placeholder'))}"><span class="hk-count nick-count"></span></label>` +
+      `<div class="mn-ask-btns"><button type="button" class="mn-btn" data-ans="close">${esc(t('common.cancel'))}</button><button type="button" class="mn-btn go" data-ans="save">${esc(t('common.save'))}</button></div></div>`;
     const input = box.querySelector('.nick-in');
     input.value = f.nick || '';
     // As many as 32 characters: a full name fits ("Yunus Emre Öztürk" is 17), the list still does.
@@ -1792,7 +1782,7 @@ window.Cloud = (() => {
       if (nick === (f.nick || '')) return;
       const r = await Social.setNick(f.id, nick);
       if (r.error) return toast(errorText(r.error));
-      toast(nick ? `${Social.handle(f)} is ${nick} to you now` : `nickname removed · ${Social.handle(f)} again`);
+      toast(nick ? t('cloud.nick.set', { handle: Social.handle(f), nick }) : t('cloud.nick.removed', { handle: Social.handle(f) }));
     };
     box.onclick = (e) => {
       const b = e.target.closest('[data-ans]');
@@ -1840,16 +1830,16 @@ window.Cloud = (() => {
     const shownBadge = B && B.featured && B.badges.find((b) => b.id === B.featured && b.tier);
     const earned = B ? B.badges.filter((b) => b.tier).length : null;
     setHTML(el,
-      `<div class="me-card" role="button" tabindex="0" data-me="open" title="Your profile and your badges" style="--rc:${r ? r.color : 'var(--accent-rgb)'}">` +
+      `<div class="me-card" role="button" tabindex="0" data-me="open" title="${esc(t('cloud.me.cardTip'))}" style="--rc:${r ? r.color : 'var(--accent-rgb)'}">` +
       (A && A.signedIn && A.avatar ? `<img class="me-card-pic st-${esc(status)}" alt="" src="${esc(A.avatar)}">` : x ? Xp.headband(x.level, 'me-card-band') : '') +
       `<div class="me-card-who"><span class="mn-name"><b>${esc(S.hackerName)}</b><i class="htag">${tagText(S.tag)}</i>` +
-      `${shownBadge ? window.Badges.small(shownBadge, 20) : ''}${x ? Xp.badge(x.level) : ''}<em class="lb-you">you</em></span>` +
+      `${shownBadge ? window.Badges.small(shownBadge, 20) : ''}${x ? Xp.badge(x.level) : ''}<em class="lb-you">${esc(t('cloud.me.you'))}</em></span>` +
       `<small>${Social.dot(status)} ${esc(Social.PRESENCE[status]?.label || status)}${r ? ` · ${esc(r.name)}` : ''}${window.Attack?.shieldChip ? Attack.shieldChip() : ''}</small>` +
       (x ? `<i class="me-card-xp"><i style="width:${Xp.pct(x).toFixed(1)}%"></i></i>` : '') + '</div>' +
-      (x ? `<div class="me-card-stat"><b>${Xp.dur(x.today)}</b><small>today</small></div><div class="me-card-stat"><b>${Xp.hours(x.total)}</b><small>total</small></div>` : '') +
-      (B && B.prestige && B.prestige.can ? '<span class="me-card-medal" title="Level 60: this year\'s Service Medal is yours to take">★ SERVICE MEDAL</span>' : '') +
-      (earned !== null && B.signedIn ? `<div class="me-card-stat"><b>${earned}</b><small>badges</small></div>` : '') +
-      '<span class="me-card-go">profile ›</span></div>');
+      (x ? `<div class="me-card-stat"><b>${Xp.dur(x.today)}</b><small>${esc(t('cloud.me.today'))}</small></div><div class="me-card-stat"><b>${Xp.hours(x.total)}</b><small>${esc(t('cloud.me.total'))}</small></div>` : '') +
+      (B && B.prestige && B.prestige.can ? `<span class="me-card-medal" title="${esc(t('cloud.me.medalTip'))}">★ ${esc(t('cloud.me.medal'))}</span>` : '') +
+      (earned !== null && B.signedIn ? `<div class="me-card-stat"><b>${earned}</b><small>${esc(t('cloud.me.badges'))}</small></div>` : '') +
+      `<span class="me-card-go">${esc(t('cloud.me.go'))}</span></div>`);
   }
 
   // A friend's picture or name clicked in the chat window (messages.js, through Swift): opens their profile page.
@@ -1918,12 +1908,12 @@ window.Cloud = (() => {
     on.disabled = !s.available;
     proj.disabled = act.disabled = !s.available || !s.on;
     q('.dc-note').textContent = !s.available
-      ? "this version can't show it on Discord"
+      ? t('cloud.discord.unavailable')
       : !s.on
-        ? 'on your Discord profile, like a game: how many chats are open and which AI tools · never your prompts, code or file names'
+        ? t('cloud.discord.off')
         : s.connected
-          ? 'on your Discord profile now · how many chats are open and which AI tools, never your prompts, code or file names'
-          : 'waiting for Discord · open the Discord app on this Mac';
+          ? t('cloud.discord.on')
+          : t('cloud.discord.waiting', { machine: MACHINE });
   }
 
   async function toggleBoard() {
@@ -1936,7 +1926,7 @@ window.Cloud = (() => {
     board = null;
     boardCache.clear();
     if (shown === 'board') loadBoard();
-    toast(show ? 'your name shows on the leaderboard again' : "you're Anonymous on the leaderboard · only you see your name there");
+    toast(show ? t('leaderboard.nameOn') : t('leaderboard.nameOff'));
   }
 
   // Settings · the Tokens board: your name on it, and whether friends see which AI and model your tokens went to
@@ -1950,8 +1940,8 @@ window.Cloud = (() => {
     boardCache.clear();
     if (shown === 'board') loadBoard();
     toast(key === 'tokensName'
-      ? (show ? 'your name shows on the Tokens board again' : "you're Anonymous on the Tokens board · only you see your name there")
-      : (show ? 'friends can see which AI and model you use again' : 'only your total shows now · nobody sees which AI or model'));
+      ? (show ? t('cloud.tokens.nameOn') : t('cloud.tokens.nameOff'))
+      : (show ? t('cloud.tokens.detailOn') : t('cloud.tokens.detailOff')));
   }
 
   // Settings · whether this computer sends its token counts at all (Cloud.swift's setShareTokens, the Windows app's
@@ -1959,13 +1949,13 @@ window.Cloud = (() => {
   async function toggleShareTokens() {
     const on = S.shareTokens === false;
     const s = await call('shareTokens', { on }).catch(() => null);
-    if (!s) return toast("couldn't change it · try again");
+    if (!s) return toast(t('cloud.tokens.failed'));
     // Only this setting from the answer: the Windows app answers without its updates' state, which its push brings.
     S.shareTokens = s.shareTokens !== false;
     renderActivity();
     toast(on
-      ? `your token counts go to the Tokens board again from tomorrow · today and the days it was off stay on this ${MACHINE}`
-      : `no token counts leave this ${MACHINE} now · what was sent stays on the board`);
+      ? t('cloud.tokens.shareOn', { machine: MACHINE })
+      : t('cloud.tokens.shareOff', { machine: MACHINE }));
   }
 
   // ---------- the leaderboard: two panes under one floating glass bar (ranking + the week day by day) ----------
@@ -2004,7 +1994,7 @@ window.Cloud = (() => {
   let liveShownN = null; // what the card last showed, so only a change animates
   let liveFxNow = false; // the number changed in the HTML just built: tick and ping it once it is in the page
   let liveOpenAt = 0; // when the card first showed on this visit: its three opening pulses play out before `calm` applies
-  const LIVE_TIP = 'Coding now: at work in Orbiterm in the last 3 minutes. Invisible people aren’t counted.';
+  const liveTip = () => t('leaderboard.liveTip');
   const liveKey = () => {
     if ((S && S.reachable === false) || (board && board.error === 'offline')) return 'off';
     if (liveGone) return 'none';
@@ -2016,13 +2006,13 @@ window.Cloud = (() => {
     if (k === 'none') return '';
     const d = `data-s="${k}"`;
     if (k === 'load') return `<div class="bd-coding load" ${d} aria-busy="true"><span class="bd-pulse" aria-hidden="true"></span><span class="bd-coding-t"><i class="bd-skel bd-coding-sk"></i></span></div>`;
-    if (k === 'off') return `<div class="bd-coding off" ${d} title="${LIVE_TIP}"><span class="bd-pulse" aria-hidden="true"></span><span class="bd-coding-t"><span class="bd-coding-w">Can’t see who’s coding</span><span class="bd-coding-l2">You’re offline. It shows again when you’re back.</span></span></div>`;
-    if (k === 'zero') return `<div class="bd-coding zero" ${d} title="${LIVE_TIP}"><span class="bd-pulse" aria-hidden="true"></span><span class="bd-coding-t"><span class="bd-coding-w">No one is coding right now</span><span class="bd-coding-l2">Start coding and you’ll be the first.</span></span></div>`;
+    if (k === 'off') return `<div class="bd-coding off" ${d} title="${esc(liveTip())}"><span class="bd-pulse" aria-hidden="true"></span><span class="bd-coding-t"><span class="bd-coding-w">${esc(t('leaderboard.liveOff1'))}</span><span class="bd-coding-l2">${esc(t('leaderboard.liveOff2'))}</span></span></div>`;
+    if (k === 'zero') return `<div class="bd-coding zero" ${d} title="${esc(liveTip())}"><span class="bd-pulse" aria-hidden="true"></span><span class="bd-coding-t"><span class="bd-coding-w">${esc(t('leaderboard.liveZero1'))}</span><span class="bd-coding-l2">${esc(t('leaderboard.liveZero2'))}</span></span></div>`;
     const changed = liveShownN !== null && liveShownN !== liveN;
     if (liveShownN === null) liveOpenAt = Date.now();
     liveFxNow = changed;
     liveShownN = liveN;
-    return `<div class="bd-coding" ${d} title="${LIVE_TIP}"><span class="bd-pulse" aria-hidden="true"></span><span class="bd-coding-t"><span class="bd-coding-l1"><b class="bd-coding-n">${liveN.toLocaleString('en-US')}</b><span class="bd-coding-w">${liveN === 1 ? 'person' : 'people'} coding right now</span></span></span></div>`;
+    return `<div class="bd-coding" ${d} title="${esc(liveTip())}"><span class="bd-pulse" aria-hidden="true"></span><span class="bd-coding-t"><span class="bd-coding-l1"><b class="bd-coding-n">${I18N.fmtNumber(liveN)}</b><span class="bd-coding-w">${esc(t('leaderboard.coding', { count: liveN }))}</span></span></span></div>`;
   }
   // Motion classes go on after the HTML is set, never inside it, so a refresh that only ends the opening pulses
   // doesn't make the board rebuild (and the list jump to the top).
@@ -2053,7 +2043,7 @@ window.Cloud = (() => {
     if (el.dataset.s === k && k === 'live' && nEl) {
       if (liveShownN === liveN) return;
       liveShownN = liveN;
-      nEl.textContent = liveN.toLocaleString('en-US');
+      nEl.textContent = I18N.fmtNumber(liveN);
       el.classList.remove('calm');
       for (const [x, c] of [[nEl, 'tick'], [el, 'pinged']]) {
         x.classList.remove(c);
@@ -2109,14 +2099,15 @@ window.Cloud = (() => {
   };
   const AI_NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', cursor: 'Cursor' };
   const AI_ORDER = ['claude', 'codex', 'antigravity', 'cursor'];
-  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  // Month and weekday names in the app's language (2024-01-01 was a Monday).
+  const MONTHS = Array.from({ length: 12 }, (_, i) => I18N.fmtDate(new Date(Date.UTC(2024, i, 1)), { month: 'short', timeZone: 'UTC' }));
+  const DOW = Array.from({ length: 7 }, (_, i) => I18N.fmtDate(new Date(Date.UTC(2024, 0, 1 + i)), { weekday: 'short', timeZone: 'UTC' }));
+  const WEEKDAYS = Array.from({ length: 7 }, (_, i) => I18N.fmtDate(new Date(Date.UTC(2024, 0, 1 + i)), { weekday: 'long', timeZone: 'UTC' }));
   const score = (u) => (tokens() ? u.tokens : boardBy === 'all' ? u.xp : u.week) || 0;
   const scoreText = (u) => (tokens() ? tok(u.tokens) : boardBy === 'all' ? Xp.num(u.xp) : `+${Xp.num(u.week)}`);
-  const unit = () => (tokens() ? 'tokens' : 'XP');
-  const gapText = (n) => (tokens() ? `${tok(n)} tokens` : `${Xp.num(n)} XP`);
-  const shortH = (s) => (s >= 3600 ? `${(s / 3600).toFixed(s >= 36000 ? 0 : 1).replace(/\.0$/, '')}h` : s ? `${Math.max(1, Math.round(s / 60))}m` : '');
+  const unit = () => (tokens() ? t('leaderboard.unitTokens') : 'XP');
+  const gapText = (n) => (tokens() ? `${tok(n)} ${unit()}` : `${Xp.num(n)} XP`);
+  const shortH = (s) => (s >= 3600 ? t('cloud.age.h', { n: (s / 3600).toFixed(s >= 36000 ? 0 : 1).replace(/\.0$/, '') }) : s ? t('cloud.age.m', { n: Math.max(1, Math.round(s / 60)) }) : '');
   const dayOf = (start, i) => new Date(Date.parse(start + 'T00:00:00Z') + i * 864e5);
   const addDays = (start, n) => dayOf(start, n).toISOString().slice(0, 10);
   const localMonday = () => {
@@ -2134,10 +2125,10 @@ window.Cloud = (() => {
   const rangeText = (start) => {
     const a = dayOf(start, 0), b = dayOf(start, 6);
     return a.getUTCMonth() === b.getUTCMonth()
-      ? `${a.getUTCDate()}–${b.getUTCDate()} ${MONTHS[b.getUTCMonth()]}`
-      : `${a.getUTCDate()} ${MONTHS[a.getUTCMonth()]} – ${b.getUTCDate()} ${MONTHS[b.getUTCMonth()]}`;
+      ? t('leaderboard.rangeSame', { from: a.getUTCDate(), to: b.getUTCDate(), month: MONTHS[b.getUTCMonth()] })
+      : t('leaderboard.rangeDiff', { from: a.getUTCDate(), fromMonth: MONTHS[a.getUTCMonth()], to: b.getUTCDate(), toMonth: MONTHS[b.getUTCMonth()] });
   };
-  const weekName = (start, cur) => (start === cur ? 'This week' : start === addDays(cur, -7) ? 'Last week' : rangeText(start));
+  const weekName = (start, cur) => (start === cur ? t('leaderboard.thisWeek') : start === addDays(cur, -7) ? t('leaderboard.lastWeek') : rangeText(start));
   const weekSub = (start, cur) => (start === cur || start === addDays(cur, -7) ? rangeText(start) : '');
 
   const boardCacheKey = (metric, friends, by, wk, pick) =>
@@ -2257,11 +2248,11 @@ window.Cloud = (() => {
     if (!me || !me.pos) return;
     if (tokens() && (tokPick.tool || tokPick.model || tokPick.effort)) return;
     const which = `${tokens() ? 'tokens-' : ''}${boardBy}${boardFriends() ? '-friends' : ''}`;
-    const where = (boardFriends() ? 'among your friends ' : '') + (boardBy === 'all' ? 'of all time' : 'this week') + (tokens() ? ' in tokens' : '');
+    const where = t(`leaderboard.where.${boardFriends() ? 'friends' : 'all'}.${boardBy === 'all' ? 'ever' : 'week'}.${tokens() ? 'tokens' : 'xp'}`);
     const was = seenPos[which];
     seenPos[which] = me.pos;
     if (was && was !== me.pos) {
-      const msg = me.pos < was ? `you climbed to #${me.pos} ${where}` : `you dropped to #${me.pos} ${where}`;
+      const msg = me.pos < was ? t('leaderboard.climbed', { pos: me.pos, where }) : t('leaderboard.dropped', { pos: me.pos, where });
       const liveEl = views.board.querySelector('#bd-live');
       if (liveEl) liveEl.textContent = msg;
       return toast(msg);
@@ -2273,17 +2264,17 @@ window.Cloud = (() => {
       localStorage.setItem(key, '1');
     } catch {}
     const d = me.prev - me.pos;
-    toast(`${d > 0 ? 'up' : 'down'} ${Math.abs(d)} ${Math.abs(d) === 1 ? 'place' : 'places'} since yesterday · #${me.pos} ${where}`);
+    toast(t(d > 0 ? 'leaderboard.up' : 'leaderboard.down', { count: Math.abs(d), pos: me.pos, where }));
   }
 
   function gapLine(u, all) {
     const above = all.find((x) => x.pos === u.pos - 1);
     if (above) {
       const g = score(above) - score(u);
-      return `<b>${g > 0 ? `${gapText(g)} behind #${above.pos}` : `level with #${above.pos}`}</b>`;
+      return `<b>${esc(g > 0 ? t('leaderboard.behind', { gap: gapText(g), pos: above.pos }) : t('leaderboard.level', { pos: above.pos }))}</b>`;
     }
     const below = all.find((x) => x.pos === u.pos + 1);
-    return u.pos === 1 && below ? `<b>${gapText(score(u) - score(below))} ahead of #2</b>` : '';
+    return u.pos === 1 && below ? `<b>${esc(t('leaderboard.ahead', { gap: gapText(score(u) - score(below)) }))}</b>` : '';
   }
 
   // Staging only (fire-test.js) and real fire tiers.
@@ -2299,9 +2290,9 @@ window.Cloud = (() => {
     return {
       look,
       cls: ` fire${tier === 2 ? ' f2' : ''}`,
-      tip: ` title="${tier === 2 ? 'The hottest flame: 5+ hours today and 5 days on fire this week' : 'On fire: 5+ hours today, among the top 20% of the day'}"`,
+      tip: ` title="${esc(tier === 2 ? t('leaderboard.fire.hottest') : t('leaderboard.fire.onFire'))}"`,
       canvas: `<canvas class="fire-card" data-look="${look}"></canvas>`,
-      mark: tier === 2 ? '<i class="fire-mark" title="5 days on fire this week">5🔥</i>' : '',
+      mark: tier === 2 ? `<i class="fire-mark" title="${esc(t('leaderboard.fire.fiveDays'))}">5🔥</i>` : '',
     };
   }
 
@@ -2322,18 +2313,18 @@ window.Cloud = (() => {
     up: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 10 8 5.5l4.5 4.5"/></svg>',
     down: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6 8 10.5 12.5 6"/></svg>',
     chev: '<svg class="bd-chev" viewBox="0 0 8 14" aria-hidden="true"><path d="m1.5 1.5 5 5.5-5 5.5"/></svg>',
-    friend: '<svg class="bd-friend" viewBox="0 0 16 16" role="img" aria-label="Friend"><title>Friend</title><circle cx="6" cy="5.5" r="2.5"/><path d="M1.5 13.5c.4-2.6 2.2-4 4.5-4s4.1 1.4 4.5 4"/><path d="M10.5 3.4a2.3 2.3 0 0 1 0 4.4M12.2 9.9c1.3.6 2.1 1.8 2.3 3.6"/></svg>',
+    friend: `<svg class="bd-friend" viewBox="0 0 16 16" role="img" aria-label="${esc(t('leaderboard.friend'))}"><title>${esc(t('leaderboard.friend'))}</title><circle cx="6" cy="5.5" r="2.5"/><path d="M1.5 13.5c.4-2.6 2.2-4 4.5-4s4.1 1.4 4.5 4"/><path d="M10.5 3.4a2.3 2.3 0 0 1 0 4.4M12.2 9.9c1.3.6 2.1 1.8 2.3 3.6"/></svg>`,
     flame: '<svg viewBox="0 0 10 12" aria-hidden="true"><path d="M5 0c.4 2.2 3.8 3.6 3.8 7.2A3.8 3.8 0 0 1 1.2 7.2c0-1.6.8-2.6 1.6-3.2-.1 1.2.4 2 1.1 2.4C3.6 4.2 4.2 2 5 0z"/></svg>',
     crown: '<svg class="bd-crown" viewBox="0 0 24 18" aria-hidden="true"><path d="M2 16h20l1.2-11-5.6 4.6L12 1 6.4 9.6.8 5z"/></svg>',
     cloud: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a4 4 0 0 1-.6-7.95A5.5 5.5 0 0 1 17 9.2 4.4 4.4 0 0 1 17.5 18M3 3l18 18"/></svg>',
   };
-  const FIRE_TEXT = ['', 'On fire today: 5+ hours, among the top 20% of the day', 'The hottest flame: 5 days on fire this week'];
-  const flameMark = (t) => (t ? `<span class="bd-flame${t === 2 ? ' f2' : ''}" role="img" aria-label="${FIRE_TEXT[t]}" title="${FIRE_TEXT[t]}">${BD_I.flame}${t === 2 ? '5' : ''}</span>` : '');
+  const fireText = (n) => ['', t('leaderboard.fire.todayLong'), t('leaderboard.fire.hottestShort')][n];
+  const flameMark = (tier) => (tier ? `<span class="bd-flame${tier === 2 ? ' f2' : ''}" role="img" aria-label="${esc(fireText(tier))}" title="${esc(fireText(tier))}">${BD_I.flame}${tier === 2 ? '5' : ''}</span>` : '');
 
   const bdAvatar = (u, cls = '') => {
     const r = Xp.rank(u.level);
     const live = isLiveWeek() && u.working && u.id;
-    return `<span class="bd-av ${cls}" style="--rc:${r.color}">${u.avatar ? `<img alt="" src="${esc(u.avatar)}">` : `<b>${u.id ? esc((u.name || '?').trim().charAt(0).toUpperCase()) : '?'}</b>`}${live ? '<i class="bd-live" title="Coding now"></i>' : ''}</span>`;
+    return `<span class="bd-av ${cls}" style="--rc:${r.color}">${u.avatar ? `<img alt="" src="${esc(u.avatar)}">` : `<b>${u.id ? esc((u.name || '?').trim().charAt(0).toUpperCase()) : '?'}</b>`}${live ? `<i class="bd-live" title="${esc(t('leaderboard.codingNow'))}"></i>` : ''}</span>`;
   };
 
   // Convert API's rolling 7-day array (`days`, ending on `daysEnd`) into Monday..Sunday with `null` for days to come.
@@ -2354,32 +2345,32 @@ window.Cloud = (() => {
     const atLast = !boardWeek || wStart >= bounds.current;
     const wkLabel = `${weekName(wStart, bounds.current)}${weekSub(wStart, bounds.current) ? `<small>${weekSub(wStart, bounds.current)}</small>` : ''}`;
     const seg = (name, label, opts, on) =>
-      `<div class="bd-seg" role="radiogroup" aria-label="${label}" style="--n:${opts.length};--i:${opts.findIndex((o) => o[0] === on)}"><i class="bd-seg-thumb"></i>` +
-      opts.map(([id, text, tip]) => `<button type="button" role="radio" aria-checked="${id === on}" data-set="${name}" data-v="${id}" title="${tip}">${text}</button>`).join('') + '</div>';
+      `<div class="bd-seg" role="radiogroup" aria-label="${esc(label)}" style="--n:${opts.length};--i:${opts.findIndex((o) => o[0] === on)}"><i class="bd-seg-thumb"></i>` +
+      opts.map(([id, text, tip]) => `<button type="button" role="radio" aria-checked="${id === on}" data-set="${name}" data-v="${id}" title="${esc(tip)}">${esc(text)}</button>`).join('') + '</div>';
     return (
       '<div class="bd-bar">' +
-      seg('tab', 'Rank by', [['xp', 'XP', 'XP: earned by time at work'], ['tokens', 'Tokens', 'Tokens: what your AIs burned']], boardMetric) +
-      '<div class="bd-bar-mid"><div class="bd-when" role="group" aria-label="When">' +
-      `<span class="bd-wk" data-on="${isWeek}"><button type="button" class="bd-step" data-step="-1" aria-label="Previous week"${isWeek && atFirst ? ' disabled title="Orbiterm\'s first week"' : ' title="Previous week"'}>${BD_I.prev}</button>` +
+      seg('tab', t('leaderboard.rankBy'), [['xp', 'XP', t('leaderboard.tipXp')], ['tokens', t('leaderboard.tokens'), t('leaderboard.tipTokens')]], boardMetric) +
+      `<div class="bd-bar-mid"><div class="bd-when" role="group" aria-label="${esc(t('leaderboard.when'))}">` +
+      `<span class="bd-wk" data-on="${isWeek}"><button type="button" class="bd-step" data-step="-1" aria-label="${esc(t('leaderboard.prevWeek'))}"${isWeek && atFirst ? ` disabled title="${esc(t('leaderboard.firstWeek'))}"` : ` title="${esc(t('leaderboard.prevWeek'))}"`}>${BD_I.prev}</button>` +
       `<button type="button" class="bd-wklabel" data-set="when" data-v="week" aria-pressed="${isWeek}">${wkLabel}</button>` +
-      `<button type="button" class="bd-step" data-step="1" aria-label="Next week"${isWeek && atLast ? ' disabled title="This is the newest week"' : ' title="Next week"'}>${BD_I.next}</button></span>` +
-      `<button type="button" class="bd-all" data-set="when" data-v="all" aria-pressed="${!isWeek}" title="Everything since 26 Oct 2026">All time</button></div>` +
-      (isWeek && !atLast ? '<button type="button" class="bd-glassbtn bd-now" data-now>Back to this week</button>' : '') +
+      `<button type="button" class="bd-step" data-step="1" aria-label="${esc(t('leaderboard.nextWeek'))}"${isWeek && atLast ? ` disabled title="${esc(t('leaderboard.newestWeek'))}"` : ` title="${esc(t('leaderboard.nextWeek'))}"`}>${BD_I.next}</button></span>` +
+      `<button type="button" class="bd-all" data-set="when" data-v="all" aria-pressed="${!isWeek}" title="${esc(t('leaderboard.sinceTip'))}">${esc(t('leaderboard.allTime'))}</button></div>` +
+      (isWeek && !atLast ? `<button type="button" class="bd-glassbtn bd-now" data-now>${esc(t('leaderboard.backNow'))}</button>` : '') +
       '</div>' +
-      seg('who', 'Who', [['everyone', 'Everyone', picked() ? 'A picked model shows you and your friends only' : 'Everyone on Orbiterm'], ['friends', 'Friends', 'You and your friends']], boardFriends() ? 'friends' : 'everyone') +
+      seg('who', t('leaderboard.who'), [['everyone', t('leaderboard.everyone'), picked() ? t('leaderboard.everyonePicked') : t('leaderboard.everyoneTip')], ['friends', t('leaderboard.friends'), t('leaderboard.friendsTip')]], boardFriends() ? 'friends' : 'everyone') +
       '</div>'
     );
   }
 
   function boardSparkHTML(u) {
     if (boardBy === 'all') return '';
-    if (!u.days) return '<span class="bd-spark off" title="Keeps their hours to themselves">—</span>';
+    if (!u.days) return `<span class="bd-spark off" title="${esc(t('leaderboard.hoursHidden'))}">—</span>`;
     const live = isLiveWeek();
     const vals = weekDaysArray(u.days, u.daysEnd, live);
     const todayIdx = live ? (u.daysEnd ? new Date(u.daysEnd + 'T00:00:00Z').getUTCDay() || 7 : 7) - 1 : -1;
     const top = tokens() ? Math.max(1, ...vals.filter((v) => v != null)) : 28_800;
-    const fmtDay = (v) => (v == null ? 'still to come' : tokens() ? `${tok(v)} tokens` : Xp.dur(v));
-    return `<span class="bd-spark" role="img" aria-label="${DOW.map((d, i) => `${d} ${fmtDay(vals[i])}`).join(', ')}">` +
+    const fmtDay = (v) => (v == null ? t('leaderboard.toCome') : tokens() ? `${tok(v)} ${unit()}` : Xp.dur(v));
+    return `<span class="bd-spark" role="img" aria-label="${esc(DOW.map((d, i) => `${d} ${fmtDay(vals[i])}`).join(', '))}">` +
       vals.map((v, i) => (v === null ? '<i class="later"></i>' : `<i class="${v ? (i === todayIdx ? 'now' : '') : 'z'}" style="height:${v ? Math.max(14, Math.min(100, (100 * v) / top)).toFixed(0) : 9}%"></i>`)).join('') + '</span>';
   }
 
@@ -2389,15 +2380,20 @@ window.Cloud = (() => {
     const anon = !u.id;
     const fire = isLiveWeek() && !tokens() && !anon ? fireTier(u.fire, place - 1) : 0;
     const burn = fire && !reduced() ? `<canvas class="bd-fire" data-look="${fire === 2 ? 'blue' : 'orange'}" data-reach="${Math.round((place === 1 ? 40 : place === 2 ? 30 : 22) / (fire === 2 ? 1.45 : 1))}" aria-hidden="true"></canvas>` : '';
-    const who = anon ? '<b>Anonymous</b>' : `<b>${esc(u.name)}</b><i class="bd-tag">${tagText(u.tag)}</i>`;
+    const who = anon ? `<b>${esc(t('leaderboard.anon'))}</b>` : `<b>${esc(u.name)}</b><i class="bd-tag">${tagText(u.tag)}</i>`;
     const badge = window.Badges && u.badge ? `<span class="bd-cbadge">${window.Badges.small(u.badge, place === 1 ? 38 : 30, u.me ? null : u.id)}</span>` : '';
-    const label = `${place === 1 ? 'First' : place === 2 ? 'Second' : 'Third'}: ${esc(anon ? 'Anonymous' : u.name)}${u.me ? ', you' : ''}, level ${u.level} ${r.name}, ${scoreText(u)} ${unit()}${fire ? `. ${FIRE_TEXT[fire]}` : ''}${anon ? '' : '. Opens their profile'}`;
+    const label = esc(t('leaderboard.champAria', {
+      place: t(place === 1 ? 'leaderboard.first' : place === 2 ? 'leaderboard.second' : 'leaderboard.third'),
+      name: anon ? t('leaderboard.anon') : u.name,
+      you: u.me ? t('leaderboard.youAria') : '',
+      level: u.level, rank: r.name, score: `${scoreText(u)} ${unit()}`,
+    })) + esc(`${fire ? `. ${fireText(fire)}` : ''}${anon ? '' : `. ${t('leaderboard.opens')}`}`);
     return (
       `<button type="button" class="bd-champ p${place}${u.me ? ' me' : ''}"${anon ? ' disabled' : ` data-open="${esc(u.id)}"`} style="--rc:${r.color}" aria-label="${label}">` +
       `<span class="bd-champ-top">${place === 1 ? BD_I.crown : ''}<span class="bd-cav">${bdAvatar(u)}${badge}</span>` +
       `<span class="bd-cname">${who}${u.friend ? BD_I.friend : ''}${flameMark(fire)}</span>` +
-      `<span class="bd-clv">Lv ${u.level} · ${esc(r.name)}${u.me ? '<em class="bd-you">YOU</em>' : ''}</span>` +
-      `<span class="bd-cscore"><span${tokens() ? ` title="${Xp.num(u.tokens)} tokens"` : ''}>${scoreText(u)}</span><i>${unit().toUpperCase()}</i></span></span>` +
+      `<span class="bd-clv">${esc(t('cloud.id.lv', { level: u.level }))} · ${esc(r.name)}${u.me ? `<em class="bd-you">${esc(t('leaderboard.you'))}</em>` : ''}</span>` +
+      `<span class="bd-cscore"><span${tokens() ? ` title="${Xp.num(u.tokens)} ${unit()}"` : ''}>${scoreText(u)}</span><i>${unit().toLocaleUpperCase(I18N.locale)}</i></span></span>` +
       `<span class="bd-podstep${burn ? ' lit' : ''}" aria-hidden="true">${burn}<b class="bd-pn">${place}</b></span></button>`
     );
   }
@@ -2405,9 +2401,9 @@ window.Cloud = (() => {
   function boardRowHTML(u, all, k) {
     const r = Xp.rank(u.level);
     if (!u.id) {
-      return `<div class="bd-row anon" style="--k:${k};--rc:${r.color}" aria-label="${u.pos}, Anonymous, level ${u.level}, ${scoreText(u)} ${unit()}"><span class="bd-pos">${u.pos}</span>${bdAvatar(u)}` +
-        `<span class="bd-who"><span class="bd-l1"><span class="bd-name">Anonymous</span></span><span class="bd-l2">Lv ${u.level} · ${esc(r.name)} · keeps their name off the board</span></span>` +
-        `<span class="bd-spark off"></span><span class="bd-score">${scoreText(u)}<i>${unit().toUpperCase()}</i></span><span></span></div>`;
+      return `<div class="bd-row anon" style="--k:${k};--rc:${r.color}" aria-label="${esc(t('leaderboard.anonRowAria', { pos: u.pos, level: u.level, score: `${scoreText(u)} ${unit()}` }))}"><span class="bd-pos">${u.pos}</span>${bdAvatar(u)}` +
+        `<span class="bd-who"><span class="bd-l1"><span class="bd-name">${esc(t('leaderboard.anon'))}</span></span><span class="bd-l2">${esc(t('cloud.id.lv', { level: u.level }))} · ${esc(r.name)} · ${esc(t('leaderboard.anonNote'))}</span></span>` +
+        `<span class="bd-spark off"></span><span class="bd-score">${scoreText(u)}<i>${unit().toLocaleUpperCase(I18N.locale)}</i></span><span></span></div>`;
     }
     const live = isLiveWeek();
     const fire = live && !tokens() ? fireTier(u.fire, u.pos - 1) : 0;
@@ -2415,46 +2411,46 @@ window.Cloud = (() => {
     const gap = u.me ? gapLine(u, all) : '';
     const active = tokens() ? null : weekActive(u);
     const what = tokens()
-      ? (u.top ? `mostly ${esc(AI_NAMES[u.top.tool] || u.top.tool)} ${esc(u.top.model)}` : '')
+      ? (u.top ? esc(t('leaderboard.mostly', { tool: AI_NAMES[u.top.tool] || u.top.tool, model: u.top.model })) : '')
       : boardBy === 'all'
-        ? (u.active != null ? `${Xp.num(Math.round(u.active / 3600))}h in all` : '')
-        : (active != null ? `${Xp.dur(active)} ${live ? 'this week' : 'that week'}` : '');
+        ? (u.active != null ? esc(t('leaderboard.hoursInAll', { n: Xp.num(Math.round(u.active / 3600)) })) : '')
+        : (active != null ? esc(t(live ? 'leaderboard.durThisWeek' : 'leaderboard.durThatWeek', { dur: Xp.dur(active) })) : '');
     let move = '';
     if (u.me && live && u.pos > 3 && u.prev != null && !weeklyReset()) {
       const d = u.prev - u.pos;
-      if (d) move = `<span class="bd-move${d < 0 ? ' down' : ''}" title="${d > 0 ? 'Up' : 'Down'} ${Math.abs(d)} ${Math.abs(d) === 1 ? 'place' : 'places'} since yesterday">${d > 0 ? '▲' : '▼'} ${Math.abs(d)}</span>`;
+      if (d) move = `<span class="bd-move${d < 0 ? ' down' : ''}" title="${esc(t(d > 0 ? 'leaderboard.moveUp' : 'leaderboard.moveDown', { count: Math.abs(d) }))}">${d > 0 ? '▲' : '▼'} ${Math.abs(d)}</span>`;
     }
     const badge = window.Badges && u.badge ? window.Badges.small(u.badge, 22, u.me ? null : u.id) : '';
-    const label = `${u.pos}, ${esc(u.name)}${u.me ? ', you' : u.friend ? ', friend' : ''}, level ${u.level} ${r.name}, ${scoreText(u)} ${unit()}${live && u.working ? ', coding now' : ''}${fire ? `. ${FIRE_TEXT[fire]}` : ''}. Opens their profile`;
+    const label = esc(`${t('leaderboard.rowAria', { pos: u.pos, name: u.name, who: u.me ? t('leaderboard.youAria') : u.friend ? t('leaderboard.friendAria') : '', level: u.level, rank: r.name, score: `${scoreText(u)} ${unit()}` })}${live && u.working ? `, ${t('leaderboard.codingNowAria')}` : ''}${fire ? `. ${fireText(fire)}` : ''}. ${t('leaderboard.opens')}`);
     return (
       `<button type="button" class="bd-row${u.me ? ' me' : ''}${u.pos <= 10 ? ' top' : ''}${fire ? ' fire' : ''}" data-open="${esc(u.id)}" style="--k:${k};--rc:${r.color}" aria-label="${label}">` +
       `${burn}<span class="bd-pos">${u.pos}${move}</span>${bdAvatar(u)}` +
-      `<span class="bd-who"><span class="bd-l1"><span class="bd-name">${esc(u.name)}</span><i class="bd-tag">${tagText(u.tag)}</i>${u.me ? '<em class="bd-you">YOU</em>' : ''}${u.friend ? BD_I.friend : ''}${badge}${flameMark(fire)}${u.me && u.anon ? '<em class="lb-hid" title="Others see you as Anonymous">hidden</em>' : ''}</span>` +
-      `<span class="bd-l2">${gap ? `${gap} · ` : ''}Lv ${u.level} · <span class="rk">${esc(r.name)}</span>${what ? ` · ${what}` : ''}</span></span>` +
-      `${boardSparkHTML(u) || '<span></span>'}<span class="bd-score"${tokens() ? ` title="${Xp.num(u.tokens)} tokens"` : ''}>${scoreText(u)}<i>${unit().toUpperCase()}</i></span>${BD_I.chev}</button>`
+      `<span class="bd-who"><span class="bd-l1"><span class="bd-name">${esc(u.name)}</span><i class="bd-tag">${tagText(u.tag)}</i>${u.me ? `<em class="bd-you">${esc(t('leaderboard.you'))}</em>` : ''}${u.friend ? BD_I.friend : ''}${badge}${flameMark(fire)}${u.me && u.anon ? `<em class="lb-hid" title="${esc(t('leaderboard.hiddenTip'))}">${esc(t('leaderboard.hidden'))}</em>` : ''}</span>` +
+      `<span class="bd-l2">${gap ? `${gap} · ` : ''}${esc(t('cloud.id.lv', { level: u.level }))} · <span class="rk">${esc(r.name)}</span>${what ? ` · ${what}` : ''}</span></span>` +
+      `${boardSparkHTML(u) || '<span></span>'}<span class="bd-score"${tokens() ? ` title="${Xp.num(u.tokens)} ${unit()}"` : ''}>${scoreText(u)}<i>${unit().toLocaleUpperCase(I18N.locale)}</i></span>${BD_I.chev}</button>`
     );
   }
 
   function tokensPickerHTML(c) {
     const opts = board && !board.error ? board.options || [] : [];
     const tools = (c && c.tools) || {};
-    const all = Object.values(tools).reduce((a, t) => a + (t || 0), 0);
+    const all = Object.values(tools).reduce((a, n) => a + (n || 0), 0);
     const of = (k, pred) => [...new Set(opts.filter(pred).map((o) => o[k]))];
     const models = of('model', (o) => !tokPick.tool || o.tool === tokPick.tool);
     const efforts = of('effort', (o) => (!tokPick.tool || o.tool === tokPick.tool) && (!tokPick.model || o.model === tokPick.model)).filter(Boolean);
     if (tokPick.model && !models.includes(tokPick.model)) models.unshift(tokPick.model);
     if (tokPick.effort && !efforts.includes(tokPick.effort)) efforts.unshift(tokPick.effort);
     const chip = (id, label) => {
-      const t = id && all ? tools[id] || 0 : 0;
-      const pct = t ? (Math.round((100 * t) / all) || '<1') : null;
-      return `<button type="button" class="bd-ai" role="radio" aria-checked="${tokPick.tool === id}" data-set="ai" data-v="${id}"${id ? ` style="--c:var(--ai-${id})"` : ''}${pct ? ` title="${AI_NAMES[id]}: ${pct}% of everyone's tokens"` : ''}>${id ? '<i></i>' : ''}${label}${pct !== null ? `<em>${pct}%</em>` : ''}</button>`;
+      const used = id && all ? tools[id] || 0 : 0;
+      const pct = used ? (Math.round((100 * used) / all) || '<1') : null;
+      return `<button type="button" class="bd-ai" role="radio" aria-checked="${tokPick.tool === id}" data-set="ai" data-v="${id}"${id ? ` style="--c:var(--ai-${id})"` : ''}${pct ? ` title="${esc(t('leaderboard.aiShare', { ai: AI_NAMES[id], pct }))}"` : ''}>${id ? '<i></i>' : ''}${label}${pct !== null ? `<em>${I18N.fmtNumber((pct) / 100, { style: 'percent' })}</em>` : ''}</button>`;
     };
     const sel = (k, any, list) =>
-      `<select class="bd-pick" data-pick="${k}" aria-label="${k === 'model' ? 'Model' : 'Effort'}"><option value="">${any}</option>${list.map((v) => `<option value="${esc(v)}"${tokPick[k] === v ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
-    return `<div class="bd-ais" role="radiogroup" aria-label="Which AI">${chip('', 'All AIs')}${chip('claude', 'Claude')}${chip('codex', 'Codex')}${chip('antigravity', 'Antigravity')}${chip('cursor', 'Cursor')}` +
-      (tokPick.tool ? sel('model', `Any ${AI_NAMES[tokPick.tool] || tokPick.tool} model`, models) : '') +
-      (tokPick.tool && (tokPick.model || tokPick.effort) && efforts.length ? sel('effort', 'Any effort', efforts) : '') +
-      (picked() ? '<span class="bd-pick-note">Picked model: you and your friends only</span>' : '') + '</div>';
+      `<select class="bd-pick" data-pick="${k}" aria-label="${esc(k === 'model' ? t('leaderboard.model') : t('leaderboard.effort'))}"><option value="">${esc(any)}</option>${list.map((v) => `<option value="${esc(v)}"${tokPick[k] === v ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+    return `<div class="bd-ais" role="radiogroup" aria-label="${esc(t('leaderboard.whichAi'))}">${chip('', esc(t('leaderboard.allAis')))}${chip('claude', 'Claude')}${chip('codex', 'Codex')}${chip('antigravity', 'Antigravity')}${chip('cursor', 'Cursor')}` +
+      (tokPick.tool ? sel('model', t('leaderboard.anyModel', { ai: AI_NAMES[tokPick.tool] || tokPick.tool }), models) : '') +
+      (tokPick.tool && (tokPick.model || tokPick.effort) && efforts.length ? sel('effort', t('leaderboard.anyEffort'), efforts) : '') +
+      (picked() ? `<span class="bd-pick-note">${esc(t('leaderboard.pickNote'))}</span>` : '') + '</div>';
   }
 
   function rankHTML(all, c) {
@@ -2466,34 +2462,34 @@ window.Cloud = (() => {
     if (fold) rest = rest.filter((p) => p.pos <= 5 || Math.abs(p.pos - me.pos) <= 2);
     let list = '', last = top.length, k = 0;
     for (const p of rest) {
-      if (p.pos !== last + 1) list += `<div class="bd-gap" role="separator">${p.pos - last - 1} more</div>`;
+      if (p.pos !== last + 1) list += `<div class="bd-gap" role="separator">${esc(t('leaderboard.more', { n: p.pos - last - 1 }))}</div>`;
       list += boardRowHTML(p, all, k++);
       last = p.pos;
     }
     const live = isLiveWeek();
     const total = (board && !board.error && board.total) || all.length;
-    const span = tokens() ? (boardBy === 'all' ? 'Tokens ever' : 'Tokens') : boardBy === 'all' ? 'XP ever' : 'XP';
-    const note = tokens() ? 'what your AIs burned' : 'earned by time at work';
-    const cols = `<div class="bd-cols" aria-hidden="true"><span>#</span><span></span><span>Hacker</span><span>${boardBy === 'all' ? '' : 'Mon–Sun'}</span><span>${span}</span><span></span></div>`;
+    const span = tokens() ? (boardBy === 'all' ? t('leaderboard.tokensEver') : t('leaderboard.tokens')) : boardBy === 'all' ? t('leaderboard.xpEver') : 'XP';
+    const note = tokens() ? t('leaderboard.noteTokens') : t('leaderboard.noteXp');
+    const cols = `<div class="bd-cols" aria-hidden="true"><span>#</span><span></span><span>${esc(t('leaderboard.hacker'))}</span><span>${boardBy === 'all' ? '' : esc(t('leaderboard.monSun'))}</span><span>${esc(span)}</span><span></span></div>`;
     const more = fold
-      ? `<div class="bd-more"><button type="button" class="bd-glassbtn" data-all="1">${total > 100 ? 'Show the top 100' : `Show all ${Xp.num(total)} hackers`}</button></div>`
-      : far ? '<div class="bd-more"><button type="button" class="bd-glassbtn" data-all="0">Show the top 5 and you</button></div>' : '';
+      ? `<div class="bd-more"><button type="button" class="bd-glassbtn" data-all="1">${esc(total > 100 ? t('leaderboard.showTop100') : t('leaderboard.showAll', { n: Xp.num(total) }))}</button></div>`
+      : far ? `<div class="bd-more"><button type="button" class="bd-glassbtn" data-all="0">${esc(t('leaderboard.showTop5'))}</button></div>` : '';
     const absent = me ? '' : tokens()
-      ? `<p class="bd-foot">You'll show up here once your tokens${tokPick.tool || tokPick.model || tokPick.effort ? ' of this pick' : ''} are in. Orbiterm sends them every few minutes.</p>`
-      : '<p class="bd-foot">You\'ll show up here once you have some XP.</p>';
+      ? `<p class="bd-foot">${esc(tokPick.tool || tokPick.model || tokPick.effort ? t('leaderboard.absentTokensPick') : t('leaderboard.absentTokens'))}</p>`
+      : `<p class="bd-foot">${esc(t('leaderboard.absentXp'))}</p>`;
     const foot = boardFriends() && all.length < 2
-      ? '<p class="bd-foot">Add friends to race them here.</p>'
-      : `${absent}<p class="bd-foot">${tokens() ? 'Tokens' : 'XP'}: ${note}${live ? ' · the week starts over on Monday' : boardBy === 'week' ? ' · final' : ''}</p>`;
+      ? `<p class="bd-foot">${esc(t('leaderboard.addFriends'))}</p>`
+      : `${absent}<p class="bd-foot">${esc(`${tokens() ? t('leaderboard.tokens') : 'XP'}: ${note}${live ? ` · ${t('leaderboard.weekResets')}` : boardBy === 'week' ? ` · ${t('leaderboard.final')}` : ''}`)}</p>`;
     const aboveMe = me && me.pos > 1 ? all.find((x) => x.pos === me.pos - 1) : null;
-    const dockGap = aboveMe ? (score(aboveMe) > score(me) ? ` · ${gapText(score(aboveMe) - score(me))} behind #${aboveMe.pos}` : ` · level with #${aboveMe.pos}`) : '';
-    const listLabel = `${boardFriends() ? 'You and your friends' : 'Everyone'}, ${boardBy === 'all' ? 'all time' : weekName(activeWeekStart(), weekBounds().current)}`;
+    const dockGap = aboveMe ? ` · ${score(aboveMe) > score(me) ? t('leaderboard.behind', { gap: gapText(score(aboveMe) - score(me)), pos: aboveMe.pos }) : t('leaderboard.level', { pos: aboveMe.pos })}` : '';
+    const listLabel = `${boardFriends() ? t('leaderboard.youAndFriends') : t('leaderboard.everyoneLabel')}, ${boardBy === 'all' ? t('leaderboard.allTimeLower') : weekName(activeWeekStart(), weekBounds().current)}`;
     return (
       '<div class="bd-rank"><div class="bd-scroll"><div class="bd-track">' +
       (tokens() ? tokensPickerHTML(c) : '') +
-      (top.length ? `<div class="bd-stage" role="group" aria-label="The first three">${boardChampHTML(top[1], 2)}${boardChampHTML(top[0], 1)}${boardChampHTML(top[2], 3)}</div>` : '') +
+      (top.length ? `<div class="bd-stage" role="group" aria-label="${esc(t('leaderboard.firstThree'))}">${boardChampHTML(top[1], 2)}${boardChampHTML(top[0], 1)}${boardChampHTML(top[2], 3)}</div>` : '') +
       `<div class="bd-list" role="list" aria-label="${esc(listLabel)}">${cols}${list}</div>${more}${foot}` +
       '</div></div>' +
-      (me ? `<div class="bd-dock" hidden><button type="button" data-tome>${bdAvatar(me)}<b>#${me.pos}</b>You<span>${scoreText(me)} ${unit()}${dockGap}</span>${BD_I.up}</button></div>` : '') +
+      (me ? `<div class="bd-dock" hidden><button type="button" data-tome>${bdAvatar(me)}<b>#${me.pos}</b>${esc(t('leaderboard.youDock'))}<span>${scoreText(me)} ${unit()}${dockGap}</span>${BD_I.up}</button></div>` : '') +
       '</div>'
     );
   }
@@ -2503,8 +2499,8 @@ window.Cloud = (() => {
     return `<div class="bd-chart" style="--n:${vals.length};--h:${h}">` + vals.map((v, i) => {
       const later = v === null;
       const tag = jump ? 'button type="button"' : 'div';
-      return `<${tag} class="bd-d ${cls}${i === today ? ' today' : ''}${later ? ' later' : ''}"${jump ? ` data-week="${esc(jump[i])}" title="Open this week"` : ''} aria-label="${esc(labels[i].long)}: ${later ? 'still to come' : esc(fmt(v, true))}">` +
-        `<em>${flames && v >= 5 * 3600 ? `<svg class="bd-fl" viewBox="0 0 10 12" role="img" aria-label="5 hours or more">${BD_I.flame.replace(/<\/?svg[^>]*>/g, '')}</svg>` : ''}${later || !v ? '' : fmt(v)}</em><span class="bd-col">` +
+      return `<${tag} class="bd-d ${cls}${i === today ? ' today' : ''}${later ? ' later' : ''}"${jump ? ` data-week="${esc(jump[i])}" title="${esc(t('leaderboard.openWeek'))}"` : ''} aria-label="${esc(labels[i].long)}: ${later ? esc(t('leaderboard.toCome')) : esc(fmt(v, true))}">` +
+        `<em>${flames && v >= 5 * 3600 ? `<svg class="bd-fl" viewBox="0 0 10 12" role="img" aria-label="${esc(t('leaderboard.fivePlus'))}">${BD_I.flame.replace(/<\/?svg[^>]*>/g, '')}</svg>` : ''}${later || !v ? '' : fmt(v)}</em><span class="bd-col">` +
         `${later || !v ? '' : `<i class="bd-bar-in" style="height:${Math.max(4, (100 * v) / max).toFixed(1)}%;--k:${i}"></i>`}</span>` +
         `<span><b>${esc(labels[i].a)}</b>${esc(labels[i].b)}</span></${tag.split(' ')[0]}>`;
     }).join('') + '</div>';
@@ -2519,7 +2515,7 @@ window.Cloud = (() => {
         const amt = toolsByDay && toolsByDay[a] ? toolsByDay[a][i] || 0 : totals[a] || 0;
         return amt > 0 ? `<i style="--c:var(--ai-${a});flex:${amt}"></i>` : '';
       }).join('');
-      return `<div class="bd-d${i === today ? ' today' : ''}${later ? ' later' : ''}" aria-label="${esc(labels[i].long)}: ${later ? 'still to come' : `${tok(v)} tokens`}"><em>${later || !v ? '' : tok(v)}</em><span class="bd-col">` +
+      return `<div class="bd-d${i === today ? ' today' : ''}${later ? ' later' : ''}" aria-label="${esc(labels[i].long)}: ${later ? esc(t('leaderboard.toCome')) : esc(`${tok(v)} ${unit()}`)}"><em>${later || !v ? '' : tok(v)}</em><span class="bd-col">` +
         (later || !v ? '' : `<span class="bd-stack" style="height:${Math.max(4, (100 * v) / max).toFixed(1)}%;--k:${i}">${segs || `<i style="--c:var(--accent);flex:1"></i>`}</span>`) +
         `</span><span><b>${esc(labels[i].a)}</b>${esc(labels[i].b)}</span></div>`;
     }).join('') + '</div>';
@@ -2529,13 +2525,13 @@ window.Cloud = (() => {
     const sum = Object.values(totals || {}).reduce((a, b) => a + (b || 0), 0);
     if (!sum) return '';
     const order = AI_ORDER.filter((a) => (totals[a] || 0) > 0).sort((a, b) => (totals[b] || 0) - (totals[a] || 0));
-    return `<div class="bd-legend">${order.map((a) => `<span><i style="--c:var(--ai-${a})"></i><b>${AI_NAMES[a]}</b>${Math.round(((totals[a] || 0) * 100) / sum)}%</span>`).join('')}</div>`;
+    return `<div class="bd-legend">${order.map((a) => `<span><i style="--c:var(--ai-${a})"></i><b>${AI_NAMES[a]}</b>${I18N.fmtNumber((Math.round(((totals[a] || 0) * 100) / sum)) / 100, { style: 'percent' })}</span>`).join('')}</div>`;
   }
 
   function limitsCardHTML(live) {
     if (!live) {
-      return '<section class="bd-wc"><div class="bd-wc-h"><span>Your weekly limits</span></div>' +
-        '<p class="bd-note">Limits are kept for the week under way only: each AI reports what is left now, not what was left then.</p></section>';
+      return `<section class="bd-wc"><div class="bd-wc-h"><span>${esc(t('leaderboard.limitsTitle'))}</span></div>` +
+        `<p class="bd-note">${esc(t('leaderboard.limitsPast'))}</p></section>`;
     }
     const list = (typeof limitsByAI === 'function' ? limitsByAI() : []).filter((a) => !a.windows || a.windows.includes('week'));
     if (!list.length) return '';
@@ -2543,13 +2539,13 @@ window.Cloud = (() => {
       const w = a.week;
       const valid = w && Number.isFinite(w.pct) && (!w.resetsAt || w.resetsAt > Date.now());
       const name = `${esc(a.tool || AI_NAMES[a.id] || a.name)}${a.group ? ` · ${esc(a.group)}` : ''}`;
-      if (!valid) return `<div class="bd-lim"><b>${name}</b><span>no number yet</span></div>`;
+      if (!valid) return `<div class="bd-lim"><b>${name}</b><span>${esc(t('leaderboard.noNumber'))}</span></div>`;
       const used = Math.round(Math.max(0, Math.min(100, w.pct)));
       const cls = used >= 80 ? 'hot' : used >= 50 ? 'warn' : '';
-      const resets = w.resetsAt && typeof resetAt === 'function' ? `fills again ${resetAt(w.resetsAt, true)}` : '';
-      return `<div class="bd-lim"><b>${name}</b><i class="${cls}" role="img" aria-label="${used}% used"><i style="width:${used}%"></i></i><span>${used}% used</span>${resets ? `<small>${esc(resets)}</small>` : ''}</div>`;
+      const resets = w.resetsAt && typeof resetAt === 'function' ? t('leaderboard.fillsAgain', { when: resetAt(w.resetsAt, true) }) : '';
+      return `<div class="bd-lim"><b>${name}</b><i class="${cls}" role="img" aria-label="${esc(t('leaderboard.used', { pct: used }))}"><i style="width:${used}%"></i></i><span>${esc(t('leaderboard.used', { pct: used }))}</span>${resets ? `<small>${esc(resets)}</small>` : ''}</div>`;
     }).join('');
-    return `<section class="bd-wc"><div class="bd-wc-h"><span>Your weekly limits</span><small>as each AI reports it now</small></div>${rows}</section>`;
+    return `<section class="bd-wc"><div class="bd-wc-h"><span>${esc(t('leaderboard.limitsTitle'))}</span><small>${esc(t('leaderboard.limitsSub'))}</small></div>${rows}</section>`;
   }
 
   function weekPaneHTML(all, c) {
@@ -2558,9 +2554,9 @@ window.Cloud = (() => {
     const wStart = activeWeekStart();
     const live = isLiveWeek();
     const totalPeople = (board && !board.error && board.total) || all.length;
-    const place = me ? `<span class="bd-chip${me.pos <= 3 ? ' gold' : ''}">#${me.pos} of ${Xp.num(totalPeople)}</span>` : '';
+    const place = me ? `<span class="bd-chip${me.pos <= 3 ? ' gold' : ''}">${esc(t('leaderboard.place', { pos: me.pos, total: Xp.num(totalPeople) }))}</span>` : '';
     const friendsCount = Math.max(0, (board?.circle?.people ?? totalPeople) - 1);
-    const whoLabel = boardFriends() ? `You and ${friendsCount} ${friendsCount === 1 ? 'friend' : 'friends'}` : 'Everyone';
+    const whoLabel = esc(boardFriends() ? t('leaderboard.youAndN', { count: friendsCount }) : t('leaderboard.everyone'));
     const wkList = (boardWeeks?.weeks || []).slice().sort((a, b) => a.week.localeCompare(b.week));
 
     let head = '', cards = '', strip = '';
@@ -2568,8 +2564,8 @@ window.Cloud = (() => {
       const chartWeeks = wkList.slice(-12);
       const dm = (d) => `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
       const labels = chartWeeks.map((w) => ({
-        a: w.week === bounds.current ? 'This week' : dm(dayOf(w.week, 0)),
-        b: w.week === bounds.current ? rangeText(w.week) : `to ${dm(dayOf(w.week, 6))}`,
+        a: w.week === bounds.current ? t('leaderboard.thisWeek') : dm(dayOf(w.week, 0)),
+        b: w.week === bounds.current ? rangeText(w.week) : t('leaderboard.toDate', { date: dm(dayOf(w.week, 6)) }),
         long: `${weekName(w.week, bounds.current)}${weekSub(w.week, bounds.current) ? `, ${weekSub(w.week, bounds.current)}` : ''}`,
       }));
       const jump = chartWeeks.map((w) => w.week);
@@ -2579,27 +2575,27 @@ window.Cloud = (() => {
       const sum = (a) => a.reduce((x, y) => x + y, 0);
       const comTotal = sum(com);
       const mineTotal = sum(mine);
-      head = `<div class="bd-eyebrow"><span>All time</span><small>since 26 Oct 2026 · ${wkList.length} ${wkList.length === 1 ? 'week' : 'weeks'}</small></div>`;
+      head = `<div class="bd-eyebrow"><span>${esc(t('leaderboard.allTime'))}</span><small>${esc(t('leaderboard.sinceWeeks', { count: wkList.length }))}</small></div>`;
       cards =
-        `<section class="bd-wc"><div class="bd-wc-h"><span>${whoLabel}</span><small>${boardFriends() ? '' : `${Xp.num(totalPeople)} hackers`}</small></div>` +
-        `<div class="bd-big"><b>${tokens() ? tok(comTotal) : Xp.num(Math.round(comTotal / 3600))}</b><span>${tokens() ? 'tokens burned together' : 'h coded together'}</span></div>` +
-        (chartWeeks.length ? chartHTML(com, { fmt: (v, long) => (tokens() ? `${tok(v)}${long ? ' tokens' : ''}` : `${Math.round(v / 3600)}h`), labels, today: todayIdx, jump }) : '') +
-        '<p class="bd-note">A bar a week. Click one to open that week.</p></section>' +
-        `<section class="bd-wc"><div class="bd-wc-h"><span>You</span></div><div class="bd-big you"><b>${tokens() ? tok(mineTotal) : Xp.hours(mineTotal)}</b>` +
-        `<span>${tokens() ? 'tokens' : `${Xp.num(me?.xp || S?.xp?.total || 0)} XP`}</span><span class="bd-chips">${place}</span></div>` +
-        (chartWeeks.length ? chartHTML(mine, { fmt: (v, long) => (tokens() ? `${tok(v)}${long ? ' tokens' : ''}` : long ? Xp.dur(v) : shortH(v)), cls: 'you', labels, today: todayIdx, jump, h: '3.75rem' }) : '') + '</section>';
-      strip = `<b>${tokens() ? tok(comTotal) : `${Xp.num(Math.round(comTotal / 3600))} h`}</b><span>${tokens() ? 'burned' : 'coded'} together since 26 Oct · you ${tokens() ? tok(mineTotal) : Xp.hours(mineTotal)}</span>`;
+        `<section class="bd-wc"><div class="bd-wc-h"><span>${whoLabel}</span><small>${boardFriends() ? '' : esc(t('leaderboard.nHackers', { n: Xp.num(totalPeople) }))}</small></div>` +
+        `<div class="bd-big"><b>${tokens() ? tok(comTotal) : Xp.num(Math.round(comTotal / 3600))}</b><span>${esc(tokens() ? t('leaderboard.burnedTogether') : t('leaderboard.codedTogether'))}</span></div>` +
+        (chartWeeks.length ? chartHTML(com, { fmt: (v, long) => (tokens() ? `${tok(v)}${long ? ` ${unit()}` : ''}` : t('cloud.age.h', { n: Math.round(v / 3600) })), labels, today: todayIdx, jump }) : '') +
+        `<p class="bd-note">${esc(t('leaderboard.barNote'))}</p></section>` +
+        `<section class="bd-wc"><div class="bd-wc-h"><span>${esc(t('leaderboard.you2'))}</span></div><div class="bd-big you"><b>${tokens() ? tok(mineTotal) : Xp.hours(mineTotal)}</b>` +
+        `<span>${tokens() ? esc(unit()) : `${Xp.num(me?.xp || S?.xp?.total || 0)} XP`}</span><span class="bd-chips">${place}</span></div>` +
+        (chartWeeks.length ? chartHTML(mine, { fmt: (v, long) => (tokens() ? `${tok(v)}${long ? ` ${unit()}` : ''}` : long ? Xp.dur(v) : shortH(v)), cls: 'you', labels, today: todayIdx, jump, h: '3.75rem' }) : '') + '</section>';
+      strip = `<b>${tokens() ? tok(comTotal) : `${Xp.num(Math.round(comTotal / 3600))} ${esc(t('leaderboard.hShort'))}`}</b><span>${esc(t(tokens() ? 'leaderboard.stripAllTokens' : 'leaderboard.stripAllHours', { mine: tokens() ? tok(mineTotal) : Xp.hours(mineTotal) }))}</span>`;
     } else {
       const refDays = c?.days || me?.days || [];
       const sinceMonday = live ? (refDays.filter((v) => v !== null).length || (me?.daysEnd ? new Date(me.daysEnd + 'T00:00:00Z').getUTCDay() || 7 : new Date().getDay() || 7)) : 7;
       const todayIdx = live ? sinceMonday - 1 : -1;
       const labels = DOW.map((d, i) => ({
-        a: live && i === todayIdx ? 'Today' : d,
+        a: live && i === todayIdx ? t('leaderboard.today') : d,
         b: String(dayOf(wStart, i).getUTCDate()),
         long: `${WEEKDAYS[i]} ${dayOf(wStart, i).getUTCDate()} ${MONTHS[dayOf(wStart, i).getUTCMonth()]}`,
       }));
-      const leftText = live ? (sinceMonday === 7 ? 'starts over tonight at 00:00' : `${7 - sinceMonday} ${7 - sinceMonday === 1 ? 'day' : 'days'} left`) : wStart === bounds.first ? "final · Orbiterm's first week" : 'final';
-      head = `<div class="bd-eyebrow"><span>${weekName(wStart, bounds.current)}${weekSub(wStart, bounds.current) ? ` · ${weekSub(wStart, bounds.current)}` : ''}</span><small>${leftText}</small></div>`;
+      const leftText = live ? (sinceMonday === 7 ? t('leaderboard.startsTonight') : t('leaderboard.daysLeft', { count: 7 - sinceMonday })) : wStart === bounds.first ? t('leaderboard.finalFirst') : t('leaderboard.final');
+      head = `<div class="bd-eyebrow"><span>${weekName(wStart, bounds.current)}${weekSub(wStart, bounds.current) ? ` · ${weekSub(wStart, bounds.current)}` : ''}</span><small>${esc(leftText)}</small></div>`;
       if (tokens()) {
         const src = boardFriends() && board?.circle ? board.circle : c;
         const comDays = (src?.days || Array(7).fill(0)).slice(0, 7).map((v, i) => (live && i >= sinceMonday ? null : v));
@@ -2610,14 +2606,14 @@ window.Cloud = (() => {
         const myTotals = {};
         if (myByTool) for (const [k, arr] of Object.entries(myByTool)) myTotals[k] = (arr || []).reduce((a, b) => a + (b || 0), 0);
         const myDays = weekDaysArray(me?.days || Array(7).fill(0), me?.daysEnd, live);
-        const comHeadRight = boardFriends() ? '' : `${Xp.num(src?.people || 0)} burned`;
+        const comHeadRight = boardFriends() ? '' : esc(t('leaderboard.nBurned', { n: Xp.num(src?.people || 0) }));
         cards =
           `<section class="bd-wc"><div class="bd-wc-h"><span>${whoLabel}</span><small>${comHeadRight}</small></div>` +
-          `<div class="bd-big"><b>${tok(comTotal)}</b><span>tokens burned together</span></div>${stackHTML(comDays, src?.byTool, comTools, { today: todayIdx, labels })}${legendHTML(comTools)}</section>` +
-          `<section class="bd-wc"><div class="bd-wc-h"><span>You</span></div><div class="bd-big you"><b>${tok(myTotal)}</b><span>tokens</span><span class="bd-chips">${place}</span></div>` +
+          `<div class="bd-big"><b>${tok(comTotal)}</b><span>${esc(t('leaderboard.burnedTogether'))}</span></div>${stackHTML(comDays, src?.byTool, comTools, { today: todayIdx, labels })}${legendHTML(comTools)}</section>` +
+          `<section class="bd-wc"><div class="bd-wc-h"><span>${esc(t('leaderboard.you2'))}</span></div><div class="bd-big you"><b>${tok(myTotal)}</b><span>${esc(unit())}</span><span class="bd-chips">${place}</span></div>` +
           `${stackHTML(myDays, myByTool, myTotals, { today: todayIdx, labels, h: '3.75rem' })}${legendHTML(myTotals)}</section>` +
           limitsCardHTML(live);
-        strip = `<b>${tok(comTotal)}</b><span>burned together · you ${tok(myTotal)}</span>`;
+        strip = `<b>${tok(comTotal)}</b><span>${esc(t('leaderboard.stripWeekTokens', { mine: tok(myTotal) }))}</span>`;
       } else {
         let src = c;
         let fallbackPeople = null;
@@ -2633,7 +2629,7 @@ window.Cloud = (() => {
               wd.forEach((v, i) => { if (v) sums[i] += v; });
             }
             src = { seconds: sums.reduce((a, b) => a + b, 0), days: sums.map((v, i) => (live && i >= sinceMonday ? null : v)), people: shownCount };
-            fallbackPeople = `${shownCount} showed hours`;
+            fallbackPeople = esc(t('leaderboard.showedHours', { n: shownCount }));
           }
         }
         const comDays = (src?.days || Array(7).fill(0)).slice(0, 7).map((v, i) => (live && i >= sinceMonday ? null : v));
@@ -2647,36 +2643,36 @@ window.Cloud = (() => {
         mineDays.forEach((v, i) => { if ((v || 0) > (mineDays[best] || 0)) best = i; });
         const active = mineDays.filter((v) => v >= 1800).length;
         const xp = me ? me.week : 0;
-        const comHeadRight = boardFriends() ? (fallbackPeople || '') : `${Xp.num(c?.people || 0)} worked`;
+        const comHeadRight = boardFriends() ? (fallbackPeople || '') : esc(t('leaderboard.nWorked', { n: Xp.num(c?.people || 0) }));
         cards =
           `<section class="bd-wc"><div class="bd-wc-h"><span>${whoLabel}</span><small>${comHeadRight}</small></div>` +
-          `<div class="bd-big"><b data-count="${Math.round(comTotal / 3600)}">${Xp.num(Math.round(comTotal / 3600))}</b><span>h coded together</span></div>` +
-          (goal ? `<div class="bd-goal${done ? ' done' : ''}"><i role="progressbar" aria-label="This week's goal for everyone" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(100, Math.round((100 * comTotal) / goal))}"><i style="width:${Math.min(100, (100 * comTotal) / goal).toFixed(1)}%"></i></i>` +
-            `<span>${done ? `✓ Goal reached · ${Xp.num(Math.round(goal / 3600))} h` : `<b>${Math.round((100 * comTotal) / goal)}%</b> of the ${Xp.num(Math.round(goal / 3600))} h goal`}</span></div>` : '') +
-          (trend === null ? '' : `<p class="bd-facts">${trend >= 0 ? `<b>${trend}% more</b>` : `<b>${-trend}% less</b>`} than last week at this point</p>`) +
-          chartHTML(comDays, { fmt: (v, long) => (long ? `${Math.round(v / 3600)} hours` : `${Math.round(v / 3600)}h`), labels, today: todayIdx }) + '</section>' +
-          `<section class="bd-wc"><div class="bd-wc-h"><span>You</span>${me && window.ShareCard ? `<button type="button" class="bd-share" data-share aria-haspopup="dialog" title="Share your week as a picture">${ShareCard.icon}Share</button>` : ''}</div><div class="bd-big you"><b>${Xp.dur(mineSum)}</b><span>+${Xp.num(xp)} XP</span><span class="bd-chips">${place}</span></div>` +
+          `<div class="bd-big"><b data-count="${Math.round(comTotal / 3600)}">${Xp.num(Math.round(comTotal / 3600))}</b><span>${esc(t('leaderboard.codedTogether'))}</span></div>` +
+          (goal ? `<div class="bd-goal${done ? ' done' : ''}"><i role="progressbar" aria-label="${esc(t('leaderboard.goalAria'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(100, Math.round((100 * comTotal) / goal))}"><i style="width:${Math.min(100, (100 * comTotal) / goal).toFixed(1)}%"></i></i>` +
+            `<span>${done ? esc(t('leaderboard.goalDone', { n: Xp.num(Math.round(goal / 3600)) })) : withLinks('leaderboard.goalOf', { pct: `<b>${I18N.fmtNumber((Math.round((100 * comTotal) / goal)) / 100, { style: 'percent' })}</b>` }, { n: Xp.num(Math.round(goal / 3600)) })}</span></div>` : '') +
+          (trend === null ? '' : `<p class="bd-facts">${withLinks(trend >= 0 ? 'leaderboard.trendMore' : 'leaderboard.trendLess', { b: `<b>${I18N.fmtNumber((Math.abs(trend)) / 100, { style: 'percent' })}</b>` })}</p>`) +
+          chartHTML(comDays, { fmt: (v, long) => (long ? t('leaderboard.hours', { count: Math.round(v / 3600) }) : t('cloud.age.h', { n: Math.round(v / 3600) })), labels, today: todayIdx }) + '</section>' +
+          `<section class="bd-wc"><div class="bd-wc-h"><span>${esc(t('leaderboard.you2'))}</span>${me && window.ShareCard ? `<button type="button" class="bd-share" data-share aria-haspopup="dialog" title="${esc(t('leaderboard.shareTip'))}">${ShareCard.icon}${esc(t('leaderboard.share'))}</button>` : ''}</div><div class="bd-big you"><b>${Xp.dur(mineSum)}</b><span>+${Xp.num(xp)} XP</span><span class="bd-chips">${place}</span></div>` +
           chartHTML(mineDays, { fmt: (v, long) => (long ? Xp.dur(v) : shortH(v)), cls: 'you', labels, today: todayIdx, flames: true, h: '3.75rem', top: Math.max(8 * 3600, ...mineDays.map((v) => v || 0)) }) +
-          `<p class="bd-facts"><b>${active}</b> active ${active === 1 ? 'day' : 'days'}${mineSum ? ` · best day <b>${labels[best].long.split(' ')[0]}</b>, ${Xp.dur(mineDays[best])}` : ''}</p></section>`;
-        strip = `<b>${Xp.num(Math.round(comTotal / 3600))} h</b><span>coded together · you ${Xp.dur(mineSum)}</span>`;
+          `<p class="bd-facts">${withLinks('leaderboard.activeDays', { n: `<b>${active}</b>` }, { count: active })}${mineSum ? ` · ${withLinks('leaderboard.bestDay', { day: `<b>${esc(labels[best].long.split(' ')[0])}</b>` }, { dur: Xp.dur(mineDays[best]) })}` : ''}</p></section>`;
+        strip = `<b>${Xp.num(Math.round(comTotal / 3600))} ${esc(t('leaderboard.hShort'))}</b><span>${esc(t('leaderboard.stripWeekHours', { mine: Xp.dur(mineSum) }))}</span>`;
       }
     }
 
     if (wkList.length) {
       const recent = wkList.slice(-8).reverse();
-      cards += `<section class="bd-wc"><div class="bd-wc-h"><span>Your weeks</span><small>${boardFriends() ? 'among friends' : ''}</small></div>` +
+      cards += `<section class="bd-wc"><div class="bd-wc-h"><span>${esc(t('leaderboard.yourWeeks'))}</span><small>${boardFriends() ? esc(t('leaderboard.amongFriends')) : ''}</small></div>` +
         recent.map((wk) => {
           const sel = boardBy === 'week' && wStart === wk.week;
           const wn = weekName(wk.week, bounds.current);
           const ws = weekSub(wk.week, bounds.current);
           const val = tokens() ? tok(wk.score || 0) : `+${Xp.num(wk.score || 0)} XP`;
-          return `<button type="button" class="bd-past" data-week="${esc(wk.week)}" aria-current="${sel}" aria-label="${esc(wn)}${ws ? `, ${esc(ws)}` : ''}: ${wk.place ? `number ${wk.place}` : 'not on the board'}, ${tokens() ? `${tok(wk.score || 0)} tokens` : `${Xp.num(wk.score || 0)} XP`}. Opens that week">` +
+          return `<button type="button" class="bd-past" data-week="${esc(wk.week)}" aria-current="${sel}" aria-label="${esc(`${wn}${ws ? `, ${ws}` : ''}: ${wk.place ? t('leaderboard.numberN', { n: wk.place }) : t('leaderboard.notOnBoard')}, ${tokens() ? `${tok(wk.score || 0)} ${unit()}` : `${Xp.num(wk.score || 0)} XP`}. ${t('leaderboard.opensWeek')}`)}">` +
             `<i class="bd-medal${wk.place && wk.place <= 3 ? ` m${wk.place}` : ''}">${wk.place ? `#${wk.place}` : '—'}</i><b>${esc(wn)}${ws ? `<small>${esc(ws)}</small>` : ''}</b>` +
-            `<span>${val}</span><em>${wk.final ? 'final' : 'so far'}</em></button>`;
+            `<span>${val}</span><em>${esc(wk.final ? t('leaderboard.final') : t('leaderboard.soFar'))}</em></button>`;
         }).join('') + '</section>';
     }
 
-    return `<aside class="bd-week${boardWeekOpen ? ' open' : ''}" aria-label="The week, day by day"><div class="bd-wscroll">` +
+    return `<aside class="bd-week${boardWeekOpen ? ' open' : ''}" aria-label="${esc(t('leaderboard.weekAria'))}"><div class="bd-wscroll">` +
       `${liveHTML()}<button type="button" class="bd-strip" aria-expanded="${boardWeekOpen}" data-strip>${strip}${BD_I.down}</button><div class="bd-wfull">${head}${cards}</div></div></aside>`;
   }
 
@@ -2687,7 +2683,7 @@ window.Cloud = (() => {
         { cls: 'p1', av: '5rem', r: '1.1875rem', step: '3.5rem' },
         { cls: 'p3', av: '3.75rem', r: '.9375rem', step: '1.75rem' },
       ];
-      const cols = `<div class="bd-cols" aria-hidden="true"><span>#</span><span></span><span>Hacker</span><span>${boardBy === 'all' ? '' : 'Mon–Sun'}</span><span>${tokens() ? 'Tokens' : 'XP'}</span><span></span></div>`;
+      const cols = `<div class="bd-cols" aria-hidden="true"><span>#</span><span></span><span>${esc(t('leaderboard.hacker'))}</span><span>${boardBy === 'all' ? '' : esc(t('leaderboard.monSun'))}</span><span>${tokens() ? esc(t('leaderboard.tokens')) : 'XP'}</span><span></span></div>`;
       const skRow = () =>
         '<div class="bd-skrow"><i class="bd-skel" style="width:1.5rem;justify-self:end"></i><i class="bd-skel bd-sk-av"></i>' +
         '<span class="bd-sk-who"><i class="bd-skel" style="width:48%;height:.875rem"></i><i class="bd-skel" style="width:32%;height:.6875rem"></i></span>' +
@@ -2695,14 +2691,14 @@ window.Cloud = (() => {
       const skBars = (heights) =>
         `<div class="bd-sk-bars">${heights.map((h) => `<i class="bd-skel" style="height:${h}%"></i>`).join('')}</div>`;
       return (
-        '<div class="bd-rank"><div class="bd-scroll"><div class="bd-track" aria-busy="true" aria-label="Loading the leaderboard">' +
+        `<div class="bd-rank"><div class="bd-scroll"><div class="bd-track" aria-busy="true" aria-label="${esc(t('leaderboard.loading'))}">` +
         (tokens() ? tokensPickerHTML(null) : '') +
         '<div class="bd-stage">' +
         pod.map((p) => `<div class="bd-champ ${p.cls}"><span class="bd-champ-top"><i class="bd-skel" style="width:${p.av};height:${p.av};border-radius:${p.r}"></i><i class="bd-skel" style="width:6rem;height:.8125rem;margin-top:.625rem"></i><i class="bd-skel" style="width:4.25rem;height:.6875rem;margin-top:.375rem"></i><i class="bd-skel" style="width:4.75rem;height:1rem;margin-top:.375rem"></i></span><i class="bd-skel" style="width:100%;height:${p.step};border-radius:.75rem .75rem 0 0"></i></div>`).join('') +
         '</div>' +
         `<div class="bd-list">${cols}${Array.from({ length: 7 }, skRow).join('')}</div>` +
         '</div></div></div>' +
-        '<aside class="bd-week" aria-label="The week, day by day"><div class="bd-wscroll">' +
+        `<aside class="bd-week" aria-label="${esc(t('leaderboard.weekAria'))}"><div class="bd-wscroll">` +
         liveHTML() +
         '<div class="bd-strip"><i class="bd-skel" style="width:4rem;height:1.125rem"></i><i class="bd-skel" style="width:10rem;height:.8125rem"></i></div>' +
         '<div class="bd-wfull">' +
@@ -2714,19 +2710,19 @@ window.Cloud = (() => {
       );
     }
     if (mode === 'offline') {
-      return `<div class="bd-empty">${live}<div class="bd-ghost off"><i>2</i><i>1</i><i>3</i>${BD_I.cloud}</div><h2>Can't reach the server</h2><p>The leaderboard comes back with the connection.</p></div>`;
+      return `<div class="bd-empty">${live}<div class="bd-ghost off"><i>2</i><i>1</i><i>3</i>${BD_I.cloud}</div><h2>${esc(t('leaderboard.offline1'))}</h2><p>${esc(t('leaderboard.offline2'))}</p></div>`;
     }
     if (mode === 'error') {
-      return `<div class="bd-empty">${live}<h2>Couldn't load the leaderboard</h2><p>${esc(errorText(board.error))}</p></div>`;
+      return `<div class="bd-empty">${live}<h2>${esc(t('leaderboard.loadFailed'))}</h2><p>${esc(errorText(board.error))}</p></div>`;
     }
     if (boardFriends()) {
       return `<div class="bd-empty">${live}<div class="bd-ghost"><i>2</i><i>1</i><i>3</i><span class="bd-ember"></span></div>` +
-        '<h2>Race your friends here</h2><p>Add a friend and the two of you show up on this board, week after week.</p>' +
-        '<button type="button" class="bd-primary" data-empty-act="friends">Add friends</button></div>';
+        `<h2>${esc(t('leaderboard.raceTitle'))}</h2><p>${esc(t('leaderboard.raceBody'))}</p>` +
+        `<button type="button" class="bd-primary" data-empty-act="friends">${esc(t('leaderboard.addFriendsBtn'))}</button></div>`;
     }
     return `<div class="bd-empty">${live}<div class="bd-ghost"><i>2</i><i>1</i><i>3</i><span class="bd-ember"></span></div>` +
-      '<h2>The week is wide open</h2><p>No one has XP this week yet. Your first minute of work puts you on top.</p>' +
-      '<button type="button" class="bd-primary" data-empty-act="new">New terminal</button></div>';
+      `<h2>${esc(t('leaderboard.openTitle'))}</h2><p>${esc(t('leaderboard.openBody'))}</p>` +
+      `<button type="button" class="bd-primary" data-empty-act="new">${esc(t('leaderboard.newTerminal'))}</button></div>`;
   }
 
   function updateDock() {
@@ -2780,18 +2776,18 @@ window.Cloud = (() => {
     let metaText = '';
     if (!board) {
       content = boardLoading ? emptyBoardHTML('loading') : '';
-      metaText = 'loading…';
+      metaText = t('common.loading');
     } else if (board.error) {
       const off = board.error === 'offline' || (S && S.reachable === false);
       content = emptyBoardHTML(off ? 'offline' : 'error', off ? '' : liveHTML());
-      metaText = off ? 'offline' : 'error';
+      metaText = off ? t('leaderboard.metaOffline') : t('leaderboard.metaError');
     } else if (emptyFriends || emptyAll) {
       content = emptyBoardHTML('empty', liveHTML());
-      metaText = 'no one yet';
+      metaText = t('leaderboard.metaNone');
     } else {
       content = rankHTML(all, c) + weekPaneHTML(all, c);
       const total = board.total || all.length;
-      metaText = `${Xp.num(total)} ${boardFriends() ? 'of you' : 'hackers'} on the board`;
+      metaText = t(boardFriends() ? 'leaderboard.metaFriends' : 'leaderboard.metaAll', { n: Xp.num(total) });
     }
 
     body.classList.toggle('bd-enter', boardEnter && !reduced());
@@ -2934,7 +2930,7 @@ window.Cloud = (() => {
     if (r.friend || r.error === 'already_friends') u.friend = true;
     else u.requested = true;
     boardCache.clear();
-    toast(u.friend ? `you and ${Social.handle(u)} are friends now` : `request sent to ${Social.handle(u)}`);
+    toast(u.friend ? t('leaderboard.nowFriends', { handle: Social.handle(u) }) : t('leaderboard.requestSent', { handle: Social.handle(u) }));
     if (shown === 'board') renderBoard();
   }
 
@@ -2945,7 +2941,7 @@ window.Cloud = (() => {
     if (r.error) return toast(errorText(r.error));
     S.xp = { ...S.xp, show };
     renderActivity();
-    toast(show ? 'your hours are shown again' : 'your hours are hidden · your level still shows');
+    toast(show ? t('cloud.activity.on') : t('cloud.activity.off'));
     window.dispatchEvent(new Event('webpriv'));
   }
 
@@ -2977,7 +2973,7 @@ window.Cloud = (() => {
     const n = chip.querySelector('.orb-n'), tick = chip.querySelector('.orb-tick');
     // a change still showing: the new one starts from the number shown now
     const from = orbShown == null ? o.balance : orbShown;
-    chip.setAttribute('aria-label', `ORB balance ${Social.orbText(o.balance)}. Details`);
+    chip.setAttribute('aria-label', t('cloud.orb.aria', { amount: Social.orbText(o.balance) }));
     if (orbPopEl) orbPopFill();
     // A refresh that brings no new balance (a fire's or a cancel's answer right after its push, the friends list, the
     // popover's reload): nothing to show, and a change still on screen plays to its end instead of being cut short.
@@ -2987,7 +2983,7 @@ window.Cloud = (() => {
     clearTimeout(orbT2);
     chip.classList.remove('delta', 'gain');
     if (kind === 'earn' || !delta || Math.abs(delta) < 100) return orbCount(n, from, o.balance);
-    if (live) live.textContent = `ORB ${Social.orbText(delta, true)}. Balance ${Social.orbText(o.balance)}`;
+    if (live) live.textContent = t('cloud.orb.live', { delta: Social.orbText(delta, true), balance: Social.orbText(o.balance) });
     cancelAnimationFrame(orbAnim);
     n.textContent = orbNum(from);
     // In the number's own format (+42.32, +123.45K): a long full figure would run over the icon. The live region says it whole.
@@ -3010,14 +3006,14 @@ window.Cloud = (() => {
     const T = (u) => Social.orbText(u);
     const capSec = (o.dailyCapMin || 0) * 60;
     const done = o.dailyCapMin && o.earnedTodaySeconds >= capSec;
-    const row = (k, v, sub) => `<div class="orb-r"><span>${k}</span><b>${v}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
+    const row = (k, v, sub) => `<div class="orb-r"><span>${esc(k)}</span><b>${esc(v)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
     orbPopEl.innerHTML =
       `<div class="orb-bal"><img src="orb.png" alt=""><b>${T(o.balance)}</b><span>ORB</span></div>` +
-      row('Earning', `${T(o.ratePerHour)} ORB/h`, done ? 'Today’s limit is reached' : 'Only while you work') +
-      (Number.isFinite(o.earnedToday) ? row('Earned today', `+${T(o.earnedToday)}`, o.dailyCapMin ? `${Xp.dur(Math.min(o.earnedTodaySeconds || 0, capSec))} of ${Xp.dur(capSec)}` : '') : '') +
-      row('Attack price', `${T(o.attackPrice)} ORB`, 'Refunded if you cancel the lock') +
-      (Number.isFinite(o.nudgePrice) && o.nudgePrice > 0 ? row('Nudge price', `${T(o.nudgePrice)} ORB`, 'Only when it goes through') : '') +
-      (o.shieldMin ? row('Shield', `${o.shieldMin} min`, `After a hit${o.hitsPerDayMax ? ` · up to ${o.hitsPerDayMax} hits a day` : ''}`) : '');
+      row(t('cloud.orb.earning'), `${T(o.ratePerHour)} ORB/h`, done ? t('cloud.orb.limitReached') : t('cloud.orb.onlyWork')) +
+      (Number.isFinite(o.earnedToday) ? row(t('cloud.orb.earnedToday'), `+${T(o.earnedToday)}`, o.dailyCapMin ? t('cloud.orb.ofCap', { a: Xp.dur(Math.min(o.earnedTodaySeconds || 0, capSec)), b: Xp.dur(capSec) }) : '') : '') +
+      row(t('cloud.orb.attackPrice'), `${T(o.attackPrice)} ORB`, t('cloud.orb.attackRefund')) +
+      (Number.isFinite(o.nudgePrice) && o.nudgePrice > 0 ? row(t('cloud.orb.nudgePrice'), `${T(o.nudgePrice)} ORB`, t('cloud.orb.nudgeNote')) : '') +
+      (o.shieldMin ? row(t('cloud.orb.shield'), t('cloud.orb.minutes', { n: o.shieldMin }), `${t('cloud.orb.afterHit')}${o.hitsPerDayMax ? ` · ${t('cloud.orb.hitsPerDay', { count: o.hitsPerDayMax })}` : ''}`) : '');
   }
   function orbPopClose() {
     if (!orbPopEl) return;
@@ -3044,7 +3040,7 @@ window.Cloud = (() => {
     orbPopEl = document.createElement('div');
     orbPopEl.className = 'orb-pop';
     orbPopEl.setAttribute('role', 'dialog');
-    orbPopEl.setAttribute('aria-label', 'Your ORB');
+    orbPopEl.setAttribute('aria-label', t('cloud.orb.title'));
     document.body.appendChild(orbPopEl);
     orbPopFill();
     const r = chip.getBoundingClientRect();
@@ -3092,21 +3088,21 @@ window.Cloud = (() => {
     const status = S.updating
       ? `<em>${esc(S.updating + pct())}</em>`
       : S.update
-        ? `<em class="${S.xpPaused ? 'bad' : ''}">${esc(S.update.version)} ${S.updateReady ? 'ready · installs when you step away' : `is out · downloading${pct()}`}${S.xpPaused ? ' · XP paused until then' : ''}</em>`
+        ? `<em class="${S.xpPaused ? 'bad' : ''}">${esc(S.update.version)} ${esc(S.updateReady ? t('cloud.info.ready') : t('cloud.info.downloading', { pct: pct() }))}${S.xpPaused ? ` · ${esc(t('cloud.info.xpPaused'))}` : ''}</em>`
         : S.checking
-          ? '<em class="dim">checking…</em>'
+          ? `<em class="dim">${esc(t('cloud.info.checking'))}</em>`
           : S.checkedAt
-            ? `<em class="dim">up to date · checked ${ago(S.checkedAt)}</em>`
+            ? `<em class="dim">${esc(t('cloud.info.upToDate', { when: ago(S.checkedAt) }))}</em>`
             : '';
     setHTML(
       el,
-      `<div class="hk-row"><span>version</span><div class="hk-val"><b>${esc(S.version || '?')}</b>${status}` +
-        `${window.WhatsNew?.on ? '<button type="button" class="hk-upd hk-wn" title="What changed in the version you\'re on">what\'s new</button>' : ''}</div></div>` +
-        '<div class="hk-row"><span>updates<small>they download by themselves and install when you step away · your chats keep running</small></span><div class="hk-val">' +
-        `<button type="button" class="hk-upd hk-check"${S.checking || S.updating ? ' disabled' : ''}>check for updates</button>` +
-        `${S.update && !S.updating ? '<button type="button" class="hk-upd hk-now">update now</button>' : ''}</div></div>` +
-        `<div class="hk-row"><span>install updates right away<small>off: an update waits until you're away for 10 minutes</small></span>` +
-        `<button type="button" class="hk-sw upd${S.updateRightAway ? ' on' : ''}" role="switch" aria-checked="${!!S.updateRightAway}" title="Install updates as soon as they're downloaded"><i></i></button></div>`,
+      `<div class="hk-row"><span>${esc(t('cloud.info.version'))}</span><div class="hk-val"><b>${esc(S.version || '?')}</b>${status}` +
+        `${window.WhatsNew?.on ? `<button type="button" class="hk-upd hk-wn" title="${esc(t('cloud.info.whatsNewTip'))}">${esc(t('cloud.info.whatsNew'))}</button>` : ''}</div></div>` +
+        `<div class="hk-row"><span>${esc(t('cloud.info.updates'))}<small>${esc(t('cloud.info.updatesHint'))}</small></span><div class="hk-val">` +
+        `<button type="button" class="hk-upd hk-check"${S.checking || S.updating ? ' disabled' : ''}>${esc(t('cloud.info.check'))}</button>` +
+        `${S.update && !S.updating ? `<button type="button" class="hk-upd hk-now">${esc(t('cloud.update.now'))}</button>` : ''}</div></div>` +
+        `<div class="hk-row"><span>${esc(t('cloud.info.right'))}<small>${esc(t('cloud.info.rightHint'))}</small></span>` +
+        `<button type="button" class="hk-sw upd${S.updateRightAway ? ' on' : ''}" role="switch" aria-checked="${!!S.updateRightAway}" title="${esc(t('cloud.info.rightTip'))}"><i></i></button></div>`,
     );
     el.querySelector('.hk-check').onclick = () => call('checkUpdate').then((s) => s && render(s)).catch(() => toast(errorText('offline')));
     const now = el.querySelector('.hk-now');
@@ -3132,7 +3128,7 @@ window.Cloud = (() => {
 
   // Viktoria's own switch and Mischief level, above the theme cards (any theme). Native keeps both (Mascot.swift) and sets
   // window.__mascotEnabled / __mascotMischief, then fires 'mascotchange'; Settings > Appearance shows the same two.
-  const MISCHIEF_NAMES = ['Calm', 'Playful', 'Naughty', 'Crazy'];
+  const MISCHIEF_NAMES = [0, 1, 2, 3].map((i) => t(`settings.mischief.${i}`));
   // Viktoria is downloaded on demand (Mascot.swift, MascotAsset): native sets window.__mascotAsset = {state, got, total,
   // reason}, state none | downloading | failed | ready, and fires 'mascotasset'. Without it (Windows, for now) she
   // counts as ready and nothing below shows. The same states paint the Themes row and Settings > Appearance (.mas-slot).
@@ -3151,15 +3147,15 @@ window.Cloud = (() => {
     return { pct, text: `${Math.floor(got / 1048576)} / ${masSize()} MB` };
   }
   const MAS_MARKUP = {
-    none: () => `<button type="button" class="mas-btn mas-go">Get Viktoria \u00b7 ${masSize()} MB</button>`,
+    none: () => `<button type="button" class="mas-btn mas-go">${esc(t('cloud.mascot.get', { mb: masSize() }))}</button>`,
     downloading: () => {
       const p = masProg();
       return (
-        `<span class="mas-prog"><span class="mas-bar" role="progressbar" aria-label="Downloading Viktoria" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(p.pct)}"><i style="width:${p.pct}%"></i></span>` +
-        `<span class="mas-num">${p.text}</span><button type="button" class="mas-x" aria-label="Cancel download">\u2715</button></span>`
+        `<span class="mas-prog"><span class="mas-bar" role="progressbar" aria-label="${esc(t('cloud.mascot.downloading'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(p.pct)}"><i style="width:${p.pct}%"></i></span>` +
+        `<span class="mas-num">${p.text}</span><button type="button" class="mas-x" aria-label="${esc(t('cloud.mascot.cancel'))}">\u2715</button></span>`
       );
     },
-    failed: () => `<span class="mas-fail"><span>Couldn't download. Check your connection.</span><button type="button" class="mas-btn mas-go">Try again</button></span>`,
+    failed: () => `<span class="mas-fail"><span>${esc(t('cloud.mascot.failed'))}</span><button type="button" class="mas-btn mas-go">${esc(t('common.retry'))}</button></span>`,
   };
   const masStateOf = () => masAsset().state;
   const masSlotHTML = () => {
@@ -3170,7 +3166,7 @@ window.Cloud = (() => {
   function masAnnounce(st) {
     if (masLast === null || st === masLast) { masLast = st; return; }
     masLast = st;
-    const text = { downloading: 'Downloading Viktoria', ready: 'Viktoria is ready', failed: "Couldn't download Viktoria" }[st];
+    const text = { downloading: t('cloud.mascot.downloading'), ready: t('cloud.mascot.ready'), failed: t('cloud.mascot.failedShort') }[st];
     if (!text) return;
     const live = masLiveEl();
     if (live) live.textContent = text;
@@ -3239,9 +3235,9 @@ window.Cloud = (() => {
   function mascotRow() {
     const on = mascotIsOn();
     return (
-      '<div class="th-mascot"><div class="th-mas-main"><span class="th-mas-l"><b>Viktoria</b><small>An anime companion who walks around your screen</small></span>' +
-      `${masSlotHTML()}<button type="button" class="hk-sw th-mas-sw mas-when-ready${on ? ' on' : ''}" role="switch" aria-checked="${on}" title="Show Viktoria"${masReady() ? '' : ' hidden'}><i></i></button></div>` +
-      `<div class="th-mas-more"${on ? '' : ' hidden'}><span class="th-mas-l"><b>Mischief</b><small>How often Viktoria clicks around and wanders</small></span>` +
+      `<div class="th-mascot"><div class="th-mas-main"><span class="th-mas-l"><b>Viktoria</b><small>${esc(t('settings.mascot.hint'))}</small></span>` +
+      `${masSlotHTML()}<button type="button" class="hk-sw th-mas-sw mas-when-ready${on ? ' on' : ''}" role="switch" aria-checked="${on}" title="${esc(t('settings.mascot.show'))}"${masReady() ? '' : ' hidden'}><i></i></button></div>` +
+      `<div class="th-mas-more"${on ? '' : ' hidden'}><span class="th-mas-l"><b>${esc(t('settings.mascot.mischief'))}</b><small>${esc(t('settings.mascot.mischiefHint'))}</small></span>` +
       `<span class="lb-seg ui-seg th-mischief">${MISCHIEF_NAMES.map((n, i) => `<button type="button" data-level="${i}" class="${i === mascotLevel() ? 'on' : ''}">${n}</button>`).join('')}</span>` +
       `<small class="th-mas-credit">Model: Mei Sakuraniwa © ProjectCorelinjp</small></div></div>`
     );
@@ -3290,21 +3286,21 @@ window.Cloud = (() => {
     mascotPost({ type: 'mascotMischief', level });
   });
 
-  function themeCard(t, kept) {
-    const k = t.tokens, a = (i) => k[`--a${i}`];
+  function themeCard(th, kept) {
+    const k = th.tokens, a = (i) => k[`--a${i}`];
     const vars = {
       '--t-bg': k['--bg'], '--t-panel': `rgb(${k['--panel-rgb']})`, '--t-acc': k['--accent'], '--t-soft': k['--accent-soft'], '--t-txt': k['--txt'],
       '--t-dim': k['--dim'], '--t-cyan': k['--cyan'], '--t-warn': k['--warn'], '--t-code': k['--code-bg'], '--t-fg': k['--code-fg'], '--t-cur': k['--code-cursor'],
     };
     const style = Object.entries(vars).map(([n, v]) => `${n}:${v}`).join(';');
     return (
-      `<button type="button" class="th-card${t.id === kept ? ' on' : ''}" data-id="${esc(t.id)}" style="${esc(style)}">` +
+      `<button type="button" class="th-card${th.id === kept ? ' on' : ''}" data-id="${esc(th.id)}" style="${esc(style)}">` +
       '<span class="th-shot"><span class="th-top"><i></i><b>ORBITERM</b><em></em></span>' +
       '<span class="th-side"><i class="busy"></i><i class="idle"></i><i class="wait"></i></span>' +
       `<span class="th-term"><span><b style="color:${a(2)}">❯</b> git status</span><span style="color:${a(1)}">  modified: app.js</span>` +
       `<span style="color:${a(2)}">  new file: themes.json</span><span><b style="color:${a(4)}">~/repo</b> <b style="color:${a(5)}">main</b> <i class="cur"></i></span></span>` +
       `<span class="th-pal">${Array.from({ length: 16 }, (_, i) => `<i style="background:${a(i)}"></i>`).join('')}</span></span>` +
-      `<span class="th-name">${esc(t.name)}<em>${t.id === kept ? 'ACTIVE' : ''}</em></span>` +
+      `<span class="th-name">${esc(th.name)}<em>${th.id === kept ? esc(t('cloud.themes.active')) : ''}</em></span>` +
       '</button>'
     );
   }
@@ -3315,9 +3311,9 @@ window.Cloud = (() => {
     const el = views.themes;
     const list = await themeList();
     if (shown !== 'themes') return;
-    if (!list || !list.themes) return setHTML(el, `<section class="panel cv-themes"><header><span class="tag">themes</span></header><div class="mn-empty">themes didn't load</div></section>`);
+    if (!list || !list.themes) return setHTML(el, `<section class="panel cv-themes"><header><span class="tag">${esc(t('cloud.view.themes'))}</span></header><div class="mn-empty">${esc(t('cloud.themes.failed'))}</div></section>`);
     el.innerHTML =
-      `<section class="panel cv-themes"><header><span class="tag">themes</span><span class="meta">${list.themes.length} themes · click to keep${MACHINE === 'PC' ? ' · the orbit map keeps its colours' : ''}</span></header>` +
+      `<section class="panel cv-themes"><header><span class="tag">${esc(t('cloud.view.themes'))}</span><span class="meta">${esc(t('cloud.themes.meta', { count: list.themes.length }))}${MACHINE === 'PC' ? ` · ${esc(t('cloud.themes.orbitKeeps'))}` : ''}</span></header>` +
       mascotRow() +
       `<div class="body th-grid">${list.themes.map((t) => themeCard(t, list.chosen)).join('')}</div></section>`;
     const cards = [...el.querySelectorAll('.th-card')];
@@ -3335,7 +3331,7 @@ window.Cloud = (() => {
       });
       cards.forEach((c) => {
         c.classList.toggle('on', c === card);
-        c.querySelector('.th-name em').textContent = c === card ? 'ACTIVE' : '';
+        c.querySelector('.th-name em').textContent = c === card ? t('cloud.themes.active') : '';
       });
     };
     cards.forEach((card, i) => {
@@ -3372,7 +3368,7 @@ window.Cloud = (() => {
     views[v] = el;
   }
   views.board.innerHTML =
-    '<section class="panel cv-board"><header><span class="tag">leaderboard</span><span class="meta"></span></header>' +
+    `<section class="panel cv-board"><header><span class="tag">${esc(t('cloud.view.leaderboard'))}</span><span class="meta"></span></header>` +
     '<div class="body bd-body"><div class="lb-tests"></div><div class="bd-in"></div><div id="bd-live" class="sr-only" aria-live="polite"></div></div></section>';
   {
     const bdBody = views.board.querySelector('.bd-body');
@@ -3428,13 +3424,13 @@ window.Cloud = (() => {
   if (views.notes) window.Notes.mountBoard(views.notes);
   const fq = (sel) => views.friends.querySelector(sel);
   views.friends.innerHTML =
-    '<section class="panel cv-friends"><header><span class="tag">friends</span><span class="meta"></span></header><div class="body">' +
+    `<section class="panel cv-friends"><header><span class="tag">${esc(t('cloud.view.friends'))}</span><span class="meta"></span></header><div class="body">` +
     '<div class="me-card-host"></div>' +
-    '<label class="hk-field mn-add"><span class="hk-prompt">+</span><input class="mn-handle-in" maxlength="21" spellcheck="false" autocomplete="off" placeholder="add a friend · name#0427"><button class="mn-send" type="button" disabled>send request</button></label>' +
+    `<label class="hk-field mn-add"><span class="hk-prompt">+</span><input class="mn-handle-in" maxlength="21" spellcheck="false" autocomplete="off" placeholder="${esc(t('cloud.friends.addPlaceholder'))}"><button class="mn-send" type="button" disabled>${esc(t('cloud.friends.sendRequest'))}</button></label>` +
     '<p class="hk-status mn-add-status"></p><div class="mn-list mn-friends"></div></div></section>' +
     '<div class="cv-col">' +
-    '<section class="panel cv-requests"><header><span class="tag">requests</span><span class="meta"></span></header><div class="body">' +
-    '<div class="hk-h">INCOMING</div><div class="mn-list mn-in"></div><div class="hk-h">SENT</div><div class="mn-list mn-out"></div></div></section></div>';
+    `<section class="panel cv-requests"><header><span class="tag">${esc(t('cloud.view.requests'))}</span><span class="meta"></span></header><div class="body">` +
+    `<div class="hk-h">${esc(t('cloud.friends.incoming'))}</div><div class="mn-list mn-in"></div><div class="hk-h">${esc(t('cloud.friends.sent'))}</div><div class="mn-list mn-out"></div></div></section></div>`;
   views.friends.addEventListener('click', listAction);
   views.friends.addEventListener('click', (e) => {
     if (e.target.closest('[data-me=open]')) openProfile({ id: 'me', from: 'friends' });
@@ -3447,7 +3443,7 @@ window.Cloud = (() => {
   });
   // Profile page (profile.js): the page, and the "Edit profile" panel on its right while it's open (profile-edit.js).
   views.profile.innerHTML =
-    '<section class="panel cv-me"><header><span class="tag">profile</span><span class="meta"></span></header><div class="body me-host"></div></section>' +
+    `<section class="panel cv-me"><header><span class="tag">${esc(t('cloud.view.profile'))}</span><span class="meta"></span></header><div class="body me-host"></div></section>` +
     '<aside class="pe" aria-labelledby="pe-title" hidden></aside>';
   views.profile.addEventListener('click', (e) => {
     const b = e.target.closest('[data-me]');
@@ -3486,7 +3482,7 @@ window.Cloud = (() => {
         return say('bad', REQUEST_ERRORS[r.error] || errorText(r.error));
       }
       add.value = '';
-      say('ok', r.friend ? `you and ${Social.handle(r.friend)} are friends now` : `request sent to ${Social.handle(r.request.to)}`);
+      say('ok', r.friend ? t('leaderboard.nowFriends', { handle: Social.handle(r.friend) }) : t('leaderboard.requestSent', { handle: Social.handle(r.request.to) }));
     };
     send.onclick = request;
     add.addEventListener('keydown', (e) => {
@@ -3499,7 +3495,7 @@ window.Cloud = (() => {
   // it stays open): news to read, not a to-do list, so no "mark all read". Picking the release that came by itself reads
   // it, as Help → What's New does; the bell no longer opens that window.
   views.notifications.innerHTML =
-    '<section class="panel cv-notes"><header><span class="tag">notifications</span><span class="meta"></span></header><div class="body nf-body"><div class="nf-in"></div></div></section>';
+    `<section class="panel cv-notes"><header><span class="tag">${esc(t('cloud.view.notifications'))}</span><span class="meta"></span></header><div class="body nf-body"><div class="nf-in"></div></div></section>`;
   let fresh = new Set();
   // Each release you have is one too (whatsnew.js). The version that came by itself is unread until it's picked.
   let wnList = null;
@@ -3674,8 +3670,8 @@ window.Cloud = (() => {
   async function rename(name) {
     const r = await call('rename', { name }).catch(() => ({ error: 'offline' }));
     if (r.error) return { error: r.error, text: errorText(r.error) };
-    if (r.queued) toast(`saved on this ${MACHINE} · syncs when you're back online`);
-    else whenState((s) => s.hackerName === name, (s) => toast(`you are ${s.hackerName}${tagText(s.tag)} now`));
+    if (r.queued) toast(t('cloud.name.queued', { machine: MACHINE }));
+    else whenState((s) => s.hackerName === name, (s) => toast(t('cloud.name.nowYou', { name: `${s.hackerName}${tagText(s.tag)}` })));
     return { ok: true };
   }
 

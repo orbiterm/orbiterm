@@ -18,7 +18,16 @@ window.Roadmap = (() => {
     window.webkit.messageHandlers.cloud.postMessage({ type: 'social', method, path, body }).catch(() => ({ error: 'offline' }));
   const say = (msg) => (typeof window.toast === 'function' ? window.toast(msg) : console.warn(msg));
   const handle = (p) => `${p.name}#${String(p.tag).padStart(4, '0')}`;
-  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const T = (k, p) => window.t(k, p);
+  const H = (k, p) => window.I18N.html(k, p);
+  const nf = (n) => window.I18N.fmtNumber(n);
+  // An API error: this file's own words for the code, then the shared errors.<code>, then the fallback of the action.
+  const errMsg = (r, fallback) => {
+    const c = r?.error;
+    if (c && window.I18N.has(`build.err.${c}`)) return T(`build.err.${c}`);
+    if (c && window.I18N.has(`errors.${c}`)) return T(`errors.${c}`);
+    return fallback ? T(fallback) : T('common.error.generic');
+  };
   const stored = (k, d) => {
     try {
       return localStorage.getItem(k) ?? d;
@@ -96,7 +105,7 @@ window.Roadmap = (() => {
 
   const day = (iso) => {
     const d = new Date(iso);
-    return Number.isNaN(+d) ? '' : d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+    return Number.isNaN(+d) ? '' : I18N.fmtDate(d, { weekday: 'short', day: 'numeric', month: 'short' });
   };
 
   // ---------- the poll ----------
@@ -107,15 +116,15 @@ window.Roadmap = (() => {
     const k = used();
     const dots = Array.from({ length: n }, (_, i) => `<i class="${i < k ? 'on' : ''}"></i>`).join('');
     const status = nudge
-      ? `<p class="rm-status warn"><span class="rm-dots">${dots}</span>Tap one of yours first to free a vote</p>`
+      ? `<p class="rm-status warn"><span class="rm-dots">${dots}</span>${esc(T('roadmap.status.free'))}</p>`
       : R.revealed && k === n
-        ? `<p class="rm-status done">${CHECK}<b>Thanks for voting</b>${short ? '' : '<span>· tap to change your votes</span>'}</p>`
-        : `<p class="rm-status"><span class="rm-dots">${dots}</span><b>${k ? `${n - k} more` : `Choose ${n}`}</b><span>${R.revealed ? 'to use all your votes' : 'to see the results'}</span></p>`;
+        ? `<p class="rm-status done">${CHECK}<b>${esc(T('roadmap.status.thanks'))}</b>${short ? '' : `<span>${esc(T('roadmap.status.change'))}</span>`}</p>`
+        : `<p class="rm-status"><span class="rm-dots">${dots}</span><b>${esc(k ? T('roadmap.status.more', { count: n - k }) : T('roadmap.status.choose', { count: n }))}</b><span>${esc(T(R.revealed ? 'roadmap.status.toUse' : 'roadmap.status.toSee'))}</span></p>`;
     const caption = [
-      short && R.revealed && k === n ? 'Tap a row to change your votes.' : '',
-      `The ${R.round.top} most voted get built next`,
-      R.round.endsAt ? `closes ${day(R.round.endsAt)}` : '',
-      R.voters ? `${plural(R.voters, 'person', 'people')} voted` : '',
+      short && R.revealed && k === n ? T('roadmap.caption.change') : '',
+      T('roadmap.caption.top', { count: R.round.top }),
+      R.round.endsAt ? T('roadmap.caption.closes', { date: day(R.round.endsAt) }) : '',
+      R.voters ? T('roadmap.caption.voters', { count: R.voters }) : '',
     ]
       .filter(Boolean)
       .join(' · ')
@@ -129,39 +138,39 @@ window.Roadmap = (() => {
         const top = r && r <= R.round.top && it.votes > 0;
         const pct = total ? Math.round((100 * it.votes) / total) : 0;
         return (
-          `<button type="button" class="rm-opt${it.mine ? ' on' : ''}${top ? ' top' : ''}" data-id="${it.id}" aria-pressed="${it.mine}" title="${it.mine ? 'Your vote · tap to take it back' : 'Tap to vote'}">` +
+          `<button type="button" class="rm-opt${it.mine ? ' on' : ''}${top ? ' top' : ''}" data-id="${it.id}" aria-pressed="${it.mine}" title="${esc(T(it.mine ? 'roadmap.opt.mine' : 'roadmap.opt.vote'))}">` +
           `<span class="rm-check">${it.mine ? CHECK : ''}</span>` +
           `<span class="rm-opt-main"><span class="rm-opt-title">${esc(it.title)}</span>` +
-          `${it.why || it.by ? `<span class="rm-opt-why">${esc(it.why)}${it.by ? ` <i class="rm-by">· idea by ${esc(handle(it.by))}</i>` : ''}</span>` : ''}` +
+          `${it.why || it.by ? `<span class="rm-opt-why">${esc(it.why)}${it.by ? ` <i class="rm-by">· ${esc(T('roadmap.opt.by', { name: handle(it.by) }))}</i>` : ''}</span>` : ''}` +
           `${R.revealed ? `<span class="rm-meter"><i style="--w:${pct}%"></i></span>` : ''}</span>` +
-          `${R.revealed ? `<span class="rm-opt-num"><b>${pct}%</b>${top ? `<em class="rm-rank">#${r}</em>` : `<small>${plural(it.votes, 'vote', 'votes')}</small>`}</span>` : ''}` +
+          `${R.revealed ? `<span class="rm-opt-num"><b>${I18N.fmtNumber((pct) / 100, { style: 'percent' })}</b>${top ? `<em class="rm-rank">#${r}</em>` : `<small>${esc(T('roadmap.votes', { count: it.votes }))}</small>`}</span>` : ''}` +
           '</button>'
         );
       })
       .join('');
-    return { status, caption, poll: `<div class="rm-poll${R.revealed ? ' revealed' : ''}${celebrate ? ' grow' : ''}" role="group" aria-label="What should we build next?">${rows}</div>` };
+    return { status, caption, poll: `<div class="rm-poll${R.revealed ? ' revealed' : ''}${celebrate ? ' grow' : ''}" role="group" aria-label="${esc(T('roadmap.question'))}">${rows}</div>` };
   }
 
   // The poll alone, as a page: a server without the Build API, or while the board has not come yet.
   function pollHTML() {
     const p = pollParts();
-    return `<div class="rm-head"><h2>What should we build next?</h2>${p.status}<p class="rm-caption">${esc(p.caption)}</p></div>${p.poll}`;
+    return `<div class="rm-head"><h2>${esc(T('roadmap.question'))}</h2>${p.status}<p class="rm-caption">${esc(p.caption)}</p></div>${p.poll}`;
   }
 
   // The first column of the board.
   function voteColHTML() {
     let inner;
     let foot = '';
-    if (!R) inner = `<div class="bld-empty">${failed ? "Can't reach the server.<small>The vote comes back with the connection.</small>" : 'Loading…'}</div>`;
-    else if (!R.ballot.length) inner = '<div class="bld-empty">No vote right now.<small>The next round opens soon.</small></div>';
+    if (!R) inner = `<div class="bld-empty">${failed ? `${esc(T('roadmap.offline.title'))}<small>${esc(T('roadmap.offline.sub'))}</small>` : esc(T('common.loading'))}</div>`;
+    else if (!R.ballot.length) inner = `<div class="bld-empty">${esc(T('roadmap.empty.title'))}<small>${esc(T('roadmap.empty.sub'))}</small></div>`;
     else {
       const p = pollParts(true);
       inner = p.poll;
       foot = `${p.status}<p class="rm-caption">${esc(p.caption)}</p>`;
     }
     return (
-      `<section class="bld-col vb-votecol" data-s="vote" aria-label="Vote"><div class="bld-col-h"><h3>${ST.vote}Vote${R ? `<span>${R.ballot.length}</span>` : ''}</h3><p>What should we build next?</p></div>` +
-      `${inner}<div class="vb-votefoot">${foot}<button type="button" class="rm-ghost" data-act="idea" title="The good ones come up for a vote, with your name on them">Send an idea</button></div></section>`
+      `<section class="bld-col vb-votecol" data-s="vote" aria-label="${esc(T('roadmap.vote'))}"><div class="bld-col-h"><h3>${ST.vote}${esc(T('roadmap.vote'))}${R ? `<span>${R.ballot.length}</span>` : ''}</h3><p>${esc(T('roadmap.question'))}</p></div>` +
+      `${inner}<div class="vb-votefoot">${foot}<button type="button" class="rm-ghost" data-act="idea" title="${esc(T('roadmap.idea.title'))}">${esc(T('roadmap.idea.btn'))}</button></div></section>`
     );
   }
 
@@ -169,14 +178,14 @@ window.Roadmap = (() => {
   function madeHTML() {
     const line = (it, pill, cls) =>
       `<div class="rm-line"><span class="rm-state ${cls}">${esc(pill)}</span><b>${esc(it.title)}</b>` +
-      `<small>${plural(it.votes, 'vote', 'votes')}${it.mine ? ' · <span class="rm-also">yours too</span>' : ''}</small></div>`;
+      `<small>${esc(T('roadmap.votes', { count: it.votes }))}${it.mine ? ` · <span class="rm-also">${esc(T('roadmap.made.yours'))}</span>` : ''}</small></div>`;
     const next = R.moved.filter((i) => i.status === 'progress' || i.status === 'planned');
     const shipped = R.moved.filter((i) => i.status === 'shipped');
     if (!next.length && !shipped.length) return '';
     return (
       '<div class="rm-made">' +
-      (next.length ? `<h3>Coming next</h3>${next.map((it) => line(it, it.status === 'progress' ? 'In progress' : 'Planned', it.status)).join('')}` : '') +
-      (shipped.length ? `<h3>Shipped</h3>${shipped.map((it) => line(it, it.version || 'Shipped', 'shipped')).join('')}` : '') +
+      (next.length ? `<h3>${esc(T('roadmap.made.next'))}</h3>${next.map((it) => line(it, T(it.status === 'progress' ? 'roadmap.made.progress' : 'roadmap.made.planned'), it.status)).join('')}` : '') +
+      (shipped.length ? `<h3>${esc(T('build.st.shipped'))}</h3>${shipped.map((it) => line(it, it.version || T('build.st.shipped'), 'shipped')).join('')}` : '') +
       '</div>'
     );
   }
@@ -193,9 +202,9 @@ window.Roadmap = (() => {
     return seen;
   }
   function listNames(a) {
-    const n = a.map((x) => (x === 'you' ? 'You' : x));
-    if (n.length > 4) return `${n.slice(0, 3).join(', ')} and ${n.length - 3} more`;
-    return n.length < 2 ? n.join('') : `${n.slice(0, -1).join(', ')} and ${n.at(-1)}`;
+    const n = a.map((x) => (x === 'you' ? T('build.you') : x));
+    if (n.length > 4) return T('build.people.more', { names: n.slice(0, 3).join(', '), count: n.length - 3 });
+    return new Intl.ListFormat(I18N.locale, { style: 'long', type: 'conjunction' }).format(n);
   }
   function peopleHTML() {
     const a = builders();
@@ -204,11 +213,11 @@ window.Roadmap = (() => {
     const total = B.shippedTotal ?? B.shipped.length;
     const who = few ? done : a;
     if (!who.length) return '';
-    const line = few ? `${plural(total, 'task', 'tasks')} built by people like you` : `${a.length} people are building right now`;
-    const sub = few ? `Latest: ${esc(listNames(done))}` : esc(listNames(a));
+    const line = esc(few ? T('build.people.few', { count: total }) : T('build.people.many', { count: a.length }));
+    const sub = few ? esc(T('build.people.latest', { names: listNames(done) })) : esc(listNames(a));
     const stack = `<span class="vb-stack" aria-hidden="true">${who.slice(0, 5).map((n) => av(n)).join('')}${who.length > 5 ? `<span class="vb-more">+${who.length - 5}</span>` : ''}</span>`;
     return (
-      `<button type="button" class="vb-people" data-jump="${few ? 'shipped' : 'build'}" title="${few ? 'See what they built' : 'See what they are building'}">${stack}<span><b>${line}</b><small>${sub}</small></span>` +
+      `<button type="button" class="vb-people" data-jump="${few ? 'shipped' : 'build'}" title="${esc(T(few ? 'build.people.seeBuilt' : 'build.people.seeBuilding'))}">${stack}<span><b>${line}</b><small>${sub}</small></span>` +
       '<svg class="vb-go" viewBox="0 0 7 12" aria-hidden="true"><path d="M1 1l5 5-5 5"/></svg></button>'
     );
   }
@@ -216,15 +225,15 @@ window.Roadmap = (() => {
   function render() {
     if (!el) return;
     const body = el.querySelector('.rm-body');
-    el.querySelector('.cv-rm > header .meta').textContent = buildGone ? 'vote for what comes next' : 'vote · build';
+    el.querySelector('.cv-rm > header .meta').textContent = T(buildGone ? 'roadmap.meta.vote' : 'roadmap.meta.board');
     let html;
     if (buildGone || !B) {
       // The poll alone: a server without Build, or the board is still on its way.
-      if (!R) html = `<div class="mn-empty">${failed ? "can't reach the server · the Roadmap comes back with the connection" : 'loading…'}</div>`;
-      else if (!R.ballot.length) html = '<div class="rm-head"><h2>No vote right now</h2><p class="rm-caption">The next round opens soon.</p></div>' + madeHTML();
+      if (!R) html = `<div class="mn-empty">${esc(failed ? T('roadmap.page.offline') : T('roadmap.page.loading'))}</div>`;
+      else if (!R.ballot.length) html = `<div class="rm-head"><h2>${esc(T('roadmap.empty.head'))}</h2><p class="rm-caption">${esc(T('roadmap.empty.sub'))}</p></div>` + madeHTML();
       else html = pollHTML() + madeHTML();
-      html += '<div class="rm-idea"><span><b>Have an idea?</b> The good ones come up for a vote, with your name on them.</span><button type="button" class="rm-ghost" data-act="idea">Send an idea</button></div>';
-      if (!buildGone && buildFailed) html += '<div class="mn-empty">can\'t reach the board · it comes back with the connection</div>';
+      html += `<div class="rm-idea"><span>${H('roadmap.idea.box')}</span><button type="button" class="rm-ghost" data-act="idea">${esc(T('roadmap.idea.btn'))}</button></div>`;
+      if (!buildGone && buildFailed) html += `<div class="mn-empty">${esc(T('roadmap.page.boardOffline'))}</div>`;
     } else html = boardHTML();
     // The page is drawn anew: the scroll and the focus stay where they were (a vote, a card, a poll's answer).
     const a = document.activeElement;
@@ -269,7 +278,7 @@ window.Roadmap = (() => {
     const r = await api(add ? 'POST' : 'DELETE', `v1/roadmap/${id}/vote`, add ? {} : undefined);
     busy.delete(id);
     if (!r || r.error) {
-      say(r?.error === 'closed' ? 'that one just left the vote' : "couldn't save your vote · try again");
+      say(r?.error === 'closed' ? T('roadmap.toast.closed') : errMsg(r, 'roadmap.toast.voteFail'));
       it.mine = !add; // as it was, even if the Roadmap can't be reached either
       render();
       badge();
@@ -303,35 +312,36 @@ window.Roadmap = (() => {
   };
   // Health of a task, as Linear's project updates: a shape and a word each, so the colour never carries it alone.
   const HP = {
-    on_track: { word: 'Going well', icon: '<svg class="bld-hi" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.2 8.4 7.2 10.4 10.9 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
-    at_risk: { word: 'Slower than planned', icon: '<svg class="bld-hi" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.3v3.2M8 11.2v.01" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>' },
-    off_track: { word: 'Stuck', icon: '<svg class="bld-hi" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="3" fill="currentColor"/><path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8" fill="none" style="stroke: rgb(var(--panel-rgb))" stroke-width="1.6" stroke-linecap="round"/></svg>' },
+    on_track: { icon: '<svg class="bld-hi" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.2 8.4 7.2 10.4 10.9 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
+    at_risk: { icon: '<svg class="bld-hi" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.3v3.2M8 11.2v.01" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>' },
+    off_track: { icon: '<svg class="bld-hi" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="3" fill="currentColor"/><path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8" fill="none" style="stroke: rgb(var(--panel-rgb))" stroke-width="1.6" stroke-linecap="round"/></svg>' },
   };
   // Only the three known statuses ever reach the page (as a word, an icon, an attribute).
   const hk = (k) => (Object.keys(HP).includes(k) ? k : 'on_track');
   const hp = (k) => HP[hk(k)];
+  const hpw = (k) => T(`build.hp.${hk(k)}`);
   const ago = (iso) => {
     const t = new Date(iso);
     const m = Math.round((Date.now() - +t) / 60000);
     if (Number.isNaN(m)) return '';
-    if (m < 1) return 'just now';
-    if (m < 60) return `${m}m ago`;
-    if (m < 1440) return `${Math.floor(m / 60)}h ago`;
-    if (m < 14400) return `${Math.floor(m / 1440)}d ago`;
+    if (m < 1) return T('common.time.now');
+    if (m < 60) return T('common.time.min', { count: m });
+    if (m < 1440) return T('common.time.hour', { count: Math.floor(m / 60) });
+    if (m < 14400) return T('common.time.day', { count: Math.floor(m / 1440) });
     return day(iso);
   };
   const full = (iso) => {
     const d = new Date(iso);
-    return Number.isNaN(+d) ? '' : d.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    return Number.isNaN(+d) ? '' : I18N.fmtDate(d, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   };
-  const STW = { open: 'Open', build: 'Building', review: 'In review', shipped: 'Shipped' };
-  const SIZE = ['', 'Small', 'Medium', 'Large'];
-  const TAKES = ['', 'about an evening', 'about a weekend', 'a week or more'];
-  const ON = { both: 'Mac + Windows', mac: 'Mac', windows: 'Windows' };
+  const stw = (k) => T(`build.st.${k}`);
+  const size = (n) => (n >= 1 && n <= 3 ? T(`build.size.${n}`) : '');
+  const takes = (n) => (n >= 1 && n <= 3 ? T(`build.takes.${n}`) : '');
+  const onName = (p) => T(`build.on.${['mac', 'windows'].includes(p) ? p : 'both'}`);
   const days = (size) => (size === 3 ? 14 : 7);
-  const av = (n, s) => `<span class="bld-av${n === 'you' ? ' you' : ''}"${s ? ` style="--s:${s}px"` : ''} aria-hidden="true">${n === 'you' ? 'Y' : esc(String(n || '?')[0].toUpperCase())}</span>`;
+  const av = (n, s) => `<span class="bld-av${n === 'you' ? ' you' : ''}"${s ? ` style="--s:${s}px"` : ''} aria-hidden="true">${n === 'you' ? esc(T('build.you').slice(0, 1).toUpperCase()) : esc(String(n || '?')[0].toLocaleUpperCase(I18N.locale))}</span>`;
   const nobody = (s) => `<span class="bld-nobody"${s ? ` style="--s:${s}px"` : ''} aria-hidden="true"></span>`;
-  const whoName = (it) => (it.team ? 'Atalay' : it.by?.name || 'Someone');
+  const whoName = (it) => (it.team ? 'Atalay' : it.by?.name || T('build.someone'));
   const prLink = (it) => it.prUrl || (it.pr ? `${REPO}/pull/${it.pr}` : REPO);
 
   const all = () => (B ? [...B.open, ...B.building, ...B.review, ...B.shipped] : []);
@@ -402,7 +412,7 @@ window.Roadmap = (() => {
     if (!u) return '';
     const k = hk(u.status);
     const warn = k !== 'on_track';
-    return `<span class="bld-up${warn ? ' warn' : ''}" data-h="${k}">${warn ? `${HP[k].icon}${HP[k].word} · ` : 'Updated '}${esc(ago(u.at))}</span>`;
+    return `<span class="bld-up${warn ? ' warn' : ''}" data-h="${k}">${warn ? `${HP[k].icon}${esc(hpw(k))} · ` : `${esc(T('build.card.updated'))} `}${esc(ago(u.at))}</span>`;
   }
 
   // One card: the title, a line of facts, and the person slot every card has.
@@ -411,21 +421,21 @@ window.Roadmap = (() => {
     let m;
     let who;
     if (kind === 'open') {
-      m = `${SIZE[it.size]} · ${it.votes} want it`;
+      m = esc(T('build.card.open', { size: size(it.size), count: it.votes }));
       const others = Math.max(0, (it.asks || 0) - 1);
       who = it.locked
-        ? `${ICON.lock}After your first merge`
+        ? `${ICON.lock}${esc(T('build.card.locked'))}`
         : it.asked
-          ? `${av('you')}<b>You asked</b>· ${others ? `${others} ${others === 1 ? 'other' : 'others'} too · ` : ''}waiting`
-          : `${nobody()}Nobody yet${it.asks ? ` · ${it.asks} asked` : ''}${it.first ? '<span class="bld-tag">Good first task</span>' : ''}`;
+          ? `${av('you')}<b>${esc(T('build.card.asked'))}</b>· ${others ? `${esc(T('build.card.others', { count: others }))} · ` : ''}${esc(T('build.card.waiting'))}`
+          : `${nobody()}${esc(T('build.card.nobody'))}${it.asks ? ` · ${esc(T('build.card.askedN', { count: it.asks }))}` : ''}${it.first ? `<span class="bld-tag">${esc(T('build.card.firstTask'))}</span>` : ''}`;
     } else if (kind === 'build') {
-      m = it.team ? 'Orbiterm team' : it.day > 0 ? `Day ${it.day} of ${it.days}` : 'Picked today';
-      who = you ? `${av('you')}<b>You</b>` : `${av(whoName(it))}<b>${esc(whoName(it))}</b>`;
+      m = esc(it.team ? T('build.card.team') : it.day > 0 ? T('build.card.day', { day: it.day, days: it.days }) : T('build.card.pickedToday'));
+      who = you ? `${av('you')}<b>${esc(T('build.you'))}</b>` : `${av(whoName(it))}<b>${esc(whoName(it))}</b>`;
     } else if (kind === 'review') {
-      m = `Pull request #${it.pr}`;
-      who = you ? `${av('you')}<b>You</b>` : `${av(whoName(it))}<b>${esc(whoName(it))}</b>`;
+      m = esc(T('build.card.pr', { pr: it.pr }));
+      who = you ? `${av('you')}<b>${esc(T('build.you'))}</b>` : `${av(whoName(it))}<b>${esc(whoName(it))}</b>`;
     } else {
-      m = it.version ? `Shipped in ${it.version}` : 'Merged · ships in next update';
+      m = esc(it.version ? T('build.card.shippedIn', { version: it.version }) : T('build.card.merged'));
       who = `${av(whoName(it))}<b>${esc(whoName(it))}</b>`;
     }
     return (
@@ -436,7 +446,7 @@ window.Roadmap = (() => {
 
   function columnHTML(key, line, items, count, empty = '', after = '') {
     return (
-      `<section class="bld-col" data-s="${key}" aria-label="${STW[key]}"><div class="bld-col-h"><h3>${ST[key]}${STW[key]}<span>${count}</span></h3><p>${line}</p></div>` +
+      `<section class="bld-col" data-s="${key}" aria-label="${esc(stw(key))}"><div class="bld-col-h"><h3>${ST[key]}${esc(stw(key))}<span>${count}</span></h3><p>${line}</p></div>` +
       `<div class="bld-stack">${items.length ? items.map((i) => cardHTML(i, key)).join('') : empty}</div>${after}</section>`
     );
   }
@@ -447,17 +457,17 @@ window.Roadmap = (() => {
     const left = Math.max(0, t.days - t.day);
     const late = left <= 2;
     return (
-      '<div class="bld-mine" aria-label="Your task">' +
-      (t.day <= 1 ? `<p class="bld-yours">${ICON.check}Atalay said yes. It's yours, go build it.</p>` : '') +
-      `<div><p class="bld-lbl">Your task · TASK-${it.id}</p><h2><button type="button" data-sel="${it.id}">${esc(it.title)}</button></h2>` +
-      (late ? '' : `<p class="bld-when">Open a pull request by <b>${esc(day(t.dueAt))}</b>, ${plural(left, 'day', 'days')} left.</p>`) +
+      `<div class="bld-mine" aria-label="${esc(T('build.mine.aria'))}">` +
+      (t.day <= 1 ? `<p class="bld-yours">${ICON.check}${esc(T('build.mine.yes'))}</p>` : '') +
+      `<div><p class="bld-lbl">${esc(T('build.mine.label', { id: it.id }))}</p><h2><button type="button" data-sel="${it.id}">${esc(it.title)}</button></h2>` +
+      (late ? '' : `<p class="bld-when">${H('build.mine.when', { date: day(t.dueAt), count: left })}</p>`) +
       '</div>' +
-      `<div class="bld-acts"><button class="bld-btn" type="button" data-act="compose">Post an update</button><button class="bld-btn" type="button" data-act="copy" data-text="TASK-${it.id}" title="Paste it in your pull request title">${ICON.copy}Copy <span class="bld-code">TASK-${it.id}</span></button>` +
-      `<a class="bld-btn${late ? '' : ' primary'}" href="${REPO}" target="_blank" rel="noopener noreferrer">${ICON.gh}Open the code</a></div>` +
+      `<div class="bld-acts"><button class="bld-btn" type="button" data-act="compose">${esc(T('build.mine.post'))}</button><button class="bld-btn" type="button" data-act="copy" data-text="TASK-${it.id}" title="${esc(T('build.mine.copyTitle'))}">${ICON.copy}${esc(T('common.copy'))} <span class="bld-code">TASK-${it.id}</span></button>` +
+      `<a class="bld-btn${late ? '' : ' primary'}" href="${REPO}" target="_blank" rel="noopener noreferrer">${ICON.gh}${esc(T('build.openCode'))}</a></div>` +
       (late
-        ? `<div class="bld-nudge"><span><b>${plural(left, 'day', 'days')} left</b> to open a pull request.${t.extended ? '' : ' Need more time? You can add 7 days, once.'}</span><div>` +
-          (t.extended ? '' : '<button class="bld-btn primary" type="button" data-act="extend">Add 7 days</button>') +
-          '<button class="bld-btn plain" type="button" data-act="back">Give it back</button></div></div>'
+        ? `<div class="bld-nudge"><span>${H('build.nudge.left', { count: left })}${t.extended ? '' : ` ${esc(T('build.nudge.more'))}`}</span><div>` +
+          (t.extended ? '' : `<button class="bld-btn primary" type="button" data-act="extend">${esc(T('build.nudge.extend'))}</button>`) +
+          `<button class="bld-btn plain" type="button" data-act="back">${esc(T('build.giveBack'))}</button></div></div>`
         : '') +
       '</div>'
     );
@@ -467,63 +477,78 @@ window.Roadmap = (() => {
     const t = B.me?.task;
     const mineItem = t && B.building.find((i) => i.id === t.id);
     const openLine = t && !B.me.merges
-      ? `<span class="bld-limit">You can ask for another after TASK-${t.id} is merged.</span>`
+      ? `<span class="bld-limit">${esc(T('build.limit.after', { id: t.id }))}</span>`
       : B.me?.request != null
-        ? `<span class="bld-limit">You asked for TASK-${B.me.request}. Waiting for Atalay.</span>`
-        : 'Nobody is on these yet. Ask for one.';
+        ? `<span class="bld-limit">${esc(T('build.limit.request', { id: B.me.request }))}</span>`
+        : esc(T('build.open.line'));
     const building = [...B.building].sort((a, b) => !!b.mine - !!a.mine || !!a.team - !!b.team);
     const total = B.shippedTotal ?? B.shipped.length;
     const made = R ? madeHTML() : '';
     return (
       '<div class="bld-wrap">' +
-      '<div class="vb-head"><div><h1>Build Orbiterm with us</h1><p>You vote for what comes next. People like you build it. It ships with their name on it.</p></div>' +
-      `<div class="vb-side">${peopleHTML()}<a class="vb-code" href="${REPO}" target="_blank" rel="noopener noreferrer">${ICON.gh}Code on GitHub</a></div></div>` +
+      `<div class="vb-head"><div><h1>${esc(T('build.head.title'))}</h1><p>${esc(T('build.head.sub'))}</p></div>` +
+      `<div class="vb-side">${peopleHTML()}<a class="vb-code" href="${REPO}" target="_blank" rel="noopener noreferrer">${ICON.gh}${esc(T('build.codeOnGithub'))}</a></div></div>` +
       (mineItem ? mineHTML(mineItem) : '') +
       '<div class="bld-board">' +
       voteColHTML() +
-      columnHTML('open', openLine, B.open, B.open.length, '<div class="bld-empty">Nothing open right now.<small>New tasks open after each vote.</small><button class="bld-btn" type="button" data-jump="vote">Vote on what\'s next</button></div>') +
-      columnHTML('build', 'Someone is on it right now.', building, B.building.length, '<div class="bld-empty">Nobody is building right now.</div>') +
-      columnHTML('review', 'Built. Waiting for a review.', B.review, B.review.length) +
-      columnHTML('shipped', 'Merged. Out now, or in the next update.', B.shipped, total, '', total > B.shipped.length ? `<a class="bld-btn plain more" href="${REPO}/pulls?q=is%3Apr+is%3Amerged" target="_blank" rel="noopener noreferrer">Show all ${total}</a>` : '') +
+      columnHTML('open', openLine, B.open, B.open.length, `<div class="bld-empty">${esc(T('build.open.empty.title'))}<small>${esc(T('build.open.empty.sub'))}</small><button class="bld-btn" type="button" data-jump="vote">${esc(T('build.open.empty.btn'))}</button></div>`) +
+      columnHTML('build', esc(T('build.col.build')), building, B.building.length, `<div class="bld-empty">${esc(T('build.build.empty'))}</div>`) +
+      columnHTML('review', esc(T('build.col.review')), B.review, B.review.length) +
+      columnHTML('shipped', esc(T('build.col.shipped')), B.shipped, total, '', total > B.shipped.length ? `<a class="bld-btn plain more" href="${REPO}/pulls?q=is%3Apr+is%3Amerged" target="_blank" rel="noopener noreferrer">${esc(T('build.showAll', { count: total }))}</a>` : '') +
       `</div>${made ? `<div class="vb-made">${made}</div>` : ''}</div>`
     );
   }
 
   // ---------- the sheet: one task in full, as grouped rows ----------
+  const doneList = (it) => {
+    const d = it.done;
+    return Array.isArray(d) ? d : [];
+  };
+  const doneBlock = (it, tick) => {
+    const d = doneList(it);
+    if (!d.length) return '';
+    const on = tick ? ticked(it.id) : [];
+    const rows = tick
+      ? d.map((x, k) => `<li><label><input type="checkbox" data-tick="${k}"${on.includes(k) ? ' checked' : ''}><i class="box"></i><span>${esc(x)}</span></label></li>`).join('')
+      : d.map((x) => `<li class="bul">${esc(x)}</li>`).join('');
+    return `<h4>${esc(T('build.sheet.doneWhen'))}</h4><ul class="bld-group">${rows}</ul>`;
+  };
+  const startBlock = (it) => (it.start ? `<h4>${esc(T('build.sheet.start'))}</h4><pre class="bld-paths">${esc(it.start)}</pre>` : '');
+
   function openSheet(it) {
     const me = B.me || {};
     const asks = it.asks || 0;
     const busy2 = limited();
     let small;
-    if (it.asked) small = 'You asked for it. Atalay picks who builds it.';
-    else if (busy2 && me.task) small = `Free. You can ask for it once TASK-${me.task.id} is merged.`;
-    else if (it.locked) small = 'It opens to you after your first merge.';
-    else small = asks ? `${plural(asks, 'person', 'people')} asked so far. It can still be yours.` : 'It can be yours.';
+    if (it.asked) small = T('build.sheet.asked');
+    else if (busy2 && me.task) small = T('build.sheet.busy', { id: me.task.id });
+    else if (it.locked) small = T('build.sheet.locked');
+    else small = asks ? T('build.sheet.asks', { count: asks }) : T('build.sheet.free');
     let inner =
-      `<div class="bld-person">${nobody()}<div><b>Nobody is building this yet</b><small>${small}</small></div></div>` +
-      `<h4>Details</h4><dl class="bld-group"><div><dt>Size</dt><dd>${SIZE[it.size]}, ${TAKES[it.size]}</dd></div><div><dt>Works on</dt><dd>${ON[it.platform] || ON.both}</dd></div>` +
-      `<div><dt>Time to open a pull request</dt><dd>${days(it.size)} days</dd></div><div><dt>When it's merged</dt><dd>Merge Shark badge</dd></div>` +
-      `<div><dt>Wanted by</dt><dd>${plural(it.votes, 'person', 'people')}</dd></div>` +
-      `${it.idea ? `<div><dt>Idea by</dt><dd>${av(it.idea.name)}${esc(handle(it.idea))}</dd></div>` : ''}</dl>` +
-      (it.done?.length ? `<h4>Done when</h4><ul class="bld-group">${it.done.map((d) => `<li class="bul">${esc(d)}</li>`).join('')}</ul>` : '') +
-      (it.start ? `<h4>Start here</h4><pre class="bld-paths">${esc(it.start)}</pre>` : '');
+      `<div class="bld-person">${nobody()}<div><b>${esc(T('build.sheet.nobody'))}</b><small>${esc(small)}</small></div></div>` +
+      `<h4>${esc(T('build.sheet.details'))}</h4><dl class="bld-group"><div><dt>${esc(T('build.sheet.size'))}</dt><dd>${esc(T('build.sheet.sizeLine', { size: size(it.size), takes: takes(it.size) }))}</dd></div><div><dt>${esc(T('build.sheet.works'))}</dt><dd>${esc(onName(it.platform))}</dd></div>` +
+      `<div><dt>${esc(T('build.sheet.time'))}</dt><dd>${esc(T('build.sheet.days', { count: days(it.size) }))}</dd></div><div><dt>${esc(T('build.sheet.merged'))}</dt><dd>${esc(T('build.sheet.badge'))}</dd></div>` +
+      `<div><dt>${esc(T('build.sheet.wanted'))}</dt><dd>${esc(T('build.sheet.people', { count: it.votes }))}</dd></div>` +
+      `${it.idea ? `<div><dt>${esc(T('build.sheet.idea'))}</dt><dd>${av(it.idea.name)}${esc(handle(it.idea))}</dd></div>` : ''}</dl>` +
+      doneBlock(it, false) +
+      startBlock(it);
     let foot;
     if (it.asked) {
       foot =
-        `<p class="bld-note">${ICON.info}<span><b>Waiting for Atalay.</b> He picks who builds it, usually within a day. You get a notification either way.</span></p>` +
-        `<div class="bld-split"><button class="bld-btn plain" type="button" data-act="unask"${working ? ' disabled' : ''}>Cancel my request</button><button class="bld-btn" type="button" data-close>OK</button></div>`;
+        `<p class="bld-note">${ICON.info}<span>${H('build.foot.waiting')}</span></p>` +
+        `<div class="bld-split"><button class="bld-btn plain" type="button" data-act="unask"${working ? ' disabled' : ''}>${esc(T('build.foot.cancel'))}</button><button class="bld-btn" type="button" data-close>${esc(T('common.ok'))}</button></div>`;
     } else if (busy2 && me.request != null) {
-      foot = `<button class="bld-btn big" type="button" data-sel="${me.request}">See my request</button><p class="bld-hint">One request at a time.</p>`;
+      foot = `<button class="bld-btn big" type="button" data-sel="${me.request}">${esc(T('build.foot.seeRequest'))}</button><p class="bld-hint">${esc(T('build.foot.oneRequest'))}</p>`;
     } else if (busy2 && me.task) {
-      foot = `<button class="bld-btn big" type="button" data-sel="${me.task.id}">Go to my task</button><p class="bld-hint">One task at a time until your first merge.</p>`;
+      foot = `<button class="bld-btn big" type="button" data-sel="${me.task.id}">${esc(T('build.foot.goTask'))}</button><p class="bld-hint">${esc(T('build.foot.oneTask'))}</p>`;
     } else if (it.locked) {
-      foot = `<p class="bld-note">${ICON.lock}<span><b>Large tasks open after your first merged task.</b> Start with a small or medium one.</span></p><button class="bld-btn big" type="button" data-close>See the other tasks</button>`;
+      foot = `<p class="bld-note">${ICON.lock}<span>${H('build.foot.lockedNote')}</span></p><button class="bld-btn big" type="button" data-close>${esc(T('build.foot.seeOthers'))}</button>`;
     } else if (it.barred) {
-      foot = `<p class="bld-note">${ICON.info}<span><b>Your time on this one ran out.</b> Pick another task.</span></p><button class="bld-btn big" type="button" data-close>See the other tasks</button>`;
+      foot = `<p class="bld-note">${ICON.info}<span>${H('build.foot.barred')}</span></p><button class="bld-btn big" type="button" data-close>${esc(T('build.foot.seeOthers'))}</button>`;
     } else if (!me.github) {
-      foot = `<button class="bld-btn primary big" type="button" data-act="connect">${ICON.gh}Connect GitHub to ask for this</button><p class="bld-hint">Your pull request is matched to you by your GitHub account. It takes a few seconds.</p>`;
+      foot = `<button class="bld-btn primary big" type="button" data-act="connect">${ICON.gh}${esc(T('build.foot.connect'))}</button><p class="bld-hint">${esc(T('build.foot.connectHint'))}</p>`;
     } else {
-      foot = `<button class="bld-btn primary big" type="button" data-act="ask"${working ? ' disabled' : ''}>Ask to build this</button><p class="bld-hint">Atalay picks who builds it, usually within a day. If it's you, you get <b>${days(it.size)} days</b> to open a pull request.</p>`;
+      foot = `<button class="bld-btn primary big" type="button" data-act="ask"${working ? ' disabled' : ''}>${esc(T('build.foot.ask'))}</button><p class="bld-hint">${H('build.foot.askHint', { count: days(it.size) })}</p>`;
     }
     return { inner, foot };
   }
@@ -533,11 +558,11 @@ window.Roadmap = (() => {
     const on = ticked(it.id);
     const inner =
       ups +
-      (it.done?.length ? `<h4>Done when</h4><ul class="bld-group">${it.done.map((d, k) => `<li><label><input type="checkbox" data-tick="${k}"${on.includes(k) ? ' checked' : ''}><i class="box"></i><span>${esc(d)}</span></label></li>`).join('')}</ul>` : '') +
-      (it.start ? `<h4>Start here</h4><pre class="bld-paths">${esc(it.start)}</pre>` : '') +
-      `<h4>How to send it</h4><ol class="bld-how"><li>Fork the repo and make a branch: <code>task-${it.id}</code></li><li>Build it and run the app to see it work.</li><li>Open a pull request with this title. A draft is fine.</li></ol>` +
-      `<div class="bld-copyrow"><span>TASK-${it.id}: ${esc(it.title)}</span><button class="bld-btn" type="button" data-act="copy" data-text="${esc(`TASK-${it.id}: ${it.title}`)}">${ICON.copy}Copy</button></div>`;
-    const foot = `<div class="bld-split"><button class="bld-btn plain" type="button" data-act="back"${working ? ' disabled' : ''}>${sureBack ? 'Tap again to give it back' : 'Give it back'}</button><a class="bld-btn primary" href="${REPO}" target="_blank" rel="noopener noreferrer">${ICON.gh}Open the code</a></div>`;
+      doneBlock(it, true) +
+      startBlock(it) +
+      `<h4>${esc(T('build.how.title'))}</h4><ol class="bld-how"><li>${H('build.how.1', { branch: `task-${it.id}` })}</li><li>${esc(T('build.how.2'))}</li><li>${esc(T('build.how.3'))}</li></ol>` +
+      `<div class="bld-copyrow"><span>TASK-${it.id}: ${esc(it.title)}</span><button class="bld-btn" type="button" data-act="copy" data-text="${esc(`TASK-${it.id}: ${it.title}`)}">${ICON.copy}${esc(T('common.copy'))}</button></div>`;
+    const foot = `<div class="bld-split"><button class="bld-btn plain" type="button" data-act="back"${working ? ' disabled' : ''}>${esc(T(sureBack ? 'build.sureBack' : 'build.giveBack'))}</button><a class="bld-btn primary" href="${REPO}" target="_blank" rel="noopener noreferrer">${ICON.gh}${esc(T('build.openCode'))}</a></div>`;
     void t;
     return { inner, foot };
   }
@@ -546,33 +571,33 @@ window.Roadmap = (() => {
     const nm = whoName(it);
     if (it.team) {
       return {
-        inner: `<div class="bld-person">${av('Atalay', 36)}<div><b>Atalay</b><small>The Orbiterm team is building this one.</small></div></div>`,
-        foot: `<button class="bld-btn big" type="button" data-act="follow"${working ? ' disabled' : ''}>${ICON.bell}${it.following ? 'Following · tap to stop' : 'Follow this task'}</button><p class="bld-hint">We'll tell you when it ships.</p>`,
+        inner: `<div class="bld-person">${av('Atalay', 36)}<div><b>Atalay</b><small>${esc(T('build.team.sub'))}</small></div></div>`,
+        foot: `<button class="bld-btn big" type="button" data-act="follow"${working ? ' disabled' : ''}>${ICON.bell}${esc(T(it.following ? 'build.following' : 'build.follow'))}</button><p class="bld-hint">${esc(T('build.hint.ships'))}</p>`,
       };
     }
     if (kind === 'shipped') {
-      const by = it.by ? handle(it.by) : 'Someone';
+      const by = it.by ? handle(it.by) : T('build.someone');
       return {
         inner:
-          `<div class="bld-person">${av(nm, 36)}<div><b>${esc(by)}</b><small>Built this. ${it.version ? `It shipped in ${esc(it.version)}.` : 'It ships in the next update.'}</small></div></div>` +
-          `<h4>Details</h4><dl class="bld-group"><div><dt>${it.version ? 'Shipped in' : 'Ships in'}</dt><dd>${esc(it.version || 'The next update')}</dd></div><div><dt>Pull request</dt><dd>#${it.pr}</dd></div></dl>`,
-        foot: `<a class="bld-btn big" href="${prLink(it)}" target="_blank" rel="noopener noreferrer">${ICON.gh}See the pull request</a>`,
+          `<div class="bld-person">${av(nm, 36)}<div><b>${esc(by)}</b><small>${esc(it.version ? T('build.shippedSheet.in', { version: it.version }) : T('build.shippedSheet.next'))}</small></div></div>` +
+          `<h4>${esc(T('build.sheet.details'))}</h4><dl class="bld-group"><div><dt>${esc(T(it.version ? 'build.sheet.shippedIn' : 'build.sheet.shipsIn'))}</dt><dd>${esc(it.version || T('build.sheet.nextUpdate'))}</dd></div><div><dt>${esc(T('build.sheet.pr'))}</dt><dd>#${it.pr}</dd></div></dl>`,
+        foot: `<a class="bld-btn big" href="${prLink(it)}" target="_blank" rel="noopener noreferrer">${ICON.gh}${esc(T('build.seePr'))}</a>`,
       };
     }
     const at = kind === 'build' ? 1 : 2;
-    const note = [day(it.grantedAt), kind === 'build' ? `pull request by ${day(it.dueAt)}` : day(it.prAt), it.pr ? `pull request #${it.pr}` : '', ''];
+    const note = [day(it.grantedAt), kind === 'build' ? T('build.note.prBy', { date: day(it.dueAt) }) : day(it.prAt), it.pr ? T('build.note.pr', { pr: it.pr }) : '', ''];
     const merged = it.by?.merges;
     const inner =
-      `<div class="bld-person">${av(nm, 36)}<div><b>${esc(it.by ? handle(it.by) : 'Someone')}</b><small>${merged ? `${plural(merged, 'task', 'tasks')} merged before` : 'First task'}</small></div></div>` +
+      `<div class="bld-person">${av(nm, 36)}<div><b>${esc(it.by ? handle(it.by) : T('build.someone'))}</b><small>${esc(merged ? T('build.person.merged', { count: merged }) : T('build.person.first'))}</small></div></div>` +
       ups +
-      `<h4>Progress</h4><ol class="bld-group">${['Picked', 'Building', 'In review', 'Shipped']
+      `<h4>${esc(T('build.progress'))}</h4><ol class="bld-group">${[T('build.step.picked'), stw('build'), stw('review'), stw('shipped')]
         .map((w, k) => `<li class="step ${k < at ? 'done' : k === at ? 'now' : ''}"><i>${k < at ? ICON.check : ''}</i>${w}<small>${k <= at ? esc(note[k]) : ''}</small></li>`)
         .join('')}</ol>` +
-      `<h4>Details</h4><dl class="bld-group"><div><dt>Size</dt><dd>${SIZE[it.size]}</dd></div><div><dt>Wanted by</dt><dd>${plural(it.votes, 'person', 'people')}</dd></div></dl>`;
-    const hint = kind === 'build' ? `We'll tell you if ${esc(nm)} gives it back, so you can pick it, and when it ships.` : "We'll tell you when it ships.";
+      `<h4>${esc(T('build.sheet.details'))}</h4><dl class="bld-group"><div><dt>${esc(T('build.sheet.size'))}</dt><dd>${esc(size(it.size))}</dd></div><div><dt>${esc(T('build.sheet.wanted'))}</dt><dd>${esc(T('build.sheet.people', { count: it.votes }))}</dd></div></dl>`;
+    const hint = kind === 'build' ? H('build.hint.gives', { name: nm }) : esc(T('build.hint.ships'));
     return {
       inner,
-      foot: `<button class="bld-btn big" type="button" data-act="follow"${working ? ' disabled' : ''}>${ICON.bell}${it.following ? 'Following · tap to stop' : 'Follow this task'}</button><p class="bld-hint">${hint}</p>`,
+      foot: `<button class="bld-btn big" type="button" data-act="follow"${working ? ' disabled' : ''}>${ICON.bell}${esc(T(it.following ? 'build.following' : 'build.follow'))}</button><p class="bld-hint">${hint}</p>`,
     };
   }
 
@@ -602,13 +627,13 @@ window.Roadmap = (() => {
 
   function updatesHTML(it) {
     const mine = !!it.mine;
-    const seg = SEG.map((k) => `<button type="button" class="bld-segb" role="radio" aria-checked="false" data-ust="${k}" data-h="${k}">${hp(k).icon}${hp(k).word}</button>`).join('');
+    const seg = SEG.map((k) => `<button type="button" class="bld-segb" role="radio" aria-checked="false" data-ust="${k}" data-h="${k}">${hp(k).icon}${esc(hpw(k))}</button>`).join('');
     return (
-      '<h4 id="bld-ups-h">Updates</h4>' +
+      `<h4 id="bld-ups-h">${esc(T('build.ups.title'))}</h4>` +
       (mine
-        ? `<div class="bld-compose"><textarea class="bld-ta" maxlength="${MAX}" rows="3" placeholder="What did you get done? What's next?" aria-label="Your update" aria-describedby="bld-count"></textarea>` +
-          `<div class="bld-seg" role="radiogroup" aria-label="How is it going?">${seg}</div>` +
-          '<div class="bld-comp-row"><span class="bld-count" id="bld-count"></span><button class="bld-btn primary" type="button" data-act="post-update">Post update</button></div></div>'
+        ? `<div class="bld-compose"><textarea class="bld-ta" maxlength="${MAX}" rows="3" placeholder="${esc(T('build.ups.placeholder'))}" aria-label="${esc(T('build.ups.aria'))}" aria-describedby="bld-count"></textarea>` +
+          `<div class="bld-seg" role="radiogroup" aria-label="${esc(T('build.ups.how'))}">${seg}</div>` +
+          `<div class="bld-comp-row"><span class="bld-count" id="bld-count"></span><button class="bld-btn primary" type="button" data-act="post-update">${esc(T('build.ups.post'))}</button></div></div>`
         : '') +
       // The list isn't live (a poll draws it again, and it would be read out in full each time): what happens is said
       // once, in the line under it, inside the dialog (VoiceOver reads nothing outside an aria-modal one, the toast included).
@@ -628,11 +653,11 @@ window.Roadmap = (() => {
     const id = Number(u.id);
     const k = hk(u.status);
     const del = u.mine
-      ? `<button type="button" class="bld-udel${sureDel === id ? ' sure' : ''}" data-act="del-update" data-uid="${id}"${deleting === id ? ' aria-disabled="true"' : ''}>${deleting === id ? 'Deleting…' : sureDel === id ? 'Tap again to delete' : 'Delete'}</button>`
+      ? `<button type="button" class="bld-udel${sureDel === id ? ' sure' : ''}" data-act="del-update" data-uid="${id}"${deleting === id ? ' aria-disabled="true"' : ''}>${esc(deleting === id ? T('build.ups.deleting') : sureDel === id ? T('build.ups.sureDelete') : T('common.delete'))}</button>`
       : '';
     return (
-      `<li class="bld-upd" data-uid="${id}"><div class="bld-upd-h"><span class="bld-hp" data-h="${k}">${HP[k].icon}${HP[k].word}</span>` +
-      `<b>${esc(u.by ? handle(u.by) : 'Someone')}</b><time title="${esc(full(u.at))}" datetime="${esc(u.at)}">${esc(ago(u.at))}</time>${del}</div>` +
+      `<li class="bld-upd" data-uid="${id}"><div class="bld-upd-h"><span class="bld-hp" data-h="${k}">${HP[k].icon}${esc(hpw(k))}</span>` +
+      `<b>${esc(u.by ? handle(u.by) : T('build.someone'))}</b><time title="${esc(full(u.at))}" datetime="${esc(u.at)}">${esc(ago(u.at))}</time>${del}</div>` +
       `<p>${esc(u.body)}</p></li>`
     );
   }
@@ -645,9 +670,9 @@ window.Roadmap = (() => {
     const f = document.activeElement;
     const had = !!f && box.contains(f);
     const keep = had ? f.dataset?.uid : null;
-    if (UP.id !== sel || UP.state === 'loading') box.innerHTML = '<p class="bld-ups-empty">Loading updates…</p>';
-    else if (UP.state === 'failed') box.innerHTML = '<p class="bld-ups-empty">Couldn\'t load the updates. <button type="button" class="bld-udel" data-act="ups-retry">Try again</button></p>';
-    else if (!UP.list.length) box.innerHTML = '<p class="bld-ups-empty">No updates yet.</p>';
+    if (UP.id !== sel || UP.state === 'loading') box.innerHTML = `<p class="bld-ups-empty">${esc(T('build.ups.loading'))}</p>`;
+    else if (UP.state === 'failed') box.innerHTML = `<p class="bld-ups-empty">${esc(T('build.ups.failed'))} <button type="button" class="bld-udel" data-act="ups-retry">${esc(T('common.retry'))}</button></p>`;
+    else if (!UP.list.length) box.innerHTML = `<p class="bld-ups-empty">${esc(T('build.ups.empty'))}</p>`;
     else box.innerHTML = `<ol class="bld-ups">${UP.list.map(upItem).join('')}</ol>`;
     if (keep) box.querySelector(`[data-uid="${CSS.escape(keep)}"][data-act]`)?.focus({ preventScroll: true });
     if (had && !box.contains(document.activeElement)) el.querySelector('.bld-sheet')?.focus({ preventScroll: true });
@@ -686,7 +711,7 @@ window.Roadmap = (() => {
     c.querySelector('.bld-count').classList.toggle('full', n >= MAX);
     const b = c.querySelector('[data-act=post-update]');
     b.disabled = posting || !d.text.trim();
-    b.textContent = posting ? 'Posting…' : 'Post update';
+    b.textContent = T(posting ? 'build.ups.posting' : 'build.ups.post');
     if (focus) {
       ta.focus({ preventScroll: !focusCompose });
       if (caret) ta.setSelectionRange(caret[0], caret[1], caret[2]);
@@ -694,17 +719,10 @@ window.Roadmap = (() => {
     }
   }
 
-  const UP_ERR = {
-    too_many: 'You can post 5 updates a day on a task',
-    not_builder: 'Only the person building this can post updates',
-    merged: 'This task is already merged',
-    not_found: "This task isn't there anymore",
-    offline: "You're offline · try again",
-  };
   const upErr = (r, fail) => {
-    if (r?.error !== 'feedback_banned') return UP_ERR[r?.error] || fail;
+    if (r?.error !== 'feedback_banned') return errMsg(r, fail);
     const until = r.until && day(r.until);
-    return until ? `You can't post updates until ${until}` : "You can't post updates right now";
+    return until ? T('build.err.bannedUntil', { date: until }) : T('build.err.banned');
   };
 
   async function postUpdate() {
@@ -718,7 +736,7 @@ window.Roadmap = (() => {
     const r = await api('POST', `v1/build/${id}/updates`, { status: d.status, body: text });
     posting = false;
     if (!r || r.error || !r.update) {
-      const msg = upErr(r, "Couldn't post your update · try again");
+      const msg = upErr(r, 'build.toast.postFail');
       say(msg);
       if (sel === id) announce(msg);
       return paintComposer(false);
@@ -731,13 +749,13 @@ window.Roadmap = (() => {
       it.updates = (it.updates || 0) + 1;
     }
     if (UP.id === id && UP.list) UP = { id, list: [r.update, ...UP.list.filter((x) => x.id !== r.update.id)], state: 'ok' };
-    say('Update posted');
+    say(T('build.toast.posted'));
     if (sel === id) {
       // From the button (now off, as the field is empty): the cursor goes back to the field, for the next one.
       const f = document.activeElement;
       paintUpdates();
       paintComposer(!f || f === document.body || f.dataset?.act === 'post-update');
-      announce('Update posted');
+      announce(T('build.toast.posted'));
       // A list asked for before the post may come back without it: the server's list again.
       loadUpdates(id, true);
     }
@@ -765,15 +783,15 @@ window.Roadmap = (() => {
     deleting = 0;
     // not_found: it was gone already (deleted from another window), which is what was asked.
     if (!r || (r.error && r.error !== 'not_found')) {
-      const msg = upErr(r, "Couldn't delete it · try again");
+      const msg = upErr(r, 'build.toast.deleteFail');
       say(msg);
       if (sel === id) announce(msg);
       return paintUpdates();
     }
     if (UP.id === id && UP.list) UP = { id, list: UP.list.filter((x) => Number(x.id) !== uid), state: 'ok' };
     paintUpdates();
-    say('Update deleted');
-    if (sel === id) announce('Update deleted');
+    say(T('build.toast.deleted'));
+    if (sel === id) announce(T('build.toast.deleted'));
     loadBuild(true);
   }
 
@@ -781,14 +799,14 @@ window.Roadmap = (() => {
     const it = find(sel);
     if (!it) return '';
     const kind = kindOf(it);
-    const stw = `<span class="bld-stw" data-s="${kind}">${ST[kind]}${STW[kind]}</span>`;
+    const stwEl = `<span class="bld-stw" data-s="${kind}">${ST[kind]}${esc(stw(kind))}</span>`;
     const code = kind === 'shipped' ? '' : `<span class="bld-code">TASK-${it.id}</span><span>·</span>`;
-    const top = `${code}${stw}${it.mine ? '<span>· yours</span>' : ''}`;
+    const top = `${code}${stwEl}${it.mine ? `<span>· ${esc(T('build.sheet.yours'))}</span>` : ''}`;
     const ups = kind === 'build' || kind === 'review' ? updatesHTML(it) : '';
     const { inner, foot } = it.mine && kind !== 'shipped' ? (kind === 'build' ? mineSheet(it, ups) : otherSheet(it, kind, ups)) : kind === 'open' ? openSheet(it) : otherSheet(it, kind, ups);
     const head = `<h2>${esc(it.title)}</h2>${it.why ? `<p class="bld-why">${esc(it.why)}</p>` : ''}`;
     return (
-      `<div class="bld-scrim" data-close><div class="bld-sheet" role="dialog" aria-modal="true" aria-label="${esc(it.title)}" tabindex="-1"><div class="bld-sh-top">${top}<button class="bld-x" type="button" data-close aria-label="Close">${ICON.x}</button></div>` +
+      `<div class="bld-scrim" data-close><div class="bld-sheet" role="dialog" aria-modal="true" aria-label="${esc(it.title)}" tabindex="-1"><div class="bld-sh-top">${top}<button class="bld-x" type="button" data-close aria-label="${esc(T('common.close'))}">${ICON.x}</button></div>` +
       `<div class="bld-sh-in">${head}${inner}</div>${foot ? `<div class="bld-foot">${foot}</div>` : ''}</div></div>`
     );
   }
@@ -801,12 +819,12 @@ window.Roadmap = (() => {
     const tier = merges >= 25 ? 4 : merges >= 10 ? 3 : merges >= 3 ? 2 : 1;
     const metal = ['', 'bronze', 'silver', 'gold', 'diamond'][tier];
     return (
-      '<div class="bld-scrim"><div class="bld-reward" role="dialog" aria-label="Your task was merged"><canvas class="bld-fire" aria-hidden="true"></canvas>' +
-      `<p class="bld-lbl">Merged · TASK-${it.id}</p><h2>${esc(it.title)}</h2>` +
+      `<div class="bld-scrim"><div class="bld-reward" role="dialog" aria-label="${esc(T('build.reward.aria'))}"><canvas class="bld-fire" aria-hidden="true"></canvas>` +
+      `<p class="bld-lbl">${esc(T('build.reward.label', { id: it.id }))}</p><h2>${esc(it.title)}</h2>` +
       `<span class="bld-shark">${window.BadgeArt ? BadgeArt.svg('shark', tier, 96) : ''}</span>` +
-      `<div class="bld-badge-name">Merge Shark · ${metal}</div>` +
-      '<p>The badge is yours. It ships to everyone in the next update, with your name on it.</p>' +
-      `<div class="bld-acts"><a class="bld-btn" href="${prLink(it)}" target="_blank" rel="noopener noreferrer">See it on GitHub</a><button class="bld-btn primary" type="button" data-close>Nice!</button></div></div></div>`
+      `<div class="bld-badge-name">${esc(T('build.reward.badge', { metal: T(`build.metal.${metal}`) }))}</div>` +
+      `<p>${esc(T('build.reward.body'))}</p>` +
+      `<div class="bld-acts"><a class="bld-btn" href="${prLink(it)}" target="_blank" rel="noopener noreferrer">${esc(T('build.reward.github'))}</a><button class="bld-btn primary" type="button" data-close>${esc(T('build.reward.nice'))}</button></div></div></div>`
     );
   }
 
@@ -888,13 +906,6 @@ window.Roadmap = (() => {
     setTimeout(() => col.classList.remove('flash'), 1400);
   }
 
-  const ASK_ERR = {
-    no_github: 'connect GitHub first',
-    busy: 'you already have a task or a request',
-    locked: 'that one opens after your first merge',
-    barred: 'your time on that task ran out',
-    taken: 'someone just took that one',
-  };
 
   // A button of the sheet: one request, then the board as the server has it now.
   async function call(method, path, fail, ok) {
@@ -904,7 +915,7 @@ window.Roadmap = (() => {
     paintLayer();
     const r = await api(method, path, method === 'POST' ? {} : undefined);
     working = false;
-    if (!r || r.error) say(ASK_ERR[r?.error] || fail);
+    if (!r || r.error) say(errMsg(r, fail));
     else if (ok) say(ok);
     await loadBuild(true);
     layerHTML = null;
@@ -912,7 +923,7 @@ window.Roadmap = (() => {
   }
 
   function connectGithub() {
-    if (!window.Account?.github) return say("GitHub sign-in isn't available");
+    if (!window.Account?.github) return say(T('build.gh.unavailable'));
     window.Account.github();
     // The sign-in finishes in the browser: the board looks again until the account has GitHub.
     clearInterval(ghTimer);
@@ -922,7 +933,7 @@ window.Roadmap = (() => {
       await loadBuild();
       if (B?.me?.github) {
         clearInterval(ghTimer);
-        say('GitHub connected');
+        say(T('build.gh.connected'));
       }
     }, 3000);
   }
@@ -930,9 +941,9 @@ window.Roadmap = (() => {
   async function copy(text) {
     try {
       await navigator.clipboard.writeText(text);
-      say(`copied ${text.length > 40 ? 'to the clipboard' : text}`);
+      say(text.length > 40 ? T('build.copiedClip') : T('build.copied', { text }));
     } catch {
-      say("couldn't copy · select it and press ⌘C");
+      say(T('build.copyFail'));
     }
   }
 
@@ -943,12 +954,12 @@ window.Roadmap = (() => {
     if (a?.act === 'idea') return window.Cloud?.openFeedback();
     const j = e.target.closest('[data-jump]');
     if (j) return jump(j.dataset.jump);
-    if (a?.act === 'ask') return call('POST', `v1/build/${sel}/ask`, "couldn't send your request · try again", 'asked · Atalay picks who builds it');
-    if (a?.act === 'unask') return call('DELETE', `v1/build/${sel}/ask`, "couldn't take it back · try again");
-    if (a?.act === 'extend') return call('POST', `v1/build/${B.me.task.id}/extend`, 'you can add 7 days once, in the last 2 days', '7 days added');
+    if (a?.act === 'ask') return call('POST', `v1/build/${sel}/ask`, 'build.toast.askFail', T('build.toast.asked'));
+    if (a?.act === 'unask') return call('DELETE', `v1/build/${sel}/ask`, 'build.toast.unaskFail');
+    if (a?.act === 'extend') return call('POST', `v1/build/${B.me.task.id}/extend`, 'build.toast.extendFail', T('build.toast.extended'));
     if (a?.act === 'follow') {
       const it = find(sel);
-      return call(it?.following ? 'DELETE' : 'POST', `v1/build/${sel}/follow`, "couldn't save that · try again");
+      return call(it?.following ? 'DELETE' : 'POST', `v1/build/${sel}/follow`, 'build.toast.followFail');
     }
     if (a?.act === 'back') {
       const id = B.me.task?.id;
@@ -968,7 +979,7 @@ window.Roadmap = (() => {
       }
       sureBack = false;
       sel = 0;
-      return call('POST', `v1/build/${id}/give-back`, "couldn't give it back · try again", 'given back · it is open again');
+      return call('POST', `v1/build/${id}/give-back`, 'build.toast.backFail', T('build.toast.back'));
     }
     if (a?.act === 'compose' && B?.me?.task) {
       focusCompose = true;
@@ -1002,7 +1013,7 @@ window.Roadmap = (() => {
     saveDraft(sel);
     paintComposer(false);
     // The field stops taking text at the limit: said once, as the counter can't be heard.
-    if (d.text.length >= MAX && was < MAX) announce(`${MAX} characters, the most an update can have`);
+    if (d.text.length >= MAX && was < MAX) announce(T('build.ups.max', { count: MAX }));
   }
   function onKey(e) {
     if (e.target.classList?.contains('bld-ta') && e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
@@ -1035,7 +1046,7 @@ window.Roadmap = (() => {
   function mount(view) {
     el = view;
     el.innerHTML =
-      '<section class="panel cv-rm"><header><span class="tag">roadmap</span><span class="meta">vote for what comes next</span></header>' +
+      `<section class="panel cv-rm"><header><span class="tag">${esc(T('roadmap.tag'))}</span><span class="meta">${esc(T('roadmap.meta.vote'))}</span></header>` +
       '<div class="body rm-body"></div><div class="bld-layer"></div></section>';
     el.addEventListener('click', onClick);
     el.addEventListener('change', onChange);

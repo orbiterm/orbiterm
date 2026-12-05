@@ -1,0 +1,14 @@
+{
+  "hide.title": "Hide this panel (the panels menu in the top bar brings it back)",
+  "move.title": "Drag to move this panel",
+  "sash.title": "Drag to size · double-click: back to their own sizes",
+  "grid.right": "Drag: the right column’s width",
+  "grid.bottom": "Drag: the bottom row’s height",
+  "grid.sess": "Drag: the chats list’s width",
+  "grid.reset": "double-click: back to its own",
+  "menu.title": "Panels: show, hide, reset the layout",
+  "menu.right": "RIGHT COLUMN",
+  "menu.bottom": "BOTTOM ROW",
+  "menu.reset": "reset layout",
+  "menu.tip": "drag a strip to move · drag the lines to size"
+}

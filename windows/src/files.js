@@ -8,6 +8,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
+const i18n = require('./i18n');
 
 // The largest file the editor opens; a bigger one opens in its app.
 const LARGEST = 10 << 20;
@@ -249,7 +250,7 @@ function createFiles({ shell, saveDialog, appName = () => '', onOpen = () => {},
     switch (b.type) {
       case 'read': {
         const file = mine(p) ? textOf(p) : null;
-        if (!file) return { error: `${path.basename(p)} can't be shown as text.` };
+        if (!file) return { error: i18n.t('chat.file.err.notText', { name: path.basename(p) }) };
         return { text: file.text, bom: file.bom, mtime: mtime(p) ?? 0, app: (await appName(p)) || '' };
       }
       case 'write': {
@@ -257,8 +258,8 @@ function createFiles({ shell, saveDialog, appName = () => '', onOpen = () => {},
         // One the page asked for (a Markdown link, Open File): written once the user agrees, right after typing or
         // clicking here.
         if (!writable.has(keyOf(p))) {
-          const from = askedFrom.get(keyOf(p)) || 'the dashboard';
-          if (!userActed(10000) || !(await confirmWrite(p, from))) return { error: `the save wasn't confirmed (it was opened from ${from})` };
+          const from = askedFrom.get(keyOf(p)) || i18n.t('chat.file.origin.dashboard');
+          if (!userActed(10000) || !(await confirmWrite(p, from))) return { error: i18n.t('chat.file.err.unconfirmed', { from }) };
           writable.add(keyOf(p));
         }
         // Changed on disk since the page read it: the user picks (the page's banner).
@@ -301,11 +302,11 @@ function createFiles({ shell, saveDialog, appName = () => '', onOpen = () => {},
         // inside a repository Source Control lists. Either way read only until a save is agreed to.
         if (!p || !userActed(1000, true)) return { error: 'not clicked' };
         if (canOpen(p)) {
-          let origin = 'Source Control';
+          let origin = i18n.t('chat.file.origin.git');
           if (typeof b.from === 'string' && b.from) {
             const from = isUnc(b.from) ? '' : path.resolve(b.from);
             if (!from || !mine(from) || !isMarkdown(from) || !linkable(p, from, home)) return { error: 'not beside the Markdown file' };
-            origin = 'a link in a Markdown preview';
+            origin = i18n.t('chat.file.origin.markdown');
           } else if (!inside(p, repositories())) return { error: 'not in a repository Source Control lists' };
           if (!writable.has(keyOf(p))) askedFrom.set(keyOf(p), origin);
           allowed.add(keyOf(p));

@@ -40,7 +40,7 @@
   async function saveSlots(next) {
     const r = await API.saveSlots(next).catch(() => ({ error: 'network' }));
     if (r.error) {
-      toast(`could not save shortcut: ${r.error}`);
+      toast(t('shortcutsUi.saveFailed', { error: typeof r.error === 'string' && I18N.has('errors.' + r.error) ? t('errors.' + r.error) : t('common.error.generic') }));
       return false;
     }
     SLOTS = r.slots;
@@ -86,7 +86,7 @@
       } else {
         el('circle', { class: 'plus-ring', cx: ix, cy: iy - 6, r: 11 }, g);
         el('path', { class: 'plus', d: `M${ix - 5} ${iy - 6}h10M${ix} ${iy - 11}v10` }, g);
-        el('text', { class: 'add', x: ix, y: iy + 18 }, g).textContent = 'add folder';
+        el('text', { class: 'add', x: ix, y: iy + 18 }, g).textContent = t('shortcutsUi.add');
       }
       const [nx, ny] = pt(R1 - 11, mid);
       el('text', { class: 'num', x: nx, y: ny + 3 }, g).textContent = String(i + 1);
@@ -104,13 +104,13 @@
     el('circle', { class: 'pulse', cx: C, cy: C, r: R0 - 6 }, hub);
     el('circle', { class: 'core', cx: C, cy: C, r: R0 - 6 }, hub);
     el('text', { class: 'brand', x: C, y: C - 12 }, hub).textContent = 'ORBITERM';
-    el('text', { class: 'title', x: C, y: C + 3 }, hub).textContent = 'RING';
-    el('text', { class: 'sub', x: C, y: C + 16 }, hub).textContent = SLOTS.some(Boolean) ? 'pick a folder' : 'add your folders';
+    el('text', { class: 'title', x: C, y: C + 3 }, hub).textContent = t('shortcutsUi.hub.title');
+    el('text', { class: 'sub', x: C, y: C + 16 }, hub).textContent = SLOTS.some(Boolean) ? t('shortcutsUi.hub.pick') : t('shortcutsUi.hub.addAll');
     hub.addEventListener('click', (e) => (e.stopPropagation(), close()));
 
     const hint = document.createElement('div');
     hint.className = 'hint';
-    hint.textContent = `${how} · keys 1–5 · right-click a folder to change it · esc`;
+    hint.textContent = t('shortcutsUi.hint', { how });
     pie.appendChild(hint);
     root.appendChild(pie);
     root.classList.add('on');
@@ -122,7 +122,7 @@
   let showing = 0;
   // How it was opened, from the app (Mac: the trackpad click and keys set in Settings; Windows: the middle mouse button
   // and keys set in Settings › Shortcuts); kept for the reopen after a picker. Until the app says, each one's default.
-  let how = WIN ? 'Ctrl + middle click' : '4-finger click';
+  let how = WIN ? t('shortcutsUi.how.win') : t('shortcutsUi.how.mac');
   async function show(x, y, opened) {
     if (opened) how = opened;
     const n = ++showing;
@@ -140,11 +140,11 @@
     const s = SLOTS[i];
     const [title, sub] = pie.querySelectorAll('.hub .title, .hub .sub');
     if (i < 0) {
-      title.textContent = 'RING';
-      sub.textContent = SLOTS.some(Boolean) ? 'pick a folder' : 'add your folders';
+      title.textContent = t('shortcutsUi.hub.title');
+      sub.textContent = SLOTS.some(Boolean) ? t('shortcutsUi.hub.pick') : t('shortcutsUi.hub.addAll');
     } else {
-      title.textContent = s ? s.name.slice(0, 12) : `SLOT ${i + 1}`;
-      sub.textContent = s ? (s.missing ? 'folder not found' : 'terminal here') : 'choose a folder';
+      title.textContent = s ? s.name.slice(0, 12) : t('shortcutsUi.slot', { n: i + 1 });
+      sub.textContent = s ? (s.missing ? t('shortcutsUi.slot.missing') : t('shortcutsUi.slot.terminal')) : t('shortcutsUi.slot.choose');
     }
   }
 
@@ -164,13 +164,13 @@
   function choose(i, start) {
     if (!window.Picker) return;
     window.Picker.open({
-      forLabel: `for shortcut ${i + 1}`,
+      forLabel: t('shortcutsUi.for', { n: i + 1 }),
       start: start || '~/Documents/Repos',
       onPick: async (dir) => {
         const next = SLOTS.slice();
         next[i] = { name: baseName(dir), dir };
         if (await saveSlots(next)) {
-          toast(`shortcut ${i + 1} → ${baseName(dir)}`);
+          toast(t('shortcutsUi.saved', { n: i + 1, name: baseName(dir) }));
           open(at.x, at.y, i);
         } else open(at.x, at.y);
       },
@@ -186,8 +186,8 @@
     m.style.left = x - r.left + 'px';
     m.style.top = y - r.top + 'px';
     // `git`: the slice's folder is in a git repo (the Mac app says; the Windows one doesn't, and then there's no entry).
-    const wt = SLOTS[i].git && !SLOTS[i].missing && window.Worktree ? '<button data-a="worktree">New worktree here…</button>' : '';
-    m.innerHTML = `<div class="t">${esc(SLOTS[i].display || SLOTS[i].dir)}${SLOTS[i].missing ? ' (missing)' : ''}</div>${wt}<button data-a="change">Change folder…</button><button data-a="remove">Remove from slot ${i + 1}</button>`;
+    const wt = SLOTS[i].git && !SLOTS[i].missing && window.Worktree ? `<button data-a="worktree">${esc(t('shortcutsUi.menu.worktree'))}</button>` : '';
+    m.innerHTML = `<div class="t">${esc(SLOTS[i].display || SLOTS[i].dir)}${SLOTS[i].missing ? esc(t('shortcutsUi.menu.missing')) : ''}</div>${wt}<button data-a="change">${esc(t('shortcutsUi.menu.change'))}</button><button data-a="remove">${esc(t('shortcutsUi.menu.remove', { n: i + 1 }))}</button>`;
     m.addEventListener('click', async (e) => {
       e.stopPropagation();
       const a = e.target.dataset.a;

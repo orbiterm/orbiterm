@@ -363,12 +363,12 @@ function createLedger({ file, costOf, shortModel, parseISO, withoutImages, seekT
         let model = '', most = -Infinity;
         for (const [k, v] of p.byModel) if (v > most) [model, most] = [k, v];
         return {
-          id: p.root, label: p.root ? names.get(p.root) || projectLabel(p.root) : 'unknown folder', path: tildify(p.root),
+          id: p.root, label: p.root ? names.get(p.root) || projectLabel(p.root) : require('./i18n').t('engine.ledger.unknownFolder'), path: tildify(p.root),
           cost: round(p.cost), share: total > 0 ? p.cost / total : 0, model, series: p.series.map(round),
         };
       });
       if (rest) {
-        list.push({ id: '*', label: 'other', path: '', cost: round(rest.cost), share: total > 0 ? rest.cost / total : 0, model: '', series: rest.series.map(round) });
+        list.push({ id: '*', label: require('./i18n').t('engine.ledger.other'), path: '', cost: round(rest.cost), share: total > 0 ? rest.cost / total : 0, model: '', series: rest.series.map(round) });
       }
       // Every model's total over the span, the costliest first (one without a list price costs 0 and says so).
       const models = [...byModel.entries()]

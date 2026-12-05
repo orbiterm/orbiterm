@@ -13,6 +13,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { t } = require('./i18n');
 const { aiTool } = require('./runaways');
 
 const GiB = 2 ** 30, MiB = 2 ** 20, H = 3600e3;
@@ -107,27 +108,27 @@ function describe(procs) {
   if (names.some((n) => n.startsWith('next-server')) || any((l) => l.includes('next-server (v'))
     || lines.some((l, i) => l.includes('next/dist/bin/next') && hasToken(i, new Set(['dev'])))
     || any((l) => l.includes('next-render-worker'))) {
-    return { ...d, name: 'Next.js dev server', kind: 'server' };
+    return { ...d, name: t('cleanupNative.name.devServer', { name: 'Next.js' }), kind: 'server' };
   }
   if (any((l) => l.includes('vitest'))) {
     const workers = count('vitest/dist/workers/forks.js');
     let name = 'Vitest';
-    if (workers > 1) name += `, ${workers} workers`;
+    if (workers > 1) name = t('cleanupNative.name.workers', { name, count: workers });
     const running = lines.some((l, i) => l.includes('vitest') && hasToken(i, new Set(['run', '--run'])));
-    return { ...d, name: running ? name : `${name}, watching`, kind: 'test', watching: !running };
+    return { ...d, name: running ? name : t('cleanupNative.name.watching', { name }), kind: 'test', watching: !running };
   }
   if (any((l) => l.includes('jest-worker/build/workers/processchild.js') || /(^|[/ ])jest([ .]|$)/.test(l))) {
     const workers = count('jest-worker/build/workers/processchild.js');
     let name = 'Jest';
-    if (workers > 1) name += `, ${workers} workers`;
+    if (workers > 1) name = t('cleanupNative.name.workers', { name, count: workers });
     const watching = lines.some((l, i) => hasToken(i, new Set(['--watch', '--watchall'])));
-    return { ...d, name: watching ? `${name}, watching` : name, kind: 'test', watching };
+    return { ...d, name: watching ? t('cleanupNative.name.watching', { name }) : name, kind: 'test', watching };
   }
   if (procs.some((p, i) => tokens[i].some((t) => tokenBase(t) === 'vite') || lines[i].includes('/vite/bin/vite.js'))) {
-    return { ...d, name: 'Vite dev server', kind: 'server' };
+    return { ...d, name: t('cleanupNative.name.devServer', { name: 'Vite' }), kind: 'server' };
   }
   if (any((l) => l.includes('webpack serve') || l.includes('webpack-dev-server')) || lines.some((l, i) => l.includes('webpack') && hasToken(i, new Set(['serve'])))) {
-    return { ...d, name: 'webpack dev server', kind: 'server' };
+    return { ...d, name: t('cleanupNative.name.devServer', { name: 'webpack' }), kind: 'server' };
   }
   if (any((l) => l.includes('storybook'))) return { ...d, name: 'Storybook', kind: 'server' };
   if (any((l) => l.includes('chrome-headless-shell') || l.includes('google chrome for testing') || l.includes('ms-playwright/'))) {
@@ -141,7 +142,7 @@ function describe(procs) {
     return { ...d, name: 'docker compose', compose: true };
   }
   const servers = [['uvicorn', 'Uvicorn'], ['flask run', 'Flask'], ['manage.py runserver', 'Django'], ['rails s', 'Rails'], ['php artisan serve', 'Laravel']];
-  for (const [needle, label] of servers) if (any((l) => l.includes(needle))) return { ...d, name: `${label} server`, kind: 'server' };
+  for (const [needle, label] of servers) if (any((l) => l.includes(needle))) return { ...d, name: t('cleanupNative.name.server', { name: label }), kind: 'server' };
   // Otherwise the first process that isn't only a wrapper: a node script by its file name, else the program.
   for (let i = 0; i < procs.length; i++) {
     const n = names[i];
@@ -167,7 +168,7 @@ function describe(procs) {
     }
     return { ...d, name: procs[i].name };
   }
-  return { ...d, name: procs[0] && procs[0].name ? procs[0].name : 'A program' };
+  return { ...d, name: procs[0] && procs[0].name ? procs[0].name : t('cleanupNative.name.aProgram') };
 }
 
 /**
@@ -254,13 +255,13 @@ function worktreeOf(cwd) {
 function burning(cpuTime, cpu) {
   const dur = (s) => {
     const h = s / 3600;
-    if (h >= 48) return `${Math.round(h / 24)} days`;
-    if (h >= 24) return 'a day';
-    if (h >= 2) return `${Math.round(h)} hours`;
-    if (h >= 1) return 'an hour';
-    return `${Math.max(1, Math.round(s / 60))} minutes`;
+    if (h >= 48) return t('cleanupNative.duration.days', { count: Math.round(h / 24) });
+    if (h >= 24) return t('cleanupNative.duration.aDay');
+    if (h >= 2) return t('cleanupNative.duration.hours', { count: Math.round(h) });
+    if (h >= 1) return t('cleanupNative.duration.anHour');
+    return t('cleanupNative.duration.minutes', { count: Math.max(1, Math.round(s / 60)) });
   };
-  return cpuTime >= 3600 ? `Using a full CPU core for ${dur(cpuTime)}` : `Using ${Math.round(cpu)}% of a CPU core`;
+  return cpuTime >= 3600 ? t('cleanupNative.burn.fullCore', { duration: dur(cpuTime) }) : t('cleanupNative.burn.pct', { pct: Math.round(cpu) });
 }
 
 /** The time with the PC's offset, as the Mac's ISO8601DateFormatter writes the log's: 2026-11-21T22:14:03+03:00. */
@@ -467,8 +468,8 @@ function createCleanup({ runaways, engine, terminals, chatWindow, endTerminal, i
       const idle = status === 'idle' ? Math.max(0, now - Math.max(s.statusSince || 0, typed.get(r.id) || 0)) : 0;
       // Ending a chat ends its whole terminal (the window's End): never one that holds another chat, nor one Orbiterm
       // itself was started from (`npm start` in a chat's shell: the app is in that terminal's tree and would end with it).
-      const blocker = perRoot.get(idx) > 1 ? 'Another chat runs in its terminal'
-        : r.members.some((m) => self.has(m)) ? 'Orbiterm itself runs in its terminal' : null;
+      const blocker = perRoot.get(idx) > 1 ? t('cleanupNative.blocker.otherChat')
+        : r.members.some((m) => self.has(m)) ? t('cleanupNative.blocker.orbitermItself') : null;
       const win = chatWindow(r.id);
       const inFront = !!(win && !win.isDestroyed() && win.isFocused());
       const pre = status === 'idle' && idle >= idleMs && !inFront && !blocker;
@@ -503,8 +504,8 @@ function createCleanup({ runaways, engine, terminals, chatWindow, endTerminal, i
       const seen = cpuState(id, j.sub, tbl, now);
       let note = null;
       if (ownerChat) {
-        if (ownerChat.status === 'busy') note = `${ownerChat.aiName} is using it`;
-        else if (Math.abs(j.started - ownerChat.started) < 10_000 && j.bytes >= 300 * MiB) note = `${ownerChat.aiName} may need it`;
+        if (ownerChat.status === 'busy') note = t('cleanupNative.note.using', { ai: ownerChat.aiName });
+        else if (Math.abs(j.started - ownerChat.started) < 10_000 && j.bytes >= 300 * MiB) note = t('cleanupNative.note.mayNeed', { ai: ownerChat.aiName });
       }
       const quiet = Math.max(0, now - seen.quietSince);
       const pre = d.kind === 'test' && d.watching && quiet >= H && (!ownerChat || ownerChat.status !== 'busy') && !note;
@@ -518,7 +519,7 @@ function createCleanup({ runaways, engine, terminals, chatWindow, endTerminal, i
       else json.terminal = true;
       if (j.ports.length) json.ports = j.ports;
       if (note) json.note = note;
-      if (d.compose) json.extra = 'Its containers stop too';
+      if (d.compose) json.extra = t('cleanupNative.extra.containers');
       out.push({ id, pid: j.pid, started: j.started, bytes: j.bytes, pre, chat: ownerChat ? ownerChat.sid : null, loose: false, json });
     }
     for (const l of loose) {
@@ -535,12 +536,12 @@ function createCleanup({ runaways, engine, terminals, chatWindow, endTerminal, i
       if (leftItem) json.left = `left:${l.pid}:${leftItem.started}`;
       if (item && item.cpu > 0) {
         Object.assign(json, { kind: 'flame', name: p.name, burn: true, where: burning(item.cpuTime, item.cpu) });
-        json.folder = cwd ? (streamer.on ? streamer.project(cwd) : baseOf(cwd)) : 'no terminal';
+        json.folder = cwd ? (streamer.on ? streamer.project(cwd) : baseOf(cwd)) : t('cleanupNative.folder.noTerminal');
       } else {
         const d = describe(procsOf(l.sub));
-        Object.assign(json, { kind: d.kind, name: d.name, where: 'Left running after its terminal closed' });
-        json.folder = streamer.on ? streamer.project(cwd) : baseOf(cwd) || 'no terminal';
-        if (d.compose) json.extra = 'Its containers stop too';
+        Object.assign(json, { kind: d.kind, name: d.name, where: t('cleanupNative.where.left') });
+        json.folder = streamer.on ? streamer.project(cwd) : baseOf(cwd) || t('cleanupNative.folder.noTerminal');
+        if (d.compose) json.extra = t('cleanupNative.extra.containers');
       }
       const ports = [...new Set(l.sub.flatMap((pid) => runaways.ports(pid)))].sort((x, y) => x - y);
       if (ports.length) json.ports = ports;
@@ -725,7 +726,7 @@ function createCleanup({ runaways, engine, terminals, chatWindow, endTerminal, i
           log(['stop', 'program', `"${name}"`, `pid=${w.pid}`, 'refused', 'its tree holds what Orbiterm never stops']);
         } else {
           bad++;
-          step(w.id, 'program', 'bad', { text: `${name} didn't stop. Try again in a moment.` });
+          step(w.id, 'program', 'bad', { text: t('cleanupNative.step.stopFail', { name }) });
           log(['stop', 'program', `"${name}"`, `pid=${w.pid} started=${(w.started / 1000).toFixed(3)}`, argv0 ? `argv0=${argv0}` : '', 'fail', 'still running']);
         }
       }
@@ -745,40 +746,40 @@ function createCleanup({ runaways, engine, terminals, chatWindow, endTerminal, i
         }
         const b = engine.live().find((s) => s.sessionId === sid);
         if (!b || (b.status === 'busy' || b.status === 'waiting') || b.pid !== row.pid) {
-          step(sid, 'chat', 'skip', { text: `${shown} started working, so it was left alone.` });
+          step(sid, 'chat', 'skip', { text: t('cleanupNative.step.startedWorking', { title: shown }) });
           log(['end', 'chat', row.ai, `"${row.title}"`, `sid=${sid}`, 'skipped', 'not idle any more']);
           continue;
         }
         if (row.json.blocker) {
-          step(sid, 'chat', 'skip', { text: `${shown} was left alone: ${String(row.json.blocker).toLowerCase()}.` });
+          step(sid, 'chat', 'skip', { text: t('cleanupNative.step.leftAlone', { title: shown, why: String(row.json.blocker).toLocaleLowerCase(require('./i18n').locale()) }) });
           log(['end', 'chat', row.ai, `"${row.title}"`, `sid=${sid}`, 'skipped', 'would end more than listed']);
           continue;
         }
-        const t = terminals.list().find((x) => x.id === row.tab);
-        const root = t && runaways.table().get(t.pid);
-        if (!t || !root || !chatWindow(row.tab) || !parents(row.pid).includes(t.pid)) {
+        const term = terminals.list().find((x) => x.id === row.tab);
+        const root = term && runaways.table().get(term.pid);
+        if (!term || !root || !chatWindow(row.tab) || !parents(row.pid).includes(term.pid)) {
           bad++;
-          step(sid, 'chat', 'bad', { text: `${row.aiName} didn't stop. Try again in a moment.` });
+          step(sid, 'chat', 'bad', { text: t('cleanupNative.step.stopFail', { name: row.aiName }) });
           log(['end', 'chat', row.ai, `"${row.title}"`, `sid=${sid}`, 'fail', 'no window to end it']);
           continue;
         }
         // Orbiterm itself in that terminal's tree, as of the reading just taken (started from its shell since the list was
         // made): ending the terminal would end the app. Never.
         const self = new Set(ownPids());
-        if (subtree(t.pid).some((m) => self.has(m))) {
-          step(sid, 'chat', 'skip', { text: `${shown} was left alone: Orbiterm itself runs in its terminal.` });
+        if (subtree(term.pid).some((m) => self.has(m))) {
+          step(sid, 'chat', 'skip', { text: t('cleanupNative.step.leftAlone', { title: shown, why: t('cleanupNative.blocker.orbitermItself').toLocaleLowerCase(require('./i18n').locale()) }) });
           log(['end', 'chat', row.ai, `"${row.title}"`, `sid=${sid}`, 'refused', 'Orbiterm itself runs in its terminal']);
           continue;
         }
-        const bytes = treeBytes(t.pid);
+        const bytes = treeBytes(term.pid);
         step(sid, 'chat', 'now');
         // Its window's env view may hold changes not saved: it asks first (main.js), and Cancel leaves the chat be.
         if (!(await endTerminal(row.tab))) {
-          step(sid, 'chat', 'skip', { text: `${shown} was left alone: its env file has changes not saved.` });
+          step(sid, 'chat', 'skip', { text: t('cleanupNative.step.leftAlone', { title: shown, why: t('cleanupNative.blocker.envUnsaved') }) });
           log(['end', 'chat', row.ai, `"${row.title}"`, `sid=${sid}`, 'skipped', 'env changes not saved']);
           continue;
         }
-        ending.push({ row, bytes, root: t.pid, rootStarted: root.started });
+        ending.push({ row, bytes, root: term.pid, rootStarted: root.started });
       }
       let pending = ending;
       for (const until = Date.now() + 8000; pending.length && Date.now() < until;) {
@@ -795,7 +796,7 @@ function createCleanup({ runaways, engine, terminals, chatWindow, endTerminal, i
       }
       for (const p of pending) {
         bad++;
-        step(p.row.sid, 'chat', 'bad', { text: `${p.row.aiName} didn't stop. Try again in a moment.` });
+        step(p.row.sid, 'chat', 'bad', { text: t('cleanupNative.step.stopFail', { name: p.row.aiName }) });
         log(['end', 'chat', p.row.ai, `"${p.row.title}"`, `sid=${p.row.sid}`, `pid=${p.row.pid}`, 'fail', 'still running after 8s']);
       }
       // Worktrees: none are listed on Windows, so none are touched.

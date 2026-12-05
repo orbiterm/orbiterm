@@ -1,0 +1,17 @@
+{
+  "ai.write.title": "AI notlarını okuyup düzenleyebilsin mi?",
+  "ai.write.text": "Orbiterm terminallerindeki AI (Claude Code, Codex, Antigravity, Cursor) ve bağlarsan Claude Desktop tüm notlarını okuyabilir, onlara ekleme yapabilir, onları değiştirebilir, yeni not açabilir, notları ekranında sabitleyebilir ya da açabilir. Paylaşılan bir notu sahibinin AI'sı okur; başkalarının AI'sı ancak sahibi izin verirse okur. Okunanlar, AI'ın sağlayıcısına gider. Parolalar ve anahtarlar önce gizlenir ama notun geri kalanı gönderilir. Her değişiklik notta Geri Al düğmesiyle görünür. Bunu istediğin an kapatabilirsin.",
+  "ai.write.ok": "Okumaya ve düzenlemeye izin ver",
+  "ai.read.title": "AI notlarını okuyabilsin mi?",
+  "ai.read.text": "Orbiterm terminallerindeki AI (Claude Code, Codex, Antigravity, Cursor) ve bağlarsan Claude Desktop tüm notlarını okuyabilir ama hiçbirini değiştiremez. Paylaşılan bir notu sahibinin AI'sı okur; başkalarının AI'sı ancak sahibi izin verirse okur. Okunanlar, AI'ın sağlayıcısına gider. Parolalar ve anahtarlar önce gizlenir ama notun geri kalanı gönderilir. Bir notu göz simgesiyle AI'dan gizleyebilirsin. Bunu istediğin an kapatabilirsin.",
+  "ai.read.ok": "Okumaya izin ver",
+  "title": "Not",
+  "confirm.default": "Emin misin?",
+  "confirm.ok": "Tamam",
+  "err.keyMissing": "notların anahtarı eksik",
+  "err.keyFile": "notların anahtarı okunamadı ya da kaydedilemedi",
+  "err.notANote": "{name} bir not değil",
+  "err.badRequest": "geçersiz istek",
+  "err.keyProtect": "Windows şu an notların anahtarını koruyamıyor",
+  "err.keyDamaged": "notların anahtarı hasarlı"
+}

@@ -188,9 +188,9 @@ final class EnvModel: ObservableObject {
     @discardableResult
     func save(force: Bool = false) -> Bool {
         guard let rel = openRel else { return false }
-        if locked { say(.error("This file is hard-linked; open it from its own folder to edit.")); return false }
+        if locked { say(.error(L("env.err.hardLinked"))); return false }
         if let bad = cleaned.first(where: { $0.kind == .pair && !EnvFiles.validKey($0.key) }) {
-            say(.error(bad.key.isEmpty ? "A variable has no name." : "“\(bad.key)” isn’t a valid name (letters, digits, _ and .)."))
+            say(.error(bad.key.isEmpty ? L("env.err.noName") : L("env.err.badName", ["key": bad.key])))
             return false
         }
         do {
@@ -214,14 +214,14 @@ final class EnvModel: ObservableObject {
         fetch(rel, then: { [weak self] c, lines in
             self?.load(c, lines, rel: rel)
             self?.say(.reloaded)
-        }, failed: { [weak self] _ in self?.say(.error("The file can’t be read any more.")) })
+        }, failed: { [weak self] _ in self?.say(.error(L("env.err.unreadable"))) })
     }
 
     /// Looks at the file's date: a change on disk (Claude, an editor) reloads at once when nothing here is changed, else asks.
     func poll() {
         guard phase == .editor, let rel = openRel else { return }
         guard let now = EnvFiles.modified(rel, in: root) else {
-            if notice != .error("The file is gone.") { say(.error("The file is gone.")) }
+            if notice != .error(L("env.err.gone")) { say(.error(L("env.err.gone"))) }
             return
         }
         guard abs(now - base) > 0.0005 else { return }
@@ -241,13 +241,13 @@ final class EnvModel: ObservableObject {
 
     private static func words(_ e: Error) -> String {
         switch e as? EnvFiles.Failure {
-        case .notAllowed: return "This file isn’t one the env view may open."
-        case .notText: return "It isn’t a text file."
-        case .tooBig: return "It’s over 1 MB."
-        case .readOnly: return "This file is read-only."
-        case .hardLinked: return "This file is hard-linked; open it from its own folder to edit."
-        case .conflict: return "It changed on disk."
-        default: return "The file couldn’t be read or written."
+        case .notAllowed: return L("env.err.notAllowed")
+        case .notText: return L("env.err.notText")
+        case .tooBig: return L("env.err.tooBig")
+        case .readOnly: return L("env.err.readOnly")
+        case .hardLinked: return L("env.err.hardLinked")
+        case .conflict: return L("env.err.conflict")
+        default: return L("env.err.failed")
         }
     }
 
@@ -265,7 +265,7 @@ final class EnvModel: ObservableObject {
         copiedWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
         if let w = NSApp.keyWindow {
-            NSAccessibility.post(element: w, notification: .announcementRequested, userInfo: [.announcement: "Copied", .priority: NSAccessibilityPriorityLevel.low.rawValue])
+            NSAccessibility.post(element: w, notification: .announcementRequested, userInfo: [.announcement: L("common.copied"), .priority: NSAccessibilityPriorityLevel.low.rawValue])
         }
     }
 
@@ -300,7 +300,7 @@ struct EnvPanel: View {
             strip(hex: hex)
             Divider().overlay(Theme.cLineSoft)
             switch model.phase {
-            case .scanning: centered("Looking for env files…", symbol: "magnifyingglass")
+            case .scanning: centered(L("env.scanning"), symbol: "magnifyingglass")
             case .empty: empty
             case .picker: picker
             case .editor: editor
@@ -329,44 +329,44 @@ struct EnvPanel: View {
     private func strip(hex: UInt32) -> some View {
         HStack(spacing: 10) {
             Button(action: { model.onLeave() }) {
-                Label("Terminal", systemImage: "chevron.left").labelStyle(.titleAndIcon)
+                Label(L("env.strip.terminal"), systemImage: "chevron.left").labelStyle(.titleAndIcon)
             }
             .buttonStyle(StripButton())
-            .help("Back to the terminal (Esc, ⌘W, ⇧⌘E)")
+            .help(L("env.strip.back.help"))
             if model.phase == .editor, model.hasList {
                 Button(action: { model.onBack() }) {
-                    Label("Files", systemImage: "list.bullet")
+                    Label(L("env.strip.files"), systemImage: "list.bullet")
                 }
                 .buttonStyle(StripButton())
-                .help("All env files in this folder")
+                .help(L("env.strip.files.help"))
             }
             Text(title).foregroundColor(Theme.cHi).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-            if model.dirty { Circle().fill(Theme.cAmber).frame(width: 7, height: 7).help("Unsaved changes") }
+            if model.dirty { Circle().fill(Theme.cAmber).frame(width: 7, height: 7).help(L("env.unsaved")) }
             Spacer(minLength: 6)
             if hud.streamer {
-                Label("Values hidden", systemImage: "eye.slash").foregroundColor(Theme.cDim)
-                    .help("Streamer and party mode hide every value.")
+                Label(L("env.hidden"), systemImage: "eye.slash").foregroundColor(Theme.cDim)
+                    .help(L("env.hidden.help"))
             }
             if model.phase == .editor {
                 if !hud.streamer {
                     Button(action: { model.revealAll.toggle(); if !model.revealAll { model.revealed = [] } }) {
-                        Label(model.revealAll ? "Hide all" : "Show all", systemImage: model.revealAll ? "eye.slash" : "eye")
+                        Label(model.revealAll ? L("env.hideAll") : L("env.showAll"), systemImage: model.revealAll ? "eye.slash" : "eye")
                     }
                     .buttonStyle(StripButton(active: model.revealAll))
-                    .help(model.revealAll ? "Hide every value again" : "Show every value")
-                    .accessibilityLabel(model.revealAll ? "Hide all values" : "Show all values")
+                    .help(model.revealAll ? L("env.hideAll.help") : L("env.showAll.help"))
+                    .accessibilityLabel(model.revealAll ? L("env.hideAll.a11y") : L("env.showAll.a11y"))
                 }
-                Button(action: { model.copyAll() }) { Label("Copy all", systemImage: "doc.on.doc") }
+                Button(action: { model.copyAll() }) { Label(L("env.copyAll"), systemImage: "doc.on.doc") }
                     .buttonStyle(StripButton())
-                    .help("Copy the whole file with every value, even the hidden ones, to send to a teammate")
-                    .accessibilityLabel("Copy all")
+                    .help(L("env.copyAll.help"))
+                    .accessibilityLabel(L("env.copyAll"))
                 Button(action: { model.save() }) {
-                    Label("Save", systemImage: "square.and.arrow.down")
+                    Label(L("common.save"), systemImage: "square.and.arrow.down")
                 }
                 .buttonStyle(StripButton(active: model.dirty))
                 .disabled(!model.dirty || model.locked)
-                .help("Save (⌘S)")
-                .accessibilityLabel("Save")
+                .help(L("env.save.help.mac"))
+                .accessibilityLabel(L("common.save"))
             }
         }
         .padding(.horizontal, 10)
@@ -379,8 +379,8 @@ struct EnvPanel: View {
         switch model.phase {
         case .editor:
             guard let rel = model.openRel else { return "env" }
-            return "env · " + path(rel)
-        default: return "env · " + folder
+            return L("env.title", ["path": path(rel)])
+        default: return L("env.title", ["path": folder])
         }
     }
 
@@ -404,8 +404,8 @@ struct EnvPanel: View {
     }
 
     private var empty: some View {
-        centered("No env files here", symbol: "doc.badge.gearshape",
-                 detail: "Looked in this folder and the ones in it for .env, .env.*, *.env and .envrc.\nIt skips hidden and build folders (node_modules, dist, Pods…).")
+        centered(L("env.empty.title"), symbol: "doc.badge.gearshape",
+                 detail: L("env.empty.detail"))
     }
 
     // MARK: the list, for more than one file
@@ -415,16 +415,16 @@ struct EnvPanel: View {
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundColor(Theme.cDim)
-                Text(model.query.isEmpty ? "Type to filter \(model.files.count) files" : model.query)
+                Text(model.query.isEmpty ? L("env.filter.placeholder", ["count": model.files.count]) : model.query)
                     .foregroundColor(model.query.isEmpty ? Theme.cDim2 : Theme.cHi)
                 Spacer()
-                Text("↑↓ choose · ↩ open · esc back").foregroundColor(Theme.cDim2).font(.mono(10))
+                Text(L("env.picker.hint")).foregroundColor(Theme.cDim2).font(.mono(10))
             }
             .padding(.horizontal, 14)
             .frame(height: 34)
             Divider().overlay(Theme.cLineSoft)
             if list.isEmpty {
-                centered("No file matches “\(model.query)”", symbol: "magnifyingglass")
+                centered(L("env.noMatch", ["query": model.query]), symbol: "magnifyingglass")
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -436,7 +436,7 @@ struct EnvPanel: View {
                                 pickerRow(f, selected: i == model.selection).id(i)
                             }
                             if model.truncated {
-                                Text("Deeper folders, or files past the first \(EnvFiles.maxFiles), aren’t listed.")
+                                Text(L("env.truncated", ["max": EnvFiles.maxFiles]))
                                     .foregroundColor(Theme.cDim2).font(.mono(10)).padding(14)
                             }
                         }
@@ -452,7 +452,7 @@ struct EnvPanel: View {
         let name = folder.isEmpty ? (hud.streamer ? Streamer.folder(model.root) : (model.root as NSString).lastPathComponent) : path(folder + "/x").dropLast(2).description
         return HStack(spacing: 6) {
             Image(systemName: "folder").foregroundColor(Theme.cAmber)
-            Text(folder.isEmpty ? "\(name)  (this folder)" : name).foregroundColor(Theme.cAmber).fontWeight(.semibold)
+            Text(folder.isEmpty ? L("env.group.thisFolder", ["name": name]) : name).foregroundColor(Theme.cAmber).fontWeight(.semibold)
             Text("\(count)").foregroundColor(Theme.cDim2)
         }
         .font(.mono(10.5))
@@ -466,10 +466,10 @@ struct EnvPanel: View {
                 Image(systemName: f.kind == .template ? "doc.badge.ellipsis" : f.kind == .envrc ? "terminal" : "doc.text")
                     .foregroundColor(f.kind == .template ? Theme.cDim : Theme.cAccent).frame(width: 16)
                 Text(f.name).foregroundColor(f.kind == .template ? Theme.cDim : Theme.cHi).fontWeight(.semibold)
-                if f.kind == .template { badge("template") } else if f.kind == .envrc { badge("direnv") }
-                if f.hardLinked { badge("hard link · read only") }
+                if f.kind == .template { badge(L("env.badge.template")) } else if f.kind == .envrc { badge("direnv") }
+                if f.hardLinked { badge(L("env.badge.hardLink")) }
                 Spacer()
-                Text(f.keys == 1 ? "1 variable" : "\(f.keys) variables").foregroundColor(Theme.cDim)
+                Text(L("env.variables", ["count": f.keys])).foregroundColor(Theme.cDim)
                 Text(Self.ago(f.mtime)).foregroundColor(Theme.cDim2).frame(width: 74, alignment: .trailing)
             }
             .padding(.horizontal, 14)
@@ -479,7 +479,7 @@ struct EnvPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(f.name), \(f.kind == .template ? "template, " : "")\(f.keys) variables")
+        .accessibilityLabel(L(f.kind == .template ? "env.file.a11y.template" : "env.file.a11y", ["name": f.name, "count": f.keys]))
     }
 
     private func badge(_ s: String) -> some View {
@@ -491,6 +491,7 @@ struct EnvPanel: View {
     static func ago(_ t: Double) -> String {
         let f = RelativeDateTimeFormatter()
         f.unitsStyle = .abbreviated
+        f.locale = I18n.locale
         return f.localizedString(for: Date(timeIntervalSince1970: t), relativeTo: Date())
     }
 
@@ -503,7 +504,7 @@ struct EnvPanel: View {
             if big {
                 HStack(spacing: 8) {
                     Image(systemName: "line.3.horizontal.decrease").foregroundColor(Theme.cDim)
-                    TextField("Filter by name", text: $model.filter).textFieldStyle(.plain).foregroundColor(Theme.cHi)
+                    TextField(L("env.filterName"), text: $model.filter).textFieldStyle(.plain).foregroundColor(Theme.cHi)
                 }
                 .padding(.horizontal, 14).frame(height: 28)
                 Divider().overlay(Theme.cLineSoft)
@@ -520,7 +521,7 @@ struct EnvPanel: View {
                             let id = model.addVariable()
                             DispatchQueue.main.async { focus = .key(id); proxy.scrollTo(id) }
                         }) {
-                            Label("Add variable", systemImage: "plus")
+                            Label(L("env.addVariable"), systemImage: "plus")
                         }
                         .buttonStyle(StripButton())
                         .disabled(model.locked)
@@ -540,7 +541,7 @@ struct EnvPanel: View {
     private var lockedBanner: some View {
         HStack(spacing: 10) {
             Image(systemName: "link").foregroundColor(Theme.cAmber)
-            Text("This file is hard-linked; open it from its own folder to edit. You can still copy from it.").foregroundColor(Theme.cText)
+            Text(L("env.locked.banner")).foregroundColor(Theme.cText)
             Spacer()
         }
         .font(.mono(10.5))
@@ -551,10 +552,10 @@ struct EnvPanel: View {
     private var changedBanner: some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundColor(Theme.cAmber)
-            Text("This file changed on disk while you were editing.").foregroundColor(Theme.cText)
+            Text(L("env.changed.banner")).foregroundColor(Theme.cText)
             Spacer()
-            Button("Load from disk") { model.reload() }.buttonStyle(StripButton())
-            Button("Keep mine and overwrite") { model.save(force: true) }.buttonStyle(StripButton(active: true))
+            Button(L("env.loadDisk")) { model.reload() }.buttonStyle(StripButton())
+            Button(L("env.keepMine")) { model.save(force: true) }.buttonStyle(StripButton(active: true))
         }
         .font(.mono(10.5))
         .padding(.horizontal, 14).frame(height: 34)
@@ -584,8 +585,8 @@ struct EnvPanel: View {
                             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(l.kind == .comment ? "Hidden comment" : "Hidden line")
-                    .help(hud.streamer ? "Hidden in streamer and party mode" : "Click to show and edit")
+                    .accessibilityLabel(l.kind == .comment ? L("env.hiddenComment") : L("env.hiddenLine"))
+                    .help(hud.streamer ? L("env.hiddenStreamer") : L("env.clickShowEdit"))
                 }
             }
             .foregroundColor(l.kind == .comment ? Theme.cDim : Theme.cText.opacity(0.8))
@@ -605,9 +606,9 @@ struct EnvPanel: View {
                     .frame(width: 20, height: 22)
             }
             .buttonStyle(.plain)
-            .help(l.enabled ? "On. Click to comment it out (# KEY=value)." : "Off (commented out). Click to turn it on.")
+            .help(l.enabled ? L("env.on.help") : L("env.off.help"))
             .disabled(hud.streamer || model.locked)
-            TextField("NAME", text: Binding(get: { l.key }, set: { v in model.change(l.id) { $0.key = v } }))
+            TextField(L("env.name.placeholder"), text: Binding(get: { l.key }, set: { v in model.change(l.id) { $0.key = v } }))
                 .textFieldStyle(.plain).disableAutocorrection(true)
                 .focused($focus, equals: .key(l.id)).disabled(model.locked)
                 .foregroundColor(invalid ? Theme.cRed : Theme.cHi).fontWeight(.semibold)
@@ -615,53 +616,53 @@ struct EnvPanel: View {
             Text("=").foregroundColor(Theme.cDim2).frame(height: 22)
             valueField(l, reveal: reveal)
             HStack(spacing: 2) {
-                if duplicate { Image(systemName: "exclamationmark.triangle").foregroundColor(Theme.cAmber).help("This name is set twice in the file.").frame(width: 20, height: 22) }
+                if duplicate { Image(systemName: "exclamationmark.triangle").foregroundColor(Theme.cAmber).help(L("env.duplicate")).frame(width: 20, height: 22) }
                 Button(action: { model.copy(l.value, id: l.id) }) {
                     Image(systemName: model.copied == l.id ? "checkmark" : "doc.on.doc")
                         .foregroundColor(model.copied == l.id ? Theme.cGreen : Theme.cDim).frame(width: 24, height: 22)
                 }
-                .buttonStyle(.plain).help("Copy the value").accessibilityLabel("Copy value of \(l.key)")
+                .buttonStyle(.plain).help(L("env.copyValue.help")).accessibilityLabel(L("env.copyValue.a11y", ["key": l.key]))
                 if !hud.streamer {
                     Button(action: {
                         if model.revealed.contains(l.id) { model.revealed.remove(l.id) } else { model.revealed.insert(l.id) }
                     }) {
                         Image(systemName: reveal ? "eye.slash" : "eye").foregroundColor(Theme.cDim).frame(width: 24, height: 22)
                     }
-                    .buttonStyle(.plain).help(reveal ? "Hide the value" : "Show the value")
-                    .accessibilityLabel(reveal ? "Hide value of \(l.key)" : "Show value of \(l.key)")
+                    .buttonStyle(.plain).help(reveal ? L("env.hideValue.help") : L("env.showValue.help"))
+                    .accessibilityLabel(reveal ? L("env.hideValue.a11y", ["key": l.key]) : L("env.showValue.a11y", ["key": l.key]))
                 }
                 Menu {
-                    Button("Copy value") { model.copy(l.value, id: l.id) }
-                    Button("Copy KEY=value") { model.copy(l.key + "=" + l.value, id: l.id) }
-                    Button("Copy name") { model.copy(l.key, id: nil) }
+                    Button(L("env.menu.copyValue")) { model.copy(l.value, id: l.id) }
+                    Button(L("env.menu.copyLine")) { model.copy(l.key + "=" + l.value, id: l.id) }
+                    Button(L("env.menu.copyName")) { model.copy(l.key, id: nil) }
                     Divider()
-                    Button("Copy all") { model.copyAll() }
-                    Button("Copy as KEY=value") { model.copyAll() }
+                    Button(L("env.menu.copyAll")) { model.copyAll() }
+                    Button(L("env.menu.copyPair")) { model.copyAll() }
                     Divider()
-                    Button("Delete", role: .destructive) { model.delete(l.id) }.disabled(hud.streamer || model.locked)
+                    Button(L("env.menu.delete"), role: .destructive) { model.delete(l.id) }.disabled(hud.streamer || model.locked)
                 } label: {
                     Image(systemName: "ellipsis").foregroundColor(Theme.cDim)
                         .frame(width: 24, height: 22, alignment: .center).contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .frame(width: 24, height: 22, alignment: .center)
-                .help("More: copy, copy all, delete").accessibilityLabel("More for \(l.key)")
+                .help(L("env.more.help")).accessibilityLabel(L("env.more.a11y", ["key": l.key]))
             }
         }
         .opacity(l.enabled ? 1 : 0.55)
         .padding(.horizontal, 14).padding(.vertical, 2)
         .contextMenu {
-            Button("Copy value") { model.copy(l.value, id: l.id) }
-            Button("Copy KEY=value") { model.copy(l.key + "=" + l.value, id: l.id) }
-            Button("Copy name") { model.copy(l.key, id: nil) }
-            Button("Copy all") { model.copyAll() }
+            Button(L("env.menu.copyValue")) { model.copy(l.value, id: l.id) }
+            Button(L("env.menu.copyLine")) { model.copy(l.key + "=" + l.value, id: l.id) }
+            Button(L("env.menu.copyName")) { model.copy(l.key, id: nil) }
+            Button(L("env.menu.copyAll")) { model.copyAll() }
         }
     }
 
     @ViewBuilder
     private func valueField(_ l: EnvFiles.Line, reveal: Bool) -> some View {
         if reveal {
-            TextField("value", text: Binding(get: { l.value }, set: { v in model.change(l.id) { $0.value = v } }), axis: .vertical)
+            TextField(L("env.value.placeholder"), text: Binding(get: { l.value }, set: { v in model.change(l.id) { $0.value = v } }), axis: .vertical)
                 .textFieldStyle(.plain).disableAutocorrection(true).lineLimit(1...8)
                 .focused($focus, equals: .value(l.id)).disabled(model.locked)
                 .foregroundColor(Theme.cText)
@@ -673,15 +674,15 @@ struct EnvPanel: View {
                 model.revealed.insert(l.id)
                 DispatchQueue.main.async { focus = .value(l.id) }
             }) {
-                Text(l.value.isEmpty ? "empty" : "••••••••••")
+                Text(l.value.isEmpty ? L("env.empty.value") : "••••••••••")
                     .foregroundColor(l.value.isEmpty ? Theme.cDim2 : Theme.cDim)
                     .italic(l.value.isEmpty)
                     .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Hidden value of \(l.key)")
-            .help(hud.streamer ? "Hidden in streamer and party mode" : "Click to show and edit")
+            .accessibilityLabel(L("env.hiddenValue.a11y", ["key": l.key]))
+            .help(hud.streamer ? L("env.hiddenStreamer") : L("env.clickShowEdit"))
         }
     }
 
@@ -690,14 +691,14 @@ struct EnvPanel: View {
     private var status: some View {
         HStack(spacing: 10) {
             let n = model.lines.filter { $0.kind == .pair && $0.enabled }.count
-            Text("\(n) variable\(n == 1 ? "" : "s")").foregroundColor(Theme.cDim)
+            Text(L("env.variables", ["count": n])).foregroundColor(Theme.cDim)
             Spacer()
             switch model.notice {
-            case .saved?: Label("Saved", systemImage: "checkmark").foregroundColor(Theme.cGreen)
-            case .copiedAll(let n)?: Label("Copied \(n) variable\(n == 1 ? "" : "s")", systemImage: "checkmark").foregroundColor(Theme.cGreen)
-            case .reloaded?: Label("Reloaded: the file changed on disk", systemImage: "arrow.clockwise").foregroundColor(Theme.cCyan)
+            case .saved?: Label(L("env.status.saved"), systemImage: "checkmark").foregroundColor(Theme.cGreen)
+            case .copiedAll(let n)?: Label(L("env.status.copied", ["count": n]), systemImage: "checkmark").foregroundColor(Theme.cGreen)
+            case .reloaded?: Label(L("env.status.reloaded"), systemImage: "arrow.clockwise").foregroundColor(Theme.cCyan)
             case .error(let m)?: Label(m, systemImage: "exclamationmark.circle").foregroundColor(Theme.cRed)
-            default: Text("⌘S save · esc back").foregroundColor(Theme.cDim2)
+            default: Text(L("env.status.hint")).foregroundColor(Theme.cDim2)
             }
         }
         .font(.mono(10))

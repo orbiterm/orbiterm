@@ -1267,7 +1267,7 @@ function createMcp(deps) {
       return;
     }
     const typing = mode === 'write';
-    const text = typing ? 'Claude can see your sessions and type prompts' : 'Claude can see your sessions';
+    const text = require('./i18n').t(typing ? 'system.mcp.tray.type' : 'system.mcp.tray.see');
     const k = typing ? 'on' : 'off';
     try {
       if (!icons[k]) icons[k] = nativeImage.createFromBitmap(trayBitmap(typing), { width: 32, height: 32, scaleFactor: 2 });
@@ -1281,7 +1281,7 @@ function createMcp(deps) {
       tray.setContextMenu(Menu.buildFromTemplate([
         { label: text, enabled: false },
         { type: 'separator' },
-        { label: 'Turn off', click: () => setMode('off') },
+        { label: require('./i18n').t('system.mcp.tray.off'), click: () => setMode('off') },
       ]));
     } catch (e) {
       console.error('mcp: no tray icon:', e.message);
@@ -1489,14 +1489,13 @@ function createMcp(deps) {
     if (asking || uptime() - lastAsk < 10) return false;
     asking = true;
     try {
+      const tr = require('./i18n').t;
       const write = want === 'write';
       const opts = {
         type: write ? 'warning' : 'info',
-        message: write ? 'Let Claude type into your AI sessions?' : 'Let Claude see your AI sessions?',
-        detail: write
-          ? "Claude will be able to send prompts to the Claude Code, Codex, Antigravity and Cursor sessions running in Orbiterm, and see what they print. It can't type into a plain terminal or a session started with permissions bypassed, and it can't answer approvals. Secrets are masked before anything leaves Orbiterm. You can turn this off at any time from its icon in the system tray."
-          : "Claude will be able to list the Claude Code, Codex, Antigravity and Cursor sessions running in Orbiterm and read their latest replies. It can't type anything. Secrets are masked before anything leaves Orbiterm. You can turn this off at any time from its icon in the system tray.",
-        buttons: ['Cancel', write ? 'Allow typing' : 'Allow'],
+        message: tr(write ? 'system.mcp.ask.write.title' : 'system.mcp.ask.watch.title'),
+        detail: tr(write ? 'system.mcp.ask.write.body.win' : 'system.mcp.ask.watch.body.win'),
+        buttons: [tr('common.cancel'), tr(write ? 'system.mcp.ask.allowTyping' : 'system.mcp.ask.allow')],
         // Cancel is the one Enter and Esc press.
         defaultId: 0, cancelId: 0, noLink: true,
       };

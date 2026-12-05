@@ -374,3 +374,5 @@
 @media (prefers-reduced-motion: reduce) {
   .bld-yours, .bld-scrim, .bld-sheet, .bld-reward, .bld-col.flash { animation: none; }
 }
+
+/* "Translated automatically · Show original": one muted line under admin-written text */

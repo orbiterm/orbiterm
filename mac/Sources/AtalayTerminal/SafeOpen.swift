@@ -39,10 +39,10 @@ enum SafeOpen {
     private static func ask(_ url: URL) {
         guard let app = NSWorkspace.shared.urlForApplication(toOpen: url) else { return }
         let alert = NSAlert()
-        alert.messageText = "Open this link in \(FileManager.default.displayName(atPath: app.path))?"
+        alert.messageText = L("system.safeopen.title", ["app": FileManager.default.displayName(atPath: app.path)])
         alert.informativeText = url.absoluteString
-        alert.addButton(withTitle: "Open")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: L("common.open"))
+        alert.addButton(withTitle: L("common.cancel"))
         if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(url) }
     }
 }

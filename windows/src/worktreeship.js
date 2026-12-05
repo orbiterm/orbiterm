@@ -15,6 +15,7 @@
 // ask(sid, text) the MCP's safe way of typing a prompt ({ ok, text }); keyLabel() the Create PR shortcut as written.
 
 const fs = require('fs');
+const { t } = require('./i18n');
 
 const DAY = 86_400_000;
 const leaf = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || String(p || '');
@@ -173,18 +174,18 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
     const b = s.branch, base = fakeBranch(s.base);
     const f = (() => {
       switch (git.phase(s)) {
-        case 'gone': return { kind: 'delete', label: 'Delete worktree', icon: 'trash', tip: `The folder of ${b} is gone. Delete the worktree and its branch.`, enabled: true };
-        case 'merged': return { kind: 'delete', label: 'Delete worktree', icon: 'trash', tip: `${b} is merged. Delete its folder and branch.`, enabled: true };
+        case 'gone': return { kind: 'delete', label: t('wtship.face.delete'), icon: 'trash', tip: t('wtship.tip.gone', { branch: b }), enabled: true };
+        case 'merged': return { kind: 'delete', label: t('wtship.face.delete'), icon: 'trash', tip: t('wtship.tip.merged', { branch: b }), enabled: true };
         case 'pr': {
           const n = (s.pr && s.pr.number) || 0;
-          if (s.pr && s.pr.draft) return { kind: 'openpr', label: 'Open PR', icon: 'ext', tip: `PR #${n} is a draft. Mark it ready on GitHub first.`, enabled: true };
-          return { kind: 'prmerge', label: 'Merge PR', icon: 'merge', tip: `Merge PR #${n} on GitHub`, enabled: true };
+          if (s.pr && s.pr.draft) return { kind: 'openpr', label: t('wtship.face.openPr'), icon: 'ext', tip: t('wtship.tip.draft', { number: n }), enabled: true };
+          return { kind: 'prmerge', label: t('wtship.face.mergePr'), icon: 'merge', tip: t('wtship.tip.mergePr', { number: n }), enabled: true };
         }
         case 'work':
-          if (!s.remote) return { kind: 'merge', label: `Merge into ${base}`, icon: 'merge', tip: `Merge ${b} into ${base} on this PC`, enabled: true };
-          return { kind: 'create', label: 'Create PR', icon: 'pull', tip: `Send ${b}'s work as a pull request into ${base}${hooks.keyLabel() ? ` (${hooks.keyLabel()})` : ''}`, enabled: true };
-        case 'detached': return { kind: 'create', label: 'Create PR', icon: 'pull', tip: "This worktree isn't on a branch right now.", enabled: false };
-        default: return { kind: 'create', label: 'Create PR', icon: 'pull', tip: `Nothing to send yet: ${b} has no changes.`, enabled: false };
+          if (!s.remote) return { kind: 'merge', label: t('wtship.face.merge', { base }), icon: 'merge', tip: t('wtship.tip.merge.win', { branch: b, base }), enabled: true };
+          return { kind: 'create', label: t('wtship.face.create'), icon: 'pull', tip: hooks.keyLabel() ? t('wtship.tip.create', { branch: b, base, keys: hooks.keyLabel() }) : t('wtship.tip.createNoKeys', { branch: b, base }), enabled: true };
+        case 'detached': return { kind: 'create', label: t('wtship.face.create'), icon: 'pull', tip: t('wtship.tip.detached'), enabled: false };
+        default: return { kind: 'create', label: t('wtship.face.create'), icon: 'pull', tip: t('wtship.tip.nothing', { branch: b }), enabled: false };
       }
     })();
     // Streamer mode: no real branch in a tooltip.
@@ -196,58 +197,56 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
     const key = hooks.keyLabel();
     if (!s || deleted) {
       return [
-        { id: 'create', title: 'Create Pull Request…', key, enabled: false },
-        { id: 'merge', title: 'Merge into develop…', enabled: false },
-        { id: 'delete', title: 'Delete Worktree…', enabled: false },
-        { id: 'changes', title: 'Show Changes', enabled: false, after: true },
-        { id: 'reveal', title: 'Show in Explorer', enabled: false },
+        { id: 'create', title: t('wtship.menu.create'), key, enabled: false },
+        { id: 'merge', title: t('wtship.menu.merge', { base: 'develop' }), enabled: false },
+        { id: 'delete', title: t('wtship.menu.delete'), enabled: false },
+        { id: 'changes', title: t('wtship.menu.changes'), enabled: false, after: true },
+        { id: 'reveal', title: t('wtship.menu.reveal.win'), enabled: false },
       ];
     }
     const ph = git.phase(s);
     const out = [];
     if (ph === 'pr' && s.pr) {
-      out.push({ id: 'prmerge', title: `Merge PR #${s.pr.number}…`, enabled: !s.pr.draft, tip: s.pr.draft ? 'Mark it ready on GitHub first.' : null });
-      out.push({ id: 'openpr', title: `Open PR #${s.pr.number} on GitHub`, enabled: true });
+      out.push({ id: 'prmerge', title: t('wtship.menu.mergePr', { number: s.pr.number }), enabled: !s.pr.draft, tip: s.pr.draft ? t('wtship.menu.draftTip') : null });
+      out.push({ id: 'openpr', title: t('wtship.menu.openPr', { number: s.pr.number }), enabled: true });
     } else {
-      out.push({ id: 'create', title: 'Create Pull Request…', key, enabled: ph === 'work' && !!s.remote,
-        tip: !s.remote && ph === 'work' ? 'This repo has no remote to send it to.' : null });
+      out.push({ id: 'create', title: t('wtship.menu.create'), key, enabled: ph === 'work' && !!s.remote,
+        tip: !s.remote && ph === 'work' ? t('gitship.err.noRemote') : null });
     }
-    out.push({ id: 'merge', title: `Merge into ${fakeBranch(s.base)}…`, enabled: ph === 'work' || ph === 'pr' });
-    out.push({ id: 'delete', title: 'Delete Worktree…', enabled: true });
-    out.push({ id: 'changes', title: 'Show Changes', enabled: !s.gone && ph !== 'nothing', after: true });
-    out.push({ id: 'reveal', title: 'Show in Explorer', enabled: !s.gone });
+    out.push({ id: 'merge', title: t('wtship.menu.merge', { base: fakeBranch(s.base) }), enabled: ph === 'work' || ph === 'pr' });
+    out.push({ id: 'delete', title: t('wtship.menu.delete'), enabled: true });
+    out.push({ id: 'changes', title: t('wtship.menu.changes'), enabled: !s.gone && ph !== 'nothing', after: true });
+    out.push({ id: 'reveal', title: t('wtship.menu.reveal.win'), enabled: !s.gone });
     return out;
   }
 
   /** The chip's tooltip (spec 11; the Mac's chipTip). */
   function chipTip(s, deleted) {
-    if (deleted) return 'This worktree was deleted. Its folder is in the Recycle Bin.';
-    const pl = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+    if (deleted) return t('wtship.chip.tip.deleted.win');
     switch (git.phase(s)) {
-      case 'gone': return `The folder of ${s.branch} is gone.`;
-      case 'merged': return `${s.branch} is merged into ${s.base}`;
+      case 'gone': return t('wtship.chip.tip.gone', { branch: s.branch });
+      case 'merged': return t('wtship.chip.tip.merged', { branch: s.branch, base: s.base });
       case 'nothing':
-      case 'detached': return `${s.branch} has no changes yet. Made from ${s.base}.`;
+      case 'detached': return t('wtship.chip.tip.nothing', { branch: s.branch, base: s.base });
       case 'pr': {
         const c = (s.pr && s.pr.checks) || { kind: 'none', passed: [], failed: [] };
-        const tail = c.kind === 'run' ? ' · checks running' : c.kind === 'pass' ? ` · ${pl(c.passed.length, 'check')} passed` : c.kind === 'fail' ? ` · ${c.failed.length || 1} check failed` : '';
-        return `Show ${s.branch}'s changes · PR #${(s.pr && s.pr.number) || 0} into ${s.base}${tail}`;
+        const tail = c.kind === 'run' ? t('wtship.chip.tip.checksRunning') : c.kind === 'pass' ? t('wtship.chip.tip.checksPassed', { count: c.passed.length }) : c.kind === 'fail' ? t('wtship.chip.tip.checksFailed', { count: c.failed.length || 1 }) : '';
+        return t('wtship.chip.tip.pr', { branch: s.branch, number: (s.pr && s.pr.number) || 0, base: s.base, tail });
       }
       default:
-        return `Show ${s.branch}'s changes · ${pl(s.ahead, 'commit')}${s.dirty > 0 ? `, ${pl(s.dirty, 'file')} not committed` : ''} · +${s.add} −${s.del} since ${s.base}`;
+        return t('wtship.chip.tip.work', { branch: s.branch, commits: t('wtship.chip.commits', { count: s.ahead }), loose: s.dirty > 0 ? `, ${t('wtship.chip.loose', { files: t('wtship.chip.files', { count: s.dirty }) })}` : '', add: s.add, del: s.del, base: s.base });
     }
   }
 
   /** What a screen reader says for the chip (spec 16; the Mac's chipLabel). */
   function chipLabel(s, deleted) {
-    const pl = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-    if (deleted) return `${s.branch} worktree, deleted.`;
-    let t = `${s.branch} worktree.`;
+    if (deleted) return t('wtship.chip.label.deleted', { branch: s.branch });
+    let out = t('wtship.chip.label.base', { branch: s.branch });
     const ph = git.phase(s);
-    if (ph === 'work') t += ` ${pl(s.ahead, 'commit')} and ${pl(s.dirty, 'file')} not committed. ${s.add} lines added, ${s.del} removed. Show changes.`;
-    else if (ph === 'pr') t += ` Pull request ${(s.pr && s.pr.number) || 0}. Show changes.`;
-    else if (ph === 'merged') t += ' Merged.';
-    return t;
+    if (ph === 'work') out += ' ' + t('wtship.chip.label.work', { commits: t('wtship.chip.commits', { count: s.ahead }), files: t('wtship.chip.files', { count: s.dirty }), add: s.add, del: s.del });
+    else if (ph === 'pr') out += ' ' + t('wtship.chip.label.pr', { number: (s.pr && s.pr.number) || 0 });
+    else if (ph === 'merged') out += ' ' + t('wtship.chip.label.merged');
+    return out;
   }
 
   /**
@@ -277,22 +276,22 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
       top, branch: on ? streamer.fake('branch', s.branch) : s.branch, phase: ph, tail, deleted,
       busy: busy.get(top) || null, face: deleted ? null : face(s),
       clickable: !deleted && ph !== 'gone' && ph !== 'nothing',
-      tip: on ? '' : chipTip(s, deleted), label: on ? `${streamer.fake('branch', s.branch)} worktree` : chipLabel(s, deleted),
-      more: on ? 'More actions for this worktree' : `More actions for the ${s.branch} worktree`,
+      tip: on ? '' : chipTip(s, deleted), label: on ? t('wtship.chip.name', { branch: streamer.fake('branch', s.branch) }) : chipLabel(s, deleted),
+      more: on ? t('wtship.chip.more.label') : t('wtship.chip.more.labelBranch', { branch: s.branch }),
     };
   }
 
   /** The chats list's tail for a worktree's folder (spec 4.3): "+42 −7", "#48 ✓", "merged ✓", "deleted". */
   function listState(top) {
-    if (isDeleted(top)) return { text: 'deleted', deleted: true };
+    if (isDeleted(top)) return { text: t('wtship.chip.deleted'), deleted: true };
     const s = status.get(top);
     if (!s) return null;
     const ph = git.phase(s);
     const mark = (k) => (k === 'pass' ? ' ✓' : k === 'fail' ? ' ✕' : k === 'run' ? ' ◌' : '');
-    if (ph === 'gone') return { text: 'folder gone' };
-    if (ph === 'merged') return { text: 'merged ✓' };
-    if (ph === 'pr' && s.pr) return { text: `#${s.pr.number}${s.pr.draft ? ' draft' : mark(s.pr.checks && s.pr.checks.kind)}` };
-    if (ph === 'work') return s.pr && s.pr.state === 'CLOSED' ? { text: `#${s.pr.number} closed` } : { text: `+${s.add} −${s.del}` };
+    if (ph === 'gone') return { text: t('wtship.chip.folderGone') };
+    if (ph === 'merged') return { text: `${t('wtship.chip.merged')} ✓` };
+    if (ph === 'pr' && s.pr) return { text: s.pr.draft ? t('wtship.chip.draft', { number: s.pr.number }) : `#${s.pr.number}${mark(s.pr.checks && s.pr.checks.kind)}` };
+    if (ph === 'work') return s.pr && s.pr.state === 'CLOSED' ? { text: t('wtship.chip.closed', { number: s.pr.number }) } : { text: `+${s.add} −${s.del}` };
     return null;
   }
 
@@ -404,7 +403,7 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
     const known = status.get(top) || null;
     const sess = session && session.top === top ? session : null;
     let s = await git.worktreeStatus(top, known);
-    if (!s) return { error: "This isn't a worktree." };
+    if (!s) return { error: t('wtship.err.notWorktree') };
     if (!s.gone) {
       const r = await git.prStatus(s);
       s.pr = r.ok ? r.pr : known && known.pr;
@@ -435,7 +434,8 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
 
   // ---------- doing ----------
 
-  const nothing = { kind: 'nothing', title: 'Something else is running here.' };
+  // A function: the words follow the language (Settings can change it while the app runs).
+  const nothing = () => ({ kind: 'nothing', title: t('wtship.err.busy') });
   // A job under way: the windows show it, a quit waits for it.
   function begin(top, what) {
     busy.set(top, what);
@@ -450,9 +450,9 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
 
   async function createPR(top, title, body, into) {
     const s = status.get(top);
-    if (busy.has(top) || !s || !s.remote) return nothing;
+    if (busy.has(top) || !s || !s.remote) return nothing();
     const host = s.remote.host;
-    begin(top, 'Creating PR…');
+    begin(top, t('wtship.busy.creating'));
     try {
       const r = await git.createPR(top, title, body, into, hooks.step);
       if (r.browser) open(r.browser, host);
@@ -464,8 +464,8 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
   }
 
   async function mergeLocal(top, message) {
-    if (busy.has(top)) return nothing;
-    begin(top, 'Merging…');
+    if (busy.has(top)) return nothing();
+    begin(top, t('wtship.busy.merging'));
     try {
       return await git.mergeLocal(top, message, hooks.step);
     } finally {
@@ -475,8 +475,8 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
   }
 
   async function mergePR(top, number, sha, method) {
-    if (busy.has(top)) return nothing;
-    begin(top, 'Merging…');
+    if (busy.has(top)) return nothing();
+    begin(top, t('wtship.busy.merging'));
     try {
       return await git.mergePR(top, number, sha, method);
     } finally {
@@ -492,16 +492,16 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
    * never while an AI works), then the folder goes to the Recycle Bin, git forgets it, and the branch goes when asked.
    */
   async function remove(top, { deleteBranch, force, ids, sha }) {
-    if (busy.has(top)) return nothing;
+    if (busy.has(top)) return nothing();
     const live = hooks.live(top);
     // The sheet said which chats end; one that came up since wasn't agreed to.
     const want = new Set((Array.isArray(ids) ? ids : []).map(String));
-    if (live.length !== want.size || live.some((x) => !want.has(x.id))) return { kind: 'changed', title: 'Something opened or closed in this worktree.', text: 'Look again, then decide.' };
+    if (live.length !== want.size || live.some((x) => !want.has(x.id))) return { kind: 'changed', title: t('wtship.err.changed.title'), text: t('wtship.err.changed.text') };
     const working = live.find((x) => x.status === 'busy' || x.status === 'waiting');
-    if (working) return { kind: 'working', title: `${working.name} is working in this worktree right now.`, text: "Wait until it's done, or end it yourself first." };
+    if (working) return { kind: 'working', title: t('wtship.err.working.title', { name: working.name }), text: t('wtship.err.working.text') };
     const outside = live.find((x) => !x.inApp);
-    if (outside) return { kind: 'outside', title: `A ${outside.name} chat outside Orbiterm is open in this worktree.`, text: 'End it there first.' };
-    begin(top, 'Deleting…');
+    if (outside) return { kind: 'outside', title: t('wtship.err.outside.title', { name: outside.name }), text: t('wtship.err.outside.text') };
+    begin(top, t('wtship.busy.deleting'));
     const known = status.get(top) || null;
     let ok = false;
     try {
@@ -510,7 +510,7 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
       if (stop) return stop;
       if (live.length) {
         hooks.step('end');
-        if (!(await hooks.endSessions(top))) return { kind: 'end', title: `${live[0].name} didn't stop.`, text: 'Try again in a moment.' };
+        if (!(await hooks.endSessions(top))) return { kind: 'end', title: t('wtship.err.end.title', { name: live[0].name }), text: t('wtship.err.end.text') };
       }
       const r = await git.deleteWorktree(top, { deleteBranch, force, expect: sha, known }, hooks.step);
       if (r.ok) {
@@ -528,7 +528,7 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
   /** "Ask <AI> to fix": typed into that chat the safe way (idle, in front, input empty, permissions not bypassed). */
   async function ask(prompt, sid) {
     const r = await hooks.ask(String(sid || ''), String(prompt || ''));
-    return r && r.ok ? { ok: true } : { error: (r && r.text) || "Couldn't send it." };
+    return r && r.ok ? { ok: true } : { error: (r && r.text) || t('wtship.err.sendFailed') };
   }
 
   return {

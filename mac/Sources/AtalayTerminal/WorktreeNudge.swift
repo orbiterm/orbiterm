@@ -10,11 +10,11 @@ struct WorktreeOffer: Equatable {
     /// The note's two sentences (SPEC §19.6): the first bold, the second after it.
     var line: (main: String, rest: String) {
         if others.count >= 2 {
-            return ("\(others.count) other AI chats are already working in \(folder).", "They could all change the same files.")
+            return (L("wtship.nudge.many.main", ["count": others.count, "folder": folder]), L("wtship.nudge.many.rest"))
         }
-        let who = others.first ?? "Another AI"
-        return (who == tool ? "Another \(tool) is already working in \(folder)." : "\(who) is already working in \(folder).",
-                "Both could change the same files.")
+        let who = others.first ?? L("wtship.nudge.anotherAi")
+        return (who == tool ? L("wtship.nudge.same.main", ["tool": tool, "folder": folder]) : L("wtship.nudge.other.main", ["who": who, "folder": folder]),
+                L("wtship.nudge.one.rest"))
     }
 }
 

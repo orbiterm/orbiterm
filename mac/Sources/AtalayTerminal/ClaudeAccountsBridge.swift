@@ -27,7 +27,7 @@ final class ClaudeAccountsBridge: NSObject, WKScriptMessageHandlerWithReply {
         case "add":
             guard let a = ClaudeAccounts.create(label: body["label"] as? String ?? "",
                                                 hue: (body["hue"] as? String).flatMap { ClaudeAccounts.validHue($0) ? $0 : nil }) else {
-                return replyHandler(nil, "Give the account a name.")
+                return replyHandler(nil, L("claudeAccounts.err.needName"))
             }
             Self.startSignIn(a)
             replyHandler(Self.state(), nil)
@@ -47,7 +47,7 @@ final class ClaudeAccountsBridge: NSObject, WKScriptMessageHandlerWithReply {
         case "remove":
             // Never while one of its chats runs: those would lose their sign-in under them.
             if (MainWindowController.shared?.runningChats(ofAccount: id) ?? 0) > 0 {
-                return replyHandler(nil, "A chat is running with this account. End it first.")
+                return replyHandler(nil, L("claudeAccounts.err.chatRunning"))
             }
             Self.stopWatching(id)
             if let error = ClaudeAccounts.remove(id) { return replyHandler(nil, error) }

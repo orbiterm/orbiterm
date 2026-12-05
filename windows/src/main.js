@@ -134,6 +134,8 @@ const { createOrbited } = require('./orbited');
 const { createShareCard } = require('./sharecard');
 const { createShortcuts } = require('./shortcuts');
 const panes = require('./panes');
+// Translator for the native menus and dialogs (a short name apart from `t`, which is a local in many functions here).
+const tr = require('./i18n').t;
 const tabdrag = require('./tabdrag');
 const { createLoopBreaker } = require('./windowloop');
 const { createEnvBridge } = require('./envbridge');
@@ -205,6 +207,10 @@ const settings = (() => {
     },
   };
 })();
+
+// The UI language (Settings › General, i18n.js): the same catalogs as the Mac, read from the web folder.
+const i18n = require('./i18n');
+i18n.init({ settings, web: WEB });
 
 // The shortcuts the user can change (Settings › Shortcuts, shortcuts.js): a change rebuilds the menu's keys, tells the
 // terminals which keys are the app's and whether Esc and the close keys are swapped, and every page how the mouse
@@ -515,7 +521,7 @@ const git = createGit({
   written: () => engine.written(),
   async confirm({ message, detail, buttons, destructive }) {
     const r = await dialog.showMessageBox(dash || undefined, {
-      type: destructive ? 'warning' : 'question', message, detail, buttons: buttons || ['OK', 'Cancel'], defaultId: 0, cancelId: (buttons || []).length - 1, noLink: true,
+      type: destructive ? 'warning' : 'question', message, detail, buttons: buttons || [tr('common.ok'), tr('common.cancel')], defaultId: 0, cancelId: (buttons || []).length - 1, noLink: true,
     });
     return r.response;
   },
@@ -569,8 +575,9 @@ const ACCESS_KEY = (() => {
 })();
 // A header for the API's own address only (never GitHub's or the file bucket's).
 const withAccess = (url, init = {}) => {
-  if (!ACCESS_KEY || new URL(url).origin !== new URL(API_BASE).origin) return init;
-  return { ...init, headers: { ...init.headers, 'x-orbiterm-access': ACCESS_KEY } };
+  if (new URL(url).origin !== new URL(API_BASE).origin) return init;
+  // The app's language for the API's translated content (contract §5), with the access key where there is one.
+  return { ...init, headers: { ...init.headers, 'x-orbiterm-lang': i18n.lang(), ...(ACCESS_KEY ? { 'x-orbiterm-access': ACCESS_KEY } : {}) } };
 };
 const cloud = createCloud({
   apiBase: API_BASE,
@@ -692,8 +699,8 @@ const files = createFiles({
   userActed: (ms, press) => Date.now() - (press ? userInput.press : userInput.any) < ms,
   confirmWrite: async (p, from) =>
     (await dialog.showMessageBox(dash || undefined, {
-      type: 'question', message: `Save changes to ${path.basename(p)}?`, detail: `It was opened from ${from}, in ${path.dirname(p)}.`,
-      buttons: ['Save', 'Cancel'], defaultId: 0, cancelId: 1, noLink: true,
+      type: 'question', message: tr('dialog.saveChanges.title', { name: path.basename(p) }), detail: tr('dialog.saveChanges.body', { from, dir: path.dirname(p) }),
+      buttons: [tr('common.save'), tr('common.cancel')], defaultId: 0, cancelId: 1, noLink: true,
     })).response === 0,
   repositories: () => git.listed(),
   home: os.homedir(),
@@ -858,7 +865,7 @@ function syncViktoriaMenu() {
   const item = Menu.getApplicationMenu()?.getMenuItemById('viktoria');
   if (!item) return;
   // Not downloaded yet: "Get Viktoria…" (opens Themes, where the download is); downloaded: her switch.
-  item.label = mascotAsset.isReady() ? 'Show Viktoria' : 'Get Viktoria…';
+  item.label = mascotAsset.isReady() ? tr('menu.showViktoria') : tr('menu.getViktoria');
   item.checked = mascot.enabled();
 }
 
@@ -1111,7 +1118,7 @@ async function shipEndSessions(top) {
 // The folder is deleted: the ended windows of the worktree say so in their terminals (their chips say "deleted").
 function shipDeleted(top, branch, sha, kept) {
   const b = streamer.on ? streamer.fake('branch', branch) : branch;
-  const line = `[worktree deleted · the folder is in the Recycle Bin · ${kept ? `branch ${b} kept` : `branch ${b} was ${streamer.on ? '…' : sha}`}]`;
+  const line = kept ? tr('dialog.wtDeleted.kept.win', { branch: b }) : tr('dialog.wtDeleted.was.win', { branch: b, sha: streamer.on ? '…' : sha });
   for (const w of shipWins.values()) if (w.top === top && !terminals.has(w.id)) send(w.win, 'term:data', `\x1b[2m${line}\x1b[0m\r\n`);
 }
 
@@ -1132,7 +1139,7 @@ function shipMenuState() {
   const its = st && !worktreeShip.isDeleted(top) && !worktreeShip.isBusy(top) ? worktreeShip.items(st) : [];
   const base = st && st.base ? (streamer.on ? streamer.fake('branch', st.base) : st.base) : '';
   const out = {};
-  for (const [mid, id, title] of [['shipCreate', 'create', 'Create Pull Request…'], ['shipMerge', 'merge', `Merge into ${base || 'Base Branch'}…`], ['shipDelete', 'delete', 'Delete Worktree…']]) {
+  for (const [mid, id, title] of [['shipCreate', 'create', tr('menu.createPR')], ['shipMerge', 'merge', base ? tr('menu.mergeIntoNamed', { branch: base }) : tr('menu.mergeInto')], ['shipDelete', 'delete', tr('menu.deleteWorktree')]]) {
     const it = its.find((x) => x.id === id);
     out[mid] = { label: it ? menuLabel(it) : title, enabled: !!(it && it.enabled) };
   }
@@ -1425,8 +1432,8 @@ async function askToOpen(url) {
   const name = app.getApplicationNameForProtocol(url);
   if (!name) return;
   const r = await dialog.showMessageBox(dash || undefined, {
-    type: 'question', message: `Open this link in ${name}?`, detail: url.length > 300 ? `${url.slice(0, 300)}…` : url,
-    buttons: ['Open', 'Cancel'], defaultId: 0, cancelId: 1, noLink: true,
+    type: 'question', message: require('./i18n').t('system.safeopen.title', { app: name }), detail: url.length > 300 ? `${url.slice(0, 300)}…` : url,
+    buttons: [require('./i18n').t('common.open'), require('./i18n').t('common.cancel')], defaultId: 0, cancelId: 1, noLink: true,
   });
   if (r.response === 0) shell.openExternal(url).catch(() => {});
 }
@@ -1442,11 +1449,11 @@ function editMenu(wc, win) {
     const f = params.editFlags || {};
     const live = () => !wc.isDestroyed();
     const items = [
-      ...(params.isEditable ? [{ label: 'Cut', accelerator: 'CmdOrCtrl+X', enabled: !!f.canCut, click: () => live() && wc.cut() }] : []),
-      { label: 'Copy', accelerator: 'CmdOrCtrl+C', enabled: !!f.canCopy, click: () => live() && wc.copy() },
-      ...(params.isEditable ? [{ label: 'Paste', accelerator: 'CmdOrCtrl+V', enabled: !!f.canPaste, click: () => live() && wc.paste() }] : []),
+      ...(params.isEditable ? [{ label: tr('menu.cut'), accelerator: 'CmdOrCtrl+X', enabled: !!f.canCut, click: () => live() && wc.cut() }] : []),
+      { label: tr('menu.copy'), accelerator: 'CmdOrCtrl+C', enabled: !!f.canCopy, click: () => live() && wc.copy() },
+      ...(params.isEditable ? [{ label: tr('menu.paste'), accelerator: 'CmdOrCtrl+V', enabled: !!f.canPaste, click: () => live() && wc.paste() }] : []),
       { type: 'separator' },
-      { label: 'Select All', accelerator: 'CmdOrCtrl+A', enabled: f.canSelectAll !== false, click: () => live() && wc.selectAll() },
+      { label: tr('menu.selectAll'), accelerator: 'CmdOrCtrl+A', enabled: f.canSelectAll !== false, click: () => live() && wc.selectAll() },
     ];
     const w = typeof win === 'function' ? win() : win;
     Menu.buildFromTemplate(items).popup({ ...(w && !w.isDestroyed() ? { window: w } : {}), frame: params.frame || undefined });
@@ -1759,7 +1766,7 @@ function madeUpChats(snap) {
 // The chats list's open folder button: a folder from the system's picker stays at the list's top, with a terminal opened
 // in it.
 async function openFolder() {
-  const r = await dialog.showOpenDialog(dash || undefined, { title: 'Open a folder in the chats list', properties: ['openDirectory'] });
+  const r = await dialog.showOpenDialog(dash || undefined, { title: tr('dialog.openFolder.title'), properties: ['openDirectory'] });
   const d = !r.canceled && r.filePaths && r.filePaths[0];
   if (!d || !fs.existsSync(d)) return null;
   chatlist.pin(d);
@@ -1866,15 +1873,15 @@ async function deleteChats(ids) {
   const pick = chatlist.deletable(ids);
   const box = (o) => dialog.showMessageBox(dash || undefined, { noLink: true, ...o });
   const stay = [];
-  if (pick.running > 0) stay.push(pick.running === 1 ? '1 running chat stays in the list: end it first.' : `${pick.running} running chats stay in the list: end them first.`);
-  if (pick.others > 0) stay.push(pick.others === 1 ? "1 chat that isn't saved yet stays too." : `${pick.others} chats that aren't saved yet stay too.`);
+  if (pick.running > 0) stay.push(tr('dialog.stay.running', { count: pick.running }));
+  if (pick.others > 0) stay.push(tr('dialog.stay.unsaved', { count: pick.others }));
   if (!pick.chats.length) {
     const n = pick.running + pick.others;
-    if (!n) await box({ type: 'info', message: 'Nothing to delete', detail: 'There are no saved chats here.' });
+    if (!n) await box({ type: 'info', message: tr('dialog.nothingToDelete'), detail: tr('dialog.noSavedChats') });
     else {
       await box({
-        type: 'info', message: n === 1 ? "This chat can't be deleted" : "These chats can't be deleted",
-        detail: pick.others ? stay.join('\n') : n === 1 ? "It's running: end it first." : "They're running: end them first.",
+        type: 'info', message: tr('dialog.cantDelete', { count: n }),
+        detail: pick.others ? stay.join('\n') : tr('dialog.running', { count: n }),
       });
     }
     return false;
@@ -1883,13 +1890,9 @@ async function deleteChats(ids) {
   const title = one ? chatlist.shownTitle(pick.chats[0]) : '';
   const r = await box({
     type: 'warning',
-    message: one ? `Delete “${clip(streamer.on ? streamer.fake('title', title) : title, 60)}”?` : `Delete ${pick.chats.length} chats?`,
-    detail:
-      (one
-        ? "It stays in Settings › deleted chats for 30 days, where you can put it back. Then it's deleted from this PC for good."
-        : "They stay in Settings › deleted chats for 30 days, where you can put them back. Then they're deleted from this PC for good.") +
-      (stay.length ? '\n\n' + stay.join('\n') : ''),
-    buttons: ['Delete', 'Cancel'], defaultId: 0, cancelId: 1,
+    message: tr('dialog.delete.title', { count: pick.chats.length, title: clip(streamer.on ? streamer.fake('title', title) : title, 60) }),
+    detail: tr('dialog.delete.winBody', { count: pick.chats.length }) + (stay.length ? '\n\n' + stay.join('\n') : ''),
+    buttons: [tr('dialog.delete.confirm'), tr('common.cancel')], defaultId: 0, cancelId: 1,
   });
   if (r.response !== 0) return false;
   // One that began to run while the question stood stays (the list checks each again).
@@ -1902,7 +1905,7 @@ async function deleteChats(ids) {
 // of its 30; putting one or all back, and deleting one or all from the disk now (asked first: that can't be undone).
 async function handleTrash(msg) {
   const sure = async (message, detail) =>
-    (await dialog.showMessageBox(dash || undefined, { type: 'warning', message, detail, buttons: ['Delete', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true })).response === 0;
+    (await dialog.showMessageBox(dash || undefined, { type: 'warning', message, detail, buttons: [tr('dialog.delete.confirm'), tr('common.cancel')], defaultId: 1, cancelId: 1, noLink: true })).response === 0;
   // The files go in the background; the list here shows them gone at once.
   const erase = (ids) => void chatlist.erase(ids).then(() => pushChats(), (e) => console.error('trash:', e));
   switch (msg.type) {
@@ -1918,13 +1921,13 @@ async function handleTrash(msg) {
     case 'erase': {
       const chat = chatlist.trashed(String(msg.id || ''));
       const title = chat && (streamer.on && chat.title ? streamer.fake('title', chat.title) : chat.title);
-      if (chat && (await sure(`Delete “${clip(title || 'untitled', 60)}” now?`, "It's deleted from this PC for good. This can't be undone."))) erase([chat.id]);
+      if (chat && (await sure(tr('dialog.trash.deleteNow.title', { title: clip(title || tr('dialog.untitled'), 60) }), tr('dialog.trash.deleteNow.winBody')))) erase([chat.id]);
       break;
     }
     case 'eraseAll': {
       const ids = chatlist.trashIds();
       const n = ids.length;
-      if (n && (await sure(n === 1 ? 'Delete the chat now?' : `Delete all ${n} chats now?`, `${n === 1 ? "It's" : "They're"} deleted from this PC for good. This can't be undone.`))) erase(ids);
+      if (n && (await sure(tr('dialog.trash.deleteAll.title', { count: n }), tr('dialog.trash.deleteAll.winBody', { count: n })))) erase(ids);
       break;
     }
     default:
@@ -2009,7 +2012,7 @@ async function badge() {
   const img = nativeImage.createFromDataURL(url);
   for (const w of wins) {
     if (w.isDestroyed()) continue;
-    w.setOverlayIcon(img, `${n} waiting for you`);
+    w.setOverlayIcon(img, require('./i18n').t('window.badge.waiting', { count: n }));
     badgedWins.add(w);
   }
 }
@@ -2444,7 +2447,7 @@ function chatInfo(id, c) {
     model: (ai && ai.model) || '', effort: (ai && ai.effort) || '', cost: (ai && Number(ai.cost)) || 0,
     spark: ai && Array.isArray(ai.spark) ? ai.spark : [], agentsRunning: (ai && ai.agentsRunning) || 0,
     action: ai && ai.actionName ? { name: ai.actionName, cat: ai.actionCat || '', label: on ? '' : ai.actionLabel || '', since: ai.actionSince || 0 } : null,
-    waitingFor: ai && ai.waitingFor ? (on ? streamer.fake('wait', ai.waitingFor) : ai.waitingFor) : null,
+    waitingFor: ai && ai.waitingFor ? waitShown(on ? streamer.fake('wait', ai.waitingFor) : ai.waitingFor) : null,
     statusSince: (ai && ai.statusSince) || 0,
     pinned: !!c.pinned,
     // Its Claude account (the chip and the notes under the strip), with two or more accounts; null with one, or another AI.
@@ -2495,7 +2498,7 @@ const spawnAccount = (c) => {
 function openSignInTerminal(id) {
   const a = accounts.account(id);
   if (!a || !a.dir) return;
-  openChatWindow({ cwd: os.homedir(), claudeArgs: ['auth', 'login'], title: 'Sign in to Claude', account: id });
+  openChatWindow({ cwd: os.homedir(), claudeArgs: ['auth', 'login'], title: tr('dialog.signInClaude'), account: id });
 }
 /** How many Claude chats run under an account (an account with some can't be removed). */
 const accountChatCount = (id) => engine.live().filter((s) => !s.ai && (s.account || 'default') === id).length;
@@ -2566,9 +2569,9 @@ async function pickAccount(id, toId) {
   if (s && (s.status === 'busy' || s.status === 'waiting')) {
     const r = await dialog.showMessageBox(win, {
       type: 'question', noLink: true, defaultId: 0, cancelId: 2,
-      message: `Continue this chat with ${to.label}?`,
-      detail: `Claude is still answering. After this reply, the same chat goes on with ${to.label} without stopping. Continue Now stops the reply here.`,
-      buttons: ['After This Reply', 'Continue Now', 'Cancel'],
+      message: tr('dialog.account.continue.title', { label: to.label }),
+      detail: tr('dialog.account.continue.body', { label: to.label }),
+      buttons: [tr('dialog.account.afterReply'), tr('dialog.account.continueNow'), tr('common.cancel')],
     });
     if (!chats.has(id)) return;
     if (r.response === 0) {
@@ -2580,7 +2583,7 @@ async function pickAccount(id, toId) {
   if (!s && paneRuns(id)) {
     const r = await dialog.showMessageBox(win, {
       type: 'warning', noLink: true, defaultId: 0, cancelId: 1,
-      message: `Restart this terminal with ${to.label}?`, detail: 'What runs in it stops.', buttons: ['Restart', 'Cancel'],
+      message: tr('dialog.account.restart.title', { label: to.label }), detail: tr('dialog.account.restart.body'), buttons: [tr('dialog.quit.restart'), tr('common.cancel')],
     });
     if (r.response !== 0 || !chats.has(id)) return;
   }
@@ -3085,7 +3088,7 @@ function sendBar(f) {
     const info = f.last.get(id) || {};
     const status = !chats.has(id) ? 'ended' : info.tool ? info.toolStatus || '' : info.status || '';
     const mark = marks.size > 1 && info.acct && info.acct.chip ? info.acct.chip.mark : null;
-    return { title: info.title || chats.get(id)?.title || 'terminal', status, stats: info.stats || null, panes: panes.ids(node).length, acct: mark ? { initial: mark.initial, hue: mark.hue, label: mark.label } : null };
+    return { title: info.title || chats.get(id)?.title || tr('window.terminal'), status, stats: info.stats || null, panes: panes.ids(node).length, acct: mark ? { initial: mark.initial, hue: mark.hue, label: mark.label } : null };
   });
   send(f.win, 'term:tabs', {
     tabs, active: f.active, bar, height: TAB_BAR, hud: hudOf(f), hudHeight: HUD_BAR, hudTop: bar ? TAB_BAR : 0,
@@ -3180,19 +3183,19 @@ function tabMenu(f, i, q) {
   const node = f.tabs[i];
   const at = () => f.tabs.indexOf(node);
   const items = [
-    { label: 'Rename Tab…', click: () => at() >= 0 && beginRename(f, at()) },
+    { label: tr('tabs.menu.rename'), click: () => at() >= 0 && beginRename(f, at()) },
     {
-      label: 'New Tab to the Right',
+      label: tr('tabs.menu.newTabRight'),
       click: () => {
         if (at() < 0) return;
         focusPane(f, frontOf(f, at()));
         newTab(true, f);
       },
     },
-    { label: 'Move Tab to New Window', enabled: f.tabs.length > 1, click: () => at() >= 0 && moveTabToNewWindow(f, at()) },
+    { label: tr('menu.moveTabToNewWindow'), enabled: f.tabs.length > 1, click: () => at() >= 0 && moveTabToNewWindow(f, at()) },
     { type: 'separator' },
-    { label: 'Close Tab', click: () => at() >= 0 && closeTabAsked(f, node) },
-    { label: 'Close Other Tabs', enabled: f.tabs.length > 1, click: () => at() >= 0 && closeOtherTabs(f, node) },
+    { label: tr('tabs.menu.closeTab'), click: () => at() >= 0 && closeTabAsked(f, node) },
+    { label: tr('tabs.menu.closeOthers'), enabled: f.tabs.length > 1, click: () => at() >= 0 && closeOtherTabs(f, node) },
   ];
   barMenu(f, items, q);
 }
@@ -3201,7 +3204,7 @@ function tabMenu(f, i, q) {
 function tabList(f, q) {
   const items = f.tabs.map((node, i) => {
     const info = f.last.get(frontOf(f, i)) || {};
-    const name = `${i < 9 ? `${i + 1}  ` : ''}${clip(info.title || 'terminal', 60)}`.replace(/&/g, '&&');
+    const name = `${i < 9 ? `${i + 1}  ` : ''}${clip(info.title || tr('window.terminal'), 60)}`.replace(/&/g, '&&');
     return { label: name, type: 'checkbox', checked: i === f.active, click: () => f.tabs.includes(node) && focusPane(f, frontOf(f, f.tabs.indexOf(node))) };
   });
   barMenu(f, items, q);
@@ -3453,7 +3456,7 @@ const edgeBefore = (e) => e === 'left' || e === 'top';
 /** A refused drop: the system beep, and false. */
 const refuse = () => (shell.beep(), false);
 /** What a chip or strip says about terminal `id`: its last title, else the chat's. */
-const paneTitle = (id) => ((frameHolding(id)?.last.get(id) || {}).title) || chats.get(id)?.title || 'terminal';
+const paneTitle = (id) => ((frameHolding(id)?.last.get(id) || {}).title) || chats.get(id)?.title || tr('window.terminal');
 
 /** Where the panes of the tab in front are (content coordinates, each strip included); a maximized pane is the only one. */
 function paneRects(f) {
@@ -3678,7 +3681,7 @@ async function closeTabAsked(f, node) {
   if (live.some(paneRuns)) {
     const r = await dialog.showMessageBox(f.win, {
       type: 'warning', noLink: true, defaultId: 0, cancelId: 1,
-      message: 'Close this tab?', detail: 'What runs in its panes stops.', buttons: ['Close Tab', 'Cancel'],
+      message: tr('dialog.closeTab.title'), detail: tr('dialog.closeTab.body'), buttons: [tr('dialog.closeTab.confirm'), tr('common.cancel')],
     });
     if (r.response !== 0) return;
   }
@@ -3700,7 +3703,7 @@ async function closeOtherTabs(f, keep) {
   if (live.some(paneRuns)) {
     const r = await dialog.showMessageBox(f.win, {
       type: 'warning', noLink: true, defaultId: 0, cancelId: 1,
-      message: 'Close the other tabs?', detail: 'What runs in them stops.', buttons: ['Close Tabs', 'Cancel'],
+      message: tr('dialog.closeOthers.title'), detail: tr('dialog.closeOthers.body'), buttons: [tr('dialog.closeOthers.confirm'), tr('common.cancel')],
     });
     if (r.response !== 0) return;
   }
@@ -3722,11 +3725,11 @@ ipcMain.on('term:paneMenu', (e) => {
   const id = found[0];
   const split = panes.ids(f.tabs[f.active]).length > 1;
   Menu.buildFromTemplate([
-    { label: 'Rename…', click: () => send(found[1].page, 'term:renameStart') },
-    { label: 'Move Pane to New Tab', enabled: split, click: () => f.views.has(id) && paneToTab(f, id) },
-    { label: 'Move Pane to New Window', enabled: f.views.size > 1, click: () => f.views.has(id) && paneToWindow(f, id) },
+    { label: tr('tabs.pane.rename'), click: () => send(found[1].page, 'term:renameStart') },
+    { label: tr('tabs.pane.toTab'), enabled: split, click: () => f.views.has(id) && paneToTab(f, id) },
+    { label: tr('tabs.pane.toWindow'), enabled: f.views.size > 1, click: () => f.views.has(id) && paneToWindow(f, id) },
     { type: 'separator' },
-    { label: 'Close Pane', click: () => f.views.has(id) && endAsked(id) },
+    { label: tr('tabs.pane.close'), click: () => f.views.has(id) && endAsked(id) },
   ]).popup({ window: f.win });
 });
 // A name typed on a pane's strip (a double-click on its name).
@@ -3912,7 +3915,7 @@ function openSession(sid, fork) {
   }
   const cwd = engine.sessionCwd(sid) || (live && live.cwd);
   if (!cwd || !fs.existsSync(cwd)) {
-    dialog.showMessageBox(dash || undefined, { type: 'warning', message: 'Project folder not found', detail: cwd || "Couldn't tell which folder this chat started in." });
+    dialog.showMessageBox(dash || undefined, { type: 'warning', message: tr('dialog.projectFolderNotFound'), detail: cwd || tr('dialog.unknownFolder') });
     return false;
   }
   if (engine.sessionTool(sid) === 'antigravity') {
@@ -4184,9 +4187,9 @@ async function confirmEnd(id) {
     const parent = c.win && !c.win.isDestroyed() && c.win.isVisible() ? c.win : dash || undefined;
     const r = await dialog.showMessageBox(parent, {
       type: 'warning', noLink: true, defaultId: 0, cancelId: 1,
-      message: shellOnly ? 'Close this terminal?' : 'End this chat?',
-      detail: shellOnly ? 'The shell in this window stops, and what runs in it.' : `${who} in this window stops. The conversation stays saved and you can resume it later.`,
-      buttons: [shellOnly ? 'Close Terminal' : 'End Chat', 'Cancel'],
+      message: shellOnly ? tr('dialog.endTerminal.title') : tr('dialog.endChat.title'),
+      detail: shellOnly ? tr('dialog.endTerminal.body') : tr('dialog.endChat.body', { who }),
+      buttons: [shellOnly ? tr('dialog.endTerminal.confirm') : tr('dialog.endChat.confirm'), tr('common.cancel')],
     });
     return r.response === 0 && chats.get(id) === c;
   } finally {
@@ -4235,14 +4238,14 @@ ipcMain.on('term:contextMenu', (e, q) => {
   const items = [
     // With an AI in it, Copy also works with nothing selected here: Claude's full-screen view keeps its own selection,
     // and the page asks it to copy that (terminal.js copyAction).
-    { label: 'Copy', accelerator: 'Ctrl+C', enabled: !!(q && q.hasSelection) || info.chat, click: act('copy') },
-    { label: 'Paste', accelerator: 'Ctrl+V', click: act('paste') },
-    { label: 'Select All', click: act('selectAll') },
+    { label: tr('menu.copy'), accelerator: 'Ctrl+C', enabled: !!(q && q.hasSelection) || info.chat, click: act('copy') },
+    { label: tr('menu.paste'), accelerator: 'Ctrl+V', click: act('paste') },
+    { label: tr('menu.selectAll'), click: act('selectAll') },
     { type: 'separator' },
-    { label: 'Find…', accelerator: shortcuts.accel('find'), click: act('find') },
+    { label: tr('menu.find'), accelerator: shortcuts.accel('find'), click: act('find') },
     // Only with an AI in it that has a reply to copy, named for the one that runs (Codex's, Antigravity's).
-    ...(info.canCopyReply ? [{ label: `Copy ${info.tool || 'Claude'}'s Last Reply`, accelerator: shortcuts.accel('copyReply'), click: act('copyReply') }] : []),
-    { label: 'Clear Buffer', accelerator: shortcuts.accel('clearBuffer'), click: act('clearBuffer') },
+    ...(info.canCopyReply ? [{ label: tr('menu.copyReplyTool', { tool: info.tool || 'Claude' }), accelerator: shortcuts.accel('copyReply'), click: act('copyReply') }] : []),
+    { label: tr('menu.clearBuffer'), accelerator: shortcuts.accel('clearBuffer'), click: act('clearBuffer') },
   ];
   Menu.buildFromTemplate(items.map((i) => ({ registerAccelerator: false, ...i }))).popup({ window: c.win });
 });
@@ -4535,10 +4538,10 @@ function showShip(kind, top, windowId) {
 async function handleShip(body) {
   const top = typeof body.top === 'string' ? body.top : '';
   const str = (v) => (typeof v === 'string' ? v : '');
-  const refuse = { kind: 'nothing', title: "This isn't a worktree." };
+  const refuse = { kind: 'nothing', title: tr('dialog.notWorktree') };
   switch (body.type) {
     case 'shipInfo':
-      if (!worktreeShip.knows(top)) return { error: "This isn't a worktree." };
+      if (!worktreeShip.knows(top)) return { error: tr('dialog.notWorktree') };
       return worktreeShip.page(['create', 'merge', 'prmerge', 'delete'].includes(body.kind) ? body.kind : 'create', top);
     case 'shipCreatePR':
       return worktreeShip.knows(top) ? worktreeShip.createPR(top, str(body.title), str(body.body), str(body.into)) : refuse;
@@ -4754,6 +4757,12 @@ function clip(s, n) {
   return chars.length > n ? chars.slice(0, n - 1).join('') + '…' : t;
 }
 
+// What a chat waits for, as the user reads it. The data keeps the English "approval: ..." / "question: ..." prefix (the
+// pages and the engine match on it); only what is displayed follows the language.
+function waitShown(w) {
+  const m = /^(approval|question): ([\s\S]*)$/.exec(String(w));
+  return m ? require('./i18n').t(`notify.waiting.prefix.${m[1]}`, { what: m[2] }) : String(w);
+}
 // Which chat, where (another AI tool's name first), what it waits for.
 function waitNotice(s) {
   // Streamer mode: the made-up names the dashboard shows.
@@ -4761,7 +4770,7 @@ function waitNotice(s) {
   const folder = on ? streamer.project(s.cwd) : path.basename(s.cwd || '') || s.cwd || '';
   const real = (!s.ai && chatlist.title(s.sessionId)) || s.title || s.prompt || '';
   const name = on && real ? streamer.fake('title', real) : real;
-  const what = s.waitingFor ? (on ? streamer.fake('wait', s.waitingFor) : s.waitingFor) : 'waiting for your approval';
+  const what = s.waitingFor ? waitShown(on ? streamer.fake('wait', s.waitingFor) : s.waitingFor) : require('./i18n').t('notify.waiting.approval');
   return { sid: s.sessionId, title: clip(name || folder, 80), folder: (s.ai ? `${s.name} · ` : '') + folder, what: clip(what, 200) };
 }
 
@@ -5521,7 +5530,28 @@ ipcMain.on('atl:boot', (e) => {
   // The dashboard's page loaded again by Ctrl+R opens the view it was on (preload.js).
   // The theme and the terminal font are the current ones, not those of the window's creation (a reloaded page asks again).
   const now = boot.mascot ? boot : { ...boot, css: themes.css(), ...(boot.look ? { look: { ...boot.look, font: termFont.current() } } : {}) };
+  now.i18n = i18n.boot();
   e.returnValue = boot.dashboard && restoreView ? { ...now, restore: true } : now;
+});
+// Pages under windows/pages/ sit beside the app's code, not in the web folder: the preload runs i18n.js for them.
+ipcMain.on('atl:i18n-source', (e) => {
+  try {
+    e.returnValue = fs.readFileSync(path.join(WEB, 'i18n.js'), 'utf8');
+  } catch {
+    e.returnValue = '';
+  }
+});
+// A language change (Settings › General › Language): the menu in the new language, every page loaded again with it.
+i18n.on('change', () => {
+  if (app.isReady()) buildMenu();
+  reloadPages();
+  const pagesDir = path.join(__dirname, '..', 'pages');
+  for (const wc of webContents.getAllWebContents()) {
+    if (wc.isDestroyed()) continue;
+    const url = wc.getURL();
+    if (/\/messages\.html(\?|#|$)/.test(url)) continue; // notices and the chat window keep their drafts and open tabs, like Ctrl+R: they pick up the language next time they open
+    if (url.startsWith('file:') && !path.relative(pagesDir, (() => { try { return fileURLToPath(url); } catch { return ''; } })()).startsWith('..')) wc.send('atl:i18n', i18n.boot());
+  }
 });
 
 ipcMain.handle('atl:post', async (e, name, body) => {
@@ -5595,6 +5625,7 @@ ipcMain.handle('atl:post', async (e, name, body) => {
       case 'feed':
         return feedPanel.handle(e.sender, body);
       case 'theme':
+        if (body.type === 'setLanguage') return i18n.setSetting(String(body.value || 'system')), true;
         return themes.handle(body);
       case 'messages':
         return handleMessages(win, body);
@@ -5620,7 +5651,7 @@ ipcMain.handle('atl:post', async (e, name, body) => {
           if (dir) openChatWindow({ cwd: dir, claudeArgs: null, title: path.basename(dir), account: acct });
           // Gone (deleted, moved elsewhere): the user is told, as the Mac's "Folder not found" does, and the shortcut stays.
           // No parent window: the dashboard may be minimized while the Ring opened over a chat.
-          else dialog.showMessageBox({ type: 'warning', message: 'Folder not found', detail: `${tildify(asked)}\n\nIt was moved or deleted. Right-click its shortcut to change or remove it.`, noLink: true });
+          else dialog.showMessageBox({ type: 'warning', message: tr('dialog.folderNotFound'), detail: tr('dialog.folderMoved', { path: tildify(asked) }), noLink: true });
           return true;
         }
         if (typeof body.type === 'string' && body.type.startsWith('ship')) {
@@ -5716,10 +5747,10 @@ function syncTerminalItems() {
 // too. The menu is built again when that list changes (a window opened, closed or renamed), a moment later so a burst of
 // changes builds it once.
 const windowList = () => [
-  { id: 'dash', title: 'Dashboard' },
+  { id: 'dash', title: tr('menu.dashboard') },
   ...[...frames].filter((f) => !f.win.isDestroyed()).map((f) => {
     const id = [...f.views.keys()].find((x) => chats.has(x));
-    return id && { id, title: f.win.getTitle() || chats.get(id).title || 'terminal' };
+    return id && { id, title: f.win.getTitle() || chats.get(id).title || tr('window.terminal') };
   }).filter(Boolean),
 ];
 const windowsKeyOf = (list) => list.map((w) => `${w.id}\u0001${w.title}`).join('\u0002');
@@ -5886,26 +5917,26 @@ function buildMenu() {
   const ship = shipMenuState();
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     {
-      label: 'File',
+      label: tr('menu.title.file'),
       submenu: [
         // VS Code's: Ctrl+N a new file in Source Control's editor, Ctrl+Shift+N a new window (here a terminal), as the
         // Mac's ⌘N and ⇧⌘N.
-        { label: 'New File', accelerator: shortcuts.accel('newFile'), click: () => newFile() },
-        { label: 'New Terminal…', accelerator: shortcuts.accel('newTerminal'), click: () => showOverlay('Overlay.newTerminal()') },
+        { label: tr('menu.newFile'), accelerator: shortcuts.accel('newFile'), click: () => newFile() },
+        { label: tr('menu.newTerminal'), accelerator: shortcuts.accel('newTerminal'), click: () => showOverlay('Overlay.newTerminal()') },
         // The Mac's File items for tabs and splits (iTerm2's): a shell in the folder of the pane in front; with no
         // terminal window in front, the folder picker.
-        { label: 'New Tab', accelerator: shortcuts.accel('newTab'), click: () => newTab(false) },
-        { label: 'New Tab Next to Current Tab', accelerator: shortcuts.accel('newTabNext'), click: () => newTab(true) },
-        { label: 'Split Vertically', accelerator: shortcuts.accel('splitVertically'), click: () => splitPane('right') },
-        { label: 'Split Horizontally', accelerator: shortcuts.accel('splitHorizontally'), click: () => splitPane('down') },
-        { label: 'Ring', accelerator: shortcuts.accel('shortcutsWheel'), click: () => showShortcuts() },
+        { label: tr('menu.newTab'), accelerator: shortcuts.accel('newTab'), click: () => newTab(false) },
+        { label: tr('menu.newTabNext'), accelerator: shortcuts.accel('newTabNext'), click: () => newTab(true) },
+        { label: tr('menu.splitVertically'), accelerator: shortcuts.accel('splitVertically'), click: () => splitPane('right') },
+        { label: tr('menu.splitHorizontally'), accelerator: shortcuts.accel('splitHorizontally'), click: () => splitPane('down') },
+        { label: tr('menu.shortcutsWheel'), accelerator: shortcuts.accel('shortcutsWheel'), click: () => showShortcuts() },
         // No key of its own: Ctrl+0 is Actual Size's (the text size, ⌘0 on the Mac), and two items on one key leave only
         // one of them working.
-        { label: 'Dashboard', click: () => showDashboard() },
+        { label: tr('menu.dashboard'), click: () => showDashboard() },
         // The dashboard's Settings, on the category used last (the Mac keeps it in the app menu; no key, as there).
-        { label: 'Settings…', click: () => openSettings() },
+        { label: tr('menu.settings'), click: () => openSettings() },
         // Clean Up, right below it as on the Mac's app menu: no key of its own; one can be set in Settings › Shortcuts.
-        { label: 'Clean Up…', accelerator: shortcuts.accel('cleanUp'), click: () => showCleanup() },
+        { label: tr('menu.cleanUp'), accelerator: shortcuts.accel('cleanUp'), click: () => showCleanup() },
         { type: 'separator' },
         // The terminal window in front, when it is in a worktree: send its work as a pull request, merge it here, or
         // delete the worktree (worktreeship.js), as the Mac's Chat menu has them. Usable only when the window's status
@@ -5919,38 +5950,38 @@ function buildMenu() {
         // only one the window in front, and a terminal's only hides: what runs in it (Claude, Codex, Antigravity, a shell)
         // goes on as a planet or car on the orbit, and a click brings it back. A terminal ends with its End button or
         // Window > End This Terminal.
-        { label: 'Close', accelerator: shortcuts.accel('closePane'), click: () => closeFocused(true) },
+        { label: tr('menu.closePane'), accelerator: shortcuts.accel('closePane'), click: () => closeFocused(true) },
         // Ctrl+Shift+W (the Mac's ⇧⌘W): the whole window, all its tabs.
-        { label: 'Close Terminal Window', accelerator: shortcuts.accel('closeWindow'), click: () => closeFocused(false) },
+        { label: tr('menu.closeWindow'), accelerator: shortcuts.accel('closeWindow'), click: () => closeFocused(false) },
         // The Mac's Chat › Undo Close (⇧⌘T): the terminal hidden last comes back, a tab or pane into its window.
-        { label: 'Undo Close', accelerator: shortcuts.accel('undoClose'), click: () => undoClose() },
+        { label: tr('menu.undoClose'), accelerator: shortcuts.accel('undoClose'), click: () => undoClose() },
         { type: 'separator' },
-        { role: 'quit', label: 'Quit', accelerator: 'CmdOrCtrl+Q' },
+        { role: 'quit', label: tr('menu.quit.win'), accelerator: 'CmdOrCtrl+Q' },
       ],
     },
     {
-      label: 'Edit',
+      label: tr('menu.title.edit'),
       submenu: [
-        { role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
+        { role: 'undo', label: tr('menu.undo') }, { role: 'redo', label: tr('menu.redo') }, { type: 'separator' }, { role: 'cut', label: tr('menu.cut') }, { role: 'copy', label: tr('menu.copy') }, { role: 'paste', label: tr('menu.paste') }, { role: 'selectAll', label: tr('menu.selectAll') },
         // The terminal in front's, as the Mac's Edit menu has them (iTerm2's find bar, its Clear Buffer); off elsewhere
         // (syncTerminalItems).
         { type: 'separator' },
-        terminalItem('copyReply', "Copy Claude's Last Reply"),
+        terminalItem('copyReply', tr('menu.copyReply')),
         { type: 'separator' },
-        terminalItem('find', 'Find…'),
-        terminalItem('findNext', 'Find Next'),
-        terminalItem('findPrevious', 'Find Previous'),
-        terminalItem('findSelection', 'Use Selection for Find'),
+        terminalItem('find', tr('menu.find')),
+        terminalItem('findNext', tr('menu.findNext')),
+        terminalItem('findPrevious', tr('menu.findPrevious')),
+        terminalItem('findSelection', tr('menu.findSelection')),
         { type: 'separator' },
-        terminalItem('clearBuffer', 'Clear Buffer'),
+        terminalItem('clearBuffer', tr('menu.clearBuffer')),
       ],
     },
     {
-      label: 'View',
+      label: tr('menu.title.view'),
       submenu: [
         // Its key is caught by the dashboard window itself (createDashboard): in a terminal Ctrl+B stays the shell's.
         {
-          label: 'Chats List', accelerator: shortcuts.accel('chatsList'), registerAccelerator: false,
+          label: tr('menu.chatsList'), accelerator: shortcuts.accel('chatsList'), registerAccelerator: false,
           click: () => {
             showDashboard();
             toggleChats();
@@ -5958,7 +5989,7 @@ function buildMenu() {
         },
         // Viktoria, the anime companion who walks around the screen (her switch is also in Settings > Appearance).
         {
-          id: 'viktoria', label: mascotAsset.isReady() ? 'Show Viktoria' : 'Get Viktoria…', type: 'checkbox', checked: mascot.enabled(),
+          id: 'viktoria', label: mascotAsset.isReady() ? tr('menu.showViktoria') : tr('menu.getViktoria'), type: 'checkbox', checked: mascot.enabled(),
           click: () => {
             if (mascotAsset.isReady()) return mascot.setEnabled(!mascot.stored());
             showDashboard();
@@ -5966,18 +5997,18 @@ function buildMenu() {
             syncViktoriaMenu(); // a click flips a checkbox by itself
           },
         },
-        { label: 'Reload', accelerator: shortcuts.accel('reloadDashboard'), click: () => reloadPages() },
+        { label: tr('menu.reloadDashboard'), accelerator: shortcuts.accel('reloadDashboard'), click: () => reloadPages() },
         // The page that has the keys: the dashboard window's two are views, which the role doesn't reach. Development
         // only: a released app has no DevTools.
-        ...(RELEASE ? [] : [{ label: 'Toggle Developer Tools', accelerator: 'CmdOrCtrl+Shift+I', click: (_i, _w, wc) => wc && wc.toggleDevTools() }]),
+        ...(RELEASE ? [] : [{ label: tr('menu.devTools'), accelerator: 'CmdOrCtrl+Shift+I', click: (_i, _w, wc) => wc && wc.toggleDevTools() }]),
         { type: 'separator' },
-        { label: 'Zoom In', accelerator: shortcuts.accel('biggerText'), click: () => zoom(1) },
-        { label: 'Zoom Out', accelerator: shortcuts.accel('smallerText'), click: () => zoom(-1) },
-        { label: 'Actual Size', accelerator: shortcuts.accel('defaultText'), click: () => zoom(0) },
+        { label: tr('menu.zoomIn'), accelerator: shortcuts.accel('biggerText'), click: () => zoom(1) },
+        { label: tr('menu.zoomOut'), accelerator: shortcuts.accel('smallerText'), click: () => zoom(-1) },
+        { label: tr('menu.actualSize'), accelerator: shortcuts.accel('defaultText'), click: () => zoom(0) },
         { type: 'separator' },
         // The role's own F11 would come back with its keys taken off (a role's empty accelerator is its default one).
         {
-          label: 'Toggle Full Screen', accelerator: shortcuts.accel('fullScreen'),
+          label: tr('menu.toggleFullScreen'), accelerator: shortcuts.accel('fullScreen'),
           click: () => {
             const w = BaseWindow.getFocusedWindow();
             if (w && w !== over && w !== panels.notices) w.setFullScreen(!w.isFullScreen());
@@ -5985,19 +6016,19 @@ function buildMenu() {
         },
         // The terminal in front's scrollback, as the Mac's View menu (Windows Terminal's keys).
         { type: 'separator' },
-        terminalItem('scrollLineUp', 'Scroll Up One Line'),
-        terminalItem('scrollLineDown', 'Scroll Down One Line'),
-        terminalItem('scrollPageUp', 'Scroll Up One Page'),
-        terminalItem('scrollPageDown', 'Scroll Down One Page'),
-        terminalItem('scrollTop', 'Scroll to Top'),
-        terminalItem('scrollBottom', 'Scroll to Bottom'),
+        terminalItem('scrollLineUp', tr('menu.scrollLineUp')),
+        terminalItem('scrollLineDown', tr('menu.scrollLineDown')),
+        terminalItem('scrollPageUp', tr('menu.scrollPageUp')),
+        terminalItem('scrollPageDown', tr('menu.scrollPageDown')),
+        terminalItem('scrollTop', tr('menu.scrollTop')),
+        terminalItem('scrollBottom', tr('menu.scrollBottom')),
       ],
     },
     {
-      label: 'Window',
+      label: tr('menu.title.window'),
       submenu: [
         {
-          label: 'Minimize', accelerator: 'CmdOrCtrl+M',
+          label: tr('menu.minimize'), accelerator: 'CmdOrCtrl+M',
           click: () => {
             const w = BaseWindow.getFocusedWindow();
             if (!w || w === over || w === panels.notices) return;
@@ -6006,10 +6037,10 @@ function buildMenu() {
           },
         },
         // The env files of the terminal in front (pages/env.js), the Mac's Env Files: the same keys close the view again.
-        { label: 'Env Files', accelerator: shortcuts.accel('envFiles'), click: () => { const f = focusedChat(); if (f) send(f[1].page, 'term:env'); } },
+        { label: tr('menu.envFiles'), accelerator: shortcuts.accel('envFiles'), click: () => { const f = focusedChat(); if (f) send(f[1].page, 'term:env'); } },
         // With two or more Claude accounts: the chip's menu, from the menu bar too (no key: nothing switches by a slip).
         {
-          label: 'Claude Account…', visible: accounts.multiple(),
+          label: tr('menu.claudeAccount'), visible: accounts.multiple(),
           click: () => {
             const f = focusedChat();
             const t = f && acctMenuFor(f[0]);
@@ -6017,30 +6048,30 @@ function buildMenu() {
           },
         },
         // Asked first, as its End button (env changes not saved, then confirmEnd).
-        { label: 'End This Terminal', click: () => { const f = focusedChat(); if (f) endAsked(f[0]); } },
+        { label: tr('menu.endTerminal'), click: () => { const f = focusedChat(); if (f) endAsked(f[0]); } },
         // The Mac's Window items for tabs and panes (iTerm2's), on the terminal window in front.
         { type: 'separator' },
-        paneItem('nextTab', 'Select Next Tab'),
-        paneItem('previousTab', 'Select Previous Tab'),
-        paneItem('moveTabLeft', 'Move Tab Left'),
-        paneItem('moveTabRight', 'Move Tab Right'),
+        paneItem('nextTab', tr('menu.nextTab')),
+        paneItem('previousTab', tr('menu.previousTab')),
+        paneItem('moveTabLeft', tr('menu.moveTabLeft')),
+        paneItem('moveTabRight', tr('menu.moveTabRight')),
         // No keys of their own, as on the Mac; they can be set in Settings › Shortcuts.
-        { label: 'Move Tab to New Window', accelerator: shortcuts.accel('moveTabToNewWindow'), click: () => moveTabToNewWindow(focusedFrame()) },
-        { label: 'Merge All Windows', accelerator: shortcuts.accel('mergeAllWindows'), click: () => mergeAllWindows() },
+        { label: tr('menu.moveTabToNewWindow'), accelerator: shortcuts.accel('moveTabToNewWindow'), click: () => moveTabToNewWindow(focusedFrame()) },
+        { label: tr('menu.mergeAllWindows'), accelerator: shortcuts.accel('mergeAllWindows'), click: () => mergeAllWindows() },
         { type: 'separator' },
-        paneItem('nextPane', 'Select Next Pane'),
-        paneItem('previousPane', 'Select Previous Pane'),
-        paneItem('paneAbove', 'Select Pane Above'),
-        paneItem('paneBelow', 'Select Pane Below'),
-        paneItem('paneLeft', 'Select Pane on the Left'),
-        paneItem('paneRight', 'Select Pane on the Right'),
-        paneItem('dividerUp', 'Move Divider Up'),
-        paneItem('dividerDown', 'Move Divider Down'),
-        paneItem('dividerLeft', 'Move Divider Left'),
-        paneItem('dividerRight', 'Move Divider Right'),
-        paneItem('maximizePane', 'Maximize Active Pane'),
+        paneItem('nextPane', tr('menu.nextPane.win')),
+        paneItem('previousPane', tr('menu.previousPane.win')),
+        paneItem('paneAbove', tr('menu.paneAbove')),
+        paneItem('paneBelow', tr('menu.paneBelow')),
+        paneItem('paneLeft', tr('menu.paneLeft.win')),
+        paneItem('paneRight', tr('menu.paneRight.win')),
+        paneItem('dividerUp', tr('menu.dividerUp')),
+        paneItem('dividerDown', tr('menu.dividerDown')),
+        paneItem('dividerLeft', tr('menu.dividerLeft')),
+        paneItem('dividerRight', tr('menu.dividerRight')),
+        paneItem('maximizePane', tr('menu.maximizePane')),
         { type: 'separator' },
-        { label: 'Bring All to Front', click: () => bringAllToFront() },
+        { label: tr('menu.bringAllToFront'), click: () => bringAllToFront() },
         // Every window of the app, as the Mac's Window menu lists them: picked, it shows (a hidden terminal too) and has
         // the keys. "&" doubled, or Windows reads it as the item's access key.
         { type: 'separator' },
@@ -6051,12 +6082,12 @@ function buildMenu() {
       ],
     },
     {
-      label: 'Help',
+      label: tr('menu.title.help'),
       submenu: [
         // Every shortcut at a glance (web/cheatsheet.js), the Mac's Help › Keyboard Shortcuts: keys of its own only if set
         // in Settings › Shortcuts. The same keys close it again while the dashboard is in front.
         {
-          label: 'Keyboard Shortcuts', accelerator: shortcuts.accel('keyboardShortcuts'),
+          label: tr('menu.keyboardShortcuts'), accelerator: shortcuts.accel('keyboardShortcuts'),
           click: () => {
             const toggle = !!dash && !dash.isDestroyed() && dash.isFocused();
             showDashboard();
@@ -6066,7 +6097,7 @@ function buildMenu() {
         // The Mac's About Orbiterm (its app menu's), where Windows apps keep it: the name and the version (whenReady sets
         // them).
         { type: 'separator' },
-        { label: 'About Orbiterm', click: () => app.showAboutPanel() },
+        { label: tr('menu.about'), click: () => app.showAboutPanel() },
       ],
     },
   ]));
@@ -6119,7 +6150,7 @@ function launchArgs(args, cwd, atLaunch = false) {
         ok = !/^[\\/]{2}/.test(dir) && fs.statSync(dir).isDirectory();
       } catch {}
       if (ok) openChatWindow({ cwd: dir, claudeArgs: null, title: path.basename(dir) || dir });
-      else dialog.showMessageBox({ type: 'warning', message: 'Folder not found', detail: tildify(dir), noLink: true });
+      else dialog.showMessageBox({ type: 'warning', message: tr('dialog.folderNotFound'), detail: tildify(dir), noLink: true });
     } else if (list[i] === '--open-session') {
       const sid = valueAt(i);
       if (!sid) continue;
@@ -6285,9 +6316,9 @@ app.on('before-quit', (e) => {
   const running = [...chats.entries()].filter(([id, c]) => c.claude && terminals.local(id)).length;
   if (running && !PROBE && !updates.overdue()) {
     const r = dialog.showMessageBoxSync(dash || undefined, {
-      type: 'warning', buttons: ['Quit', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
-      message: running === 1 ? '1 chat is still running' : `${running} chats are still running`,
-      detail: 'Quitting stops Claude in those windows. The conversations stay saved and can be resumed.',
+      type: 'warning', buttons: [tr('dialog.quit.quit'), tr('common.cancel')], defaultId: 1, cancelId: 1, noLink: true,
+      message: tr('dialog.quit.chatsRunning', { count: running }),
+      detail: tr('dialog.quit.chatsRunning.body'),
     });
     if (r !== 0) {
       // The app stays: a later quit asks about env changes again.

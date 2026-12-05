@@ -10,10 +10,11 @@ const SEEN_KEY = 'claudeAccountsLowSeen';
 const mark = (a) => ({ id: a.id, label: a.label, initial: a.initial, hue: a.hue });
 // A name in a native menu's label: Windows takes "&" for the underlined access key, "&&" is a plain "&".
 const amp = (s) => (process.platform === 'win32' ? String(s).replace(/&/g, '&&') : String(s));
+const i18n = require('./i18n');
 const hhmm = (ms) => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
 function clockText(ms, full = false) {
   if (ms - Date.now() < 20 * 3600_000) return hhmm(ms);
-  const day = new Date(ms).toLocaleDateString('en-US', { weekday: 'long' });
+  const day = new Date(ms).toLocaleDateString(i18n.locale(), { weekday: 'long' });
   return full ? `${day} ${hhmm(ms)}` : day;
 }
 
@@ -106,13 +107,14 @@ function createAcctWindow({ accounts, settings }) {
     if (s.limitHit && !limitQuiet.has(s.sessionId)) {
       const weekOut = (w.week ? w.week.left : 100) <= 0 && (w.five ? w.five.left : 0) > 0;
       const reset = (weekOut ? w.week && w.week.resets : w.five && w.five.resets) || 0;
-      const fills = reset > 0 ? (weekOut ? `on ${clockText(reset)}` : `at ${clockText(reset)}`) : 'later';
-      const what = weekOut ? 'weekly limit' : '5-hour limit';
-      if (best) return { kind: 'limit', from: me, what, fills, to: mark(best[0]), otherOut: null, sid: s.sessionId };
+      const fills = reset > 0 ? i18n.t(weekOut ? 'claudeAccounts.fills.on' : 'claudeAccounts.fills.at', { when: clockText(reset) }) : i18n.t('claudeAccounts.fills.later');
+      const when = reset > 0 ? clockText(reset) : null;
+      const what = weekOut ? 'week' : '5h';
+      if (best) return { kind: 'limit', from: me, what, fills, when, to: mark(best[0]), otherOut: null, sid: s.sessionId };
       if (others.length) {
         const r = (windowsOf(accounts, others[0]).five || {}).resets || 0;
-        const otherOut = others.length === 1 ? `${others[0].label} is out too${r > 0 ? `, until ${clockText(r)}` : ''}.` : 'The others are out too.';
-        return { kind: 'limit', from: me, what, fills, to: null, otherOut, sid: s.sessionId };
+        const otherOut = others.length === 1 ? i18n.t('claudeAccounts.others.one', { label: others[0].label, until: r > 0 ? i18n.t('claudeAccounts.others.until', { time: clockText(r) }) : '' }) : i18n.t('claudeAccounts.others.many');
+        return { kind: 'limit', from: me, what, fills, when, to: null, otherOut, sid: s.sessionId };
       }
       return null;
     }
@@ -196,7 +198,7 @@ function createAcctWindow({ accounts, settings }) {
   /** Fills text for the "went on" note: when the account left fills again. */
   function fillsOf(a) {
     const r = a ? (windowsOf(accounts, a).five || {}).resets : 0;
-    return r > 0 ? `at ${clockText(r)}` : null;
+    return r > 0 ? i18n.t('claudeAccounts.fills.at', { when: clockText(r) }) : null;
   }
 
   /**
@@ -210,19 +212,19 @@ function createAcctWindow({ accounts, settings }) {
     // Claude's reply runs: answering, or asking a permission question inside it.
     const working = !!s && (s.status === 'busy' || s.status === 'waiting');
     const pend = s ? pending.get(s.sessionId) : null;
-    const t = [{ label: 'Claude Account for This Tab', enabled: false }];
+    const t = [{ label: i18n.t('claudeAccounts.menu.title'), enabled: false }];
     for (const a of list) {
       const w = windowsOf(accounts, a);
       let sub;
-      if (a.id !== curId && curAcc && a.orgId && curAcc.orgId === a.orgId) sub = `shares ${curAcc.label}’s limits`;
-      else if (pend === a.id) sub = `◷ next, when this reply ends${w.five ? ` · 5h ${Math.round(w.five.left)}% left` : ''}`;
-      else if (!w.five && !w.week) sub = 'no limits seen yet';
+      if (a.id !== curId && curAcc && a.orgId && curAcc.orgId === a.orgId) sub = i18n.t('claudeAccounts.menu.shares', { label: curAcc.label });
+      else if (pend === a.id) sub = i18n.t('claudeAccounts.menu.next') + (w.five ? i18n.t('claudeAccounts.menu.next5h', { n: Math.round(w.five.left) }) : '');
+      else if (!w.five && !w.week) sub = i18n.t('claudeAccounts.menu.none');
       else {
-        const wk = w.week ? ` · week ${Math.round(w.week.left)}%` : '';
-        if (!w.five) sub = `week ${Math.round(w.week.left)}% left`;
-        else if (w.five.left <= 0) sub = `5h used up, fills again ${clockText(w.five.resets)}${wk}`;
-        else if (w.five.left < 50) sub = `5h ${Math.round(w.five.left)}% left, fills again ${clockText(w.five.resets)}${wk}`;
-        else sub = `5h ${Math.round(w.five.left)}% left${wk}`;
+        const wk = w.week ? i18n.t('claudeAccounts.menu.wk', { n: Math.round(w.week.left) }) : '';
+        if (!w.five) sub = i18n.t('claudeAccounts.menu.weekLeft', { n: Math.round(w.week.left) });
+        else if (w.five.left <= 0) sub = i18n.t('claudeAccounts.menu.usedUp', { when: clockText(w.five.resets) }) + wk;
+        else if (w.five.left < 50) sub = i18n.t('claudeAccounts.menu.fiveLow', { n: Math.round(w.five.left), when: clockText(w.five.resets) }) + wk;
+        else sub = i18n.t('claudeAccounts.menu.five', { n: Math.round(w.five.left) }) + wk;
       }
       t.push({ label: amp(`${a.label}${a.email ? `   ${a.email}` : ''}`), type: 'checkbox', checked: a.id === curId, sublabel: sub, click: () => h.pick(a.id) });
       // Windows' menus show no sublabel: it is a dimmed line under the account.
@@ -233,20 +235,20 @@ function createAcctWindow({ accounts, settings }) {
       const others = list.filter((a) => a.id !== curId);
       const target = pend ? accounts.account(pend) : null;
       if (target) {
-        t.push({ label: amp(`Cancel Switch to ${target.label}`), click: () => h.cancel() });
-        t.push({ label: amp(`Continue with ${target.label} Now`), click: () => h.now(target.id) });
+        t.push({ label: amp(i18n.t('claudeAccounts.menu.cancelSwitch', { label: target.label })), click: () => h.cancel() });
+        t.push({ label: amp(i18n.t('claudeAccounts.menu.continueNow', { label: target.label })), click: () => h.now(target.id) });
       } else if (others.length === 1) {
-        t.push({ label: amp(`Switch to ${others[0].label} When This Reply Ends`), click: () => h.pend(others[0].id) });
+        t.push({ label: amp(i18n.t('claudeAccounts.menu.switchEnd', { label: others[0].label })), click: () => h.pend(others[0].id) });
       } else if (others.length > 1) {
-        t.push({ label: 'Switch When This Reply Ends', submenu: others.map((o) => ({ label: amp(o.label), click: () => h.pend(o.id) })) });
+        t.push({ label: i18n.t('claudeAccounts.menu.switchWhen'), submenu: others.map((o) => ({ label: amp(o.label), click: () => h.pend(o.id) })) });
       }
     } else if (s && pend && accounts.account(pend)) {
       t.push({ type: 'separator' });
-      t.push({ label: amp(`Cancel Switch to ${accounts.account(pend).label}`), click: () => h.cancel() });
+      t.push({ label: amp(i18n.t('claudeAccounts.menu.cancelSwitch', { label: accounts.account(pend).label })), click: () => h.cancel() });
     }
     t.push({ type: 'separator' });
-    t.push({ label: 'Add Claude Account…', click: () => h.settings(true) });
-    t.push({ label: 'Manage Claude Accounts…', click: () => h.settings(false) });
+    t.push({ label: i18n.t('claudeAccounts.menu.add'), click: () => h.settings(true) });
+    t.push({ label: i18n.t('claudeAccounts.menu.manage'), click: () => h.settings(false) });
     return t;
   }
 

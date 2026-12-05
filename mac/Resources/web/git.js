@@ -70,8 +70,8 @@ window.GitView = (() => {
     work: { M: 'var(--a3)', T: 'var(--a3)', A: 'var(--a2)', U: 'var(--a2)', D: 'var(--a1)', R: 'var(--a6)' },
   };
   const STATUS = {
-    index: { M: 'Index Modified', T: 'Index Type Changed', A: 'Index Added', D: 'Index Deleted', R: 'Index Renamed', C: 'Index Copied' },
-    work: { M: 'Modified', T: 'Type Changed', A: 'Intent to Add', U: 'Untracked', D: 'Deleted', R: 'Intent to Rename' },
+    index: { M: t('git.status.index.M'), T: t('git.status.index.T'), A: t('git.status.index.A'), D: t('git.status.index.D'), R: t('git.status.index.R'), C: t('git.status.index.C') },
+    work: { M: t('git.status.work.M'), T: t('git.status.work.T'), A: t('git.status.work.A'), U: t('git.status.work.U'), D: t('git.status.work.D'), R: t('git.status.work.R') },
   };
   const sideOf = (f) => (f.staged ? 'index' : 'work');
   // VS Code's order ("path"): folder by folder, a folder's own files before its subfolders, names compared as people read
@@ -98,17 +98,17 @@ window.GitView = (() => {
   const bar = document.createElement('nav');
   bar.id = 'activity';
   bar.innerHTML =
-    `<a class="vs-ab on" data-view="dash" title="Dashboard">${ci('files')}</a>` +
-    `<a class="vs-ab" data-view="git" title="Source Control (${window.__platform === 'win32' ? 'Ctrl+Shift+G' : '⌃⇧G'})">${ci('source-control')}<b class="vs-badge" hidden></b></a>` +
+    `<a class="vs-ab on" data-view="dash" title="${esc(t('git.ab.dash'))}">${ci('files')}</a>` +
+    `<a class="vs-ab" data-view="git" title="${esc(t('git.ab.git', { keys: window.__platform === 'win32' ? 'Ctrl+Shift+G' : '⌃⇧G' }))}">${ci('source-control')}<b class="vs-badge" hidden></b></a>` +
     // Notes (notes.js): every note, each a small panel on a board; its icon is notes.js's own notepad.
-    (window.Notes ? `<a class="vs-ab" data-view="notes" title="Notes">${window.Notes.icon}</a>` : '') +
+    (window.Notes ? `<a class="vs-ab" data-view="notes" title="${esc(t('git.ab.notes'))}">${window.Notes.icon}</a>` : '') +
     // The Roadmap (roadmap.js): vote for what comes next; its badge counts the votes left.
-    (window.Roadmap ? `<a class="vs-ab" data-view="roadmap" title="Roadmap: vote for what comes next">${ci('rocket')}<b class="vs-badge" hidden></b></a>` : '') +
-    `<a class="vs-ab" data-view="friends" title="Friends and messages">${ci('organization')}<b class="vs-badge" hidden></b></a>` +
-    `<a class="vs-ab" data-view="board" title="Leaderboard">${ci('trophy')}</a>` +
-    `<a class="vs-ab" data-view="themes" title="Themes">${ci('symbol-color')}</a>` +
-    `<a class="vs-ab" data-view="notifications" title="Notifications">${ci('bell')}<b class="vs-badge" hidden></b></a>` +
-    `<a class="vs-ab vs-ab-foot" data-view="feedback" title="Send feedback to the developer">${ci('feedback')}</a>`;
+    (window.Roadmap ? `<a class="vs-ab" data-view="roadmap" title="${esc(t('git.ab.roadmap'))}">${ci('rocket')}<b class="vs-badge" hidden></b></a>` : '') +
+    `<a class="vs-ab" data-view="friends" title="${esc(t('git.ab.friends'))}">${ci('organization')}<b class="vs-badge" hidden></b></a>` +
+    `<a class="vs-ab" data-view="board" title="${esc(t('git.ab.board'))}">${ci('trophy')}</a>` +
+    `<a class="vs-ab" data-view="themes" title="${esc(t('git.ab.themes'))}">${ci('symbol-color')}</a>` +
+    `<a class="vs-ab" data-view="notifications" title="${esc(t('git.ab.notifications'))}">${ci('bell')}<b class="vs-badge" hidden></b></a>` +
+    `<a class="vs-ab vs-ab-foot" data-view="feedback" data-fb="${esc(t('git.ab.feedbackLabel'))}" title="${esc(t('git.ab.feedback'))}">${ci('feedback')}</a>`;
   app.appendChild(bar);
   const view = document.createElement('section');
   view.id = 'git';
@@ -116,21 +116,21 @@ window.GitView = (() => {
     '<div class="vs-body">' +
     '<div class="vs-card vs-left">' +
     '<aside class="vs-sb">' +
-    `<div class="vs-title"><h2>Source Control</h2><div class="vs-tact"><a class="vs-al" data-act="views-menu" title="Views and More Actions...">${ci('ellipsis')}</a></div></div>` +
-    `<div class="vs-pane changes"><div class="vs-ph" data-pane="changes">${ci('chevron-down', 'vs-pt')}<h3>Changes</h3><span class="vs-scope"></span><div class="vs-pa">` +
-    `<a class="vs-al" data-act="commit-focused" title="Commit">${ci('check')}</a>` +
-    `<a class="vs-al" data-act="refresh-all" title="Refresh">${ci('refresh')}</a>` +
-    `<a class="vs-al" data-act="changes-menu" title="More Actions...">${ci('ellipsis')}</a></div></div>` +
+    `<div class="vs-title"><h2>${esc(t('git.title'))}</h2><div class="vs-tact"><a class="vs-al" data-act="views-menu" title="${esc(t('git.viewsMenu'))}">${ci('ellipsis')}</a></div></div>` +
+    `<div class="vs-pane changes"><div class="vs-ph" data-pane="changes">${ci('chevron-down', 'vs-pt')}<h3>${esc(t('git.changes'))}</h3><span class="vs-scope"></span><div class="vs-pa">` +
+    `<a class="vs-al" data-act="commit-focused" title="${esc(t('git.commit'))}">${ci('check')}</a>` +
+    `<a class="vs-al" data-act="refresh-all" title="${esc(t('git.refresh'))}">${ci('refresh')}</a>` +
+    `<a class="vs-al" data-act="changes-menu" title="${esc(t('git.moreActions'))}">${ci('ellipsis')}</a></div></div>` +
     '<div class="vs-pb" tabindex="0"></div></div>' +
-    `<div class="vs-pane graph"><div class="vs-sash-h"></div><div class="vs-ph" data-pane="graph">${ci('chevron-down', 'vs-pt')}<h3>Graph</h3><div class="vs-pa">` +
-    `<a class="vs-al vs-picker repo" data-act="graph-repo" title="Repository">${ci('repo')}<span></span></a>` +
-    `<a class="vs-al vs-picker" data-act="graph-refs" title="History Item Reference">${ci('git-branch')}<span>Auto</span></a>` +
-    `<a class="vs-al" data-opt data-act="graph-current" title="Go to Current History Item">${ci('target')}</a>` +
-    `<a class="vs-al" data-opt data-act="graph-fetch" title="Fetch">${ci('git-fetch')}</a>` +
-    `<a class="vs-al" data-opt data-act="graph-pull" title="Pull">${ci('repo-pull')}</a>` +
-    `<a class="vs-al" data-opt data-act="graph-push" title="Push">${ci('repo-push')}</a>` +
-    `<a class="vs-al" data-act="graph-refresh" title="Refresh">${ci('refresh')}</a>` +
-    `<a class="vs-al" data-act="graph-menu" title="More Actions...">${ci('ellipsis')}</a></div></div>` +
+    `<div class="vs-pane graph"><div class="vs-sash-h"></div><div class="vs-ph" data-pane="graph">${ci('chevron-down', 'vs-pt')}<h3>${esc(t('git.graph'))}</h3><div class="vs-pa">` +
+    `<a class="vs-al vs-picker repo" data-act="graph-repo" title="${esc(t('git.repository'))}">${ci('repo')}<span></span></a>` +
+    `<a class="vs-al vs-picker" data-act="graph-refs" title="${esc(t('git.historyRef'))}">${ci('git-branch')}<span>${esc(t('git.auto'))}</span></a>` +
+    `<a class="vs-al" data-opt data-act="graph-current" title="${esc(t('git.goCurrent'))}">${ci('target')}</a>` +
+    `<a class="vs-al" data-opt data-act="graph-fetch" title="${esc(t('git.fetch'))}">${ci('git-fetch')}</a>` +
+    `<a class="vs-al" data-opt data-act="graph-pull" title="${esc(t('git.pull'))}">${ci('repo-pull')}</a>` +
+    `<a class="vs-al" data-opt data-act="graph-push" title="${esc(t('git.push'))}">${ci('repo-push')}</a>` +
+    `<a class="vs-al" data-act="graph-refresh" title="${esc(t('git.refresh'))}">${ci('refresh')}</a>` +
+    `<a class="vs-al" data-act="graph-menu" title="${esc(t('git.moreActions'))}">${ci('ellipsis')}</a></div></div>` +
     '<div class="vs-pb" tabindex="0"></div></div>' +
     '</aside></div>' +
     '<div class="vs-sash-v"></div>' +
@@ -236,35 +236,35 @@ window.GitView = (() => {
     // The git extension's status bar items: the branch, then sync (behind↓ ahead↑) or publish.
     const sync =
       r.ahead === null
-        ? `<a class="vs-al" data-act="publish" title="Publish Branch">${ci('cloud-upload')}</a>`
-        : `<a class="vs-al" data-act="sync" title="Synchronize Changes">${ci('sync')}${r.ahead || r.behind ? `<span>${r.behind}↓ ${r.ahead}↑</span>` : ''}</a>`;
+        ? `<a class="vs-al" data-act="publish" title="${esc(t('git.publishBranch'))}">${ci('cloud-upload')}</a>`
+        : `<a class="vs-al" data-act="sync" title="${esc(t('git.syncChanges'))}">${ci('sync')}${r.ahead || r.behind ? `<span>${r.behind}↓ ${r.ahead}↑</span>` : ''}</a>`;
     const body =
       `<div class="vs-prov">${ci('repo-selected')}<span class="vs-pn">${esc(r.name)}</span><div class="vs-pact">` +
-      `<a class="vs-al vs-st" title="${esc(r.branch)}${dirty ? ' (Working Tree changes)' : ''}">${ci('git-branch')}<span>${esc(r.branch)}${dirty}</span></a>${sync}` +
-      `<a class="vs-al" data-act="repo-menu" title="More Actions...">${ci('ellipsis')}</a></div></div>`;
+      `<a class="vs-al vs-st" title="${esc(dirty ? t('git.branchDirtyTip', { branch: r.branch }) : r.branch)}">${ci('git-branch')}<span>${esc(r.branch)}${dirty}</span></a>${sync}` +
+      `<a class="vs-al" data-act="repo-menu" title="${esc(t('git.moreActions'))}">${ci('ellipsis')}</a></div></div>`;
     return row('vs-repo', key, 1, key, body, ` data-root="${esc(r.root)}" title="${esc(r.path)}"`);
   }
 
   function inputRow(r, depth) {
     const body =
       `<div class="vs-input"><div class="vs-editor"><textarea class="vs-msg" rows="1" data-root="${esc(r.root)}" spellcheck="false" ` +
-      `placeholder="Message (${MOD}Enter to commit on &quot;${esc(r.branch)}&quot;)">${esc(drafts.get(r.root) || '')}</textarea></div></div>`;
+      `placeholder="${esc(t('git.msg.placeholder', { mod: MOD, branch: r.branch }))}">${esc(drafts.get(r.root) || '')}</textarea></div></div>`;
     return row('vs-nh vs-inp', null, depth, null, body, ` data-root="${esc(r.root)}"`);
   }
 
   // The git extension's action button: Commit while there are changes, else Sync Changes or Publish Branch.
   function buttonRow(r, depth) {
     let label, act, more = true, off = false;
-    if (r.files.length) (label = `${ci('check')}<span>Commit</span>`), (act = 'commit');
-    else if (r.ahead === null) (label = `${ci('cloud-upload')}<span>Publish Branch</span>`), (act = 'publish'), (more = false);
+    if (r.files.length) (label = `${ci('check')}<span>${esc(t('git.commit'))}</span>`), (act = 'commit');
+    else if (r.ahead === null) (label = `${ci('cloud-upload')}<span>${esc(t('git.publishBranch'))}</span>`), (act = 'publish'), (more = false);
     else if (r.ahead || r.behind)
-      (label = `${ci('sync')}<span>Sync Changes${r.behind ? `&nbsp;${r.behind}` : ''}</span>${r.behind ? ci('arrow-down', 'vs-sm') : ''}${r.ahead ? `<span>${r.behind ? '' : '&nbsp;'}${r.ahead}</span>${ci('arrow-up', 'vs-sm')}` : ''}`),
+      (label = `${ci('sync')}<span>${esc(t('git.syncBtn'))}${r.behind ? `&nbsp;${r.behind}` : ''}</span>${r.behind ? ci('arrow-down', 'vs-sm') : ''}${r.ahead ? `<span>${r.behind ? '' : '&nbsp;'}${r.ahead}</span>${ci('arrow-up', 'vs-sm')}` : ''}`),
         (act = 'sync'),
         (more = false);
-    else (label = `${ci('check')}<span>Commit</span>`), (act = 'commit'), (off = true);
+    else (label = `${ci('check')}<span>${esc(t('git.commit'))}</span>`), (act = 'commit'), (off = true);
     const body =
       `<div class="vs-bc"><div class="vs-bd${off ? ' off' : ''}"><a class="vs-tb" data-act="${act}">${label}</a>` +
-      (more ? `<div class="vs-bsep"><div></div></div><a class="vs-db" data-act="commit-menu" title="More Actions...">${ci('chevron-down')}</a>` : '') +
+      (more ? `<div class="vs-bsep"><div></div></div><a class="vs-db" data-act="commit-menu" title="${esc(t('git.moreActions'))}">${ci('chevron-down')}</a>` : '') +
       '</div></div>';
     return row('vs-nh vs-btn', null, depth, null, body, ` data-root="${esc(r.root)}"`);
   }
@@ -273,8 +273,8 @@ window.GitView = (() => {
     const key = `g:${r.root}|${group}`;
     const acts =
       group === 'index'
-        ? `<a class="vs-al" data-act="unstage-all" title="Unstage All Changes">${ci('remove')}</a>`
-        : `<a class="vs-al" data-act="discard-all" title="Discard All Changes">${ci('discard')}</a><a class="vs-al" data-act="stage-all" title="Stage All Changes">${ci('add')}</a>`;
+        ? `<a class="vs-al" data-act="unstage-all" title="${esc(t('git.unstageAll'))}">${ci('remove')}</a>`
+        : `<a class="vs-al" data-act="discard-all" title="${esc(t('git.discardAll'))}">${ci('discard')}</a><a class="vs-al" data-act="stage-all" title="${esc(t('git.stageAll'))}">${ci('add')}</a>`;
     const body = `<div class="vs-rg"><span class="vs-gn">${label}</span><div class="vs-acts">${acts}</div><div class="vs-count"><span class="vs-cb">${list.length}</span></div></div>`;
     return row('vs-grp', key, depth, key, body, ` data-root="${esc(r.root)}" data-group="${group}"`);
   }
@@ -283,21 +283,19 @@ window.GitView = (() => {
     const key = `f:${r.root}|${f.path}|${f.staged ? 1 : 0}`;
     const side = sideOf(f);
     const acts = f.staged
-      ? `<a class="vs-al" data-act="open" title="Open File">${ci('go-to-file')}</a><a class="vs-al" data-act="unstage" title="Unstage Changes">${ci('remove')}</a>`
-      : `<a class="vs-al" data-act="open" title="Open File">${ci('go-to-file')}</a><a class="vs-al" data-act="discard" title="Discard Changes">${ci('discard')}</a><a class="vs-al" data-act="stage" title="Stage Changes">${ci('add')}</a>`;
-    const claude = f.editors && f.editors.length ? '<div class="vs-deco" title="Edited by a Claude session">✦</div>' : '';
+      ? `<a class="vs-al" data-act="open" title="${esc(t('git.openFile'))}">${ci('go-to-file')}</a><a class="vs-al" data-act="unstage" title="${esc(t('git.unstage'))}">${ci('remove')}</a>`
+      : `<a class="vs-al" data-act="open" title="${esc(t('git.openFile'))}">${ci('go-to-file')}</a><a class="vs-al" data-act="discard" title="${esc(t('git.discard'))}">${ci('discard')}</a><a class="vs-al" data-act="stage" title="${esc(t('git.stage'))}">${ci('add')}</a>`;
+    const claude = f.editors && f.editors.length ? `<div class="vs-deco" title="${esc(t('git.editedByClaude'))}">✦</div>` : '';
     const body =
       `<div class="vs-res${f.status === 'D' ? ' strike' : ''}"><div class="vs-name"><div class="vs-il" data-l="${esc(f.status)}">` +
       `${fileIcon(f.path)}<span class="vs-lc"><span class="vs-ln">${esc(basename(f.path))}</span><span class="vs-ld">${esc(dirname(f.path))}</span></span>` +
       `<div class="vs-acts">${acts}</div></div></div>${claude}</div>`;
-    return row('vs-file', key, depth, null, body, ` data-root="${esc(r.root)}" data-path="${esc(f.path)}" data-staged="${f.staged ? 1 : 0}" title="${esc(WIN ? `${r.path}\\${f.path.replace(/\//g, '\\')}` : `${r.path}/${f.path}`)} • ${STATUS[side][f.status] || f.status}"`);
+    return row('vs-file', key, depth, null, body, ` data-root="${esc(r.root)}" data-path="${esc(f.path)}" data-staged="${f.staged ? 1 : 0}" title="${esc(WIN ? `${r.path}\\${f.path.replace(/\//g, '\\')}` : `${r.path}/${f.path}`)} • ${esc(STATUS[side][f.status] || f.status)}"`);
   }
 
   function renderChanges() {
     if (!repos.length) {
-      changesEl.innerHTML = noGit
-        ? '<div class="vs-welcome">Git isn\'t installed on this PC: install Git for Windows (git-scm.com), then the repositories your Claude sessions and terminals work in show here.</div>'
-        : '<div class="vs-welcome">The repositories your Claude sessions and terminals work in show here.</div>';
+      changesEl.innerHTML = `<div class="vs-welcome">${esc(t(noGit ? 'git.noGit' : 'git.noRepos'))}</div>`;
       return;
     }
     // A message box keeps its text, cursor and focus across a refresh.
@@ -318,7 +316,7 @@ window.GitView = (() => {
         if (shut.has(`r:${r.root}`)) continue;
       }
       html += inputRow(r, depth) + buttonRow(r, depth);
-      for (const [group, label, staged] of [['index', 'Staged Changes', true], ['work', 'Changes', false]]) {
+      for (const [group, label, staged] of [['index', t('git.stagedChanges'), true], ['work', t('git.changes'), false]]) {
         const list = r.files.filter((f) => f.staged === staged).sort((a, b) => edited(b) - edited(a) || comparePaths(a.path, b.path));
         if (!list.length) continue;
         html += groupRow(r, group, label, list, depth);
@@ -431,14 +429,14 @@ window.GitView = (() => {
         if (r !== -1 && a !== -1 && !(rows[r].item.parentIds.length === 2 && rows[r].item.parentIds.includes(mergeBase))) {
           const swap = (l) => (l.id === mergeBase && l.color === REMOTE ? { ...l, id: INCOMING } : l);
           rows[r] = { ...rows[r], input: rows[r].input.map(swap), output: rows[r].output.map(swap) };
-          const item = { id: INCOMING, parentIds: [mergeBase], author: remote.name, subject: 'Incoming Changes', references: [] };
+          const item = { id: INCOMING, parentIds: [mergeBase], author: remote.name, subject: t('git.incoming'), references: [] };
           rows.splice(a, 0, { item, kind: 'incoming-changes', input: rows[r].output.map((l) => ({ ...l })), output: rows[a].input.map((l) => ({ ...l })) });
         }
       }
       if (current?.revision && current.revision !== mergeBase) {
         const r = rows.findIndex((x) => x.kind === 'HEAD' && x.item.id === current.revision);
         if (r !== -1) {
-          const item = { id: OUTGOING, parentIds: [current.revision], author: current.name, subject: 'Outgoing Changes', references: [] };
+          const item = { id: OUTGOING, parentIds: [current.revision], author: current.name, subject: t('git.outgoing'), references: [] };
           const input = rows[r].input.slice(0);
           rows.splice(r, 0, { item, kind: 'outgoing-changes', input, output: input.slice(0).concat({ id: current.revision, color: REF }) });
           rows[r + 1].input.push({ id: current.revision, color: REF });
@@ -518,13 +516,13 @@ window.GitView = (() => {
 
   const ago = (iso) => {
     const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
-    if (s < 60) return 'now';
-    if (s < 3600) return `${Math.floor(s / 60)} min${Math.floor(s / 60) === 1 ? '' : 's'} ago`;
-    if (s < 86400) return `${Math.floor(s / 3600)} hr${Math.floor(s / 3600) === 1 ? '' : 's'} ago`;
-    if (s < 86400 * 7) return `${Math.floor(s / 86400)} day${Math.floor(s / 86400) === 1 ? '' : 's'} ago`;
-    if (s < 86400 * 30) return `${Math.floor(s / 86400 / 7)} wk${Math.floor(s / 86400 / 7) === 1 ? '' : 's'} ago`;
-    if (s < 86400 * 365) return `${Math.floor(s / 86400 / 30)} mo${Math.floor(s / 86400 / 30) === 1 ? '' : 's'} ago`;
-    return `${Math.floor(s / 86400 / 365)} yr${Math.floor(s / 86400 / 365) === 1 ? '' : 's'} ago`;
+    if (s < 60) return t('git.ago.now');
+    if (s < 3600) return t('git.ago.min', { count: Math.floor(s / 60) });
+    if (s < 86400) return t('git.ago.hr', { count: Math.floor(s / 3600) });
+    if (s < 86400 * 7) return t('git.ago.day', { count: Math.floor(s / 86400) });
+    if (s < 86400 * 30) return t('git.ago.wk', { count: Math.floor(s / 86400 / 7) });
+    if (s < 86400 * 365) return t('git.ago.mo', { count: Math.floor(s / 86400 / 30) });
+    return t('git.ago.yr', { count: Math.floor(s / 86400 / 365) });
   };
 
   let graphSeq = 0;
@@ -564,10 +562,10 @@ window.GitView = (() => {
     const picker = graphPane.querySelector('.vs-picker.repo');
     picker.hidden = repos.length < 2;
     picker.querySelector('span').textContent = r ? r.name : '';
-    graphPane.querySelector('[data-act="graph-refs"] span').textContent = graphAll ? 'All' : 'Auto';
+    graphPane.querySelector('[data-act="graph-refs"] span').textContent = t(graphAll ? 'git.all' : 'git.auto');
     fit(graphPane.querySelector('.vs-ph'));
     if (!graph.rows.length) {
-      graphEl.innerHTML = r ? '' : '<div class="vs-welcome">No repository.</div>';
+      graphEl.innerHTML = r ? '' : `<div class="vs-welcome">${esc(t('git.noRepo'))}</div>`;
       return;
     }
     let html = '';
@@ -577,7 +575,7 @@ window.GitView = (() => {
       const key = `c:${item.id}`;
       const files = opened.get(item.id);
       const kindClass = row.kind === 'HEAD' ? ' current' : synthetic ? ` ${row.kind}` : '';
-      const tip = synthetic ? item.subject : `${item.author}, ${ago(item.date)} (${new Date(item.date).toLocaleString()})\n\n${item.subject}\n\n${item.id.slice(0, 7)}`;
+      const tip = synthetic ? item.subject : `${item.author}, ${ago(item.date)} (${I18N.fmtDate(new Date(item.date), { dateStyle: 'short', timeStyle: 'medium' })})\n\n${item.subject}\n\n${item.id.slice(0, 7)}`;
       html +=
         `<div class="vs-r vs-hi${row.kind === 'HEAD' ? ' cur' : ''}${files !== undefined ? ' open' : ''}${sel === key ? ' sel' : ''}" data-key="${esc(key)}" data-hash="${esc(item.id)}"${synthetic ? ' data-synthetic="1"' : ''} title="${esc(tip)}">` +
         `<div class="vs-ct"><div class="vs-history"><div class="vs-gc${kindClass}">${rowSvg(row)}</div>` +
@@ -597,7 +595,7 @@ window.GitView = (() => {
     }
     if (graph.more) {
       const last = graph.rows.at(-1);
-      html += `<div class="vs-r vs-more" data-act="load-more"><div class="vs-gp">${lanesSvg(last.output, -1)}</div><div class="vs-ct" style="padding-left:${W * (last.output.length + 1)}px"><span class="vs-ln">Load More...</span></div></div>`;
+      html += `<div class="vs-r vs-more" data-act="load-more"><div class="vs-gp">${lanesSvg(last.output, -1)}</div><div class="vs-ct" style="padding-left:${W * (last.output.length + 1)}px"><span class="vs-ln">${esc(t('git.loadMore'))}</span></div></div>`;
     }
     graphEl.innerHTML = html;
   }
@@ -634,8 +632,8 @@ window.GitView = (() => {
       const h = editor.hash.slice(0, 7), p = (editor.parent || '').slice(0, 7);
       return editor.status === 'A' ? `${name} (${h})` : editor.status === 'D' ? `${name} (${p})` : `${name} (${p}) ↔ ${name} (${h})`;
     }
-    if (editor.staged) return editor.status === 'D' ? `${name} (Deleted)` : `${name} (Index)`;
-    return editor.status === 'U' ? `${name} (Untracked)` : editor.status === 'D' ? `${name} (Deleted)` : `${name} (Working Tree)`;
+    if (editor.staged) return `${name} (${t(editor.status === 'D' ? 'git.tab.deleted' : 'git.tab.index')})`;
+    return `${name} (${t(editor.status === 'U' ? 'git.tab.untracked' : editor.status === 'D' ? 'git.tab.deleted' : 'git.tab.workingTree')})`;
   }
 
   let editorSeq = 0, shownSig = '', facts = null, cursor = null, blame = null;
@@ -662,7 +660,7 @@ window.GitView = (() => {
     return (
       `<div class="vs-tab vs-dtab${front === 'diff' ? ' on' : ''}" data-tab="diff" title="${esc(`${r?.path || editor.root}/${editor.path}`)}">${fileIcon(editor.path)}<span class="vs-tl" style="color:${color}">${esc(title())}</span>` +
       `<span class="vs-tdeco" style="color:${color}">${esc(letter || '')}</span>` +
-      `<div class="vs-ta"><a class="vs-al" data-act="close-editor" title="Close (${MOD}W)">${ci('close')}</a></div></div>`
+      `<div class="vs-ta"><a class="vs-al" data-act="close-editor" title="${esc(t('git.closeTab', { mod: MOD }))}">${ci('close')}</a></div></div>`
     );
   }
 
@@ -683,7 +681,7 @@ window.GitView = (() => {
       html +=
         `<div class="vs-tab vs-ftab${front === f.id ? ' on' : ''}${f.dirty ? ' dirty' : ''}${f.gone ? ' gone' : ''}" data-tab="${f.id}" title="${esc(f.tip)}">${fileIcon(f.name)}` +
         `<span class="vs-tl">${esc(f.name)}</span>${f.twin ? `<span class="vs-tdesc">${esc(f.twin)}</span>` : ''}` +
-        `<div class="vs-ta"><a class="vs-al" data-close="${f.id}" title="Close (${MOD}W)">${ci('circle-filled', 'vs-dot')}${ci('close', 'vs-x')}</a></div></div>`;
+        `<div class="vs-ta"><a class="vs-al" data-close="${f.id}" title="${esc(t('git.closeTab', { mod: MOD }))}">${ci('circle-filled', 'vs-dot')}${ci('close', 'vs-x')}</a></div></div>`;
     }
     row.innerHTML = html;
     row.querySelector('.vs-tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -691,12 +689,12 @@ window.GitView = (() => {
     if (front === 'diff') {
       const st = window.GitEditor.state() || { ignoreTrim: stored('git.ignoreTrim', '1') === '1', collapse: stored('git.collapse', '0') === '1', inline: stored('git.inline', '0') === '1' };
       acts =
-        `<a class="vs-al" data-act="open-file" title="Open File">${ci('go-to-file')}</a>` +
-        `<a class="vs-al" data-act="prev-change" title="Previous Change">${ci('arrow-up')}</a><a class="vs-al" data-act="next-change" title="Next Change">${ci('arrow-down')}</a>` +
-        `<a class="vs-al${st.ignoreTrim ? '' : ' on'}" data-act="toggle-whitespace" title="Show Leading/Trailing Whitespace Differences">${ci('whitespace')}</a>` +
-        `<a class="vs-al${st.collapse ? ' on' : ''}" data-act="toggle-collapse" title="Collapse Unchanged Regions">${ci('map')}</a>` +
-        `<a class="vs-al${st.inline ? ' on' : ''}" data-act="toggle-inline" title="Toggle Inline View">${ci(st.inline ? 'diff-single' : 'split-horizontal')}</a>` +
-        `<a class="vs-al" data-act="editor-menu" title="More Actions...">${ci('ellipsis')}</a>`;
+        `<a class="vs-al" data-act="open-file" title="${esc(t('git.openFile'))}">${ci('go-to-file')}</a>` +
+        `<a class="vs-al" data-act="prev-change" title="${esc(t('git.prevChange'))}">${ci('arrow-up')}</a><a class="vs-al" data-act="next-change" title="${esc(t('git.nextChange'))}">${ci('arrow-down')}</a>` +
+        `<a class="vs-al${st.ignoreTrim ? '' : ' on'}" data-act="toggle-whitespace" title="${esc(t('git.showWhitespace'))}">${ci('whitespace')}</a>` +
+        `<a class="vs-al${st.collapse ? ' on' : ''}" data-act="toggle-collapse" title="${esc(t('git.collapseUnchanged'))}">${ci('map')}</a>` +
+        `<a class="vs-al${st.inline ? ' on' : ''}" data-act="toggle-inline" title="${esc(t('git.toggleInline'))}">${ci(st.inline ? 'diff-single' : 'split-horizontal')}</a>` +
+        `<a class="vs-al" data-act="editor-menu" title="${esc(t('git.moreActions'))}">${ci('ellipsis')}</a>`;
     } else {
       acts = FE.actions(front).map((b) => `<a class="vs-al${b.label ? ' vs-btn' : ''}" data-fact="${b.act}" title="${esc(b.title)}">${ci(b.icon)}${b.label ? `<span>${esc(b.label)}</span>` : ''}</a>`).join('');
     }
@@ -722,7 +720,7 @@ window.GitView = (() => {
     if (front !== 'diff' && !files.some((f) => f.id === front)) front = 'diff';
     if (front === 'diff' && !editor && files.length) front = files.some((f) => f.id === FE.current()) ? FE.current() : files[files.length - 1].id;
     if (!editor && !files.length) {
-      edEl.innerHTML = FE ? `<div class="vs-wm"><div><span>New File</span><kbd>${MOD}N</kbd></div><div><span>Open a File</span><span>${WIN ? 'Ctrl+click' : '⌘-click'} its path in a terminal</span></div></div>` : '';
+      edEl.innerHTML = FE ? `<div class="vs-wm"><div><span>${esc(t('git.wm.newFile'))}</span><kbd>${MOD}N</kbd></div><div><span>${esc(t('git.wm.openFile'))}</span><span>${esc(t(WIN ? 'git.wm.openHowWin' : 'git.wm.openHowMac'))}</span></div></div>` : '';
       facts = null;
       window.GitEditor.close();
       return renderStatus();
@@ -791,37 +789,37 @@ window.GitView = (() => {
   function renderStatus() {
     const r = repos.find((x) => x.root === (editor?.root || graphRoot));
     const item = (html, title, act) => `<a class="vs-si"${act ? ` data-act="${act}"` : ''}${title ? ` title="${esc(title)}"` : ''}>${html}</a>`;
-    let left = item(ci('remote'), 'Open a Remote Window');
+    let left = item(ci('remote'), t('git.sb.remote'));
     if (r) {
       const dirty = r.files.some((f) => !f.staged) ? '*' : '', staged = r.files.some((f) => f.staged) ? '+' : '';
-      left += item(`${ci('git-branch')}<span>${esc(r.branch)}${dirty}${staged}</span>`, `${r.name} (Git) - ${r.branch}`);
+      left += item(`${ci('git-branch')}<span>${esc(r.branch)}${dirty}${staged}</span>`, t('git.sb.branchTip', { name: r.name, branch: r.branch }));
       left += r.ahead === null
-        ? item(ci('cloud-upload'), 'Publish Branch', 'status-publish')
-        : item(`${ci('sync')}${r.ahead || r.behind ? `<span>${r.behind}↓ ${r.ahead}↑</span>` : ''}`, 'Synchronize Changes', 'status-sync');
+        ? item(ci('cloud-upload'), t('git.publishBranch'), 'status-publish')
+        : item(`${ci('sync')}${r.ahead || r.behind ? `<span>${r.behind}↓ ${r.ahead}↑</span>` : ''}`, t('git.syncChanges'), 'status-sync');
     }
     // A file in front: its problems (JSON's), its cursor, indent, encoding, line ends and language (file-editor.js).
     const fs = front !== 'diff' && FE ? FE.status(front) : null;
     left += fs && (fs.errors || fs.warnings)
-      ? item(`${ci('error')}<span>${fs.errors}</span>${ci('warning')}<span>${fs.warnings}</span>`, 'Go to Next Problem (F8)', 'file-problem')
-      : item(`${ci('error')}<span>0</span>${ci('warning')}<span>0</span>`, 'No Problems');
+      ? item(`${ci('error')}<span>${fs.errors}</span>${ci('warning')}<span>${fs.warnings}</span>`, t('git.sb.nextProblem'), 'file-problem')
+      : item(`${ci('error')}<span>0</span>${ci('warning')}<span>0</span>`, t('git.sb.noProblems'));
     let right = '';
     if (fs) {
       right += fs.preview
-        ? item(`${ci('open-preview')}<span>Preview</span>`, 'The Markdown as it reads (⇧⌘V edits it)')
-        : item(`<span>Ln ${fs.line || 1}, Col ${fs.col || 1}${fs.selected ? ` (${fs.selected} selected)` : ''}</span>`, 'Go to Line/Column', 'file-goto');
-      if (fs.indent) right += item(`<span>${esc(fs.indent)}</span>`, 'Select Indentation');
-      right += item(`<span>${esc(fs.encoding)}</span>`, 'Select Encoding');
-      right += item(`<span>${esc(fs.eol)}</span>`, 'Select End of Line Sequence');
-      right += item(`<span>{ }</span><span>${esc(fs.language)}</span>`, 'Select Language Mode');
+        ? item(`${ci('open-preview')}<span>${esc(t('git.sb.preview'))}</span>`, t('git.sb.previewTip'))
+        : item(`<span>${esc(t('git.sb.lnCol', { line: fs.line || 1, col: fs.col || 1 }))}${fs.selected ? esc(` (${t('git.sb.selected', { n: fs.selected })})`) : ''}</span>`, t('git.sb.goto'), 'file-goto');
+      if (fs.indent) right += item(`<span>${esc(fs.indent)}</span>`, t('git.sb.indent'));
+      right += item(`<span>${esc(fs.encoding)}</span>`, t('git.sb.encoding'));
+      right += item(`<span>${esc(fs.eol)}</span>`, t('git.sb.eol'));
+      right += item(`<span>{ }</span><span>${esc(fs.language)}</span>`, t('git.sb.language'));
     } else if (front === 'diff' && editor && facts && !facts.note) {
-      if (blame) right += item(`${ci('git-commit')}<span>${esc(blame.who)}, ${esc(blame.when)}</span>`, blame.uncommitted ? 'Uncommitted changes' : `${blame.author}, ${blame.when}\n${blame.summary || ''}\n${(blame.hash || '').slice(0, 7)}`);
-      right += item(`<span>Ln ${cursor ? cursor.line : 1}, Col ${cursor ? cursor.col : 1}</span>`, 'Go to Line/Column');
-      right += item(`<span>${esc(facts.indent)}</span>`, 'Select Indentation');
-      right += item('<span>UTF-8</span>', 'Select Encoding');
-      right += item(`<span>${esc(facts.eol)}</span>`, 'Select End of Line Sequence');
-      right += item(`<span>{ }</span><span>${esc(facts.language)}</span>`, 'Select Language Mode');
+      if (blame) right += item(`${ci('git-commit')}<span>${esc(blame.who)}, ${esc(blame.when)}</span>`, blame.uncommitted ? t('git.sb.uncommitted') : `${blame.author}, ${blame.when}\n${blame.summary || ''}\n${(blame.hash || '').slice(0, 7)}`);
+      right += item(`<span>${esc(t('git.sb.lnCol', { line: cursor ? cursor.line : 1, col: cursor ? cursor.col : 1 }))}</span>`, t('git.sb.goto'));
+      right += item(`<span>${esc(facts.indent)}</span>`, t('git.sb.indent'));
+      right += item('<span>UTF-8</span>', t('git.sb.encoding'));
+      right += item(`<span>${esc(facts.eol)}</span>`, t('git.sb.eol'));
+      right += item(`<span>{ }</span><span>${esc(facts.language)}</span>`, t('git.sb.language'));
     }
-    right += item(ci('bell'), 'No Notifications');
+    right += item(ci('bell'), t('git.sb.noNotifications'));
     statusEl.querySelector('.vs-sl').innerHTML = left;
     statusEl.querySelector('.vs-sr').innerHTML = right;
   }
@@ -838,14 +836,14 @@ window.GitView = (() => {
     const r = repo(root);
     const message = (drafts.get(root) || '').trim();
     if (!r) return;
-    if (!message) return say('Please provide a commit message');
+    if (!message) return say(t('git.commit.needMessage'));
     let all = false;
     if (!r.files.some((f) => f.staged)) {
       // VS Code's smart commit question, with its Always and Never.
       const smart = stored('git.smartCommit', '');
-      if (smart === 'never') return say('There are no staged changes to commit.');
+      if (smart === 'never') return say(t('git.commit.nothingStaged'));
       if (smart !== 'always') {
-        const i = await confirm('There are no staged changes to commit.\n\nWould you like to stage all your changes and commit them directly?', '', ['Yes', 'Always', 'Never']);
+        const i = await confirm(t('git.commit.smartAsk'), '', [t('git.commit.yes'), t('git.commit.always'), t('git.commit.never')]);
         if (i < 0) return;
         if (i === 1) store('git.smartCommit', 'always');
         if (i === 2) return store('git.smartCommit', 'never');
@@ -870,26 +868,26 @@ window.GitView = (() => {
   async function discard(root, list) {
     const untracked = list.filter((f) => f.status === 'U'), tracked = list.filter((f) => f.status !== 'U');
     const name = (f) => `'${basename(f.path)}'`;
-    const trash = (n) => [n === 1 ? `Are you sure you want to DELETE the following untracked file: ${name(untracked[0])}?` : `Are you sure you want to DELETE the ${n} untracked files?`, n === 1 ? 'You can restore this file from the Trash.' : 'You can restore these files from the Trash.'];
+    const trash = (n) => [n === 1 ? t('git.discard.trashOne', { name: name(untracked[0]) }) : t('git.discard.trashMany', { count: n }), t(n === 1 ? 'git.discard.trashOneDetail' : 'git.discard.trashManyDetail')];
     let paths;
     if (!untracked.length) {
       const restore = tracked.every((f) => f.status === 'D');
       const text = restore
-        ? tracked.length === 1 ? `Are you sure you want to restore ${name(tracked[0])}?` : `Are you sure you want to restore ALL ${tracked.length} files?`
-        : tracked.length === 1 ? `Are you sure you want to discard changes in ${name(tracked[0])}?` : `Are you sure you want to discard ALL changes in ${tracked.length} files?\n\nThis is IRREVERSIBLE! Your current working set will be FOREVER LOST if you proceed.`;
-      const button = restore ? (tracked.length === 1 ? 'Restore File' : `Restore All ${tracked.length} Files`) : tracked.length === 1 ? 'Discard File' : `Discard All ${tracked.length} Files`;
+        ? tracked.length === 1 ? t('git.discard.restoreOne', { name: name(tracked[0]) }) : t('git.discard.restoreAll', { count: tracked.length })
+        : tracked.length === 1 ? t('git.discard.discardOne', { name: name(tracked[0]) }) : `${t('git.discard.discardAll', { count: tracked.length })}\n\n${t('git.discard.irreversible')}`;
+      const button = restore ? (tracked.length === 1 ? t('git.discard.restoreFile') : t('git.discard.restoreAllBtn', { count: tracked.length })) : tracked.length === 1 ? t('git.discard.discardFile') : t('git.discard.discardAllBtn', { count: tracked.length });
       if ((await confirm(text, '', [button])) !== 0) return;
       paths = tracked;
     } else if (!tracked.length) {
       const [text, detail] = trash(untracked.length);
-      if ((await confirm(text, detail, ['Move to Trash'])) !== 0) return;
+      if ((await confirm(text, detail, [t('git.discard.toTrash')])) !== 0) return;
       paths = untracked;
     } else {
       const [text, detail] = trash(untracked.length);
-      const more = tracked.length === 1 ? `Are you sure you want to discard changes in ${name(tracked[0])}?` : `Are you sure you want to discard ALL changes in ${tracked.length} files?`;
-      const i = await confirm(`${text} ${detail}\n\n${more}\n\nThis is IRREVERSIBLE! Your current working set will be FOREVER LOST if you proceed.`, '', [
-        tracked.length === 1 ? 'Discard 1 Tracked File' : `Discard All ${tracked.length} Tracked Files`,
-        `Discard All ${list.length} Files`,
+      const more = tracked.length === 1 ? t('git.discard.discardOne', { name: name(tracked[0]) }) : t('git.discard.discardAll', { count: tracked.length });
+      const i = await confirm(`${text} ${detail}\n\n${more}\n\n${t('git.discard.irreversible')}`, '', [
+        tracked.length === 1 ? t('git.discard.trackedOne') : t('git.discard.trackedAll', { count: tracked.length }),
+        t('git.discard.discardAllBtn', { count: list.length }),
       ]);
       if (i < 0) return;
       paths = i === 0 ? tracked : list;
@@ -898,12 +896,12 @@ window.GitView = (() => {
   }
 
   async function commitMenu(root, anchor) {
-    const i = await menu(anchor, ['Commit', 'Commit & Push', 'Commit & Sync']);
+    const i = await menu(anchor, [t('git.commit'), t('git.commitPush'), t('git.commitSync')]);
     if (i >= 0) commit(root, ['commit', 'push', 'sync'][i]);
   }
 
   async function repoMenu(root, anchor) {
-    const i = await menu(anchor, ['Pull', 'Push', 'Fetch', '', 'Commit', 'Commit & Push', 'Commit & Sync']);
+    const i = await menu(anchor, [t('git.pull'), t('git.push'), t('git.fetch'), '', t('git.commit'), t('git.commitPush'), t('git.commitSync')]);
     if (i === 0 || i === 1 || i === 2) {
       const r = await git(['pull', 'push', 'fetch'][i], { root });
       if (r.error) say(r.error);
@@ -1063,7 +1061,7 @@ window.GitView = (() => {
     }
     if (a === 'editor-menu') {
       const st = E.state() || {};
-      const i = await menu(el, [st.inline ? 'Side by Side View' : 'Inline View', st.collapse ? 'Show Unchanged Regions' : 'Collapse Unchanged Regions', st.ignoreTrim ? 'Show Leading/Trailing Whitespace Differences' : 'Ignore Leading/Trailing Whitespace Differences', '', 'Open File']);
+      const i = await menu(el, [t(st.inline ? 'git.menu.sideBySide' : 'git.menu.inline'), t(st.collapse ? 'git.menu.showUnchanged' : 'git.collapseUnchanged'), t(st.ignoreTrim ? 'git.showWhitespace' : 'git.menu.ignoreWhitespace'), '', t('git.openFile')]);
       if (i >= 0 && i <= 2) edEl.querySelector(`[data-act="${['toggle-inline', 'toggle-collapse', 'toggle-whitespace'][i]}"]`).click();
       if (i === 4 && edEl.dataset.abs) openFile(edEl.dataset.abs, editor?.root);
     }
@@ -1087,8 +1085,8 @@ window.GitView = (() => {
     if (e.target.closest('.vs-title [data-act="views-menu"]')) {
       // While files are open: Changes narrowed to the file's project, or every repo.
       const narrowed = !!fileRepo();
-      const scope = narrowed ? ['', 'Show All Repositories'] : allRepos && FE?.list().some((f) => f.path) ? ['', "Show Only the File's Project"] : [];
-      const i = await menu(e.target.closest('[data-act]'), [`${changesPane.classList.contains('shut') ? 'Expand' : 'Collapse'} Changes`, `${graphPane.classList.contains('shut') ? 'Expand' : 'Collapse'} Graph`, ...scope]);
+      const scope = narrowed ? ['', t('git.menu.showAllRepos')] : allRepos && FE?.list().some((f) => f.path) ? ['', t('git.menu.showFileProject')] : [];
+      const i = await menu(e.target.closest('[data-act]'), [t(changesPane.classList.contains('shut') ? 'git.menu.expandChanges' : 'git.menu.collapseChanges'), t(graphPane.classList.contains('shut') ? 'git.menu.expandGraph' : 'git.menu.collapseGraph'), ...scope]);
       if (i === 0 || i === 1) [changesPane, graphPane][i].querySelector('.vs-ph h3').click();
       if (i === 3) {
         allRepos = narrowed;
@@ -1128,14 +1126,14 @@ window.GitView = (() => {
       return loadGraph();
     }
     if (a === 'graph-refs') {
-      const i = await menu(anchor, ['Auto', 'All Branches']);
+      const i = await menu(anchor, [t('git.auto'), t('git.menu.allBranches')]);
       if (i < 0) return;
       graphAll = i === 1;
       graph.sig = '';
       return loadGraph();
     }
     if (a === 'graph-menu') {
-      const i = await menu(anchor, ['Fetch', 'Pull', 'Push', '', 'Refresh']);
+      const i = await menu(anchor, [t('git.fetch'), t('git.pull'), t('git.push'), '', t('git.refresh')]);
       if (i === 4) return loadGraph();
       if (i >= 0 && graphRoot) {
         const res = await git(['fetch', 'pull', 'push'][i], { root: graphRoot });
@@ -1230,7 +1228,7 @@ window.GitView = (() => {
       if (!r || !r.files.length) return chip && chip.remove();
       const mine = r.files.filter((f) => f.editors && f.editors.includes(card.dataset.key));
       const list = mine.length ? mine : r.files;
-      const t = list.reduce((s, f) => ({ add: s.add + (f.add || 0), del: s.del + (f.del || 0) }), { add: 0, del: 0 });
+      const tot = list.reduce((s, f) => ({ add: s.add + (f.add || 0), del: s.del + (f.del || 0) }), { add: 0, del: 0 });
       const n = unique(list);
       if (!chip) {
         chip = document.createElement('div');
@@ -1242,8 +1240,8 @@ window.GitView = (() => {
         card.querySelector('.path')?.after(chip);
       }
       chip.dataset.root = r.root;
-      chip.title = `${r.name}: open in Source Control`;
-      const html = `${scmIcon}<span>${esc(r.name)}</span><b>${n} ${n === 1 ? 'file' : 'files'}</b><span class="g-add">+${t.add}</span><span class="g-del">−${t.del}</span>`;
+      chip.title = t('git.chip.open', { name: r.name });
+      const html = `${scmIcon}<span>${esc(r.name)}</span><b>${esc(t('git.chip.files', { count: n }))}</b><span class="g-add">+${tot.add}</span><span class="g-del">−${tot.del}</span>`;
       if (chip.__h !== html) (chip.innerHTML = html), (chip.__h = html);
     });
   }

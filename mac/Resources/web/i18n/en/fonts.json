@@ -1,0 +1,10 @@
+{
+  "asInIterm": " · as in iTerm2",
+  "missing": "{family} isn't on this Mac · {current} for now",
+  "note": "the text in every terminal",
+  "smaller": "Smaller",
+  "bigger": "Bigger",
+  "size": "{n} pt",
+  "hint": "the terminals change at once",
+  "keyHint": "{big} and {small} in a terminal too"
+}

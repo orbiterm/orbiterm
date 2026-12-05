@@ -16,8 +16,8 @@ window.WhatsNew = (() => {
   // ---------- a release's lines ----------
   // A line for the other platform goes: "Windows: …", or one marked "(Windows only)" or "(Windows)". A line marked for
   // this one loses the mark ("(Mac)" says nothing on a Mac).
-  const OTHER = /^\s*windows\s*:|\(\s*windows(\s+only)?\s*\)/i;
-  const OWN = /\s*\(\s*mac(os)?(\s+only)?\s*\)/gi;
+  const OTHER = /^\s*windows\s*:|\(\s*(yalnızca\s+|sadece\s+)?windows(\s+only)?\s*\)/i;
+  const OWN = /\s*\(\s*(yalnızca\s+|sadece\s+)?mac(os)?(\s+only)?\s*\)/gi;
   const lines = (notes) =>
     String(notes || '')
       .split(/\n+/)
@@ -26,19 +26,19 @@ window.WhatsNew = (() => {
       .map((l) => l.replace(OWN, '').trim());
   // One short line, for the corner and the notifications: no credits, up to its first full stop or semicolon (the
   // corner cuts what's still too long).
-  const short = (l) => String(l).replace(/\.?\s*\bThanks to\b.*$/i, '').split(/[.;]\s/)[0].trim();
+  const short = (l) => String(l).replace(/\.?\s*\b(Thanks to|Teşekkürler)\b.*$/i, '').split(/[.;]\s/)[0].trim();
 
   // "0.21.0", "0.21", "v0.21.0-staging" are one version.
   const norm = (v) => String(v || '').trim().replace(/^v/i, '').replace(/-.*$/, '').replace(/(\.0)+$/, '');
   // Words to match a Roadmap feature with a line's topic ("Codex: …" for "Codex optimization").
-  const words = (s) => String(s || '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3).map((w) => w.replace(/s$/, ''));
+  const words = (s) => String(s || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3).map((w) => w.replace(/s$/, ''));
   const topic = (l) => (/^([^:]{1,40}):\s/.exec(l) || [])[1] || '';
 
   // A release as it shows: what you voted for first, each marked (`voted`), on the line about it or, when no line is,
   // on a line of its own (the feature's name); then the others as written (the notes lead with what matters most).
   // `top` are the highlights, `more` the rest.
   function arrange(release, items) {
-    const rest = lines(release && release.notes).map((text) => ({ text, voted: false }));
+    const rest = lines(release.notes).map((text) => ({ text, voted: false }));
     const first = [];
     for (const it of items || []) {
       const w = words(it.title);
@@ -100,27 +100,24 @@ window.WhatsNew = (() => {
   // `at`: the control a tip shows beside on the dashboard (none: Help → Tips only). `key`: the shortcut it names, as the
   // user set it (Settings › Shortcuts); a tip whose keys were taken off is left out of the list.
   const TIPS = [
-    { id: 'wheel', title: 'Ring', at: '#newchat', key: 'shortcutsWheel',
-      text: (k, f = 4) => `${f ? `Click with ${f === 3 ? 'three' : 'four'} fingers anywhere in the app${k ? `, or ${k},` : ''}` : `Press ${k}`} to open the Ring, your favourite folders around the pointer.` },
-    { id: 'notes', title: 'Quick note', at: '#p-notes > header',
-      text: () => 'Press ⇧⌘J to type in your note from anywhere on the dashboard.' },
-    { id: 'streamer', title: 'Streamer mode', at: '#strm',
-      text: () => 'Recording or sharing your screen? Turn on streamer and every project, chat and file gets a made-up name.' },
-    { id: 'copyReply', title: 'Copy a reply', key: 'copyReply', need: true,
-      text: (k) => `Press ${k} to copy Claude's whole last reply in the chat in front.` },
-    { id: 'undoClose', title: 'Undo close', key: 'undoClose', need: true,
-      text: (k) => `Closed a tab or window by mistake? Press ${k} to bring it back.` },
-    { id: 'tile', title: 'Snap a window',
-      text: () => 'Hold fn and ⌃ and press an arrow key to snap a chat window to that side of the screen.' },
-    { id: 'themes', title: 'Themes', at: '#activity [data-view=themes]',
-      text: () => 'Point at a theme to see the whole app in it, then click to keep it.' },
-    { id: 'keys', title: 'Your own keys', key: 'keyboardShortcuts',
-      text: (k) => `${k ? `Press ${k}` : 'Open Help › Keyboard Shortcuts'} to see every shortcut, and change any of them in Settings › Shortcuts.` },
+    { id: 'wheel', at: '#newchat', key: 'shortcutsWheel',
+      text: (k, f = 4) => f
+        ? t(k ? 'whatsnew.tip.wheel.fingersKeys' : 'whatsnew.tip.wheel.fingers', { fingers: t(f === 3 ? 'whatsnew.tip.three' : 'whatsnew.tip.four'), keys: k })
+        : t('whatsnew.tip.wheel.keys', { keys: k }) },
+    { id: 'notes', at: '#p-notes > header', text: () => t('whatsnew.tip.notes.text') },
+    { id: 'streamer', at: '#strm', text: () => t('whatsnew.tip.streamer.text') },
+    { id: 'copyReply', key: 'copyReply', need: true, text: (k) => t('whatsnew.tip.copyReply.text', { keys: k }) },
+    { id: 'undoClose', key: 'undoClose', need: true, text: (k) => t('whatsnew.tip.undoClose.text', { keys: k }) },
+    { id: 'tile', text: () => t('whatsnew.tip.tile.text') },
+    { id: 'themes', at: '#activity [data-view=themes]', text: () => t('whatsnew.tip.themes.text') },
+    { id: 'keys', key: 'keyboardShortcuts', text: (k) => (k ? t('whatsnew.tip.keys.text', { keys: k }) : t('whatsnew.tip.keys.textNoKey', { path: `${t('menu.title.help')} › ${t('menu.keyboardShortcuts')}` })) },
   ];
+  const tipTitle = (tp) => t(`whatsnew.tip.${tp.id}.title`);
   // `keyOf(id)`: a shortcut's keys as the user set them now (Shortcuts.swift, through the "keys" handler); "" for keys
   // taken off, undefined for one it doesn't know (the default below is named then). Help → Tips and the dashboard's tip
   // both read them so.
-  const DEFAULT_KEYS = { shortcutsWheel: '⌃ + middle click', copyReply: '⇧⌘C', undoClose: '⇧⌘T', keyboardShortcuts: '' };
+  const DEFAULT_KEYS = { copyReply: '⇧⌘C', undoClose: '⇧⌘T', keyboardShortcuts: '' };
+  const defaultKey = (id) => (id === 'shortcutsWheel' ? t('whatsnew.key.ring') : DEFAULT_KEYS[id]);
   async function keys() {
     const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.keys;
     const st = h ? await h.postMessage({ type: 'list' }).catch(() => null) : null;
@@ -131,12 +128,12 @@ window.WhatsNew = (() => {
   }
   // A tip as it reads with those keys; null when the keys it names were taken off.
   const tipText = (t, keyOf) => {
-    const k = t.key ? (keyOf && keyOf(t.key) !== undefined ? keyOf(t.key) : DEFAULT_KEYS[t.key]) : '';
+    const k = t.key ? (keyOf && keyOf(t.key) !== undefined ? keyOf(t.key) : defaultKey(t.key)) : '';
     const f = keyOf && keyOf.fingers !== undefined ? keyOf.fingers : 4;
     if (t.id === 'wheel' && !f && !k) return null; // the Ring has no way to open: no tip
     return t.need && !k ? null : t.text(k, f);
   };
-  const tips = (keyOf) => TIPS.map((t) => ({ id: t.id, title: t.title, text: tipText(t, keyOf) })).filter((t) => t.text !== null);
+  const tips = (keyOf) => TIPS.map((x) => ({ id: x.id, title: tipTitle(x), text: tipText(x, keyOf) })).filter((x) => x.text !== null);
 
   // The dashboard's tip of the day. What it keeps, on this computer: the features used, the tips put away, and today's.
   const DASH = ON && !!document.getElementById('app');
@@ -194,17 +191,17 @@ window.WhatsNew = (() => {
   }
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-  function showTip(t, text) {
+  function showTip(tp, text) {
     hideTip();
-    tipFor = t;
+    tipFor = tp;
     tipEl = document.createElement('div');
     tipEl.className = 'wn-tip';
     tipEl.setAttribute('role', 'note');
     tipEl.innerHTML =
-      `<div class="h">tip · ${esc(t.title.toLowerCase())}</div><div class="r">${esc(text)}</div>` +
-      '<button type="button" class="mb-x" title="Got it · don\'t show this tip again" aria-label="Don\'t show this tip again">×</button>';
+      `<div class="h">${esc(t('whatsnew.tip.head', { title: tipTitle(tp).toLocaleLowerCase(I18N.locale) }))}</div><div class="r">${esc(text)}</div>` +
+      `<button type="button" class="mb-x" title="${esc(t('whatsnew.tip.gotIt'))}" aria-label="${esc(t('whatsnew.tip.dismiss'))}">×</button>`;
     tipEl.querySelector('.mb-x').onclick = () => {
-      T.gone.push(t.id);
+      T.gone.push(tp.id);
       keep();
       hideTip();
     };

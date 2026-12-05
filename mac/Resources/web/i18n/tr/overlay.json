@@ -1,0 +1,12 @@
+{
+  "worktree.title": "YENİ WORKTREE",
+  "terminal.title": "YENİ TERMİNAL",
+  "choose": "klasörü seç",
+  "title": "Orbiterm · katman",
+  "err.cannotOpen": "açılamıyor",
+  "err.noPermission": "izin yok",
+  "place.home": "Ana klasör",
+  "place.desktop": "Masaüstü",
+  "place.documents": "Belgeler",
+  "place.downloads": "İndirilenler"
+}

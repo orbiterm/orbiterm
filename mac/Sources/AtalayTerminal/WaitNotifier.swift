@@ -56,7 +56,15 @@ final class WaitNotifier {
         let real = b.title
         let name = streamer && !real.isEmpty ? Streamer.fake("title", real) : real
         let tool = b.id.hasPrefix("ai:") ? "\(b.name) · " : ""
-        let what = b.waitingFor.flatMap { $0.isEmpty ? nil : streamer ? Streamer.fake("wait", $0) : $0 } ?? "waiting for your approval"
+        let what = b.waitingFor.flatMap { $0.isEmpty ? nil : waitShown(streamer ? Streamer.fake("wait", $0) : $0) } ?? L("notify.waiting.approval")
         return ["sid": b.id, "title": clip(name.isEmpty ? folder : name, 80), "folder": tool + folder, "what": clip(what, 200)]
     }
+}
+
+/// What a chat waits for, as the user reads it. The data keeps the English "approval: …" / "question: …" prefix (the
+/// pages and the engine match on it); only what is displayed follows the language.
+func waitShown(_ s: String) -> String {
+    if s.hasPrefix("approval: ") { return L("notify.waiting.prefix.approval", ["what": String(s.dropFirst(10))]) }
+    if s.hasPrefix("question: ") { return L("notify.waiting.prefix.question", ["what": String(s.dropFirst(10))]) }
+    return s
 }

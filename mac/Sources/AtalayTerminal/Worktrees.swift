@@ -175,7 +175,7 @@ enum Worktrees {
     /// with a warning), nothing that isn't a plain file or a directory (a link in the list is skipped), and nothing outside
     /// either folder: a path with `..`, or one that goes through a link out of `src`, isn't copied.
     static func copy(_ rel: [String], from src: String, to dst: String) -> (copied: Int, warnings: [String]) {
-        guard let srcReal = realpath(src), let dstReal = realpath(dst) else { return (0, ["the folders couldn't be read"]) }
+        guard let srcReal = realpath(src), let dstReal = realpath(dst) else { return (0, [L("wtship.copy.unreadable")]) }
         var copied = 0
         var warnings: [String] = []
         for entry in rel {
@@ -183,7 +183,7 @@ enum Worktrees {
             let path = isDirEntry ? String(entry.dropLast()) : entry
             let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
             if path.isEmpty || path.hasPrefix("/") || parts.contains("..") || parts.contains("") || parts.contains(".git") {
-                warnings.append("\(entry): not a path inside the repo")
+                warnings.append(L("wtship.copy.notPath", ["entry": entry]))
                 continue
             }
             let from = src + "/" + path, to = dst + "/" + path
@@ -192,19 +192,19 @@ enum Worktrees {
             guard lstat(from, &st) == 0 else { continue }
             let kind = st.st_mode & S_IFMT
             guard kind == S_IFREG || kind == S_IFDIR else {
-                warnings.append("\(entry): not a plain file")
+                warnings.append(L("wtship.copy.notFile", ["entry": entry]))
                 continue
             }
             if (kind == S_IFDIR) != isDirEntry && isDirEntry { continue }
             // The way to it mustn't leave the repo through a link.
             let fromParent = (from as NSString).deletingLastPathComponent
             guard let realFromParent = realpath(fromParent), realFromParent == srcReal || realFromParent.hasPrefix(srcReal + "/") else {
-                warnings.append("\(entry): outside the repo")
+                warnings.append(L("wtship.copy.outsideRepo", ["entry": entry]))
                 continue
             }
             var existing = stat()
             if lstat(to, &existing) == 0 {
-                warnings.append("\(entry): already in the worktree, left as it is")
+                warnings.append(L("wtship.copy.exists", ["entry": entry]))
                 continue
             }
             // Its folders in the worktree, then a check that they are really inside it (a tracked link there could lead out).
@@ -223,11 +223,11 @@ enum Worktrees {
                 }
             }
             if blocked {
-                warnings.append("\(entry): outside the worktree")
+                warnings.append(L("wtship.copy.outsideWorktree", ["entry": entry]))
                 continue
             }
             guard let realToParent = realpath(toParent), realToParent == dstReal || realToParent.hasPrefix(dstReal + "/") else {
-                warnings.append("\(entry): outside the worktree")
+                warnings.append(L("wtship.copy.outsideWorktree", ["entry": entry]))
                 continue
             }
             let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_CLONE | COPYFILE_EXCL | COPYFILE_NOFOLLOW)
@@ -235,7 +235,7 @@ enum Worktrees {
                 copied += 1
             } else {
                 let code = errno
-                warnings.append("\(entry): " + (code == EACCES || code == EPERM ? "no permission to read it" : "couldn't be copied"))
+                warnings.append(L(code == EACCES || code == EPERM ? "wtship.copy.noPermission" : "wtship.copy.failed", ["entry": entry]))
             }
         }
         return (copied, warnings)

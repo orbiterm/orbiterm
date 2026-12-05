@@ -1,0 +1,18 @@
+{
+  "rank.academy": "Akademi Öğrencisi",
+  "rank.genin": "Genin",
+  "rank.chunin": "Chunin",
+  "rank.jonin": "Jonin",
+  "rank.anbu": "ANBU",
+  "rank.sannin": "Sannin",
+  "rank.kage": "Kage",
+  "dur.m": "{m}dk",
+  "dur.hm": "{h}sa {m}dk",
+  "dur.h": "{h}sa",
+  "today": "bugün",
+  "hidden": "gizli",
+  "week.day": "{day}: {value}",
+  "week.note": "kendi saat dilimi · orada {date}",
+  "level.title": "Seviye {level} · {rank}",
+  "level.short": "Sv. {level}"
+}

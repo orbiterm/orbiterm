@@ -10,80 +10,83 @@ import WebKit
 enum Shortcuts {
     struct Action {
         let id: String
+        /// Short key of the group: `shortcuts.group.<group>`.
         let group: String
-        let title: String
         let combo: String
+        var groupName: String { L("shortcuts.group.\(group)") }
+        var title: String { L("shortcuts.\(id)") }
     }
 
     static let actions: [Action] = [
         // ⌘N is VS Code's new file (Source Control's editor); a terminal takes ⇧⌘N, VS Code's new window.
-        Action(id: "newTerminal", group: "Chats", title: "New terminal", combo: "shift+cmd+n"),
-        Action(id: "newWorktree", group: "Chats", title: "New worktree", combo: "opt+shift+cmd+n"),
-        Action(id: "moveToWorktree", group: "Chats", title: "Open in a worktree", combo: ""),
+        Action(id: "newTerminal", group: "chats", combo: "shift+cmd+n"),
+        Action(id: "newWorktree", group: "chats", combo: "opt+shift+cmd+n"),
+        Action(id: "moveToWorktree", group: "chats", combo: ""),
         // Conductor's key for it; the window in front must be in a worktree (WorktreeShip.swift).
-        Action(id: "createPR", group: "Chats", title: "Create pull request", combo: "shift+cmd+p"),
-        Action(id: "newFile", group: "Editor", title: "New file", combo: "cmd+n"),
-        Action(id: "newTab", group: "Chats", title: "New tab", combo: "cmd+t"),
-        Action(id: "newTabNext", group: "Chats", title: "New tab next to the current one", combo: "opt+cmd+t"),
-        Action(id: "splitVertically", group: "Chats", title: "Split vertically", combo: "cmd+d"),
-        Action(id: "splitHorizontally", group: "Chats", title: "Split horizontally", combo: "shift+cmd+d"),
+        Action(id: "createPR", group: "chats", combo: "shift+cmd+p"),
+        Action(id: "newFile", group: "editor", combo: "cmd+n"),
+        Action(id: "newTab", group: "chats", combo: "cmd+t"),
+        Action(id: "newTabNext", group: "chats", combo: "opt+cmd+t"),
+        Action(id: "splitVertically", group: "chats", combo: "cmd+d"),
+        Action(id: "splitHorizontally", group: "chats", combo: "shift+cmd+d"),
         // Its second way to open (the first is the trackpad's four-finger click): keys, or a mouse button with modifiers.
-        Action(id: "shortcutsWheel", group: "Chats", title: "Ring", combo: "ctrl+mouse2"),
+        Action(id: "shortcutsWheel", group: "chats", combo: "ctrl+mouse2"),
         // The header's env button: the env files under the terminal's folder (EnvView.swift).
-        Action(id: "envFiles", group: "Chats", title: "Env files", combo: "shift+cmd+e"),
-        Action(id: "copyReply", group: "Chats", title: "Copy Claude's last reply", combo: "shift+cmd+c"),
-        Action(id: "closePane", group: "Chats", title: "Close the tab or pane", combo: "cmd+w"),
-        Action(id: "closeWindow", group: "Chats", title: "Close the terminal window", combo: "shift+cmd+w"),
-        Action(id: "undoClose", group: "Chats", title: "Undo close", combo: "shift+cmd+t"),
-        Action(id: "nextTab", group: "Tabs and panes", title: "Next tab", combo: "shift+cmd+]"),
-        Action(id: "previousTab", group: "Tabs and panes", title: "Previous tab", combo: "shift+cmd+["),
-        Action(id: "moveTabLeft", group: "Tabs and panes", title: "Move the tab left", combo: "opt+shift+cmd+["),
-        Action(id: "moveTabRight", group: "Tabs and panes", title: "Move the tab right", combo: "opt+shift+cmd+]"),
-        Action(id: "moveTabToNewWindow", group: "Tabs and panes", title: "Move the tab to a new window", combo: ""),
-        Action(id: "mergeAllWindows", group: "Tabs and panes", title: "Merge all windows", combo: ""),
-        Action(id: "nextPane", group: "Tabs and panes", title: "Next pane", combo: "cmd+]"),
-        Action(id: "previousPane", group: "Tabs and panes", title: "Previous pane", combo: "cmd+["),
-        Action(id: "paneAbove", group: "Tabs and panes", title: "Pane above", combo: "opt+cmd+up"),
-        Action(id: "paneBelow", group: "Tabs and panes", title: "Pane below", combo: "opt+cmd+down"),
-        Action(id: "paneLeft", group: "Tabs and panes", title: "Pane on the left", combo: "opt+cmd+left"),
-        Action(id: "paneRight", group: "Tabs and panes", title: "Pane on the right", combo: "opt+cmd+right"),
-        Action(id: "dividerUp", group: "Tabs and panes", title: "Move the divider up", combo: "ctrl+cmd+up"),
-        Action(id: "dividerDown", group: "Tabs and panes", title: "Move the divider down", combo: "ctrl+cmd+down"),
-        Action(id: "dividerLeft", group: "Tabs and panes", title: "Move the divider left", combo: "ctrl+cmd+left"),
-        Action(id: "dividerRight", group: "Tabs and panes", title: "Move the divider right", combo: "ctrl+cmd+right"),
-        Action(id: "maximizePane", group: "Tabs and panes", title: "Maximize the pane", combo: "shift+cmd+return"),
-        Action(id: "reloadDashboard", group: "View", title: "Reload", combo: "cmd+r"),
-        Action(id: "chatsList", group: "View", title: "Chats list", combo: "cmd+b"),
-        Action(id: "biggerText", group: "View", title: "Bigger text", combo: "cmd+="),
-        Action(id: "smallerText", group: "View", title: "Smaller text", combo: "cmd+-"),
-        Action(id: "defaultText", group: "View", title: "Default text size", combo: "cmd+0"),
-        Action(id: "fullScreen", group: "View", title: "Full screen", combo: "cmd+return"),
+        Action(id: "envFiles", group: "chats", combo: "shift+cmd+e"),
+        Action(id: "copyReply", group: "chats", combo: "shift+cmd+c"),
+        Action(id: "closePane", group: "chats", combo: "cmd+w"),
+        Action(id: "closeWindow", group: "chats", combo: "shift+cmd+w"),
+        Action(id: "undoClose", group: "chats", combo: "shift+cmd+t"),
+        Action(id: "nextTab", group: "tabs", combo: "shift+cmd+]"),
+        Action(id: "previousTab", group: "tabs", combo: "shift+cmd+["),
+        Action(id: "moveTabLeft", group: "tabs", combo: "opt+shift+cmd+["),
+        Action(id: "moveTabRight", group: "tabs", combo: "opt+shift+cmd+]"),
+        Action(id: "moveTabToNewWindow", group: "tabs", combo: ""),
+        Action(id: "mergeAllWindows", group: "tabs", combo: ""),
+        Action(id: "nextPane", group: "tabs", combo: "cmd+]"),
+        Action(id: "previousPane", group: "tabs", combo: "cmd+["),
+        Action(id: "paneAbove", group: "tabs", combo: "opt+cmd+up"),
+        Action(id: "paneBelow", group: "tabs", combo: "opt+cmd+down"),
+        Action(id: "paneLeft", group: "tabs", combo: "opt+cmd+left"),
+        Action(id: "paneRight", group: "tabs", combo: "opt+cmd+right"),
+        Action(id: "dividerUp", group: "tabs", combo: "ctrl+cmd+up"),
+        Action(id: "dividerDown", group: "tabs", combo: "ctrl+cmd+down"),
+        Action(id: "dividerLeft", group: "tabs", combo: "ctrl+cmd+left"),
+        Action(id: "dividerRight", group: "tabs", combo: "ctrl+cmd+right"),
+        Action(id: "maximizePane", group: "tabs", combo: "shift+cmd+return"),
+        Action(id: "reloadDashboard", group: "view", combo: "cmd+r"),
+        Action(id: "chatsList", group: "view", combo: "cmd+b"),
+        Action(id: "biggerText", group: "view", combo: "cmd+="),
+        Action(id: "smallerText", group: "view", combo: "cmd+-"),
+        Action(id: "defaultText", group: "view", combo: "cmd+0"),
+        Action(id: "fullScreen", group: "view", combo: "cmd+return"),
         // Every shortcut at a glance (Help → Keyboard Shortcuts, web/cheatsheet.js): no key of its own, it's clicked
         // (Atalay, 2026-11-15); one can be set in Settings › Shortcuts. Never ⌘?, the system's (it opens the Help menu).
-        Action(id: "keyboardShortcuts", group: "View", title: "Keyboard shortcuts", combo: ""),
+        Action(id: "keyboardShortcuts", group: "view", combo: ""),
         // Clean Up (the app menu, below Settings): no key of its own, it is clicked; one can be set in Settings › Shortcuts.
-        Action(id: "cleanUp", group: "View", title: "Clean Up", combo: ""),
+        Action(id: "cleanUp", group: "view", combo: ""),
         // iTerm2's own: find in the terminal, clear it, move through its history.
-        Action(id: "find", group: "Terminal", title: "Find", combo: "cmd+f"),
-        Action(id: "findNext", group: "Terminal", title: "Find next", combo: "cmd+g"),
-        Action(id: "findPrevious", group: "Terminal", title: "Find previous", combo: "shift+cmd+g"),
-        Action(id: "findSelection", group: "Terminal", title: "Find the selected text", combo: "cmd+e"),
-        Action(id: "clearBuffer", group: "Terminal", title: "Clear the buffer", combo: "cmd+k"),
-        Action(id: "scrollLineUp", group: "Terminal", title: "Scroll up a line", combo: "cmd+up"),
-        Action(id: "scrollLineDown", group: "Terminal", title: "Scroll down a line", combo: "cmd+down"),
-        Action(id: "scrollPageUp", group: "Terminal", title: "Scroll up a page", combo: "cmd+pageup"),
-        Action(id: "scrollPageDown", group: "Terminal", title: "Scroll down a page", combo: "cmd+pagedown"),
-        Action(id: "scrollTop", group: "Terminal", title: "Scroll to the top", combo: "cmd+home"),
-        Action(id: "scrollBottom", group: "Terminal", title: "Scroll to the bottom", combo: "cmd+end"),
+        Action(id: "find", group: "terminal", combo: "cmd+f"),
+        Action(id: "findNext", group: "terminal", combo: "cmd+g"),
+        Action(id: "findPrevious", group: "terminal", combo: "shift+cmd+g"),
+        Action(id: "findSelection", group: "terminal", combo: "cmd+e"),
+        Action(id: "clearBuffer", group: "terminal", combo: "cmd+k"),
+        Action(id: "scrollLineUp", group: "terminal", combo: "cmd+up"),
+        Action(id: "scrollLineDown", group: "terminal", combo: "cmd+down"),
+        Action(id: "scrollPageUp", group: "terminal", combo: "cmd+pageup"),
+        Action(id: "scrollPageDown", group: "terminal", combo: "cmd+pagedown"),
+        Action(id: "scrollTop", group: "terminal", combo: "cmd+home"),
+        Action(id: "scrollBottom", group: "terminal", combo: "cmd+end"),
     ]
 
     /// Keys the system or the app keeps for itself, with what they do.
-    private static let reserved: [String: String] = {
-        var r = ["cmd+q": "Quit", "cmd+h": "Hide", "opt+cmd+h": "Hide Others", "cmd+c": "Copy", "cmd+v": "Paste",
-                 "cmd+a": "Select All", "cmd+m": "Minimize", "cmd+,": "Settings"]
-        for n in 1...9 { r["cmd+\(n)"] = "the window's tab \(n)" }
+    private static var reserved: [String: String] {
+        var r = ["cmd+q": L("shortcuts.reserved.quit"), "cmd+h": L("shortcuts.reserved.hide"), "opt+cmd+h": L("shortcuts.reserved.hideOthers"),
+                 "cmd+c": L("shortcuts.reserved.copy"), "cmd+v": L("shortcuts.reserved.paste"), "cmd+a": L("shortcuts.reserved.selectAll"),
+                 "cmd+m": L("shortcuts.reserved.minimize"), "cmd+,": L("shortcuts.reserved.settings")]
+        for n in 1...9 { r["cmd+\(n)"] = L("shortcuts.reserved.tab", ["n": n]) }
         return r
-    }()
+    }
 
     private static let key = "shortcuts"
     private static var items: [String: NSMenuItem] = [:]
@@ -111,12 +114,12 @@ enum Shortcuts {
 
     /// Sets an action's keys ("" for none): nil, or why not (another action has them, or the system does).
     static func set(_ id: String, _ combo: String) -> String? {
-        guard action(id) != nil else { return "unknown action" }
-        if isMouse(combo), id != "shortcutsWheel" { return "only the Ring opens with the mouse" }
+        guard action(id) != nil else { return L("shortcuts.err.unknown") }
+        if isMouse(combo), id != "shortcutsWheel" { return L("shortcuts.err.mouseOnlyRing") }
         if !combo.isEmpty, !isMouse(combo) {
-            if let what = reserved[combo] { return "\(label(combo)) is \(what)" }
+            if let what = reserved[combo] { return L("shortcuts.err.reserved", ["key": label(combo), "what": what]) }
             if let other = actions.first(where: { $0.id != id && Self.combo($0.id) == combo }) {
-                return "\(label(combo)) is already \(other.title.lowercased())"
+                return L("shortcuts.err.taken", ["key": label(combo), "what": other.title.lowercased(with: I18n.locale)])
             }
         }
         var all = saved
@@ -150,10 +153,10 @@ enum Shortcuts {
     /// How the Ring opens now, for its caption: the trackpad click and the keys set, or where else to find it.
     static var ringHint: String {
         var parts: [String] = []
-        if ringFingers > 0 { parts.append("\(ringFingers)-finger click") }
+        if ringFingers > 0 { parts.append(L("shortcuts.ring.fingers", ["n": ringFingers])) }
         let l = label(combo("shortcutsWheel"))
         if !l.isEmpty { parts.append(l) }
-        return parts.isEmpty ? "File › Ring" : parts.joined(separator: " or ")
+        return parts.isEmpty ? "\(L("menu.title.chat")) › \(L("menu.shortcutsWheel"))" : parts.joined(separator: L("shortcuts.ring.or"))
     }
     /// Whether the fingers on the trackpad now are the ones set for the Ring.
     static var fingersOpen: Bool {
@@ -177,7 +180,7 @@ enum Shortcuts {
     static func list() -> [[String: Any]] {
         actions.map { a in
             let c = combo(a.id)
-            return ["id": a.id, "group": a.group, "title": a.title, "combo": c, "label": label(c), "changed": c != a.combo]
+            return ["id": a.id, "group": a.groupName, "title": a.title, "combo": c, "label": label(c), "changed": c != a.combo]
         }
     }
 
@@ -229,10 +232,10 @@ enum Shortcuts {
         let glyphs = ["ctrl": "⌃", "opt": "⌥", "shift": "⇧", "cmd": "⌘"]
         let mods = ["ctrl", "opt", "shift", "cmd"].filter(parts.contains).compactMap { glyphs[$0] }.joined()
         if let n = mouseButton(k) {
-            let name = [2: "middle click", 3: "back button", 4: "forward button"][n] ?? "mouse button \(n + 1)"
+            let name = [2: L("shortcuts.key.middle"), 3: L("shortcuts.key.back"), 4: L("shortcuts.key.forward")][n] ?? L("shortcuts.key.mouse", ["n": n + 1])
             return mods.isEmpty ? name : mods + " + " + name
         }
-        let keys = ["up": "↑", "down": "↓", "left": "←", "right": "→", "return": "↩", "tab": "⇥", "space": "Space",
+        let keys = ["up": "↑", "down": "↓", "left": "←", "right": "→", "return": "↩", "tab": "⇥", "space": L("shortcuts.key.space"),
                     "pageup": "⇞", "pagedown": "⇟", "home": "↖", "end": "↘"]
         return mods + (keys[k] ?? k.uppercased())
     }

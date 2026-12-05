@@ -105,8 +105,8 @@ enum Attachments {
             MainActor.assumeIsolated {
             panel.allowsMultipleSelection = true
             panel.canChooseDirectories = false
-            panel.message = "Choose files to add to the note"
-            panel.prompt = "Add"
+            panel.message = L("attach.pick.message")
+            panel.prompt = L("attach.pick.add")
             panel.begin { result in
                 guard result == .OK else { return reply(["files": [Any](), "errors": [Any]()]) }
                 let urls = panel.urls

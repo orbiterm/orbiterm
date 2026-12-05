@@ -132,15 +132,15 @@ export function buildCore(R, glowTex, radius, theme) {
     bx.textBaseline = 'alphabetic';
     bx.fillStyle = rgba(P.txt, 0.62);
     bx.font = `${small}px ${R.FONT}`;
-    bx.fillText(`${T.tools} calls today`, C, C - RC * 0.36);
+    bx.fillText(window.t('orbit.callsToday', { n: T.tools }), C, C - RC * 0.36);
     bx.fillStyle = rgba(P.hi);
     bx.font = `700 ${Math.round(RC * 0.42)}px ${R.FONT}`;
     bx.fillText(num.toFixed(1), C, C + RC * 0.1);
     bx.fillStyle = rgba(P.soft, 0.92);
     bx.font = `${small}px ${R.FONT}`;
-    bx.fillText('TOOLS / MIN', C, C + RC * 0.3);
+    bx.fillText(window.t('orbit.toolsMin'), C, C + RC * 0.3);
     bx.fillStyle = rgba(P.txt, 0.62);
-    bx.fillText(`ok ${(T.okRate * 100).toFixed(1)}% · cache ${(T.cacheHit * 100).toFixed(0)}%`, C, C + RC * 0.48);
+    bx.fillText(window.t('orbit.okCache', { ok: (T.okRate * 100).toFixed(1), cache: (T.cacheHit * 100).toFixed(0) }), C, C + RC * 0.48);
     bodyTex.needsUpdate = true;
   }
 

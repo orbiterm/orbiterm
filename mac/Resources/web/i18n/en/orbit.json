@@ -1,0 +1,21 @@
+{
+  "callsToday": "{n} calls today",
+  "toolsMin": "TOOLS / MIN",
+  "okCache": "ok {ok}% · cache {cache}%",
+  "idle": "idle · {n}m",
+  "subagent": "subagent",
+  "live": "● {n} live",
+  "term.left": "left running · {dir}",
+  "term.idle": "idle shell",
+  "cpu": "{n}% cpu",
+  "cpu.warn": "⚠ {name}",
+  "runaway.tip": "burning a core with nobody to see it · click to end it",
+  "cine.tag": "◉ cinematic · move the mouse to take over",
+  "cine.on": "Cinematic camera when you are away (5 min): on · click to turn off",
+  "cine.off": "Cinematic camera: off · click to turn on",
+  "spawn": "◆ spawn · {what}",
+  "failed": "✗ failed",
+  "out": "+{out} out · {usd}",
+  "dismiss": "Dismiss",
+  "parked": "{n} parked"
+}

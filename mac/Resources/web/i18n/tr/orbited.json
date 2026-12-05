@@ -1,0 +1,8 @@
+{
+  "card.ready": "{season} Orbited'ın hazır",
+  "card.sub_one": "{count} kart · {min} dk",
+  "card.sub_other": "{count} kart · {min} dk",
+  "card.watch": "İzle",
+  "icon.title": "Orbited {season} · sezonunu yeniden izle",
+  "icon.label": "Orbited {season}: sezonunu yeniden izle"
+}

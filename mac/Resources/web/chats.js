@@ -52,7 +52,7 @@
   $('chats-clear').innerHTML = I.x;
   const kbdF = mac ? '⌘F' : 'Ctrl+F';
   $('chats-kbd').textContent = kbdF;
-  $('chats-find').title = `Search chats (${kbdF})`;
+  $('chats-find').title = t('chats.find.title', { key: kbdF });
 
   // ---------- state ----------
   let data = null; // the app's snapshot, until the first one comes
@@ -71,8 +71,8 @@
     const shut = document.documentElement.classList.contains('chats-closed');
     const n = savedCount, k = foldKey(), fb = $('chats-fold'), tag = $('chats-tag');
     fb.setAttribute('aria-expanded', String(!shut));
-    fb.setAttribute('aria-label', shut ? `Show ${n} saved chat${n === 1 ? '' : 's'}` : 'Hide saved chats');
-    fb.title = `${shut ? 'Show' : 'Hide'} saved chats${k ? ` (${k})` : ''}`;
+    fb.setAttribute('aria-label', shut ? t('chats.fold.show', { count: n }) : t('chats.fold.hideAria'));
+    fb.title = `${t(shut ? 'chats.fold.title.show' : 'chats.fold.title.hide')}${k ? ` (${k})` : ''}`;
     tag.setAttribute('aria-expanded', String(!shut));
     tag.title = fb.title;
   }
@@ -115,21 +115,27 @@
     return s;
   };
 
-  function age(ms) {
-    if (ms == null) return 'now';
+  // [unit, n]: the age in its biggest whole unit ('now' when under a minute).
+  function ageParts(ms) {
+    if (ms == null) return ['now', 0];
     const s = Math.max(0, (Date.now() - ms) / 1000);
-    if (s < 60) return 'now';
-    if (s < 3600) return `${Math.floor(s / 60)}m`;
-    if (s < 86_400) return `${Math.floor(s / 3600)}h`;
-    if (s < 86_400 * 7) return `${Math.floor(s / 86_400)}d`;
-    if (s < 86_400 * 30) return `${Math.floor(s / (86_400 * 7))}w`;
-    return `${Math.floor(s / (86_400 * 30))}mo`;
+    if (s < 60) return ['now', 0];
+    if (s < 3600) return ['m', Math.floor(s / 60)];
+    if (s < 86_400) return ['h', Math.floor(s / 3600)];
+    if (s < 86_400 * 7) return ['d', Math.floor(s / 86_400)];
+    if (s < 86_400 * 30) return ['w', Math.floor(s / (86_400 * 7))];
+    return ['mo', Math.floor(s / (86_400 * 30))];
   }
+  function age(ms) {
+    const [u, n] = ageParts(ms);
+    return u === 'now' ? t('chats.age.now') : t(`chats.age.${u}`, { n });
+  }
+  const AGE_UNIT = { m: 'minute', h: 'hour', d: 'day', w: 'week', mo: 'month' };
   const AGE_WORDS = (m) => {
-    const a = age(m);
-    return a === 'now' ? 'just now' : a.endsWith('m') && !a.endsWith('mo') ? `${a.slice(0, -1)} minutes ago` : a.endsWith('h') ? `${a.slice(0, -1)} hours ago` : a.endsWith('d') ? `${a.slice(0, -1)} days ago` : a.endsWith('w') ? `${a.slice(0, -1)} weeks ago` : `${a.slice(0, -2)} months ago`;
+    const [u, n] = ageParts(m);
+    return u === 'now' ? t('chats.ago.now') : t(`chats.ago.${AGE_UNIT[u]}`, { count: n });
   };
-  const STW = { busy: 'working', idle: 'your turn', waiting: 'needs you' };
+  const STW = { get busy() { return t('chats.st.working'); }, get idle() { return t('chats.st.idle'); }, get waiting() { return t('chats.st.waiting'); } };
   const aiName = (t) => (t === 'antigravity' ? 'agy' : t === 'claude' || !t ? '' : t);
   const aiFull = (t) => (t === 'antigravity' ? 'Antigravity' : t === 'codex' ? 'Codex' : t === 'cursor' ? 'Cursor' : 'Claude Code');
   const lastPart = (s) => String(s || '').split(/[\\/]/).filter(Boolean).pop() || String(s || '');
@@ -188,17 +194,17 @@
     const label = [title, aiFull(r.tool), r.status && STW[r.status], AGE_WORDS(r.mtime)].filter(Boolean).join(', ');
     return `<div class="${cls}" tabindex="0" role="button" data-id="${esc(r.id)}" data-m="${Number.isFinite(r.mtime) ? r.mtime : ''}" title="${esc(r.lastPrompt || title)}" aria-label="${esc(label)}">` +
       (sel ? I.tick : I.hx(st)) +
-      (r.id === renaming ? `<input class="sl-ren" value="${esc(draft)}" spellcheck="false" maxlength="120" aria-label="Chat name">` : `<span class="t">${esc(title)}</span>`) +
+      (r.id === renaming ? `<input class="sl-ren" value="${esc(draft)}" spellcheck="false" maxlength="120" aria-label="${esc(t('chats.rename.aria'))}">` : `<span class="t">${esc(title)}</span>`) +
       (ai ? `<span class="sl-ai">${esc(ai)}</span>` : '') +
-      (r.status && STW[r.status] ? `<span class="sl-st s-${st}">${STW[r.status]}</span>` : '') +
+      (r.status && STW[r.status] ? `<span class="sl-st s-${st}">${esc(STW[r.status])}</span>` : '') +
       (r.fav ? `<span class="star">${I.starFill}</span>` : `<span class="age">${age(r.mtime)}</span>`) +
-      `<span class="hov"><button type="button" class="${r.fav ? 'on' : ''}" data-act="star" title="${r.fav ? 'Remove from favorites' : 'Add to favorites: it stays at the top'}" aria-label="${r.fav ? 'Remove from favorites' : 'Add to favorites'}">${r.fav ? I.starFill : I.star}</button>` +
-      `<button type="button" data-act="archive" title="Archive: out of the list (Settings lists it)" aria-label="Archive">${I.archive}</button></span></div>`;
+      `<span class="hov"><button type="button" class="${r.fav ? 'on' : ''}" data-act="star" title="${esc(t(r.fav ? 'chats.star.remove' : 'chats.star.add.title'))}" aria-label="${esc(t(r.fav ? 'chats.star.remove' : 'chats.star.add'))}">${r.fav ? I.starFill : I.star}</button>` +
+      `<button type="button" data-act="archive" title="${esc(t('chats.archive.title'))}" aria-label="${esc(t('chats.archive.aria'))}">${I.archive}</button></span></div>`;
   }
 
-  function termHTML(t) {
-    return `<div class="sl-row term${t.shown ? ' is-win' : ''}" tabindex="0" role="button" data-term="${esc(t.id)}" title="${esc(t.tip || `${t.title} · ${t.cwd}`)}" aria-label="${esc(`terminal, ${t.job || 'idle'}`)}">` +
-      `${I.term}<span class="t">${esc(t.job || t.title || 'terminal')}</span><span class="age">terminal</span></div>`;
+  function termHTML(tm) {
+    return `<div class="sl-row term${tm.shown ? ' is-win' : ''}" tabindex="0" role="button" data-term="${esc(tm.id)}" title="${esc(tm.tip || `${tm.title} · ${tm.cwd}`)}" aria-label="${esc(t('chats.term.aria', { job: tm.job || t('chats.term.idle') }))}">` +
+      `${I.term}<span class="t">${esc(tm.job || tm.title || t('chats.term.label'))}</span><span class="age">${esc(t('chats.term.label'))}</span></div>`;
   }
 
   function wtState(text) {
@@ -210,18 +216,18 @@
   // worktree listed on its own (Windows, when its main folder isn't in the list) has the branch mark and its state on it.
   function foldHTML(g, f, name, n, shut, terms) {
     const sel = picked.has(g.key);
-    const tip = sel ? 'Selected · click again to leave it out' : `${f.path || g.cwd} · click to fold ${shut ? 'open' : 'shut'} · ${mac ? '⌘' : 'Ctrl+'}click to select, for archiving or deleting several at once`;
+    const tip = sel ? t('chats.fold.tip.selected') : t(shut ? 'chats.fold.tip.open' : 'chats.fold.tip.shut', { path: f.path || g.cwd, mod: mac ? '⌘' : 'Ctrl+' });
     const wst = f.wt ? f.wt.state || {} : null;
     const gone = !!(wst && wst.deleted);
     return `<div class="sl-fold${shut ? ' shut' : ''}${sel ? ' sel' : ''}${gone ? ' gone' : ''}" tabindex="0" role="button" aria-expanded="${!shut}" data-key="${esc(g.key)}" data-cwd="${esc(g.cwd)}" data-pinned="${g.pinned ? 1 : ''}" title="${esc(tip)}">` +
-      `${I.chev}${g.pinned ? I.pin.replace('class="pin"', 'class="pin" aria-label="Opened from the list"') : f.wt ? I.branch : ''}<span class="nm"><bdi>${esc(name)}</bdi></span><span class="n">${n}</span>` +
-      (terms ? `<span class="tn" title="${terms} terminal${terms > 1 ? 's' : ''} in the app">${I.term}${terms}</span>` : '') +
+      `${I.chev}${g.pinned ? I.pin.replace('class="pin"', `class="pin" aria-label="${esc(t('chats.pin.aria'))}"`) : f.wt ? I.branch : ''}<span class="nm"><bdi>${esc(name)}</bdi></span><span class="n">${n}</span>` +
+      (terms ? `<span class="tn" title="${esc(t('chats.terms.title', { count: terms }))}">${I.term}${terms}</span>` : '') +
       '<span class="sp"></span>' +
       (wst && wst.text ? `<span class="wts">${wtState(wst.text)}</span>` : '') +
       '<span class="acts">' +
-      `<button type="button" class="farc" data-act="archive" title="Archive the folder: all its chats out of the list" aria-label="Archive the folder">${I.archive}</button>` +
-      (f.repo && !gone ? `<button type="button" data-act="wt" title="New worktree from this repo: a separate folder on a branch of its own" aria-label="New worktree">${I.branch}</button>` : '') +
-      (gone ? '' : `<button type="button" data-act="new" title="New terminal in this folder" aria-label="New terminal in this folder">${I.plus}</button>`) + '</span></div>';
+      `<button type="button" class="farc" data-act="archive" title="${esc(t('chats.folder.archive.title'))}" aria-label="${esc(t('chats.folder.archive.aria'))}">${I.archive}</button>` +
+      (f.repo && !gone ? `<button type="button" data-act="wt" title="${esc(t('chats.folder.wt.title'))}" aria-label="${esc(t('chats.folder.wt.aria'))}">${I.branch}</button>` : '') +
+      (gone ? '' : `<button type="button" data-act="new" title="${esc(t('chats.folder.new'))}" aria-label="${esc(t('chats.folder.new'))}">${I.plus}</button>`) + '</span></div>';
   }
 
   function wtHTML(w, q, all) {
@@ -232,9 +238,9 @@
     if (!shown.length && !w.terms.length && (q || !w.total)) return '';
     const gone = !!(wt.state && wt.state.deleted);
     const branch = wt.branch || f.label || lastPart(w.cwd);
-    return `<div class="sl-wt${gone ? ' gone' : ''}" data-key="${esc(w.key)}" data-cwd="${esc(w.cwd)}"><div class="sl-wth" data-key="${esc(w.key)}" data-cwd="${esc(w.cwd)}" title="${esc(`${f.path || w.cwd} · branch ${branch}`)}">` +
-      `${I.branch}<span class="k">worktree</span><b>${esc(branch)}</b><span class="n">${w.total || ''}</span><span class="d">${wtState(wt.state && wt.state.text)}</span>` +
-      (gone ? '' : `<button type="button" class="plus" data-act="new" title="New terminal in this worktree" aria-label="New terminal in this worktree">${I.plus}</button>`) +
+    return `<div class="sl-wt${gone ? ' gone' : ''}" data-key="${esc(w.key)}" data-cwd="${esc(w.cwd)}"><div class="sl-wth" data-key="${esc(w.key)}" data-cwd="${esc(w.cwd)}" title="${esc(t('chats.wt.tip', { path: f.path || w.cwd, branch }))}">` +
+      `${I.branch}<span class="k">${esc(t('chats.wt.label'))}</span><b>${esc(branch)}</b><span class="n">${w.total || ''}</span><span class="d">${wtState(wt.state && wt.state.text)}</span>` +
+      (gone ? '' : `<button type="button" class="plus" data-act="new" title="${esc(t('chats.wt.new'))}" aria-label="${esc(t('chats.wt.new'))}">${I.plus}</button>`) +
       `</div>${w.terms.map(termHTML).join('')}${shown.map((r) => rowHTML(r)).join('')}</div>`;
   }
 
@@ -282,7 +288,7 @@
     }
     const dup = new Map();
     for (const nm of names.values()) dup.set(nm, (dup.get(nm) || 0) + 1);
-    let html = favs.length ? section('Favorites', favs.length, '', 'fav') + favs.map((r) => rowHTML(r)).join('') : '';
+    let html = favs.length ? section(esc(t('chats.favorites')), favs.length, '', 'fav') + favs.map((r) => rowHTML(r)).join('') : '';
     let shownFolders = 0;
     const kidTotal = (g) => g.kids.reduce((k, w) => k + w.total, 0);
     for (const g of top) {
@@ -298,9 +304,9 @@
         rowsHTML += g.terms.map(termHTML).join('') + first.map((r) => rowHTML(r)).join('');
         const wts = g.kids.map((w) => wtHTML(w, q, all)).join('');
         rowsHTML += wts;
-        if (hidden > 0) rowsHTML += `<button type="button" class="sl-more" data-key="${esc(g.key)}">${hidden} more</button>`;
+        if (hidden > 0) rowsHTML += `<button type="button" class="sl-more" data-key="${esc(g.key)}">${esc(t('chats.more', { n: hidden }))}</button>`;
         if (!g.items.length && !g.terms.length && !wts && !g.total && !kidTotal(g)) {
-          rowsHTML += '<div class="sl-empty">nothing here yet · <button type="button" data-act="new">open a terminal</button></div>';
+          rowsHTML += `<div class="sl-empty">${esc(t('chats.empty.text'))} · <button type="button" data-act="new">${esc(t('chats.empty.btn'))}</button></div>`;
         }
       }
       const opening = !shut && g.key === unfolding ? ' unfolding' : '';
@@ -310,9 +316,9 @@
     }
     const savedN = data.rows.filter((r) => !isHidden(r)).length;
     if (!html) {
-      if (q) html = `<div class="sl-none">Nothing matches “${esc(query.trim())}”</div>`;
+      if (q) html = `<div class="sl-none">${esc(t('chats.none', { q: query.trim() }))}</div>`;
       else if (!shownFolders && !favs.length) {
-        html = `<div class="sl-blank"><div class="orb">${I.hex}<i></i></div><h3>No chats yet</h3><p>Open a folder to start: a terminal opens in it.</p><button type="button" data-act="open">Open folder…</button></div>`;
+        html = `<div class="sl-blank"><div class="orb">${I.hex}<i></i></div><h3>${esc(t('chats.blank.title'))}</h3><p>${esc(t('chats.blank.text'))}</p><button type="button" data-act="open">${esc(t('chats.blank.btn'))}</button></div>`;
       }
     }
     if (html !== drawn) {
@@ -338,7 +344,7 @@
     // Nothing in the list: no bar (the blank state shows). Folders with only terminals keep it: a fold has a way back.
     fb.hidden = !savedN && !shownFolders && !favs.length;
     fb.querySelector('.fb-open .n').textContent = savedN;
-    fb.querySelector('.fb-shut b').textContent = `Show ${savedN} saved chat${savedN === 1 ? '' : 's'}`;
+    fb.querySelector('.fb-shut b').textContent = t('chats.fold.show', { count: savedN });
     for (const kb of fb.querySelectorAll('kbd')) kb.textContent = foldKey();
     fb.classList.toggle('nokey', !foldKey());
     labelFold();
@@ -346,7 +352,7 @@
     if (ren) wireRename(ren, renaming);
     const n = picked.size || pickedChats.size;
     $('chats-bulk').hidden = !n;
-    $('chats-picked').textContent = `${n} selected`;
+    $('chats-picked').textContent = t('chats.bulk.picked', { n });
     syncCards(savedN);
   }
 
@@ -401,7 +407,7 @@
         el.setAttribute('role', 'button');
       }
       const fav = !!c && cardFav(c);
-      if (c) el.setAttribute('aria-label', `${c.title || c.name}, ${aiFull(c.tool)}, ${STW[c.st] || 'ended'}${fav ? ', favorite' : ''}`);
+      if (c) el.setAttribute('aria-label', `${c.title || c.name}, ${aiFull(c.tool)}, ${STW[c.st] || t('chats.st.ended')}${fav ? `, ${t('chats.card.fav')}` : ''}`);
       // A starred chat's card carries the amber star by its name (a glyph, not the colour alone).
       const nm = el.querySelector('.ch .nm');
       let cf = el.querySelector('.cfav');
@@ -409,8 +415,8 @@
         cf = document.createElement('span');
         cf.className = 'cfav';
         cf.setAttribute('role', 'img');
-        cf.setAttribute('aria-label', 'Favorite');
-        cf.title = 'Favorite';
+        cf.setAttribute('aria-label', t('chats.card.fav.title'));
+        cf.title = t('chats.card.fav.title');
         cf.innerHTML = I.starFill;
         nm.after(cf);
       } else if (!fav && cf) cf.remove();
@@ -418,12 +424,12 @@
     const live = cards.filter((c) => c.st !== 'ended').length;
     const need = cards.filter((c) => c.st === 'waiting').length;
     box.setAttribute('role', 'list');
-    box.setAttribute('aria-label', 'On the map');
+    box.setAttribute('aria-label', t('chats.live.h'));
     const head = $('chats-live-h');
     // This runs at every state the dashboard gets: the heading is written only when it says something else.
     const said = live || cards.length
-      ? `<span>On the map</span><span class="n">${live}</span>${need ? `<span class="warn">${need} needs you</span>` : ''}`
-      : '<span>On the map · nothing live</span>';
+      ? `<span>${esc(t('chats.live.h'))}</span><span class="n">${live}</span>${need ? `<span class="warn">${esc(t('chats.live.need', { n: need }))}</span>` : ''}`
+      : `<span>${esc(t('chats.live.none'))}</span>`;
     if (head.__said !== said) {
       head.__said = said;
       head.innerHTML = said;
@@ -433,7 +439,7 @@
       const hide = cardIds();
       savedN = data ? data.rows.filter((r) => !hide.has(r.id) && !(r.sid && hide.has(r.sid))).length : 0;
     }
-    const meta = `${live} live · ${savedN} saved`;
+    const meta = t('chats.meta', { live, saved: savedN });
     if ($('m-chats').textContent !== meta) $('m-chats').textContent = meta;
   }
 
@@ -574,20 +580,20 @@
   function chatMenuItems(item, many, sel, card) {
     const f = folderOf(item.key);
     const items = [
-      { id: 'rename', title: 'Rename…' },
-      { id: 'favorite', title: item.fav ? 'Remove from Favorites' : 'Add to Favorites' },
-      { id: 'archive', title: 'Archive' },
-      ...(card ? [] : [{ id: 'select', title: sel ? 'Deselect' : 'Select' }]),
+      { id: 'rename', title: t('chats.menu.rename') },
+      { id: 'favorite', title: item.fav ? t('chats.menu.fav.remove') : t('chats.menu.fav.add') },
+      { id: 'archive', title: t('chats.menu.archive') },
+      ...(card ? [] : [{ id: 'select', title: sel ? t('chats.menu.deselect') : t('chats.menu.select') }]),
       { separator: true },
-      { id: 'open', title: 'Open in a Window' },
-      ...(item.tool !== 'claude' ? [] : [{ id: 'fork', title: 'Open a Copy (fork)' }]),
-      { id: 'new', title: 'New Terminal in This Folder' },
-      ...('repo' in f ? [{ id: 'worktree', title: 'New Worktree…', enabled: !!f.repo }] : []),
+      { id: 'open', title: t('chats.menu.open') },
+      ...(item.tool !== 'claude' ? [] : [{ id: 'fork', title: t('chats.menu.fork') }]),
+      { id: 'new', title: t('chats.menu.new') },
+      ...('repo' in f ? [{ id: 'worktree', title: t('chats.menu.newWt'), enabled: !!f.repo }] : []),
       { separator: true },
-      { id: 'reveal', title: `Show Folder in ${FILE_MANAGER}` },
-      { id: 'copyId', title: 'Copy Session ID' },
+      { id: 'reveal', title: t('chats.menu.reveal', { app: FILE_MANAGER }) },
+      { id: 'copyId', title: t('chats.menu.copyId') },
       { separator: true },
-      { id: 'delete', title: many ? `Delete the ${many.length} Selected Chats…` : 'Delete…' },
+      { id: 'delete', title: many ? t('chats.menu.delete.many', { n: many.length }) : t('chats.menu.delete') },
     ];
     // A worktree's own: its pull request, merge and delete.
     if (card && f.wt && Array.isArray(f.wt.items) && f.wt.items.length) {
@@ -648,7 +654,7 @@
     ren.value = item.title || item.lastPrompt || '';
     ren.maxLength = 120;
     ren.spellcheck = false;
-    ren.setAttribute('aria-label', 'Chat name');
+    ren.setAttribute('aria-label', t('chats.rename.aria'));
     el.appendChild(ren);
     renaming = `card:${item.id}`;
     draft = ren.value;
@@ -656,22 +662,22 @@
     ren.addEventListener('click', (e) => e.stopPropagation());
   }
 
-  async function termMenu(t, at) {
-    const f = folderOf(t.key);
+  async function termMenu(tm, at) {
+    const f = folderOf(tm.key);
     const choice = await post({
       type: 'menu', at, items: [
-        { id: 'show', title: 'Show Terminal' },
-        { id: 'new', title: 'New Terminal in This Folder' },
-        ...('repo' in f ? [{ id: 'worktree', title: 'New Worktree…', enabled: !!f.repo }] : []),
-        { id: 'reveal', title: `Show Folder in ${FILE_MANAGER}` },
+        { id: 'show', title: t('chats.menu.term.show') },
+        { id: 'new', title: t('chats.menu.new') },
+        ...('repo' in f ? [{ id: 'worktree', title: t('chats.menu.newWt'), enabled: !!f.repo }] : []),
+        { id: 'reveal', title: t('chats.menu.reveal', { app: FILE_MANAGER }) },
         { separator: true },
-        { id: 'end', title: 'End Terminal' },
+        { id: 'end', title: t('chats.menu.term.end') },
       ],
     });
-    if (choice === 'show') post({ type: 'showTerminal', id: t.id });
-    else if (choice === 'end') post({ type: 'endTerminal', id: t.id });
-    else if (choice === 'worktree') post({ type: 'newWorktree', cwd: t.cwd });
-    else if (choice === 'new' || choice === 'reveal') post({ type: choice === 'new' ? 'newTerminal' : 'reveal', cwd: t.cwd });
+    if (choice === 'show') post({ type: 'showTerminal', id: tm.id });
+    else if (choice === 'end') post({ type: 'endTerminal', id: tm.id });
+    else if (choice === 'worktree') post({ type: 'newWorktree', cwd: tm.cwd });
+    else if (choice === 'new' || choice === 'reveal') post({ type: choice === 'new' ? 'newTerminal' : 'reveal', cwd: tm.cwd });
   }
 
   async function folderMenu(h, at, isWt) {
@@ -681,18 +687,18 @@
     // A deleted worktree's folder (nested, or listed on its own): nothing to open in it.
     const gone = !!(f.wt && f.wt.state && f.wt.state.deleted);
     if (!isWt && n > 1 && sel) {
-      items.push({ id: 'bulkOn', title: `Archive the ${n} Selected Folders` }, { id: 'bulkOff', title: `Unarchive the ${n} Selected Folders` }, { separator: true });
+      items.push({ id: 'bulkOn', title: t('chats.menu.bulkOn', { n }) }, { id: 'bulkOff', title: t('chats.menu.bulkOff', { n }) }, { separator: true });
     }
-    items.push({ id: 'new', title: isWt ? 'New Terminal in This Worktree' : 'New Terminal in This Folder', enabled: !gone });
-    if ('repo' in f || isWt) items.push({ id: 'worktree', title: 'New Worktree…', enabled: !gone && (isWt || !!f.repo) });
-    if (!isWt) items.push({ id: 'fold', title: folded.has(key) ? 'Unfold' : 'Fold' });
-    items.push({ id: 'reveal', title: `Show Folder in ${FILE_MANAGER}`, enabled: !gone });
+    items.push({ id: 'new', title: isWt ? t('chats.menu.newInWt') : t('chats.menu.new'), enabled: !gone });
+    if ('repo' in f || isWt) items.push({ id: 'worktree', title: t('chats.menu.newWt'), enabled: !gone && (isWt || !!f.repo) });
+    if (!isWt) items.push({ id: 'fold', title: folded.has(key) ? t('chats.menu.unfold') : t('chats.menu.fold') });
+    items.push({ id: 'reveal', title: t('chats.menu.reveal', { app: FILE_MANAGER }), enabled: !gone });
     if (!isWt) {
-      items.push({ separator: true }, { id: 'select', title: sel ? 'Deselect' : 'Select' }, { id: 'archive', title: 'Archive Folder' });
-      if (h.dataset.pinned) items.push({ id: 'unpin', title: 'Remove from the List' });
+      items.push({ separator: true }, { id: 'select', title: sel ? t('chats.menu.deselect') : t('chats.menu.select') }, { id: 'archive', title: t('chats.menu.archiveFolder') });
+      if (h.dataset.pinned) items.push({ id: 'unpin', title: t('chats.menu.unpin') });
     }
     const all = !isWt && n > 1 && sel ? [...picked] : [key];
-    if (!isWt) items.push({ separator: true }, { id: 'delete', title: all.length > 1 ? `Delete the Chats in the ${all.length} Selected Folders…` : 'Delete the Chats in This Folder…' });
+    if (!isWt) items.push({ separator: true }, { id: 'delete', title: all.length > 1 ? t('chats.menu.deleteFolders.many', { n: all.length }) : t('chats.menu.deleteFolders') });
     const wt = f.wt;
     if (wt && Array.isArray(wt.items) && wt.items.length) {
       items.push({ separator: true }, ...wt.items.map((x) => ({ id: `wt:${x.id}`, title: x.title, enabled: x.enabled !== false })));
@@ -936,7 +942,7 @@
         for (const c of next) {
           if (c.st === 'waiting' && was.has(c.id) && was.get(c.id) !== 'waiting') {
             const live = $('id-live');
-            if (live) live.textContent = `${c.name} needs you${c.ask ? `: ${c.ask}` : ''}`;
+            if (live) live.textContent = c.ask ? t('chats.needsYou.ask', { name: c.name, ask: window.waitShown ? window.waitShown(c.ask) : c.ask }) : t('chats.needsYou', { name: c.name });
           }
         }
       }

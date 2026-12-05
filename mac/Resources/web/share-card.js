@@ -80,8 +80,10 @@ const Card = (() => {
   };
   const FLAME = new Path2D('M5 0c.4 2.2 3.8 3.6 3.8 7.2A3.8 3.8 0 0 1 1.2 7.2c0-1.6.8-2.6 1.6-3.2-.1 1.2.4 2 1.1 2.4C3.6 4.2 4.2 2 5 0z');
   const CROWN = new Path2D('M2 16h20l1.2-11-5.6 4.6L12 1 6.4 9.6.8 5z');
-  const TAGLINE = 'for Claude Code, Codex, Antigravity & Cursor';
-  const DOW = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  const TAGLINE = t('profile.share.tagline');
+  // One letter a weekday, Monday first (2024-01-01 was a Monday), from the app's language.
+  const DOW = Array.from({ length: 7 }, (_, i) => I18N.fmtDate(new Date(Date.UTC(2024, 0, 1 + i)), { weekday: 'narrow', timeZone: 'UTC' }));
+  const up = (s) => String(s).toLocaleUpperCase(I18N.locale);
 
   const rgba = (rgb, a) => `rgba(${rgb}, ${a})`;
   function rr(x, l, t, w, h, r) {
@@ -118,17 +120,22 @@ const Card = (() => {
     while (t.length > 1 && x.measureText(`${t}…`).width > max) t = t.slice(0, -1);
     return `${t.trimEnd()}…`;
   }
-  const num = (n) => Number(n || 0).toLocaleString('en-US');
-  // Xp.dur: 2h 40m · 2h · 45m
-  const dur = (s) => { const m = Math.floor((s || 0) / 60); return m < 60 ? `${m}m` : m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m / 60}h`; };
+  const num = (n) => I18N.fmtNumber(Number(n || 0));
+  // Xp.dur's pieces: 2h 40m · 2h · 45m as [[2, 'h'], [40, 'm']], the units in the app's language.
+  const durParts = (s) => {
+    const m = Math.floor((s || 0) / 60);
+    const h = t('profile.share.unit.h'), mi = t('profile.share.unit.m');
+    return m < 60 ? [[m, mi]] : m % 60 ? [[Math.floor(m / 60), h], [m % 60, mi]] : [[m / 60, h]];
+  };
+  const dur = (s) => durParts(s).map(([n, u]) => `${n}${u}`).join(' ');
 
   /** The one pill inside the step: none for #1 (the crown says it); TOP x% when it is 10% or better, else BEST RANK YET, else TOP x% up to 50%. */
   function pillText(d) {
     if (!d.rank || d.rank.pos === 1) return '';
     const pct = Math.max(1, Math.ceil((100 * d.rank.pos) / d.rank.total));
-    if (pct <= 10) return `TOP ${pct}%`;
-    if (d.best) return 'BEST RANK YET';
-    return pct <= 50 ? `TOP ${pct}%` : '';
+    if (pct <= 10) return up(t('profile.share.top', { pct }));
+    if (d.best) return up(t('profile.share.bestRank'));
+    return pct <= 50 ? up(t('profile.share.top', { pct })) : '';
   }
 
   async function draw(d) {
@@ -188,7 +195,7 @@ const Card = (() => {
     if (!d.live && d.final !== false) {
       const col = K.amber;
       x.font = `600 24px ${MONO}`;
-      const w = 22 + 24 + 12 + tw(x, 'FINAL', 0.14, 24) + 24;
+      const w = 22 + 24 + 12 + tw(x, up(t('profile.share.final')), 0.14, 24) + 24;
       const l = W - P - w;
       rr(x, l, 76, w, 52, 26);
       x.fillStyle = rgba(K.amberRGB, 0.12);
@@ -206,10 +213,10 @@ const Card = (() => {
       x.beginPath(); x.moveTo(l + 23, 103); x.lineTo(l + 31, 111); x.lineTo(l + 46, 93); x.stroke();
       x.restore();
       x.fillStyle = col;
-      track(x, 'FINAL', l + 58, 111, 0.14, 24);
+      track(x, up(t('profile.share.final')), l + 58, 111, 0.14, 24);
     }
     if (fire) {
-      const lab = blue ? 'HOTTEST FLAME' : 'ON FIRE';
+      const lab = up(blue ? t('profile.share.hottest') : t('profile.share.onFire'));
       const col = blue ? '#9fd0ff' : '#ff9a1f';
       x.font = `600 24px ${MONO}`;
       const w = 22 + 22 + 12 + tw(x, lab, 0.14, 24) + 24;
@@ -295,7 +302,7 @@ const Card = (() => {
     const tgw = tag ? x.measureText(tag).width + tgap : 0;
     x.font = `700 58px ${SANS}`;
     x.fillStyle = d.anon ? K.txt2 : K.hi;
-    const shown = fit(x, d.anon ? 'Anonymous' : d.name, nmax - tgw);
+    const shown = fit(x, d.anon ? t('profile.share.anonymous') : d.name, nmax - tgw);
     x.fillText(shown, nx, ay + 64);
     if (tag) {
       const tx = nx + x.measureText(shown).width + tgap;
@@ -305,7 +312,7 @@ const Card = (() => {
     }
     x.font = `600 24px ${MONO}`;
     x.fillStyle = `rgb(${K.rcText(d.rc)})`;
-    track(x, `LEVEL ${d.level} · ${d.rankName.toUpperCase()}`, nx, ay + 114, 0.14, 24);
+    track(x, `${up(t('profile.share.level', { level: d.level }))} · ${up(d.rankName)}`, nx, ay + 114, 0.14, 24);
 
     // 4. the step: the podium's, struck in the metal, standing on the floor; the flame burns inside it from its foot
     const sh = S.floor - S.top;
@@ -351,7 +358,7 @@ const Card = (() => {
 
     // the numeral: "#7" (ranked) or "LV 23" (not ranked this week); white over a flame, metal or molten without one
     const big = ranked ? num(d.rank.pos) : String(d.level);
-    const pre = ranked ? '#' : 'LV';
+    const pre = ranked ? '#' : up(t('profile.share.lv'));
     let size = 320;
     const preFont = (s) => (ranked ? `800 ${Math.round(s * 0.46)}px ${SANS}` : `600 ${Math.round(s * 0.2)}px ${MONO}`);
     const widths = (s) => {
@@ -415,7 +422,7 @@ const Card = (() => {
       x.fill(CROWN);
       x.restore();
     }
-    const sub = ranked ? `of ${num(d.rank.total)} hackers` : d.rankName;
+    const sub = ranked ? t('profile.share.ofHackers', { total: num(d.rank.total) }) : d.rankName;
     x.font = `500 34px ${SANS}`;
     x.textAlign = 'center';
     x.save();
@@ -461,10 +468,10 @@ const Card = (() => {
     if (showHours) {
       const hy = S.floor + 168;
       const week = d.hours >= 60;
-      const parts = dur(week ? d.hours : d.totalHours).split(' ');
+      const parts = durParts(week ? d.hours : d.totalHours);
       let hx = P;
-      for (const p of parts) {
-        const n = p.slice(0, -1), u = p.slice(-1);
+      for (const [num_, u] of parts) {
+        const n = String(num_);
         x.font = `800 128px ${SANS}`;
         x.fillStyle = K.hi;
         hx += track(x, n, hx, hy, -0.04, 128) + 4;
@@ -475,7 +482,7 @@ const Card = (() => {
       }
       x.font = `500 32px ${SANS}`;
       x.fillStyle = K.txt2;
-      x.fillText(week ? (d.live ? 'coded this week' : d.week.last ? 'coded last week' : 'coded that week') : 'coded in all', P, hy + 54);
+      x.fillText(t(week ? (d.live ? 'profile.share.codedThisWeek' : d.week.last ? 'profile.share.codedLastWeek' : 'profile.share.codedThatWeek') : 'profile.share.codedAll'), P, hy + 54);
       if (week && d.days) {
         const bx = 652, bwid = W - P - bx, col = bwid / 7, bh = 118;
         const top = Math.max(8 * 3600, ...d.days.map((s) => s || 0));
@@ -561,14 +568,14 @@ const Card = (() => {
     const url = 'https://orbiterm.dev/?ref=card';
     let line;
     if (d.rank) {
-      const n = `#${num(d.rank.pos)} of ${num(d.rank.total)}`;
+      const n = t('profile.share.cap.place', { pos: num(d.rank.pos), total: num(d.rank.total) });
       line = d.live
-        ? `${n} on the Orbiterm board this week${d.live && d.fire ? ' 🔥' : '.'}`
-        : `Finished ${n} on the Orbiterm board ${d.week.last ? 'last week' : `the week of ${d.week.start}`}.`;
+        ? t('profile.share.cap.live', { n }) + (d.fire ? ' 🔥' : '')
+        : t(d.week.last ? 'profile.share.cap.finishedLast' : 'profile.share.cap.finishedWeek', { n, date: I18N.fmtDate(new Date(`${d.week.start}T00:00:00Z`), { day: 'numeric', month: 'long', timeZone: 'UTC' }) });
     } else {
-      line = `Level ${d.level} ${d.rankName} on Orbiterm.`;
+      line = t('profile.share.cap.level', { level: d.level, rank: d.rankName });
     }
-    const h = d.hours == null ? '' : d.hours >= 60 ? `${dur(d.hours)} of coding with my AI agents.` : `${dur(d.totalHours)} of coding with my AI agents so far.`;
+    const h = d.hours == null ? '' : d.hours >= 60 ? t('profile.share.cap.hours', { dur: dur(d.hours) }) : t('profile.share.cap.hoursAll', { dur: dur(d.totalHours) });
     return `${line}${h ? `\n${h}` : ''}\n\n${url}`;
   }
   const fileName = (d) => `orbiterm-week-${d.week.start}.png`;
@@ -578,7 +585,8 @@ const Card = (() => {
   // ---------------------------------------------------------------------------------------------------------------------
   // What goes on the card: your row of the board, your badges, your picture, as one plain object for Card.draw().
   // ---------------------------------------------------------------------------------------------------------------------
-  const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  const up = (s) => String(s).toLocaleUpperCase(I18N.locale);
+  const mon = (d) => I18N.fmtDate(d, { day: 'numeric', month: 'short', timeZone: 'UTC' });
   const dayAt = (start, i) => new Date(Date.parse(`${start}T00:00:00Z`) + i * 864e5);
   const addDays = (start, n) => dayAt(start, n).toISOString().slice(0, 10);
   const localMonday = () => {
@@ -586,12 +594,7 @@ const Card = (() => {
     d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
     return d.toLocaleDateString('sv');
   };
-  const rangeText = (start) => {
-    const a = dayAt(start, 0), b = dayAt(start, 6);
-    return a.getUTCMonth() === b.getUTCMonth()
-      ? `${a.getUTCDate()}–${b.getUTCDate()} ${MON[b.getUTCMonth()]}`
-      : `${a.getUTCDate()} ${MON[a.getUTCMonth()]} – ${b.getUTCDate()} ${MON[b.getUTCMonth()]}`;
-  };
+  const rangeText = (start) => up(new Intl.DateTimeFormat(I18N.locale, { day: 'numeric', month: 'short', timeZone: 'UTC' }).formatRange(dayAt(start, 0), dayAt(start, 6)));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // A tag as the rest of the app writes it (cloud.js): 42 is #0042.
   const tagText = (t) => (t ? `#${String(t).padStart(4, '0')}` : '');
@@ -649,7 +652,7 @@ const Card = (() => {
     const b = await Social.leaderboard('week', false, live ? undefined : start).catch(() => null);
     const me = b && !b.error && b.me && b.me.pos ? b.me : null;
     const level = (me && me.level) || xp.level || 1;
-    const rk = window.Xp ? Xp.rank(level) : { name: 'Genin', color: '255, 176, 87' };
+    const rk = window.Xp ? Xp.rank(level) : { name: t('xp.rank.genin'), color: '255, 176, 87' };
     const last = start === addDays(cur, -7);
     // Offline there is no row to say it: your own setting (listed on the board or not) does.
     const anon = me ? !!me.anon : xp.board === false;
@@ -668,8 +671,8 @@ const Card = (() => {
     const d = {
       key: start, live, final: live ? undefined : b && b.final !== false, anon, level, rankName: rk.name, rc: rk.color, best,
       week: me
-        ? { label: live ? 'THIS WEEK' : last ? 'LAST WEEK' : `WEEK OF ${dayAt(start, 0).getUTCDate()} ${MON[dayAt(start, 0).getUTCMonth()]}`, range: live || last ? rangeText(start) : '', start, last }
-        : { label: 'ALL TIME', range: '', start, last: false },
+        ? { label: up(live ? t('profile.share.thisWeek') : last ? t('profile.share.lastWeek') : t('profile.share.weekOf', { date: mon(dayAt(start, 0)) })), range: live || last ? rangeText(start) : '', start, last }
+        : { label: up(t('profile.share.allTime')), range: '', start, last: false },
       rank: me ? { pos: me.pos, total: b.total || me.pos } : null,
       name: who.name || '', tag: tagText(who.tag), fire: live && me ? me.fire || 0 : 0,
       days: me ? days : null, today,
@@ -708,19 +711,19 @@ const Card = (() => {
     close: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>',
   };
   const NOTE = {
-    normal: 'Shows your <b>name, picture, level, rank, hours and badges</b>. Never your projects, files or chats.',
-    anon: 'You\'re <b>Anonymous</b> on the board, so the card leaves out your name and picture too.',
-    hidden: 'You keep your hours to yourself, so they stay <b>off the card</b>.',
-    offline: 'You\'re offline, so the card shows your <b>level</b> instead of your rank.',
-    nobody: 'You\'re not on this week\'s board yet, so the card shows your <b>level</b> instead of your rank.',
+    get normal() { return I18N.html('profile.share.note.normal'); },
+    get anon() { return I18N.html('profile.share.note.anon'); },
+    get hidden() { return I18N.html('profile.share.note.hidden'); },
+    get offline() { return I18N.html('profile.share.note.offline'); },
+    get nobody() { return I18N.html('profile.share.note.nobody'); },
   };
   const noteFor = (d) => (d.anon ? NOTE.anon : !d.rank ? (d.offline ? NOTE.offline : NOTE.nobody) : d.hours == null ? NOTE.hidden : NOTE.normal);
 
   /** The three buttons and the line under them (the bell's row uses them too). */
   const actsHTML = () =>
-    `<div class="shc-acts"><button type="button" class="shc-btn primary" data-act="copy" disabled>${I.copy}<span>Copy image</span></button>` +
-    `<button type="button" class="shc-btn glass" data-act="x" disabled>${I.x}<span>Post on X</span></button>` +
-    `<button type="button" class="shc-btn glass" data-act="save" disabled>${I.save}<span>Save image</span></button></div>` +
+    `<div class="shc-acts"><button type="button" class="shc-btn primary" data-act="copy" disabled>${I.copy}<span>${esc(t('profile.share.copyImage'))}</span></button>` +
+    `<button type="button" class="shc-btn glass" data-act="x" disabled>${I.x}<span>${esc(t('profile.share.postX'))}</span></button>` +
+    `<button type="button" class="shc-btn glass" data-act="save" disabled>${I.save}<span>${esc(t('profile.share.saveImage'))}</span></button></div>` +
     '<p class="shc-hint" data-hint aria-live="polite"></p>';
 
   function hint(root, kind, path) {
@@ -728,14 +731,14 @@ const Card = (() => {
     const copyBtn = root.querySelector('[data-act=copy]');
     el.classList.toggle('bad', kind === 'fail' || kind === 'savefail');
     copyBtn.classList.toggle('done', kind === 'copy');
-    copyBtn.querySelector('span').textContent = kind === 'copy' ? '✓ Copied' : 'Copy image';
+    copyBtn.querySelector('span').textContent = kind === 'copy' ? `✓ ${t('common.copied')}` : t('profile.share.copyImage');
     copyBtn.querySelector('svg').outerHTML = kind === 'copy' ? I.check : I.copy;
     el.innerHTML = {
-      copy: `Copied. Paste it anywhere with <kbd>${KEY}</kbd>.`,
-      x: `Image copied. In your post, press <kbd>${KEY}</kbd> to add it.`,
-      save: `Saved to Downloads.${path ? ` <button type="button" data-reveal>${isMac ? 'Show in Finder' : 'Show in folder'}</button>` : ''}`,
-      fail: 'Couldn\'t copy the picture. Save it instead.',
-      savefail: 'Couldn\'t save the picture. Check that Orbiterm may write to your Downloads folder, then try again.',
+      copy: I18N.html('profile.share.hint.copy', { key: KEY }),
+      x: I18N.html('profile.share.hint.x', { key: KEY }),
+      save: `${esc(t('profile.share.hint.saved'))}${path ? ` <button type="button" data-reveal>${esc(t(isMac ? 'profile.share.hint.finder' : 'profile.share.hint.folder'))}</button>` : ''}`,
+      fail: esc(t('profile.share.hint.fail')),
+      savefail: esc(t('profile.share.hint.saveFail')),
       retry: '',
     }[kind] || '';
     if (path) el.dataset.path = path;
@@ -821,7 +824,7 @@ const Card = (() => {
         pre?.classList.remove('wait');
         const note = root.querySelector('[data-hint]');
         note.classList.add('bad');
-        note.innerHTML = 'Couldn\'t make the picture. <button type="button" data-retry>Try again</button>';
+        note.innerHTML = `${esc(t('profile.share.hint.makeFail'))} <button type="button" data-retry>${esc(t('common.retry'))}</button>`;
       }
     }
     async function act(kind) {
@@ -854,8 +857,8 @@ const Card = (() => {
   }
 
   const segHTML = (weeks, start) => weeks
-    ? `<div class="bd-seg shc-seg" role="radiogroup" aria-label="Which week" style="--n:2;--i:${Math.max(0, weeks.indexOf(start))}"><i class="bd-seg-thumb"></i>` +
-      weeks.map((k, i) => `<button type="button" role="radio" data-week="${k}" aria-checked="${k === start}">${i === 0 ? 'Last week' : 'This week'}</button>`).join('') + '</div>'
+    ? `<div class="bd-seg shc-seg" role="radiogroup" aria-label="${esc(t('profile.share.whichWeek'))}" style="--n:2;--i:${Math.max(0, weeks.indexOf(start))}"><i class="bd-seg-thumb"></i>` +
+      weeks.map((k, i) => `<button type="button" role="radio" data-week="${k}" aria-checked="${k === start}">${esc(i === 0 ? t('profile.share.lastWeekBtn') : t('profile.share.thisWeekBtn'))}</button>`).join('') + '</div>'
     : '';
 
   let openRoot = null, opening = false;
@@ -882,14 +885,14 @@ const Card = (() => {
       } else start = cur;
     }
     state = { start, weeks };
-    const note = '<p class="shc-note" data-note>Shows your <b>name, picture, level, rank, hours and badges</b>. Never your projects, files or chats.</p>';
+    const note = `<p class="shc-note" data-note>${I18N.html('profile.share.note.normal')}</p>`;
     const host = document.createElement('div');
     host.innerHTML =
       '<div class="shc-scrim" data-scrim><div class="shc-sheet" role="dialog" aria-modal="true" aria-labelledby="shc-t">' +
       '<div class="shc-pre wait" data-pre><img alt="" data-img></div>' +
-      `<div class="shc-side"><h2 class="shc-title" id="shc-t">Share your week</h2>${segHTML(weeks, start)}` +
-      `<p class="shc-sub">A picture of your week, ready to paste on X, Reddit, Discord or Instagram.</p>${actsHTML()}${note}</div>` +
-      `<button type="button" class="shc-x" data-close aria-label="Close" title="Close · Esc">${I.close}</button></div></div>`;
+      `<div class="shc-side"><h2 class="shc-title" id="shc-t">${esc(t('profile.share.title'))}</h2>${segHTML(weeks, start)}` +
+      `<p class="shc-sub">${esc(t('profile.share.sub'))}</p>${actsHTML()}${note}</div>` +
+      `<button type="button" class="shc-x" data-close aria-label="${esc(t('common.close'))}" title="${esc(t('profile.share.closeEsc'))}">${I.close}</button></div></div>`;
     root = host.firstElementChild;
     document.body.appendChild(root);
     openRoot = root;

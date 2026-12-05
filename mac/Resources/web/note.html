@@ -18,14 +18,15 @@
 </style>
 </head>
 <body>
-<section class="np-win np-native" id="p-notes" role="dialog" aria-label="Note">
+<section class="np-win np-native" id="p-notes" role="dialog" aria-label="Note" data-i18n-aria-label="notes.windowTitle">
   <div class="npw-bar"><span class="tag npw-name"></span><span class="npw-meta"></span>
-    <button type="button" class="npw-ai" hidden data-tip="AI can read this note · Click to hide it from AI" aria-label="AI can read this note · Click to hide it from AI"><i class="np-glyph" aria-hidden="true">&#xEA70;</i></button>
-    <button type="button" class="npw-top" title="Keep on top" aria-label="Keep on top" aria-pressed="false"><i class="np-glyph" aria-hidden="true">&#xEB2B;</i></button>
-    <button type="button" class="npw-del" title="Delete note" aria-label="Delete note"><i class="np-glyph" aria-hidden="true">&#xEA81;</i></button>
-    <button type="button" class="npw-x" title="Close: back to its place in the dashboard" aria-label="Close the window">×</button></div>
+    <button type="button" class="npw-ai" hidden aria-label="AI can read this note · Click to hide it from AI" data-i18n-aria-label="notes.ai.tipSeen"><i class="np-glyph" aria-hidden="true">&#xEA70;</i></button>
+    <button type="button" class="npw-top" title="Keep on top" aria-label="Keep on top" data-i18n-title="notes.top.on" data-i18n-aria-label="notes.top.on" aria-pressed="false"><i class="np-glyph" aria-hidden="true">&#xEB2B;</i></button>
+    <button type="button" class="npw-del" title="Delete note" aria-label="Delete note" data-i18n-title="notes.delete.tip" data-i18n-aria-label="notes.delete.tip"><i class="np-glyph" aria-hidden="true">&#xEA81;</i></button>
+    <button type="button" class="npw-x" title="Close: back to its place in the dashboard" aria-label="Close the window" data-i18n-title="notes.win.closeTip" data-i18n-aria-label="notes.win.closeAria">×</button></div>
   <div class="npw-body" id="notes"></div>
 </section>
+<script src="i18n.js"></script>
 <script src="notesync.js"></script>
 <script src="notes.js"></script>
 </body>

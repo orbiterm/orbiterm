@@ -1,0 +1,14 @@
+{
+  "idle": "Idle",
+  "between": "Between turns",
+  "working": "Working with {tools}",
+  "sessions.none": "no sessions",
+  "sessions_one": "1 session",
+  "sessions_other": "{count} sessions",
+  "atWork": "{count} at work",
+  "waiting": "{count} waiting",
+  "today": "{duration} today",
+  "level": "Level {level} · {rank}",
+  "duration.hm": "{h}h {m}m",
+  "duration.m": "{m}m"
+}

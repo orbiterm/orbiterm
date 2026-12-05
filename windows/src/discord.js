@@ -16,6 +16,7 @@
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const i18n = require('./i18n');
 
 // The Discord application (discord.com/developers/applications): its name is what Discord shows after "Playing", its
 // Rich Presence art assets the pictures (`logo`, `claude`, `codex`, `gemini`, `antigravity`). The Mac's is the same.
@@ -57,7 +58,7 @@ function fit(s) {
 // 4h 12m, 35m.
 function duration(seconds) {
   const h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  return h > 0 ? i18n.t('discord.duration.hm', { h, m }) : i18n.t('discord.duration.m', { m });
 }
 
 // - settings: main.js's { get, set } (the switches are kept there, under the Mac's names)
@@ -121,10 +122,10 @@ function createDiscord({ settings, xp = () => null, onChange = () => {} }) {
     const waiting = sessions.filter((s) => s.status === 'waiting').length;
     const tools = [...new Set(busy.map(toolOf))].sort();
 
-    const details = tools.length ? `Working with ${tools.join(', ')}` : sessions.length ? 'Between turns' : 'Idle';
-    const parts = [sessions.length === 0 ? 'no sessions' : sessions.length === 1 ? '1 session' : `${sessions.length} sessions`];
-    if (busy.length && sessions.length > 1) parts.push(`${busy.length} at work`);
-    if (waiting > 0) parts.push(`${waiting} waiting`);
+    const details = tools.length ? i18n.t('discord.working', { tools: tools.join(', ') }) : sessions.length ? i18n.t('discord.between') : i18n.t('discord.idle');
+    const parts = [sessions.length === 0 ? i18n.t('discord.sessions.none') : i18n.t('discord.sessions', { count: sessions.length })];
+    if (busy.length && sessions.length > 1) parts.push(i18n.t('discord.atWork', { count: busy.length }));
+    if (waiting > 0) parts.push(i18n.t('discord.waiting', { count: waiting }));
 
     // The sessions at work (else all of them), the latest first: the first one's project and tool's picture lead.
     const pool = (busy.length ? busy : sessions).slice().sort((a, b) => (b.statusSince || 0) - (a.statusSince || 0));
@@ -132,9 +133,9 @@ function createDiscord({ settings, xp = () => null, onChange = () => {} }) {
     if (showProject && projects.length) parts.unshift(projects.length > 1 ? `${projects[0]} +${projects.length - 1}` : projects[0]);
 
     const x = xp();
-    if (showActive && x && Number.isInteger(x.today) && x.today >= 60) parts.push(`${duration(x.today)} today`);
+    if (showActive && x && Number.isInteger(x.today) && x.today >= 60) parts.push(i18n.t('discord.today', { duration: duration(x.today) }));
 
-    const assets = { large_image: 'logo', large_text: x && x.level ? `Level ${x.level} · ${x.rank}` : 'Orbiterm' };
+    const assets = { large_image: 'logo', large_text: x && x.level ? i18n.t('discord.level', { level: x.level, rank: x.rank }) : 'Orbiterm' };
     const lead = pool[0];
     const key = lead && asset(toolOf(lead));
     if (key) {

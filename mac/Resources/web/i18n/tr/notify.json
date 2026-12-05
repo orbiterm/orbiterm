@@ -1,0 +1,5 @@
+{
+  "waiting.approval": "onayını bekliyor",
+  "waiting.prefix.approval": "onay: {what}",
+  "waiting.prefix.question": "soru: {what}"
+}

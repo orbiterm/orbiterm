@@ -80,7 +80,7 @@ enum FolderLister {
         let parent: Any = dir == "/" ? NSNull() : (dir as NSString).deletingLastPathComponent
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: dir) else {
-            return ["path": dir, "display": tildify(dir), "parent": parent, "error": fm.isReadableFile(atPath: dir) ? "cannot open" : "no permission", "entries": []]
+            return ["path": dir, "display": tildify(dir), "parent": parent, "error": L(fm.isReadableFile(atPath: dir) ? "overlay.err.cannotOpen" : "overlay.err.noPermission"), "entries": []]
         }
         var entries: [[String: Any]] = []
         for n in names {
@@ -103,8 +103,8 @@ enum FolderLister {
     }
 
     static func places(recents: [(path: String, t: Double)]) -> [String: Any] {
-        let fav = finderFavorites() ?? [("Home", HOME), ("Desktop", HOME + "/Desktop"), ("Documents", HOME + "/Documents"),
-                                         ("Downloads", HOME + "/Downloads")]
+        let fav = finderFavorites() ?? [(L("overlay.place.home"), HOME), (L("overlay.place.desktop"), HOME + "/Desktop"),
+                                         (L("overlay.place.documents"), HOME + "/Documents"), (L("overlay.place.downloads"), HOME + "/Downloads")]
         let favorites: [[String: Any]] = fav.compactMap { name, path in
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return nil }
@@ -433,28 +433,28 @@ final class OverlayController: NSObject, WKScriptMessageHandlerWithReply, WKNavi
         // The Create PR / Merge / Delete sheets (web/worktree.js; WorktreeShip.swift does the work, git off the main thread).
         case "shipInfo":
             let top = body["top"] as? String ?? "", kind = body["kind"] as? String ?? ""
-            guard shipKnows(top) else { return replyHandler(["error": "This isn't a worktree."], nil) }
+            guard shipKnows(top) else { return replyHandler(["error": L("dialog.notWorktree")], nil) }
             WorktreeShip.shared.page(for: kind, top: top) { replyHandler($0, nil) }
         case "shipCreatePR":
             let top = body["top"] as? String ?? ""
-            guard shipKnows(top) else { return replyHandler(["kind": "nothing", "title": "This isn't a worktree."], nil) }
+            guard shipKnows(top) else { return replyHandler(["kind": "nothing", "title": L("dialog.notWorktree")], nil) }
             WorktreeShip.shared.createPR(top: top, title: body["title"] as? String ?? "", body: body["body"] as? String ?? "", into: body["into"] as? String ?? "") { replyHandler($0, nil) }
         case "shipMerge":
             let top = body["top"] as? String ?? ""
-            guard shipKnows(top) else { return replyHandler(["kind": "nothing", "title": "This isn't a worktree."], nil) }
+            guard shipKnows(top) else { return replyHandler(["kind": "nothing", "title": L("dialog.notWorktree")], nil) }
             WorktreeShip.shared.mergeLocal(top: top, message: body["message"] as? String ?? "") { replyHandler($0, nil) }
         case "shipMergePR":
             let top = body["top"] as? String ?? ""
-            guard shipKnows(top) else { return replyHandler(["kind": "nothing", "title": "This isn't a worktree."], nil) }
+            guard shipKnows(top) else { return replyHandler(["kind": "nothing", "title": L("dialog.notWorktree")], nil) }
             WorktreeShip.shared.mergePR(top: top, number: (body["number"] as? NSNumber)?.intValue ?? 0, sha: body["sha"] as? String ?? "",
                                         method: body["method"] as? String ?? "merge") { replyHandler($0, nil) }
         case "shipPushBase":
             let top = body["top"] as? String ?? ""
-            guard shipKnows(top) else { return replyHandler(["kind": "nothing", "title": "This isn't a worktree."], nil) }
+            guard shipKnows(top) else { return replyHandler(["kind": "nothing", "title": L("dialog.notWorktree")], nil) }
             WorktreeShip.shared.pushBase(top: top) { replyHandler($0, nil) }
         case "shipDelete":
             let top = body["top"] as? String ?? ""
-            guard shipKnows(top) else { return replyHandler(["kind": "nothing", "title": "This isn't a worktree."], nil) }
+            guard shipKnows(top) else { return replyHandler(["kind": "nothing", "title": L("dialog.notWorktree")], nil) }
             WorktreeShip.shared.delete(top: top, deleteBranch: body["deleteBranch"] as? Bool == true, force: body["force"] as? Bool == true,
                                        ids: body["ids"] as? [String] ?? [], sha: body["sha"] as? String ?? "") { replyHandler($0, nil) }
         case "shipAsk":

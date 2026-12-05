@@ -1,0 +1,12 @@
+{
+  "worktree.title": "NEW WORKTREE",
+  "terminal.title": "NEW TERMINAL",
+  "choose": "choose the folder",
+  "title": "Orbiterm · overlay",
+  "err.cannotOpen": "cannot open",
+  "err.noPermission": "no permission",
+  "place.home": "Home",
+  "place.desktop": "Desktop",
+  "place.documents": "Documents",
+  "place.downloads": "Downloads"
+}

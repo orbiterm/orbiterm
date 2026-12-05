@@ -1,0 +1,23 @@
+{
+  "safeopen.title": "Open this link in {app}?",
+  "status.working": "WORKING",
+  "status.yourTurn": "YOUR TURN",
+  "status.needsYou": "NEEDS YOU",
+  "status.starting": "STARTING",
+  "status.terminal": "TERMINAL",
+  "status.ended": "ENDED",
+  "owner.staging": "Orbiterm Staging",
+  "owner.dev": "a development run of Orbiterm",
+  "mcp.tray.see": "Claude can see your sessions",
+  "mcp.tray.type": "Claude can see your sessions and type prompts",
+  "mcp.tray.off": "Turn off",
+  "mcp.tray.connected": "Claude is connected to Orbiterm",
+  "mcp.ask.write.title": "Let Claude type into your AI sessions?",
+  "mcp.ask.write.body.mac": "Claude will be able to send prompts to the Claude Code, Codex, Antigravity, Cursor and Gemini CLI sessions running in Orbiterm, and see what they print. It can't type into a plain terminal or a session started with permissions bypassed, and it can't answer approvals. Notes are not affected: they follow your Notes setting. Secrets are masked before anything leaves Orbiterm. You can turn this off at any time from the menu bar.",
+  "mcp.ask.write.body.win": "Claude will be able to send prompts to the Claude Code, Codex, Antigravity, Cursor and Gemini CLI sessions running in Orbiterm, and see what they print. It can't type into a plain terminal or a session started with permissions bypassed, and it can't answer approvals. Secrets are masked before anything leaves Orbiterm. You can turn this off at any time from its icon in the system tray.",
+  "mcp.ask.watch.title": "Let Claude see your AI sessions?",
+  "mcp.ask.watch.body.mac": "Claude will be able to list the Claude Code, Codex, Antigravity, Cursor and Gemini CLI sessions running in Orbiterm and read their latest replies. It can't type anything. Secrets are masked before anything leaves Orbiterm. You can turn this off at any time from the menu bar.",
+  "mcp.ask.watch.body.win": "Claude will be able to list the Claude Code, Codex, Antigravity, Cursor and Gemini CLI sessions running in Orbiterm and read their latest replies. It can't type anything. Secrets are masked before anything leaves Orbiterm. You can turn this off at any time from its icon in the system tray.",
+  "mcp.ask.allowTyping": "Allow typing",
+  "mcp.ask.allow": "Allow"
+}

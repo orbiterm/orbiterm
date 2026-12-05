@@ -1,0 +1,5 @@
+{
+  "waiting.approval": "waiting for your approval",
+  "waiting.prefix.approval": "approval: {what}",
+  "waiting.prefix.question": "question: {what}"
+}

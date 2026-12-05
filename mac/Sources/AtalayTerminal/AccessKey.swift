@@ -40,7 +40,10 @@ enum AccessKey {
     /// Adds the header to a request for the API's own address, never to another server's (a release's zip on GitHub, a
     /// file bucket).
     static func add(_ req: inout URLRequest) {
-        guard let value, isAPI(req.url) else { return }
+        guard isAPI(req.url) else { return }
+        // The app's language, for the API's translated content (contract §5); every call to the API passes through here.
+        req.setValue(I18n.lang, forHTTPHeaderField: "x-orbiterm-lang")
+        guard let value else { return }
         req.setValue(value, forHTTPHeaderField: "x-orbiterm-access")
     }
 

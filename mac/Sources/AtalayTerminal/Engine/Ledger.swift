@@ -303,13 +303,13 @@ final class Ledger {
         let round = { (v: Double) in (v * 10_000).rounded() / 10_000 }
         var list: [[String: Any]] = ranked.map { root, p in
             [
-                "id": root, "label": root.isEmpty ? "unknown folder" : names[root] ?? projectLabel(root), "path": tildify(root),
+                "id": root, "label": root.isEmpty ? L("engine.ledger.unknownFolder") : names[root] ?? projectLabel(root), "path": tildify(root),
                 "cost": round(p.cost), "share": total > 0 ? p.cost / total : 0,
                 "model": p.byModel.max { $0.value < $1.value }?.key ?? "", "series": p.series.map(round),
             ]
         }
         if let rest {
-            list.append(["id": "*", "label": "other", "path": "", "cost": round(rest.cost), "share": total > 0 ? rest.cost / total : 0,
+            list.append(["id": "*", "label": L("engine.ledger.other"), "path": "", "cost": round(rest.cost), "share": total > 0 ? rest.cost / total : 0,
                          "model": "", "series": rest.series.map(round)])
         }
         // Every model's total over the span, the costliest first (one without a list price costs 0 and says so).

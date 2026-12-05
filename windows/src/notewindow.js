@@ -9,6 +9,7 @@
 // document file, its files and the secrets check (notessync.js), for this window's note only; the friends' and shared notes'
 // calls (share, invite, remove, leave, stop) and the sign-in a share asks for (cloud.js), from a short list.
 const path = require('path');
+const i18n = require('./i18n');
 
 const KEY = 'noteWindows';
 const NAME = /^[A-Za-z0-9-]{1,100}$/;
@@ -123,7 +124,7 @@ function createNoteWindows({ BrowserWindow, screen, dialog, WEB, settings, webPr
       // See-through all the same, as a terminal window is (main.js's WINDOW_OPACITY): the whole window, not pixel by pixel.
       ...frame, minWidth: 280, minHeight: 160, frame: false, transparent: false, resizable: true, show: false,
       opacity: (opacity && opacity()) || 1,
-      hasShadow: true, backgroundColor: (bg && bg()) || '#000000', title: 'Note', autoHideMenuBar: true, minimizable: false, maximizable: false,
+      hasShadow: true, backgroundColor: (bg && bg()) || '#000000', title: i18n.t('notewin.title'), autoHideMenuBar: true, minimizable: false, maximizable: false,
       fullscreenable: false, skipTaskbar: false, webPreferences: webPrefs(),
     });
     n.win = win;
@@ -510,11 +511,11 @@ function createNoteWindows({ BrowserWindow, screen, dialog, WEB, settings, webPr
         setImmediate(() => close(n, true));
         return null;
       case 'confirm': {
-        const ok = typeof body.ok === 'string' && body.ok ? body.ok : 'OK';
+        const ok = typeof body.ok === 'string' && body.ok ? body.ok : i18n.t('notewin.confirm.ok');
         n.asking = (n.asking || 0) + 1;
         const r = await dialog.showMessageBox(win, {
-          type: 'warning', buttons: [ok, 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
-          message: typeof body.title === 'string' && body.title ? body.title : 'Are you sure?',
+          type: 'warning', buttons: [ok, i18n.t('common.cancel')], defaultId: 1, cancelId: 1, noLink: true,
+          message: typeof body.title === 'string' && body.title ? body.title : i18n.t('notewin.confirm.default'),
           detail: typeof body.text === 'string' ? body.text : '',
         }).finally(() => n.asking--);
         return { yes: r.response === 0 };
@@ -527,7 +528,7 @@ function createNoteWindows({ BrowserWindow, screen, dialog, WEB, settings, webPr
         });
         return null;
       case 'title':
-        win.setTitle(String(typeof body.name === 'string' ? body.name : 'Note').slice(0, 80));
+        win.setTitle(String(typeof body.name === 'string' ? body.name : require('./i18n').t('notewin.title')).slice(0, 80));
         return null;
       // The friends and the shared notes' calls (share, invite, remove, leave, stop) for this window's page, which has no `cloud`.
       case 'notesApi': {

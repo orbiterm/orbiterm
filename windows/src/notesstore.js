@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const i18n = require('./i18n');
 
 // What a file starts with: that it's a note, and the version of how it's laid out. The same as on the Mac.
 const HEADER = Buffer.from([0x6e, 0x6f, 0x74, 0x65, 1]);
@@ -121,7 +122,7 @@ function createNotesStore({ dir, keyFile, safeStorage }) {
   // The key, made the first time only while there's no note it would have to read.
   async function theKey(create) {
     if (key) return key;
-    if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error("Windows can't protect the notes' key right now");
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error(i18n.t('notewin.err.keyProtect'));
     let sealed = null;
     try {
       sealed = fs.readFileSync(keyFile);
@@ -129,11 +130,11 @@ function createNotesStore({ dir, keyFile, safeStorage }) {
     if (sealed) {
       const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(sealed);
       const k = Buffer.from(result, 'base64');
-      if (k.length !== 32) throw new Error("the notes' key is damaged");
+      if (k.length !== 32) throw new Error(i18n.t('notewin.err.keyDamaged'));
       if (shouldReEncrypt) writeWhole(keyFile, await safeStorage.encryptStringAsync(result));
       return (key = k);
     }
-    if (!create || stored().length) throw new Error("the notes' key is missing");
+    if (!create || stored().length) throw new Error(i18n.t('notewin.err.keyMissing'));
     const k = crypto.randomBytes(32);
     fs.mkdirSync(path.dirname(keyFile), { recursive: true });
     writeWhole(keyFile, await safeStorage.encryptStringAsync(k.toString('base64')));

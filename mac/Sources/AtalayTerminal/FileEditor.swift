@@ -58,15 +58,15 @@ final class FilesBridge: NSObject, WKScriptMessageHandlerWithReply {
         let mine = allowed.contains(path)
         switch body["type"] as? String {
         case "read":
-            guard mine, let file = Self.text(of: path) else { return ["error": "\((path as NSString).lastPathComponent) can't be shown as text."] }
+            guard mine, let file = Self.text(of: path) else { return ["error": L("chat.file.err.notText", ["name": (path as NSString).lastPathComponent])] }
             return ["text": file.text, "bom": file.bom, "mtime": Self.mtime(path) ?? 0, "app": Self.appName(for: path) ?? ""]
         case "write":
             guard mine, let text = body["text"] as? String else { return ["error": "not a file opened here"] }
             // One the page asked for (a Markdown link, Open File): written once the user agrees, right after typing or
             // clicking here.
             if !writable.contains(path) {
-                let from = askedFrom[path] ?? "the dashboard"
-                guard userActed(within: 10), confirmWrite(path, from) else { return ["error": "the save wasn't confirmed (it was opened from \(from))"] }
+                let from = askedFrom[path] ?? L("chat.file.origin.dashboard")
+                guard userActed(within: 10), confirmWrite(path, from) else { return ["error": L("chat.file.err.unconfirmed", ["from": from])] }
                 writable.insert(path)
             }
             // Changed on disk since the page read it: the user picks (the page's banner).
@@ -103,10 +103,10 @@ final class FilesBridge: NSObject, WKScriptMessageHandlerWithReply {
                 let origin: String
                 if let from = (body["from"] as? String).map({ URL(fileURLWithPath: $0).standardizedFileURL.path }) {
                     guard allowed.contains(from), Self.isMarkdown(from), Self.linkable(path, from: from) else { return ["error": "not beside the Markdown file"] }
-                    origin = "a link in a Markdown preview"
+                    origin = L("chat.file.origin.markdown")
                 } else {
                     guard Self.inside(path, oneOf: repositories()) else { return ["error": "not in a repository Source Control lists"] }
-                    origin = "Source Control"
+                    origin = L("chat.file.origin.git")
                 }
                 if !writable.contains(path) { askedFrom[path] = origin }
                 allowed.insert(path)
@@ -180,10 +180,10 @@ final class FilesBridge: NSObject, WKScriptMessageHandlerWithReply {
     static func askToSave(_ path: String, _ from: String) -> Bool {
         let folder = ((path as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath
         let alert = NSAlert()
-        alert.messageText = "Save changes to \((path as NSString).lastPathComponent)?"
-        alert.informativeText = "It was opened from \(from), in \(folder)."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L("chat.file.save.title", ["name": (path as NSString).lastPathComponent])
+        alert.informativeText = L("chat.file.save.text", ["from": from, "folder": folder])
+        alert.addButton(withTitle: L("common.save"))
+        alert.addButton(withTitle: L("common.cancel"))
         return alert.runModal() == .alertFirstButtonReturn
     }
 

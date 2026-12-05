@@ -497,7 +497,7 @@ final class PaneTabBar: NSView {
         more.isBordered = false
         more.font = Theme.mono(14, .semibold)
         more.contentTintColor = ThemeStore.shared.color("--accent-soft")
-        more.toolTip = "All tabs"
+        more.toolTip = L("tabs.allTabs")
         more.target = self
         more.action = #selector(showMore)
         more.isHidden = true
@@ -665,7 +665,7 @@ final class PaneTitleBar: NSView, NSTextFieldDelegate {
         close.font = Theme.mono(12, .medium)
         close.target = self
         close.action = #selector(closePane)
-        close.toolTip = "End this chat and stop the AI (a terminal: close it)"
+        close.toolTip = L("tabs.endChat")
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 3
         dot.isHidden = true
@@ -688,7 +688,7 @@ final class PaneTitleBar: NSView, NSTextFieldDelegate {
         copyBtn.focusRingType = .none
         copyBtn.target = self
         copyBtn.action = #selector(copyTapped)
-        let copyHelp = "Copy the AI's last reply, all of it (\u{21E7}\u{2318}C)"
+        let copyHelp = L("tabs.copyReply") + " (\u{21E7}\u{2318}C)"
         copyBtn.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: copyHelp)?
             .withSymbolConfiguration(.init(pointSize: 10.5, weight: .bold))
         copyBtn.toolTip = copyHelp
@@ -708,7 +708,7 @@ final class PaneTitleBar: NSView, NSTextFieldDelegate {
         guard let id = stats?.starId, !id.isEmpty else { star.isHidden = true; return }
         star.isHidden = false
         let on = stats?.starred == true
-        let help = on ? "Remove this chat from your favorites" : "Add this chat to your favorites in the sidebar"
+        let help = on ? L("tabs.favorite.remove") : L("tabs.favorite.add")
         star.image = NSImage(systemSymbolName: on ? "star.fill" : "star", accessibilityDescription: help)?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .bold))
         let amber = ThemeStore.shared.color("--amber")
@@ -724,8 +724,7 @@ final class PaneTitleBar: NSView, NSTextFieldDelegate {
         let amber = ThemeStore.shared.color("--amber")
         envBtn.attributedTitle = NSAttributedString(string: envUnsaved ? "env\u{2022}" : "env", attributes: [
             .font: Theme.mono(10, .semibold), .foregroundColor: amber])
-        envBtn.toolTip = "The env files in this folder and the ones in it: open one to edit or copy from it (\u{21E7}\u{2318}E)."
-            + (envUnsaved ? " It has changes not saved." : "")
+        envBtn.toolTip = L("tabs.envFiles") + " (\u{21E7}\u{2318}E)." + (envUnsaved ? " " + L("tabs.envUnsaved") : "")
     }
 
     @objc private func starTapped() {
@@ -746,7 +745,7 @@ final class PaneTitleBar: NSView, NSTextFieldDelegate {
         status = stats?.status ?? ""
         label.stringValue = title
         disc.isHidden = stats?.account == nil
-        if let m = stats?.account { disc.image = ChatWindowController.disc(m); disc.toolTip = "Claude account: " + m.label }
+        if let m = stats?.account { disc.image = ChatWindowController.disc(m); disc.toolTip = L("tabs.claudeAccount", ["label": m.label]) }
         if let s = stats {
             meter.frac = s.ctxMax > 0 ? min(1, Double(s.ctx) / s.ctxMax) : 0
             ctxText.stringValue = tokenText(s.ctx)
@@ -781,7 +780,7 @@ final class PaneTitleBar: NSView, NSTextFieldDelegate {
         }
         dot.isHidden = false
         dot.layer?.backgroundColor = NSColor(hex: hex).cgColor
-        toolTip = status == "busy" ? "Working" : "Needs you"
+        toolTip = status == "busy" ? L("tabs.working") : L("tabs.needsYou")
         if status == "waiting", !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let a = CABasicAnimation(keyPath: "opacity")
             a.fromValue = 1
@@ -987,7 +986,7 @@ private final class TabChip: NSView, NSTextFieldDelegate {
         close.contentTintColor = ThemeStore.shared.color(active ? "--accent-soft" : "--dim")
         close.target = self
         close.action = #selector(closeTab)
-        close.toolTip = "End this tab"
+        close.toolTip = L("tabs.endTab")
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 3.5
         dot.isHidden = true
@@ -1024,7 +1023,7 @@ private final class TabChip: NSView, NSTextFieldDelegate {
             l.shadowOffset = .zero
         }
         let name = on ? "star.fill" : "star"
-        let help = on ? "Remove this chat from your favorites" : "Add this chat to your favorites in the sidebar"
+        let help = on ? L("tabs.favorite.remove") : L("tabs.favorite.add")
         let img = NSImage(systemSymbolName: name, accessibilityDescription: help)?
             .withSymbolConfiguration(.init(pointSize: 12, weight: .bold))
         star.image = img
@@ -1062,13 +1061,13 @@ private final class TabChip: NSView, NSTextFieldDelegate {
         guard st == "busy" || st == "waiting", let hex = Theme.statusHex[st] else {
             dot.isHidden = true
             toolTip = nil
-            setAccessibilityLabel(fav ? label.stringValue + ", favorite" : nil)
+            setAccessibilityLabel(fav ? label.stringValue + ", " + L("tabs.a11y.favorite") : nil)
             return
         }
         dot.isHidden = false
         dot.layer?.backgroundColor = NSColor(hex: hex).cgColor
-        toolTip = st == "busy" ? "Working" : "Needs you"
-        setAccessibilityLabel(label.stringValue + (st == "busy" ? ", working" : ", needs you") + (fav ? ", favorite" : ""))
+        toolTip = st == "busy" ? L("tabs.working") : L("tabs.needsYou")
+        setAccessibilityLabel(label.stringValue + ", " + (st == "busy" ? L("tabs.a11y.working") : L("tabs.a11y.needsYou")) + (fav ? ", " + L("tabs.a11y.favorite") : ""))
         if st == "waiting", !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let a = CABasicAnimation(keyPath: "opacity")
             a.fromValue = 1
@@ -1127,7 +1126,7 @@ private final class TabChip: NSView, NSTextFieldDelegate {
 
     private func fillStats() {
         disc.isHidden = stats?.account == nil
-        if let m = stats?.account { disc.image = ChatWindowController.disc(m); disc.toolTip = "Claude account: " + m.label }
+        if let m = stats?.account { disc.image = ChatWindowController.disc(m); disc.toolTip = L("tabs.claudeAccount", ["label": m.label]) }
         guard let s = stats else { return }
         meter.frac = s.ctxMax > 0 ? min(1, Double(s.ctx) / s.ctxMax) : 0
         ctxText.stringValue = Self.tok(s.ctx)

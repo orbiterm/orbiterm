@@ -1,0 +1,14 @@
+{
+  "hide.title": "Bu paneli gizle (üst çubuktaki paneller menüsü geri getirir)",
+  "move.title": "Bu paneli taşımak için sürükle",
+  "sash.title": "Boyutlandırmak için sürükle · çift tık: kendi boyutlarına döner",
+  "grid.right": "Sürükle: sağ sütunun genişliği",
+  "grid.bottom": "Sürükle: alt sıranın yüksekliği",
+  "grid.sess": "Sürükle: sohbet listesinin genişliği",
+  "grid.reset": "çift tık: kendi boyutuna döner",
+  "menu.title": "Paneller: göster, gizle, düzeni sıfırla",
+  "menu.right": "SAĞ SÜTUN",
+  "menu.bottom": "ALT SIRA",
+  "menu.reset": "düzeni sıfırla",
+  "menu.tip": "taşımak için şeridi sürükle · boyutlandırmak için çizgileri sürükle"
+}

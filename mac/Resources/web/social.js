@@ -14,11 +14,11 @@ window.Social = (() => {
 
   // What friends see, and what each status means (like Discord's).
   const PRESENCE = {
-    online: { label: 'online', hint: 'friends see you online' },
-    idle: { label: 'away', hint: 'also on by itself after 10 min without input' },
-    dnd: { label: 'do not disturb', hint: 'no message sounds or pop-ups' },
-    invisible: { label: 'invisible', hint: 'you look offline, chat still works' },
-    offline: { label: 'offline', hint: '' },
+    online: { label: t('social.presence.online'), hint: t('social.presence.online.hint') },
+    idle: { label: t('social.presence.idle'), hint: t('social.presence.idle.hint') },
+    dnd: { label: t('social.presence.dnd'), hint: t('social.presence.dnd.hint') },
+    invisible: { label: t('social.presence.invisible'), hint: t('social.presence.invisible.hint') },
+    offline: { label: t('social.presence.offline'), hint: '' },
   };
   const dot = (p) => `<i class="pdot p-${p || 'offline'}" title="${PRESENCE[p || 'offline'].label}"></i>`;
   // The app's own id for a message (a random UUID): its row in the chat, and a message sent twice counts once.
@@ -51,8 +51,8 @@ window.Social = (() => {
   const orbText = (units, signed) => {
     const u = Math.trunc(Number(units) || 0);
     const v = Math.floor(Math.abs(u) / 100) / 100; // floor to 2 decimals, never round up
-    const t = v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    return signed ? `${u < 0 ? '\u2212' : '+'}${t}` : t;
+    const n = I18N.fmtNumber(v, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return signed ? `${u < 0 ? '\u2212' : '+'}${n}` : n;
   };
   const setOrb = (o, beat) => {
     if (!o || typeof o !== 'object') return;
@@ -503,10 +503,10 @@ window.Social = (() => {
     // A message in one line, for previews: code says so, an older encrypted one says that.
     preview: (m) => {
       if (!m) return '';
-      if (m.sealed || m.enc === 'locked' || m.enc === 'bad') return '🔒 older encrypted message';
+      if (m.sealed || m.enc === 'locked' || m.enc === 'bad') return t('social.preview.sealed');
       const body = m.body || '';
       const text = body.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/^> .*$/gm, '').replace(/\s+/g, ' ').trim();
-      return text || (body.includes('```') ? '</> code' : '');
+      return text || (body.includes('```') ? t('social.preview.code') : '');
     },
     read: (id) => api('POST', 'v1/messages/read', { with: id }),
     // Whether friends see your active time (today, this week, in total); your level shows either way.

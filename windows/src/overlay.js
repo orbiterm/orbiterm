@@ -278,7 +278,7 @@ function createOverlay({ dataDir, claudeDir, live, accounts }) {
     try {
       ents = await fsp.readdir(dir, { withFileTypes: true });
     } catch (e) {
-      return { path: dir, display: tildify(dir), parent: root ? null : path.dirname(dir), error: e.code === 'EACCES' || e.code === 'EPERM' ? 'no permission' : 'cannot open', entries: [] };
+      return { path: dir, display: tildify(dir), parent: root ? null : path.dirname(dir), error: require('./i18n').t(e.code === 'EACCES' || e.code === 'EPERM' ? 'overlay.err.noPermission' : 'overlay.err.cannotOpen'), entries: [] };
     }
     const hidden = await hiddenNames(dir);
     const entries = [];
@@ -336,8 +336,9 @@ function createOverlay({ dataDir, claudeDir, live, accounts }) {
   // The usual folders (Windows has no Finder sidebar to follow): home, desktop, documents, downloads, the folders code
   // usually lives in, and the other drives.
   async function places() {
-    const fav = [['Home', HOME, 'home'], ['Desktop', path.join(HOME, 'Desktop'), 'desktop'], ['Documents', path.join(HOME, 'Documents'), 'doc'],
-      ['Downloads', path.join(HOME, 'Downloads'), 'down'], ['Repos', path.join(HOME, 'source', 'repos'), 'code'],
+    const { t } = require('./i18n');
+    const fav = [[t('overlay.place.home'), HOME, 'home'], [t('overlay.place.desktop'), path.join(HOME, 'Desktop'), 'desktop'], [t('overlay.place.documents'), path.join(HOME, 'Documents'), 'doc'],
+      [t('overlay.place.downloads'), path.join(HOME, 'Downloads'), 'down'], ['Repos', path.join(HOME, 'source', 'repos'), 'code'],
       ['Repos', path.join(HOME, 'Documents', 'Repos'), 'code'], ['Projects', path.join(HOME, 'Projects'), 'code'], ['Code', path.join(HOME, 'Code'), 'code']];
     if (process.platform === 'win32') for (const d of 'CDEFG') fav.push([`${d}:`, `${d}:\\`, null]);
     const favorites = [];

@@ -71,8 +71,8 @@ enum Detached {
 
     /// The app another build's session belongs to, by its name, for saying where a mirrored chat runs.
     static func owner(_ name: String) -> String {
-        if name.hasPrefix("atls-") { return "Orbiterm Staging" }
-        if name.hasPrefix("atld-") { return "a development run of Orbiterm" }
+        if name.hasPrefix("atls-") { return L("system.owner.staging") }
+        if name.hasPrefix("atld-") { return L("system.owner.dev") }
         return "Orbiterm"
     }
 

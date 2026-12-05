@@ -1244,24 +1244,24 @@ window.Wrapped = (() => {
       <g transform="rotate(-20 16 16)"><path class="ring front" d="M1.5 16a14.5 5 0 1 0 29 0"/><circle class="head" cx="6.4" cy="19.6" r="1.9"/></g></svg>`;
   }
 
-  const words = (season) => `Your ${season} Orbited is&nbsp;ready`;
+  const words = (season) => I18N.html('orbited.card.ready', { season });
   /** "10 cards · 2 min", worked out from the cards this account really has. */
   function subline() {
     if (live.video) {
       const n = Array.isArray(live.video.chapters) ? live.video.chapters.length : 0, ms = Number(live.video.durationMs) || 0;
-      return n && ms ? `${n} cards · ${Math.max(1, Math.ceil(ms / 60000))} min` : '';
+      return n && ms ? I18N.t('orbited.card.sub', { count: n, min: Math.max(1, Math.ceil(ms / 60000)) }) : '';
     }
     let n = 0, sec = 0;
     try { const cs = buildCards(live.data); n = cs.length; sec = cs.reduce((s, c) => s + (c.dur || 0), 0); } catch {}
-    return n ? `${n} cards · ${Math.max(1, Math.ceil(sec / 60))} min` : '';
+    return n ? I18N.t('orbited.card.sub', { count: n, min: Math.max(1, Math.ceil(sec / 60)) }) : '';
   }
   const cardHtml = (season) =>
     `<section class="orb-card orb-a orb-run" aria-label="Orbited ${season}"><button type="button" class="orb-in" data-orb="watch">${art()}${mini()}` +
     `<span class="orb-eyebrow">Orbited · ${season}</span><span class="orb-title">${words(season)}</span>` +
-    `<span class="orb-row"><span class="orb-cta">${PLAY}Watch</span><span class="orb-sub">${subline()}</span></span></button></section>`;
+    `<span class="orb-row"><span class="orb-cta">${PLAY}${I18N.html('orbited.card.watch')}</span><span class="orb-sub">${subline()}</span></span></button></section>`;
   const ICON_LAP = '<svg class="orb-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12.2" r="5.5"/><path d="M5.2 12.34A10.4 4-30 0 0 2.99 17.4 10.4 4-30 0 0 21.01 7 10.4 4-30 0 0 15.52 6.38"/><circle class="you" r="2" transform="translate(21.01 7)"/></svg>';
   const iconHtml = (season) =>
-    `<button type="button" id="orbited-open" class="vs-ab orb-ab" title="Orbited ${season} · watch your season again" aria-label="Orbited ${season}: watch your season again">${ICON_LAP}</button>`;
+    `<button type="button" id="orbited-open" class="vs-ab orb-ab" title="${I18N.html('orbited.icon.title', { season })}" aria-label="${I18N.html('orbited.icon.label', { season })}">${ICON_LAP}</button>`;
 
   const stillMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   /** The card's place: right under research.feed. Not there: above note; neither in the column: first in it; the whole

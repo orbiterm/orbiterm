@@ -1,0 +1,14 @@
+{
+  "terminal": "terminal",
+  "wt.deleted": "deleted",
+  "wt.closed": "#{n} closed",
+  "wt.draft": "draft",
+  "wt.merged": "merged",
+  "wt.gone": "folder gone",
+  "restart.anAi": "An AI chat",
+  "restart.waiting": "{what} (waiting for you)",
+  "restart.working": "{what} (working)",
+  "restart.noResume": "{what} (can't be resumed)",
+  "update.restarting": "restarting into {version}…",
+  "badge.waiting": "{count} waiting for you"
+}

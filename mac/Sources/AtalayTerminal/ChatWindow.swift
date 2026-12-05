@@ -18,6 +18,9 @@ struct TickerChip: Identifiable, Equatable {
 
 @MainActor
 final class ChatHUD: ObservableObject {
+    /// Bumped when the language changes, so every open SwiftUI view that watches this HUD draws its texts again.
+    @Published var languageTick = 0
+    private var languageWatch: NSObjectProtocol?
     @Published var brief: SessionBrief?
     /// The second-AI note under the header (WorktreeNudge.swift): nil while there is none.
     @Published var nudge: WorktreeOffer?
@@ -79,7 +82,13 @@ final class ChatHUD: ObservableObject {
     var onShipMenu: (() -> Void)?
     private var seq = 0
 
-    init(terminalDir: String?) { self.terminalDir = terminalDir }
+    init(terminalDir: String?) {
+        self.terminalDir = terminalDir
+        languageWatch = NotificationCenter.default.addObserver(forName: I18n.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.languageTick += 1 }
+        }
+    }
+    deinit { if let languageWatch { NotificationCenter.default.removeObserver(languageWatch) } }
 
     /// A terminal window is a chat while Claude runs in it, and a terminal again once Claude exits.
     var status: String {
@@ -241,7 +250,7 @@ private struct TitleRow: View {
                                    onMain: { hud.onShip?($0) }, onMore: { hud.onShipMenu?() })
             }
             StatusPill(status: status, hex: hex, since: hud.brief?.statusSince ?? 0,
-                       waitingFor: hud.streamer ? hud.brief?.waitingFor.map { Streamer.fake("wait", $0) } : hud.brief?.waitingFor, now: now)
+                       waitingFor: (hud.streamer ? hud.brief?.waitingFor.map { Streamer.fake("wait", $0) } : hud.brief?.waitingFor).map(waitShown), now: now)
         }
         .padding(.leading, 80)
         .padding(.trailing, 12)
@@ -343,7 +352,7 @@ private struct HUDRow: View {
     var body: some View {
         HStack(spacing: 14) {
             if let dir = hud.terminalDir, hud.status == "terminal" {
-                Text("terminal in \(hud.streamer ? Streamer.folder(dir) : tildify(dir))").foregroundColor(Theme.cDim).lineLimit(1)
+                Text(L("chat.hud.terminalIn", ["dir": hud.streamer ? Streamer.folder(dir) : tildify(dir)])).foregroundColor(Theme.cDim).lineLimit(1)
             } else if let b = hud.brief {
                 // With two or more tabs each tab's chip shows its own context and counts; one bar here would be one tab's.
                 let perTab = hud.tabCount > 1 || hud.paneSplit
@@ -360,7 +369,7 @@ private struct HUDRow: View {
                     ActionLabel(b: b, now: now, streamer: hud.streamer)
                 }
             } else {
-                Text("starting \(hud.aiName)…").foregroundColor(Theme.cDim)
+                Text(L("chat.hud.starting", ["ai": hud.aiName])).foregroundColor(Theme.cDim)
             }
             Spacer(minLength: 6)
             if let b = hud.brief, !b.spark.isEmpty, hud.status != "terminal", !hud.paneSplit {
@@ -369,32 +378,32 @@ private struct HUDRow: View {
             // With split panes each pane's bar has its own copy, env and end buttons (each may run in another folder).
             if hud.status != "terminal" && !hud.paneSplit {
                 HUDButton(symbol: "doc.on.doc", active: false,
-                          help: "Copy the AI's last reply, all of it (⇧⌘C)", hex: hex, action: onCopyReply)
+                          help: L("chat.help.copyReply"), hex: hex, action: onCopyReply)
             }
             if !hud.paneSplit || hud.envOpen {
             HUDButton(symbol: "", label: "env", active: hud.envOpen,
-                      help: hud.envOpen ? "Back to the terminal (⇧⌘E)"
-                          : "The env files in this folder and the ones in it: open one to edit or copy from it (⇧⌘E)."
-                              + (hud.envUnsaved ? " It has changes not saved." : ""),
+                      help: hud.envOpen ? L("chat.help.envBack")
+                          : L("chat.help.env")
+                              + (hud.envUnsaved ? L("chat.help.envUnsaved") : ""),
                       hex: ThemeStore.shared.hex("--amber"), badge: hud.envUnsaved, action: onToggleEnv)
             }
             // With tabs, each chat tab carries its own star (PaneTabBar), and with split panes each pane's bar does; the
             // window's star is for a single chat.
             if hud.tabCount < 2 && !hud.paneSplit {
                 HUDButton(symbol: hud.isFavorite ? "star.fill" : "star", active: hud.isFavorite,
-                          help: hud.isFavorite ? "Remove this chat from your favorites"
-                              : "Add this chat to your favorites in the sidebar",
+                          help: hud.isFavorite ? L("chat.help.favRemove")
+                              : L("chat.help.favAdd"),
                           hex: ThemeStore.shared.hex("--amber"), action: onToggleFavorite)
             }
             HUDButton(symbol: hud.onTop ? "pin.fill" : "pin", active: hud.onTop,
-                      help: hud.onTop ? "Stop keeping this window above all other apps"
-                          : "Keep this window above all other apps",
+                      help: hud.onTop ? L("chat.help.pinOff")
+                          : L("chat.help.pinOn"),
                       hex: hex, action: onTogglePin)
             // With two or more tabs the HUD's End Session ended the window, not the tab in front: ambiguous. The × on
             // each tab chip ends that tab, so the HUD button hides in multi-tab mode.
             if hud.tabCount <= 1 && !hud.paneSplit {
                 HUDButton(symbol: "power", active: false,
-                          help: hud.mirror ? "End this chat here and in the other app" : hud.status == "terminal" ? "Close this terminal" : "End this chat and stop the AI",
+                          help: hud.mirror ? L("chat.help.endMirror") : hud.status == "terminal" ? L("chat.help.endTerminal") : L("chat.help.endChat"),
                           hex: ThemeStore.shared.hex("--red"), action: onEnd)
             }
         }
@@ -414,7 +423,7 @@ private struct ContextBar: View {
     var body: some View {
         let frac = ctxMax > 0 ? min(1, Double(ctx) / ctxMax) : 0
         HStack(spacing: 6) {
-            Text("ctx").foregroundColor(Theme.cDim)
+            Text(L("chat.hud.ctx")).foregroundColor(Theme.cDim)
             ZStack(alignment: .leading) {
                 Rectangle().fill(Color.white.opacity(0.08))
                 Rectangle()
@@ -434,11 +443,11 @@ private struct Counts: View {
     var body: some View {
         HStack(spacing: 0) {
             Text("\(b.tools)").foregroundColor(Theme.cText).fontWeight(.semibold)
-            Text(" tools · ").foregroundColor(Theme.cDim)
+            Text(" " + L("chat.hud.tools") + " · ").foregroundColor(Theme.cDim)
             Text("\(b.web)").foregroundColor(Theme.cText).fontWeight(.semibold)
-            Text(" web · ").foregroundColor(Theme.cDim)
+            Text(" " + L("chat.hud.web") + " · ").foregroundColor(Theme.cDim)
             Text("\(b.errors)").foregroundColor(b.errors > 0 ? Theme.cRed : Theme.cText).fontWeight(.semibold)
-            Text(" err").foregroundColor(Theme.cDim)
+            Text(" " + L("chat.hud.err")).foregroundColor(Theme.cDim)
             if b.agentsRunning > 0 {
                 Text(" · ⤷\(b.agentsRunning)").foregroundColor(Theme.cViolet).fontWeight(.semibold)
             }
@@ -498,7 +507,7 @@ private struct HUDButton: View {
         let color = Color(hex: hex)
         Button(action: action) {
             Group {
-                if let label { Text(label).font(.mono(10, .bold)).accessibilityLabel(badge ? "\(label) files, unsaved changes" : "\(label) files") } else { Image(systemName: symbol).font(.system(size: 10, weight: .bold)) }
+                if let label { Text(label).font(.mono(10, .bold)).accessibilityLabel(badge ? L("chat.env.filesUnsaved", ["label": label]) : L("chat.env.files", ["label": label])) } else { Image(systemName: symbol).font(.system(size: 10, weight: .bold)) }
             }
                 .foregroundColor(active ? Theme.cInk : (hover ? Theme.cHi : Theme.cDim))
                 .frame(width: label == nil ? 24 : 34, height: 20)
@@ -576,12 +585,12 @@ struct ChatTickerView: View {
 
     private func statusText(_ status: String) -> String {
         switch status {
-        case "busy": return "● working"
-        case "idle": return "◆ your turn"
-        case "waiting": return "⚠ NEEDS YOU" + ((hud.focusBrief ?? hud.brief)?.waitingFor.map { " · \(hud.streamer ? Streamer.fake("wait", $0) : $0)" } ?? "")
-        case "terminal": return "▸ terminal · claude to start · claude -r to resume"
-        case "starting": return "◌ starting \(hud.aiName)…"
-        default: return "○ ended · close the window to remove it"
+        case "busy": return L("chat.status.working")
+        case "idle": return L("chat.status.idle")
+        case "waiting": return L("chat.status.waiting") + ((hud.focusBrief ?? hud.brief)?.waitingFor.map { " · \(waitShown(hud.streamer ? Streamer.fake("wait", $0) : $0))" } ?? "")
+        case "terminal": return L("chat.status.terminal")
+        case "starting": return L("chat.status.starting", ["ai": hud.aiName])
+        default: return L("chat.status.ended")
         }
     }
 }
@@ -1066,7 +1075,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         if unavailable {
             hud.exited = true
             border.setStatus("ended")
-            terminal.feed(text: "\r\n\u{1b}[2m[this terminal ended or is shown in another window · close this window to remove it]\u{1b}[0m\r\n")
+            terminal.feed(text: "\r\n\u{1b}[2m\(L("chat.ended.moved"))\u{1b}[0m\r\n")
         }
         themeWatch = NotificationCenter.default.addObserver(forName: ThemeStore.changed, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.themeChanged() }
@@ -1235,7 +1244,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
             self?.layoutNudge(offer)
             if let o = offer, self?.nudgeAnnounced != o.sid {
                 self?.nudgeAnnounced = o.sid
-                let text = o.openedIn != nil ? "Opened in the \(o.openedIn ?? "") worktree." : o.line.main + " " + o.line.rest + " Open in a worktree is in the Chat menu."
+                let text = o.openedIn != nil ? L("chat.nudge.opened", ["name": o.openedIn ?? ""]) : o.line.main + " " + o.line.rest + L("chat.nudge.menuHint")
                 if let w = self?.window { NSAccessibility.post(element: w, notification: .announcementRequested, userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue]) }
             }
         }
@@ -1290,7 +1299,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         guard Date() >= copiedUntil else { return }
         guard let text, !text.isEmpty else { return selectionBadge.isHidden = true }
         let n = Self.lineCount(text)
-        selectionBadge.stringValue = n == 1 ? " 1 line selected · \(text.count) chars " : " \(n) lines selected "
+        selectionBadge.stringValue = L("chat.selection", ["count": n, "chars": text.count])
         selectionBadge.isHidden = false
     }
 
@@ -1313,7 +1322,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
 
     private func showCopied(_ text: String) {
         let n = Self.lineCount(text)
-        selectionBadge.stringValue = n == 1 ? " copied 1 line " : " copied \(n) lines "
+        selectionBadge.stringValue = L("chat.copied.lines", ["count": n])
         selectionBadge.isHidden = false
         copiedUntil = Date().addingTimeInterval(2.5)
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
@@ -2392,7 +2401,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         hud.envOpen = true
         window?.makeFirstResponder(envHost)
         if let w = window {
-            NSAccessibility.post(element: w, notification: .announcementRequested, userInfo: [.announcement: "Env files", .priority: NSAccessibilityPriorityLevel.low.rawValue])
+            NSAccessibility.post(element: w, notification: .announcementRequested, userInfo: [.announcement: L("chat.env.announce"), .priority: NSAccessibilityPriorityLevel.low.rawValue])
         }
     }
 
@@ -2423,11 +2432,11 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         if !isShown { show() }
         window?.makeKeyAndOrderFront(nil)
         let alert = NSAlert()
-        alert.messageText = "Save changes to \((m.openRel as NSString?)?.lastPathComponent ?? "the env file")?"
-        alert.informativeText = "Without saving, your changes to it are lost."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Don’t Save")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L("chat.envSave.title", ["name": (m.openRel as NSString?)?.lastPathComponent ?? L("chat.envSave.fallback")])
+        alert.informativeText = L("chat.envSave.text")
+        alert.addButton(withTitle: L("common.save"))
+        alert.addButton(withTitle: L("chat.dontSave"))
+        alert.addButton(withTitle: L("common.cancel"))
         switch alert.runModal() {
         case .alertFirstButtonReturn: return m.save()
         case .alertSecondButtonReturn: return true
@@ -2463,11 +2472,11 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         guard let m = env, m.dirty, let w = window else { return then() }
         if !isShown { show() }
         let alert = NSAlert()
-        alert.messageText = "Save changes to \((m.openRel as NSString?)?.lastPathComponent ?? "the env file")?"
-        alert.informativeText = "Without saving, your changes to it are lost."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Don’t Save")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L("chat.envSave.title", ["name": (m.openRel as NSString?)?.lastPathComponent ?? L("chat.envSave.fallback")])
+        alert.informativeText = L("chat.envSave.text")
+        alert.addButton(withTitle: L("common.save"))
+        alert.addButton(withTitle: L("chat.dontSave"))
+        alert.addButton(withTitle: L("common.cancel"))
         alert.beginSheetModal(for: w) { r in
             MainActor.assumeIsolated {
                 if r == .alertFirstButtonReturn { if m.save() { then() } } else if r == .alertSecondButtonReturn { then() }
@@ -2705,22 +2714,22 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
             item.isEnabled = enabled
             menu.addItem(item)
         }
-        add("Rename Tab\u{2026}") { [weak self] in self?.beginRename(i) }
-        add("New Tab to the Right") { [weak self] in
+        add(L("chat.tab.rename")) { [weak self] in self?.beginRename(i) }
+        add(L("chat.tab.newRight")) { [weak self] in
             self?.selectTab(i)
             self?.newTab(next: true)
         }
-        add("Move Tab to New Window", enabled: tabs.count > 1 && canMoveOutOfWindow(tab: i)) { [weak self] in
+        add(L("chat.tab.moveWindow"), enabled: tabs.count > 1 && canMoveOutOfWindow(tab: i)) { [weak self] in
             guard let self else { return }
             self.manager?.moveTabToNewWindow(tab: i, of: self)
         }
         menu.addItem(.separator())
-        add("Close Tab") { [weak self] in
+        add(L("chat.tab.close")) { [weak self] in
             guard let self else { return }
-            if self.tabRuns(i), !self.ask("Close this tab?", "What runs in it stops.", "Close Tab") { return }
+            if self.tabRuns(i), !self.ask(L("chat.closeTab.title"), L("chat.runsStops"), L("chat.tab.close")) { return }
             self.closeTab(i)
         }
-        add("Close Other Tabs", enabled: tabs.count > 1) { [weak self] in self?.closeOtherTabs(keeping: i) }
+        add(L("chat.tab.closeOthers"), enabled: tabs.count > 1) { [weak self] in self?.closeOtherTabs(keeping: i) }
         return menu
     }
 
@@ -2858,7 +2867,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
 
     /// The bar's x: the pane's session ends as a tab's does (asks first when something runs in it).
     private func closePaneFromBar(_ tv: ChatTerminalView) {
-        if paneRuns(tv), !ask("Close this pane?", "What runs in it stops.", "Close Pane") { return }
+        if paneRuns(tv), !ask(L("chat.closePane.title"), L("chat.runsStops"), L("chat.pane.close")) { return }
         if tv === terminal {
             // A mirror's own chat runs in the other app: not ended from here.
             guard !hud.mirror else { return NSSound.beep() }
@@ -2881,14 +2890,14 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
             item.isEnabled = enabled
             menu.addItem(item)
         }
-        add("Rename\u{2026}") { [weak self, weak tv] in if let tv { self?.beginPaneRename(tv) } }
-        add("Move Pane to New Tab") { [weak self, weak tv] in if let tv { self?.paneToTab(tv) } }
-        add("Move Pane to New Window", enabled: canMovePane(tv)) { [weak self, weak tv] in
+        add(L("chat.pane.rename")) { [weak self, weak tv] in if let tv { self?.beginPaneRename(tv) } }
+        add(L("chat.pane.moveTab")) { [weak self, weak tv] in if let tv { self?.paneToTab(tv) } }
+        add(L("chat.pane.moveWindow"), enabled: canMovePane(tv)) { [weak self, weak tv] in
             guard let self, let tv else { return }
             self.manager?.movePaneToNewWindow(tv, of: self)
         }
         menu.addItem(.separator())
-        add("Close Pane") { [weak self, weak tv] in if let tv { self?.closePaneFromBar(tv) } }
+        add(L("chat.pane.close")) { [weak self, weak tv] in if let tv { self?.closePaneFromBar(tv) } }
         return menu
     }
 
@@ -3141,7 +3150,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         let others = tabs.indices.filter { $0 != i && !(hud.mirror && tabHoldsOwn($0)) }
         guard !others.isEmpty else { return }
         let running = others.contains { tabRuns($0) }
-        if running, !ask("Close the other tabs?", "What runs in them stops.", "Close Tabs") { return }
+        if running, !ask(L("chat.closeOthers.title"), L("chat.runsStopsMany"), L("chat.closeTabs.ok")) { return }
         let keep = tabs[i]
         for j in others.reversed() { closeTab(j) }
         if let k = tabs.firstIndex(where: { $0 === keep }) { selectTab(k) }
@@ -3213,8 +3222,8 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         // would; closing the mirror's window only closes it (closeMirror). It used to only close here as well, and the
         // chat, still running, kept coming back.
         if hud.mirror {
-            let owner = detached.map { Detached.owner($0.name) } ?? "the other app"
-            if confirm, !hud.exited, !ask("End this chat?", "It runs in \(owner): Claude stops there too. The conversation stays saved and you can resume it later.", "End Chat") { return }
+            let owner = detached.map { Detached.owner($0.name) } ?? L("chat.otherApp")
+            if confirm, !hud.exited, !ask(L("chat.endChat.title"), L("chat.endMirror.text", ["owner": owner]), L("chat.endChat.ok")) { return }
             manager?.dismiss(sessionId: sessionId, pid: hud.brief?.live == true ? hud.brief?.pid : nil)
             let finish = { [weak self] in
                 guard let self else { return }
@@ -3234,22 +3243,21 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         // Like iTerm2: a terminal whose shell runs nothing closes without asking.
         let idle = shellOnly && shellPid > 0 && Proc.children(of: shellPid).isEmpty
         // Its own chat over, what's left are panes: asks when something runs in them.
-        if confirm, hud.exited, original == nil, busy(extras), !ask("End this tab?", "What runs in it stops.", "End Tab") { return }
+        if confirm, hud.exited, original == nil, busy(extras), !ask(L("chat.endTab.title"), L("chat.runsStops"), L("chat.endTab.ok")) { return }
         if confirm, (!hud.exited && !idle) || original != nil {
             let a = NSAlert()
-            a.messageText = shellOnly ? "Close this terminal?" : "End this chat?"
+            a.messageText = shellOnly ? L("chat.closeTerminal.title") : L("chat.endChat.title")
             if shellOnly {
-                a.informativeText = "The shell in this window stops."
+                a.informativeText = L("chat.shellStops")
             } else if let original {
                 let busy = manager?.status(of: original.claude) == "busy"
-                a.informativeText = "Claude stops here and in the iTerm2 tab it was copied from" + (busy ? ", where it is still working" : "")
-                    + ", and that tab closes. Both conversations stay saved and you can resume them later."
+                a.informativeText = L("chat.copiedStops", ["busy": busy ? L("chat.copiedStops.busy") : ""])
             } else {
-                a.informativeText = "Claude in this window stops. The conversation stays saved and you can resume it later."
+                a.informativeText = L("chat.claudeStops")
             }
             a.alertStyle = .warning
-            a.addButton(withTitle: shellOnly ? "Close Terminal" : "End Chat")
-            a.addButton(withTitle: "Cancel")
+            a.addButton(withTitle: shellOnly ? L("chat.closeTerminal.ok") : L("chat.endChat.ok"))
+            a.addButton(withTitle: L("common.cancel"))
             guard a.runModal() == .alertFirstButtonReturn else { return }
         }
         // The dashboard drops the session now, while the window powers off, so it can't be clicked open again; a
@@ -3276,7 +3284,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     /// End Session on a tab of extra panes: they end (their shells and what runs in them), the window stays.
     private func endTab(_ i: Int, confirm: Bool) {
         let panes = terminals(in: i).compactMap { extra(of: $0) }
-        if confirm, busy(panes), !ask("End this tab?", "What runs in it stops.", "End Tab") { return }
+        if confirm, busy(panes), !ask(L("chat.endTab.title"), L("chat.runsStops"), L("chat.endTab.ok")) { return }
         endPanes(panes)
     }
 
@@ -3314,14 +3322,14 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     /// The strip's "Close this chat" (after "Open in a worktree"): ends only this window's own AI, after asking, naming that AI
     /// and anything else that stops with it. Never the front tab's chat, never other tabs' or panes' (they keep running).
     func closeOpenedChat() {
-        let tool = hud.nudge?.tool ?? "The AI"
+        let tool = hud.nudge?.tool ?? L("chat.theAI")
         let alone = tabs.count == 1 && extras.isEmpty
         let parked = detached.map { manager?.hasParked(of: $0.name) ?? false } ?? false
-        var text = "\(tool) in this window stops. The conversation stays saved."
-        if alone && parked { text += " Panes closed from this window earlier, still running, stop too." }
-        else if !alone { text += " The other tabs and panes keep running." }
+        var text = L("chat.toolStops", ["tool": tool])
+        if alone && parked { text += L("chat.toolStops.parked") }
+        else if !alone { text += L("chat.toolStops.others") }
         if hud.status == "terminal" || hud.exited { return }
-        guard ask("End this chat?", text, "End Chat") else { return }
+        guard ask(L("chat.endChat.title"), text, L("chat.endChat.ok")) else { return }
         hud.nudge = nil
         if alone { endChat(confirm: false) } else { endOwnTab(confirm: false) }
     }
@@ -3337,8 +3345,8 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     /// stops the panes it closed earlier (still running) and the iTerm2 chat it was copied from. Nil: nothing else goes with it.
     func cleanupBlocker() -> String? {
         guard tabs.count == 1, extras.isEmpty else { return nil }
-        if let detached, manager?.hasParked(of: detached.name) == true { return "Panes it closed are still running in it" }
-        if let o = origin, Proc.info(o.claude)?.tty == o.tty, Proc.isClaude(o.claude) { return "It was copied from an iTerm2 chat" }
+        if let detached, manager?.hasParked(of: detached.name) == true { return L("chat.blocker.parked") }
+        if let o = origin, Proc.info(o.claude)?.tty == o.tty, Proc.isClaude(o.claude) { return L("chat.blocker.copied") }
         return nil
     }
 
@@ -3354,9 +3362,9 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
 
     private func endOwnTab(confirm: Bool) {
         let shellOnly = hud.status == "terminal"
-        if confirm, !ask(shellOnly ? "End this terminal?" : "End this chat?",
-                         shellOnly ? "The shell in this tab stops; the other tabs keep running." : "Claude in this tab stops; the other tabs keep running. The conversation stays saved.",
-                         shellOnly ? "End Terminal" : "End Chat") { return }
+        if confirm, !ask(shellOnly ? L("chat.endTerminal.title") : L("chat.endChat.title"),
+                         shellOnly ? L("chat.shellTabStops") : L("chat.claudeTabStops"),
+                         shellOnly ? L("chat.endTerminal.ok") : L("chat.endChat.ok")) { return }
         manager?.dismiss(sessionId: sessionId, pid: hud.brief?.live == true ? hud.brief?.pid : nil)
         manager?.terminalEnding(carId)
         if let detached { Detached.quit(detached.name) }
@@ -3377,7 +3385,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         a.informativeText = text
         a.alertStyle = .warning
         a.addButton(withTitle: ok)
-        a.addButton(withTitle: "Cancel")
+        a.addButton(withTitle: L("common.cancel"))
         return a.runModal() == .alertFirstButtonReturn
     }
 
@@ -3862,7 +3870,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         guard !Sessions.stopping else { return }
         hud.exited = true
         border.setStatus("ended")
-        terminal.feed(text: "\r\n\u{1b}[2m[chat ended · close this window to remove it]\u{1b}[0m\r\n")
+        terminal.feed(text: "\r\n\u{1b}[2m\(L("chat.ended.chat"))\u{1b}[0m\r\n")
         manager?.chatProcessEnded(id)
         // Env changes not saved: the window comes forward and asks (Save, Don't Save, Cancel); then it goes as any ended
         // chat's does (removeChat ends its panes). Cancel keeps it, and closing it asks again.
@@ -3903,8 +3911,8 @@ struct WorktreeNudgeBar: View {
                     Image(systemName: "arrow.triangle.branch").font(.system(size: 12)).foregroundColor(Theme.cAccentSoft)
                     // Under 420 pt the second sentence is left out (VoiceOver still reads both).
                     let done = o.openedIn != nil
-                    let main = done ? "Opened in the \(o.openedIn ?? "") worktree." : o.line.main
-                    let rest = done ? "This chat is still running." : o.line.rest
+                    let main = done ? L("chat.nudge.opened", ["name": o.openedIn ?? ""]) : o.line.main
+                    let rest = done ? L("chat.nudge.stillRunning") : o.line.rest
                     (Text(main).fontWeight(.semibold).foregroundColor(Theme.cHi)
                         + Text(geo.size.width < 420 ? "" : " " + rest).foregroundColor(theme.swiftUI("--txt2")))
                         .font(.system(size: 12))
@@ -3912,7 +3920,7 @@ struct WorktreeNudgeBar: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel(main + " " + rest)
                     Button(action: done ? onClose : onMove) {
-                        Text(done ? "Close this chat" : "Open in a worktree")
+                        Text(done ? L("chat.nudge.closeChat") : L("chat.nudge.open"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(hoverMove ? Theme.cHi : Theme.cAccentSoft)
                             .padding(.horizontal, 10)
@@ -3923,15 +3931,15 @@ struct WorktreeNudgeBar: View {
                     }
                     .buttonStyle(.plain)
                     .onHover { hoverMove = $0 }
-                    .help(done ? "Ends this chat, after the usual question. The new one in the worktree keeps going."
-                          : "Start a chat in its own copy of the repo, on a branch of its own. This one keeps running.")
+                    .help(done ? L("chat.nudge.helpClose")
+                          : L("chat.nudge.helpOpen"))
                     Button(action: done ? onDismiss : onNotNow) {
-                        Text(done ? "Dismiss" : "Not now").font(.system(size: 12)).foregroundColor(hoverNot ? Theme.cHi : theme.swiftUI("--txt3"))
+                        Text(done ? L("chat.nudge.dismiss") : L("chat.nudge.notNow")).font(.system(size: 12)).foregroundColor(hoverNot ? Theme.cHi : theme.swiftUI("--txt3"))
                             .padding(.horizontal, 6).frame(height: 24).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .onHover { hoverNot = $0 }
-                    .help(done ? "Hide this note. Nothing is closed." : "Hide this. Not again for \(o.folder) for a day.")
+                    .help(done ? L("chat.nudge.helpDismiss") : L("chat.nudge.helpNotNow", ["folder": o.folder]))
                 }
                 .padding(.horizontal, 12)
                 .frame(maxHeight: .infinity)

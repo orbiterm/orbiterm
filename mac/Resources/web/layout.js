@@ -8,6 +8,9 @@
 //            list; a double-click on a line gives it its own size back
 // The layout is kept in this page's storage (radar.layout) and set again on every load. A hidden panel isn't drawn
 // (app.js asks `visible`), so hiding one also saves its work. Narrow windows (one column) keep the page's own layout.
+// Settings sync (account.js) carries it to the account's other computers as one value (`layout.dashboard`): the sizes
+// are kept as shares of the window (0 to 1), not pixels, so a laptop's layout fits a big screen; export() gives it,
+// import() sets one from another computer live, and a change here says so with the `layoutchange` event.
 window.PanelLayout = (() => {
   const KEY = 'radar.layout';
   const AREAS = {
@@ -21,16 +24,24 @@ window.PanelLayout = (() => {
   const app = document.getElementById('app');
   const panel = (id) => document.getElementById(id);
   const nameOf = (id) => panel(id)?.querySelector(':scope > header .tag')?.textContent.trim() || id;
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
   // ---------- the layout kept ----------
-  const fresh = () => ({ v: 1, right: [...AREAS.right.ids], bottom: [...AREAS.bottom.ids], hidden: [], grow: {}, rightW: null, bottomH: null, sessW: null });
-  function load() {
-    let s = null;
-    try {
-      s = JSON.parse(localStorage.getItem(KEY) || 'null');
-    } catch {}
+  // v2: the three sizes are shares of the page (#app): the right column's and the chats list's of its width, the bottom
+  // row's of its height. v1 kept pixels: they are turned into shares once, against the page as it is now.
+  const fresh = () => ({ v: 2, right: [...AREAS.right.ids], bottom: [...AREAS.bottom.ids], hidden: [], grow: {}, rightW: null, bottomH: null, sessW: null });
+  const pageSize = () => {
+    const r = app.getBoundingClientRect();
+    return { w: r.width > 0 ? r.width : innerWidth || 1, h: r.height > 0 ? r.height : innerHeight || 1 };
+  };
+  const share = (n, whole) => {
+    n = Number(n);
+    return n > 0 && whole > 0 ? Math.min(0.9, Math.max(0.05, n / whole)) : null;
+  };
+  // Whatever was kept or came from another computer, as a layout this build can draw.
+  function sanitize(s) {
     const L = fresh();
-    if (!s || s.v !== 1) return L;
+    if (!s || typeof s !== 'object' || (s.v !== 1 && s.v !== 2)) return L;
     // Every known panel once, where it was put; a panel this build doesn't know is dropped. A new one goes home, to its
     // place there: right after the panel the page has before it (notes.pad under research.feed), or first.
     const seen = new Set();
@@ -47,19 +58,59 @@ window.PanelLayout = (() => {
     }
     L.hidden = (Array.isArray(s.hidden) ? s.hidden : []).filter((id) => ALL.includes(id));
     if (s.grow && typeof s.grow === 'object') for (const [id, g] of Object.entries(s.grow)) if (ALL.includes(id) && g > 0) L.grow[id] = g;
-    for (const k of ['rightW', 'bottomH', 'sessW']) L[k] = Number(s[k]) > 0 ? Number(s[k]) : null;
+    if (s.v === 2) {
+      for (const k of ['rightW', 'bottomH', 'sessW']) L[k] = Number(s[k]) > 0 && Number(s[k]) <= 1 ? Number(s[k]) : null;
+    } else {
+      const { w, h } = pageSize();
+      L.rightW = share(s.rightW, w);
+      L.sessW = share(s.sessW, w);
+      L.bottomH = share(s.bottomH, h);
+    }
     return L;
+  }
+  function load() {
+    let s = null;
+    try {
+      s = JSON.parse(localStorage.getItem(KEY) || 'null');
+    } catch {}
+    return sanitize(s);
   }
   let L = load();
   let saveTimer = 0;
+  let quiet = false; // a layout set from another computer isn't announced back
+  function persist() {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(L));
+    } catch {}
+  }
   function save() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      try {
-        localStorage.setItem(KEY, JSON.stringify(L));
-      } catch {}
+      persist();
+      if (!quiet) window.dispatchEvent(new CustomEvent('layoutchange'));
     }, 150);
   }
+  persist(); // an old layout is kept as v2 from now on
+  // The panels' shares of their column or row, as shares of it (their sum is 1), for another computer.
+  function shares() {
+    const g = {};
+    for (const a of ['right', 'bottom']) {
+      const have = L[a].filter((id) => L.grow[id] > 0);
+      let sum = have.reduce((t, id) => t + L.grow[id], 0);
+      // Shares that came from another computer (summing to 1 already) go back out as they came: dividing them again
+      // could move a rounded digit, and the two computers would keep sending each other a "new" layout.
+      if (Math.abs(sum - 1) < 0.001) sum = 1;
+      if (sum > 0) for (const id of have) g[id] = Math.round((L.grow[id] / sum) * 10000) / 10000;
+    }
+    return g;
+  }
+  const sameLayout = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  function exported() {
+    const out = { v: 2, right: [...L.right], bottom: [...L.bottom], hidden: [...L.hidden], grow: shares(), rightW: L.rightW, bottomH: L.bottomH, sessW: L.sessW };
+    // The page's own layout (nothing moved, hidden or sized) is no layout: another computer keeps its own then.
+    return sameLayout(out, { ...fresh(), grow: {} }) ? null : out;
+  }
+  let waiting = null; // a layout that came while a line or a panel was being dragged
   const areaOf = (id) => (L.right.includes(id) ? 'right' : 'bottom');
   const isHidden = (id) => L.hidden.includes(id);
 
@@ -102,7 +153,7 @@ window.PanelLayout = (() => {
           s.className = `pl-sash ${AREAS[a].axis}`;
           s.dataset.a = prev;
           s.dataset.b = id;
-          s.title = 'Drag to size · double-click: back to their own sizes';
+          s.title = t('layout.sash.title');
           box.insertBefore(s, p);
         }
         prev = id;
@@ -116,11 +167,12 @@ window.PanelLayout = (() => {
 
   // The page's parts' sizes only (while a line between them is dragged).
   function applyGrid() {
+    const { w, h } = pageSize();
     app.classList.toggle('lay-w', !!(L.rightW || L.sessW));
     app.classList.toggle('lay-h', !!L.bottomH);
-    app.style.setProperty('--lay-right', L.rightW ? `${Math.round(L.rightW)}px` : '');
-    app.style.setProperty('--lay-sess', L.sessW ? `${Math.round(L.sessW)}px` : '');
-    app.style.setProperty('--lay-bottom', L.bottomH ? `${Math.round(L.bottomH)}px` : '');
+    app.style.setProperty('--lay-right', L.rightW ? `${Math.round(L.rightW * w)}px` : '');
+    app.style.setProperty('--lay-sess', L.sessW ? `${Math.round(L.sessW * w)}px` : '');
+    app.style.setProperty('--lay-bottom', L.bottomH ? `${Math.round(L.bottomH * h)}px` : '');
     if (!L.rightW) app.style.removeProperty('--lay-right');
     if (!L.sessW) app.style.removeProperty('--lay-sess');
     if (!L.bottomH) app.style.removeProperty('--lay-bottom');
@@ -134,14 +186,14 @@ window.PanelLayout = (() => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'pl-btn';
-    b.title = 'Hide this panel (the panels menu in the top bar brings it back)';
+    b.title = t('layout.hide.title');
     b.textContent = '–';
     b.addEventListener('click', (e) => {
       e.stopPropagation();
       setHidden(id, true);
     });
     h.appendChild(b);
-    h.title = 'Drag to move this panel';
+    h.title = t('layout.move.title');
   }
 
   function setHidden(id, hide) {
@@ -193,6 +245,7 @@ window.PanelLayout = (() => {
     drag = null;
     placeGridSashes();
     save();
+    if (waiting) setTimeout(() => importLayout(waiting.v), 0);
   }
 
   app.addEventListener('pointerdown', onSashDown);
@@ -220,11 +273,11 @@ window.PanelLayout = (() => {
   // ---------- sizing: the right column's width, the bottom row's height, the sessions list's width ----------
   // Lines over the gaps between the page's parts, placed from where those parts are.
   const grid = {};
-  for (const [k, title] of [['right', 'Drag: the right column’s width'], ['bottom', 'Drag: the bottom row’s height'], ['sess', 'Drag: the chats list’s width']]) {
+  for (const [k, title] of [['right', t('layout.grid.right')], ['bottom', t('layout.grid.bottom')], ['sess', t('layout.grid.sess')]]) {
     const g = document.createElement('div');
     g.className = `pl-gsash ${k === 'bottom' ? 'y' : 'x'}`;
     g.dataset.k = k;
-    g.title = `${title} · double-click: back to its own`;
+    g.title = `${title} · ${t('layout.grid.reset')}`;
     document.body.appendChild(g);
     grid[k] = g;
     g.addEventListener('pointerdown', (e) => {
@@ -245,15 +298,16 @@ window.PanelLayout = (() => {
   function onGridMove(e) {
     const r = app.getBoundingClientRect();
     const pad = 8; // #app's padding
+    // Worked out in pixels as before, kept as shares of the page.
     if (drag.k === 'right') {
       const left = document.getElementById('chats').getBoundingClientRect();
-      L.rightW = Math.max(200, Math.min(r.right - pad - e.clientX - 4, r.right - left.right - 320));
+      L.rightW = share(Math.max(200, Math.min(r.right - pad - e.clientX - 4, r.right - left.right - 320)), r.width);
     } else if (drag.k === 'bottom') {
       const top = document.getElementById('mapwrap').getBoundingClientRect();
-      L.bottomH = Math.max(90, Math.min(r.bottom - pad - 22 - 8 - e.clientY - 4, r.bottom - top.top - 22 - 8 - 160));
+      L.bottomH = share(Math.max(90, Math.min(r.bottom - pad - 22 - 8 - e.clientY - 4, r.bottom - top.top - 22 - 8 - 160)), r.height);
     } else {
       const s = document.getElementById('chats').getBoundingClientRect();
-      L.sessW = Math.max(180, Math.min(e.clientX - s.left - 4, r.width * 0.45));
+      L.sessW = share(Math.max(180, Math.min(e.clientX - s.left - 4, r.width * 0.45)), r.width);
     }
     applyGrid();
   }
@@ -281,7 +335,11 @@ window.PanelLayout = (() => {
     const el = document.getElementById(id);
     if (el) ro.observe(el);
   }
-  addEventListener('resize', placeGridSashes);
+  // The sizes are shares of the page: a resized window draws them again.
+  addEventListener('resize', () => {
+    if (L.rightW || L.sessW || L.bottomH) applyGrid();
+    else placeGridSashes();
+  });
   // The activity bar's views hide the dashboard's parts: the lines go with them.
   new MutationObserver(placeGridSashes).observe(app, { attributes: true, attributeFilter: ['class'] });
 
@@ -381,6 +439,7 @@ window.PanelLayout = (() => {
     drag = null;
     apply();
     if (!cancel) save();
+    if (waiting) setTimeout(() => importLayout(waiting.v), 0);
   }
   addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
@@ -399,7 +458,7 @@ window.PanelLayout = (() => {
   btn.id = 'panels';
   btn.type = 'button';
   btn.className = 'topbtn icon';
-  btn.title = 'Panels: show, hide, reset the layout';
+  btn.title = t('layout.menu.title');
   btn.innerHTML = '<svg viewBox="0 0 16 16"><rect x="1.8" y="2.2" width="12.4" height="11.6" rx="1.2"/><path d="M1.8 10h12.4M10 2.2V10M6 10v3.8"/></svg>';
   const settingsBtn = document.getElementById('settings');
   settingsBtn?.parentElement.insertBefore(btn, settingsBtn);
@@ -408,12 +467,12 @@ window.PanelLayout = (() => {
   function menuPaint() {
     if (!menu) return;
     const row = (id) =>
-      `<button type="button" class="pl-row${isHidden(id) ? '' : ' on'}" data-id="${id}"><i class="pl-sw"><i></i></i><span>${nameOf(id)}</span></button>`;
+      `<button type="button" class="pl-row${isHidden(id) ? '' : ' on'}" data-id="${id}"><i class="pl-sw"><i></i></i><span>${esc(nameOf(id))}</span></button>`;
     menu.innerHTML =
-      '<div class="pl-h">RIGHT COLUMN</div>' + L.right.map(row).join('') +
-      '<div class="pl-h">BOTTOM ROW</div>' + L.bottom.map(row).join('') +
-      '<div class="pl-foot"><button type="button" class="pl-reset">reset layout</button></div>' +
-      '<div class="pl-tip">drag a strip to move · drag the lines to size</div>';
+      `<div class="pl-h">${esc(t('layout.menu.right'))}</div>` + L.right.map(row).join('') +
+      `<div class="pl-h">${esc(t('layout.menu.bottom'))}</div>` + L.bottom.map(row).join('') +
+      `<div class="pl-foot"><button type="button" class="pl-reset">${esc(t('layout.menu.reset'))}</button></div>` +
+      `<div class="pl-tip">${esc(t('layout.menu.tip'))}</div>`;
   }
   function openMenu() {
     menu = document.createElement('div');
@@ -450,10 +509,32 @@ window.PanelLayout = (() => {
     window.TermPanel?.modal(false);
   }
 
+  // A layout from another computer (account.js): drawn live, no reload. Not while a line or a panel is being dragged
+  // (it comes right after); not announced back. null = the page's own layout.
+  function importLayout(v) {
+    if (drag) {
+      waiting = { v };
+      return false;
+    }
+    waiting = null;
+    const next = sanitize(v);
+    if (sameLayout(next, L)) return true;
+    L = next;
+    quiet = true;
+    persist();
+    apply();
+    quiet = false;
+    // What a panel missed while it was hidden.
+    if (typeof renderAll === 'function') renderAll();
+    return true;
+  }
+
   apply();
   requestAnimationFrame(placeGridSashes);
 
   return {
+    export: exported,
+    import: importLayout,
     // app.js: whether a panel is drawn at all.
     visible: (id) => !isHidden(id),
     // app.js: a panel's right-click menu hides it, as its strip's "–" does.

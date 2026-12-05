@@ -33,23 +33,28 @@ window.Badges = (() => {
   const shownId = () => (preview !== undefined ? preview : mine && mine.featured);
 
   const tierLine = (b) => Art.tierName(b.id, b.tier, b.tiered ?? b.tiers);
-  const title = (b) => `${b.name}${b.tier ? ` · ${tierLine(b) || 'earned'}` : ''}`;
+  // The badge's name and what it's for, in the app's language (the API sends English: badge-art.js).
+  const nm = (b) => Art.name(b.id, b.name);
+  const howOf = (b) => Art.how(b.id, b.how);
+  const date = (d) => I18N.fmtDate(new Date(d), { day: 'numeric', month: 'long', year: 'numeric' });
+  const title = (b) => `${nm(b)}${b.tier ? ` · ${tierLine(b) || t('badges.earned')}` : ''}`;
   const amount = (p) => {
     if (!p) return '';
     const hours = p.unit === 'h';
     const v = hours ? Math.floor(p.value / 3600) : p.value;
     const next = hours ? p.next / 3600 : p.next;
     // Service counts its days in seconds (badges.ts), On Fire counts days.
-    if (p.unit === 'days' && p.next >= 86400) return `${Math.floor(p.value / 86400)} / ${Math.round(p.next / 86400)} days`;
-    return `${Math.min(v, next)} / ${next}${p.unit ? ` ${hours ? 'h' : p.unit}` : ''}`;
+    if (p.unit === 'days' && p.next >= 86400) return t('badges.amount.days', { value: Math.floor(p.value / 86400), next: Math.round(p.next / 86400) });
+    const unit = p.unit ? (I18N.has(`badges.unit.${hours ? 'h' : p.unit}`) ? t(`badges.unit.${hours ? 'h' : p.unit}`) : hours ? 'h' : p.unit) : '';
+    return `${Math.min(v, next)} / ${next}${unit ? ` ${unit}` : ''}`;
   };
 
   /** A displayed badge beside a name, its card on hover (`owner`: whose it is, an account id, or none for yours). */
   function small(b, size = 18, owner) {
     if (!b) return '';
-    const t = Art.tierName(b.id, b.tier);
+    const tn = Art.tierName(b.id, b.tier);
     // An empty title keeps a row's own tooltip off the badge, where its card shows instead.
-    return `<span class="bdg-mini" title="" aria-label="${esc(b.name || Art.name(b.id))}${t ? ` · ${esc(t)}` : ''}" data-bid="${esc(b.id)}" data-bt="${Number(b.tier) || 0}"${owner ? ` data-owner="${esc(owner)}"` : ''}>${Art.svg(b.id, b.tier, size)}</span>`;
+    return `<span class="bdg-mini" title="" aria-label="${esc(nm(b))}${tn ? ` · ${esc(tn)}` : ''}" data-bid="${esc(b.id)}" data-bt="${Number(b.tier) || 0}"${owner ? ` data-owner="${esc(owner)}"` : ''}>${Art.svg(b.id, b.tier, size)}</span>`;
   }
 
   // ---------- a badge beside a name, on hover: its card, big ----------
@@ -82,11 +87,11 @@ window.Badges = (() => {
     const tiered = b.tiered ?? b.tiers > 1;
     card.style.setProperty('--q', Art.glow(b.id, b.tier)[0]);
     card.innerHTML =
-      `<div class="bh-top"><div class="bh-art">${Art.svg(b.id, b.tier, 96)}</div><div class="bh-name"><b>${esc(b.name || Art.name(b.id))}</b>` +
-      `<span class="q">${esc(tierText || 'Earned')}</span>${b.mine && b.top && !b.id.startsWith('service-') ? '<small class="tp-top">Top tier for now</small>' : ''}</div></div>` +
-      (b.how ? `<p>${esc(b.how)}</p>` : '') +
-      (b.rare != null ? `<small class="tp-rare${b.rare <= 5 ? ' rare' : ''}">${b.rare <= 5 ? 'Rare · ' : ''}${pct(b.rare)}% of players have ${tiered ? 'this tier' : 'it'}</small>` : '') +
-      (b.earnedAt ? `<small>Earned ${esc(new Date(b.earnedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }))}</small>` : '');
+      `<div class="bh-top"><div class="bh-art">${Art.svg(b.id, b.tier, 96)}</div><div class="bh-name"><b>${esc(nm(b))}</b>` +
+      `<span class="q">${esc(tierText || t('badges.earned'))}</span>${b.mine && b.top && !b.id.startsWith('service-') ? `<small class="tp-top">${esc(t('badges.topTier'))}</small>` : ''}</div></div>` +
+      (b.how ? `<p>${esc(howOf({ id: b.id, how: b.how }))}</p>` : '') +
+      (b.rare != null ? `<small class="tp-rare${b.rare <= 5 ? ' rare' : ''}">${b.rare <= 5 ? esc(t('badges.rarePrefix')) : ''}${esc(t(tiered ? 'badges.rarity.tier' : 'badges.rarity.badge', { pct: I18N.fmtNumber(pct(b.rare)) }))}</small>` : '') +
+      (b.earnedAt ? `<small>${esc(t('badges.earnedOn', { date: date(b.earnedAt) }))}</small>` : '');
     const r = el.getBoundingClientRect();
     card.classList.add('on');
     const w = card.offsetWidth, h = card.offsetHeight;
@@ -138,7 +143,7 @@ window.Badges = (() => {
     const b = id && mine && mine.badges.find((x) => x.id === id);
     const r = await api('PUT', 'v1/badges/featured', { badge: id || null });
     if (r.error) {
-      if (!quiet) say(r.error === 'not_yours' ? 'not earned yet' : "couldn't change it · try again");
+      if (!quiet) say(r.error === 'not_yours' ? t('badges.toast.notEarned') : t('badges.toast.failed'));
       return r;
     }
     // Put on display, as CS:GO's collectibles: a chain's hard landing that rings on (sounds/badge-equip, its hit
@@ -152,32 +157,32 @@ window.Badges = (() => {
     renderShowcase();
     paintTop();
     changed();
-    if (!quiet) say(r.featured ? `${b ? b.name : 'Your badge'} shows beside your name now` : 'no badge beside your name now');
+    if (!quiet) say(r.featured ? t('badges.toast.shown', { name: b ? nm(b) : t('badges.toast.yourBadge') }) : t('badges.toast.hidden'));
     return r;
   }
 
   // One of yours clicked, or right clicked (the shortcut): display it, or stop. The menu opens where the right click
   // was, or under the badge clicked.
   function contextMenu(e) {
-    const t = e.target.closest('.bdg[data-badge], .sc-item[data-badge], .sc-slot[data-badge]');
+    const el = e.target.closest('.bdg[data-badge], .sc-item[data-badge], .sc-slot[data-badge]');
     hideTip();
     document.querySelector('.bdg-ctx')?.remove();
-    if (!t || !mine || viewOwner) return;
+    if (!el || !mine || viewOwner) return;
     e.preventDefault();
-    const b = mine.badges.find((x) => x.id === t.dataset.badge);
+    const b = mine.badges.find((x) => x.id === el.dataset.badge);
     if (!b) return;
     const m = document.createElement('div');
     m.className = 'mn-ctx bdg-ctx';
     m.setAttribute('role', 'menu');
     m.style.position = 'fixed';
-    const at = e.type === 'contextmenu' ? { x: e.clientX, y: e.clientY } : (({ left, bottom }) => ({ x: left, y: bottom + 4 }))(t.getBoundingClientRect());
+    const at = e.type === 'contextmenu' ? { x: e.clientX, y: e.clientY } : (({ left, bottom }) => ({ x: left, y: bottom + 4 }))(el.getBoundingClientRect());
     m.style.left = `${Math.max(8, Math.min(at.x, innerWidth - 240))}px`;
     m.style.top = `${Math.max(8, Math.min(at.y, innerHeight - 60))}px`;
     m.innerHTML = !b.tier
-      ? `<button type="button" disabled>🔒 not earned yet · ${esc(b.how)}</button>`
+      ? `<button type="button" disabled>${esc(t('badges.menu.locked', { how: howOf(b) }))}</button>`
       : shownId() === b.id
-        ? '<button type="button" role="menuitem" data-c="off">✕ Stop displaying</button>'
-        : '<button type="button" role="menuitem" data-c="on">★ Display beside my name</button>';
+        ? `<button type="button" role="menuitem" data-c="off">${esc(t('badges.menu.off'))}</button>`
+        : `<button type="button" role="menuitem" data-c="on">${esc(t('badges.menu.on'))}</button>`;
     m.onclick = (ev) => {
       const c = ev.target.closest('[data-c]');
       m.remove();
@@ -190,7 +195,7 @@ window.Badges = (() => {
       if (ev.key !== 'Escape') return;
       ev.stopPropagation();
       m.remove();
-      t.focus?.();
+      el.focus?.();
     };
     document.body.appendChild(m);
     m.querySelector('button:not(:disabled)')?.focus();
@@ -214,12 +219,12 @@ window.Badges = (() => {
     const pips = Array.from({ length: 6 }, (_, i) => `<i class="${i < have ? 'on' : i === have ? 'next' : ''}" style="--p:${Art.glow(id, i + 1)[0]}"></i>`).join('');
     return (
       `<div class="sm-banner" style="--rc:${Art.glow(id, next)[0]}"><div class="sm-art"><span class="sm-medal">${Art.svg(id, next, 132, { veil: true })}${Art.gleam(id, next, 'sm-shine')}</span></div>` +
-      `<div class="sm-text"><small>LEVEL 60 · MAX LEVEL</small><b>${year} SERVICE MEDAL</b>` +
-      `<span>${have ? `Level ${next} of this year's medal` : "This year's medal"} is yours to take: start again at level 1 for it. Your XP total, your badges and your place on the leaderboard stay.</span>` +
-      `<span class="sm-pips">${pips}<em>${have} of 6 this year · gone on 1 January</em></span></div>` +
+      `<div class="sm-text"><small>${esc(t('badges.medal.level60'))}</small><b>${esc(t('badges.medal.title', { year }))}</b>` +
+      `<span>${esc(have ? t('badges.medal.textNext', { level: next }) : t('badges.medal.textFirst'))}</span>` +
+      `<span class="sm-pips">${pips}<em>${esc(t('badges.medal.pips', { have }))}</em></span></div>` +
       (asking
-        ? '<div class="sm-ask"><span>back to level 1?</span><button type="button" class="sm-btn" data-b="prestige-go">✓ yes, get it</button><button type="button" class="sm-no" data-b="prestige-no">cancel</button></div>'
-        : '<button type="button" class="sm-btn" data-b="prestige">GET SERVICE MEDAL</button>') +
+        ? `<div class="sm-ask"><span>${esc(t('badges.medal.ask'))}</span><button type="button" class="sm-btn" data-b="prestige-go">${esc(t('badges.medal.yes'))}</button><button type="button" class="sm-no" data-b="prestige-no">${esc(t('badges.medal.cancel'))}</button></div>`
+        : `<button type="button" class="sm-btn" data-b="prestige">${esc(t('badges.medal.get'))}</button>`) +
       '</div>'
     );
   }
@@ -238,9 +243,9 @@ window.Badges = (() => {
       const r = await api('POST', 'v1/badges/prestige', {});
       if (r.error) {
         b.disabled = false;
-        return say(r.error === 'not_yet' ? 'not yet · level 60 first (6 medals a year at most)' : "couldn't do it · try again");
+        return say(r.error === 'not_yet' ? t('badges.toast.notYet') : t('badges.toast.failedDo'));
       }
-      say(`Service Medal ${r.badge.slice(8)}, level ${r.tier} · back to level 1`);
+      say(t('badges.toast.medalDone', { year: r.badge.slice(8), level: r.tier }));
       window.webkit.messageHandlers.cloud.postMessage({ type: 'refresh' }).then((s) => s && window.Cloud?.render(s)).catch(() => {});
       load();
     }
@@ -272,49 +277,49 @@ window.Badges = (() => {
         const raw = d && !d.error && d.featured && d.badges?.find((x) => x.id === d.featured && x.tier);
         const b = raw ? enrichBadge(raw) : null;
         setHTML(showEl, b
-          ? `<div class="sc-slot on" style="--q:${colour(b)}" data-badge="${esc(b.id)}" title="The badge they display beside their name"><small>DISPLAYED</small>${Art.svg(b.id, b.tier, 112)}<b>${esc(b.name)}</b><span>${esc(tierLine(b) || 'earned')}</span></div>`
+          ? `<div class="sc-slot on" style="--q:${colour(b)}" data-badge="${esc(b.id)}" title="${esc(t('badges.slot.theirs'))}"><small>${esc(t('badges.displayed'))}</small>${Art.svg(b.id, b.tier, 112)}<b>${esc(nm(b))}</b><span>${esc(tierLine(b) || t('badges.earned'))}</span></div>`
           : '');
       }
       if (!invEl || !invEl.isConnected) return;
-      if (!d) return setHTML(invEl, '<div class="mn-empty">loading…</div>');
-      if (d.error) return setHTML(invEl, '<div class="mn-empty">badges unavailable</div>');
+      if (!d) return setHTML(invEl, `<div class="mn-empty">${esc(t('badges.loading'))}</div>`);
+      if (d.error) return setHTML(invEl, `<div class="mn-empty">${esc(t('badges.unavailable'))}</div>`);
       const list = (d.badges || []).filter((b) => b.tier).map(enrichBadge).sort(ORDER);
       setHTML(invEl,
-        `<div class="sc-bar"><h2 class="sc-title">BADGES · ${list.length}</h2>${list.length ? '<span class="sc-count">the rarest first · hover one for what it is</span>' : ''}</div>` +
+        `<div class="sc-bar"><h2 class="sc-title">${esc(t('badges.title', { n: list.length }))}</h2>${list.length ? `<span class="sc-count">${esc(t('badges.hintTheirs'))}</span>` : ''}</div>` +
         (list.length
           ? `<div class="sc-grid">${list.map((b) => item(b, false, d.featured === b.id)).join('')}</div>`
-          : '<div class="mn-empty">no badges yet</div>'));
+          : `<div class="mn-empty">${esc(t('badges.none'))}</div>`));
       return;
     }
     if (showEl && showEl.isConnected) {
       const id = shownId();
       const b = id && mine && (mine.badges || []).find((x) => x.id === id && x.tier);
       setHTML(showEl, b
-        ? `<div class="sc-slot on${lands(b.id) ? ' land' : ''}" style="--q:${colour(b)}" data-badge="${esc(b.id)}" title="Displayed beside your name"><small>DISPLAYED</small>${Art.svg(b.id, b.tier, 112)}<b>${esc(b.name)}</b><span>${esc(tierLine(b) || 'earned')}</span></div>`
-        : `<div class="sc-slot"><small>DISPLAYED</small><i>◆</i><span>${mine && !mine.signedIn ? 'sign in to earn badges' : 'click one of your badges to display it beside your name'}</span></div>`);
+        ? `<div class="sc-slot on${lands(b.id) ? ' land' : ''}" style="--q:${colour(b)}" data-badge="${esc(b.id)}" title="${esc(t('badges.slot.mine'))}"><small>${esc(t('badges.displayed'))}</small>${Art.svg(b.id, b.tier, 112)}<b>${esc(nm(b))}</b><span>${esc(tierLine(b) || t('badges.earned'))}</span></div>`
+        : `<div class="sc-slot"><small>${esc(t('badges.displayed'))}</small><i>◆</i><span>${esc(mine && !mine.signedIn ? t('badges.slot.signIn') : t('badges.slot.empty'))}</span></div>`);
     }
     if (!invEl || !invEl.isConnected) return;
-    if (!mine) return setHTML(invEl, '<div class="mn-empty">loading…</div>');
+    if (!mine) return setHTML(invEl, `<div class="mn-empty">${esc(t('badges.loading'))}</div>`);
     const list = (mine.badges || []).filter((b) => b.tier).sort(ORDER);
     const prestige = medalBanner();
-    const guest = mine.signedIn ? '' : '<p class="bdg-sum bdg-guest"><b>Badges are for signed-in accounts.</b> Sign in (GitHub or e-mail) and what you\'ve done so far counts at once. <button type="button" class="mn-btn go" data-b="signin">sign in</button></p>';
+    const guest = mine.signedIn ? '' : `<p class="bdg-sum bdg-guest">${I18N.html('badges.guest')} <button type="button" class="mn-btn go" data-b="signin">${esc(t('badges.signIn'))}</button></p>`;
     setHTML(invEl,
       guest + prestige +
-      `<div class="sc-bar"><h2 class="sc-title">BADGES · ${list.length}</h2>${list.length && mine.signedIn ? '<span class="sc-count">click one to display it beside your name</span>' : ''}</div>` +
+      `<div class="sc-bar"><h2 class="sc-title">${esc(t('badges.title', { n: list.length }))}</h2>${list.length && mine.signedIn ? `<span class="sc-count">${esc(t('badges.hintMine'))}</span>` : ''}</div>` +
       // The badges not earned yet nearest their first tier, right over yours (profile-stats.js).
       (window.ProfileStats?.next() || '') +
       (list.length
         ? `<div class="sc-grid">${list.map((b) => item(b, true, false)).join('')}</div>`
-        : mine.signedIn ? '<div class="mn-empty">no badges yet · they come as you work, one at a time</div>' : ''));
+        : mine.signedIn ? `<div class="mn-empty">${esc(t('badges.noneYet'))}</div>` : ''));
   }
 
   function item(b, own = true, isFeatured = false) {
     const shown = own ? shownId() === b.id : isFeatured;
-    const interactive = own ? ` role="button" tabindex="0" aria-haspopup="menu" aria-label="${esc(`${b.name}, ${tierLine(b) || 'earned'}${shown ? ', displayed beside your name' : ''}`)}"` : '';
+    const interactive = own ? ` role="button" tabindex="0" aria-haspopup="menu" aria-label="${esc(t(shown ? 'badges.item.ariaShown' : 'badges.item.aria', { name: nm(b), tier: tierLine(b) || t('badges.earned') }))}"` : '';
     return (
       `<div class="sc-item${shown ? ' shown' : ''}${own && lands(b.id) ? ' just' : ''}" data-badge="${esc(b.id)}" style="--q:${colour(b)}"${interactive}>` +
-      `<div class="sc-art">${Art.svg(b.id, b.tier, 84)}</div><b>${esc(b.name)}</b><span>${esc(tierLine(b) || 'earned')}</span>` +
-      (shown ? '<em class="sc-flag">★</em>' : '') + (b.tier && b.rare != null && b.rare <= 5 ? '<em class="sc-rare">RARE</em>' : '') +
+      `<div class="sc-art">${Art.svg(b.id, b.tier, 84)}</div><b>${esc(nm(b))}</b><span>${esc(tierLine(b) || t('badges.earned'))}</span>` +
+      (shown ? '<em class="sc-flag">★</em>' : '') + (b.tier && b.rare != null && b.rare <= 5 ? `<em class="sc-rare">${esc(t('badges.rareTag'))}</em>` : '') +
       '<i class="sc-q"></i></div>'
     );
   }
@@ -322,8 +327,8 @@ window.Badges = (() => {
   // The card on hover, as CS:GO's: the name in the badge's colour, its tier, what it's for, how many have it, when you
   // got it (never the next tier of one you hold).
   let tip = null;
-  function showTip(t) {
-    const id = t.dataset.badge;
+  function showTip(el) {
+    const id = el.dataset.badge;
     let b = null;
     if (viewOwner) {
       const raw = id && friends.get(viewOwner)?.data?.badges?.find((x) => x.id === id);
@@ -344,16 +349,16 @@ window.Badges = (() => {
     const next = tiered && !top && b.tier === 0 ? Art.tierName(b.id, 1, true) : '';
     tip.style.setProperty('--q', colour(b));
     tip.innerHTML =
-      `<b>${esc(b.name)}</b><span class="q">${esc(tierLine(b) || 'Earned')}</span>` +
-      (b.how ? `<p>${esc(b.how)}</p>` : '') +
+      `<b>${esc(nm(b))}</b><span class="q">${esc(tierLine(b) || t('badges.earned'))}</span>` +
+      (b.how ? `<p>${esc(howOf(b))}</p>` : '') +
       (p && !top && b.tier === 0 && !(!tiered && p.next === 1)
-        ? `<div class="tp-prog"><label>${next ? `to ${esc(next)}` : 'progress'}</label><i><i style="width:${Math.max(0, Math.min(100, (100 * p.value) / p.next)).toFixed(0)}%"></i></i><small>${esc(amount(p))}</small></div>`
+        ? `<div class="tp-prog"><label>${next ? esc(t('badges.toTier', { tier: next })) : esc(t('badges.progress'))}</label><i><i style="width:${Math.max(0, Math.min(100, (100 * p.value) / p.next)).toFixed(0)}%"></i></i><small>${esc(amount(p))}</small></div>`
         : '') +
-      (!viewOwner && tiered && top && !b.id.startsWith('service-') ? '<small class="tp-top">Top tier for now</small>' : '') +
-      (b.rare != null ? `<small class="tp-rare${b.rare <= 5 ? ' rare' : ''}">${b.rare <= 5 ? 'Rare · ' : ''}${pct(b.rare)}% of players have ${tiered ? 'this tier' : 'it'}</small>` : '') +
-      (b.earnedAt ? `<small>Earned ${esc(new Date(b.earnedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }))}</small>` : '') +
-      (!viewOwner && mine?.signedIn ? `<em>${shownId() === b.id ? '★ displayed beside your name · click to stop' : 'click to display it beside your name'}</em>` : '');
-    const r = t.getBoundingClientRect();
+      (!viewOwner && tiered && top && !b.id.startsWith('service-') ? `<small class="tp-top">${esc(t('badges.topTier'))}</small>` : '') +
+      (b.rare != null ? `<small class="tp-rare${b.rare <= 5 ? ' rare' : ''}">${b.rare <= 5 ? esc(t('badges.rarePrefix')) : ''}${esc(t(tiered ? 'badges.rarity.tier' : 'badges.rarity.badge', { pct: I18N.fmtNumber(pct(b.rare)) }))}</small>` : '') +
+      (b.earnedAt ? `<small>${esc(t('badges.earnedOn', { date: date(b.earnedAt) }))}</small>` : '') +
+      (!viewOwner && mine?.signedIn ? `<em>${esc(shownId() === b.id ? t('badges.tip.stop') : t('badges.tip.display'))}</em>` : '');
+    const r = el.getBoundingClientRect();
     tip.classList.add('on');
     const w = tip.offsetWidth, h = tip.offsetHeight;
     const left = r.right + 10 + w < innerWidth ? r.right + 10 : Math.max(8, r.left - 10 - w);

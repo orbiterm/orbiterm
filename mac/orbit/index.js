@@ -687,8 +687,8 @@ class Drone {
     const show = this.root.visible && !this.dying && (hovered || parked);
     this.labelObj.visible = show;
     if (show) {
-      const idle = `idle · ${Math.max(1, Math.floor((Date.now() - this.ag.lastTs) / 60000))}m`;
-      setText(this.labelEl, parked ? (hovered ? `${R.clipT(this.ag.desc || this.ag.type || 'subagent', 14)} · ${idle}` : idle) : R.clipT(this.ag.desc || this.ag.type || 'subagent', 18));
+      const idle = window.t('orbit.idle', { n: Math.max(1, Math.floor((Date.now() - this.ag.lastTs) / 60000)) });
+      setText(this.labelEl, parked ? (hovered ? `${R.clipT(this.ag.desc || this.ag.type || window.t('orbit.subagent'), 14)} · ${idle}` : idle) : R.clipT(this.ag.desc || this.ag.type || window.t('orbit.subagent'), 18));
       this.labelObj.position.copy(this.pos).addScaledVector(CAM.up, -DRONE_HEX * 1.2 * s);
     }
     return true;
@@ -827,7 +827,7 @@ function refreshStations(state) {
     const st = STATIONS[c];
     st.live = state.pendingByCat?.[c] || 0;
     setText(st.el.querySelector('.n'), String(state.byCat?.[c] ?? 0));
-    setText(st.el.querySelector('.live'), st.live ? `● ${st.live} live` : '');
+    setText(st.el.querySelector('.live'), st.live ? window.t('orbit.live', { n: st.live }) : '');
     setText(st.el.querySelector('.l'), R.clipT(st.last || state.lastByCat?.[c]?.l || '', 26));
   }
 }
@@ -886,7 +886,7 @@ function syncShips(list) {
       s.homeKind = kind;
     }
     setText(s.el.querySelector('b'), t.running ? R.clipT(t.cmd || 'running', 30) : t.dir || 'terminal');
-    setText(s.el.querySelector('span'), t.left ? `left running · ${t.dir}` : t.running ? `${t.dir}${t.cpu >= 1 ? ` · ${Math.round(t.cpu)}% cpu` : ''}` : 'idle shell');
+    setText(s.el.querySelector('span'), t.left ? window.t('orbit.term.left', { dir: t.dir }) : t.running ? `${t.dir}${t.cpu >= 1 ? ` · ${window.t('orbit.cpu', { n: Math.round(t.cpu) })}` : ''}` : window.t('orbit.term.idle'));
     s.el.classList.toggle('left', !!t.left);
     s.el.classList.toggle('idle', !t.running);
     s.el.classList.toggle('parked', kind === 'park');
@@ -1083,8 +1083,8 @@ function syncBoxes(list) {
       else pendingFollow = b;
     }
     b.r = r;
-    setText(b.el.querySelector('b'), `⚠ ${r.name}`);
-    setText(b.el.querySelector('span'), `${Math.round(r.cpu)}% cpu`);
+    setText(b.el.querySelector('b'), window.t('orbit.cpu.warn', { name: r.name }));
+    setText(b.el.querySelector('span'), window.t('orbit.cpu', { n: Math.round(r.cpu) }));
   }
   // Ended: it bursts where it is.
   for (const b of BOXES.values()) {
@@ -1182,9 +1182,9 @@ function drawBoxes(now) {
   }
 }
 const boxTip = (r) =>
-  `<div class="h" style="color:#ff5a3c">⚠ ${R.esc(r.name)} · ${Math.round(r.cpu)}% cpu</div>` +
+  `<div class="h" style="color:#ff5a3c">${R.esc(window.t('orbit.cpu.warn', { name: r.name }))} · ${R.esc(window.t('orbit.cpu', { n: Math.round(r.cpu) }))}</div>` +
   `<div class="r">${R.esc(R.clipT(r.cmd, 70))}</div>` +
-  '<div class="d">burning a core with nobody to see it · click to end it</div>';
+  `<div class="d">${R.esc(window.t('orbit.runaway.tip'))}</div>`;
 
 // ---------- cinematic camera ----------
 // Like a game's idle camera (GTA's): after five minutes away from the keyboard, the camera goes from shot to shot on
@@ -1200,7 +1200,7 @@ let cineOn = (() => {
     return true;
   }
 })();
-const cineTag = el('div', 'cine-tag', '◉ cinematic · move the mouse to take over');
+const cineTag = el('div', 'cine-tag', window.t('orbit.cine.tag'));
 host.parentElement.appendChild(cineTag);
 const _cam = new THREE.Vector3(), _dir = new THREE.Vector3(), _side = new THREE.Vector3();
 
@@ -1228,7 +1228,7 @@ function setCinematic(on) {
   const b = document.querySelector('#viewctl [data-v="cine"]');
   if (b) {
     b.classList.toggle('off', !on);
-    b.title = on ? 'Cinematic camera when you are away (5 min): on · click to turn off' : 'Cinematic camera: off · click to turn on';
+    b.title = on ? window.t('orbit.cine.on') : window.t('orbit.cine.off');
   }
   if (!on && cine) noteInput();
 }
@@ -1403,14 +1403,14 @@ function onEvent(ev) {
       node.owner.kick = Math.min(1.5, node.owner.kick + 0.6);
       if (ev.n === 'Agent' || ev.n === 'Task') {
         ripple(node, CAT.agent.color, 70, 1400);
-        floatText(node.owner, `◆ spawn · ${R.clipT(ev.l, 40)}`, CAT.agent.color, 3400, true);
+        floatText(node.owner, window.t('orbit.spawn', { what: R.clipT(ev.l, 40) }), CAT.agent.color, 3400, true);
       }
       break;
     }
     case 'result': {
       const st = STATIONS[ev.c];
       if (!node || !st) break;
-      BOLTS.push({ a: st, b: node, col: colorOf(ev.ok ? '#3dffa8' : '#ff4d4d'), t0: now, dur: 780 + Math.random() * 300, size: 3.2, dir: -1, ok: ev.ok, label: ev.ok ? null : boltLabel('✗ failed', '#ff4d4d') });
+      BOLTS.push({ a: st, b: node, col: colorOf(ev.ok ? '#3dffa8' : '#ff4d4d'), t0: now, dur: 780 + Math.random() * 300, size: 3.2, dir: -1, ok: ev.ok, label: ev.ok ? null : boltLabel(window.t('orbit.failed'), '#ff4d4d') });
       break;
     }
     case 'prompt':
@@ -1429,7 +1429,7 @@ function onEvent(ev) {
     case 'usage':
       if (!node || now - node.owner.lastUsageFx < 700) break;
       node.owner.lastUsageFx = now;
-      floatText(node.owner, `+${R.fmtTok(ev.out)} out · ${R.fmtUsd(ev.c)}`, rgba(THEME.soft), 2200);
+      floatText(node.owner, window.t('orbit.out', { out: R.fmtTok(ev.out), usd: R.fmtUsd(ev.c) }), rgba(THEME.soft), 2200);
       break;
     case 'sys':
       if (!node) break;
@@ -1707,7 +1707,7 @@ host.addEventListener(
     const menu = el('div', 'pn-ctx');
     const b = el('button');
     b.type = 'button';
-    b.textContent = 'Dismiss';
+    b.textContent = window.t('orbit.dismiss');
     menu.appendChild(b);
     document.body.appendChild(menu);
     menu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`;
@@ -1836,7 +1836,7 @@ function drawMinimap() {
   if (parked.length + cars) {
     x.font = `8px ${R.FONT}`;
     x.fillStyle = parked.some((n) => n.status === 'waiting') ? '#ff2e63' : '#00e5ff';
-    x.fillText(`${parked.length + cars} parked`, 4, h - 4);
+    x.fillText(window.t('orbit.parked', { n: parked.length + cars }), 4, h - 4);
   }
 }
 function minimapGo(e) {

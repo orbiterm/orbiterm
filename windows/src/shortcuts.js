@@ -19,81 +19,87 @@
 // without, or not at all: "ringMouse") and keys set for it (Ctrl+K as it came). Esc and the close keys can swap places
 // ("escClosesTerminal", the Mac's EscClose.swift): Esc hides the terminal, the close keys send Esc to it.
 
+const { t } = require('./i18n');
+
+// `group` is a short key (`shortcuts.group.<group>`); the title is `shortcuts.<id>` (see `titleOf`, `groupOf`).
 const ACTIONS = [
   // VS Code's: Ctrl+N a new file in Source Control's editor, Ctrl+Shift+N a new window (here a terminal).
-  { id: 'newTerminal', group: 'Chats', title: 'New terminal', combo: 'ctrl+shift+n' },
-  { id: 'newFile', group: 'Editor', title: 'New file', combo: 'ctrl+n' },
+  { id: 'newTerminal', group: 'chats', combo: 'ctrl+shift+n' },
+  { id: 'newFile', group: 'editor', combo: 'ctrl+n' },
   // Its keys (its mouse button is the card's other row). Antigravity approves its subagents' steps with Ctrl+K: in a
   // terminal it runs in, the Ring's keys stay its own (pages/terminal.js).
-  { id: 'shortcutsWheel', group: 'Chats', title: 'Ring', combo: 'ctrl+k' },
+  { id: 'shortcutsWheel', group: 'chats', combo: 'ctrl+k' },
   // A tab in the terminal window in front (the Mac's ⌘T): Windows Terminal's Ctrl+Shift+T, so Ctrl+T stays Claude Code's
   // (its task list) and Codex's (its transcript). ⌥⌘T, beside the current tab: Ctrl+Alt+Shift+N (Ctrl+Alt+N alone would
   // be AltGr+N on many keyboards).
-  { id: 'newTab', group: 'Chats', title: 'New tab', combo: 'ctrl+shift+t' },
-  { id: 'newTabNext', group: 'Chats', title: 'New tab next to the current one', combo: 'ctrl+alt+shift+n' },
+  { id: 'newTab', group: 'chats', combo: 'ctrl+shift+t' },
+  { id: 'newTabNext', group: 'chats', combo: 'ctrl+alt+shift+n' },
   // ⌘D's Ctrl+D is the shell's end of input (and Claude's exit): Shift is added, and ⇧⌘D takes Alt as well.
-  { id: 'splitVertically', group: 'Chats', title: 'Split vertically', combo: 'ctrl+shift+d' },
-  { id: 'splitHorizontally', group: 'Chats', title: 'Split horizontally', combo: 'ctrl+alt+shift+d' },
+  { id: 'splitVertically', group: 'chats', combo: 'ctrl+shift+d' },
+  { id: 'splitHorizontally', group: 'chats', combo: 'ctrl+alt+shift+d' },
   // The strip's env button: the env files in the terminal's folder (pages/env.js), the Mac's ⇧⌘E.
-  { id: 'envFiles', group: 'Chats', title: 'Env files', combo: 'ctrl+shift+e' },
+  { id: 'envFiles', group: 'chats', combo: 'ctrl+shift+e' },
   // The tab or pane with the keys closes, or with only one the window in front; a terminal's only hides (what runs in it
   // goes on). Ctrl+Shift+W closes the whole window, as ⇧⌘W on the Mac.
-  { id: 'closePane', group: 'Chats', title: 'Close the tab or pane', combo: 'ctrl+w' },
-  { id: 'closeWindow', group: 'Chats', title: 'Close the terminal window', combo: 'ctrl+shift+w' },
+  { id: 'closePane', group: 'chats', combo: 'ctrl+w' },
+  { id: 'closeWindow', group: 'chats', combo: 'ctrl+shift+w' },
   // iTerm2's Undo Close (the Mac's ⇧⌘T): the terminal hidden last, still running, comes back. Ctrl+Alt+Shift+T: it was
   // Ctrl+Shift+T until that became New Tab, as in Windows Terminal.
-  { id: 'undoClose', group: 'Chats', title: 'Undo close', combo: 'ctrl+alt+shift+t' },
+  { id: 'undoClose', group: 'chats', combo: 'ctrl+alt+shift+t' },
   // The Mac's tab and pane keys (iTerm2's), ⌘ as Ctrl and ⌥ as Alt. ⌃⌘ and an arrow (a divider) can't be told from ⌘ and
   // an arrow here: Ctrl+Alt+Shift and the arrow. Move to a new window and merge have no keys, as on the Mac.
-  { id: 'nextTab', group: 'Tabs and panes', title: 'Next tab', combo: 'ctrl+shift+]' },
-  { id: 'previousTab', group: 'Tabs and panes', title: 'Previous tab', combo: 'ctrl+shift+[' },
-  { id: 'moveTabLeft', group: 'Tabs and panes', title: 'Move the tab left', combo: 'ctrl+alt+shift+[' },
-  { id: 'moveTabRight', group: 'Tabs and panes', title: 'Move the tab right', combo: 'ctrl+alt+shift+]' },
-  { id: 'moveTabToNewWindow', group: 'Tabs and panes', title: 'Move the tab to a new window', combo: '' },
-  { id: 'mergeAllWindows', group: 'Tabs and panes', title: 'Merge all windows', combo: '' },
+  { id: 'nextTab', group: 'tabs', combo: 'ctrl+shift+]' },
+  { id: 'previousTab', group: 'tabs', combo: 'ctrl+shift+[' },
+  { id: 'moveTabLeft', group: 'tabs', combo: 'ctrl+alt+shift+[' },
+  { id: 'moveTabRight', group: 'tabs', combo: 'ctrl+alt+shift+]' },
+  { id: 'moveTabToNewWindow', group: 'tabs', combo: '' },
+  { id: 'mergeAllWindows', group: 'tabs', combo: '' },
   // No keys as they come (Ctrl+] and Ctrl+[ are the terminal's, Ctrl+[ its Esc): Ctrl+Alt and an arrow do it.
-  { id: 'nextPane', group: 'Tabs and panes', title: 'Next pane', combo: '' },
-  { id: 'previousPane', group: 'Tabs and panes', title: 'Previous pane', combo: '' },
-  { id: 'paneAbove', group: 'Tabs and panes', title: 'Pane above', combo: 'ctrl+alt+up' },
-  { id: 'paneBelow', group: 'Tabs and panes', title: 'Pane below', combo: 'ctrl+alt+down' },
-  { id: 'paneLeft', group: 'Tabs and panes', title: 'Pane on the left', combo: 'ctrl+alt+left' },
-  { id: 'paneRight', group: 'Tabs and panes', title: 'Pane on the right', combo: 'ctrl+alt+right' },
-  { id: 'dividerUp', group: 'Tabs and panes', title: 'Move the divider up', combo: 'ctrl+alt+shift+up' },
-  { id: 'dividerDown', group: 'Tabs and panes', title: 'Move the divider down', combo: 'ctrl+alt+shift+down' },
-  { id: 'dividerLeft', group: 'Tabs and panes', title: 'Move the divider left', combo: 'ctrl+alt+shift+left' },
-  { id: 'dividerRight', group: 'Tabs and panes', title: 'Move the divider right', combo: 'ctrl+alt+shift+right' },
-  { id: 'maximizePane', group: 'Tabs and panes', title: 'Maximize the pane', combo: 'ctrl+shift+return' },
+  { id: 'nextPane', group: 'tabs', combo: '' },
+  { id: 'previousPane', group: 'tabs', combo: '' },
+  { id: 'paneAbove', group: 'tabs', combo: 'ctrl+alt+up' },
+  { id: 'paneBelow', group: 'tabs', combo: 'ctrl+alt+down' },
+  { id: 'paneLeft', group: 'tabs', combo: 'ctrl+alt+left' },
+  { id: 'paneRight', group: 'tabs', combo: 'ctrl+alt+right' },
+  { id: 'dividerUp', group: 'tabs', combo: 'ctrl+alt+shift+up' },
+  { id: 'dividerDown', group: 'tabs', combo: 'ctrl+alt+shift+down' },
+  { id: 'dividerLeft', group: 'tabs', combo: 'ctrl+alt+shift+left' },
+  { id: 'dividerRight', group: 'tabs', combo: 'ctrl+alt+shift+right' },
+  { id: 'maximizePane', group: 'tabs', combo: 'ctrl+shift+return' },
   // No keys as it comes: the Mac's ⇧⌘C would be Ctrl+Shift+C here, which is Copy in a terminal.
-  { id: 'copyReply', group: 'Chats', title: "Copy Claude's last reply", combo: '' },
+  { id: 'copyReply', group: 'chats', combo: '' },
   // File › Create Pull Request… for the terminal window in front when it's in a worktree (worktreeship.js), the Mac's
   // ⇧⌘P (Conductor's key too). Merge and Delete have none: rare, and Delete shouldn't be a slip of the finger.
-  { id: 'createPR', group: 'Chats', title: 'Create pull request', combo: 'ctrl+shift+p' },
+  { id: 'createPR', group: 'chats', combo: 'ctrl+shift+p' },
   // The terminal in front, as the Mac's Terminal group: Windows Terminal's keys (its find, its scrolling).
-  { id: 'find', group: 'Terminal', title: 'Find', combo: 'ctrl+shift+f' },
-  { id: 'findNext', group: 'Terminal', title: 'Find next', combo: 'f3' },
-  { id: 'findPrevious', group: 'Terminal', title: 'Find previous', combo: 'shift+f3' },
-  { id: 'findSelection', group: 'Terminal', title: 'Find the selected text', combo: '' },
-  { id: 'clearBuffer', group: 'Terminal', title: 'Clear the buffer', combo: '' },
-  { id: 'scrollLineUp', group: 'Terminal', title: 'Scroll up a line', combo: 'ctrl+shift+up' },
-  { id: 'scrollLineDown', group: 'Terminal', title: 'Scroll down a line', combo: 'ctrl+shift+down' },
-  { id: 'scrollPageUp', group: 'Terminal', title: 'Scroll up a page', combo: 'ctrl+shift+pageup' },
-  { id: 'scrollPageDown', group: 'Terminal', title: 'Scroll down a page', combo: 'ctrl+shift+pagedown' },
-  { id: 'scrollTop', group: 'Terminal', title: 'Scroll to the top', combo: 'ctrl+shift+home' },
-  { id: 'scrollBottom', group: 'Terminal', title: 'Scroll to the bottom', combo: 'ctrl+shift+end' },
-  { id: 'reloadDashboard', group: 'View', title: 'Reload', combo: 'ctrl+r' },
+  { id: 'find', group: 'terminal', combo: 'ctrl+shift+f' },
+  { id: 'findNext', group: 'terminal', combo: 'f3' },
+  { id: 'findPrevious', group: 'terminal', combo: 'shift+f3' },
+  { id: 'findSelection', group: 'terminal', combo: '' },
+  { id: 'clearBuffer', group: 'terminal', combo: '' },
+  { id: 'scrollLineUp', group: 'terminal', combo: 'ctrl+shift+up' },
+  { id: 'scrollLineDown', group: 'terminal', combo: 'ctrl+shift+down' },
+  { id: 'scrollPageUp', group: 'terminal', combo: 'ctrl+shift+pageup' },
+  { id: 'scrollPageDown', group: 'terminal', combo: 'ctrl+shift+pagedown' },
+  { id: 'scrollTop', group: 'terminal', combo: 'ctrl+shift+home' },
+  { id: 'scrollBottom', group: 'terminal', combo: 'ctrl+shift+end' },
+  { id: 'reloadDashboard', group: 'view', combo: 'ctrl+r' },
   // The dashboard's only: in a terminal Ctrl+B stays the shell's.
-  { id: 'chatsList', group: 'View', title: 'Chats list', combo: 'ctrl+b' },
-  { id: 'biggerText', group: 'View', title: 'Bigger text', combo: 'ctrl+=' },
-  { id: 'smallerText', group: 'View', title: 'Smaller text', combo: 'ctrl+-' },
-  { id: 'defaultText', group: 'View', title: 'Default text size', combo: 'ctrl+0' },
-  { id: 'fullScreen', group: 'View', title: 'Full screen', combo: 'f11' },
+  { id: 'chatsList', group: 'view', combo: 'ctrl+b' },
+  { id: 'biggerText', group: 'view', combo: 'ctrl+=' },
+  { id: 'smallerText', group: 'view', combo: 'ctrl+-' },
+  { id: 'defaultText', group: 'view', combo: 'ctrl+0' },
+  { id: 'fullScreen', group: 'view', combo: 'f11' },
   // Every shortcut at a glance (Help › Keyboard Shortcuts, web/cheatsheet.js): no keys of its own, as on the Mac.
-  { id: 'keyboardShortcuts', group: 'View', title: 'Keyboard shortcuts', combo: '' },
+  { id: 'keyboardShortcuts', group: 'view', combo: '' },
   // Clean Up (File, below Settings…; the Mac's app menu): no keys of its own, as on the Mac; it is clicked.
-  { id: 'cleanUp', group: 'View', title: 'Clean Up', combo: '' },
+  { id: 'cleanUp', group: 'view', combo: '' },
 ];
 
 // The actions whose keys are the dashboard's only: in a terminal they stay the shell's (Ctrl+B, Ctrl+R).
+const titleOf = (a) => t(`shortcuts.${a.id}`);
+const groupOf = (a) => t(`shortcuts.group.${a.group}`);
+
 const DASHBOARD_ONLY = new Set(['chatsList', 'reloadDashboard']);
 // The keys a terminal window takes before its page only while it has two tabs or more (TAB_ACTIONS) or the tab in front
 // is split (PANE_ACTIONS): main.js's paneKeys. Elsewhere they go on to the shell.
@@ -104,15 +110,19 @@ const PANE_ACTIONS = new Set(['nextPane', 'previousPane', 'paneAbove', 'paneBelo
 const TAB_KEYS = { 'ctrl+tab': 'nextTab', 'ctrl+shift+tab': 'previousTab' };
 for (let n = 1; n <= 9; n++) TAB_KEYS[`ctrl+${n}`] = `tab${n}`;
 
-/** Keys Windows or the app keeps for itself, with what they do. */
-const RESERVED = {
-  'ctrl+c': 'Copy', 'ctrl+v': 'Paste', 'ctrl+x': 'Cut', 'ctrl+a': 'Select All', 'ctrl+z': 'Undo', 'ctrl+y': 'Redo',
-  'ctrl+shift+c': 'Copy in a terminal', 'ctrl+shift+v': 'Paste in a terminal', 'ctrl+q': 'Quit', 'ctrl+m': 'Minimize',
-  'ctrl+shift+i': 'the developer tools', 'alt+f4': "Windows' close", 'alt+space': "the window's menu", 'alt+tab': "Windows' switcher",
-  'ctrl+esc': 'Start', 'ctrl+shift+esc': 'Task Manager', 'ctrl+alt+delete': 'Windows',
-  'ctrl+tab': 'the next tab', 'ctrl+shift+tab': 'the previous tab',
+/** Keys Windows or the app keeps for itself, with what they do (translated when asked: the language can change). */
+const RESERVED_IDS = {
+  'ctrl+c': 'copy', 'ctrl+v': 'paste', 'ctrl+x': 'cut', 'ctrl+a': 'selectAll', 'ctrl+z': 'undo', 'ctrl+y': 'redo',
+  'ctrl+shift+c': 'copyTerm', 'ctrl+shift+v': 'pasteTerm', 'ctrl+q': 'quit', 'ctrl+m': 'minimize',
+  'ctrl+shift+i': 'devtools', 'alt+f4': 'altF4', 'alt+space': 'altSpace', 'alt+tab': 'altTab',
+  'ctrl+esc': 'start', 'ctrl+shift+esc': 'taskManager', 'ctrl+alt+delete': 'windows',
+  'ctrl+tab': 'nextTab', 'ctrl+shift+tab': 'prevTab',
 };
-for (let n = 1; n <= 9; n++) RESERVED[`ctrl+${n}`] = `the window's tab ${n}`;
+const reservedWhat = (c) => {
+  if (RESERVED_IDS[c]) return t(`shortcuts.reserved.${RESERVED_IDS[c]}`);
+  const m = /^ctrl\+([1-9])$/.exec(c);
+  return m ? t('shortcuts.reserved.tab', { n: Number(m[1]) }) : null;
+};
 
 const RING_MOUSE = ['ctrl', 'plain', 'off'];
 
@@ -191,12 +201,14 @@ const KEY_LABELS = {
   up: 'Up', down: 'Down', left: 'Left', right: 'Right', pageup: 'PgUp', pagedown: 'PgDn', home: 'Home', end: 'End',
   return: 'Enter', tab: 'Tab', space: 'Space', insert: 'Insert', delete: 'Delete', plus: 'Num +', numsub: 'Num -', esc: 'Esc',
 };
+// Key names as printed on the keycaps of the user's keyboard follow its language; only Space is spelled out here.
+const keyLabel = (key) => (key === 'space' ? t('shortcuts.key.space') : KEY_LABELS[key] || key.toUpperCase());
 /** How a combo reads, as Windows writes it: Ctrl+Shift+N, Alt+F4. */
 function label(combo) {
   if (!combo) return '';
   const { mods, key } = split(combo);
   const names = { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift' };
-  return [...['ctrl', 'alt', 'shift'].filter((m) => mods.includes(m)).map((m) => names[m]), KEY_LABELS[key] || key.toUpperCase()].join('+');
+  return [...['ctrl', 'alt', 'shift'].filter((m) => mods.includes(m)).map((m) => names[m]), keyLabel(key)].join('+');
 }
 const ACCEL_KEYS = {
   up: 'Up', down: 'Down', left: 'Left', right: 'Right', pageup: 'PageUp', pagedown: 'PageDown', home: 'Home', end: 'End',
@@ -226,7 +238,7 @@ function createShortcuts({ settings, onChange }) {
   function list() {
     return ACTIONS.map((a) => {
       const c = combo(a.id);
-      return { id: a.id, group: a.group, title: a.title, combo: c, label: label(c), changed: c !== a.combo };
+      return { id: a.id, group: groupOf(a), title: titleOf(a), combo: c, label: label(c), changed: c !== a.combo };
     });
   }
   const state = () => ({ shortcuts: list(), ringMouse: ringMouse(), escClose: escCloses() });
@@ -234,14 +246,15 @@ function createShortcuts({ settings, onChange }) {
   /** Sets an action's keys ("" for none): null, or why not (another action has them, or Windows or the app does). */
   function set(id, c) {
     const a = action(id);
-    if (!a) return 'unknown action';
+    if (!a) return t('shortcuts.err.unknown');
     c = typeof c === 'string' ? c : '';
-    if (c && /mouse/.test(c)) return 'the mouse opens the Ring in the row above';
-    if (c && !valid(c)) return 'not a shortcut';
+    if (c && /mouse/.test(c)) return t('shortcuts.err.mouseRow');
+    if (c && !valid(c)) return t('shortcuts.err.notShortcut');
     if (c) {
-      if (RESERVED[c]) return `${label(c)} is ${RESERVED[c]}`;
+      const what = reservedWhat(c);
+      if (what) return t('shortcuts.err.reserved', { key: label(c), what });
       const other = ACTIONS.find((x) => x.id !== id && combo(x.id) === c);
-      if (other) return `${label(c)} is already ${other.title.toLowerCase()}`;
+      if (other) return t('shortcuts.err.taken', { key: label(c), what: titleOf(other).toLocaleLowerCase(require('./i18n').locale()) });
     }
     const all = { ...saved() };
     if (c === a.combo) delete all[id];
@@ -309,8 +322,9 @@ function createShortcuts({ settings, onChange }) {
      * then its keys ("Ctrl + middle click or Ctrl+K"), or the menu when neither is set.
      */
     ringHint() {
-      const parts = [{ ctrl: 'Ctrl + middle click', plain: 'middle click' }[ringMouse()], label(combo('shortcutsWheel'))].filter(Boolean);
-      return parts.length ? parts.join(' or ') : 'File › Ring';
+      const mouse = { ctrl: t('shortcuts.key.ctrlMiddle'), plain: t('shortcuts.key.middle') }[ringMouse()];
+      const parts = [mouse, label(combo('shortcutsWheel'))].filter(Boolean);
+      return parts.length ? parts.join(t('shortcuts.ring.or')) : `${t('menu.title.file')} › ${t('menu.shortcutsWheel')}`;
     },
     escCloses,
     comboOf,

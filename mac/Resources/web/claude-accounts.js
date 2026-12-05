@@ -25,7 +25,7 @@
   const left = (w) => (typeof limitLeft === 'function' ? limitLeft(w) : null);
   const cls = (l) => (typeof limitClass === 'function' ? limitClass(l) : 'na');
   const when = (at, full) => (typeof resetAt === 'function' ? resetAt(at, full) : '');
-  const hhmm = (ms) => new Date(ms).toTimeString().slice(0, 5);
+  const hhmm = (ms) => I18N.fmtDate(new Date(ms), { hour: '2-digit', minute: '2-digit' });
 
   async function load() {
     try {
@@ -43,9 +43,9 @@
     const inner = accs
       ? `<span class="ai">claude</span>${accs.map((x) => `<i class="ac" style="--ah:${E(x.hue)}">${E(x.initial)}</i>`).join('')}<em>${E(accs.map((x) => String(x.label).toLowerCase()).join(' · '))}</em>`
       : 'claude';
-    const tip = accs ? `${title}\n${accs.map((x) => [x.label, x.email, x.plan && `${x.plan} plan`].filter(Boolean).join(' · ')).join('\n')}` : title;
+    const tip = accs ? `${title}\n${accs.map((x) => [x.label, x.email, x.plan && t('accounts.plan', { plan: x.plan })].filter(Boolean).join(' · ')).join('\n')}` : title;
     // The accessible name says whose column it is (the initials alone read as letters).
-    const name = accs ? `Claude limits: ${accs.map((x) => x.label).join(', ')}` : 'Claude limits';
+    const name = accs ? t('accounts.limits.ariaNamed', { names: accs.map((x) => x.label).join(', ') }) : t('accounts.limits.aria');
     return `<button type="button" class="lim-n lim-claude${accs ? ' acct' : ''}${gap ? ' gap-after' : ''}" title="${E(tip)}" aria-haspopup="dialog" aria-expanded="${popEl ? 'true' : 'false'}" aria-label="${E(name)}">${inner}</button>`;
   }
 
@@ -88,8 +88,8 @@
   const windowRow = (label, w, aria) => {
     const l = left(w);
     if (!w) return '';
-    const word = l === null ? '' : l === 0 ? `fills again ${when(w.resetsAt, true)}` : `resets ${when(w.resetsAt, true)}`;
-    return `<div class="lp-w ${cls(l)}" aria-label="${E(aria)}"><span class="k">${label}</span><span class="bar">${l === null ? '' : `<i style="width:${l}%"></i>`}</span><b>${l === null ? '—' : `${Math.round(l)}%`}</b><small>${E(word)}</small></div>`;
+    const word = l === null ? '' : l === 0 ? t('accounts.fillsAgain', { when: when(w.resetsAt, true) }) : t('accounts.resets', { when: when(w.resetsAt, true) });
+    return `<div class="lp-w ${cls(l)}" aria-label="${E(aria)}"><span class="k">${label}</span><span class="bar">${l === null ? '' : `<i style="width:${l}%"></i>`}</span><b>${l === null ? '—' : I18N.fmtNumber((Math.round(l)) / 100, { style: 'percent' })}</b><small>${E(word)}</small></div>`;
   };
 
   function popHTML() {
@@ -97,7 +97,7 @@
     const accounts = (ACC && ACC.accounts) || [];
     const byId = Object.fromEntries(accounts.map((a) => [a.id, a]));
     const at = Math.max(0, ...pools.map((p) => p.at || 0));
-    let html = `<div class="lp-h">Claude limits${at ? `<small>as of ${E(hhmm(at))}</small>` : ''}</div>`;
+    let html = `<div class="lp-h">${E(t('accounts.limits.title'))}${at ? `<small>${E(t('accounts.asOf', { time: hhmm(at) }))}</small>` : ''}</div>`;
     const multi = pools.some((p) => p.accounts);
     const blocks = [];
     if (!multi) {
@@ -108,12 +108,12 @@
     }
     for (const { accs, pool } of blocks) {
       accs.forEach((a, i) => {
-        const sub = [a.email, a.plan && `${a.plan} plan`, a.orgName].filter(Boolean).join(' · ');
-        html += `<div class="lp-acct"><div class="lp-top"><i class="ac" style="--ah:${E(a.hue)}">${E(a.initial)}</i><b>${E(a.label)}</b>${multi && a.isDefault ? '<em class="st-tag">default</em>' : ''}</div>${sub ? `<div class="lp-sub">${E(sub)}</div>` : ''}`;
+        const sub = [a.email, a.plan && t('accounts.plan', { plan: a.plan }), a.orgName].filter(Boolean).join(' · ');
+        html += `<div class="lp-acct"><div class="lp-top"><i class="ac" style="--ah:${E(a.hue)}">${E(a.initial)}</i><b>${E(a.label)}</b>${multi && a.isDefault ? `<em class="st-tag">${E(t('accounts.default'))}</em>` : ''}</div>${sub ? `<div class="lp-sub">${E(sub)}</div>` : ''}`;
         if (i === accs.length - 1) {
-          const five = pool && windowRow('5 hours', pool.fiveHour, '5-hour limit'), week = pool && windowRow('week', pool.week, 'weekly limit');
-          html += five || week ? five + week : '<div class="lp-sub">no limits seen yet · they show after its first reply</div>';
-          if (accs.length > 1) html += '<div class="lp-sub">shares one limit (same organization)</div>';
+          const five = pool && windowRow(E(t('accounts.w.5h')), pool.fiveHour, t('accounts.w.5h.aria')), week = pool && windowRow(E(t('accounts.w.week')), pool.week, t('accounts.w.week.aria'));
+          html += five || week ? five + week : `<div class="lp-sub">${E(t('accounts.noLimits'))}</div>`;
+          if (accs.length > 1) html += `<div class="lp-sub">${E(t('accounts.sharedLimit'))}</div>`;
         }
         html += '</div>';
       });
@@ -122,9 +122,9 @@
     const gear = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><circle cx="8" cy="8" r="4.8"/></svg>';
     if (H) html += '<div class="lp-foot">' +
       (multi
-        ? `<button type="button" class="lp-act" data-act="add">${plus}<span>Add Claude Account…</span></button>`
-        : `<button type="button" class="lp-act" data-act="add">${plus}<span>Add another Claude account…<small>a second subscription, like work and personal</small></span></button>`) +
-      `<button type="button" class="lp-act" data-act="manage">${gear}<span>Manage Claude Accounts…</span></button></div>`;
+        ? `<button type="button" class="lp-act" data-act="add">${plus}<span>${E(t('accounts.add.more'))}</span></button>`
+        : `<button type="button" class="lp-act" data-act="add">${plus}<span>${E(t('accounts.add.another'))}<small>${E(t('accounts.add.another.sub'))}</small></span></button>`) +
+      `<button type="button" class="lp-act" data-act="manage">${gear}<span>${E(t('accounts.manage'))}</span></button></div>`;
     return html;
   }
 
@@ -175,7 +175,7 @@
     popEl = document.createElement('div');
     popEl.className = 'lim-pop';
     popEl.setAttribute('role', 'dialog');
-    popEl.setAttribute('aria-label', 'Claude limits');
+    popEl.setAttribute('aria-label', t('accounts.limits.aria'));
     document.body.appendChild(popEl);
     fill();
     const place = () => {
@@ -210,8 +210,8 @@
   const mount = () => document.querySelector('.mn-settings .ca-mount, .mn-settings .st-accts');
   const lim = (p) => {
     const f = p && p.fiveHour ? left(p.fiveHour) : null, w = p && p.week ? left(p.week) : null;
-    const part = (k, v) => (v === null ? `${k} <i>—</i>` : `${k} <i class="${v < 20 ? 'hot' : ''}">${Math.round(v)}%</i>`);
-    return `${part('5h', f)} · ${part('week', w)}`;
+    const part = (k, v) => (v === null ? `${k} <i>—</i>` : `${k} <i class="${v < 20 ? 'hot' : ''}">${I18N.fmtNumber((Math.round(v)) / 100, { style: 'percent' })}</i>`);
+    return `${part(E(t('accounts.lim.5h')), f)} · ${part(E(t('accounts.lim.week')), w)}`;
   };
   const poolOf = (a) => claudePools().find((p) => (p.accounts || []).some((x) => x.id === a.id)) || (claudePools().length === 1 && !claudePools()[0].accounts ? claudePools()[0] : null);
 
@@ -222,30 +222,30 @@
     let body = '';
     for (const a of accounts) {
       if (renaming === a.id) {
-        body += `<div class="hk-row st-row ac-row"><i class="ac lg" style="--ah:${E(a.hue)}">${E(a.initial)}</i><span class="st-l"><b><input class="ac-rn" value="${E(a.label)}" maxlength="24" aria-label="Name" spellcheck="false"></b></span><button type="button" class="st-btn ac-rn-ok">save</button><button type="button" class="st-btn ac-rn-no">cancel</button></div>`;
+        body += `<div class="hk-row st-row ac-row"><i class="ac lg" style="--ah:${E(a.hue)}">${E(a.initial)}</i><span class="st-l"><b><input class="ac-rn" value="${E(a.label)}" maxlength="24" aria-label="${E(t('accounts.rename.aria'))}" spellcheck="false"></b></span><button type="button" class="st-btn ac-rn-ok">${E(t('accounts.save'))}</button><button type="button" class="st-btn ac-rn-no">${E(t('accounts.cancel'))}</button></div>`;
         continue;
       }
       if (signing.has(a.id)) {
-        body += `<div class="hk-row st-row ac-row"><i class="ac lg" style="--ah:${E(a.hue)}">${E(a.initial)}</i><span class="st-l"><b>${E(a.label)}</b><span class="ac-wait"><i></i>sign in to Claude in your browser · a terminal opened for it</span></span><button type="button" class="st-btn ac-cancel" data-id="${E(a.id)}">cancel</button></div>`;
+        body += `<div class="hk-row st-row ac-row"><i class="ac lg" style="--ah:${E(a.hue)}">${E(a.initial)}</i><span class="st-l"><b>${E(a.label)}</b><span class="ac-wait"><i></i>${E(t('accounts.signingIn'))}</span></span><button type="button" class="st-btn ac-cancel" data-id="${E(a.id)}">${E(t('accounts.cancel'))}</button></div>`;
         continue;
       }
-      const sub = [a.email, a.plan, a.orgName].filter(Boolean).join(' · ') || (a.isDefault ? 'Claude Code’s own account' : 'not signed in yet');
+      const sub = [a.email, a.plan, a.orgName].filter(Boolean).join(' · ') || (a.isDefault ? t('accounts.own') : t('accounts.notSignedIn'));
       // `note`: something the user should know about this account (Windows: its settings are a copy, no Developer Mode).
-      body += `<div class="hk-row st-row ac-row" data-id="${E(a.id)}"><i class="ac lg" style="--ah:${E(a.hue)}">${E(a.initial)}</i><span class="st-l"><b>${E(a.label)}${a.isDefault && multi ? '<em class="st-tag">default</em>' : ''}</b><small>${E(sub)}</small>${a.note ? `<small class="ac-note">${E(a.note)}</small>` : ''}</span>` +
-        (a.signedIn ? `<span class="ac-lim">${lim(poolOf(a))}</span>` : `<button type="button" class="st-btn ac-again" data-id="${E(a.id)}">Sign in…</button>`) +
-        `<button type="button" class="st-btn ac-more" data-id="${E(a.id)}" aria-label="More for ${E(a.label)}" aria-haspopup="menu">•••</button></div>`;
+      body += `<div class="hk-row st-row ac-row" data-id="${E(a.id)}"><i class="ac lg" style="--ah:${E(a.hue)}">${E(a.initial)}</i><span class="st-l"><b>${E(a.label)}${a.isDefault && multi ? `<em class="st-tag">${E(t('accounts.default'))}</em>` : ''}</b><small>${E(sub)}</small>${a.note ? `<small class="ac-note">${E(a.note)}</small>` : ''}</span>` +
+        (a.signedIn ? `<span class="ac-lim">${lim(poolOf(a))}</span>` : `<button type="button" class="st-btn ac-again" data-id="${E(a.id)}">${E(t('accounts.signIn'))}</button>`) +
+        `<button type="button" class="st-btn ac-more" data-id="${E(a.id)}" aria-label="${E(t('accounts.more.aria', { name: a.label }))}" aria-haspopup="menu">•••</button></div>`;
     }
     if (formOpen) {
       const taken = new Set(accounts.map((a) => a.hue));
       const hues = HUES.filter((h) => !taken.has(h)).concat(HUES.filter((h) => taken.has(h)));
-      body += `<div class="ac-new"><h4>Add a Claude account</h4><p>Use a second Claude subscription here, like a work one and a personal one. Each terminal uses one of them, and you switch with a click. Claude’s own sign-in opens in your browser: Orbiterm never sees your password.</p>` +
-        `<label>name <input class="ac-name" value="${E(accounts.some((a) => a.label.toLowerCase() === 'work') ? 'Personal' : '')}" maxlength="24" aria-label="Name" spellcheck="false" autocomplete="off"><span class="sw" role="group" aria-label="Colour">${hues.map((h, i) => `<i class="${i ? '' : 'on'}" data-h="${E(h)}" style="--ah:${E(h)}" role="button" tabindex="0" aria-pressed="${i ? 'false' : 'true'}" aria-label="Colour ${HUES.indexOf(h) + 1}"></i>`).join('')}</span></label>` +
-        `<div class="btns"><button type="button" class="st-btn primary ac-go">Sign in with Claude…</button><button type="button" class="st-btn ac-no">cancel</button></div>${formError ? `<p class="ac-err" role="alert">${E(formError)}</p>` : ''}</div>`;
+      body += `<div class="ac-new"><h4>${E(t('accounts.new.title'))}</h4><p>${E(t('accounts.new.text'))}</p>` +
+        `<label>${E(t('accounts.new.name'))} <input class="ac-name" value="${E(accounts.some((a) => ['work', t('accounts.new.workName').toLowerCase()].includes(a.label.toLowerCase())) ? t('accounts.new.defaultName') : '')}" maxlength="24" aria-label="${E(t('accounts.rename.aria'))}" spellcheck="false" autocomplete="off"><span class="sw" role="group" aria-label="${E(t('accounts.colour'))}">${hues.map((h, i) => `<i class="${i ? '' : 'on'}" data-h="${E(h)}" style="--ah:${E(h)}" role="button" tabindex="0" aria-pressed="${i ? 'false' : 'true'}" aria-label="${E(t('accounts.colour.n', { n: HUES.indexOf(h) + 1 }))}"></i>`).join('')}</span></label>` +
+        `<div class="btns"><button type="button" class="st-btn primary ac-go">${E(t('accounts.new.go'))}</button><button type="button" class="st-btn ac-no">${E(t('accounts.cancel'))}</button></div>${formError ? `<p class="ac-err" role="alert">${E(formError)}</p>` : ''}</div>`;
     } else {
-      body += `<button type="button" class="hk-row st-row ac-add ac-open"><span class="st-l"><b>+ ${multi ? 'add account…' : 'add another account…'}</b><small>a second Claude subscription, like work and personal</small></span></button>`;
+      body += `<button type="button" class="hk-row st-row ac-add ac-open"><span class="st-l"><b>+ ${E(t(multi ? 'accounts.add.btn.many' : 'accounts.add.btn.one'))}</b><small>${E(t('accounts.add.btn.sub'))}</small></span></button>`;
     }
-    return `<section class="st-group st-accts"><h3 class="st-h">claude accounts</h3><div class="st-box">${body}</div>` +
-      '<p class="st-note">Each terminal uses one account: you pick it from the button next to the project’s name. Orbiterm never switches by itself when a limit runs out.</p></section>';
+    return `<section class="st-group st-accts"><h3 class="st-h">${E(t('accounts.group.title'))}</h3><div class="st-box">${body}</div>` +
+      `<p class="st-note">${E(t('accounts.group.note'))}</p></section>`;
   }
 
   function bind(el) {
@@ -255,7 +255,7 @@
         ACC = await call(msg);
         formError = '';
       } catch (e) {
-        formError = (e && e.message) || 'That did not work.';
+        formError = (e && e.message) || t('accounts.err.generic');
       }
       paint(el);
     };
@@ -264,7 +264,7 @@
     q('.ac-go') && (q('.ac-go').onclick = async () => {
       const label = q('.ac-name').value.trim();
       const hue = q('.sw i.on')?.dataset.h;
-      if (!label) return ((formError = 'Give the account a name.'), paint(el), el.querySelector('.ac-name')?.focus());
+      if (!label) return ((formError = t('accounts.err.noName')), paint(el), el.querySelector('.ac-name')?.focus());
       formOpen = false;
       await act({ type: 'add', label, hue });
       poll(el);
@@ -312,9 +312,9 @@
     const m = document.createElement('div');
     m.className = 'ac-menu';
     m.setAttribute('role', 'menu');
-    const items = [['rename', 'Rename…'], ...HUES.map((h, i) => ['hue:' + h, `Colour ${i + 1}${a.hue === h ? ' ✓' : ''}`])];
-    if (!a.isDefault) items.push(['remove', 'Sign Out and Remove…']);
-    m.innerHTML = items.map(([k, t]) => `<button type="button" role="menuitem" data-k="${E(k)}"${k === 'remove' ? ' class="bad"' : ''}>${k.startsWith('hue:') ? `<i class="ac" style="--ah:${E(k.slice(4))};margin-right:6px">${E(a.initial)}</i>` : ''}${E(t)}</button>`).join('');
+    const items = [['rename', t('accounts.menu.rename')], ...HUES.map((h, i) => ['hue:' + h, `${t('accounts.colour.n', { n: i + 1 })}${a.hue === h ? ' ✓' : ''}`])];
+    if (!a.isDefault) items.push(['remove', t('accounts.menu.remove')]);
+    m.innerHTML = items.map(([k, lbl]) => `<button type="button" role="menuitem" data-k="${E(k)}"${k === 'remove' ? ' class="bad"' : ''}>${k.startsWith('hue:') ? `<i class="ac" style="--ah:${E(k.slice(4))};margin-right:6px">${E(a.initial)}</i>` : ''}${E(lbl)}</button>`).join('');
     const row = btn.closest('.ac-row');
     row.appendChild(m);
     m.style.right = '0';
@@ -346,7 +346,7 @@
         if (k === 'rename') return ((renaming = id), paint(el));
         if (k.startsWith('hue:')) return act({ type: 'hue', id, hue: k.slice(4) });
         if (k === 'remove') {
-          const ok = typeof askBox === 'function' ? await askBox({ title: `Remove ${a.label}?`, text: `It is signed out and its folder is removed from this ${window.__platform === 'win32' ? 'PC' : 'Mac'}. Your chat history stays: it is shared with your other accounts.`, ok: 'Remove' }) : true;
+          const ok = typeof askBox === 'function' ? await askBox({ title: t('accounts.remove.title', { name: a.label }), text: t(window.__platform === 'win32' ? 'accounts.remove.text.win' : 'accounts.remove.text.mac'), ok: t('accounts.remove.ok') }) : true;
           if (ok) act({ type: 'remove', id });
         }
       };

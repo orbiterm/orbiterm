@@ -36,8 +36,8 @@ window.Inbox = (() => {
   const STAR = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 .8l1.55 3.4 3.7.4-2.77 2.5.78 3.65L6 8.9 2.74 10.75l.78-3.65L.75 4.6l3.7-.4z"/></svg>';
   const CHECK = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.3l2.3 2.2 4.7-5"/></svg>';
   const WARM = '255, 176, 87'; // a stack, the goal, someone whose level isn't known
-  const FILTERS = [['all', 'All'], ['news', 'News'], ['badges', 'Badges'], ['friends', 'Friends']];
-  const NONE = { news: 'No news yet', badges: 'No badges in the last 60 days', friends: 'Nothing from friends yet' };
+  const FILTERS = [['all', 'inbox.filter.all'], ['news', 'inbox.filter.news'], ['badges', 'inbox.filter.badges'], ['friends', 'inbox.filter.friends']];
+  const noneText = (f) => (I18N.has(`inbox.none.${f}`) ? t(`inbox.none.${f}`) : '');
 
   // ---------- what's kept here ----------
   const levels = () => read('nf.levels', []);
@@ -78,45 +78,40 @@ window.Inbox = (() => {
   const daysAgo = (t) => Math.round((dayStart(Date.now()) - dayStart(t)) / DAY);
   const section = (t) => {
     const n = daysAgo(t);
-    return n <= 0 ? 'Today' : n === 1 ? 'Yesterday' : n < 7 ? 'This week' : 'Earlier';
+    return n <= 0 ? 'today' : n === 1 ? 'yesterday' : n < 7 ? 'week' : 'earlier';
   };
-  const hm = (t) => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const hm = (ts) => I18N.fmtDate(new Date(ts), { hour: '2-digit', minute: '2-digit' });
   // A row's: 12m, 3h today; the clock yesterday; the weekday this week; the date before.
-  function rowTime(t) {
-    if (!t) return '';
-    const n = daysAgo(t), s = Math.max(0, (Date.now() - t) / 1000);
-    if (n <= 0) return s < 60 ? 'now' : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h`;
-    if (n === 1) return hm(t);
-    if (n < 7) return new Date(t).toLocaleDateString('en-GB', { weekday: 'short' });
-    return new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  function rowTime(ts) {
+    if (!ts) return '';
+    const n = daysAgo(ts), s = Math.max(0, (Date.now() - ts) / 1000);
+    if (n <= 0) return s < 60 ? t('inbox.time.now') : s < 3600 ? t('inbox.time.m', { n: Math.floor(s / 60) }) : t('inbox.time.h', { n: Math.floor(s / 3600) });
+    if (n === 1) return hm(ts);
+    if (n < 7) return I18N.fmtDate(new Date(ts), { weekday: 'short' });
+    return I18N.fmtDate(new Date(ts), { day: 'numeric', month: 'short' });
   }
   // A sheet's: Today, 12:08 · Wednesday 11 November, 14:02.
-  const fullTime = (t) => {
-    const n = daysAgo(t);
-    return `${n <= 0 ? 'Today' : n === 1 ? 'Yesterday' : new Date(t).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}, ${hm(t)}`;
+  const fullTime = (ts) => {
+    const n = daysAgo(ts);
+    return `${n <= 0 ? t('common.time.today') : n === 1 ? t('common.time.yesterday') : I18N.fmtDate(new Date(ts), { weekday: 'long', day: 'numeric', month: 'long' })}, ${hm(ts)}`;
   };
-  function ago(t) {
-    const s = Math.max(0, (Date.now() - t) / 1000);
-    const u = (n, w) => `${n} ${w}${n === 1 ? '' : 's'} ago`;
-    return s < 60 ? 'just now' : s < 3600 ? u(Math.floor(s / 60), 'minute') : s < 86400 ? u(Math.floor(s / 3600), 'hour') : u(Math.max(1, daysAgo(t)), 'day');
-  }
-  const agoShort = (t) => {
-    const s = Math.max(0, (Date.now() - t) / 1000);
-    return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : fullTime(t);
-  };
+  const ago = (ts) => I18N.fmtRelative(new Date(ts));
+  const agoShort = (ts) => (Date.now() - ts < 86400e3 ? I18N.fmtRelative(new Date(ts)) : fullTime(ts));
 
   // ---------- the pieces ----------
-  const num = (n) => Number(n || 0).toLocaleString('en-US');
+  const num = (n) => I18N.fmtNumber(Number(n || 0));
   const rankOf = (level) => (window.Xp ? Xp.rank(level || 1) : { name: '', color: WARM, from: 1 });
   const nextRank = (level) => (window.Xp ? Xp.RANKS.find((r) => r.from > level) : null);
   // Each rank's colour said in words (xp.js RANKS).
-  const RANK_WORD = { 'Academy Student': 'sand', Genin: 'light orange', Chunin: 'orange', Jonin: 'amber', ANBU: 'red-orange', Sannin: 'red', Kage: 'white-gold' };
+  // By the rank's id (xp.js), not its name: the name is in the app's language.
+  const RANK_WORD = ['academy', 'genin', 'chunin', 'jonin', 'anbu', 'sannin', 'kage'];
+  const rankWord = (r) => (r && RANK_WORD.includes(r.id) ? t(`inbox.rankColor.${r.id}`) : '');
   const rankChanged = (l) => rankOf(l.level).name !== rankOf(l.from || l.level - 1).name;
   const Art = () => window.BadgeArt;
   // A badge's colour is its metal (bronze, silver, gold, diamond, legend), or a one-off's own: fixed, as the art is.
   const metal = (id, tier) => (Art() ? Art().glow(id, tier)[0] : WARM);
   const art = (id, tier, size) => (Art() ? Art().svg(id, tier, size) : '');
-  const badgeName = (b) => (Art() ? Art().name(b.id) : '') || b.name || 'a badge';
+  const badgeName = (b) => (Art() ? Art().name(b.id) : '') || b.name || t('inbox.badge.fallback');
   const tierName = (b) => (Art() ? Art().tierName(b.id, b.tier, b.tiered ?? b.tiers) : '');
   const rare = (r) => r != null && r <= 5; // stricter than Xbox's and Steam's 10%: with rarity per tier, 9% made it common
   // A release's line: its topic (before the ":") and the rest.
@@ -124,12 +119,12 @@ window.Inbox = (() => {
     const m = /^([^:]{1,40}):\s+([\s\S]*)$/.exec(String(text || ''));
     return m ? { topic: m[1], rest: m[2] } : { topic: '', rest: String(text || '') };
   }
-  const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+  const cap = (s) => (s ? s[0].toLocaleUpperCase(I18N.locale) + s.slice(1) : s);
   const shortVer = (v) => String(v || '').replace(/^v/i, '').split('.').slice(0, 2).join('.');
-  const names = (list) => (list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`);
+  const names = (list) => (list.length < 2 ? list.join('') : new Intl.ListFormat(I18N.locale, { style: 'long', type: 'conjunction' }).format(list));
 
   // What a tier takes comes from the API (`ladder`: only the tiers you hold): the app never lists the rest.
-  const amount = (n, unit) => (unit === 'h' ? `${num(n)}h` : `${num(n)} ${unit}${n === 1 ? '' : 's'}`);
+  const amount = (n, unit) => (I18N.has(`inbox.unit.${unit}_other`) ? t(`inbox.unit.${unit}`, { count: n, n: num(n) }) : `${num(n)} ${unit}`);
 
   // Who a friend's moment is about: what's known of them (their picture, level, presence), else the line's name.
   function who(w) {
@@ -256,29 +251,34 @@ window.Inbox = (() => {
       case 'badge': {
         const b = l.badge || {};
         const tn = tierName(b);
-        return `${n} earned ${badgeName(b)}${tn ? ` · ${tn}` : ''}`;
+        return t('inbox.friend.badge', { name: n, badge: `${badgeName(b)}${tn ? ` · ${tn}` : ''}` });
       }
-      case 'fire': return l.tier === 2 ? `${n} has the hottest flame` : `${n} is on fire`;
-      case 'top': return l.mine ? 'You took #1 this week' : `${n} took #1 this week`;
-      case 'accepted': return `${n} accepted your friend request`;
+      case 'fire': return t(l.tier === 2 ? 'inbox.friend.fire.hottest' : 'inbox.friend.fire.on', { name: n });
+      case 'top': return l.mine ? t('inbox.friend.top.mine') : t('inbox.friend.top', { name: n });
+      case 'accepted': return t('inbox.friend.accepted', { name: n });
     }
     return '';
+  }
+  // What a badge's own line says about how it's earned (empty when the API gave none).
+  function badgeHow(it) {
+    const b = it.line.badge || {};
+    const mine = window.Badges?.mine()?.badges?.find((x) => x.id === b.id);
+    return (mine && mine.how) || '';
   }
   function friendPrev(it) {
     const l = it.line;
     switch (it.what) {
       case 'badge': {
         const b = l.badge || {};
-        const mine = window.Badges?.mine()?.badges?.find((x) => x.id === b.id);
-        return (mine && mine.how) || (b.rare != null ? `${pct(b.rare)}% of players have it` : '');
+        return badgeHow(it) || (b.rare != null ? t('inbox.friend.badge.pct', { pct: pct(b.rare) }) : '');
       }
       case 'fire': {
-        if (l.tier === 2) return '5 days on fire this week';
+        if (l.tier === 2) return t('inbox.friend.fire.week');
         const x = who(l.who).xp, s = x && (x.today || x.last24);
-        return s && window.Xp ? `${Xp.dur(s)} at work ${x.today ? 'today' : 'in the last 24 hours'}` : 'Among the day\'s hottest';
+        return s && window.Xp ? t(x.today ? 'inbox.friend.fire.today' : 'inbox.friend.fire.last24', { dur: Xp.dur(s) }) : t('inbox.friend.fire.among');
       }
-      case 'top': return "First on this week's leaderboard";
-      case 'accepted': return 'You can message each other now';
+      case 'top': return t('inbox.friend.top.prev');
+      case 'accepted': return t('inbox.friend.accepted.prev');
     }
     return '';
   }
@@ -298,24 +298,24 @@ window.Inbox = (() => {
   function stackTitle(it) {
     // People are counted by id: two friends can share a name (only name + tag is unique).
     const ppl = stackPeople(it);
-    if (it.of === 'badge') return ppl.length > 1 ? `${ppl.length} friends earned badges` : `${ppl[0].name} earned ${it.kids.length} badges`;
-    return daysAgo(it.at) <= 0 ? `${ppl.length} people are on fire today` : `${ppl.length} people were on fire`;
+    if (it.of === 'badge') return ppl.length > 1 ? t('inbox.stack.badges.many', { count: ppl.length }) : t('inbox.stack.badges.one', { name: ppl[0].name, count: it.kids.length });
+    return t(daysAgo(it.at) <= 0 ? 'inbox.stack.fire.today' : 'inbox.stack.fire.past', { count: ppl.length });
   }
   function titleOf(it) {
     switch (it.kind) {
-      case 'release': return `Orbiterm ${it.rel.version} is here`;
-      case 'update': return `Orbiterm ${it.rel.version} is ready`;
-      case 'dev': return it.note.title || 'From the developer';
+      case 'release': return t('inbox.release.here', { version: it.rel.version });
+      case 'update': return t('inbox.release.ready', { version: it.rel.version });
+      case 'dev': return it.note.title || t('inbox.dev.from');
       case 'badge': {
         const tn = tierName(it.b);
-        return `You earned ${badgeName(it.b)}${tn ? ` · ${tn}` : ''}`;
+        return t('inbox.badge.earned', { badge: `${badgeName(it.b)}${tn ? ` · ${tn}` : ''}` });
       }
-      case 'level': return rankChanged(it.lv) ? `Level ${it.lv.level} · you're ${rankOf(it.lv.level).name} now` : `Level ${it.lv.level}`;
-      case 'week': return 'Your week is final';
+      case 'level': return rankChanged(it.lv) ? t('inbox.level.rankUp', { level: it.lv.level, rank: rankOf(it.lv.level).name }) : t('inbox.level.title', { n: it.lv.level });
+      case 'week': return t('inbox.week.final');
       case 'friend': return friendTitle(it);
       case 'stack': return stackTitle(it);
-      case 'goal': return 'Weekly goal reached together';
-      case 'noteInvite': return `${who(it.inv.owner).name} shared “${it.inv.title || 'a note'}” with you`;
+      case 'goal': return t('inbox.goal.title');
+      case 'noteInvite': return t('inbox.noteInvite.title', { name: who(it.inv.owner).name, title: it.inv.title || t('inbox.noteInvite.fallback') });
     }
     return '';
   }
@@ -325,18 +325,18 @@ window.Inbox = (() => {
         const { top } = arranged(it.rel);
         return top.map((l) => parts(l.text).topic || (window.WhatsNew ? WhatsNew.short(l.text) : l.text)).slice(0, 3).join(' · ');
       }
-      case 'update': return 'Restart to update · your chats keep running';
+      case 'update': return t('inbox.release.restart');
       case 'dev': return String(it.note.body || '').split(/\n\s*\n/)[0];
-      case 'badge': return it.b.rare != null ? `${rare(it.b.rare) ? 'Rare · ' : ''}${pct(it.b.rare)}% of players have it` : it.b.how || '';
+      case 'badge': return it.b.rare != null ? t(rare(it.b.rare) ? 'inbox.badge.prev.rare' : 'inbox.badge.prev', { pct: pct(it.b.rare) }) : it.b.how || '';
       case 'level': {
         const nx = nextRank(it.lv.level);
-        return nx ? `Next rank: ${nx.name} at level ${nx.from}` : `${rankOf(it.lv.level).name}, the top rank`;
+        return nx ? t('inbox.level.next', { rank: nx.name, level: nx.from }) : t('inbox.level.top', { rank: rankOf(it.lv.level).name });
       }
-      case 'week': return `#${num(it.w.place)} of ${num(it.w.total)} ${wkWord(it.w.week)} · your card is ready`;
+      case 'week': return t('inbox.week.prev', { place: num(it.w.place), total: num(it.w.total), when: wkWord(it.w.week) });
       case 'friend': return friendPrev(it);
       case 'stack': return stackNames(it);
-      case 'goal': return `Everyone together did ${num(it.line.hours)}h this week`;
-      case 'noteInvite': return guest() ? 'Sign in to open it' : 'You can write it together · Accept or decline';
+      case 'goal': return t('inbox.goal.prev', { hours: num(it.line.hours) });
+      case 'noteInvite': return guest() ? t('inbox.noteInvite.signIn.prev') : t('inbox.noteInvite.prev');
     }
     return '';
   }
@@ -368,15 +368,15 @@ window.Inbox = (() => {
   function rowHTML(it, { d = 0, enter = false, kid = false, extra = '' } = {}) {
     const title = titleOf(it), prev = prevOf(it);
     const voted = it.kind === 'release' && arranged(it.rel).top.some((l) => l.voted);
-    const label = `${it.unread ? 'Unread. ' : ''}${title}. ${prev}${it.at ? `. ${fullTime(it.at)}` : ''}`;
+    const label = `${it.unread ? `${t('inbox.unread')}. ` : ''}${title}. ${prev}${it.at ? `. ${fullTime(it.at)}` : ''}`;
     return `<button type="button" class="nf-row${it.unread ? ' unread' : ''}${enter ? ' enter' : ''}" data-id="${esc(it.id)}" style="--nf-k:${kOf(it)};--d:${d}" aria-current="false"${extra} aria-label="${esc(label)}">` +
       `<span class="nf-dot" aria-hidden="true"></span>${icon(it, kid)}<span class="nf-main"><span class="nf-head"><span class="nf-title">${esc(title)}</span>` +
       `<time class="nf-time">${rowTime(it.at)}</time></span><span class="nf-prev">${esc(prev)}</span>` +
-      `${voted ? `<span class="nf-chip">${STAR}You voted for this</span>` : ''}</span></button>`;
+      `${voted ? `<span class="nf-chip">${STAR}${esc(t('inbox.voted'))}</span>` : ''}</span></button>`;
   }
   // A stack: closed, one card with two plates peeking under it; open, a header line and its rows (inert while closed).
   const stackHead = (it) =>
-    `<div class="nf-gh"><button type="button" class="nf-gh-t" data-id="${esc(it.id)}" aria-current="false">${esc(titleOf(it))}</button><button type="button" class="nf-less" data-less aria-expanded="true">Show less</button></div>`;
+    `<div class="nf-gh"><button type="button" class="nf-gh-t" data-id="${esc(it.id)}" aria-current="false">${esc(titleOf(it))}</button><button type="button" class="nf-less" data-less aria-expanded="true">${esc(t('inbox.stack.less'))}</button></div>`;
   const stackRow = (it, d = 0, enter = false) => rowHTML(it, { d, enter, extra: ' aria-expanded="false"' });
   function stackHTML(it, d, enter) {
     const open = st.open.has(it.id);
@@ -395,10 +395,10 @@ window.Inbox = (() => {
     const r = it.rel, upd = it.kind === 'update';
     const { top, more } = arranged(r, upd);
     const n = top.length + more.length;
-    const tiles = top.length ? top : [{ text: 'fixes and improvements' }];
+    const tiles = top.length ? top : [{ text: t('inbox.release.fixes') }];
     const tile = (l, i) => {
       const p = parts(l.text);
-      return `<div class="nf-tile${l.voted ? ' voted' : ''}" style="--d:${i}">${l.voted ? `<span class="nf-voted">${STAR}YOU VOTED FOR THIS</span>` : ''}` +
+      return `<div class="nf-tile${l.voted ? ' voted' : ''}" style="--d:${i}">${l.voted ? `<span class="nf-voted">${STAR}${esc(t('inbox.votedCaps'))}</span>` : ''}` +
         `${p.topic ? `<b>${esc(p.topic)}</b>` : ''}<p>${C.richText(cap(p.rest))}</p></div>`;
     };
     const li = (l) => {
@@ -407,22 +407,22 @@ window.Inbox = (() => {
     };
     const S = C.S() || {};
     const busy = upd && !!S.updating;
-    return eyebrow(it, upd ? 'App update · ready to install' : `App update${r.build ? ` · build ${r.build}` : ''}`) +
+    return eyebrow(it, upd ? t('inbox.release.eyebrow.update') : r.build ? t('inbox.release.eyebrow.build', { build: r.build }) : t('inbox.release.eyebrow')) +
       `<div class="nf-ver-of">Orbiterm</div><h2 class="nf-ver">${esc(r.version)}</h2>` +
-      `<div class="nf-ver-sub">${upd ? '<span class="nf-pill">Not installed yet</span><span>Restart to update · your chats keep running</span>'
-        : `<span class="nf-pill">${CHECK}Installed</span><span>Came out ${ago(it.at)} · ${n} change${n === 1 ? '' : 's'}</span>`}</div>` +
-      `<div class="nf-h">Highlights</div><div class="nf-tiles">${tiles.map(tile).join('')}</div>` +
-      (more.length ? `<div class="nf-h">Also in ${esc(r.version)}</div><ul class="nf-rest">${more.map(li).join('')}</ul>` : '') +
-      `<div class="nf-actions">${upd ? `<button class="nf-btn primary" type="button" data-act="update"${busy ? ' disabled' : ''}>${busy ? 'Updating…' : 'Update now'}</button>` : ''}` +
-      `${window.Roadmap ? button('glass', 'roadmap', 'Vote for what comes next ›') : ''}</div>`;
+      `<div class="nf-ver-sub">${upd ? `<span class="nf-pill">${esc(t('inbox.release.notInstalled'))}</span><span>${esc(t('inbox.release.restart'))}</span>`
+        : `<span class="nf-pill">${CHECK}${esc(t('inbox.release.installed'))}</span><span>${esc(t('inbox.release.came', { ago: ago(it.at), count: n }))}</span>`}</div>` +
+      `<div class="nf-h">${esc(t('inbox.release.highlights'))}</div><div class="nf-tiles">${tiles.map(tile).join('')}</div>` +
+      (more.length ? `<div class="nf-h">${esc(t('inbox.release.also', { version: r.version }))}</div><ul class="nf-rest">${more.map(li).join('')}</ul>` : '') +
+      `<div class="nf-actions">${upd ? `<button class="nf-btn primary" type="button" data-act="update"${busy ? ' disabled' : ''}>${esc(busy ? t('inbox.release.updating') : t('inbox.release.updateNow'))}</button>` : ''}` +
+      `${window.Roadmap ? button('glass', 'roadmap', t('inbox.release.vote')) : ''}</div>`;
   }
 
   function devSheet(it) {
-    const n = it.note;
-    return eyebrow(it, 'From the developer') +
-      '<div class="nf-from"><span class="nf-ic nf-ic-dev"><img src="logo.png" alt=""></span><span><b>Atalay</b><small>Makes Orbiterm</small></span></div>' +
-      `<h2 class="nf-note-title">${C.richText(n.title || '')}</h2>${n.body ? `<div class="nf-note-text">${C.richText(n.body)}</div>` : ''}` +
-      `<div class="nf-actions">${button('glass', 'feedback', 'Reply with feedback')}</div>`;
+    const x = it.note;
+    return eyebrow(it, t('inbox.dev.from')) +
+      `<div class="nf-from"><span class="nf-ic nf-ic-dev"><img src="logo.png" alt=""></span><span><b>Atalay</b><small>${esc(t('inbox.dev.role'))}</small></span></div>` +
+      `<h2 class="nf-note-title">${C.richText(x.title || '')}</h2>${x.body ? `<div class="nf-note-text">${C.richText(x.body)}</div>` : ''}` +
+      `<div class="nf-actions">${button('glass', 'feedback', t('inbox.dev.feedback'))}</div>`;
   }
 
   function badgeSheet(it) {
@@ -440,7 +440,7 @@ window.Inbox = (() => {
       return amount(v, u.replace(/s$/, ''));
     };
     const track = tiered && !b.id.startsWith('service-') && n > 0
-      ? `<div class="nf-h">Your tiers</div><div class="nf-track" style="--n:${n}">` +
+      ? `<div class="nf-h">${esc(t('inbox.badge.tiers'))}</div><div class="nf-track" style="--n:${n}">` +
         Array.from({ length: n }, (_, i) => {
           const name = !Art() ? '' : key === 'season' ? Art().metalName(i + 1) : Art().tierName(b.id, i + 1, true);
           const need = thr(i);
@@ -450,17 +450,17 @@ window.Inbox = (() => {
     // The next tier of a badge you hold is never shown; at the top, just that.
     let next = '';
     if (tiered && top && !b.id.startsWith('service-')) {
-      next = '<div class="nf-next">Top tier for now</div>';
+      next = `<div class="nf-next">${esc(t('inbox.badge.topTier'))}</div>`;
     }
     const shown = window.Badges?.mine()?.featured === b.id;
-    return eyebrow(it, 'Badge earned') +
+    return eyebrow(it, t('inbox.badge.eyebrow')) +
       `<div class="nf-hero"><canvas aria-hidden="true"></canvas>${art(b.id, b.tier, 160).replace('alt=""', `alt="${esc(badgeName(b))}${tn ? `, ${esc(tn)}` : ''}"`)}</div>` +
       `<h2 class="nf-big">${esc(badgeName(b))}${tn ? ` · <span>${esc(tn)}</span>` : ''}</h2>` +
-      `<div class="nf-line">${rare(b.rare) ? `<span class="nf-pill">${STAR}Rare</span>` : ''}<span>${b.rare != null ? `${pct(b.rare)}% of players have it · ` : ''}${esc(b.how || '')}</span></div>` +
+      `<div class="nf-line">${rare(b.rare) ? `<span class="nf-pill">${STAR}${esc(t('inbox.badge.rare'))}</span>` : ''}<span>${b.rare != null ? `${esc(t('inbox.badge.prev', { pct: pct(b.rare) }))} · ` : ''}${esc(b.how || '')}</span></div>` +
       track + next +
-      `<div class="nf-actions"><button class="nf-btn primary" type="button" data-act="feature" data-badge="${esc(b.id)}"${shown ? ' disabled' : ''}>${shown ? 'Shown beside your name' : 'Show beside my name'}</button>` +
-      `${button('glass', 'inventory', 'All my badges')}` +
-      `${button('glass', 'replay', '↻ Replay animation', ` data-badge="${esc(b.id)}" data-tier="${esc(b.tier)}" aria-label="Replay animation"`)}</div>`;
+      `<div class="nf-actions"><button class="nf-btn primary" type="button" data-act="feature" data-badge="${esc(b.id)}"${shown ? ' disabled' : ''}>${esc(shown ? t('inbox.badge.shown') : t('inbox.badge.show'))}</button>` +
+      `${button('glass', 'inventory', t('inbox.badge.all'))}` +
+      `${button('glass', 'replay', `↻ ${t('inbox.badge.replay')}`, ` data-badge="${esc(b.id)}" data-tier="${esc(b.tier)}" aria-label="${esc(t('inbox.badge.replay'))}"`)}</div>`;
   }
 
   function levelSheet(it) {
@@ -468,24 +468,24 @@ window.Inbox = (() => {
     const x = (C.S() || {}).xp;
     const left = nx ? nx.from - l.level : 0;
     const line = rankChanged(l)
-      ? `A new rank: your name shows in ${esc(r.name)} ${RANK_WORD[r.name] || ''} to your friends and on the leaderboard.`
-      : nx ? `${left} more level${left === 1 ? '' : 's'} to ${esc(nx.name)}.` : `${esc(r.name)} is the top rank.`;
+      ? esc(t('inbox.level.newRank', { rank: r.name, color: rankWord(r) }))
+      : nx ? esc(t('inbox.level.more', { count: left, rank: nx.name })) : esc(t('inbox.level.isTop', { rank: r.name }));
     const box = x
       ? x.to
-        ? `<div class="nf-next">Level ${x.level + 1} at <b>${num(x.to)} XP</b>. You have ${num(x.xp)}.<div class="nf-bar-xp" style="--m:${rankOf(x.level).color}"><i style="width:${(window.Xp ? Xp.pct(x) : 0).toFixed(0)}%"></i></div></div>`
-        : `<div class="nf-next">Level ${x.level}, the top level. <b>${num(x.xp)} XP</b> in all.</div>`
+        ? `<div class="nf-next">${I18N.html('inbox.level.atXp', { level: x.level + 1, to: num(x.to), xp: num(x.xp) })}<div class="nf-bar-xp" style="--m:${rankOf(x.level).color}"><i style="width:${(window.Xp ? Xp.pct(x) : 0).toFixed(0)}%"></i></div></div>`
+        : `<div class="nf-next">${I18N.html('inbox.level.topLevel', { level: x.level, xp: num(x.xp) })}</div>`
       : '';
-    return eyebrow(it, 'Level up') +
-      `<div class="nf-hero"><canvas aria-hidden="true"></canvas><div class="nf-emblem" role="img" aria-label="Level ${l.level}">${l.level}</div></div>` +
-      `<h2 class="nf-big">Level ${l.level} · <span>${esc(r.name)}</span></h2><div class="nf-line"><span>${line}</span></div>` + box +
-      `<div class="nf-actions">${button('glass', 'board', 'See the leaderboard')}</div>`;
+    return eyebrow(it, t('inbox.level.eyebrow')) +
+      `<div class="nf-hero"><canvas aria-hidden="true"></canvas><div class="nf-emblem" role="img" aria-label="${esc(t('inbox.level.title', { n: l.level }))}">${l.level}</div></div>` +
+      `<h2 class="nf-big">${esc(t('inbox.level.title', { n: l.level }))} · <span>${esc(r.name)}</span></h2><div class="nf-line"><span>${line}</span></div>` + box +
+      `<div class="nf-actions">${button('glass', 'board', t('inbox.board'))}</div>`;
   }
 
   // A friend's card: their picture, name#tag, and how they are now in their rank's colour.
   function personCard(p) {
     const on = p.presence && p.presence !== 'offline' && p.presence !== 'invisible';
     const word = on && window.Social ? cap(Social.PRESENCE[p.presence]?.label || '') : '';
-    const lvl = p.level ? `Level ${p.level} · ${p.rank}` : '';
+    const lvl = p.level ? t('inbox.person.level', { level: p.level, rank: p.rank }) : '';
     return `<div class="nf-person"><span class="nf-av" style="--rc:${p.rc}">${p.avatar ? `<img alt="" src="${esc(p.avatar)}">` : esc(p.name.charAt(0).toUpperCase())}${p.presence === 'online' ? '<i class="nf-pres"></i>' : ''}</span>` +
       `<div><b>${esc(p.name)}${p.tag != null ? `<i>#${String(p.tag).padStart(4, '0')}</i>` : ''}</b>${word || lvl ? `<small style="--rc:${p.rc}">${esc([word, lvl].filter(Boolean).join(' · '))}</small>` : ''}</div></div>`;
   }
@@ -497,9 +497,9 @@ window.Inbox = (() => {
       const b = l.badge, tn = tierName(b);
       m = metal(b.id, b.tier);
       pic = art(b.id, b.tier, 56);
-      text = `<b>${esc(p.name)}</b> earned <span>${esc(badgeName(b))}${tn ? ` · ${esc(tn)}` : ''}</span>`;
-      const how = friendPrev(it);
-      small = [how && !/% of players/.test(how) ? how : '', b.rare != null ? `${rare(b.rare) ? 'rare, ' : ''}${pct(b.rare)}% have it` : ''].filter(Boolean).join(' · ');
+      text = `<b>${esc(p.name)}</b> ${esc(t('inbox.moment.earned'))} <span>${esc(badgeName(b))}${tn ? ` · ${esc(tn)}` : ''}</span>`;
+      const how = badgeHow(it);
+      small = [how, b.rare != null ? t(rare(b.rare) ? 'inbox.moment.pct.rare' : 'inbox.moment.pct', { pct: pct(b.rare) }) : ''].filter(Boolean).join(' · ');
     } else {
       pic = `<span class="nf-glyph" aria-hidden="true">${it.what === 'fire' ? '🔥' : it.what === 'top' ? '🏆' : '🤝'}</span>`;
       text = `<b>${esc(titleOf(it))}</b>`;
@@ -507,55 +507,54 @@ window.Inbox = (() => {
     }
     const when = `<span class="nf-when">${esc(agoShort(it.at))}</span>`;
     return `<div class="nf-moment" style="--d:${i};--m:${m}">${pic}<div><p>${text}</p><small>${small ? `${esc(small)} · ` : ''}${when}</small></div>` +
-      (say && p.friend ? `<button class="nf-btn nf-say" type="button" data-act="chat" data-who="${esc(p.id)}" aria-label="Message ${esc(p.name)}">Message</button>` : '') + '</div>';
+      (say && p.friend ? `<button class="nf-btn nf-say" type="button" data-act="chat" data-who="${esc(p.id)}" aria-label="${esc(t('inbox.message.to', { name: p.name }))}">${esc(t('inbox.message'))}</button>` : '') + '</div>';
   }
   function friendSheet(it) {
     const p = who(it.line.who);
-    return eyebrow(it, 'Friends') + personCard(p) + `<div class="nf-moments">${moment(it, 0, false)}</div>` +
-      (p.friend ? `<div class="nf-actions">${button('glass', 'chat', `Message ${p.name}`, ` data-who="${esc(p.id)}"`)}</div>` : '');
+    return eyebrow(it, t('inbox.filter.friends')) + personCard(p) + `<div class="nf-moments">${moment(it, 0, false)}</div>` +
+      (p.friend ? `<div class="nf-actions">${button('glass', 'chat', t('inbox.message.to', { name: p.name }), ` data-who="${esc(p.id)}"`)}</div>` : '');
   }
   function stackSheet(it) {
-    return eyebrow(it, 'Friends') + `<h2 class="nf-note-title nf-top">${esc(titleOf(it))}</h2>` +
+    return eyebrow(it, t('inbox.filter.friends')) + `<h2 class="nf-note-title nf-top">${esc(titleOf(it))}</h2>` +
       `<div class="nf-moments">${it.kids.map((k, i) => moment(k, i, true)).join('')}</div>`;
   }
   // Last week's card (share-card.js): the picture and its three buttons, side by side.
   function weekSheet(it) {
     const w = it.w;
-    return eyebrow(it, 'Your week · final') +
+    return eyebrow(it, t('inbox.week.eyebrow')) +
       `<div class="nf-wk"><div class="nf-wk-card wait" data-pre><img alt="" data-img></div><div>` +
-      `<h2 class="nf-big">#${num(w.place)} <span>of ${num(w.total)}</span></h2>` +
+      `<h2 class="nf-big">#${num(w.place)} <span>${esc(t('inbox.week.of', { total: num(w.total) }))}</span></h2>` +
       `<div class="nf-line"><span>${esc(wkWord(w.week, true))} · ${esc(weekRange(w.week))}</span></div>` +
-      `<p class="nf-wk-why"><b>${esc(window.Xp ? Xp.dur(w.seconds) : '')}</b> coded that week. Your card is ready.</p>` +
-      `${window.ShareCard ? ShareCard.actsHTML() : ''}<p class="nf-wk-note">It stays here. Share it whenever you like.</p></div></div>`;
+      `<p class="nf-wk-why">${I18N.html('inbox.week.coded', { dur: window.Xp ? Xp.dur(w.seconds) : '' })}</p>` +
+      `${window.ShareCard ? ShareCard.actsHTML() : ''}<p class="nf-wk-note">${esc(t('inbox.week.note'))}</p></div></div>`;
   }
   // The row stays 8 weeks: "last week" only while it is, then "the week of 9 Nov" (`cap`: capitalised).
   const wkWord = (start, cap) => {
     const age = Date.now() - Date.parse(`${start}T00:00:00Z`);
     const d = new Date(`${start}T00:00:00Z`);
-    const w = age < 14 * DAY ? 'last week' : `the week of ${d.getUTCDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]}`;
-    return cap ? w[0].toUpperCase() + w.slice(1) : w;
+    const w = age < 14 * DAY ? t('inbox.week.last') : t('inbox.week.ofDate', { date: I18N.fmtDate(d, { day: 'numeric', month: 'short', timeZone: 'UTC' }) });
+    return cap ? w.charAt(0).toLocaleUpperCase(I18N.locale) + w.slice(1) : w;
   };
   const weekRange = (start) => {
-    const M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const a = new Date(`${start}T00:00:00Z`), b = new Date(a.getTime() + 6 * DAY);
-    return a.getUTCMonth() === b.getUTCMonth() ? `${a.getUTCDate()}–${b.getUTCDate()} ${M[b.getUTCMonth()]}` : `${a.getUTCDate()} ${M[a.getUTCMonth()]} – ${b.getUTCDate()} ${M[b.getUTCMonth()]}`;
+    return new Intl.DateTimeFormat(I18N.locale, { day: 'numeric', month: 'short', timeZone: 'UTC' }).formatRange(a, b);
   };
   function goalSheet(it) {
     const h = num(it.line.hours);
-    return eyebrow(it, 'Friends') + `<h2 class="nf-note-title nf-top">${esc(titleOf(it))}</h2>` +
-      `<div class="nf-next" style="margin-top:1.25rem"><b>${h}h</b> of the ${h}h goal, Monday to Sunday.<div class="nf-bar-xp" style="--m:var(--accent-rgb)"><i style="width:100%"></i></div></div>` +
-      `<div class="nf-actions">${button('glass', 'board', 'See the leaderboard')}</div>`;
+    return eyebrow(it, t('inbox.filter.friends')) + `<h2 class="nf-note-title nf-top">${esc(titleOf(it))}</h2>` +
+      `<div class="nf-next" style="margin-top:1.25rem">${I18N.html('inbox.goal.line', { h })}<div class="nf-bar-xp" style="--m:var(--accent-rgb)"><i style="width:100%"></i></div></div>` +
+      `<div class="nf-actions">${button('glass', 'board', t('inbox.board'))}</div>`;
   }
   // No account on this computer (only a hacker name): a shared note's invite waits, and opening it asks for the sign-in.
   const guest = () => window.Account?.state?.()?.signedIn === false;
   // A shared note's invite: who shared it, who else is in it, and the two answers.
   function noteInviteSheet(it) {
-    const n = it.inv, people = (n.members || []).filter((m) => !m.owner).map((m) => `${m.name}${m.invited ? ' (invited)' : ''}`);
-    return eyebrow(it, 'Shared note') + `<h2 class="nf-note-title nf-top">${esc(n.title || 'A note')}</h2>` +
-      `<p class="nf-note-body">${esc(who(n.owner).name)} wants to write this note with you. ` +
-      `${people.length ? `Also in it: ${esc(names(people))}. ` : ''}Once you accept it shows in your notes, on every computer you use Orbiterm on.</p>` +
-      '<p class="nf-note-body">It’s saved on Orbiterm’s server, locked, but Orbiterm can read it.</p>' +
-      `<div class="nf-actions">${guest() ? button('glass', 'noteSignIn', 'Sign in to open', ` data-note="${esc(n.id)}"`) : button('glass', 'noteAccept', 'Accept', ` data-note="${esc(n.id)}"`)}${button('glass', 'noteDecline', 'Decline', ` data-note="${esc(n.id)}"`)}</div>`;
+    const n = it.inv, people = (n.members || []).filter((m) => !m.owner).map((m) => (m.invited ? t('inbox.noteInvite.invited', { name: m.name }) : m.name));
+    return eyebrow(it, t('inbox.noteInvite.eyebrow')) + `<h2 class="nf-note-title nf-top">${esc(n.title || t('inbox.noteInvite.untitled'))}</h2>` +
+      `<p class="nf-note-body">${esc(t('inbox.noteInvite.wants', { name: who(n.owner).name }))} ` +
+      `${people.length ? `${esc(t('inbox.noteInvite.also', { names: names(people) }))} ` : ''}${esc(t('inbox.noteInvite.accept'))}</p>` +
+      `<p class="nf-note-body">${esc(t('inbox.noteInvite.stored'))}</p>` +
+      `<div class="nf-actions">${guest() ? button('glass', 'noteSignIn', t('inbox.noteInvite.signIn'), ` data-note="${esc(n.id)}"`) : button('glass', 'noteAccept', t('inbox.noteInvite.acceptBtn'), ` data-note="${esc(n.id)}"`)}${button('glass', 'noteDecline', t('inbox.noteInvite.decline'), ` data-note="${esc(n.id)}"`)}</div>`;
   }
   function sheet(it) {
     switch (it.kind) {
@@ -577,16 +576,16 @@ window.Inbox = (() => {
   const OFF = '<path class="bell" d="M7 18.5h10.5a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.6 9.1 4.75 4.75 0 0 0 7 18.5z"/><path class="bell" d="M4 4l16 16"/>';
   function emptyHTML(offline) {
     const S = C.S() || {};
-    const btn = !offline && window.WhatsNew?.on && S.version ? button('glass', 'whatsnew', `See what's new in ${S.version}`) : '';
+    const btn = !offline && window.WhatsNew?.on && S.version ? button('glass', 'whatsnew', t('inbox.empty.whatsnew', { version: S.version })) : '';
     return `<div class="nf-empty"><div class="nf-orbit" aria-hidden="true"><svg viewBox="0 0 160 112"><defs><radialGradient id="nf-planet" cx="40%" cy="32%" r="70%"><stop offset="0" stop-color="#ffe2b0"/><stop offset=".45" stop-color="#ffa53a"/><stop offset="1" stop-color="#b8420a"/></radialGradient></defs>` +
       '<ellipse class="ring2" cx="80" cy="56" rx="78" ry="30"/><ellipse class="ring" cx="80" cy="56" rx="72" ry="24"/><circle class="planet" cx="80" cy="56" r="22"/><path class="ring front" d="M 8 56 a 72 24 0 0 0 144 0"/>' +
       `<g transform="translate(68 44)">${offline ? OFF : BELL}</g><circle class="nf-ember" r="3.2"/></svg></div>` +
       (offline
-        ? "<h3>Can't reach the server</h3><p>Notifications come back with the connection.</p>"
-        : "<h3>All caught up</h3><p>News from Atalay, app updates, your new badges and your friends' big moments land here.</p>") +
+        ? `<h3>${esc(t('inbox.offline.title'))}</h3><p>${esc(t('inbox.offline.text'))}</p>`
+        : `<h3>${esc(t('inbox.empty.title'))}</h3><p>${esc(t('inbox.empty.text'))}</p>`) +
       `${btn}</div>`;
   }
-  const SKEL = '<div class="nf-skel" aria-busy="true" aria-label="Loading notifications">' +
+  const skel = () => `<div class="nf-skel" aria-busy="true" aria-label="${esc(t('inbox.loading'))}">` +
     '<div class="nf-row" aria-hidden="true"><span class="nf-dot"></span><span class="nf-ic"></span><span class="nf-main"><i></i><i></i></span></div>'.repeat(3) + '</div>';
 
   // ---------- render ----------
@@ -602,9 +601,9 @@ window.Inbox = (() => {
     listHTML = null;
     sheetId = null;
     host.__h = null;
-    host.innerHTML = '<div class="nf-list"><div class="nf-bar"><div class="nf-seg" role="radiogroup" aria-label="Show"></div></div>' +
-      '<button class="nf-fresh" type="button" hidden></button><div class="nf-scroll" role="list" aria-label="Notifications"></div></div>' +
-      '<div class="nf-detail" role="region" aria-label="Notification"></div>';
+    host.innerHTML = `<div class="nf-list"><div class="nf-bar"><div class="nf-seg" role="radiogroup" aria-label="${esc(t('inbox.show'))}"></div></div>` +
+      `<button class="nf-fresh" type="button" hidden></button><div class="nf-scroll" role="list" aria-label="${esc(t('inbox.title'))}"></div></div>` +
+      `<div class="nf-detail" role="region" aria-label="${esc(t('inbox.one'))}"></div>`;
     $('.nf-scroll').addEventListener('scroll', (e) => {
       if (waiting && e.target.scrollTop < 8) {
         waiting = 0;
@@ -628,7 +627,7 @@ window.Inbox = (() => {
     if (segKey !== key) {
       segKey = key;
       seg.innerHTML = '<span class="nf-seg-thumb" aria-hidden="true"></span>' +
-        segs.map(([k, label]) => `<button type="button" role="radio" data-f="${k}" aria-checked="false" tabindex="-1">${label}<i hidden aria-hidden="true"></i><span class="nf-sr" hidden>, new</span></button>`).join('');
+        segs.map(([k, label]) => `<button type="button" role="radio" data-f="${k}" aria-checked="false" tabindex="-1">${esc(t(label))}<i hidden aria-hidden="true"></i><span class="nf-sr" hidden>, ${esc(t('inbox.srNew'))}</span></button>`).join('');
       seg.style.setProperty('--n', segs.length);
     }
     seg.style.setProperty('--i', Math.max(0, segs.findIndex((s) => s[0] === st.filter)));
@@ -648,7 +647,7 @@ window.Inbox = (() => {
     const all = collect();
     const items = flat(all.filter((it) => !it.pinned));
     const k = items.filter((it) => it.unread).length;
-    const meta = view.querySelector('.meta'), mt = items.length ? `${k ? `${k} new` : 'all read'} · ${items.length} in all` : N ? 'all read' : '';
+    const meta = view.querySelector('.meta'), mt = items.length ? t(k ? 'inbox.meta.new' : 'inbox.meta.read', { k, n: items.length }) : N ? t('inbox.meta.allRead') : '';
     if (meta && meta.textContent !== mt) meta.textContent = mt;
     if (isOpen) {
       seen(Date.now());
@@ -664,7 +663,7 @@ window.Inbox = (() => {
       panes();
       filters([]);
       listHTML = null;
-      $('.nf-scroll').innerHTML = SKEL;
+      $('.nf-scroll').innerHTML = skel();
       return clearSheet();
     }
     if (!all.length) return only(emptyHTML(!N && S.reachable === false));
@@ -673,7 +672,7 @@ window.Inbox = (() => {
     const L = all.filter((it) => st.filter === 'all' || it.f === st.filter || it.pinned);
     const scroll = $('.nf-scroll');
     if (!L.length) {
-      const none = `<p class="nf-none">${NONE[st.filter] || ''}</p>`;
+      const none = `<p class="nf-none">${esc(noneText(st.filter))}</p>`;
       if (listHTML !== none) scroll.innerHTML = listHTML = none;
       return clearSheet();
     }
@@ -685,8 +684,8 @@ window.Inbox = (() => {
     for (const it of L) {
       const s = it.pinned ? '' : section(it.at);
       if (s && s !== sec) {
-        const n = s === 'Today' ? flat(L.filter((x) => !x.pinned && section(x.at) === 'Today')).filter((x) => x.unread).length : 0;
-        html += `<h3 class="nf-sec">${s}${n ? `<small>${n} new</small>` : ''}</h3>`;
+        const n = s === 'today' ? flat(L.filter((x) => !x.pinned && section(x.at) === 'today')).filter((x) => x.unread).length : 0;
+        html += `<h3 class="nf-sec">${esc(t(`inbox.sec.${s}`))}${n ? `<small>${esc(t('inbox.newCount', { n }))}</small>` : ''}</h3>`;
         sec = s;
       }
       const enter = entering && d < 10;
@@ -710,10 +709,10 @@ window.Inbox = (() => {
       else if (rows.length) {
         waiting += rows.length;
         const pill = $('.nf-fresh');
-        pill.textContent = `↑ ${waiting} new`;
+        pill.textContent = `↑ ${t('inbox.newCount', { n: waiting })}`;
         pill.hidden = false;
       }
-      if (liveEl) liveEl.textContent = `New notification: ${titleOf(arrived[0])}`;
+      if (liveEl) liveEl.textContent = t('inbox.live', { title: titleOf(arrived[0]) });
     }
     select(st.sel, false);
   }
@@ -741,7 +740,7 @@ window.Inbox = (() => {
     host.querySelectorAll('.nf-row, .nf-gh-t').forEach((r) => r.setAttribute('aria-current', String(r.dataset.id === id)));
     // The update you have now, opened: it stops counting, as Help → What's New does.
     if (it.kind === 'release' && it.current && C.wnUnread()) C.readRelease();
-    const html = `<button class="nf-btn glass nf-back" type="button" data-act="back">‹ Notifications</button><article class="nf-sheet" tabindex="-1">${sheet(it)}</article>`;
+    const html = `<button class="nf-btn glass nf-back" type="button" data-act="back">‹ ${esc(t('inbox.title'))}</button><article class="nf-sheet" tabindex="-1">${sheet(it)}</article>`;
     if (sheetId === id && sheetHTML === html) return;
     const same = sheetId === id;
     const top = pane.scrollTop;
@@ -815,7 +814,7 @@ window.Inbox = (() => {
       case 'chat': return b.dataset.who && Social.openChat(b.dataset.who);
       case 'update':
         b.disabled = true;
-        b.textContent = 'Updating…';
+        b.textContent = t('inbox.release.updating');
         return C.update();
       case 'feature':
         b.disabled = true;

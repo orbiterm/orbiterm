@@ -16,6 +16,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { execFile, spawn } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
+const i18n = require('./i18n');
 const { createLedger, agg: ledgerAgg, addCall: ledgerAdd } = require('./ledger');
 const { createCodexHooks, codexSession } = require('./codexhooks');
 const { createCursorHooks } = require('./cursorhooks');
@@ -295,7 +296,7 @@ function summarize(name, input) {
     case 'Agent': case 'Task': return { label: clip(str(i.description) ?? str(i.subagent_type) ?? 'agent', 70) };
     case 'Skill': return { label: clip(str(i.skill), 50) };
     case 'ToolSearch': return { label: clip(str(i.query), 60) };
-    case 'TodoWrite': return { label: `${Array.isArray(i.todos) ? i.todos.length : 0} todos` };
+    case 'TodoWrite': return { label: i18n.t('engine.label.todos', { count: Array.isArray(i.todos) ? i.todos.length : 0 }) };
     case 'Workflow': {
       const sp = str(i.scriptPath);
       return { label: clip(str(i.name) ?? (sp !== undefined ? baseName(sp) : undefined) ?? 'workflow', 60) };
@@ -348,10 +349,10 @@ function resultMeta(tr) {
 
 // A Codex tool call as a pending tool: its shell command, the files it patches, or what it looks up on the web.
 function codexCall(name, p, at) {
-  if (/patch/.test(name)) return { n: 'Edit', c: 'edit', l: 'apply patch', t: at };
+  if (/patch/.test(name)) return { n: 'Edit', c: 'edit', l: i18n.t('engine.pending.patch'), t: at };
   if (/web_search/.test(name)) {
     const a = (p && p.action) || {};
-    return { n: 'WebSearch', c: 'web', l: clip(a.query || a.url || 'web search', 120), t: at };
+    return { n: 'WebSearch', c: 'web', l: clip(a.query || a.url || i18n.t('engine.pending.webSearch'), 120), t: at };
   }
   const input = typeof p.input === 'string' ? p.input : typeof p.arguments === 'string' ? p.arguments : '';
   // `tools.exec_command({"cmd":"…"})`, or the older shell call's {"command":["bash","-lc","…"]}.
@@ -1109,7 +1110,7 @@ async function parseTail(fp, start, size) {
         }
       }
     } else if (rec.type === 'system' && rec.subtype === 'compact_boundary') {
-      items.push({ k: 'sys', t, x: 'context compacted' });
+      items.push({ k: 'sys', t, x: i18n.t('engine.event.compacted') });
     }
   }
   return items;
@@ -2956,7 +2957,7 @@ class RadarEngine {
     const content = Array.isArray(m.content) ? m.content.filter(isObj) : [];
     if (rec.isApiErrorMessage === true || model === '<synthetic>') {
       const txt = clip(redact(content.map((b) => str(b.text)).filter((x) => x !== undefined).join(' ')), 100);
-      this.emit(this.ev('sys', ts, S, A, { l: txt || 'API error', err: true }), today);
+      this.emit(this.ev('sys', ts, S, A, { l: txt || i18n.t('engine.event.apiError'), err: true }), today);
       // A 429 on the account's usage limit: the terminal window offers to go on with another account, on a click.
       if (!A && rec.error === 'rate_limit') S.limitHitAt = Math.max(S.limitHitAt, ts);
       // A subagent that died on a quota or API error writes nothing more.
@@ -3161,11 +3162,11 @@ class RadarEngine {
     const t = text.trim();
     if (!t) return;
     if (t.startsWith('[Request interrupted')) {
-      this.emit(this.ev('sys', ts, S, null, { l: 'interrupted by user', err: true }), today);
+      this.emit(this.ev('sys', ts, S, null, { l: i18n.t('engine.event.interrupted'), err: true }), today);
       return;
     }
     if (t.startsWith('<task-notification')) {
-      this.emit(this.ev('sys', ts, S, null, { l: 'background task reported back' }), today);
+      this.emit(this.ev('sys', ts, S, null, { l: i18n.t('engine.event.backgroundDone') }), today);
       return;
     }
     if (t.startsWith('<') || t.startsWith('Caveat:')) {
@@ -3247,7 +3248,7 @@ class RadarEngine {
       // Claude just put a summary in place of the running context: the last usage's `ctx` is stale (a 180k/200k bar for
       // a 5k context). It drops to 0, and the next assistant usage writes the summary's size.
       if (!A) S.ctx = 0;
-      this.emit(this.ev('sys', ts, S, null, { l: 'context compacted' }), today);
+      this.emit(this.ev('sys', ts, S, null, { l: i18n.t('engine.event.compacted') }), today);
     } else if (rec.level === 'error' || subtype === 'api_error') {
       this.emit(this.ev('sys', ts, S, null, { l: clip(redact(str(rec.content) ?? subtype), 100), err: true }), today);
     }
@@ -3767,7 +3768,7 @@ class RadarEngine {
     if (O.endedAt > 0) return { status: 'ended', waiting: null };
     if (O.turnOpen != null && (O.waitsForUser || O.agentWaiting)) {
       const p = O.waitsForUser ? O.call && O.call.p : O.agentWaiting;
-      return { status: 'waiting', waiting: `approval: ${p ? p.l : 'a step'}` };
+      return { status: 'waiting', waiting: `approval: ${p ? p.l : i18n.t('engine.pending.step')}` };
     }
     const command = this.otherCommand(O);
     // A recorded Codex turn is authoritative: screen redraws, MCP servers and leftover shells can't restart a finished one,
@@ -3811,7 +3812,7 @@ class RadarEngine {
     const wait = session && this.codexWaits.get(session);
     if (!wait) return null;
     if ((O.commandStarted || 0) > wait.since || (this.codexOutputAt.get(O.id) || 0) > wait.since || (O.turnStart || 0) > wait.since) return null;
-    return clip(redact(wait.command), 120) || 'a step';
+    return clip(redact(wait.command), 120) || i18n.t('engine.pending.step');
   }
 
   // The command it has a shell run, when that's work. Where its records tell its turns (Codex, Antigravity), a shell
@@ -4344,7 +4345,7 @@ class RadarEngine {
           waits = steps.waiting != null && canWait;
         } else call = agyTool(log.plan.calls[log.plan.calls.length - 1], log.plan.ts);
       }
-      if (waits && !waiting) waiting = call || { n: 'Agent', c: 'agent', l: 'a step', t: now };
+      if (waits && !waiting) waiting = call || { n: 'Agent', c: 'agent', l: i18n.t('engine.pending.step'), t: now };
       const asked = O.agentRoles && O.agentRoles.get(id);
       const firstLine = ((asked && asked.prompt) || log.prompt).split(/\r?\n/)[0];
       const desc = [asked && asked.role, title, firstLine, agent].find((x) => x) || 'subagent';

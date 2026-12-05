@@ -1,0 +1,20 @@
+{
+  "saveFailed": "Kısayol kaydedilemedi: {error}",
+  "add": "klasör ekle",
+  "hub.title": "RING",
+  "hub.pick": "klasör seç",
+  "hub.addAll": "klasörlerini ekle",
+  "hint": "{how} · 1–5 tuşları · değiştirmek için klasöre sağ tıkla · esc",
+  "how.win": "Ctrl + orta tık",
+  "how.mac": "4 parmakla tıkla",
+  "slot": "YUVA {n}",
+  "slot.missing": "klasör bulunamadı",
+  "slot.terminal": "burada terminal",
+  "slot.choose": "klasör seç",
+  "for": "{n}. kısayol için",
+  "saved": "{n}. kısayol → {name}",
+  "menu.worktree": "Burada yeni worktree…",
+  "menu.change": "Klasörü değiştir…",
+  "menu.remove": "{n}. yuvadan kaldır",
+  "menu.missing": " (yok)"
+}

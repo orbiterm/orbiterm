@@ -6,10 +6,21 @@
 // nobody clicked). The same file runs in the Windows app, which answers the same messages.
 window.Cleanup = (() => {
   const WIN = window.__platform === 'win32';
-  const MACHINE = WIN ? 'PC' : 'Mac';
-  const TRASH = WIN ? 'Recycle Bin' : 'Trash';
-  const ACTIVITY = WIN ? 'Task Manager' : 'Activity Monitor';
   const OSNAME = WIN ? 'Windows' : 'macOS';
+  const TRASH = t(WIN ? 'cleanup.trash.win' : 'cleanup.trash.mac');
+  // A sentence that names the computer has a Windows and a Mac form (key.win / key.mac), so each reads right in its language.
+  const tm = (key, params) => t(`${key}.${WIN ? 'win' : 'mac'}`, params);
+  const HT = (key, params) => I18N.html(key, params);
+  // Text with ready HTML put in where {name} stands (the text is escaped first, then the pieces go in).
+  const rich = (key, params, pieces) => {
+    const names = Object.keys(pieces);
+    const tok = {};
+    names.forEach((k, i) => { tok[k] = `\u0001${i}\u0002`; });
+    let out = esc(t(key, { ...params, ...tok }));
+    names.forEach((k) => { out = out.split(tok[k]).join(pieces[k]); });
+    return out;
+  };
+  const num = (v) => `<span class="cu-num">${v}</span>`;
   const M = 60e3, H = 3600e3, D = 24 * H;
   const GiB = 1073741824, MiB = 1048576;
   const SVG = {
@@ -60,21 +71,21 @@ window.Cleanup = (() => {
 
   const fmt = (b, disk) => {
     const g = disk ? b / 1e9 : b / GiB;
-    if (g >= 1) return `${g >= 10 ? Math.round(g) : g.toFixed(1)} GB`;
+    if (g >= 1) return `${g >= 10 ? Math.round(g) : I18N.fmtNumber(g, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} GB`;
     const m = disk ? b / 1e6 : b / MiB;
     return `${Math.max(1, Math.round(m))} MB`;
   };
   const fmtSz = (b, disk) => { const s = fmt(b, disk).split(' '); return `${s[0]} <small>${s[1]}</small>`; };
   const span = (ms) => {
-    if (ms >= 2 * D) return `${Math.round(ms / D)} days`;
-    if (ms >= D) return 'a day';
-    if (ms >= 2 * H) return `${Math.round(ms / H)} hours`;
-    if (ms >= H) return 'an hour';
+    if (ms >= 2 * D) return t('cleanup.span.days', { count: Math.round(ms / D) });
+    if (ms >= D) return t('cleanup.span.day');
+    if (ms >= 2 * H) return t('cleanup.span.hours', { count: Math.round(ms / H) });
+    if (ms >= H) return t('cleanup.span.hour');
     const m = Math.round(ms / M);
-    return m <= 1 ? 'a minute' : `${m} minutes`;
+    return m <= 1 ? t('cleanup.span.minute') : t('cleanup.span.minutes', { count: m });
   };
-  const idleWords = (ms) => `Idle for ${span(ms)}`;
-  const ago = (ms) => (ms >= 14 * D ? `${Math.round(ms / (7 * D))} weeks ago` : ms >= 2 * D ? `${Math.round(ms / D)} days ago` : ms >= D ? 'yesterday' : ms >= 2 * H ? `${Math.round(ms / H)} hours ago` : 'an hour ago');
+  const idleWords = (ms) => t('cleanup.idleFor', { span: span(ms) });
+  const ago = (ms) => (ms >= 14 * D ? t('cleanup.ago.weeks', { count: Math.round(ms / (7 * D)) }) : ms >= 2 * D ? t('cleanup.ago.days', { count: Math.round(ms / D) }) : ms >= D ? t('cleanup.ago.yesterday') : ms >= 2 * H ? t('cleanup.ago.hours', { count: Math.round(ms / H) }) : t('cleanup.ago.hour'));
 
   const chats = () => (DATA ? DATA.chats : []);
   const progs = () => (DATA ? DATA.programs : []);
@@ -102,7 +113,7 @@ window.Cleanup = (() => {
     for (const c of chats()) {
       if (c.status !== 'idle' && sel.has(c.id)) {
         sel.delete(c.id);
-        said.push(`${c.title} ${c.status === 'busy' ? 'started working' : 'is waiting for you'}, so it was unticked.`);
+        said.push(t(c.status === 'busy' ? 'cleanup.unticked.busy' : 'cleanup.unticked.waiting', { title: c.title }));
       }
       if (c.pre && !auto.has(c.id)) { auto.add(c.id); if (!manual.has(c.id) && chatFree(c)) sel.add(c.id); }
     }
@@ -135,13 +146,13 @@ window.Cleanup = (() => {
   function party() { return $('#party')?.getAttribute('aria-checked') === 'true'; }
 
   function stripHTML(out, m) {
-    const sw = m.swap >= GiB ? `<span class="cu-num">${fmt(m.swap)}</span> had to go onto the disk. ` : '';
-    return `<div class="cu-strip${out ? ' out' : ''}" role="status" aria-label="Memory">` +
-      `<button type="button" class="x" title="Hide until it gets worse" aria-label="Hide">${SVG.x}</button>` +
+    const sw = m.swap >= GiB ? `${rich('cleanup.strip.swap', {}, { size: num(fmt(m.swap)) })} ` : '';
+    return `<div class="cu-strip${out ? ' out' : ''}" role="status" aria-label="${esc(t('cleanup.memory'))}">` +
+      `<button type="button" class="x" title="${esc(t('cleanup.strip.hideTip'))}" aria-label="${esc(t('cleanup.strip.hide'))}">${SVG.x}</button>` +
       `<span class="ico" aria-hidden="true">${SVG.chip}</span>` +
-      `<span class="txt"><b>${out ? `Your ${MACHINE} is almost out of memory` : `Your ${MACHINE} is running low on memory`}</b>` +
-      `<span>${sw}Chats and programs you aren’t using hold <span class="cu-num">${fmt(m.reclaim || 0)}</span>.</span></span>` +
-      '<button type="button" class="go" data-go="view">Clean Up…</button></div>';
+      `<span class="txt"><b>${esc(tm(out ? 'cleanup.strip.out' : 'cleanup.strip.low'))}</b>` +
+      `<span>${sw}${rich('cleanup.strip.hold', {}, { size: num(fmt(m.reclaim || 0)) })}</span></span>` +
+      `<button type="button" class="go" data-go="view">${esc(t('cleanup.cleanUp'))}</button></div>`;
   }
 
   let stripOn = false;
@@ -175,7 +186,7 @@ window.Cleanup = (() => {
       el.firstChild.__h = html;
       wrap.appendChild(el.firstChild);
     }
-    if (!stripOn) say(`Your ${MACHINE} is ${out ? 'almost out of' : 'running low on'} memory. Clean Up can free ${fmt(MEM.reclaim || 0)}.`);
+    if (!stripOn) say(tm(out ? 'cleanup.strip.sayOut' : 'cleanup.strip.sayLow', { size: fmt(MEM.reclaim || 0) }));
     stripOn = true;
   }
 
@@ -192,27 +203,27 @@ window.Cleanup = (() => {
     if (phase === 'done') {
       const bad = [...steps.values()].filter((s) => s.s === 'bad' || s.s === 'use').length;
       return `<section class="cu-hero fine" aria-labelledby="cu-h"><div class="cu-done"><span class="ring">${SVG.check}</span><div>` +
-        '<div class="cu-eyebrow">Clean up · done</div>' +
-        `<h2 id="cu-h">Freed <span class="cu-count" data-n="${freed}">${fmt(freed)}</span> of memory</h2>` +
-        `<p class="cu-lead">${trashed ? `${fmt(trashed, true)} of worktrees is in the ${TRASH}. Empty the ${TRASH} to get that disk space back.` : `Nothing went to the ${TRASH}.`}` +
-        `${bad ? (bad === 1 ? ' One didn’t work; it’s marked below.' : ` ${bad} didn’t work; they’re marked below.`) : ''}</p>` +
-        '<p class="cu-lead">What’s on the disk clears as your ' + MACHINE + ' needs that memory again.</p></div></div>' + meterHTML() + '</section>';
+        `<div class="cu-eyebrow">${esc(t('cleanup.hero.doneEyebrow'))}</div>` +
+        `<h2 id="cu-h">${rich('cleanup.hero.freed', {}, { size: `<span class="cu-count" data-n="${freed}">${fmt(freed)}</span>` })}</h2>` +
+        `<p class="cu-lead">${esc(trashed ? t('cleanup.hero.trashed', { size: fmt(trashed, true), trash: TRASH }) : t('cleanup.hero.noTrash', { trash: TRASH }))}` +
+        `${bad ? ` ${esc(t('cleanup.hero.bad', { count: bad }))}` : ''}</p>` +
+        `<p class="cu-lead">${esc(tm('cleanup.hero.diskClears'))}</p></div></div>` + meterHTML() + '</section>';
     }
     const word = mm.pressure;
     const fine = word === 'fine', out = word === 'out';
     const some = chats().some(chatFree) || progs().length || wts().length;
-    const title = fine ? `Your ${MACHINE} has enough memory` : out ? `Your ${MACHINE} is almost out of memory` : `Your ${MACHINE} is running low on memory`;
+    const title = tm(fine ? 'cleanup.hero.fine' : out ? 'cleanup.hero.out' : 'cleanup.hero.low');
     const lead = fine
-      ? (some ? `Nothing is slowing it down. You can still end old chats${WIN ? '' : ' and remove finished worktrees'}.` : 'Nothing is slowing it down.')
-      : `When memory runs out, your ${MACHINE} uses the disk instead, and everything gets slower. ${fmt(mm.swap)} is there now. Close what you aren’t using.`;
-    const badge = fine ? 'Memory is fine' : out ? 'Almost out' : 'Low on memory';
+      ? tm(some ? 'cleanup.hero.fineSome' : 'cleanup.hero.fineNone')
+      : tm('cleanup.hero.swapped', { size: fmt(mm.swap) });
+    const badge = t(fine ? 'cleanup.hero.badgeFine' : out ? 'cleanup.hero.badgeOut' : 'cleanup.hero.badgeLow');
     const others = (mm.others || []).length
-      ? `Other apps: ${mm.others.map(([n, b]) => `<b>${esc(n)}</b> ${fmt(b)}`).join(' · ')}. Orbiterm never closes other apps. `
-      : 'Orbiterm never closes other apps. ';
+      ? `${esc(t('cleanup.hero.otherApps'))} ${mm.others.map(([n, b]) => `<b>${esc(n)}</b> ${fmt(b)}`).join(' · ')}. ${esc(t('cleanup.hero.neverCloses'))} `
+      : `${esc(t('cleanup.hero.neverCloses'))} `;
     return `<section class="cu-hero${fine ? ' fine' : out ? ' out' : ''}" aria-labelledby="cu-h">` +
-      `<div class="cu-eyebrow">Memory<span class="cu-press"><i></i>${badge}</span></div>` +
-      `<h2 id="cu-h">${title}</h2><p class="cu-lead">${lead}</p>${meterHTML()}` +
-      `<p class="cu-others">${others}<button type="button" class="wt-link" data-act="am">Open ${ACTIVITY}</button></p></section>`;
+      `<div class="cu-eyebrow">${esc(t('cleanup.memory'))}<span class="cu-press"><i></i>${esc(badge)}</span></div>` +
+      `<h2 id="cu-h">${esc(title)}</h2><p class="cu-lead">${esc(lead)}</p>${meterHTML()}` +
+      `<p class="cu-others">${others}<button type="button" class="wt-link" data-act="am">${esc(t(WIN ? 'cleanup.openAm.win' : 'cleanup.openAm.mac'))}</button></p></section>`;
   }
 
   function meterHTML() {
@@ -224,33 +235,33 @@ window.Cleanup = (() => {
     const segW = parts.map((p) => (p / ram) * 100);
     const swapBig = mm.swap >= GiB;
     const W = swapBig ? (100 * ram) / (ram + Math.min(mm.swap, ram)) : 100; // % of the track that is memory
-    const t = totals(), pick = phase === 'pick' ? Math.min(t.mem, orb) : 0;
+    const tot = totals(), pick = phase === 'pick' ? Math.min(tot.mem, orb) : 0;
     const pickPct = orb ? (pick / orb) * 100 : 0;
     const pickCenter = segW[0] - (segW[0] * pickPct) / 200;
     const disk = swapBig
-      ? `<span class="cu-wall" data-l="${fmt(ram)} · all of your ${MACHINE}’s memory" data-s="${fmt(ram)}"></span><span class="cu-disk" style="width:calc(${100 - W}% - 0.875rem)" data-l="On the disk"></span>`
+      ? `<span class="cu-wall" data-l="${esc(`${fmt(ram)} · ${tm('cleanup.meter.all')}`)}" data-s="${fmt(ram)}"></span><span class="cu-disk" style="width:calc(${100 - W}% - 0.875rem)" data-l="${esc(t('cleanup.legend.disk'))}"></span>`
       : '';
-    return `<div class="cu-meter" role="img" aria-label="Memory: chats and programs ${fmt(orb)}, other apps ${fmt(oth)}, ${OSNAME} ${fmt(mm.sys)}${swapBig ? `, ${fmt(mm.swap)} on the disk` : ''}">` +
+    return `<div class="cu-meter" role="img" aria-label="${esc(t('cleanup.meter.aria', { orb: fmt(orb), oth: fmt(oth), os: OSNAME, sys: fmt(mm.sys) }) + (swapBig ? `, ${t('cleanup.meter.ariaDisk', { size: fmt(mm.swap) })}` : ''))}">` +
       `<div class="cu-track"><div class="cu-ram" style="width:${W}%">` +
       `<span class="cu-seg orb" style="width:${segW[0]}%"><span class="cu-pick" style="width:${pickPct}%"></span></span>` +
       `<span class="cu-seg oth" style="width:${segW[1]}%"></span><span class="cu-seg sys" style="width:${segW[2]}%"></span></div>${disk}` +
       (pick ? `<span class="cu-picktag" style="left:calc(${(pickCenter * W) / 100}%)">−${fmt(pick)}</span>` : '') + '</div>' +
-      `<ul class="cu-legend"><li><i class="orb"></i>Chats and programs <b>${fmt(orb)}</b></li><li><i class="oth"></i>Other apps <b>${fmt(oth)}</b></li>` +
-      `<li><i class="sys"></i>${OSNAME} <b>${fmt(mm.sys)}</b></li><li><i class="free"></i>Free <b>${fmt(mm.free)}</b></li>` +
-      (swapBig ? `<li><i class="disk"></i>On the disk <b>${fmt(mm.swap)}</b></li>` : '') + '</ul></div>';
+      `<ul class="cu-legend"><li><i class="orb"></i>${esc(t('cleanup.legend.orb'))} <b>${fmt(orb)}</b></li><li><i class="oth"></i>${esc(t('cleanup.legend.oth'))} <b>${fmt(oth)}</b></li>` +
+      `<li><i class="sys"></i>${OSNAME} <b>${fmt(mm.sys)}</b></li><li><i class="free"></i>${esc(t('cleanup.legend.free'))} <b>${fmt(mm.free)}</b></li>` +
+      (swapBig ? `<li><i class="disk"></i>${esc(t('cleanup.legend.disk'))} <b>${fmt(mm.swap)}</b></li>` : '') + '</ul></div>';
   }
 
   function stepHTML(id, verb) {
     const st = steps.get(id);
     if (!st) return null;
-    const words = { end: ['Ending…', 'Ended', 'Didn’t stop'], stop: ['Stopping…', 'Stopped', 'Didn’t stop'], trash: ['Moving…', `In the ${TRASH}`, 'Couldn’t move'] }[verb];
+    const words = { end: [t('cleanup.step.ending'), t('cleanup.step.ended'), t('cleanup.step.didntStop')], stop: [t('cleanup.step.stopping'), t('cleanup.step.stopped'), t('cleanup.step.didntStop')], trash: [t('cleanup.step.moving'), t('cleanup.step.inTrash', { trash: TRASH }), t('cleanup.step.couldntMove')] }[verb];
     let cls = st.s, word;
     if (st.s === 'now') word = words[0];
     else if (st.s === 'done') word = words[1];
-    else if (st.s === 'gone') { cls = 'done'; word = 'Already gone'; }
-    else if (st.s === 'use') { cls = 'bad'; word = 'Still in use'; }
+    else if (st.s === 'gone') { cls = 'done'; word = t('cleanup.step.alreadyGone'); }
+    else if (st.s === 'use') { cls = 'bad'; word = t('cleanup.step.stillInUse'); }
     else word = words[2];
-    return `<span class="cu-step ${cls}"><span class="dot"></span>${word}${cls === 'bad' ? '<button type="button" class="wt-link" data-act="retry">Try Again</button>' : ''}</span>`;
+    return `<span class="cu-step ${cls}"><span class="dot"></span>${esc(word)}${cls === 'bad' ? `<button type="button" class="wt-link" data-act="retry">${esc(t('cleanup.tryAgain'))}</button>` : ''}</span>`;
   }
 
   function rowHTML({ id, tile, tileCls = '', title, d, k, st, size, disk, off, checked, verb, reason }) {
@@ -269,14 +280,14 @@ window.Cleanup = (() => {
   function chatRow(c) {
     const free = chatFree(c);
     let st = { html: '' };
-    if (c.status === 'busy') st = { html: '<span class="pill busy">WORKING</span>' };
-    if (c.status === 'waiting') st = { html: '<span class="pill waiting">NEEDS YOU</span>' };
+    if (c.status === 'busy') st = { html: `<span class="pill busy">${esc(t('cleanup.pill.working'))}</span>` };
+    if (c.status === 'waiting') st = { html: `<span class="pill waiting">${esc(t('cleanup.pill.needsYou'))}</span>` };
     const wt = c.wt ? ` · <span class="wt">⎇ ${esc(c.wt)}</span>` : '';
-    const when = c.blocker ? `${c.blocker}, so it can’t be ended here` : c.status === 'idle' ? idleWords(c.idleMs) : c.status === 'busy' ? 'Working now, so it can’t be ended here' : 'Waiting for you, so it can’t be ended here';
+    const when = c.blocker ? t('cleanup.chat.blocked', { blocker: c.blocker }) : c.status === 'idle' ? idleWords(c.idleMs) : c.status === 'busy' ? t('cleanup.chat.working') : t('cleanup.chat.waiting');
     const kids = c.kids && (c.kids.length > 1 || (c.kids[0] && c.kids[0][0] !== c.ai)) ? c.kids.map(([n, b]) => `<span>${esc(n)} <i>${fmt(b)}</i></span>`).join('') : '';
     return rowHTML({
       id: c.id, tile: SVG[aiKey(c)], tileCls: aiKey(c), title: c.title,
-      d: `<em>${esc(c.ai)}</em> · ${esc(c.folder)}${wt} · ${when}`, k: kids, st, size: c.mem,
+      d: `<em>${esc(c.ai)}</em> · ${esc(c.folder)}${wt} · ${esc(when)}`, k: kids, st, size: c.mem,
       off: !free, checked: sel.has(c.id), verb: 'end', reason: free ? '' : when,
     });
   }
@@ -285,92 +296,92 @@ window.Cleanup = (() => {
     const locked = progLocked(p);
     const owner = p.chat ? chat(p.chat) : null;
     let st = { html: p.ports && p.ports.length ? p.ports.map((x) => `<span class="cu-port">:${x}</span>`).join(' ') : '' };
-    if (locked) st = { cls: 'with', html: 'Ends with its chat' };
+    if (locked) st = { cls: 'with', html: esc(t('cleanup.prog.endsWithChat')) };
     else if (p.note) st = { cls: 'warn', html: `${SVG.warn}${esc(p.note)}` };
-    const cpu = p.busy ? `Busy · ${p.cpu}% CPU` : `Quiet for ${span(p.quietMs || 0)}`;
+    const cpu = p.busy ? t('cleanup.prog.busy', { cpu: p.cpu }) : t('cleanup.prog.quiet', { span: span(p.quietMs || 0) });
     let d;
     if (p.where) d = `${esc(p.where)} · ${esc(p.folder)}`;
-    else if (owner) d = `In “${esc(owner.title)}” · ${esc(owner.folder)} · ${cpu}`;
-    else d = `In a terminal · ${esc(p.folder)} · ${cpu}`;
+    else if (owner) d = esc(t('cleanup.prog.inChat', { title: owner.title, folder: owner.folder, cpu }));
+    else d = esc(t('cleanup.prog.inTerminal', { folder: p.folder, cpu }));
     return rowHTML({ id: p.id, tile: SVG[p.kind] || SVG.gear, tileCls: p.burn ? 'burn' : '', title: p.name, d, k: p.extra ? esc(p.extra) : '', st, size: p.mem, checked: sel.has(p.id) || locked, off: locked, verb: 'stop' });
   }
 
   function wtRow(w) {
     const users = wtUsers(w), free = wtFree(w), off = wtOff(w);
-    let st, d = `${esc(w.repo)} · ${w.lastMs != null ? `last change ${ago(w.lastMs)}` : 'last change unknown'}`;
-    if (w.state === 'gone') st = { cls: 'ok', html: `${SVG.check}Its folder is already gone` };
-    else if (w.state === 'locked') st = { html: `${SVG.inuse}Git has it locked` };
-    else if (w.detail) { st = { html: `${SVG.inuse}In use` }; d = `${esc(w.repo)} · ${esc(w.detail)}`; }
-    else if (w.state === 'checking') st = { html: 'Checking…' };
+    let st, d = `${esc(w.repo)} · ${esc(w.lastMs != null ? t('cleanup.wt.lastChange', { ago: ago(w.lastMs) }) : t('cleanup.wt.lastUnknown'))}`;
+    if (w.state === 'gone') st = { cls: 'ok', html: `${SVG.check}${esc(t('cleanup.wt.gone'))}` };
+    else if (w.state === 'locked') st = { html: `${SVG.inuse}${esc(t('cleanup.wt.locked'))}` };
+    else if (w.detail) { st = { html: `${SVG.inuse}${esc(t('cleanup.wt.inUse'))}` }; d = `${esc(w.repo)} · ${esc(w.detail)}`; }
+    else if (w.state === 'checking') st = { html: esc(t('cleanup.wt.checking')) };
     else if (w.state === 'unknown') st = { cls: 'warn', html: `${SVG.warn}${esc(w.st)}` };
-    else if (users.length && !free) { st = { html: `${SVG.inuse}In use` }; d = `${esc(w.repo)} · ${esc(chat(users[0]).ai)} is open in it`; }
-    else if (users.length && free) st = { cls: 'with', html: 'Free once its chat ends' };
+    else if (users.length && !free) { st = { html: `${SVG.inuse}${esc(t('cleanup.wt.inUse'))}` }; d = `${esc(w.repo)} · ${esc(t('cleanup.wt.aiOpen', { ai: chat(users[0]).ai }))}`; }
+    else if (users.length && free) st = { cls: 'with', html: esc(t('cleanup.wt.freeOnceEnds')) };
     else if (w.state === 'done') st = { cls: 'ok', html: `${SVG.check}${esc(w.st)}` };
     else st = { cls: 'warn', html: `${SVG.warn}${esc(w.st)}` };
-    const reason = w.state === 'locked' ? 'Git has it locked' : w.detail ? 'In use' : w.state === 'checking' ? 'Checking' : w.state === 'unknown' ? w.st : users.length && !free ? 'In use' : '';
+    const reason = w.state === 'locked' ? t('cleanup.wt.locked') : w.detail ? t('cleanup.wt.inUse') : w.state === 'checking' ? t('cleanup.wt.checkingShort') : w.state === 'unknown' ? w.st : users.length && !free ? t('cleanup.wt.inUse') : '';
     return rowHTML({ id: w.id, tile: SVG.branch, title: w.branch || (w.id.split('/').pop()), d, st, size: w.state === 'gone' ? undefined : w.size, disk: true, off, checked: sel.has(w.id) && free, verb: 'trash', reason });
   }
 
   function groupHTML(key, icon, title, sub, rows, sumHTML) {
     if (!rows.length) return '';
     return `<section class="cu-group" data-g="${key}" aria-labelledby="g-${key}"><div class="cu-gh">` +
-      `<input type="checkbox" class="cu-cb" data-all="${key}" aria-label="Tick all ${title.toLowerCase()}" ${phase !== 'pick' ? 'disabled' : ''}>` +
+      `<input type="checkbox" class="cu-cb" data-all="${key}" aria-label="${esc(t('cleanup.group.tickAll', { title: title.toLocaleLowerCase(I18N.locale) }))}" ${phase !== 'pick' ? 'disabled' : ''}>` +
       `<span class="wt-ico" aria-hidden="true">${icon}</span><div><h3 id="g-${key}">${title}</h3><p>${sub}</p></div><div class="cu-gsum">${sumHTML}</div></div>` +
       `<div class="cu-rows" role="list">${rows.join('')}</div></section>`;
   }
 
   function viewHTML() {
-    if (!DATA) return `<section class="panel cv-cleanup"><header><span class="tag">clean.up</span><span class="meta">…</span></header><div class="body cu-body"></div></section>`;
-    const t = totals();
+    if (!DATA) return `<section class="panel cv-cleanup"><header><span class="tag">${esc(t('cleanup.tag'))}</span><span class="meta">…</span></header><div class="body cu-body"></div></section>`;
+    const tot = totals();
     const done = phase === 'done';
-    const gs = (v, disk, w) => (v ? `<b>${fmt(v, disk)}</b>${w}` : '<b>—</b>nothing ticked');
+    const gs = (v, disk, w) => (v ? `<b>${fmt(v, disk)}</b>${esc(w)}` : `<b>—</b>${esc(t('cleanup.sum.nothing'))}`);
     const ok = (id) => !done || ['done', 'gone'].includes(steps.get(id)?.s);
     const chatMem = chats().filter((c) => sel.has(c.id) && ok(c.id)).reduce((a, c) => a + c.mem, 0);
     const progMem = progs().filter((p) => sel.has(p.id) && !progLocked(p) && ok(p.id)).reduce((a, p) => a + p.mem, 0);
     const wtList = wts();
     const measuring = DATA.measuring || wtList.some((w) => w.state !== 'gone' && w.size == null);
     const groups =
-      groupHTML('chats', SVG.chats, 'Chats', 'Ending a chat frees its memory. It stays in your chats list, so you can pick it up later.', chats().map(chatRow), gs(chatMem, false, done ? 'freed' : 'frees')) +
-      groupHTML('programs', SVG.gear, 'Programs', 'Test runs, dev servers and browsers your chats or terminals started. Stopping one leaves its chat open.', progs().map(progRow), gs(progMem, false, done ? 'freed' : 'frees')) +
-      groupHTML('worktrees', SVG.branch, 'Worktrees', `Extra copies of a project for side work. Removing one moves its folder to the ${TRASH}. Its branch stays.`, wtList.map(wtRow),
-        measuring && !done ? '<b><span class="cu-skel"></span></b>measuring' : gs(t.disk, true, done ? `in the ${TRASH}` : 'of disk'));
+      groupHTML('chats', SVG.chats, esc(t('cleanup.group.chats')), esc(t('cleanup.group.chatsSub')), chats().map(chatRow), gs(chatMem, false, t(done ? 'cleanup.sum.freed' : 'cleanup.sum.frees'))) +
+      groupHTML('programs', SVG.gear, esc(t('cleanup.group.programs')), esc(t('cleanup.group.programsSub')), progs().map(progRow), gs(progMem, false, t(done ? 'cleanup.sum.freed' : 'cleanup.sum.frees'))) +
+      groupHTML('worktrees', SVG.branch, esc(t('cleanup.group.worktrees')), esc(t('cleanup.group.worktreesSub', { trash: TRASH })), wtList.map(wtRow),
+        measuring && !done ? `<b><span class="cu-skel"></span></b>${esc(t('cleanup.sum.measuring'))}` : gs(tot.disk, true, done ? t('cleanup.sum.inTrash', { trash: TRASH }) : t('cleanup.sum.ofDisk')));
     const empty = !chats().some(chatFree) && !progs().length && !wtList.length && phase === 'pick';
     const body = heroHTML() + (empty
       ? '<section class="cu-empty"><svg viewBox="0 0 192 120" aria-hidden="true"><defs><radialGradient id="pl" cx="35%" cy="30%"><stop offset="0" stop-color="#ffd9a8"/><stop offset=".45" stop-color="#ffb057"/><stop offset="1" stop-color="#f88008"/></radialGradient></defs>' +
         '<ellipse cx="96" cy="60" rx="78" ry="26" fill="none" stroke="rgba(248,128,8,.35)" stroke-width="1.5"/><ellipse cx="96" cy="60" rx="92" ry="34" fill="none" stroke="rgba(248,128,8,.15)" stroke-dasharray="3 5"/>' +
         '<circle cx="96" cy="60" r="22" fill="url(#pl)"/><path d="M93 50l1.8 5.2 5.2 1.8-5.2 1.8L93 64l-1.8-5.2L86 57l5.2-1.8z" fill="#1a0d00"/><circle class="cu-ember" r="3.2" fill="#ffd23f"/></svg>' +
         // The Windows app lists no worktrees (yet): it doesn't promise them.
-        `<h3>Nothing to clean up</h3><p>${WIN ? 'No idle chats or leftover programs right now.' : 'No idle chats, leftover programs or finished worktrees right now.'}</p></section>`
+        `<h3>${esc(t('cleanup.empty.title'))}</h3><p>${esc(tm('cleanup.empty.text'))}</p></section>`
       : groups);
     const n = chats().length + progs().length + wtList.length;
-    const meta = empty ? 'all tidy' : `${n} listed · ${DATA.mem.pressure === 'fine' ? 'memory is fine' : `${fmt(DATA.mem.swap)} on the disk`}`;
-    return `<section class="panel cv-cleanup"><header><span class="tag">clean.up</span><span class="meta">${meta}</span></header>` +
-      `<div class="body cu-body"><div class="cu-scroll"><div class="cu-in">${body}</div></div>${empty ? '' : barHTML(t)}</div></section>`;
+    const meta = empty ? t('cleanup.meta.tidy') : t('cleanup.meta.listed', { count: n, status: DATA.mem.pressure === 'fine' ? t('cleanup.meta.fine') : t('cleanup.meta.swap', { size: fmt(DATA.mem.swap) }) });
+    return `<section class="panel cv-cleanup"><header><span class="tag">${esc(t('cleanup.tag'))}</span><span class="meta">${esc(meta)}</span></header>` +
+      `<div class="body cu-body"><div class="cu-scroll"><div class="cu-in">${body}</div></div>${empty ? '' : barHTML(tot)}</div></section>`;
   }
 
   function failText() {
     for (const st of steps.values()) if ((st.s === 'bad' || st.s === 'use') && st.text) return st.text;
-    return 'Try again in a moment.';
+    return t('cleanup.tryLater');
   }
 
-  function barHTML(t) {
+  function barHTML(tot) {
     if (phase === 'run') {
       const done = plan.filter((id) => !['now'].includes(steps.get(id)?.s || '')).filter((id) => steps.has(id)).length;
-      return `<div class="cu-bar" style="--p:${(done / Math.max(1, plan.length)) * 100}%"><span class="cu-prog"></span><p class="cu-sum"><b>Cleaning up…</b> ${done} of ${plan.length}</p>` +
-        '<div class="cu-acts"><button type="button" class="wt-btn glass" data-act="halt">Stop After This One</button><button type="button" class="wt-btn go" disabled>Cleaning Up…</button></div></div>';
+      return `<div class="cu-bar" style="--p:${(done / Math.max(1, plan.length)) * 100}%"><span class="cu-prog"></span><p class="cu-sum"><b>${esc(t('cleanup.bar.cleaning'))}</b> ${esc(t('cleanup.bar.progress', { done, total: plan.length }))}</p>` +
+        `<div class="cu-acts"><button type="button" class="wt-btn glass" data-act="halt">${esc(t('cleanup.bar.halt'))}</button><button type="button" class="wt-btn go" disabled>${esc(t('cleanup.bar.cleaningBtn'))}</button></div></div>`;
     }
     if (phase === 'done') {
       const bad = plan.filter((id) => ['bad', 'use'].includes(steps.get(id)?.s)).length, okN = plan.length - bad;
-      return `<div class="cu-bar" role="${bad ? 'alert' : 'status'}"><p class="cu-sum">${bad ? `<b>${okN} of ${plan.length} cleaned up.</b> ${esc(failText())}` : `<b>Done.</b> ${okN} cleaned up. Every step is in the log.`}</p>` +
-        `<div class="cu-acts"><button type="button" class="wt-btn glass" data-act="log">${SVG.log} Show Log</button>` +
-        (bad ? '<button type="button" class="wt-btn glass" data-act="back">Back to Dashboard</button><button type="button" class="wt-btn go" data-act="retry">Try Again</button>'
-          : '<button type="button" class="wt-btn go" data-act="back">Back to Dashboard</button>') + '</div></div>';
+      return `<div class="cu-bar" role="${bad ? 'alert' : 'status'}"><p class="cu-sum">${bad ? `<b>${esc(t('cleanup.bar.partial', { ok: okN, total: plan.length }))}</b> ${esc(failText())}` : `<b>${esc(t('cleanup.bar.done'))}</b> ${esc(t('cleanup.bar.doneRest', { count: okN }))}`}</p>` +
+        `<div class="cu-acts"><button type="button" class="wt-btn glass" data-act="log">${SVG.log} ${esc(t('cleanup.bar.showLog'))}</button>` +
+        (bad ? `<button type="button" class="wt-btn glass" data-act="back">${esc(t('cleanup.bar.back'))}</button><button type="button" class="wt-btn go" data-act="retry">${esc(t('cleanup.tryAgain'))}</button>`
+          : `<button type="button" class="wt-btn go" data-act="back">${esc(t('cleanup.bar.back'))}</button>`) + '</div></div>';
     }
     const parts = [];
-    if (t.mem) parts.push(`frees about <span class="cu-num">${fmt(t.mem)}</span> of memory`);
-    if (t.wts) parts.push(t.unknownSize ? `${t.wts} worktree${t.wts === 1 ? '' : 's'} go${t.wts === 1 ? 'es' : ''} to the ${TRASH} (still measuring)` : `<span class="cu-num">${fmt(t.disk, true)}</span> of worktrees goes to the ${TRASH}`);
-    return `<div class="cu-bar"><p class="cu-sum">${t.n ? `<b>${t.n} ticked</b> · ${parts.join(' · ')}` : '<b>Nothing ticked.</b> Tick what you want to close.'}</p>` +
-      `<div class="cu-acts"><button type="button" class="wt-btn go" data-act="confirm" ${t.n ? '' : 'disabled'}>Clean Up…</button></div></div>`;
+    if (tot.mem) parts.push(rich('cleanup.bar.frees', {}, { size: num(fmt(tot.mem)) }));
+    if (tot.wts) parts.push(tot.unknownSize ? esc(t('cleanup.bar.wtsMeasuring', { count: tot.wts, trash: TRASH })) : rich('cleanup.bar.wtsTrash', { trash: TRASH }, { size: num(fmt(tot.disk, true)) }));
+    return `<div class="cu-bar"><p class="cu-sum">${tot.n ? `<b>${esc(t('cleanup.bar.ticked', { count: tot.n }))}</b> · ${parts.join(' · ')}` : `<b>${esc(t('cleanup.bar.nothing'))}</b> ${esc(t('cleanup.bar.tickHint'))}`}</p>` +
+      `<div class="cu-acts"><button type="button" class="wt-btn go" data-act="confirm" ${tot.n ? '' : 'disabled'}>${esc(t('cleanup.cleanUp'))}</button></div></div>`;
   }
 
   // ====================================================================================================================
@@ -381,30 +392,30 @@ window.Cleanup = (() => {
   const pickedWts = () => wts().filter((w) => sel.has(w.id) && wtFree(w));
 
   function sheetHTML() {
-    const t = totals();
+    const tot = totals();
     const cs = pickedChats(), ps = pickedProgs(), ws = pickedWts();
     const sec = (h, sum, items) => (items.length ? `<section class="cu-sec"><h4>${h}<span>${sum}</span></h4><ul>${items.join('')}</ul></section>` : '');
     const notDone = ws.filter((w) => w.state === 'work' || (wtUsers(w).length && w.warn));
     const notes = [];
-    if (cs.length) notes.push(`<p class="wt-note">${SVG.resume}<span>${cs.length === 1 ? 'The chat stays' : 'The chats stay'} in your chats list. Open one to pick up where you left off.</span></p>`);
+    if (cs.length) notes.push(`<p class="wt-note">${SVG.resume}<span>${esc(t('cleanup.sheet.chatsStay', { count: cs.length }))}</span></p>`);
     // Windows asks only a program with a window to close (a console one has nothing to hear it): the rest stop at once.
-    if (ps.length) notes.push(`<p class="wt-note">${SVG.gear}<span>${WIN ? 'Programs with a window are asked to close first. The rest stop at once.' : 'Programs get a few seconds to stop on their own first.'}</span></p>`);
-    if (ws.length) notes.push(`<p class="wt-note">${SVG.trash}<span>Worktree folders go to the ${TRASH}. You can put them back from there. <b>Branches stay.</b></span></p>`);
+    if (ps.length) notes.push(`<p class="wt-note">${SVG.gear}<span>${esc(tm('cleanup.sheet.programs'))}</span></p>`);
+    if (ws.length) notes.push(`<p class="wt-note">${SVG.trash}<span>${HT('cleanup.sheet.worktrees', { trash: TRASH })}</span></p>`);
     for (const w of notDone) {
       const files = w.files || (w.warn && w.warn.files) || 0, commits = w.commits || (w.warn && w.warn.commits) || 0;
-      notes.push(`<p class="wt-note warn">${SVG.warn}<span><b>${esc(w.branch || w.id.split('/').pop())}</b>: ${files ? `${files} file${files === 1 ? '' : 's'} ${files === 1 ? 'isn’t' : 'aren’t'} committed. ${files === 1 ? 'It goes' : 'They go'} to the ${TRASH} with the folder.` : `its commits stay on the ${esc(w.branch || 'branch')} branch.`}</span></p>`);
+      notes.push(`<p class="wt-note warn">${SVG.warn}<span>${files ? HT('cleanup.sheet.wtDirty', { name: w.branch || w.id.split('/').pop(), count: files, trash: TRASH }) : HT('cleanup.sheet.wtCommits', { name: w.branch || w.id.split('/').pop(), branch: w.branch || t('cleanup.sheet.branchWord') })}</span></p>`);
       void commits;
     }
-    const sub = [t.mem ? `Frees about ${fmt(t.mem)} of memory` : '', t.disk ? `${fmt(t.disk, true)} of worktrees goes to the ${TRASH}` : t.wts ? `${t.wts} worktree${t.wts === 1 ? '' : 's'} go${t.wts === 1 ? 'es' : ''} to the ${TRASH} (still measuring)` : ''].filter(Boolean).join(' · ');
+    const sub = [tot.mem ? t('cleanup.sheet.freesAbout', { size: fmt(tot.mem) }) : '', tot.disk ? t('cleanup.sheet.wtsTrash', { size: fmt(tot.disk, true), trash: TRASH }) : tot.wts ? t('cleanup.bar.wtsMeasuring', { count: tot.wts, trash: TRASH }) : ''].filter(Boolean).join(' · ');
     return `<div class="wt-alone cu-sheet on" role="presentation"><div class="wt ship" role="dialog" aria-modal="true" aria-labelledby="cs-t" aria-describedby="cs-s"><div class="wt-card">` +
-      `<div class="wt-head"><span class="wt-ico">${SVG.sparkle}</span><div><h2 class="wt-t" id="cs-t">Clean up ${t.n} item${t.n === 1 ? '' : 's'}?</h2><p class="wt-sub" id="cs-s">${sub}</p></div></div>` +
+      `<div class="wt-head"><span class="wt-ico">${SVG.sparkle}</span><div><h2 class="wt-t" id="cs-t">${esc(t('cleanup.sheet.title', { count: tot.n }))}</h2><p class="wt-sub" id="cs-s">${esc(sub)}</p></div></div>` +
       '<div class="cu-list">' +
-      sec(`End ${cs.length} chat${cs.length === 1 ? '' : 's'}`, fmt(cs.reduce((a, c) => a + c.mem, 0)), cs.flatMap((c) => [`<li><b>${esc(c.title)}</b><span>${esc(c.ai)} · ${esc(c.folder)}</span><code>${fmt(c.mem)}</code></li>`, ...progs().filter((p) => p.chat === c.id).map((p) => `<li><b>${esc(p.name)}</b><span>stops with it</span><code></code></li>`)])) +
-      sec(`Stop ${ps.length} program${ps.length === 1 ? '' : 's'}`, fmt(ps.reduce((a, p) => a + p.mem, 0)), ps.map((p) => `<li><b>${esc(p.name)}</b><span>${esc((p.chat && chat(p.chat)?.folder) || p.folder)}</span><code>${fmt(p.mem)}</code></li>`)) +
-      sec(`Move ${ws.length} worktree${ws.length === 1 ? '' : 's'} to the ${TRASH}`, ws.some((w) => w.size == null) ? 'measuring' : fmt(ws.reduce((a, w) => a + (w.size || 0), 0), true),
+      sec(esc(t('cleanup.sheet.endChats', { count: cs.length })), fmt(cs.reduce((a, c) => a + c.mem, 0)), cs.flatMap((c) => [`<li><b>${esc(c.title)}</b><span>${esc(c.ai)} · ${esc(c.folder)}</span><code>${fmt(c.mem)}</code></li>`, ...progs().filter((p) => p.chat === c.id).map((p) => `<li><b>${esc(p.name)}</b><span>${esc(t('cleanup.sheet.stopsWith'))}</span><code></code></li>`)])) +
+      sec(esc(t('cleanup.sheet.stopPrograms', { count: ps.length })), fmt(ps.reduce((a, p) => a + p.mem, 0)), ps.map((p) => `<li><b>${esc(p.name)}</b><span>${esc((p.chat && chat(p.chat)?.folder) || p.folder)}</span><code>${fmt(p.mem)}</code></li>`)) +
+      sec(esc(t('cleanup.sheet.moveWts', { count: ws.length, trash: TRASH })), ws.some((w) => w.size == null) ? t('cleanup.sum.measuring') : fmt(ws.reduce((a, w) => a + (w.size || 0), 0), true),
         ws.map((w) => `<li${notDone.includes(w) ? ' class="warn"' : ''}><b>${esc(w.branch || w.id.split('/').pop())}</b><span>${esc(w.repo)}</span><code>${w.size == null ? '…' : fmt(w.size, true)}</code></li>`)) +
       `</div><div class="wt-notes">${notes.join('')}</div>` +
-      '<div class="wt-act"><button type="button" class="wt-btn glass" data-act="cancel">Cancel</button><button type="button" class="wt-btn go" data-act="run">Clean Up <span class="k">↩</span></button></div>' +
+      `<div class="wt-act"><button type="button" class="wt-btn glass" data-act="cancel">${esc(t('cleanup.cancel'))}</button><button type="button" class="wt-btn go" data-act="run">${esc(t('cleanup.sheet.run'))} <span class="k">↩</span></button></div>` +
       '</div></div></div>';
   }
 
@@ -473,7 +484,7 @@ window.Cleanup = (() => {
       freed = (sum.freed != null ? sum.freed : freed);
       trashed = (sum.trashed != null ? sum.trashed : trashed);
       phase = 'done';
-      say(`Done. Freed ${fmt(freed)} of memory.`);
+      say(t('cleanup.say.done', { size: fmt(freed) }));
       if (open) render();
       return;
     }
@@ -515,7 +526,7 @@ window.Cleanup = (() => {
     trashed = 0;
     phase = 'run';
     hideSheet();
-    say(`Cleaning up ${list.length} item${list.length === 1 ? '' : 's'}.`);
+    say(t('cleanup.say.cleaning', { count: list.length }));
     send({ type: 'cleanupRun', items: list });
     render();
   }

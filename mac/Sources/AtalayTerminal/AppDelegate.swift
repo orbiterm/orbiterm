@@ -21,6 +21,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         Mur47.registerFonts()
         buildMenu()
+        // A language change (Settings › General): the menus in the new language, every page loaded again with it.
+        NotificationCenter.default.addObserver(forName: I18n.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.buildMenu()
+                self?.controller.reloadPages()
+            }
+        }
         controller = MainWindowController(engine: engine)
         controller.showWindow(nil)
         // The token savers this build ships go on by themselves the first time (Settings turns them off).
@@ -87,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// "Finishing Creating PR…": a small panel over the screen while a quit waits for a job.
     private func finishingPanel(_ what: String) {
-        let label = NSTextField(labelWithString: "\(what) Orbiterm quits right after.")
+        let label = NSTextField(labelWithString: L("dialog.quit.finishing", ["what": what]))
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.sizeToFit()
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: label.frame.width + 40, height: 44), styleMask: [.titled, .hudWindow, .utilityWindow], backing: .buffered, defer: false)
@@ -120,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !quitWaited, ShipJobs.running {
             quitWaiting = true
             Cloud.shared.quitPending = true
-            finishingPanel(WorktreeShip.shared.busy.values.first ?? "A worktree job is finishing.")
+            finishingPanel(WorktreeShip.shared.busy.values.first ?? L("dialog.quit.worktreeBusy"))
             let started = Date()
             // In the common modes: the quit waits in the modal run loop, where a default-mode timer never fires.
             let timer = Timer(timeInterval: 0.3, repeats: true) { t in
@@ -157,23 +164,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let lost = controller?.restartInterrupts() ?? []
             if !lost.isEmpty, !forced {
                 let a = NSAlert()
-                a.messageText = "Restart to update?"
-                let shown = lost.prefix(3).joined(separator: ", ") + (lost.count > 3 ? " and \(lost.count - 3) more" : "")
-                a.informativeText = "Orbiterm restarts to update. What runs in its terminals stops: \(shown). Claude, Codex, Antigravity and Cursor chats come back after the restart and continue where they were."
+                a.messageText = L("dialog.quit.restart.title")
+                let shown = lost.count > 3 ? L("dialog.quit.andMore", ["list": lost.prefix(3).joined(separator: ", "), "count": lost.count - 3]) : lost.joined(separator: ", ")
+                a.informativeText = L("dialog.quit.restart.body", ["shown": shown])
                 a.alertStyle = .warning
-                a.addButton(withTitle: "Restart")
-                a.addButton(withTitle: "Cancel")
+                a.addButton(withTitle: L("dialog.quit.restart"))
+                a.addButton(withTitle: L("common.cancel"))
                 if a.runModal() != .alertFirstButtonReturn { return .terminateCancel }
             }
         } else {
             let total = Sessions.live.count + (Detached.available ? Detached.ownedDaemons().count : 0)
             if total > 0, !forced {
                 let a = NSAlert()
-                a.messageText = total == 1 ? "1 terminal is still running" : "\(total) terminals are still running"
-                a.informativeText = "Quitting closes every terminal and everything running in it: chats, panes, plain terminals and their programs, including hidden ones. Conversations stay saved and can be resumed."
+                a.messageText = L("dialog.quit.running", ["count": total])
+                a.informativeText = L("dialog.quit.running.body")
                 a.alertStyle = .warning
-                a.addButton(withTitle: "Quit")
-                a.addButton(withTitle: "Cancel")
+                a.addButton(withTitle: L("dialog.quit.quit"))
+                a.addButton(withTitle: L("common.cancel"))
                 if a.runModal() != .alertFirstButtonReturn { return .terminateCancel }
             }
         }
@@ -304,7 +311,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: menu
 
-    private func buildMenu() {
+    /// Builds the whole menu bar again; called at launch and when the language changes.
+    func buildMenu() {
         let main = NSMenu()
         func submenu(_ title: String) -> NSMenu {
             let item = NSMenuItem()
@@ -331,120 +339,120 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let app = submenu("Orbiterm")
-        add(app, "About Orbiterm", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), "")
+        add(app, L("menu.about"), #selector(NSApplication.orderFrontStandardAboutPanel(_:)), "")
         app.addItem(.separator())
         // Apple's place for an app's settings (HIG, The menu bar): the dashboard's Settings, on the category used last
         // (web/cloud.js). No key: it's clicked, like the gear (Atalay, 2026-11-15); ⌘, stays out of the user's keys
         // (Shortcuts.reserved).
-        add(app, "Settings…", #selector(showSettings), "", target: self)
+        add(app, L("menu.settings"), #selector(showSettings), "", target: self)
         // Clean Up: what slows the Mac down, ticked and ended on one page (Cleanup.swift). No key unless the user sets one.
-        keyed(app, "cleanUp", "Clean Up…", #selector(showCleanup), target: self)
+        keyed(app, "cleanUp", L("menu.cleanUp"), #selector(showCleanup), target: self)
         app.addItem(.separator())
-        add(app, "Hide Orbiterm", #selector(NSApplication.hide(_:)), "h")
-        add(app, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
+        add(app, L("menu.hide"), #selector(NSApplication.hide(_:)), "h")
+        add(app, L("menu.hideOthers"), #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
         app.addItem(.separator())
-        add(app, "Quit Orbiterm", #selector(NSApplication.terminate(_:)), "q")
+        add(app, L("menu.quit"), #selector(NSApplication.terminate(_:)), "q")
 
         // iTerm2's keys (its Shell and Window menus, read from iTerm2 3.7): tabs and split panes in the chat or terminal
         // window in front (Panes.swift).
-        let file = submenu("Chat")
-        keyed(file, "newTerminal", "New Terminal…", #selector(newTerminal), target: self)
-        keyed(file, "newWorktree", "New Worktree…", #selector(newWorktree), target: self)
-        keyed(file, "moveToWorktree", "Open in a Worktree…", #selector(moveToWorktree), target: self)
+        let file = submenu(L("menu.title.chat"))
+        keyed(file, "newTerminal", L("menu.newTerminal"), #selector(newTerminal), target: self)
+        keyed(file, "newWorktree", L("menu.newWorktree"), #selector(newWorktree), target: self)
+        keyed(file, "moveToWorktree", L("menu.moveToWorktree"), #selector(moveToWorktree), target: self)
         // Two or more Claude accounts: the title button's menu, from the menu bar too (no key: nothing switches by a slip).
         // Hidden with one account (validateMenuItem of the item above it, which is always shown).
-        claudeAccountItem = add(file, "Claude Account…", #selector(claudeAccountMenu), "", target: self)
+        claudeAccountItem = add(file, L("menu.claudeAccount"), #selector(claudeAccountMenu), "", target: self)
         claudeAccountItem?.isHidden = !ClaudeAccounts.multiple
         // The window in front, when it is in a worktree: send its work as a pull request, merge it here, or delete the worktree
         // (WorktreeShip.swift). Merge and Delete have no key: rare, and Delete can't be undone by a slip of the finger.
         file.addItem(.separator())
-        keyed(file, "createPR", "Create Pull Request…", #selector(createPR), target: self)
-        add(file, "Merge into Base Branch…", #selector(mergeWorktree), "", target: self)
-        add(file, "Delete Worktree…", #selector(deleteWorktree), "", target: self)
+        keyed(file, "createPR", L("menu.createPR"), #selector(createPR), target: self)
+        add(file, L("menu.mergeInto"), #selector(mergeWorktree), "", target: self)
+        add(file, L("menu.deleteWorktree"), #selector(deleteWorktree), "", target: self)
         file.addItem(.separator())
         // VS Code's: a new file in Source Control's editor.
-        keyed(file, "newFile", "New File", #selector(newFile), target: self)
-        keyed(file, "newTab", "New Tab", #selector(newTab), target: self)
-        keyed(file, "newTabNext", "New Tab Next to Current Tab", #selector(newTabNext), target: self)
-        keyed(file, "splitVertically", "Split Vertically", #selector(splitVertically), target: self)
-        keyed(file, "splitHorizontally", "Split Horizontally", #selector(splitHorizontally), target: self)
-        keyed(file, "shortcutsWheel", "Ring", #selector(showShortcuts), target: self)
+        keyed(file, "newFile", L("menu.newFile"), #selector(newFile), target: self)
+        keyed(file, "newTab", L("menu.newTab"), #selector(newTab), target: self)
+        keyed(file, "newTabNext", L("menu.newTabNext"), #selector(newTabNext), target: self)
+        keyed(file, "splitVertically", L("menu.splitVertically"), #selector(splitVertically), target: self)
+        keyed(file, "splitHorizontally", L("menu.splitHorizontally"), #selector(splitHorizontally), target: self)
+        keyed(file, "shortcutsWheel", L("menu.shortcutsWheel"), #selector(showShortcuts), target: self)
         file.addItem(.separator())
-        keyed(file, "closePane", "Close", #selector(closePane), target: self)
-        keyed(file, "closeWindow", "Close Terminal Window", #selector(NSWindow.performClose(_:)))
-        keyed(file, "undoClose", "Undo Close", #selector(undoClose), target: self)
+        keyed(file, "closePane", L("menu.closePane"), #selector(closePane), target: self)
+        keyed(file, "closeWindow", L("menu.closeWindow"), #selector(NSWindow.performClose(_:)))
+        keyed(file, "undoClose", L("menu.undoClose"), #selector(undoClose), target: self)
 
-        let edit = submenu("Edit")
+        let edit = submenu(L("menu.title.edit"))
         // The file editor's (a web page cuts only through the menu); a terminal has nothing to cut.
-        add(edit, "Cut", #selector(NSText.cut(_:)), "x")
-        add(edit, "Copy", #selector(NSText.copy(_:)), "c")
-        keyed(edit, "envFiles", "Env Files", #selector(envFiles), target: self)
-        keyed(edit, "copyReply", "Copy Claude's Last Reply", #selector(copyReply), target: self)
-        add(edit, "Paste", #selector(NSText.paste(_:)), "v")
-        add(edit, "Select All", #selector(NSText.selectAll(_:)), "a")
+        add(edit, L("menu.cut"), #selector(NSText.cut(_:)), "x")
+        add(edit, L("menu.copy"), #selector(NSText.copy(_:)), "c")
+        keyed(edit, "envFiles", L("menu.envFiles"), #selector(envFiles), target: self)
+        keyed(edit, "copyReply", L("menu.copyReply"), #selector(copyReply), target: self)
+        add(edit, L("menu.paste"), #selector(NSText.paste(_:)), "v")
+        add(edit, L("menu.selectAll"), #selector(NSText.selectAll(_:)), "a")
         // As in iTerm2: find in the terminal in front (its find bar), and clear it.
         edit.addItem(.separator())
         let find = #selector(NSResponder.performTextFinderAction(_:))
-        keyed(edit, "find", "Find…", find).tag = NSTextFinder.Action.showFindInterface.rawValue
-        keyed(edit, "findNext", "Find Next", find).tag = NSTextFinder.Action.nextMatch.rawValue
-        keyed(edit, "findPrevious", "Find Previous", find).tag = NSTextFinder.Action.previousMatch.rawValue
-        keyed(edit, "findSelection", "Use Selection for Find", find).tag = NSTextFinder.Action.setSearchString.rawValue
+        keyed(edit, "find", L("menu.find"), find).tag = NSTextFinder.Action.showFindInterface.rawValue
+        keyed(edit, "findNext", L("menu.findNext"), find).tag = NSTextFinder.Action.nextMatch.rawValue
+        keyed(edit, "findPrevious", L("menu.findPrevious"), find).tag = NSTextFinder.Action.previousMatch.rawValue
+        keyed(edit, "findSelection", L("menu.findSelection"), find).tag = NSTextFinder.Action.setSearchString.rawValue
         edit.addItem(.separator())
-        keyed(edit, "clearBuffer", "Clear Buffer", #selector(clearBuffer), target: self)
+        keyed(edit, "clearBuffer", L("menu.clearBuffer"), #selector(clearBuffer), target: self)
 
-        let view = submenu("View")
-        add(view, "Dashboard", #selector(showDashboard), "", target: self)
-        keyed(view, "reloadDashboard", "Reload", #selector(reloadDashboard), target: self)
-        keyed(view, "chatsList", "Chats List", #selector(toggleSidebar), target: self)
+        let view = submenu(L("menu.title.view"))
+        add(view, L("menu.dashboard"), #selector(showDashboard), "", target: self)
+        keyed(view, "reloadDashboard", L("menu.reloadDashboard"), #selector(reloadDashboard), target: self)
+        keyed(view, "chatsList", L("menu.chatsList"), #selector(toggleSidebar), target: self)
         // Viktoria's own switch (the same flag as Settings > Appearance); the checkmark and the title ("Get Viktoria…"
         // until she is downloaded) are set in validateMenuItem.
-        add(view, "Show Viktoria", #selector(toggleViktoria), "", target: self)
+        add(view, L("menu.showViktoria"), #selector(toggleViktoria), "", target: self)
         view.addItem(.separator())
-        keyed(view, "biggerText", "Bigger Text", #selector(fontBigger), target: self)
-        keyed(view, "smallerText", "Smaller Text", #selector(fontSmaller), target: self)
-        keyed(view, "defaultText", "Default Text Size", #selector(fontReset), target: self)
+        keyed(view, "biggerText", L("menu.biggerText"), #selector(fontBigger), target: self)
+        keyed(view, "smallerText", L("menu.smallerText"), #selector(fontSmaller), target: self)
+        keyed(view, "defaultText", L("menu.defaultText"), #selector(fontReset), target: self)
         view.addItem(.separator())
-        keyed(view, "fullScreen", "Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)))
+        keyed(view, "fullScreen", L("menu.fullScreen"), #selector(NSWindow.toggleFullScreen(_:)))
         view.addItem(.separator())
-        keyed(view, "scrollLineUp", "Scroll Up One Line", #selector(scrollLineUp), target: self)
-        keyed(view, "scrollLineDown", "Scroll Down One Line", #selector(scrollLineDown), target: self)
-        keyed(view, "scrollPageUp", "Scroll Up One Page", #selector(scrollPageUp), target: self)
-        keyed(view, "scrollPageDown", "Scroll Down One Page", #selector(scrollPageDown), target: self)
-        keyed(view, "scrollTop", "Scroll to Top", #selector(scrollTop), target: self)
-        keyed(view, "scrollBottom", "Scroll to Bottom", #selector(scrollBottom), target: self)
+        keyed(view, "scrollLineUp", L("menu.scrollLineUp"), #selector(scrollLineUp), target: self)
+        keyed(view, "scrollLineDown", L("menu.scrollLineDown"), #selector(scrollLineDown), target: self)
+        keyed(view, "scrollPageUp", L("menu.scrollPageUp"), #selector(scrollPageUp), target: self)
+        keyed(view, "scrollPageDown", L("menu.scrollPageDown"), #selector(scrollPageDown), target: self)
+        keyed(view, "scrollTop", L("menu.scrollTop"), #selector(scrollTop), target: self)
+        keyed(view, "scrollBottom", L("menu.scrollBottom"), #selector(scrollBottom), target: self)
 
-        let window = submenu("Window")
-        add(window, "Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
-        add(window, "Zoom", #selector(NSWindow.performZoom(_:)), "")
+        let window = submenu(L("menu.title.window"))
+        add(window, L("menu.minimize"), #selector(NSWindow.performMiniaturize(_:)), "m")
+        add(window, L("menu.zoom"), #selector(NSWindow.performZoom(_:)), "")
         window.addItem(.separator())
-        keyed(window, "nextTab", "Select Next Tab", #selector(nextTab), target: self)
-        keyed(window, "previousTab", "Select Previous Tab", #selector(previousTab), target: self)
-        keyed(window, "moveTabLeft", "Move Tab Left", #selector(moveTabLeft), target: self)
-        keyed(window, "moveTabRight", "Move Tab Right", #selector(moveTabRight), target: self)
-        keyed(window, "moveTabToNewWindow", "Move Tab to New Window", #selector(moveTabToNewWindow), target: self)
-        keyed(window, "mergeAllWindows", "Merge All Windows", #selector(mergeAllWindows), target: self)
-        keyed(window, "nextPane", "Next Pane", #selector(nextPane), target: self)
-        keyed(window, "previousPane", "Previous Pane", #selector(previousPane), target: self)
-        keyed(window, "paneAbove", "Select Pane Above", #selector(paneAbove), target: self)
-        keyed(window, "paneBelow", "Select Pane Below", #selector(paneBelow), target: self)
-        keyed(window, "paneLeft", "Select Pane Left", #selector(paneLeft), target: self)
-        keyed(window, "paneRight", "Select Pane Right", #selector(paneRight), target: self)
-        keyed(window, "dividerUp", "Move Divider Up", #selector(dividerUp), target: self)
-        keyed(window, "dividerDown", "Move Divider Down", #selector(dividerDown), target: self)
-        keyed(window, "dividerLeft", "Move Divider Left", #selector(dividerLeft), target: self)
-        keyed(window, "dividerRight", "Move Divider Right", #selector(dividerRight), target: self)
-        keyed(window, "maximizePane", "Maximize Active Pane", #selector(maximizePane), target: self)
+        keyed(window, "nextTab", L("menu.nextTab"), #selector(nextTab), target: self)
+        keyed(window, "previousTab", L("menu.previousTab"), #selector(previousTab), target: self)
+        keyed(window, "moveTabLeft", L("menu.moveTabLeft"), #selector(moveTabLeft), target: self)
+        keyed(window, "moveTabRight", L("menu.moveTabRight"), #selector(moveTabRight), target: self)
+        keyed(window, "moveTabToNewWindow", L("menu.moveTabToNewWindow"), #selector(moveTabToNewWindow), target: self)
+        keyed(window, "mergeAllWindows", L("menu.mergeAllWindows"), #selector(mergeAllWindows), target: self)
+        keyed(window, "nextPane", L("menu.nextPane"), #selector(nextPane), target: self)
+        keyed(window, "previousPane", L("menu.previousPane"), #selector(previousPane), target: self)
+        keyed(window, "paneAbove", L("menu.paneAbove"), #selector(paneAbove), target: self)
+        keyed(window, "paneBelow", L("menu.paneBelow"), #selector(paneBelow), target: self)
+        keyed(window, "paneLeft", L("menu.paneLeft"), #selector(paneLeft), target: self)
+        keyed(window, "paneRight", L("menu.paneRight"), #selector(paneRight), target: self)
+        keyed(window, "dividerUp", L("menu.dividerUp"), #selector(dividerUp), target: self)
+        keyed(window, "dividerDown", L("menu.dividerDown"), #selector(dividerDown), target: self)
+        keyed(window, "dividerLeft", L("menu.dividerLeft"), #selector(dividerLeft), target: self)
+        keyed(window, "dividerRight", L("menu.dividerRight"), #selector(dividerRight), target: self)
+        keyed(window, "maximizePane", L("menu.maximizePane"), #selector(maximizePane), target: self)
         // ⌘1–⌘9: that tab of the window in front, as in iTerm2.
-        for n in 1...9 { add(window, "Select Tab \(n)", #selector(selectTabNumber(_:)), "\(n)", target: self).tag = n }
+        for n in 1...9 { add(window, L("menu.selectTab", ["n": n]), #selector(selectTabNumber(_:)), "\(n)", target: self).tag = n }
         window.addItem(.separator())
-        add(window, "Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), "")
+        add(window, L("menu.bringAllToFront"), #selector(NSApplication.arrangeInFront(_:)), "")
 
         // The notes of the version you're on, and the features few people find (windows on the dashboard, cloud.js);
         // every shortcut at a glance, read-only (web/cheatsheet.js; Settings › Shortcuts changes them).
-        let help = submenu("Help")
-        add(help, "What's New", #selector(showWhatsNew), "", target: self)
-        add(help, "Tips", #selector(showTips), "", target: self)
-        keyed(help, "keyboardShortcuts", "Keyboard Shortcuts", #selector(showShortcutList), target: self)
+        let help = submenu(L("menu.title.help"))
+        add(help, L("menu.whatsNew"), #selector(showWhatsNew), "", target: self)
+        add(help, L("menu.tips"), #selector(showTips), "", target: self)
+        keyed(help, "keyboardShortcuts", L("menu.keyboardShortcuts"), #selector(showShortcutList), target: self)
         help.addItem(.separator())
 
         NSApp.mainMenu = main
@@ -460,7 +468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(toggleViktoria) {
             let ready = MascotAsset.shared.isReady
-            item.title = ready ? "Show Viktoria" : "Get Viktoria…"
+            item.title = ready ? L("menu.showViktoria") : L("menu.getViktoria")
             item.state = ready && Mascot.isEnabled ? .on : .off
         }
         // Move Tab to New Window needs a tab that can leave; Merge All Windows another window that can join the one in front.
@@ -480,7 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let c = controller.shipFront(), let top = c.hud.wtTop else { return false }
             let ship = WorktreeShip.shared
             let st = ship.status[top]
-            if id == "merge" { item.title = "Merge into \(st.map { Streamer.on ? Streamer.fake("branch", $0.base) : $0.base } ?? "Base Branch")…" }
+            if id == "merge" { item.title = st.map { L("menu.mergeIntoNamed", ["branch": Streamer.on ? Streamer.fake("branch", $0.base) : $0.base]) } ?? L("menu.mergeInto") }
             return !ship.deleted.contains(top) && ship.busy[top] == nil && WorktreeShip.items(st).first { $0.id == id }?.enabled == true
         }
         return true

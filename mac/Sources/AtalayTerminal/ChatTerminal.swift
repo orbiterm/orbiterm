@@ -112,16 +112,16 @@ final class ChatTerminalView: LocalProcessTerminalView {
             i.tag = tag
             menu.addItem(i)
         }
-        if !(getSelection() ?? "").isEmpty { item("Copy", #selector(copy(_:)), self) }
-        item("Paste", #selector(paste(_:)), self)
-        item("Select All", #selector(selectAll(_:)), self)
+        if !(getSelection() ?? "").isEmpty { item(L("chat.menu.copy"), #selector(copy(_:)), self) }
+        item(L("chat.menu.paste"), #selector(paste(_:)), self)
+        item(L("chat.menu.selectAll"), #selector(selectAll(_:)), self)
         menu.addItem(.separator())
-        item("Find…", #selector(performTextFinderAction(_:)), self, tag: NSTextFinder.Action.showFindInterface.rawValue)
-        item("Clear Buffer", #selector(clearBufferAction), self)
+        item(L("chat.menu.find"), #selector(performTextFinderAction(_:)), self, tag: NSTextFinder.Action.showFindInterface.rawValue)
+        item(L("chat.menu.clearBuffer"), #selector(clearBufferAction), self)
         menu.addItem(.separator())
         // The app's own (AppDelegate), through the responder chain.
-        item("Split Vertically", NSSelectorFromString("splitVertically"), nil)
-        item("Split Horizontally", NSSelectorFromString("splitHorizontally"), nil)
+        item(L("chat.menu.splitV"), NSSelectorFromString("splitVertically"), nil)
+        item(L("chat.menu.splitH"), NSSelectorFromString("splitHorizontally"), nil)
         return menu
     }
 

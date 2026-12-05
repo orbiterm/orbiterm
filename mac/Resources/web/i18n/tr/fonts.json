@@ -1,0 +1,10 @@
+{
+  "asInIterm": " · iTerm2'deki gibi",
+  "missing": "{family} bu Mac'te yok · şimdilik {current}",
+  "note": "her terminaldeki yazı",
+  "smaller": "Küçült",
+  "bigger": "Büyüt",
+  "size": "{n} pt",
+  "hint": "tüm terminaller aynı anda değişir",
+  "keyHint": "Terminalde de {big} ve {small} kısayolları aynı işi yapar"
+}

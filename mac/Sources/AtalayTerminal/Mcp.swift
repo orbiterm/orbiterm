@@ -1087,14 +1087,14 @@ final class McpHub: NSObject {
         }
         if item == nil { item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) }
         let typing = mode == .write
-        item?.button?.image = NSImage(systemSymbolName: typing ? "link.circle.fill" : "link.circle", accessibilityDescription: "Claude is connected to Orbiterm")
-        item?.button?.toolTip = typing ? "Claude can see your sessions and type prompts" : "Claude can see your sessions"
+        item?.button?.image = NSImage(systemSymbolName: typing ? "link.circle.fill" : "link.circle", accessibilityDescription: L("system.mcp.tray.connected"))
+        item?.button?.toolTip = L(typing ? "system.mcp.tray.type" : "system.mcp.tray.see")
         let menu = NSMenu()
-        let head = NSMenuItem(title: typing ? "Claude can see your sessions and type prompts" : "Claude can see your sessions", action: nil, keyEquivalent: "")
+        let head = NSMenuItem(title: L(typing ? "system.mcp.tray.type" : "system.mcp.tray.see"), action: nil, keyEquivalent: "")
         head.isEnabled = false
         menu.addItem(head)
         menu.addItem(.separator())
-        let off = NSMenuItem(title: "Turn off", action: #selector(turnOff), keyEquivalent: "")
+        let off = NSMenuItem(title: L("system.mcp.tray.off"), action: #selector(turnOff), keyEquivalent: "")
         off.target = self
         menu.addItem(off)
         item?.menu = menu
@@ -1305,15 +1305,15 @@ final class McpPageBridge: NSObject, WKScriptMessageHandlerWithReply {
         let alert = NSAlert()
         alert.alertStyle = want == .write ? .warning : .informational
         if want == .write {
-            alert.messageText = "Let Claude type into your AI sessions?"
-            alert.informativeText = "Claude will be able to send prompts to the Claude Code, Codex, Antigravity and Cursor sessions running in Orbiterm, and see what they print. It can't type into a plain terminal or a session started with permissions bypassed, and it can't answer approvals. Notes are not affected: they follow your Notes setting. Secrets are masked before anything leaves Orbiterm. You can turn this off at any time from the menu bar."
-            alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Allow typing")
+            alert.messageText = L("system.mcp.ask.write.title")
+            alert.informativeText = L("system.mcp.ask.write.body.mac")
+            alert.addButton(withTitle: L("common.cancel"))
+            alert.addButton(withTitle: L("system.mcp.ask.allowTyping"))
         } else {
-            alert.messageText = "Let Claude see your AI sessions?"
-            alert.informativeText = "Claude will be able to list the Claude Code, Codex, Antigravity and Cursor sessions running in Orbiterm and read their latest replies. It can't type anything. Secrets are masked before anything leaves Orbiterm. You can turn this off at any time from the menu bar."
-            alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Allow")
+            alert.messageText = L("system.mcp.ask.watch.title")
+            alert.informativeText = L("system.mcp.ask.watch.body.mac")
+            alert.addButton(withTitle: L("common.cancel"))
+            alert.addButton(withTitle: L("system.mcp.ask.allow"))
         }
         // Cancel is the one Return presses.
         return alert.runModal() == .alertSecondButtonReturn

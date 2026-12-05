@@ -5,24 +5,15 @@
 // of the window it was asked from and to the clipboard when the user copies, nowhere else: never logged, never in an
 // error's text, never given to the AI tools (the env view is a page of its own, not the terminal's text).
 const envFiles = require('./envfiles');
+const { t } = require('./i18n');
 
 const MAX = envFiles.MAX_SIZE;
 
 // Why a read or write didn't happen, in the Mac's words (EnvModel.words); never what the file holds.
-const WORDS = {
-  notAllowed: 'This file isn’t one the env view may open.',
-  notText: 'It isn’t a text file.',
-  tooBig: 'It’s over 1 MB.',
-  readOnly: 'This file is read-only.',
-  hardLinked: 'This file is hard-linked; open it from its own folder to edit.',
-  conflict: 'It changed on disk.',
-  busy: 'Another program has the file open. Close it there, then save again.',
-  denied: 'Windows doesn’t let this account change the file (its permissions).',
-  failed: 'The file couldn’t be read or written.',
-};
+const WORD_CODES = ['notAllowed', 'notText', 'tooBig', 'readOnly', 'hardLinked', 'conflict', 'busy', 'denied', 'failed'];
 const fail = (e) => {
-  const code = e && WORDS[e.code] ? e.code : 'failed';
-  return { error: code, words: WORDS[code] };
+  const code = e && WORD_CODES.includes(e.code) ? e.code : 'failed';
+  return { error: code, words: t(`env.err.${code}`) };
 };
 
 // What the page sends is never cut short to fit: a field or a list too long to be part of a 1 MB file is refused
@@ -116,7 +107,7 @@ function createEnvBridge({ ipcMain, chatOf, clipboard, streamer, tildify, home, 
           return fail(err);
         }
         const bad = made.lines.find((l) => l.kind === 'pair' && !envFiles.isKey(l.key));
-        if (bad) return { error: 'badKey', words: bad.key ? `“${bad.key.slice(0, 80)}” isn’t a valid name (letters, digits, _, . and -).` : 'A variable has no name.' };
+        if (bad) return { error: 'badKey', words: bad.key ? t('env.err.badName.w', { key: bad.key.slice(0, 80) }) : t('env.err.noName') };
         try {
           return { mtime: await envFiles.write(made.text, q.bom === true, relOf(q.rel), root, typeof q.base === 'number' ? q.base : null, native) };
         } catch (err) {

@@ -8,21 +8,22 @@
   const hud = document.getElementById('hud');
   const ask = (q) => atl.ask('term:env', q);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const tr = (k, p) => (window.t ? window.t(k, p) : k);
   const MASK = '••••••••••';
-  const NOTICES = { saved: 'Saved', reloaded: 'Reloaded: the file changed on disk' };
+  const NOTICES = { get saved() { return tr('env.status.saved'); }, get reloaded() { return tr('env.status.reloaded'); } };
 
   // ---------- the strip's button ----------
   const btn = document.createElement('button');
   btn.id = 'envbtn';
   btn.type = 'button';
   btn.textContent = 'env';
-  btn.setAttribute('aria-label', 'Env files');
+  btn.setAttribute('aria-label', tr('env.aria'));
   // Its tooltip, the Mac's: in a split pane's slim strip (Panes.swift's env button) always the files and whether they hold
   // changes not saved; on the full strip (the HUD's) "Back to the terminal" while the view is open.
   const tipBtn = () => {
     const open = !!S && !document.body.classList.contains('pane-split');
-    btn.title = open ? 'Back to the terminal (Ctrl+Shift+E)'
-      : `The env files in this folder and the ones in it: open one to edit or copy from it (Ctrl+Shift+E).${S && S.dirty ? ' It has changes not saved.' : ''}`;
+    btn.title = open ? tr('env.tip.back')
+      : `${tr('env.tip.open')}${S && S.dirty ? tr('env.tip.unsaved') : ''}`;
   };
   atl.on('term:pane', tipBtn);
   hud.insertBefore(btn, document.getElementById('pin') || document.getElementById('star') || document.getElementById('end'));
@@ -30,7 +31,7 @@
   const view = document.createElement('section');
   view.id = 'env';
   view.hidden = true;
-  view.setAttribute('aria-label', 'Env files');
+  view.setAttribute('aria-label', tr('env.aria'));
   // Focusable itself: while it looks for files (or finds none) it has the keys, so nothing typed reaches the shell.
   view.tabIndex = -1;
   document.body.appendChild(view);
@@ -81,7 +82,7 @@
     for (const l of pairs()) if (l.enabled && l.key) (seen.has(l.key) ? dup : seen).add(l.key);
     return dup;
   };
-  const words = (r) => (r && r.words) || 'The file couldn’t be read or written.';
+  const words = (r) => (r && r.words) || tr('env.err.failed');
   let noticeTimer = null;
   function say(text, sticky) {
     S.notice = text;
@@ -187,7 +188,7 @@
     tellDirty();
     render();
     if (quiet) say(NOTICES.reloaded);
-    else if (S.locked) say('This file is hard-linked: it can be copied here, not changed.', true);
+    else if (S.locked) say(tr('env.locked.copy.w'), true);
     focusFirst();
   }
 
@@ -243,9 +244,9 @@
       const box = document.createElement('div');
       box.className = 'env-ask';
       box.innerHTML = '<div class="env-ask-box" role="alertdialog" aria-modal="true" aria-labelledby="env-ask-t">' +
-        `<b id="env-ask-t">Save the changes to ${esc(fileTitle())}?</b><p>If you don’t, they’re lost.</p>` +
-        '<div class="env-ask-btns"><button type="button" data-a="discard">Don’t Save</button><button type="button" data-a="cancel">Cancel</button>' +
-        '<button type="button" class="go" data-a="save">Save</button></div></div>';
+        `<b id="env-ask-t">${esc(tr('env.ask.title', { name: fileTitle() }))}</b><p>${esc(tr('env.ask.text'))}</p>` +
+        `<div class="env-ask-btns"><button type="button" data-a="discard">${esc(tr('env.dontSave'))}</button><button type="button" data-a="cancel">${esc(tr('common.cancel'))}</button>` +
+        `<button type="button" class="go" data-a="save">${esc(tr('common.save'))}</button></div></div>`;
       const done = (a) => {
         box.remove();
         askOpen = false;
@@ -275,12 +276,12 @@
   async function save(force) {
     if (!S || !S.rel) return false;
     if (S.locked) {
-      say('This file is hard-linked; open it from its own folder to edit.', true);
+      say(tr('env.err.hardLinked'), true);
       return false;
     }
     const bad = pairs().find((l) => (l.key || l.value || l.raw) && !isKey(l.key));
     if (bad) {
-      say(bad.key ? `“${bad.key}” isn’t a valid name (letters, digits, _, . and -).` : 'A variable has no name.', true);
+      say(bad.key ? tr('env.err.badName.w', { key: bad.key }) : tr('env.err.noName'), true);
       return false;
     }
     const r = await ask({ type: 'write', rel: S.rel, lines: S.lines, crlf: S.crlf, finalNewline: S.finalNewline, bom: S.bom, base: force ? null : S.base }).catch(() => null);
@@ -311,7 +312,7 @@
     const rel = S.rel;
     const now = await ask({ type: 'modified', rel }).catch(() => undefined);
     if (!S || askOpen || S.rel !== rel || now === undefined) return;
-    if (now === null) return S.notice !== 'The file is gone.' && say('The file is gone.', true);
+    if (now === null) return S.notice !== tr('env.err.gone') && say(tr('env.err.gone'), true);
     if (Math.abs(now - S.base) <= 0.5) return;
     if (S.dirty) {
       S.banner = 'changed';
@@ -331,7 +332,7 @@
     await ask({ type: 'copy', lines: S.lines, crlf: S.crlf, finalNewline: S.finalNewline }).catch(() => null);
     if (!S) return;
     const n = pairs().filter((l) => l.enabled).length;
-    say(`Copied ${n} variable${n === 1 ? '' : 's'}`);
+    say(tr('env.status.copied', { count: n }));
   }
 
   // ---------- drawing ----------
@@ -360,10 +361,10 @@
     renderStrip();
     renderBand();
     const body = view.querySelector('.env-body');
-    if (S.phase === 'scanning') body.innerHTML = '<p class="env-center">Looking for env files…</p>';
+    if (S.phase === 'scanning') body.innerHTML = `<p class="env-center">${esc(tr('env.scanning'))}</p>`;
     else if (S.phase === 'empty') {
-      body.innerHTML = '<div class="env-center"><b>No env files here</b><p>Looked for .env, .env.*, *.env and .envrc in this folder and the ones in it.</p>' +
-        '<p>Hidden folders, node_modules, build output and virtualenvs are skipped.</p></div>';
+      body.innerHTML = `<div class="env-center"><b>${esc(tr('env.empty.title'))}</b><p>${esc(tr('env.empty.detail1.w'))}</p>` +
+        `<p>${esc(tr('env.empty.detail2.w'))}</p></div>`;
     } else if (S.phase === 'picker') renderPicker(body);
     else renderEditor(body);
     renderStatus();
@@ -375,22 +376,22 @@
     const editor = S.phase === 'editor';
     const n = S.lines.length ? pairs().length : 0;
     strip.innerHTML =
-      '<button type="button" data-act="back" title="Back to the terminal (Esc)">‹ Terminal</button>' +
-      (editor && S.hasList ? '<button type="button" data-act="files" title="All the env files here">☰ Files</button>' : '') +
+      `<button type="button" data-act="back" title="${esc(tr('env.strip.back.w'))}">‹ ${esc(tr('env.strip.terminal'))}</button>` +
+      (editor && S.hasList ? `<button type="button" data-act="files" title="${esc(tr('env.strip.files.help'))}">☰ ${esc(tr('env.strip.files'))}</button>` : '') +
       `<span class="env-where"><b>env</b> · ${esc(editor ? fileTitle() : S.where)}</span>` +
-      (S.dirty ? '<i class="env-dot" title="Not saved" aria-label="Not saved"></i>' : '') +
+      (S.dirty ? `<i class="env-dot" title="${esc(tr('env.unsaved'))}" aria-label="${esc(tr('env.unsaved'))}"></i>` : '') +
       '<span class="env-sp"></span>' +
-      (editor && !streamer && n ? `<button type="button" data-act="all">${S.revealAll ? ICON.eyeOff + 'Hide all' : ICON.eye + 'Show all'}</button>` : '') +
-      (editor ? `<button type="button" data-act="copyall" title="The whole file with its real values, for a teammate">${ICON.copy}Copy all</button>` : '') +
-      (editor ? `<button type="button" class="go" data-act="save" title="Save (Ctrl+S)"${S.dirty && !S.locked ? '' : ' disabled'}>Save</button>` : '');
+      (editor && !streamer && n ? `<button type="button" data-act="all">${S.revealAll ? ICON.eyeOff + esc(tr('env.hideAll')) : ICON.eye + esc(tr('env.showAll'))}</button>` : '') +
+      (editor ? `<button type="button" data-act="copyall" title="${esc(tr('env.copyAll.help'))}">${ICON.copy}${esc(tr('env.copyAll'))}</button>` : '') +
+      (editor ? `<button type="button" class="go" data-act="save" title="${esc(tr('env.save.help'))}"${S.dirty && !S.locked ? '' : ' disabled'}>${esc(tr('common.save'))}</button>` : '');
   }
   function renderBand() {
     const band = view.querySelector('.env-band');
     if (!band) return;
     band.hidden = !S.banner;
     if (!S.banner) return;
-    band.innerHTML = `<span>${S.banner === 'conflict' ? 'This file changed on disk since it was opened.' : 'This file changed on disk while you were editing.'}</span>` +
-      '<button type="button" data-act="loaddisk">Load from disk</button><button type="button" data-act="overwrite">Keep mine and overwrite</button>';
+    band.innerHTML = `<span>${esc(S.banner === 'conflict' ? tr('env.banner.conflict.w') : tr('env.changed.banner'))}</span>` +
+      `<button type="button" data-act="loaddisk">${esc(tr('env.loadDisk'))}</button><button type="button" data-act="overwrite">${esc(tr('env.keepMine'))}</button>`;
   }
   function renderStatus() {
     const st = view.querySelector('.env-status');
@@ -402,9 +403,9 @@
   // The filter box is made once; typing redraws only the list under it (an IME's text being composed is left alone: the
   // list follows once it's committed).
   function renderPicker(body) {
-    body.innerHTML = `<input class="env-q" type="search" spellcheck="false" autocomplete="off" placeholder="Type to filter ${S.files.length} files" aria-label="Filter the files" value="${esc(S.query)}">` +
+    body.innerHTML = `<input class="env-q" type="search" spellcheck="false" autocomplete="off" placeholder="${esc(tr('env.filter.placeholder', { count: S.files.length }))}" aria-label="${esc(tr('env.filter.aria'))}" value="${esc(S.query)}">` +
       '<div class="env-files" role="listbox"></div>' +
-      (S.truncated ? '<p class="env-note">Deeper folders, or files past the first 100, aren’t listed.</p>' : '');
+      (S.truncated ? `<p class="env-note">${esc(tr('env.truncated', { max: 100 }))}</p>` : '');
     const q = body.querySelector('.env-q');
     const typed = () => {
       S.query = q.value;
@@ -427,29 +428,23 @@
       if (f.folder !== last) {
         last = f.folder;
         const count = list.filter((x) => x.folder === f.folder).length;
-        groups += `<div class="env-group">${esc(f.folder ? f.shownFolder : 'this folder')} <i>${count}</i></div>`;
+        groups += `<div class="env-group">${esc(f.folder ? f.shownFolder : tr('env.group.here'))} <i>${count}</i></div>`;
       }
       groups += `<div class="env-file${i === S.selection ? ' sel' : ''}${f.kind === 'template' ? ' tpl' : ''}" data-i="${i}" role="option" aria-selected="${i === S.selection}">` +
-        `<b>${esc(f.name)}</b>${f.kind === 'template' ? '<span class="env-badge">template</span>' : f.kind === 'envrc' ? '<span class="env-badge">direnv</span>' : ''}` +
+        `<b>${esc(f.name)}</b>${f.kind === 'template' ? `<span class="env-badge">${esc(tr('env.badge.template'))}</span>` : f.kind === 'envrc' ? '<span class="env-badge">direnv</span>' : ''}` +
         // A file whose variables weren't counted in time (a big tree) shows no count.
-        (typeof f.keys === 'number' ? `<small>${f.keys} variable${f.keys === 1 ? '' : 's'}</small>` : '') +
+        (typeof f.keys === 'number' ? `<small>${esc(tr('env.variables', { count: f.keys }))}</small>` : '') +
         `<small>${esc(ago(f.mtime))}</small></div>`;
     });
-    box.innerHTML = groups || `<p class="env-center">No file matches “${esc(S.query)}”</p>`;
+    box.innerHTML = groups || `<p class="env-center">${esc(tr('env.noMatch', { query: S.query }))}</p>`;
   }
-  const ago = (ms) => {
-    const s = Math.max(0, (Date.now() - ms) / 1000);
-    if (s < 60) return 'just now';
-    if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-    if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-    return `${Math.floor(s / 86400)} d ago`;
-  };
+  const ago = (ms) => (window.I18N ? window.I18N.fmtRelative(new Date(ms)) : '');
 
   function renderEditor(body) {
     const many = pairs().length > 15;
-    body.innerHTML = (many ? `<input class="env-filter" type="search" spellcheck="false" autocomplete="off" placeholder="Filter by name" aria-label="Filter by name" value="${esc(S.filter)}">` : '') +
+    body.innerHTML = (many ? `<input class="env-filter" type="search" spellcheck="false" autocomplete="off" placeholder="${esc(tr('env.filterName'))}" aria-label="${esc(tr('env.filterName'))}" value="${esc(S.filter)}">` : '') +
       '<div class="env-lines"></div>' +
-      (S.locked || streamer ? '' : '<button type="button" class="env-add" data-act="add">+ Add variable</button>');
+      (S.locked || streamer ? '' : `<button type="button" class="env-add" data-act="add">+ ${esc(tr('env.addVariable'))}</button>`);
     const box = body.querySelector('.env-lines');
     // The names set twice, found once for all the rows (not once per row: a long file would take seconds).
     const dup = duplicates();
@@ -478,8 +473,8 @@
     if (l.kind !== 'pair') {
       const hide = streamer || (l.secret && !revealed(l));
       return `<div class="env-line text" data-id="${l.id}">` +
-        (hide ? `<button type="button" class="env-raw masked" data-act="reveal" title="${streamer ? 'Hidden in streamer mode' : 'Click to show and edit'}">${l.kind === 'comment' ? '# ' : ''}${MASK}</button>`
-          : `<input class="env-raw" spellcheck="false" autocomplete="off" value="${esc(l.raw)}"${ro ? ' readonly' : ''} aria-label="Line">`) +
+        (hide ? `<button type="button" class="env-raw masked" data-act="reveal" title="${esc(streamer ? tr('env.hiddenStreamer.w') : tr('env.clickShowEdit'))}">${l.kind === 'comment' ? '# ' : ''}${MASK}</button>`
+          : `<input class="env-raw" spellcheck="false" autocomplete="off" value="${esc(l.raw)}"${ro ? ' readonly' : ''} aria-label="${esc(tr('env.line.aria'))}">`) +
         '</div>';
     }
     const dup = l.enabled && l.key && dups.has(l.key);
@@ -487,17 +482,17 @@
     const open = revealed(l);
     const multi = l.value.includes('\n');
     const value = open
-      ? (multi ? `<textarea class="env-v" spellcheck="false" rows="${Math.min(8, l.value.split('\n').length)}"${ro ? ' readonly' : ''} aria-label="${esc(l.key)} value">${esc(l.value)}</textarea>`
-        : `<input class="env-v" spellcheck="false" autocomplete="off" value="${esc(l.value)}"${ro ? ' readonly' : ''} aria-label="${esc(l.key)} value">`)
-      : `<button type="button" class="env-v masked" data-act="reveal" title="${streamer ? 'Hidden in streamer mode' : 'Click to show and edit'}" aria-label="${esc(l.key)} value, hidden">${l.value ? MASK : '<i>empty</i>'}</button>`;
+      ? (multi ? `<textarea class="env-v" spellcheck="false" rows="${Math.min(8, l.value.split('\n').length)}"${ro ? ' readonly' : ''} aria-label="${esc(tr('env.value.aria', { key: l.key }))}">${esc(l.value)}</textarea>`
+        : `<input class="env-v" spellcheck="false" autocomplete="off" value="${esc(l.value)}"${ro ? ' readonly' : ''} aria-label="${esc(tr('env.value.aria', { key: l.key }))}">`)
+      : `<button type="button" class="env-v masked" data-act="reveal" title="${esc(streamer ? tr('env.hiddenStreamer.w') : tr('env.clickShowEdit'))}" aria-label="${esc(tr('env.value.aria.hidden', { key: l.key }))}">${l.value ? MASK : `<i>${esc(tr('env.empty.value'))}</i>`}</button>`;
     return `<div class="env-line pair${l.enabled ? '' : ' off'}" data-id="${l.id}">` +
-      `<input type="checkbox" class="env-on" ${l.enabled ? 'checked' : ''}${ro ? ' disabled' : ''} title="${l.enabled ? 'On: click to comment it out' : 'Off (commented out): click to turn it on'}" aria-label="${esc(l.key)} on">` +
-      `<input class="env-k${bad ? ' bad' : ''}" spellcheck="false" autocomplete="off" value="${esc(l.key)}" placeholder="NAME"${ro ? ' readonly' : ''} aria-label="Name">` +
-      (dup ? `<span class="env-warn" title="${esc(l.key)} is set more than once">${ICON.warn}</span>` : '') +
+      `<input type="checkbox" class="env-on" ${l.enabled ? 'checked' : ''}${ro ? ' disabled' : ''} title="${esc(l.enabled ? tr('env.on.help.w') : tr('env.off.help.w'))}" aria-label="${esc(tr('env.on.aria', { key: l.key }))}">` +
+      `<input class="env-k${bad ? ' bad' : ''}" spellcheck="false" autocomplete="off" value="${esc(l.key)}" placeholder="${esc(tr('env.name.placeholder'))}"${ro ? ' readonly' : ''} aria-label="${esc(tr('env.name.aria'))}">` +
+      (dup ? `<span class="env-warn" title="${esc(tr('env.duplicate.w', { key: l.key }))}">${ICON.warn}</span>` : '') +
       '<span class="env-eq">=</span>' + value +
-      `<button type="button" class="env-i" data-act="copy" title="Copy the value" aria-label="Copy ${esc(l.key)}'s value">${S.copied === l.id ? ICON.check : ICON.copy}</button>` +
-      (streamer ? '' : `<button type="button" class="env-i" data-act="eye" title="${open ? 'Hide' : 'Show'}" aria-label="${open ? 'Hide' : 'Show'} ${esc(l.key)}">${open ? ICON.eyeOff : ICON.eye}</button>`) +
-      `<button type="button" class="env-i" data-act="more" title="More" aria-label="More for ${esc(l.key)}">${ICON.more}</button>` +
+      `<button type="button" class="env-i" data-act="copy" title="${esc(tr('env.copyValue.help'))}" aria-label="${esc(tr('env.copyValue.aria.w', { key: l.key }))}">${S.copied === l.id ? ICON.check : ICON.copy}</button>` +
+      (streamer ? '' : `<button type="button" class="env-i" data-act="eye" title="${esc(open ? tr('env.hide') : tr('env.show'))}" aria-label="${esc(tr(open ? 'env.hide.aria' : 'env.show.aria', { key: l.key }))}">${open ? ICON.eyeOff : ICON.eye}</button>`) +
+      `<button type="button" class="env-i" data-act="more" title="${esc(tr('env.more'))}" aria-label="${esc(tr('env.more.a11y', { key: l.key }))}">${ICON.more}</button>` +
       '</div>';
   }
   function renderRow(id, focus) {
@@ -527,9 +522,9 @@
     m.setAttribute('role', 'menu');
     const ro = S.locked || streamer;
     const items = l.kind === 'pair'
-      ? [['value', 'Copy value'], ['pair', 'Copy KEY=value'], ['name', 'Copy name'], ['all', 'Copy all'], ...(ro ? [] : [['delete', 'Delete']])]
-      : [['all', 'Copy all'], ...(ro ? [] : [['delete', 'Delete']])];
-    m.innerHTML = items.map(([a, t]) => `<button type="button" role="menuitem" data-m="${a}">${t}</button>`).join('');
+      ? [['value', tr('env.menu.copyValue')], ['pair', tr('env.menu.copyPair')], ['name', tr('env.menu.copyName')], ['all', tr('env.menu.copyAll')], ...(ro ? [] : [['delete', tr('env.menu.delete')]])]
+      : [['all', tr('env.menu.copyAll')], ...(ro ? [] : [['delete', tr('env.menu.delete')]])];
+    m.innerHTML = items.map(([a, label]) => `<button type="button" role="menuitem" data-m="${a}">${esc(label)}</button>`).join('');
     m.style.left = `${Math.min(x, innerWidth - 180)}px`;
     m.style.top = `${Math.min(y, innerHeight - 30 * items.length - 10)}px`;
     view.appendChild(m);

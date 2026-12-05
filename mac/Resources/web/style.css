@@ -522,7 +522,7 @@ html.behind #activity .vs-ab.vs-ab-foot::before { animation-play-state: paused !
 /* Streamer mode (app.js Streamer): the note on the dashboard is a made-up one; the notes' board and window blurred. */
 html.streamer #p-notes .np-ed, html.streamer #p-notes .np-ed *, html.streamer #p-notes .np-ed *::before, html.streamer #m-notes { visibility: hidden !important; }
 html.streamer #notes { position: relative; }
-html.streamer #notes::before { content: 'TODO'; position: absolute; top: 10px; left: 14px; color: var(--hi); font-size: 1.3em; font-weight: 700; }
-html.streamer #notes::after { content: '☐  center the div\A☐  exit vim\A☑  blame the intern\A☐  write tests (someday)'; position: absolute; top: 40px; left: 14px; color: var(--txt); line-height: 1.8; white-space: pre; }
+html.streamer #notes::before { content: var(--streamer-todo-title, 'TODO'); position: absolute; top: 10px; left: 14px; color: var(--hi); font-size: 1.3em; font-weight: 700; }
+html.streamer #notes::after { content: var(--streamer-todo, ''); position: absolute; top: 40px; left: 14px; color: var(--txt); line-height: 1.8; white-space: pre; }
 html.streamer .np-tile .np-name, html.streamer .np-tile .np-mini, html.streamer .np-win .npw-name, html.streamer .np-win .np-ed { filter: blur(5px); }
 #log .ln.gone { display: none; }

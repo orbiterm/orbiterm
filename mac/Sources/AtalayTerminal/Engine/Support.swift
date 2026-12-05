@@ -329,7 +329,7 @@ func summarize(_ name: String, _ input: Any?) -> (label: String, file: String?, 
     case "Agent", "Task": return (clip(str(i["description"]) ?? str(i["subagent_type"]) ?? "agent", 70), nil, nil)
     case "Skill": return (clip(str(i["skill"]), 50), nil, nil)
     case "ToolSearch": return (clip(str(i["query"]), 60), nil, nil)
-    case "TodoWrite": return ("\((i["todos"] as? [Any])?.count ?? 0) todos", nil, nil)
+    case "TodoWrite": return (L("engine.label.todos", ["count": (i["todos"] as? [Any])?.count ?? 0]), nil, nil)
     case "Workflow":
         let n = str(i["name"]) ?? str(i["scriptPath"]).map { ($0 as NSString).lastPathComponent } ?? "workflow"
         return (clip(n, 60), nil, nil)

@@ -50,24 +50,26 @@ window.Notes = (() => {
   const NS = window.NoteSync;
   if (!NS) {
     // The page's model didn't load (notesync.js): say so, rather than leaving an empty panel.
-    host.textContent = 'Notes could not start: notesync.js did not load. Quit and open Orbiterm again.';
+    host.textContent = window.t('notes.startFail');
     host.style.cssText = 'padding:12px;color:var(--dim);font-size:12px';
     return null;
   }
   const MAC = window.__platform !== 'win32';
+  // `t` is a text element or a tab in many functions below, so the translator goes by `tr`.
+  const tr = (key, params) => window.t(key, params);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
   // ---------- the blocks ----------
   const TYPES = {
-    p: { ph: "Type '/' for commands" },
-    h1: { ph: 'Heading 1' },
-    h2: { ph: 'Heading 2' },
-    h3: { ph: 'Heading 3' },
-    todo: { ph: 'To-do', list: true },
-    bullet: { ph: 'List', list: true },
-    num: { ph: 'List', list: true },
-    quote: { ph: 'Quote' },
-    code: { ph: 'Code' },
+    p: { ph: tr('notes.ph.p') },
+    h1: { ph: tr('notes.cmd.h1.name') },
+    h2: { ph: tr('notes.cmd.h2.name') },
+    h3: { ph: tr('notes.cmd.h3.name') },
+    todo: { ph: tr('notes.ph.todo'), list: true },
+    bullet: { ph: tr('notes.ph.list'), list: true },
+    num: { ph: tr('notes.ph.list'), list: true },
+    quote: { ph: tr('notes.cmd.quote.name') },
+    code: { ph: tr('notes.cmd.code.name') },
     divider: {},
   };
   // A block of a type this version doesn't know (a newer Orbiterm made it) is kept as it is and drawn as a grey line; it has
@@ -76,18 +78,18 @@ window.Notes = (() => {
   const kind = (type) => TYPES[type] || NEWER;
   const textless = (b) => b.type === 'divider' || !TYPES[b.type];
   const COMMANDS = [
-    { type: 'p', name: 'Text', hint: 'Just start writing with plain text', icon: 'T', keys: ['text', 'plain', 'paragraph'] },
-    { type: 'h1', name: 'Heading 1', hint: 'Big section heading', icon: 'H1', keys: ['h1', 'heading', 'title'] },
-    { type: 'h2', name: 'Heading 2', hint: 'Medium section heading', icon: 'H2', keys: ['h2', 'heading', 'subtitle'] },
-    { type: 'h3', name: 'Heading 3', hint: 'Small section heading', icon: 'H3', keys: ['h3', 'heading'] },
-    { type: 'todo', name: 'To-do list', hint: 'Track tasks with a checkbox', icon: '☐', keys: ['todo', 'to-do', 'task', 'check', 'checkbox'] },
-    { type: 'bullet', name: 'Bulleted list', hint: 'A simple bulleted list', icon: '•', keys: ['bullet', 'list', 'ul', 'unordered'] },
-    { type: 'num', name: 'Numbered list', hint: 'A list with numbering', icon: '1.', keys: ['numbered', 'number', 'num', 'ol', 'ordered', 'list'] },
-    { type: 'quote', name: 'Quote', hint: 'Capture a quote', icon: '❝', keys: ['quote', 'blockquote', 'citation'] },
-    { type: 'code', name: 'Code', hint: 'Capture a code snippet', icon: '</>', keys: ['code', 'snippet', 'pre'] },
-    { type: 'divider', name: 'Divider', hint: 'Visually divide blocks', icon: '—', keys: ['divider', 'div', 'hr', 'line', 'separator'] },
+    { type: 'p', name: tr('notes.cmd.p.name'), hint: tr('notes.cmd.p.hint'), icon: 'T', keys: ['text', 'plain', 'paragraph', ...tr('notes.cmd.p.keys').split(',')] },
+    { type: 'h1', name: tr('notes.cmd.h1.name'), hint: tr('notes.cmd.h1.hint'), icon: 'H1', keys: ['h1', 'heading', 'title', ...tr('notes.cmd.h1.keys').split(',')] },
+    { type: 'h2', name: tr('notes.cmd.h2.name'), hint: tr('notes.cmd.h2.hint'), icon: 'H2', keys: ['h2', 'heading', 'subtitle', ...tr('notes.cmd.h2.keys').split(',')] },
+    { type: 'h3', name: tr('notes.cmd.h3.name'), hint: tr('notes.cmd.h3.hint'), icon: 'H3', keys: ['h3', 'heading', ...tr('notes.cmd.h3.keys').split(',')] },
+    { type: 'todo', name: tr('notes.cmd.todo.name'), hint: tr('notes.cmd.todo.hint'), icon: '☐', keys: ['todo', 'to-do', 'task', 'check', 'checkbox', ...tr('notes.cmd.todo.keys').split(',')] },
+    { type: 'bullet', name: tr('notes.cmd.bullet.name'), hint: tr('notes.cmd.bullet.hint'), icon: '•', keys: ['bullet', 'list', 'ul', 'unordered', ...tr('notes.cmd.bullet.keys').split(',')] },
+    { type: 'num', name: tr('notes.cmd.num.name'), hint: tr('notes.cmd.num.hint'), icon: '1.', keys: ['numbered', 'number', 'num', 'ol', 'ordered', 'list', ...tr('notes.cmd.num.keys').split(',')] },
+    { type: 'quote', name: tr('notes.cmd.quote.name'), hint: tr('notes.cmd.quote.hint'), icon: '❝', keys: ['quote', 'blockquote', 'citation', ...tr('notes.cmd.quote.keys').split(',')] },
+    { type: 'code', name: tr('notes.cmd.code.name'), hint: tr('notes.cmd.code.hint'), icon: '</>', keys: ['code', 'snippet', 'pre', ...tr('notes.cmd.code.keys').split(',')] },
+    { type: 'divider', name: tr('notes.cmd.divider.name'), hint: tr('notes.cmd.divider.hint'), icon: '—', keys: ['divider', 'div', 'hr', 'line', 'separator', ...tr('notes.cmd.divider.keys').split(',')] },
     // Shown only where the app can keep files (canFiles).
-    { type: 'file', name: 'File', hint: 'Add a picture or a file', icon: '+', keys: ['file', 'image', 'picture', 'photo', 'attachment', 'upload', 'pdf'] },
+    { type: 'file', name: tr('notes.cmd.file.name'), hint: tr('notes.cmd.file.hint'), icon: '+', keys: ['file', 'image', 'picture', 'photo', 'attachment', 'upload', 'pdf', ...tr('notes.cmd.file.keys').split(',')] },
   ];
   const BULLETS = ['•', '◦', '▪'];
   // Deleting is a trash can (the icon font of the activity bar, codicon), never the × that closes a window; pinned to
@@ -96,9 +98,9 @@ window.Notes = (() => {
   const EYE = '<i class="np-glyph" aria-hidden="true">&#xEA70;</i>';
 const EYE_OFF = '<i class="np-glyph" aria-hidden="true">&#xEAE7;</i>';
   // What the eye means, in words: its tooltip and VoiceOver's label (the state, then what a click does).
-  const AI_TIP_SEEN = 'AI can read this note · Click to hide it from AI';
-  const AI_TIP_HIDDEN = 'Hidden from AI · Click to let AI read it';
-  const AI_HIDDEN_TIP = 'Hidden from AI';
+  const AI_TIP_SEEN = tr('notes.ai.tipSeen');
+  const AI_TIP_HIDDEN = tr('notes.ai.tipHidden');
+  const AI_HIDDEN_TIP = tr('notes.ai.hidden');
   // What AI may do with the notes (NotesAI.swift): the dashboard asks the app, a note's window is told (boot, then Notes.aiMode).
   // Where the app can't say (no handler, an older window), the eye stays as it always was.
   const NA = !WINDOW ? window.webkit?.messageHandlers?.notesai || null : null;
@@ -344,7 +346,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       .then(() => STORE.postMessage({ type: 'save', json }))
       .then(
         (r) => {
-          unsaved = r && r.ok ? '' : (r && r.error) || 'no answer';
+          unsaved = r && r.ok ? '' : (r && r.error) || tr('notes.noAnswer');
           return !unsaved;
         },
         (err) => {
@@ -382,17 +384,17 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
 
   function ago(t) {
     const s = Math.max(0, (Date.now() - t) / 1000);
-    if (s < 60) return 'just now';
-    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-    return new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    if (s < 60) return tr('common.time.now');
+    if (s < 3600) return tr('common.time.min', { count: Math.floor(s / 60) });
+    if (s < 86400) return tr('common.time.hour', { count: Math.floor(s / 3600) });
+    return I18N.fmtDate(new Date(t), { month: 'short', day: 'numeric' });
   }
   // A note's name: its first line with words in it, whatever kind of block holds it; an empty note is its noteN.
   function nameOf(n) {
     const top = blocksOf(n).find((b) => TYPES[b.type] && b.type !== 'divider' && b.text.trim());
     return top ? unlink(top.text).trim().split('\n')[0].trim().slice(0, 80) : n.name;
   }
-  const NAME_HINT = 'The first line you write names the note';
+  const NAME_HINT = tr('notes.nameHint');
 
   // The name follows the first line as it's typed: on the strip, on the window's and on the board, where the note's
   // small page is drawn again too (the rest of the board waits for the note to be kept).
@@ -436,13 +438,13 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     if (!cur) return;
     paintAi();
     paintAiBar(); // a note typed in since the AI's change is no longer as it left it: its bar and marks go
-    const edited = (n) => (n.at && blocksOf(n).some((b) => b.text || b.type !== 'p') ? `edited ${ago(n.at)}` : '');
+    const edited = (n) => (n.at && blocksOf(n).some((b) => b.text || b.type !== 'p') ? tr('notes.edited', { when: ago(n.at) }) : '');
     const p = pinnedNote();
     if (meta && p) {
       // The project, when the note has one, after its name (words, not colour). What an AI did is the AI bar's to say.
       const named = p.project ? `${nameOf(p)} · ${p.project.name}` : nameOf(p);
-      meta.textContent = (unsaved ? 'not saved · ' : '') + (edited(p) ? `${named} · ${edited(p)}` : named);
-      meta.title = unsaved ? `Not saved on this computer: ${unsaved}` : '';
+      meta.textContent = (unsaved ? `${tr('notes.unsaved.short')} · ` : '') + (edited(p) ? `${named} · ${edited(p)}` : named);
+      meta.title = unsaved ? tr('notes.unsaved.title', { error: unsaved }) : '';
     }
     if (WINDOW) {
       // The note's own window: its strip, and its name for the app (Mission Control, the Window menu).
@@ -452,10 +454,10 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       tag.textContent = name;
       tag.title = name === cur.name ? NAME_HINT : name;
       const m = panel.querySelector('.npw-meta');
-      m.textContent = (unsaved ? 'not saved · ' : '') + edited(cur);
-      m.title = unsaved ? `Not saved on this computer: ${unsaved}` : '';
+      m.textContent = (unsaved ? `${tr('notes.unsaved.short')} · ` : '') + edited(cur);
+      m.title = unsaved ? tr('notes.unsaved.title', { error: unsaved }) : '';
       // On stream the app's window list shows a plain name, not the note's first line.
-      const shown = document.documentElement.classList.contains('streamer') ? 'Note' : name;
+      const shown = document.documentElement.classList.contains('streamer') ? tr('notes.windowTitle') : name;
       if (shown !== titled) STORE?.postMessage({ type: 'title', name: (titled = shown) }).catch(() => {});
     } else if (win) {
       const name = nameOf(cur);
@@ -470,7 +472,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   const ed = document.createElement('div');
   ed.className = 'np-ed';
   ed.setAttribute('role', 'group');
-  ed.setAttribute('aria-label', 'Notes');
+  ed.setAttribute('aria-label', tr('notes.label'));
   host.appendChild(ed);
 
   const idx = (id) => blocks.findIndex((b) => b.id === id);
@@ -810,11 +812,11 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     if (!TYPES[b.type]) {
       // Written by a newer Orbiterm: kept as it is, there is nothing here to edit.
       el.setAttribute('contenteditable', 'false');
-      el.innerHTML = '<div class="nb-newer-note">This block needs a newer Orbiterm</div>';
+      el.innerHTML = `<div class="nb-newer-note">${esc(tr('notes.block.newer'))}</div>`;
       return el;
     }
     let mark = '';
-    if (b.type === 'todo') mark = `<i class="nb-cb" role="checkbox" aria-checked="${b.checked}" title="${b.checked ? 'Untick' : 'Tick'}"></i>`;
+    if (b.type === 'todo') mark = `<i class="nb-cb" role="checkbox" aria-checked="${b.checked}" title="${esc(tr(b.checked ? 'notes.todo.untick' : 'notes.todo.tick'))}"></i>`;
     else if (b.type === 'bullet') mark = BULLETS[b.indent % BULLETS.length];
     else if (b.type === 'num') mark = `${num}.`;
     if (mark) el.insertAdjacentHTML('beforeend', `<span class="nb-mark" contenteditable="false">${mark}</span>`);
@@ -827,7 +829,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     t.setAttribute('writingsuggestions', 'false');
     t.setAttribute('autocorrect', 'off');
     t.setAttribute('autocapitalize', 'off');
-    t.dataset.ph = blank ? "Write something, or type '/' for commands…" : TYPES[b.type].ph;
+    t.dataset.ph = blank ? tr('notes.ph.blank') : TYPES[b.type].ph;
     paint(t, b.text, b.type);
     el.appendChild(t);
     return el;
@@ -1238,22 +1240,22 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   const PICTURE_MAX = 8 * 1024 * 1024;
   const PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
   const FILE_SAY = {
-    too_big: 'This file is over 20 MB. Choose a smaller file.',
-    blocked_type: 'Apps and installers (.exe, .dmg…) can’t be added, to keep your friends safe.',
-    quota_full: 'Your storage is full (500 MB). Remove files from your notes to make room.',
-    day_limit: 'You’ve added a lot today. Try again tomorrow.',
-    attachments_off: 'Attachments aren’t available yet.',
-    offline: 'No connection right now. It will try again when you’re back online.',
-    not_found: 'This file was removed.',
-    damaged: 'This file didn’t arrive whole. Try again.',
-    empty: 'This file is empty.',
-    download_limit: 'You’ve downloaded a lot today. Try again tomorrow.',
-    sign_in: 'Sign in to share files.',
-    too_many_downloads: 'Still busy fetching files. Try again in a moment.',
+    too_big: tr('notes.file.say.too_big'),
+    blocked_type: tr('notes.file.say.blocked_type'),
+    quota_full: tr('notes.file.say.quota_full'),
+    day_limit: tr('notes.file.say.day_limit'),
+    attachments_off: tr('notes.file.say.attachments_off'),
+    offline: tr('notes.file.say.offline'),
+    not_found: tr('notes.file.say.not_found'),
+    damaged: tr('notes.file.say.damaged'),
+    empty: tr('notes.file.say.empty'),
+    download_limit: tr('notes.file.say.download_limit'),
+    sign_in: tr('notes.file.say.sign_in'),
+    too_many_downloads: tr('notes.file.say.too_many_downloads'),
   };
-  const fileSay = (code) => FILE_SAY[code] || 'This file couldn’t be added. Try again in a moment.';
+  const fileSay = (code) => FILE_SAY[code] || tr('notes.file.say.other');
   // What a friend sees when the one who added the file couldn't share it.
-  const FILE_FAIL = { quota_full: 'File not shared (storage full)', day_limit: 'File not shared yet', too_big: 'File not shared (too big)', blocked_type: 'File not shared' };
+  const FILE_FAIL = { quota_full: tr('notes.file.fail.quota'), day_limit: tr('notes.file.fail.day'), too_big: tr('notes.file.fail.big'), blocked_type: tr('notes.file.fail.other') };
   const GLYPH = { file: '', save: '', warn: '' };
   let canFiles = false; // the app can keep files (Windows says no until it can)
   const fstate = new Map(); // sha -> { phase: 'up' | 'down' } or { error }
@@ -1274,7 +1276,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   const sizeText = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`);
   const kindText = (f) => {
     const x = (/\.([A-Za-z0-9]{1,6})$/.exec(f.name || '') || [])[1];
-    return x ? x.toUpperCase() : 'File';
+    return x ? x.toUpperCase() : tr('notes.file.kind');
   };
   const hasFiles = (dt) => !!dt && [...(dt.types || [])].includes('Files');
   const readB64 = (file) =>
@@ -1294,12 +1296,12 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const mine = !f.by || f.by === myId();
     let note = '';
     let warn = false;
-    if (st.phase === 'up') note = 'Uploading…';
-    else if (st.phase === 'down') note = 'Downloading…';
+    if (st.phase === 'up') note = tr('notes.file.uploading');
+    else if (st.phase === 'down') note = tr('notes.file.downloading');
     else if (st.error) ((note = fileSay(st.error)), (warn = true));
-    else if (f.fail) ((note = FILE_FAIL[f.fail] || 'File not shared'), (warn = true));
-    else if (f.local && shared) note = mine ? 'Waiting to upload' : 'Not shared yet';
-    else if (f.local) note = have.has(f.sha) || have.size === 0 ? 'On this computer' : 'Not on this computer';
+    else if (f.fail) ((note = FILE_FAIL[f.fail] || tr('notes.file.fail.other')), (warn = true));
+    else if (f.local && shared) note = mine ? tr('notes.file.waiting') : tr('notes.file.notShared');
+    else if (f.local) note = tr(have.has(f.sha) || have.size === 0 ? 'notes.file.here' : 'notes.file.notHere');
     const pic = PICTURES.has(f.mime) && f.size <= PICTURE_MAX;
     const url = pictureUrls.get(f.sha);
     const canSave = (have.has(f.sha) || !!f.id) && !st.phase;
@@ -1307,15 +1309,15 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const meta = `${esc(kindText(f))} · ${esc(sizeText(f.size || 0))}${note ? ` · <span class="nf-note${warn ? ' warn' : ''}">${esc(note)}</span>` : ''}`;
     el.classList.toggle('nf-pic', pic && !!url);
     el.innerHTML =
-      `<div class="nf" role="group" aria-label="File: ${esc(f.name)}">` +
+      `<div class="nf" role="group" aria-label="${esc(tr('notes.file.aria', { name: f.name }))}">` +
       (pic && url
         ? `<span class="nf-picwrap"><img class="nf-img" alt="${esc(f.name)}" draggable="false"></span>`
         : `<span class="nf-icon" aria-hidden="true"><i class="np-glyph">${GLYPH.file}</i></span>`) +
       `<span class="nf-body"><span class="nf-name">${esc(f.name)}</span><span class="nf-meta">${meta}</span></span>` +
       `<span class="nf-acts">` +
-      (retry ? '<button type="button" class="nf-btn" data-nf="retry">Try again</button>' : '') +
-      (canSave ? `<button type="button" class="nf-btn" data-nf="save" title="Save to Downloads" aria-label="Save ${esc(f.name)} to Downloads"><i class="np-glyph" aria-hidden="true">${GLYPH.save}</i>Save</button>` : '') +
-      `<button type="button" class="nf-btn nf-x" data-nf="remove" title="Remove from the note" aria-label="Remove ${esc(f.name)} from the note">${TRASH}</button>` +
+      (retry ? `<button type="button" class="nf-btn" data-nf="retry">${esc(tr('common.retry'))}</button>` : '') +
+      (canSave ? `<button type="button" class="nf-btn" data-nf="save" title="${esc(tr('notes.file.saveTip'))}" aria-label="${esc(tr('notes.file.saveAria', { name: f.name }))}"><i class="np-glyph" aria-hidden="true">${GLYPH.save}</i>${esc(tr('common.save'))}</button>` : '') +
+      `<button type="button" class="nf-btn nf-x" data-nf="remove" title="${esc(tr('notes.file.removeTip'))}" aria-label="${esc(tr('notes.file.removeAria', { name: f.name }))}">${TRASH}</button>` +
       `</span></div>`;
     if (pic && url) el.querySelector('.nf-img').src = url;
     else if (pic && !st.phase && !st.error && (have.has(f.sha) || f.id)) drawPicture(el, f);
@@ -1375,12 +1377,12 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     }
     return '';
   }
-  const copyFailText = (why) => (why === 'download_limit' ? FILE_SAY.download_limit : 'Some files couldn’t be copied to this computer yet. Try again when you’re online.');
+  const copyFailText = (why) => (why === 'download_limit' ? FILE_SAY.download_limit : tr('notes.file.copyFail'));
   async function saveFile(f) {
     if (!(await ensureLocal(f))) return;
     const r = await askApp('attSave', { sha: f.sha, name: names.get(f.sha) || f.name });
-    if (r && r.ok) tellUser(`Saved to Downloads as ${r.name}.`);
-    else tellUser('Couldn’t save the file. Check that Downloads can be written to.');
+    if (r && r.ok) tellUser(tr('notes.file.saved', { name: r.name }));
+    else tellUser(tr('notes.file.saveFail'));
   }
   // Which of the blocks' files the app holds (so a card says "Not on this computer" only when it's true).
   async function refreshHave() {
@@ -1424,7 +1426,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   const askFirstError = (errors) => errors && errors.length && tellUser(fileSay(errors[0]));
   // "/file": the app's own file picker (the page never sees a path).
   async function pickFiles(b) {
-    if (!canFiles) return tellUser('Files can’t be added here yet.');
+    if (!canFiles) return tellUser(tr('notes.file.notHereYet'));
     const r = await askApp('attPick');
     if (!r) return;
     askFirstError(r.errors);
@@ -1432,7 +1434,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   }
   // Files dropped or pasted: read here (a File can't be given to the app by path) and handed over one at a time.
   async function addFileObjects(list, afterId) {
-    if (!canFiles) return tellUser('Files can’t be added here yet.');
+    if (!canFiles) return tellUser(tr('notes.file.notHereYet'));
     const added = [];
     const errors = [];
     for (const file of list.slice(0, 10)) {
@@ -1441,7 +1443,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         continue;
       }
       const b64 = await readB64(file);
-      const r = b64 ? await askApp('attAdd', { name: file.name || 'pasted file', mime: file.type || '', b64 }) : null;
+      const r = b64 ? await askApp('attAdd', { name: file.name || tr('notes.file.pasted'), mime: file.type || '', b64 }) : null;
       if (!r || r.error) errors.push((r && r.error) || 'read');
       else added.push(r);
     }
@@ -1607,11 +1609,11 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
 
   function drawMenu() {
     menuEl.innerHTML = menu.items.length
-      ? '<div class="np-lbl">Basic blocks</div>' +
+      ? `<div class="np-lbl">${esc(tr('notes.menu.basic'))}</div>` +
         menu.items
           .map((c, i) => `<div class="np-item${i === menu.active ? ' on' : ''}" role="option" data-i="${i}"><span class="np-ic">${esc(c.icon)}</span><span class="np-nm"><b>${esc(c.name)}</b><small>${esc(c.hint)}</small></span></div>`)
           .join('')
-      : '<div class="np-none">No results</div>';
+      : `<div class="np-none">${esc(tr('notes.menu.none'))}</div>`;
     menuEl.hidden = false;
     menuEl.querySelector('.np-item.on')?.scrollIntoView({ block: 'nearest' });
   }
@@ -1736,7 +1738,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   const clip = document.createElement('textarea');
   clip.className = 'np-clip';
   clip.tabIndex = -1;
-  clip.setAttribute('aria-label', 'Every note, selected');
+  clip.setAttribute('aria-label', tr('notes.selectedAll'));
   document.body.appendChild(clip);
 
   // The blocks from i to j, either way round, lit as selected.
@@ -2387,9 +2389,9 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     lkAt = h;
     let html;
     if (h.link && h.link.md) {
-      html = `<a class="lk-go" title="${esc(h.link.href)}">${esc(lkShort(h.link.href))}</a><button type="button" data-a="edit">Edit</button><button type="button" data-a="open">Open</button><button type="button" data-a="unlink">Unlink</button>`;
+      html = `<a class="lk-go" title="${esc(h.link.href)}">${esc(lkShort(h.link.href))}</a><button type="button" data-a="edit">${esc(tr('common.edit'))}</button><button type="button" data-a="open">${esc(tr('common.open'))}</button><button type="button" data-a="unlink">${esc(tr('notes.link.unlink'))}</button>`;
     } else if (!h.link) {
-      html = `<button type="button" data-a="edit">Link <kbd>${MAC ? '\u2318K' : 'Ctrl+K'}</kbd></button>`;
+      html = `<button type="button" data-a="edit">${esc(tr('notes.link.link'))} <kbd>${MAC ? '\u2318K' : 'Ctrl+K'}</kbd></button>`;
     } else return lkClose();
     if (lkBox.hidden || lkBox.dataset.html !== html) {
       lkBox.innerHTML = html;
@@ -2404,7 +2406,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     if (!h) return false;
     lkAt = h;
     lkBox.dataset.html = '';
-    lkBox.innerHTML = '<input type="text" spellcheck="false" autocomplete="off" placeholder="Paste or type a link" aria-label="Link address"><button type="button" data-a="ok">Add</button>' + (h.link ? '<button type="button" data-a="unlink">Unlink</button>' : '');
+    lkBox.innerHTML = `<input type="text" spellcheck="false" autocomplete="off" placeholder="${esc(tr('notes.link.ph'))}" aria-label="${esc(tr('notes.link.aria'))}"><button type="button" data-a="ok">${esc(tr('notes.link.add'))}</button>` + (h.link ? `<button type="button" data-a="unlink">${esc(tr('notes.link.unlink'))}</button>` : '');
     const input = lkBox.querySelector('input');
     input.value = h.link ? h.link.url || h.link.href : '';
     lkBox.hidden = false;
@@ -2611,7 +2613,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     document.querySelector('.pn-ctx')?.remove();
     const m = document.createElement('div');
     m.className = 'pn-ctx np-lit';
-    m.innerHTML = '<button type="button" data-ctx="copy">Copy</button>';
+    m.innerHTML = `<button type="button" data-ctx="copy">${esc(tr('common.copy'))}</button>`;
     document.body.appendChild(m);
     m.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - m.offsetWidth - 4))}px`;
     m.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - m.offsetHeight - 4))}px`;
@@ -2662,7 +2664,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // its sub-items); every block keeps its own indent. The same move is on the keyboard: ⌥⇧↑ and ⌥⇧↓ (Alt+Shift on Windows)
   // take the block, and what goes with it, one place up or down. A move only changes the block's place in the document: what
   // someone writes in it meanwhile isn't lost. ⌘Z brings it back.
-  const GRIP_TIP = `Drag to move · ${MAC ? '⌥⇧↑ ⌥⇧↓' : 'Alt+Shift+↑ ↓'} on the keyboard`;
+  const GRIP_TIP = tr('notes.grip.tip', { keys: MAC ? '⌥⇧↑ ⌥⇧↓' : 'Alt+Shift+↑ ↓' });
   const grip = document.createElement('div');
   grip.className = 'np-grip';
   grip.hidden = true;
@@ -2839,8 +2841,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   const pop = document.createElement('button');
   pop.type = 'button';
   pop.className = 'np-pop';
-  pop.title = 'Open in a window';
-  pop.setAttribute('aria-label', 'Open notes in a window');
+  pop.title = tr('notes.pop.open');
+  pop.setAttribute('aria-label', tr('notes.pop.openAria'));
   pop.textContent = '⤢';
   panel.querySelector(':scope > header')?.appendChild(pop);
   pop.addEventListener('click', (e) => {
@@ -2915,7 +2917,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       // The eye only means something while AI has access; a hidden note keeps it so it can be shown again.
       b.hidden = AI.mode === 'off' && !on;
       // A shared note says everyone's AI in it can read it.
-      const seen = n.shared ? 'AI can read this note (everyone\u2019s AI in it can) \u00b7 Click to hide it from AI' : AI_TIP_SEEN;
+      const seen = n.shared ? tr('notes.ai.tipSeenShared') : AI_TIP_SEEN;
       const key = `${on}|${on ? '' : seen}`;
       if (b.dataset.ai === key) return;
       b.dataset.ai = key;
@@ -2954,7 +2956,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     toApp({ type: 'noteAiHidden', id, on: !!on });
     paintAi();
     drawBoard();
-    return ok ? { ok: true, hidden: !!on } : { error: unsaved || 'not saved' };
+    return ok ? { ok: true, hidden: !!on } : { error: unsaved || tr('notes.unsaved.short') };
   }
   // A note's window is told its note was hidden or shown (from the board, the panel or its own eye).
   function aiHiddenSet(on) {
@@ -2970,13 +2972,15 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   const G = { gear: '', sparkle: '', sparkleF: '', check: '', dash: '', lock: '', term: '', desk: '', eye: '' };
   const cg = (g) => `<span class="nai-cg" aria-hidden="true">${G[g]}</span>`;
   const MACHINE = MAC ? 'Mac' : 'PC';
-  const CHIP = { off: 'AI off', read: 'AI can read', write: 'AI can edit' };
-  const LONG = { off: "AI can't see your notes", read: 'AI can read your notes', write: 'AI can read and edit your notes' };
-  const SAY = { off: "AI can't see your notes now.", read: 'AI can read your notes now.', write: 'AI can read and edit your notes now.' };
-  const CAN = [['Read your notes', 'read'], ['Add to a note or change it', 'write'], ['Make a new note', 'write'], ['Pin a note or open it on your screen', 'write']];
-  const PILL = { off: ['Off', ''], read: ['Can read', 'read'], write: ['Can edit', 'write'] };
+  // Text that names this computer: its own key for the Mac and for the PC (Turkish suffixes differ).
+  const mach = (key, params) => tr(`${key}.${MAC ? 'mac' : 'win'}`, params);
+  const CHIP = { off: tr('notes.ai.chip.off'), read: tr('notes.ai.chip.read'), write: tr('notes.ai.chip.write') };
+  const LONG = { off: tr('notes.ai.long.off'), read: tr('notes.ai.long.read'), write: tr('notes.ai.long.write') };
+  const SAY = { off: tr('notes.ai.say.off'), read: tr('notes.ai.say.read'), write: tr('notes.ai.say.write') };
+  const CAN = [[tr('notes.ai.can.read'), 'read'], [tr('notes.ai.can.edit'), 'write'], [tr('notes.ai.can.create'), 'write'], [tr('notes.ai.can.pin'), 'write']];
+  const PILL = { off: [tr('common.off'), ''], read: [tr('notes.ai.pill.read'), 'read'], write: [tr('notes.ai.pill.write'), 'write'] };
   const TOOL_NAMES = [['claude', 'Claude Code'], ['codex', 'Codex'], ['agy', 'Antigravity'], ['cursor', 'Cursor']];
-  const aiTime = (t) => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const aiTime = (t) => I18N.fmtDate(new Date(t), { hour: 'numeric', minute: '2-digit' });
   let popOpen = false;
   let asked = null; // { by, need, at }: an AI reached for the notes while it wasn't allowed (shown once, in the popover)
   let dotOn = false;
@@ -3029,8 +3033,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     chip.dataset.mode = AI.mode;
     chip.querySelector('.nai-t').textContent = CHIP[AI.mode];
     chip.querySelector('.nai-dot').hidden = !dotOn;
-    chip.setAttribute('aria-label', `Notes and AI: ${LONG[AI.mode]}${dotOn && asked ? `. ${asked.by} asked for your notes` : ''}`);
-    chip.dataset.tip = dotOn && asked ? `Notes and AI · ${asked.by} asked for your notes at ${aiTime(asked.at)}` : 'Notes and AI · Choose what AI can do with your notes';
+    chip.setAttribute('aria-label', tr('notes.ai.chip.aria', { state: LONG[AI.mode] }) + (dotOn && asked ? `. ${tr('notes.ai.asked.read', { by: asked.by })}` : ''));
+    chip.dataset.tip = dotOn && asked ? tr('notes.ai.chip.tipAsked', { by: asked.by, time: aiTime(asked.at) }) : tr('notes.ai.chip.tip');
   }
   function askedClear() {
     asked = null;
@@ -3042,7 +3046,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // opened or after an hour.
   function aiAsked(a) {
     if (!a || WINDOW || !NA) return;
-    asked = { by: String(a.by || 'An AI').slice(0, 24), need: a.need === 'write' ? 'write' : 'read', at: Number(a.at) || Date.now() };
+    asked = { by: String(a.by || tr('notes.ai.anAi')).slice(0, 24), need: a.need === 'write' ? 'write' : 'read', at: Number(a.at) || Date.now() };
     hintDone();
     paintHint();
     clearTimeout(dotTimer);
@@ -3106,8 +3110,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     card.setAttribute('aria-labelledby', 'nai-hint-t');
     card.innerHTML =
       `<span class="nai-orb" aria-hidden="true">${cg('sparkleF')}</span>` +
-      '<div><b id="nai-hint-t">AI can help with your notes</b><p>Let Claude Code, Codex or Claude Desktop read them, add to-dos or start a new note. It stays off until you turn it on.</p></div>' +
-      '<div class="nai-acts"><button type="button" class="topbtn primary nai-yes">Set up</button><button type="button" class="nai-no">No thanks</button></div>';
+      `<div><b id="nai-hint-t">${esc(tr('notes.ai.hint.title'))}</b><p>${esc(tr('notes.ai.hint.body'))}</p></div>` +
+      `<div class="nai-acts"><button type="button" class="topbtn primary nai-yes">${esc(tr('notes.ai.hint.yes'))}</button><button type="button" class="nai-no">${esc(tr('notes.ai.hint.no'))}</button></div>`;
     board.querySelector('.np-board').insertBefore(card, board.querySelector('.np-grid'));
     card.querySelector('.nai-yes').onclick = () => {
       hintDrop();
@@ -3126,22 +3130,22 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   function deskRow() {
     if (!window.Settings?.mcpAsk) return '';
     const s = mcpNow();
-    let sub = 'Looking…';
+    let sub = tr('notes.desk.looking');
     let right = '';
     let out = false;
     if (s && !s.desktopFound && !s.desktop) {
-      sub = `Not on this ${MACHINE}`;
+      sub = mach('notes.desk.notOn');
       out = true;
     } else if (s && s.desktop) {
-      const manage = '<button type="button" class="nai-link" id="nai-manage">Manage</button>';
+      const manage = `<button type="button" class="nai-link" id="nai-manage">${esc(tr('notes.desk.manage'))}</button>`;
       const reads = false; // notes follow the Notes setting alone; Watch and type is for typing into terminals
-      if (s.mode === 'off') sub = `Connected · Claude access is off · ${manage}`;
-      else if (Date.now() - deskAt < 600000) sub = `Connected · quit and reopen it once${MAC ? '' : ' from its tray icon'}`;
-      else sub = `Connected · ${manage}`;
+      if (s.mode === 'off') sub = `${esc(tr('notes.desk.connected'))} · ${esc(tr('notes.desk.accessOff'))} · ${manage}`;
+      else if (Date.now() - deskAt < 600000) sub = `${esc(tr('notes.desk.connected'))} · ${esc(mach('notes.desk.reopen'))}`;
+      else sub = `${esc(tr('notes.desk.connected'))} · ${manage}`;
       right = pill(s.mode === 'off' ? 'off' : reads ? 'read' : AI.mode);
     } else if (s) {
-      sub = s.mode === 'off' ? 'Connecting also lets it see your AI chats' : 'Adds Orbiterm to Claude Desktop';
-      right = `<button type="button" class="nai-btn" id="nai-desk"${connecting ? ' disabled' : ''}>${connecting ? 'Connecting…' : s.mode === 'off' ? 'Connect…' : 'Connect'}</button>`;
+      sub = tr(s.mode === 'off' ? 'notes.desk.alsoChats' : 'notes.desk.adds');
+      right = `<button type="button" class="nai-btn" id="nai-desk"${connecting ? ' disabled' : ''}>${esc(tr(connecting ? 'notes.desk.connecting' : s.mode === 'off' ? 'notes.desk.connectDots' : 'notes.desk.connect'))}</button>`;
     }
     return `<div class="nai-row${out ? ' out' : ''}"><span class="nai-ic">${cg('desk')}</span><span><b>Claude Desktop</b><small>${sub}</small></span>${right}</div>`;
   }
@@ -3156,32 +3160,32 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   function popHTML() {
     const i = ['off', 'read', 'write'].indexOf(AI.mode);
     const ask = asked
-      ? `<div class="nai-asked" role="status">${cg('sparkle')}<span><b>${esc(asked.by)} asked ${asked.need === 'read' ? 'for your notes' : 'to change a note'}</b><small>${aiTime(asked.at)} · pick ${asked.need === 'read' ? 'Read' : 'Read and edit'} to let it</small></span></div>`
+      ? `<div class="nai-asked" role="status">${cg('sparkle')}<span><b>${esc(tr(asked.need === 'read' ? 'notes.ai.asked.read' : 'notes.ai.asked.write', { by: asked.by }))}</b><small>${esc(tr(asked.need === 'read' ? 'notes.ai.asked.pickRead' : 'notes.ai.asked.pickWrite', { time: aiTime(asked.at) }))}</small></span></div>`
       : '';
-    const seg = [['off', 'Off'], ['read', 'Read'], ['write', 'Read and edit']]
-      .map(([m, l]) => `<button type="button" data-mode="${m}" aria-pressed="${m === AI.mode}" tabindex="${m === AI.mode ? 0 : -1}"${busy === m ? ' class="wait"' : ''}>${l}</button>`)
+    const seg = [['off', tr('common.off')], ['read', tr('notes.ai.seg.read')], ['write', tr('notes.ai.seg.write')]]
+      .map(([m, l]) => `<button type="button" data-mode="${m}" aria-pressed="${m === AI.mode}" tabindex="${m === AI.mode ? 0 : -1}"${busy === m ? ' class="wait"' : ''}>${esc(l)}</button>`)
       .join('');
     const can =
       CAN.map(([t, need], n) => {
         const yes = allowed(need);
-        return `<li class="${yes ? 'yes' : ''}" style="--n:${n}">${cg(yes ? 'check' : 'dash')}<span>${t}<span class="nai-sr">${yes ? ', allowed' : ', not allowed'}</span></span></li>`;
-      }).join('') + `<li class="always">${cg('lock')}<span>Passwords and keys stay hidden from AI.${AI.mode === 'write' ? ' You can undo every change.' : ''}</span></li>`;
+        return `<li class="${yes ? 'yes' : ''}" style="--n:${n}">${cg(yes ? 'check' : 'dash')}<span>${esc(t)}<span class="nai-sr">${esc(tr(yes ? 'notes.ai.can.allowed' : 'notes.ai.can.notAllowed'))}</span></span></li>`;
+      }).join('') + `<li class="always">${cg('lock')}<span>${esc(tr('notes.ai.secrets'))}${AI.mode === 'write' ? ` ${esc(tr('notes.ai.undoAll'))}` : ''}</span></li>`;
     const names = TOOL_NAMES.filter(([k]) => k in AI.tools).map(([, n]) => n);
-    const tools = !AI.ready ? 'Works from the next update' : names.length ? names.join(', ').replace(/, ([^,]*)$/, ' and $1') : `None of them is on this ${MACHINE} yet`;
-    const term = `<div class="nai-row"><span class="nai-ic">${cg('term')}</span><span><b>AI in Orbiterm's terminals</b><small>${tools}</small></span>${pill(AI.mode)}</div>`;
+    const tools = !AI.ready ? tr('notes.ai.tools.soon') : names.length ? new Intl.ListFormat(I18N.locale, { style: 'long', type: 'conjunction' }).format(names) : mach('notes.ai.tools.none');
+    const term = `<div class="nai-row"><span class="nai-ic">${cg('term')}</span><span><b>${esc(tr('notes.ai.terminals'))}</b><small>${tools}</small></span>${pill(AI.mode)}</div>`;
     const hidden = notes.filter((n) => n.aiHidden).length;
     const lr = lastAiRow();
-    const last = lr ? `<button type="button" class="nai-last" id="nai-last" data-id="${esc(lr.n.id)}">${cg('sparkle')}${esc(lr.a.by)} ${lr.a.kind === 'create' ? 'created' : lr.a.kind === 'pin' ? 'pinned' : 'edited'} “${esc(nameOf(lr.n))}” · ${aiTime(lr.a.at)}</button>` : '';
+    const last = lr ? `<button type="button" class="nai-last" id="nai-last" data-id="${esc(lr.n.id)}">${cg('sparkle')}${esc(tr(lr.a.kind === 'create' ? 'notes.ai.last.create' : lr.a.kind === 'pin' ? 'notes.ai.last.pin' : 'notes.ai.last.edit', { by: lr.a.by, name: nameOf(lr.n), time: aiTime(lr.a.at) }))}</button>` : '';
     return (
-      `<h3 class="nai-h" id="nai-h">Notes and AI</h3>${ask}` +
-      '<p class="nai-q" id="nai-q">What can AI do with your notes?</p>' +
+      `<h3 class="nai-h" id="nai-h">${esc(tr('notes.ai.title'))}</h3>${ask}` +
+      `<p class="nai-q" id="nai-q">${esc(tr('notes.ai.question'))}</p>` +
       `<div class="nai-seg" role="group" aria-labelledby="nai-q" style="--i:${i}"><span class="nai-thumb" aria-hidden="true"></span>${seg}</div>` +
       `<p class="nai-say" id="nai-say" role="status" aria-live="polite">${esc(say)}</p>` +
-      `<ul class="nai-can" aria-label="What AI can do now">${can}</ul>` +
-      `<h4 class="nai-eb">Who can use them</h4>${term}${deskRow()}` +
-      `<h4 class="nai-eb">Hide a note</h4><div class="nai-hide"><p>Click <span class="nai-key">${cg('eye')}</span> on an open note, or right-click a note here.</p>` +
-      `<small>AI can't find, read or change a hidden note. ${hidden ? `${hidden} note${hidden > 1 ? 's are' : ' is'} hidden.` : 'No note is hidden yet.'}</small></div>` +
-      `<div class="nai-foot">${last}<button type="button" class="nai-link" id="nai-settings">Privacy settings ›</button></div>`
+      `<ul class="nai-can" aria-label="${esc(tr('notes.ai.canNow'))}">${can}</ul>` +
+      `<h4 class="nai-eb">${esc(tr('notes.ai.who'))}</h4>${term}${deskRow()}` +
+      `<h4 class="nai-eb">${esc(tr('notes.ai.hide.title'))}</h4><div class="nai-hide"><p>${esc(tr('notes.ai.hide.how', { icon: '@@ICON@@' })).replace('@@ICON@@', `<span class="nai-key">${cg('eye')}</span>`)}</p>` +
+      `<small>${esc(tr('notes.ai.hide.rule'))} ${esc(hidden ? tr('notes.ai.hidden_count', { count: hidden }) : tr('notes.ai.hidden_none'))}</small></div>` +
+      `<div class="nai-foot">${last}<button type="button" class="nai-link" id="nai-settings">${esc(tr('notes.ai.privacy'))}</button></div>`
     );
   }
   function paintPop(from) {
@@ -3245,7 +3249,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     clearTimeout(slow);
     slow = setTimeout(() => {
       if (busy && !say) {
-        say = 'One moment…';
+        say = tr('notes.ai.moment');
         paintPop();
       }
     }, 400);
@@ -3254,7 +3258,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     clearTimeout(slow);
     busy = null;
     // Cancel at the app's question: nothing is written and the answer stays where it was.
-    say = r && r.mode === m ? SAY[m] : r && r.refused === 'wait' ? 'Wait a few seconds, then try again.' : '';
+    say = r && r.mode === m ? SAY[m] : r && r.refused === 'wait' ? tr('notes.ai.wait') : '';
     paintPop();
     if (popOpen) naPop.querySelector(`.nai-seg button[data-mode="${AI.mode}"]`)?.focus({ preventScroll: true });
   }
@@ -3276,7 +3280,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       if (r && r.error) say = r.error;
       else if (r) {
         deskAt = Date.now();
-        say = 'Claude Desktop is connected.';
+        say = tr('notes.desk.isConnected');
       }
     } finally {
       connecting = false;
@@ -3356,18 +3360,18 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   function popState() {
     const on = out.has(pinned);
     pop.classList.toggle('on', on);
-    pop.title = on ? 'Put it back in the dashboard' : 'Open in a window';
+    pop.title = tr(on ? 'notes.pop.dock' : 'notes.pop.open');
   }
 
   const away = document.createElement('div');
   away.className = 'np-away';
-  away.innerHTML = '<span>the note is open in a window</span><button type="button">bring it back</button>';
+  away.innerHTML = `<span>${esc(tr('notes.away.text'))}</span><button type="button">${esc(tr('notes.away.back'))}</button>`;
   away.querySelector('button').addEventListener('click', () => dock());
   // While another note is out in its window, the panel shows the pinned one as it reads; a click on it closes the window
   // and brings the writing back here.
   const peek = document.createElement('div');
   peek.className = 'np-peek';
-  peek.title = 'Write in it (closes the note window)';
+  peek.title = tr('notes.peek.tip');
   peek.addEventListener('click', () => dock());
 
   // What the panel holds while a note is out in its window: the pinned note to read, or, when the pinned note is the
@@ -3392,12 +3396,12 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     win.className = 'np-win';
     win.hidden = true;
     win.setAttribute('role', 'dialog');
-    win.setAttribute('aria-label', 'Note');
+    win.setAttribute('aria-label', tr('notes.windowTitle'));
     win.innerHTML =
-      '<div class="npw-bar"><span class="tag npw-name">note1</span><span class="npw-meta"></span>' +
+      `<div class="npw-bar"><span class="tag npw-name">note1</span><span class="npw-meta"></span>` +
       '<button type="button" class="npw-ai"></button>' +
-      `<button type="button" class="npw-del" title="Delete note" aria-label="Delete note">${TRASH}</button>` +
-      '<button type="button" class="npw-x" title="Close: back to its place in the dashboard" aria-label="Close the window">×</button></div>' +
+      `<button type="button" class="npw-del" title="${esc(tr('notes.delete.tip'))}" aria-label="${esc(tr('notes.delete.tip'))}">${TRASH}</button>` +
+      `<button type="button" class="npw-x" title="${esc(tr('notes.win.closeTip'))}" aria-label="${esc(tr('notes.win.closeAria'))}">×</button></div>` +
       '<div class="npw-body"></div>';
     document.body.appendChild(win);
     win.querySelector('.npw-x').addEventListener('click', () => dock());
@@ -3475,7 +3479,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     win.hidden = false;
     paintAway();
     pop.classList.add('on');
-    pop.title = 'Put it back in the dashboard';
+    pop.title = tr('notes.pop.dock');
     stamp();
     refocus();
   }
@@ -3493,7 +3497,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     host.replaceChildren(ed, curs, aiBar, toast);
     win.hidden = true;
     pop.classList.remove('on');
-    pop.title = 'Open in a window';
+    pop.title = tr('notes.pop.open');
     // Back in the panel, the page is the pinned note's again.
     const p = pinnedNote();
     if (p !== cur) {
@@ -3629,11 +3633,11 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         .map((p) => `<button type="button" role="menuitemradio" aria-checked="${p.dir === here}" data-move="${esc(p.dir)}" title="${esc(projectTitle(p))}">${FOLDER}<span>${esc(p.label)}</span>${p.dir === here ? tick : ''}</button>`)
         .join('') +
       (projectChoices().length ? '<hr>' : '') +
-      `<button type="button" role="menuitemradio" aria-checked="${!here}" data-move="">no project${here ? '' : tick}</button>` +
-      '<small>AI sees a note with no project in every project</small>'
+      `<button type="button" role="menuitemradio" aria-checked="${!here}" data-move="">${esc(tr('notes.project.none'))}${here ? '' : tick}</button>` +
+      `<small>${esc(tr('notes.project.noneHint'))}</small>`
     );
   }
-  const projectTitle = (p) => `${p.dir}${goneDirs.has(p.dir) ? ' · this folder was not found' : ''}`;
+  const projectTitle = (p) => `${p.dir}${goneDirs.has(p.dir) ? ` · ${tr('notes.project.gone')}` : ''}`;
   // Asked of the app: the live sessions' projects (for "move to project") and which linked folders are gone.
   function refreshProjects(done) {
     if (!NATIVE) return;
@@ -3666,7 +3670,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   async function askDelete(id) {
     const n = notes.find((x) => x.id === id);
     if (!n) return;
-    const q = { title: 'Delete this note?', text: `Are you sure you want to delete “${nameOf(n)}”?${n.shared ? (n.shared.mine ? ' This also stops sharing it: your friends’ copies are removed.' : ' You will leave the shared note.') : ''}`, ok: 'Delete' };
+    const q = { title: tr('notes.delete.title'), text: tr('notes.delete.text', { name: nameOf(n) }) + (n.shared ? ` ${tr(n.shared.mine ? 'notes.delete.sharedMine' : 'notes.delete.sharedTheirs')}` : ''), ok: tr('common.delete') };
     if (WINDOW) {
       // Asked on the note's own window; what was typed last reaches the dashboard first (its undo keeps it), then the
       // dashboard deletes it.
@@ -3912,13 +3916,13 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
 
   function mountBoard(view) {
     view.innerHTML =
-      '<section class="panel np-boardp"><header><span class="tag">notes</span><span class="meta np-bmeta"></span></header>' +
+      `<section class="panel np-boardp"><header><span class="tag">${esc(tr('notes.board.tag'))}</span><span class="meta np-bmeta"></span></header>` +
       '<div class="body np-board"><div class="np-tools">' +
-      '<input class="np-find" type="search" placeholder="search notes…" spellcheck="false" aria-label="Search notes">' +
+      `<input class="np-find" type="search" placeholder="${esc(tr('notes.board.search'))}" spellcheck="false" aria-label="${esc(tr('notes.board.searchAria'))}">` +
       '<span class="np-gone" hidden></span>' +
-      (NA ? '<button type="button" class="nai-chip" aria-haspopup="dialog" aria-expanded="false" aria-controls="nai-pop"><span class="nai-cg" aria-hidden="true">\uEB51</span><span class="nai-t">AI off</span><span class="nai-dot" hidden></span></button>' : '') +
-      '<button type="button" class="topbtn primary np-new">+ new note</button></div>' +
-      '<div class="np-scope" role="group" aria-label="Project" hidden></div>' +
+      (NA ? '<button type="button" class="nai-chip" aria-haspopup="dialog" aria-expanded="false" aria-controls="nai-pop"><span class="nai-cg" aria-hidden="true">\uEB51</span><span class="nai-t">' + esc(tr('notes.ai.chip.off')) + '</span><span class="nai-dot" hidden></span></button>' : '') +
+      `<button type="button" class="topbtn primary np-new">${esc(tr('notes.board.new'))}</button></div>` +
+      `<div class="np-scope" role="group" aria-label="${esc(tr('notes.board.project'))}" hidden></div>` +
       '<div class="np-grid" role="list"></div></div></section>';
     board = view;
     mountAi(view);
@@ -3990,16 +3994,16 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       const menu = document.createElement('div');
       menu.className = 'pn-ctx np-ctx';
       menu.innerHTML =
-        '<button type="button" data-ctx="open">↗ open</button>' +
+        `<button type="button" data-ctx="open">${esc(tr('notes.ctx.open'))}</button>` +
         (id === pinned
-          ? `<button type="button" disabled><span class="np-ci">${PIN}</span>pinned to the dashboard</button>`
-          : `<button type="button" data-ctx="pin"><span class="np-ci">${PIN}</span>pin to dashboard</button>`) +
-        `<div class="pn-has"><button type="button" data-ctx="more" aria-haspopup="menu"><span class="np-ci np-fo">${FOLDER}</span>move to project<span class="pn-chev" aria-hidden="true">&#xEAB6;</span></button>` +
+          ? `<button type="button" disabled><span class="np-ci">${PIN}</span>${esc(tr('notes.ctx.pinned'))}</button>`
+          : `<button type="button" data-ctx="pin"><span class="np-ci">${PIN}</span>${esc(tr('notes.ctx.pin'))}</button>`) +
+        `<div class="pn-has"><button type="button" data-ctx="more" aria-haspopup="menu"><span class="np-ci np-fo">${FOLDER}</span>${esc(tr('notes.ctx.move'))}<span class="pn-chev" aria-hidden="true">&#xEAB6;</span></button>` +
         `<div class="pn-sub" role="menu">${projectSub(notes.find((x) => x.id === id))}</div></div>` +
         (notes.find((x) => x.id === id)?.aiHidden
-          ? `<button type="button" data-ctx="aishow"><span class="np-ci">${EYE}</span>show to AI</button>`
-          : `<button type="button" data-ctx="aihide"><span class="np-ci">${EYE_OFF}</span>hide from AI</button>`) +
-        `<hr><button type="button" data-ctx="delete" class="np-ctx-del"><span class="np-ci">${TRASH}</span>delete note…</button>`;
+          ? `<button type="button" data-ctx="aishow"><span class="np-ci">${EYE}</span>${esc(tr('notes.ctx.aiShow'))}</button>`
+          : `<button type="button" data-ctx="aihide"><span class="np-ci">${EYE_OFF}</span>${esc(tr('notes.ctx.aiHide'))}</button>`) +
+        `<hr><button type="button" data-ctx="delete" class="np-ctx-del"><span class="np-ci">${TRASH}</span>${esc(tr('notes.ctx.delete'))}</button>`;
       document.body.appendChild(menu);
       menu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`;
       menu.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`;
@@ -4544,7 +4548,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     list = list.filter((b) => TYPES[b.type]); // a block from a newer Orbiterm has nothing to show
     let end = list.length;
     while (end > 0 && list[end - 1].type === 'p' && !list[end - 1].text) end--;
-    if (!end) return '<div class="np-hollow">empty</div>';
+    if (!end) return `<div class="np-hollow">${esc(tr('notes.tile.empty'))}</div>`;
     return list
       .slice(0, Math.min(end, 40))
       .map((b) => {
@@ -4573,14 +4577,14 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     if (f && Date.now() - f.at < 600000) return `<span class="nai-mark" role="img" data-tip="${esc(f.text)}" aria-label="${esc(f.text)}">${cg('sparkle')}</span>`;
     const a = AI.mode !== 'off' ? aiTag(n) : null;
     if (!a || a.kept) return '';
-    const tip = `${a.by} ${a.kind === 'create' ? 'made' : a.kind === 'pin' ? 'pinned' : 'edited'} this ${ago(a.at)} · Open the note to undo it`;
+    const tip = tr(a.kind === 'create' ? 'notes.ai.mark.create' : a.kind === 'pin' ? 'notes.ai.mark.pin' : 'notes.ai.mark.edit', { by: a.by, when: ago(a.at) });
     return `<span class="nai-mark" role="img" data-tip="${esc(tip)}" aria-label="${esc(tip)}">${cg('sparkle')}</span>`;
   }
   const PEOPLE_S = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c.6-3.3 3-5 6-5s5.4 1.7 6 5"/></svg>';
   // The notes friends invited you to wait at the board's start, in a dashed card.
   function inviteCards() {
     return (canShare ? window.Social?.noteInvites?.() || [] : [])
-      .map((v) => `<section class="np-invite" role="listitem" data-invite="${esc(v.id)}" aria-label="Shared note ${esc(v.title || '')}"><div><b>${esc(v.owner.name || 'A friend')}</b> shared “${esc(v.title || 'a note')}”</div><span><button type="button" class="topbtn primary" data-sh="accept">Accept</button><button type="button" class="topbtn" data-sh="decline">Decline</button></span></section>`)
+      .map((v) => `<section class="np-invite" role="listitem" data-invite="${esc(v.id)}" aria-label="${esc(tr('notes.invite.aria', { title: v.title || '' }))}"><div>${esc(tr('notes.invite.text', { name: v.owner.name || tr('notes.invite.friend'), title: v.title || tr('notes.invite.aNote') }))}</div><span><button type="button" class="topbtn primary" data-sh="accept">${esc(tr('notes.invite.accept'))}</button><button type="button" class="topbtn" data-sh="decline">${esc(tr('notes.invite.decline'))}</button></span></section>`)
       .join('');
   }
   document.addEventListener('click', async (e) => {
@@ -4596,15 +4600,15 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   function tile(n) {
     // Its marks: pinned (the note the dashboard's panel shows), open (the note in the window).
     const open = NATIVE ? out.has(n.id) : n === cur && win && !win.hidden;
-    const where = [n.id === pinned ? `${PIN} pinned` : '', open ? 'open' : ''].filter(Boolean).join(' · ');
-    const when = n.at ? `edited ${ago(n.at)}` : 'empty';
+    const where = [n.id === pinned ? `${PIN} ${esc(tr('notes.tile.pinned'))}` : '', open ? esc(tr('notes.tile.open')) : ''].filter(Boolean).join(' · ');
+    const when = n.at ? esc(tr('notes.edited', { when: ago(n.at) })) : esc(tr('notes.tile.empty'));
     const sh = n.shared;
     const mine = myId();
     const hereIds = sh ? (presence.get(sh.id) || []).filter((x) => x !== mine) : [];
     const hereNames = hereIds.map((x) => (sh.members.find((m) => m.id === x) || {}).name).filter(Boolean);
     const shared = sh
-      ? `<span class="sh-badge" title="Shared with ${esc(sh.members.filter((m) => m.id !== mine).map((m) => m.name).join(', ') || 'no one yet')}">${PEOPLE_S}${sh.members.filter((m) => !m.invited).length}</span>` +
-        (hereNames.length ? `<span class="sh-here" title="In the note now">${esc(hereNames.slice(0, 2).join(', '))}${hereNames.length > 2 ? ` +${hereNames.length - 2}` : ''} here</span>` : '')
+      ? `<span class="sh-badge" title="${esc(tr('notes.tile.sharedWith', { names: sh.members.filter((m) => m.id !== mine).map((m) => m.name).join(', ') || tr('notes.tile.noOne') }))}">${PEOPLE_S}${sh.members.filter((m) => !m.invited).length}</span>` +
+        (hereNames.length ? `<span class="sh-here" title="${esc(tr('notes.tile.inNote'))}">${esc(tr('notes.tile.here', { names: hereNames.slice(0, 2).join(', ') + (hereNames.length > 2 ? ` +${hereNames.length - 2}` : '') }))}</span>` : '')
       : '';
     // The note coming down is drawn hidden in its place until its copy is there.
     const coming = landing && landing.id === n.id ? ' np-coming' : '';
@@ -4615,7 +4619,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       shared +
       aiMark(n) +
       (n.aiHidden ? `<span class="np-aih" data-tip="${AI_HIDDEN_TIP}" role="img" aria-label="${AI_HIDDEN_TIP}">${EYE_OFF}</span>` : '') +
-      `<button type="button" class="np-del" title="Delete note" aria-label="Delete note">${TRASH}</button></header>` +
+      `<button type="button" class="np-del" title="${esc(tr('notes.delete.tip'))}" aria-label="${esc(tr('notes.delete.tip'))}">${TRASH}</button></header>` +
       `<div class="body np-mini">${mini(blocksOf(n))}</div>` +
       // Its project, in words (a folder sign and the name), bottom left.
       (n.project ? `<span class="np-proj${goneDirs.has(n.project.dir) ? ' gone' : ''}" title="${esc(projectTitle(n.project))}">${FOLDER}<span>${esc(n.project.name)}</span></span>` : '') +
@@ -4642,9 +4646,9 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const chip = (p) =>
       `<button type="button" class="np-sc${goneDirs.has(p.dir) ? ' gone' : ''}" data-dir="${esc(p.dir)}" aria-pressed="${scope === p.dir}" title="${esc(projectTitle(p))}">${FOLDER}<span>${esc(p.label)}</span> <small>${p.count}</small></button>`;
     row.innerHTML =
-      `<button type="button" class="np-sc" data-dir="" aria-pressed="${scope === null}">all <small>${notes.length}</small></button>` +
+      `<button type="button" class="np-sc" data-dir="" aria-pressed="${scope === null}">${esc(tr('notes.scope.all'))} <small>${notes.length}</small></button>` +
       shown.map(chip).join('') +
-      (rest.length ? `<button type="button" class="np-sc np-more" aria-haspopup="menu" aria-label="${rest.length} more projects">more <i class="np-glyph" aria-hidden="true">&#xEAB4;</i></button>` : '');
+      (rest.length ? `<button type="button" class="np-sc np-more" aria-haspopup="menu" aria-label="${esc(tr('notes.scope.moreAria', { count: rest.length }))}">${esc(tr('notes.scope.more'))} <i class="np-glyph" aria-hidden="true">&#xEAB4;</i></button>` : '');
     row._rest = rest;
   }
   // "more": the projects that didn't fit, in the dashboard's own menu under the button.
@@ -4695,15 +4699,15 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     // The notes drawn anew go on sweeping where they were (sweepAt).
     grid.style.setProperty('--sweep-at', sweepAt());
     grid.innerHTML =
-      (query ? '' : `<button type="button" class="np-newt"><b>+</b><span>new note</span>${picked ? `<small>in ${esc(picked.label)}</small>` : ''}</button>`) +
+      (query ? '' : `<button type="button" class="np-newt"><b>+</b><span>${esc(tr('notes.board.newShort'))}</span>${picked ? `<small>${esc(tr('notes.board.inProject', { name: picked.label }))}</small>` : ''}</button>`) +
       (query ? '' : inviteCards()) +
       list.map(tile).join('') +
-      (query && !list.length ? `<div class="np-empty">no note has “${esc(query)}” in it</div>` : '');
-    board.querySelector('.np-bmeta').textContent = picked ? `${list.length} of ${notes.length} notes · ${picked.label}` : `${notes.length} note${notes.length === 1 ? '' : 's'}`;
+      (query && !list.length ? `<div class="np-empty">${esc(tr('notes.board.noMatch', { query }))}</div>` : '');
+    board.querySelector('.np-bmeta').textContent = picked ? tr('notes.board.countOf', { shown: list.length, count: notes.length, project: picked.label }) : tr('notes.board.count', { count: notes.length });
     paintHint();
     const bar = board.querySelector('.np-gone');
     bar.hidden = !gone;
-    if (gone) bar.innerHTML = `deleted ${esc(nameOf(gone.note))} <button type="button">undo</button>`;
+    if (gone) bar.innerHTML = `${esc(tr('notes.board.deleted', { name: nameOf(gone.note) }))} <button type="button">${esc(tr('notes.board.undo'))}</button>`;
     // Every note drawn somewhere else before slides from there to its place, and one already sliding goes on as fast
     // as it was going; the slides of notes no longer drawn end with them. The note coming down isn't one of them: its
     // copy brings it in, sent on to its place as it's drawn now (or gone, its note no longer on the board).
@@ -4890,7 +4894,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
             paintShare();
           } else if (!s.slowSaid) {
             s.slowSaid = true;
-            tellUser('Syncing slowed down. It will go on in a moment.');
+            tellUser(tr('notes.sync.slow'));
           }
         },
       },
@@ -4937,14 +4941,14 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       if (!e) return;
       s.aiSeen = e.at;
       const who = (s.n.shared.members.find((m) => m.id === e.for) || {}).name;
-      const by = String(e.by || 'AI').slice(0, 24);
+      const by = String(e.by || tr('notes.ai.name')).slice(0, 24);
       const ids = (Array.isArray(e.blocks) ? e.blocks.slice(0, 50) : []).map(String);
-      const whose = who ? `${who}\u2019s ${by}` : by;
-      const sum = `changed ${ids.length} line${ids.length === 1 ? '' : 's'}`;
+      const whose = who ? tr('notes.ai.whose', { who, by }) : by;
+      const sum = tr('notes.ai.sum.changed', { count: ids.length });
       // The same change seen again (the note opened anew): an OK it got, and its one sweep, stay.
       const was = friendAi.get(s.n.id);
       const again = !!was && was.at === e.at;
-      friendAi.set(s.n.id, { at: e.at, text: `${whose} ${sum} \u00b7 ${aiTime(e.at)}`, sum, by, who: who || '', whose, color: faceColor(e.for), ids, ok: again && !!was.ok, landed: again && !!was.landed });
+      friendAi.set(s.n.id, { at: e.at, text: `${whose} ${sum} · ${aiTime(e.at)}`, sum, by, who: who || '', whose, color: faceColor(e.for), ids, ok: again && !!was.ok, landed: again && !!was.landed });
       paintShare();
       if (!WINDOW) drawBoard();
     };
@@ -5298,10 +5302,9 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     avFailed.add(img.getAttribute('src'));
     av.textContent = av.dataset.i || '?';
   }, true);
-  const joinNames = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
+  const joinNames = (a) => new Intl.ListFormat(I18N.locale, { style: 'long', type: 'conjunction' }).format(a);
   const okColor = (c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
   const colorOfUser = (u) => (okColor(u.color) ? u.color : faceColor(u.id));
-  const plural = (n, one, many) => `${n} ${n === 1 ? one : many || `${one}s`}`;
   // Who else is in the note now (their cursor's account), in the order they came, each in their cursor colour. While the line
   // is down the last ones seen stay (greyed), so a dropped line doesn't look like everyone left.
   function hereList() {
@@ -5345,9 +5348,9 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   function chipState() {
     chipAgain = 0;
     const acct = window.Social?.state?.()?.me?.id;
-    if (cur && cur.shared && acct && cur.shared.me && cur.shared.me !== acct) return { cls: 'off', text: 'Other account', tip: 'This note belongs to another account' };
+    if (cur && cur.shared && acct && cur.shared.me && cur.shared.me !== acct) return { cls: 'off', text: tr('notes.chip.otherAccount'), tip: tr('notes.chip.otherAccountTip') };
     const now = Date.now();
-    const offline = (since) => ({ cls: 'off', text: 'Offline', saved: true, tip: `Offline · your changes are kept on this ${MACHINE} and sync when you’re back online` });
+    const offline = (since) => ({ cls: 'off', text: tr('notes.chip.offline'), saved: true, tip: mach('notes.chip.offlineTip') });
     if (!sync) {
       noSyncSince = noSyncSince || now;
       if (now - noSyncSince < 1500) return void (chipAgain = 1500 - (now - noSyncSince) + 20);
@@ -5355,20 +5358,20 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     }
     noSyncSince = 0;
     if (sync.status === 'live') return null;
-    if (sync.status === 'big') return { cls: 'big', text: 'Too big to sync', tip: 'Too big to sync (2 MB) · shorten it' };
+    if (sync.status === 'big') return { cls: 'big', text: tr('notes.chip.big'), tip: tr('notes.chip.bigTip') };
     const down = now - (sync.since || now);
     if (down < 1500) return void (chipAgain = 1500 - down + 20);
-    if (sync.status === 'connecting') return { cls: 'wait', text: 'Connecting…', tip: placeholder ? 'You can edit once the note arrives' : 'Connecting…' };
+    if (sync.status === 'connecting') return { cls: 'wait', text: tr('notes.chip.connecting'), tip: placeholder ? tr('notes.chip.arrives') : tr('notes.chip.connecting') };
     if (navigator.onLine === false || down >= 15000) return offline();
     chipAgain = 15000 - down + 20;
-    return { cls: 'wait', text: 'Reconnecting…', tip: `Your changes are kept on this ${MACHINE} and go out when the line is back` };
+    return { cls: 'wait', text: tr('notes.chip.reconnecting'), tip: mach('notes.chip.reconnectingTip') };
   }
   function paintChip(c) {
     if (!c) {
       shStat.hidden = true;
       return;
     }
-    const html = `<i></i><span>${esc(c.text)}</span>${c.saved ? `<small>· saved on this ${MACHINE}</small>` : ''}`;
+    const html = `<i></i><span>${esc(c.text)}</span>${c.saved ? `<small>· ${esc(mach('notes.chip.saved'))}</small>` : ''}`;
     shStat.className = `np-stat ${c.cls}`;
     if (shStat.__h !== html) {
       shStat.__h = html;
@@ -5387,7 +5390,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // The AI as a member of the note: a molten squircle with a spark, its owner's colour as a dot; an ember circles it while it
   // works, a ring runs out while it waits for the user's pause.
   const aiFace = (owner, o = {}) =>
-    `<i class="np-aiface" style="--owner:${owner}" role="img" aria-label="${esc(o.label || 'AI')}"><span class="g">${G.sparkleF}</span>${o.orbit ? '<span class="np-orbit"></span>' : ''}${o.wait ? '<span class="np-wait" style="--p:1"></span>' : ''}</i>`;
+    `<i class="np-aiface" style="--owner:${owner}" role="img" aria-label="${esc(o.label || tr('notes.ai.name'))}"><span class="g">${G.sparkleF}</span>${o.orbit ? '<span class="np-orbit"></span>' : ''}${o.wait ? '<span class="np-wait" style="--p:1"></span>' : ''}</i>`;
   // How many faces fit: 3 on the panel, 4 in the window, 2 when narrow or zoomed (the AI's face counts).
   function faceRoom() {
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
@@ -5400,16 +5403,16 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     let tip;
     if (!sh) {
       cls += ' solo';
-      html = `${PEOPLE}<span>Share</span>`;
-      tip = 'Share this note with friends';
+      html = `${PEOPLE}<span>${esc(tr('notes.share.btn'))}</span>`;
+      tip = tr('notes.share.btnTip');
     } else {
       const mineId = myId();
       const others = sh.members.filter((m) => !m.invited && m.id !== mineId).length;
-      const shared = `shared with ${plural(others, 'friend')}`;
+      const shared = tr('notes.share.sharedWith', { count: others });
       if (chip && chip.cls === 'off') {
         cls += ' solo dim';
-        html = `${PEOPLE}<span>Shared</span>`;
-        tip = `Shared with ${plural(others, 'friend')} · who is here shows once you’re back online`;
+        html = `${PEOPLE}<span>${esc(tr('notes.share.shared'))}</span>`;
+        tip = tr('notes.share.offlineTip', { count: others });
       } else {
         const here = hereList();
         const me = aiHereNow();
@@ -5418,20 +5421,20 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         const ais = [];
         const said = [];
         if (me) {
-          ais.push(aiFace(faceColor(mineId), { orbit: !wait, wait, label: `${me.by} (yours) is working` }));
-          said.push(`your ${me.by} is working`);
+          ais.push(aiFace(faceColor(mineId), { orbit: !wait, wait, label: tr('notes.ai.mineWorking', { by: me.by }) }));
+          said.push(tr('notes.ai.mineWorking', { by: me.by }));
         }
         for (const f of fr) {
-          ais.push(aiFace(f.color, { orbit: f.s === 'working', wait: f.s === 'waiting', label: `${f.who}’s ${f.by} is working` }));
-          said.push(`${f.who}’s ${f.by} is working`);
+          ais.push(aiFace(f.color, { orbit: f.s === 'working', wait: f.s === 'waiting', label: tr('notes.ai.friendWorking', { whose: tr('notes.ai.whose', { who: f.who, by: f.by }) }) }));
+          said.push(tr('notes.ai.friendWorking', { whose: tr('notes.ai.whose', { who: f.who, by: f.by }) }));
         }
         const stale = !!chip && chip.cls === 'wait';
         if (stale) cls += ' stale';
-        const who = here.length ? `${joinNames(here.map((p) => p.name))} ${here.length === 1 ? 'is' : 'are'} here` : '';
+        const who = here.length ? tr('notes.share.here', { count: here.length, names: joinNames(here.map((p) => p.name)) }) : '';
         if (!here.length && !ais.length) {
           cls += ' solo';
-          html = `${PEOPLE}<span>Only you</span>`;
-          tip = others ? `Shared with ${plural(others, 'friend')} · no one else is here now` : 'Shared note · no one else is in it yet';
+          html = `${PEOPLE}<span>${esc(tr('notes.share.onlyYou'))}</span>`;
+          tip = others ? tr('notes.share.alone', { count: others }) : tr('notes.share.aloneNew');
         } else if (here.length === 1 && !ais.length) {
           cls += ' one';
           tip = `${who} · ${shared}`;
@@ -5451,7 +5454,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       shBtn.className = cls;
       shBtn.innerHTML = html;
       shBtn.title = tip;
-      shBtn.setAttribute('aria-label', `${tip} · opens sharing`);
+      shBtn.setAttribute('aria-label', tr('notes.share.aria', { tip }));
     }
   }
   // My own AI as a member of the note for the others: its name and what it is doing, in my awareness; null when it is done.
@@ -5562,11 +5565,11 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     return c;
   }
   function changeText(op, c) {
-    if (op === 'write') return 'rewrote the note';
-    if (c.added && !c.changed) return c.todos === c.added ? `added ${plural(c.added, 'to-do')}` : `added ${plural(c.added, 'line')}`;
-    if (c.changed && !c.added) return `changed ${plural(c.changed, 'line')}`;
-    if (c.added) return `added ${c.added} and changed ${plural(c.changed, 'line')}`;
-    return 'made no change';
+    if (op === 'write') return tr('notes.ai.sum.rewrote');
+    if (c.added && !c.changed) return c.todos === c.added ? tr('notes.ai.sum.addedTodo', { count: c.added }) : tr('notes.ai.sum.addedLine', { count: c.added });
+    if (c.changed && !c.added) return tr('notes.ai.sum.changed', { count: c.changed });
+    if (c.added) return tr('notes.ai.sum.both', { added: c.added, count: c.changed });
+    return tr('notes.ai.sum.none');
   }
 
   // What the bar is about now (and which blocks are marked), for the note that is shown:
@@ -5613,7 +5616,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       el.classList.toggle('ai-mark', on && !soon);
       const tx = el.querySelector(':scope > .nb-text');
       if (tx) tx.classList.toggle('ai-target', on && soon);
-      if (on && !soon) el.setAttribute('aria-description', `Changed by ${v.by} at ${aiTime(v.at)}`);
+      if (on && !soon) el.setAttribute('aria-description', tr('notes.ai.changedBy', { by: v.by, time: aiTime(v.at) }));
       else el.removeAttribute('aria-description');
       if (!on) continue;
       if (rec && !soon && swept < 10 && document.visibilityState !== 'hidden') {
@@ -5642,7 +5645,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         top = h.y1 + 1;
         cls += ' below';
       }
-      const name = v.k === 'wait' ? `${v.me.by} will edit here` : `${v.by} · ${aiTime(v.at)}`;
+      const name = v.k === 'wait' ? tr('notes.ai.willEditHere', { by: v.me.by }) : `${v.by} · ${aiTime(v.at)}`;
       html.push(`<b class="${cls}" style="left:1px;top:${top.toFixed(1)}px"><span class="g">${G.sparkleF}</span>${esc(name)}</b>`);
     }
     return html.join('');
@@ -5675,7 +5678,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   let barTick = 0;
   const secs = (ms) => {
     const s = Math.max(0, Math.floor(ms / 1000));
-    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+    return s < 60 ? tr('notes.secs', { s }) : tr('notes.minsecs', { m: Math.floor(s / 60), s: String(s % 60).padStart(2, '0') });
   };
   function barContent(v) {
     const mineCol = faceColor(myId());
@@ -5684,32 +5687,32 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         return { html: `<span class="t"><b>${esc(aiFlash.text)}</b></span>`, cls: ' text-only' };
       case 'work':
         return {
-          html: `${aiFace(mineCol, { orbit: true, label: `${v.me.by} is working` })}<span class="t"><b>${esc(v.me.by)}</b> <span class="np-shim">is working in this note</span></span>${v.me.label ? `<small class="where">${esc(v.me.label)} ·</small>` : ''}<small class="el"></small>`,
+          html: `${aiFace(mineCol, { orbit: true, label: tr('notes.ai.isWorking', { by: v.me.by }) })}<span class="t"><b>${esc(v.me.by)}</b> <span class="np-shim">${esc(tr('notes.ai.workingHere'))}</span></span>${v.me.label ? `<small class="where">${esc(v.me.label)} ·</small>` : ''}<small class="el"></small>`,
           cls: ' text-only',
         };
       case 'wait':
         return {
-          html: `${aiFace(mineCol, { wait: true, label: `${v.me.by} is waiting` })}<span class="t"><b>${esc(v.me.by)}</b> will edit when you stop typing</span><small class="el"></small>`,
+          html: `${aiFace(mineCol, { wait: true, label: tr('notes.ai.isWaiting', { by: v.me.by }) })}<span class="t"><b>${esc(v.me.by)}</b> ${esc(tr('notes.ai.waitText'))}</span><small class="el"></small>`,
           cls: ' text-only',
         };
       case 'done': {
         const a = v.a;
-        const what = a.kind === 'create' ? 'created this note' : a.kind === 'pin' ? 'pinned this note' : a.sum || 'changed the note';
-        const lead = a.ids && a.ids.length ? `<button type="button" class="t" data-a="show" title="Show the change"><b>${esc(a.by)}</b> ${esc(what)}</button>` : `<span class="t"><b>${esc(a.by)}</b> ${esc(what)}</span>`;
+        const what = a.kind === 'create' ? tr('notes.ai.createdThis') : a.kind === 'pin' ? tr('notes.ai.pinnedThis') : a.sum || tr('notes.ai.changedNote');
+        const lead = a.ids && a.ids.length ? `<button type="button" class="t" data-a="show" title="${esc(tr('notes.ai.showChange'))}"><b>${esc(a.by)}</b> ${esc(what)}</button>` : `<span class="t"><b>${esc(a.by)}</b> ${esc(what)}</span>`;
         return {
-          html: `${aiFace(mineCol, { label: a.by })}${lead}<small class="when">${esc(aiTime(a.at))}</small><span class="np-acts"><button type="button" class="np-btn glass" data-a="undo">Undo</button><button type="button" class="np-btn primary" data-a="keep">Keep</button></span>`,
+          html: `${aiFace(mineCol, { label: a.by })}${lead}<small class="when">${esc(aiTime(a.at))}</small><span class="np-acts"><button type="button" class="np-btn glass" data-a="undo">${esc(tr('notes.ai.undo'))}</button><button type="button" class="np-btn primary" data-a="keep">${esc(tr('notes.ai.keep'))}</button></span>`,
           cls: '',
         };
       }
       case 'fwork':
         return {
-          html: `${aiFace(v.fa.color, { orbit: true, label: `${v.fa.who}’s ${v.fa.by} is working` })}<span class="t"><b>${esc(v.fa.who)}’s ${esc(v.fa.by)}</b> <span class="np-shim">is working in this note</span></span>`,
+          html: `${aiFace(v.fa.color, { orbit: true, label: tr('notes.ai.friendWorking', { whose: tr('notes.ai.whose', { who: v.fa.who, by: v.fa.by }) }) })}<span class="t"><b>${esc(tr('notes.ai.whose', { who: v.fa.who, by: v.fa.by }))}</b> <span class="np-shim">${esc(tr('notes.ai.workingHere'))}</span></span>`,
           cls: ' text-only',
         };
       default: {
         const f = v.f;
-        const lead = f.ids && f.ids.length ? `<button type="button" class="t" data-a="show" title="Show the change"><b>${esc(f.whose)}</b> ${esc(f.sum)}</button>` : `<span class="t"><b>${esc(f.whose)}</b> ${esc(f.sum)}</span>`;
-        return { html: `${aiFace(f.color, { label: f.whose })}${lead}<small class="when">${esc(aiTime(f.at))}</small><span class="np-acts"><button type="button" class="np-btn glass" data-a="ok">OK</button></span>`, cls: '' };
+        const lead = f.ids && f.ids.length ? `<button type="button" class="t" data-a="show" title="${esc(tr('notes.ai.showChange'))}"><b>${esc(f.whose)}</b> ${esc(f.sum)}</button>` : `<span class="t"><b>${esc(f.whose)}</b> ${esc(f.sum)}</span>`;
+        return { html: `${aiFace(f.color, { label: f.whose })}${lead}<small class="when">${esc(aiTime(f.at))}</small><span class="np-acts"><button type="button" class="np-btn glass" data-a="ok">${esc(tr('common.ok'))}</button></span>`, cls: '' };
       }
     }
   }
@@ -5784,7 +5787,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       if (!WINDOW) drawBoard();
     } else if (act === 'undo') {
       const r = await agentUndo(id);
-      if (r && r.ok) aiFlash = { id, text: 'Undone', until: Date.now() + 1500 };
+      if (r && r.ok) aiFlash = { id, text: tr('notes.ai.undone'), until: Date.now() + 1500 };
       paintShare();
     } else if (act === 'ok') {
       const f = friendAi.get(id);
@@ -5800,18 +5803,18 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // GitHub opens in the browser and this follows, an e-mail asks for the address and then the 6-digit code.
   const GH_MARK = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>';
   const SI_TEXT = {
-    share: 'Shared notes are kept on Orbiterm’s server, so they need an account. Signing in keeps your name, friends and notes.',
-    open: 'Shared notes are kept on Orbiterm’s server, so opening one needs an account. Signing in keeps your name, friends and notes.',
+    share: tr('notes.si.text.share'),
+    open: tr('notes.si.text.open'),
   };
   const acctSignedIn = async () => {
     const r = await netApi('GET', 'v1/account');
     return !r.error && r.signedIn === true;
   };
   const SI_ERR = {
-    offline: 'Can’t reach the server. Try again when you’re online.',
-    bad_email: 'That e-mail address doesn’t look right.',
-    bad_code: 'That code isn’t right. Check it and try again.',
-    expired: 'That code ran out. Ask for a new one.',
+    offline: tr('notes.si.err.offline'),
+    bad_email: tr('notes.si.err.bad_email'),
+    bad_code: tr('notes.si.err.bad_code'),
+    expired: tr('notes.si.err.expired'),
   };
   /** Draws the sign-in card into `el` and runs it; `onDone` is called once this computer has an account. */
   function mountSignIn(el, { why = 'share', onDone } = {}) {
@@ -5829,23 +5832,23 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       el.innerHTML =
         `<p class="sh-text si-why">${esc(SI_TEXT[why] || SI_TEXT.share)}</p>` +
         (st.step === 'choose'
-          ? `<div class="si-btns"><button type="button" class="sh-go si-btn" data-si="github"${st.busy ? ' disabled' : ''}>${GH_MARK}Sign in with GitHub</button>` +
-            '<button type="button" class="sh-go si-btn alt" data-si="email">Sign in with e-mail</button></div>'
-          : `<div class="si-form"><input class="si-input" ${st.step === 'code' ? 'inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code" aria-label="6-digit code"' : 'type="email" placeholder="you@example.com" aria-label="E-mail address"'} spellcheck="false" value="${esc(st.step === 'code' ? '' : keep)}">` +
-            `<button type="button" class="sh-go si-btn" data-si="${st.step === 'code' ? 'verify' : 'send'}"${st.busy ? ' disabled' : ''}>${st.step === 'code' ? 'Sign in' : 'Send code'}</button>` +
-            '<button type="button" class="sh-link" data-si="back">Back</button></div>') +
+          ? `<div class="si-btns"><button type="button" class="sh-go si-btn" data-si="github"${st.busy ? ' disabled' : ''}>${GH_MARK}${esc(tr('notes.si.github'))}</button>` +
+            `<button type="button" class="sh-go si-btn alt" data-si="email">${esc(tr('notes.si.email'))}</button></div>`
+          : `<div class="si-form"><input class="si-input" ${st.step === 'code' ? `inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="${esc(tr('notes.si.code'))}" aria-label="${esc(tr('notes.si.code'))}"` : `type="email" placeholder="you@example.com" aria-label="${esc(tr('notes.si.emailAria'))}"`} spellcheck="false" value="${esc(st.step === 'code' ? '' : keep)}">` +
+            `<button type="button" class="sh-go si-btn" data-si="${st.step === 'code' ? 'verify' : 'send'}"${st.busy ? ' disabled' : ''}>${esc(tr(st.step === 'code' ? 'notes.si.signIn' : 'notes.si.sendCode'))}</button>` +
+            `<button type="button" class="sh-link" data-si="back">${esc(tr('common.back'))}</button></div>`) +
         (st.msg ? `<p class="${st.bad ? 'sh-err' : 'si-msg'}" role="${st.bad ? 'alert' : 'status'}">${esc(st.msg)}</p>` : '');
       el.querySelector('.si-input')?.focus({ preventScroll: true });
     };
     const say = (msg, bad = false) => ((st.msg = msg), (st.bad = bad), paint());
     async function github() {
       st.busy = true;
-      say('Opening GitHub in your browser…');
+      say(tr('notes.si.opening'));
       const r = await netApi('POST', 'v1/auth/github', {});
       st.busy = false;
-      if (r.error || !r.url) return say(SI_ERR[r.error] || 'GitHub sign-in isn’t available right now.', true);
+      if (r.error || !r.url) return say(SI_ERR[r.error] || tr('notes.si.githubOff'), true);
       await (WINDOW ? post({ type: 'openSignIn', url: r.url }) : window.webkit.messageHandlers.cloud.postMessage({ type: 'openSignIn', url: r.url })).catch(() => null);
-      say('Finish signing in in your browser. This follows.');
+      say(tr('notes.si.finish'));
       clearInterval(st.timer);
       const until = Date.now() + 10 * 60000;
       st.timer = setInterval(async () => {
@@ -5865,22 +5868,22 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         st.email = (input ? input.value : '').trim();
         if (!st.email) return;
         st.busy = true;
-        say('Sending the code…');
+        say(tr('notes.si.sending'));
         const r = await netApi('POST', 'v1/auth/email', { email: st.email });
         st.busy = false;
-        if (r.error) return say(SI_ERR[r.error] || 'The code couldn’t be sent. Try again in a moment.', true);
+        if (r.error) return say(SI_ERR[r.error] || tr('notes.si.sendFail'), true);
         st.step = 'code';
-        say(`A 6-digit code is on its way to ${st.email}.`);
+        say(tr('notes.si.sent', { email: st.email }));
       } else if (act === 'verify') {
         const code = (input ? input.value : '').replace(/\D/g, '');
         if (code.length !== 6) return;
         st.busy = true;
-        say('Checking…');
+        say(tr('notes.si.checking'));
         const r = await netApi('POST', 'v1/auth/email/verify', { email: st.email, code });
         st.busy = false;
-        if (r.error) return say(SI_ERR[r.error] || 'That didn’t work. Try again.', true);
+        if (r.error) return say(SI_ERR[r.error] || tr('common.error.generic'), true);
         // This e-mail already has an account of its own: joining the two is done in Settings › Account (it shows both and asks).
-        if (r.result === 'merge') return say('This e-mail already has an account. Finish joining them in Settings › Account.', true);
+        if (r.result === 'merge') return say(tr('notes.si.merge'), true);
         done();
       }
     });
@@ -5899,7 +5902,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     avFailed.clear();
     sheetEl.className = 'sh-sheet';
     sheetEl.setAttribute('role', 'dialog');
-    sheetEl.setAttribute('aria-label', 'Share this note');
+    sheetEl.setAttribute('aria-label', tr('notes.sheet.title'));
     host.appendChild(sheetEl);
     sheetMode = { chosen: new Set(), query: '', risky: false, friends: [], busy: false, error: '', confirm: '', keep: true, ai: null, signed: null };
     // Does this computer have an account? Without one the sheet asks for it (below), in the first moment, not after friends are picked.
@@ -5928,17 +5931,17 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   }, true);
 
   const FRIENDLY = {
-    offline: 'Can’t reach the server. Try again when you’re online.',
-    not_friends: 'You can only share with friends.',
-    too_many_notes: 'You already share 100 notes. Stop sharing one first.',
-    too_many_members: 'A shared note has room for 8 people.',
-    already_member: 'They are in this note already.',
-    too_big: 'This note is too big to share (2 MB).',
-    signed_out: 'Pick a hacker name first (Settings › Account).',
-    sign_in: 'Shared notes need an account. Sign in first.',
-    members_required: 'Pick at least one friend to share with.',
+    offline: tr('notes.si.err.offline'),
+    not_friends: tr('notes.sheet.err.not_friends'),
+    too_many_notes: tr('notes.sheet.err.too_many_notes'),
+    too_many_members: tr('notes.sheet.err.too_many_members'),
+    already_member: tr('notes.sheet.err.already_member'),
+    too_big: tr('notes.sheet.err.too_big'),
+    signed_out: tr('notes.sheet.err.signed_out'),
+    sign_in: tr('notes.sheet.err.sign_in'),
+    members_required: tr('notes.sheet.err.members_required'),
   };
-  const fail = (code) => (sheetMode.error = FRIENDLY[code] || 'That didn’t work. Try again.');
+  const fail = (code) => (sheetMode.error = FRIENDLY[code] || (I18N.has(`errors.${code}`) ? tr(`errors.${code}`) : tr('common.error.generic')));
 
   function paintSheet() {
     if (!sheetEl || !sheetMode) return;
@@ -5949,31 +5952,31 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const q = m.query.trim().toLowerCase();
     const pool = m.friends.filter((f) => !inNote.has(f.id) && (!q || `${f.name}#${f.tag} ${f.nick || ''}`.toLowerCase().includes(q)));
     const friendRows = pool.length
-      ? pool.map((f) => `<label class="sh-row"><input type="checkbox" data-pick="${esc(f.id)}"${m.chosen.has(f.id) ? ' checked' : ''}>${shAv(f)}<span>${esc(f.nick || f.name)}<small>#${String(f.tag).padStart(4, '0')}</small>${f.signedIn === false ? '<small class="sh-wait">needs to sign in to open</small>' : ''}</span></label>`).join('')
-      : `<p class="sh-empty">${m.friends.length ? 'No friend matches.' : 'No friends to share with yet. Add some from the friends view.'}</p>`;
-    const picker = `<div class="sh-find"><input type="search" placeholder="Find a friend" value="${esc(m.query)}" spellcheck="false" aria-label="Find a friend"></div><div class="sh-friends">${friendRows}</div>`;
+      ? pool.map((f) => `<label class="sh-row"><input type="checkbox" data-pick="${esc(f.id)}"${m.chosen.has(f.id) ? ' checked' : ''}>${shAv(f)}<span>${esc(f.nick || f.name)}<small>#${String(f.tag).padStart(4, '0')}</small>${f.signedIn === false ? `<small class="sh-wait">${esc(tr('notes.sheet.needsSignIn'))}</small>` : ''}</span></label>`).join('')
+      : `<p class="sh-empty">${esc(tr(m.friends.length ? 'notes.sheet.noMatch' : 'notes.sheet.noFriends'))}</p>`;
+    const picker = `<div class="sh-find"><input type="search" placeholder="${esc(tr('notes.sheet.find'))}" value="${esc(m.query)}" spellcheck="false" aria-label="${esc(tr('notes.sheet.find'))}"></div><div class="sh-friends">${friendRows}</div>`;
     let html;
     if (!sh && m.signed === false) {
-      html = '<h3>Share this note</h3><div class="si-card"></div>';
+      html = `<h3>${esc(tr('notes.sheet.title'))}</h3><div class="si-card"></div>`;
     } else if (!sh) {
       const n = m.chosen.size;
       html =
-        '<h3>Share this note</h3>' +
-        '<p class="sh-text">Your friends can edit it. It’s saved on Orbiterm’s server, locked, but Orbiterm can read it.</p>' +
-        (m.risky ? '<p class="sh-warn">This note seems to hold a password or key. Friends you share it with will see it.</p>' : '') +
+        `<h3>${esc(tr('notes.sheet.title'))}</h3>` +
+        `<p class="sh-text">${esc(tr('notes.sheet.explain'))}</p>` +
+        (m.risky ? `<p class="sh-warn">${esc(tr('notes.sheet.risky'))}</p>` : '') +
         picker +
         (m.error ? `<p class="sh-err" role="alert">${esc(m.error)}</p>` : '') +
-        `<div class="sh-acts"><button type="button" class="sh-go" data-do="share"${n && !m.busy ? '' : ' disabled'}>${m.busy ? 'Sharing…' : n ? `${m.risky ? 'Share anyway' : 'Share'} with ${n} friend${n === 1 ? '' : 's'}` : 'Share'}</button></div>`;
+        `<div class="sh-acts"><button type="button" class="sh-go" data-do="share"${n && !m.busy ? '' : ' disabled'}>${esc(m.busy ? tr('notes.sheet.sharing') : n ? tr(m.risky ? 'notes.sheet.shareAnyway' : 'notes.sheet.shareWith', { count: n }) : tr('notes.share.btn'))}</button></div>`;
     } else {
       const owner = sh.mine;
       const rows = sh.members
         .map((p) => {
           const you = p.id === mine;
           if (m.removing === p.id) {
-            return `<div class="sh-ask sh-rm"><p><b>Remove ${esc(p.name)}?</b> ${p.invited ? 'Their invite is taken back.' : 'Their copy is deleted.'}</p><div class="sh-acts"><button type="button" class="sh-danger" data-doremove="${esc(p.id)}">Remove</button><button type="button" data-do="cancelremove">Cancel</button></div></div>`;
+            return `<div class="sh-ask sh-rm"><p><b>${esc(tr('notes.sheet.removeQ', { name: p.name }))}</b> ${esc(tr(p.invited ? 'notes.sheet.removeInvite' : 'notes.sheet.removeCopy'))}</p><div class="sh-acts"><button type="button" class="sh-danger" data-doremove="${esc(p.id)}">${esc(tr('common.remove'))}</button><button type="button" data-do="cancelremove">${esc(tr('common.cancel'))}</button></div></div>`;
           }
-          return `<div class="sh-row">${shAv(p)}<span>${esc(p.name)}<small>#${String(p.tag).padStart(4, '0')}${you ? ' · you' : ''}</small></span>` +
-            `<em>${p.owner ? 'owner' : p.invited ? 'invited' : ''}</em>${owner && !p.owner ? `<button type="button" class="sh-link" data-remove="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">Remove</button>` : ''}</div>`;
+          return `<div class="sh-row">${shAv(p)}<span>${esc(p.name)}<small>#${String(p.tag).padStart(4, '0')}${you ? ` · ${esc(tr('notes.sheet.you'))}` : ''}</small></span>` +
+            `<em>${esc(p.owner ? tr('notes.sheet.owner') : p.invited ? tr('notes.sheet.invited') : '')}</em>${owner && !p.owner ? `<button type="button" class="sh-link" data-remove="${esc(p.id)}" aria-label="${esc(tr('notes.sheet.removeAria', { name: p.name }))}">${esc(tr('common.remove'))}</button>` : ''}</div>`;
         })
         .join('');
       const room = sh.members.length < 8;
@@ -5988,22 +5991,22 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
           const mem = sh.members.find((x) => x.id === st.u.id) || {};
           const at = st.c && st.c.b ? blocks[idx(st.c.b)] : null;
           const words = at && at.text ? at.text.replace(/\s+/g, ' ').trim() : '';
-          const where = words ? `on \u201c${esc(words.length > 34 ? `${words.slice(0, 34).trim()}\u2026` : words)}\u201d` : 'in the note';
+          const where = esc(words ? tr('notes.sheet.onText', { text: words.length > 34 ? `${words.slice(0, 34).trim()}\u2026` : words }) : tr('notes.sheet.inNote'));
           hereRows.push(`<button type="button" class="sh-row sh-jump" data-jump="${cid}"${at ? '' : ' disabled'}>${shAv({ ...mem, id: st.u.id, name: st.u.name || mem.name })}<span>${esc(st.u.name || mem.name || '?')}<small>${where}</small></span></button>`);
         }
       }
       html =
-        '<h3>Shared note</h3>' +
-        (chip ? `<p class="sh-text sh-line">${esc(chip.cls === 'big' ? 'Too big to sync. Shorten it to under 2 MB to share it again.' : chip.tip)}</p>` : '') +
-        (hereRows.length ? `<div class="sh-hereNow"><h4>Here now</h4>${hereRows.join('')}</div>` : '') +
+        `<h3>${esc(tr('notes.sheet.sharedTitle'))}</h3>` +
+        (chip ? `<p class="sh-text sh-line">${esc(chip.cls === 'big' ? tr('notes.sheet.bigLine') : chip.tip)}</p>` : '') +
+        (hereRows.length ? `<div class="sh-hereNow"><h4>${esc(tr('notes.sheet.hereNow'))}</h4>${hereRows.join('')}</div>` : '') +
         `<div class="sh-members">${rows}</div>` +
-        (owner && room ? `<details class="sh-add"><summary>Add friends</summary>${picker}${m.chosen.size ? `<button type="button" class="sh-go" data-do="invite"${m.busy ? ' disabled' : ''}>Invite ${m.chosen.size}</button>` : ''}</details>` : '') +
+        (owner && room ? `<details class="sh-add"><summary>${esc(tr('notes.sheet.add'))}</summary>${picker}${m.chosen.size ? `<button type="button" class="sh-go" data-do="invite"${m.busy ? ' disabled' : ''}>${esc(tr('notes.sheet.invite', { count: m.chosen.size }))}</button>` : ''}</details>` : '') +
         (m.error ? `<p class="sh-err" role="alert">${esc(m.error)}</p>` : '') +
         (m.confirm === 'stop'
-          ? '<div class="sh-ask"><p><b>Stop sharing this note?</b> It stays here as a private note. Your friends’ copies are removed.</p><div class="sh-acts"><button type="button" class="sh-danger" data-do="stop">Stop sharing</button><button type="button" data-do="cancel">Cancel</button></div></div>'
+          ? `<div class="sh-ask"><p><b>${esc(tr('notes.sheet.stopQ'))}</b> ${esc(tr('notes.sheet.stopText'))}</p><div class="sh-acts"><button type="button" class="sh-danger" data-do="stop">${esc(tr('notes.sheet.stop'))}</button><button type="button" data-do="cancel">${esc(tr('common.cancel'))}</button></div></div>`
           : m.confirm === 'leave'
-            ? `<div class="sh-ask"><p><b>Leave this note?</b></p><label class="sh-switch small"><input type="checkbox" data-keep${m.keep ? ' checked' : ''}><span><b>Keep a private copy</b><small>The note stays here as your own, no longer shared.</small></span></label><div class="sh-acts"><button type="button" class="sh-danger" data-do="leave">Leave note</button><button type="button" data-do="cancel">Cancel</button></div></div>`
-            : `<div class="sh-acts"><button type="button" class="sh-quiet" data-do="${owner ? 'askstop' : 'askleave'}">${owner ? 'Stop sharing' : 'Leave note'}</button></div>`);
+            ? `<div class="sh-ask"><p><b>${esc(tr('notes.sheet.leaveQ'))}</b></p><label class="sh-switch small"><input type="checkbox" data-keep${m.keep ? ' checked' : ''}><span><b>${esc(tr('notes.sheet.keepCopy'))}</b><small>${esc(tr('notes.sheet.keepCopyText'))}</small></span></label><div class="sh-acts"><button type="button" class="sh-danger" data-do="leave">${esc(tr('notes.sheet.leave'))}</button><button type="button" data-do="cancel">${esc(tr('common.cancel'))}</button></div></div>`
+            : `<div class="sh-acts"><button type="button" class="sh-quiet" data-do="${owner ? 'askstop' : 'askleave'}">${esc(owner ? tr('notes.sheet.stop') : tr('notes.sheet.leave'))}</button></div>`);
     }
     if (sheetEl.__h === html) return;
     const had = document.activeElement && sheetEl.contains(document.activeElement) ? document.activeElement.dataset : null;
@@ -6215,7 +6218,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     }
     closeSheet();
     makePrivate(n);
-    tellUser('Not shared any more. The note is yours alone again.');
+    tellUser(tr('notes.share.stopped'));
   }
   async function leaveNote(keep) {
     const n = cur;
@@ -6237,7 +6240,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     closeSheet();
     if (keep) {
       makePrivate(n);
-      tellUser('You left the note. A private copy stays here.');
+      tellUser(tr('notes.share.left'));
     } else wipe(n, 'left', title);
   }
   // Ends the sharing before a shared note is deleted: the owner stops it, a member leaves. False when it couldn't be done.
@@ -6245,7 +6248,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     if (!n.shared) return true;
     const r = await endCall(n, () => (n.shared.mine ? netApi('DELETE', `v1/notes/${n.shared.id}`) : netApi('DELETE', `v1/notes/${n.shared.id}/members/${myId()}`)));
     if (r.error && r.error !== 'not_found') {
-      tellUser('Couldn’t reach the server, so the note is still shared. Try again when you’re online.');
+      tellUser(tr('notes.share.stillShared'));
       return false;
     }
     return true;
@@ -6253,9 +6256,9 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
 
   // No longer in the note (removed, the owner stopped sharing, or left without a copy): nothing of it stays on this computer.
   const WHY = {
-    removed: (t) => `You were removed from “${t}”. Its copy on this computer is gone.`,
-    unshared: (t) => `“${t}” isn’t shared any more. Its copy on this computer is gone.`,
-    left: (t) => `You left “${t}”.`,
+    removed: (t) => tr('notes.gone.removed', { title: t }),
+    unshared: (t) => tr('notes.gone.unshared', { title: t }),
+    left: (t) => tr('notes.gone.left', { title: t }),
   };
   // The line or the account says this account is no longer in the note. Checked first: it must be this note's own account
   // (signed in as someone else, nothing of this account's notes is wiped), and the server must be reachable to say so.
@@ -6265,7 +6268,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     if (!acct) return 'fail';
     if (n.shared && n.shared.me && n.shared.me !== acct) {
       if (n === cur) stopSync(false);
-      tellUser('This shared note belongs to another account. Sign in with that account to use it.');
+      tellUser(tr('notes.share.otherAccount'));
       return 'other';
     }
     return 'yes';
@@ -6332,7 +6335,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       if (i === 3 && window.Social) await Social.loadNoteInvites();
       await nap(250);
     }
-    tellUser('The shared note isn’t here yet. It will show in your notes when it arrives.');
+    tellUser(tr('notes.share.notYet'));
   }
   // The server's list, once the line is (re)connected: what happened while it was down (a removal, a new note).
   async function reconcile() {
@@ -7019,7 +7022,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     if (!b) return;
     b.classList.toggle('on', onTop);
     b.setAttribute('aria-pressed', String(onTop));
-    b.title = onTop ? 'Stop keeping on top' : 'Keep on top';
+    b.title = tr(onTop ? 'notes.top.off' : 'notes.top.on');
     b.innerHTML = `<i class="np-glyph" aria-hidden="true">${onTop ? '&#xEBA0;' : '&#xEB2B;'}</i>`;
   }
   function windowBar() {
@@ -7067,7 +7070,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       if (!v || !Array.isArray(v.notes) || !v.notes.length) {
         const gone = document.createElement('div');
         gone.className = 'np-away';
-        gone.textContent = "This note isn't on the dashboard anymore";
+        gone.textContent = tr('notes.gone.dashboard');
         host.replaceChildren(gone);
         post({ type: 'close' });
         return;

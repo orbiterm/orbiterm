@@ -58,22 +58,21 @@ window.Community = (() => {
   // Fixed templates.
   function words(l) {
     const w = l.who;
-    const name = w ? `<b>${esc(nameOf(w))}</b>` : '';
     switch (l.kind) {
       case 'badge': {
         const b = l.badge || {};
-        const bname = (window.BadgeArt && BadgeArt.name(b.id)) || b.name || 'a badge';
+        const bname = (window.BadgeArt && BadgeArt.name(b.id)) || b.name || t('community.badge.fallback');
         const tier = window.BadgeArt ? BadgeArt.tierName(b.id, b.tier, b.tiered ?? b.tiers) : '';
-        return `${name} unlocked <b>${esc(bname)}${tier ? ` · ${esc(tier)}` : ''}</b> · ${esc(b.rare)}% have ${(b.tiered ?? b.tiers > 1) ? 'this tier' : 'it'}`;
+        return I18N.html((b.tiered ?? b.tiers > 1) ? 'community.badge.tier' : 'community.badge', { name: nameOf(w), badge: `${bname}${tier ? ` · ${tier}` : ''}`, rare: b.rare });
       }
       case 'top':
-        return l.mine ? '<b>You</b> took #1 this week' : `${name} took #1 this week`;
+        return l.mine ? I18N.html('community.top.mine') : I18N.html('community.top', { name: nameOf(w) });
       case 'goal':
-        return `Weekly goal reached together · <b>${Xp.num(l.hours)} h</b>`;
+        return I18N.html('community.goal', { hours: Xp.num(l.hours) });
       case 'fire':
-        return l.tier === 2 ? `${name} has the hottest flame · 5 days on fire this week` : `${name} is on fire`;
+        return l.tier === 2 ? I18N.html('community.fire.hottest', { name: nameOf(w) }) : I18N.html('community.fire.on', { name: nameOf(w) });
       case 'fires':
-        return `<b>${Xp.num(l.n)}</b> ${l.n === 1 ? 'hacker' : 'hackers'} on fire today`;
+        return I18N.html('community.fires', { count: l.n, n: Xp.num(l.n) });
     }
     return '';
   }
@@ -95,7 +94,7 @@ window.Community = (() => {
     box.id = 'killfeed';
     box.setAttribute('role', 'log');
     box.setAttribute('aria-live', 'polite');
-    box.setAttribute('aria-label', 'Community feed');
+    box.setAttribute('aria-label', t('community.feed.label'));
     document.body.appendChild(box);
     window.addEventListener('resize', place);
   }
@@ -224,16 +223,16 @@ window.Community = (() => {
     const n = esc(nameOf(f));
     if (el.classList.contains('pv-h2h-host')) {
       const rc = window.Xp ? Xp.rank(f.level || 1).color : 'var(--accent-rgb)';
-      const myAv = avHTML(me, 'You');
-      const themAv = avHTML(f, n);
+      const myAv = avHTML(me, t('community.you'));
+      const themAv = avHTML(f, nameOf(f));
       el.innerHTML =
         `<section class="pv-h2h" style="--rc:${rc}">` +
-        `<h2>YOU AND ${esc((nameOf(f) || '').toUpperCase())}<span>· weeks won, when both reached the weekly goal · only you two see this</span></h2>` +
-        `<div class="pv-side">${myAv}<p><b>You</b>+${Xp.num(r.week?.you || 0)} XP this week</p></div>` +
-        `<div class="pv-score" role="img" aria-label="Weeks won: you ${r.you}, ${n} ${r.them}">` +
+        `<h2>${esc(t('community.h2h.title', { name: (nameOf(f) || '').toLocaleUpperCase(I18N.locale) }))}<span>${esc(t('community.h2h.sub'))}</span></h2>` +
+        `<div class="pv-side">${myAv}<p><b>${esc(t('community.you'))}</b>${esc(t('community.h2h.xp', { xp: Xp.num(r.week?.you || 0) }))}</p></div>` +
+        `<div class="pv-score" role="img" aria-label="${esc(t('community.h2h.aria', { you: r.you, name: nameOf(f), them: r.them }))}">` +
         `<b class="${r.you > r.them ? 'lead' : ''}">${r.you}</b><span>:</span><b class="${r.them > r.you ? 'lead' : ''}">${r.them}</b>` +
-        '<small>weeks won</small></div>' +
-        `<div class="pv-side them">${themAv}<p><b>${n}</b>+${Xp.num(r.week?.them || 0)} XP this week</p></div></section>`;
+        `<small>${esc(t('community.h2h.weeksWon'))}</small></div>` +
+        `<div class="pv-side them">${themAv}<p><b>${n}</b>${esc(t('community.h2h.xp', { xp: Xp.num(r.week?.them || 0) }))}</p></div></section>`;
       el.hidden = false;
       return;
     }
@@ -242,9 +241,10 @@ window.Community = (() => {
 
   // ---------- the weekly goal's moment ----------
   // "Reached together · 1,240 h · your share 12 h": the goal everyone filled and your own time this week.
-  const shareText = (s) => (s >= 3600 ? `${Xp.num(Math.round(s / 3600))} h` : `${Math.max(1, Math.round(s / 60))} min`);
+  const shareText = (s) => (s >= 3600 ? t('community.share.h', { n: Xp.num(Math.round(s / 3600)) }) : t('community.share.min', { n: Math.max(1, Math.round(s / 60)) }));
   function reachedText(c) {
-    return `Reached together · ${Xp.num(Math.round(c.goal / 3600))} h${c.mine > 0 ? ` · your share ${shareText(c.mine)}` : ''}`;
+    const hours = Xp.num(Math.round(c.goal / 3600));
+    return c.mine > 0 ? t('community.reached.mine', { hours, share: shareText(c.mine) }) : t('community.reached', { hours });
   }
   // The staging app's social test plays it before the goal is really reached (social-test.js).
   function goalView(c) {
@@ -310,9 +310,9 @@ window.Community = (() => {
       sw.disabled = true;
       const r = await Social.setPref('feed', v);
       sw.disabled = false;
-      if (r.error) return say(r.error === 'offline' ? "can't reach the server" : "couldn't change it");
+      if (r.error) return say(r.error === 'offline' ? t('common.error.offline') : I18N.has('errors.' + r.error) ? t('errors.' + r.error) : t('common.error.generic'));
       paintSettings();
-      say(v ? 'announcements are on' : 'announcements are off');
+      say(t(v ? 'community.feed.on' : 'community.feed.off'));
     };
     paintSettings();
   }

@@ -1,0 +1,23 @@
+{
+  "group.chats": "Sohbetler",
+  "group.editor": "Editör",
+  "group.tabs": "Sekmeler ve bölmeler",
+  "group.terminal": "Terminal",
+  "group.view": "Görünüm",
+  "fixed.tab19": "Penceredeki 1–9. sekme",
+  "fixed.tabNext": "Sonraki ve önceki sekme",
+  "fixed.rewind": "Sohbeti geri sar (Claude Code, Antigravity)",
+  "ring.mouse.ctrl": "Ctrl + orta tık",
+  "ring.mouse.plain": "orta tık",
+  "ring.fingers": "{n} parmakla tıkla",
+  "sendEsc": "Esc tuşunu terminale gönder",
+  "or": "veya",
+  "none": "yok",
+  "close": "Kapat",
+  "title": "KLAVYE KISAYOLLARI",
+  "filter.placeholder": "filtrelemek için yaz",
+  "filter.label": "Kısayolları filtrele",
+  "foot.esc": "kapatmak için esc",
+  "change": "Kısayolları değiştir…",
+  "nomatch": "“{q}” ile eşleşen kısayol yok"
+}

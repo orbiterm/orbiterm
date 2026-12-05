@@ -167,7 +167,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         radar.handleChats(bridge)
         radar.handleArchive(ArchiveBridge(model: sidebar))
         radar.handleTrash(TrashBridge(model: sidebar) { [weak self] title, text in
-            self?.ask(title, text, ["Delete", "Cancel"], style: .warning) == 0
+            self?.ask(title, text, [L("dialog.delete.confirm"), L("common.cancel")], style: .warning) == 0
         })
         // A deleted chat's files are gone: the list is read again now, not at the engine's next look.
         sidebar.onErased = { [weak self] in self?.engine.refreshHistorySoon() }
@@ -690,14 +690,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// somewhere (`elsewhere`) isn't resumed a second time (Claude would fork it): a plain shell then.
     private func startRestored(_ snapshot: SessionSnapshot, elsewhere: Set<String>, loop: Bool) -> [Detached.RunningSession] {
         var out: [Detached.RunningSession] = []
-        let why = loop ? "Orbiterm closed again right after restoring, so this chat wasn't resumed."
-            : snapshot.reason == "update" ? "Orbiterm restarted to update." : "Orbiterm closed unexpectedly."
+        let why = loop ? L("dialog.restored.loop")
+            : snapshot.reason == "update" ? L("dialog.restored.update") : L("dialog.restored.crash")
         for e in snapshot.sessions where e.name.hasPrefix(Detached.prefix) && Sessions.live[e.name] == nil {
             var isDir: ObjCBool = false
             let cwd = FileManager.default.fileExists(atPath: e.cwd, isDirectory: &isDir) && isDir.boolValue ? e.cwd : HOME
             var args: [String]?
             var resumed: SessionSnapshot.AI?
-            var what = " What ran in this terminal stopped."
+            var what = L("dialog.restored.shellStopped")
             if let a = e.ai {
                 let names = ["claude": "Claude", "codex": "Codex", "agy": "Antigravity", "cursor": "Cursor"]
                 switch a.tool {
@@ -712,13 +712,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                     let command = ["claude": "claude --resume ", "codex": "codex resume ", "agy": "agy --conversation ",
                                    "cursor": "cursor-agent --resume "][a.tool] ?? ""
                     args = nil
-                    what = " To resume it: \(command)\(a.id)"
+                    what = L("dialog.restored.resumeWith", ["command": command + a.id])
                 } else if args != nil, elsewhere.contains(a.id) {
                     args = nil
-                    what = " This chat still runs somewhere else."
+                    what = L("dialog.restored.elsewhere")
                 } else if args != nil {
                     resumed = a
-                    what = " Resuming this \(names[a.tool] ?? "AI") chat."
+                    what = L("dialog.restored.resuming", ["ai": names[a.tool] ?? "AI"])
                 }
             }
             _ = Sessions.start(name: e.name, cwd: cwd, claudeArgs: args, fontSize: fontSize, ai: resumed.map { ($0.tool, $0.id) },
@@ -1146,7 +1146,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func newTerminal(in cwd: String, frame: NSRect? = nil, nudgeTold: Bool = false, account: String? = nil) {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else {
-            alert("Folder not found", tildify(cwd))
+            alert(L("dialog.folderNotFound"), tildify(cwd))
             return
         }
         makeChat(cwd: cwd, claudeArgs: nil, sessionId: nil, title: (cwd as NSString).lastPathComponent, frame: frame, told: nudgeTold, account: account)
@@ -1157,7 +1157,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func newChat(in cwd: String, ai: String, account: String? = nil) {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else {
-            alert("Folder not found", tildify(cwd))
+            alert(L("dialog.folderNotFound"), tildify(cwd))
             return
         }
         let args: [String]? = ai == "codex" ? ["codex"] : ai == "agy" ? ["agy"] : ai == "cursor" ? ["cursor-agent"] : ai == "terminal" ? nil : []
@@ -1166,7 +1166,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Settings › Claude's "Sign in with Claude…": a terminal runs Claude's own `claude auth login` under the new account's folder.
     func signInAccount(_ id: String) {
-        makeChat(cwd: HOME, claudeArgs: ["auth", "login"], sessionId: nil, title: "Sign in to Claude", account: id)
+        makeChat(cwd: HOME, claudeArgs: ["auth", "login"], sessionId: nil, title: L("dialog.signInClaude"), account: id)
     }
 
     /// The chat window menu's "Add / Manage Claude Accounts…": the dashboard in front, Settings on Claude (with the add form).
@@ -1386,7 +1386,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// The folder is deleted: the ended windows say so in their terminals; their chips say `deleted` (WorktreeShip.deleted).
     func shipDeleted(top: String, branch: String, sha: String, kept: Bool) {
         let shownBranch = Streamer.on ? Streamer.fake("branch", branch) : branch
-        let line = "[worktree deleted \u{00B7} the folder is in the Trash \u{00B7} " + (kept ? "branch \(shownBranch) kept" : "branch \(shownBranch) was \(Streamer.on ? "\u{2026}" : sha)") + "]"
+        let line = kept ? L("dialog.wtDeleted.kept", ["branch": shownBranch]) : L("dialog.wtDeleted.was", ["branch": shownBranch, "sha": Streamer.on ? "\u{2026}" : sha])
         for c in chats.values where c.hud.wtTop == top && c.hud.exited { c.noteEnded(line) }
     }
 
@@ -1412,28 +1412,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let pick = sidebar.deletable(ids)
         var stay: [String] = []
         if pick.running > 0 {
-            stay.append(pick.running == 1 ? "1 running chat stays in the list: end it first."
-                                          : "\(pick.running) running chats stay in the list: end them first.")
+            stay.append(L("dialog.stay.running", ["count": pick.running]))
         }
         if pick.others > 0 {
-            stay.append(pick.others == 1 ? "1 chat that isn't saved yet stays too." : "\(pick.others) chats that aren't saved yet stay too.")
+            stay.append(L("dialog.stay.unsaved", ["count": pick.others]))
         }
         guard !pick.chats.isEmpty else {
             if pick.running + pick.others == 0 {
-                alert("Nothing to delete", "There are no saved chats here.")
+                alert(L("dialog.nothingToDelete"), L("dialog.noSavedChats"))
                 return false
             }
             let one = pick.running + pick.others == 1
-            alert(one ? "This chat can't be deleted" : "These chats can't be deleted",
-                  pick.others == 0 ? (one ? "It's running: end it first." : "They're running: end them first.") : stay.joined(separator: "\n"))
+            alert(L("dialog.cantDelete", ["count": one ? 1 : 2]),
+                  pick.others == 0 ? L("dialog.running", ["count": one ? 1 : 2]) : stay.joined(separator: "\n"))
             return false
         }
         let one = pick.chats.count == 1
-        let title = one ? "Delete “\(clip(sidebar.title(of: pick.chats[0]), 60))”?" : "Delete \(pick.chats.count) chats?"
-        let text = (one ? "It stays in Settings › deleted chats for 30 days, where you can put it back. Then it's deleted from this Mac for good."
-                        : "They stay in Settings › deleted chats for 30 days, where you can put them back. Then they're deleted from this Mac for good.")
+        let title = one ? L("dialog.delete.title", ["count": 1, "title": clip(sidebar.title(of: pick.chats[0]), 60)]) : L("dialog.delete.title", ["count": pick.chats.count])
+        let text = L("dialog.delete.body", ["count": one ? 1 : 2])
             + (stay.isEmpty ? "" : "\n\n" + stay.joined(separator: "\n"))
-        guard ask(title, text, ["Delete", "Cancel"], style: .warning) == 0 else { return false }
+        guard ask(title, text, [L("dialog.delete.confirm"), L("common.cancel")], style: .warning) == 0 else { return false }
         sidebar.delete(pick.chats)
         return true
     }
@@ -1523,7 +1521,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let cwd = [item?.cwd, brief?.cwd].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? ""
         var isDir: ObjCBool = false
         guard !cwd.isEmpty, FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else {
-            alert("Project folder not found", cwd.isEmpty ? "Couldn't tell which folder this chat started in." : tildify(cwd))
+            alert(L("dialog.projectFolderNotFound"), cwd.isEmpty ? L("dialog.unknownFolder") : tildify(cwd))
             return
         }
         let title = [brief?.title, item?.title, item?.lastPrompt, brief?.name].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? String(sid.prefix(8))
@@ -1572,27 +1570,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         // The conversation is running in another terminal (e.g. iTerm2).
         let busy = b.status == "busy"
-        var buttons = ["Open a Copy", "Cancel"]
-        if !busy { buttons.insert("Move It Here", at: 0) }
-        let r = ask("“\(clip(title, 60))” is open in another terminal",
-                    (busy ? "It's working right now, so it can't be moved. " : "Moving it closes Claude in the other terminal and continues the conversation in a window here. ")
-                        + "A copy is a separate conversation from this point on: what you write in one doesn't reach the other.",
+        // Button order: (Move It Here,) Open a Copy, Cancel; the answer is read by position, not by the (translated) label.
+        var buttons = [L("dialog.elsewhere.copy"), L("common.cancel")]
+        var moveFirst = false
+        if !busy { buttons.insert(L("dialog.elsewhere.move"), at: 0); moveFirst = true }
+        let r = ask(L("dialog.elsewhere.title", ["title": clip(title, 60)]),
+                    (busy ? L("dialog.elsewhere.busy") : L("dialog.elsewhere.idle")) + L("dialog.elsewhere.copyNote"),
                     buttons)
         // A copy of a Claude running in iTerm2 ends that original when it ends.
         let copied = ITerm.tab(of: pid).map { ITermOrigin(tty: $0, claude: pid) }
-        switch buttons.indices.contains(r) ? buttons[r] : "Cancel" {
-        case "Move It Here":
+        let answer = !buttons.indices.contains(r) ? "cancel" : moveFirst ? ["move", "copy", "cancel"][r] : ["copy", "cancel"][r]
+        switch answer {
+        case "move":
             takeOver(pid: pid, then: { [weak self] in
                          self?.makeChat(cwd: cwd, claudeArgs: resume, sessionId: sid, title: title)
                      },
                      failed: { [weak self] in
                          guard let self else { return }
-                         if self.ask("Claude in the other terminal didn't close", "Open a copy instead?", ["Open a Copy", "Cancel"]) == 0 {
+                         if self.ask(L("dialog.elsewhere.failed"), L("dialog.elsewhere.failed.body"), [L("dialog.elsewhere.copy"), L("common.cancel")]) == 0 {
                              self.makeChat(cwd: cwd, claudeArgs: resume + ["--fork-session"], sessionId: nil, title: "⑂ " + title,
                                            origin: copied)
                          }
                      })
-        case "Open a Copy":
+        case "copy":
             makeChat(cwd: cwd, claudeArgs: resume + ["--fork-session"], sessionId: nil, title: "⑂ " + title, origin: copied)
         default:
             break
@@ -1603,8 +1603,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// where it runs, and can bring that app forward.
     private func otherAppRuns(_ name: String, title: String, pid: Int32) {
         let owner = Detached.owner(name)
-        guard ask("“\(clip(title, 60))” runs in \(owner)", "Open it there: one Orbiterm can't show another's terminals.",
-                  ["Show It There", "Cancel"]) == 0, let host = Detached.hostApp(ofSession: pid) else { return }
+        guard ask(L("dialog.otherApp.title", ["title": clip(title, 60), "owner": owner]), L("dialog.otherApp.body"),
+                  [L("dialog.otherApp.show"), L("common.cancel")]) == 0, let host = Detached.hostApp(ofSession: pid) else { return }
         NSRunningApplication(processIdentifier: host)?.activate(options: [.activateAllWindows])
     }
 
@@ -2102,11 +2102,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// opened in it.
     private func openFolder(done finished: @escaping (Bool) -> Void) {
         let panel = NSOpenPanel()
-        panel.title = "Open a folder in the chats list"
+        panel.title = L("dialog.openFolder.title")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "Open"
+        panel.prompt = L("dialog.openFolder.prompt")
         let done = { [weak self] (r: NSApplication.ModalResponse) in
             guard let self, r == .OK, let url = panel.url else { return finished(false) }
             self.sidebar.pin(url.path)
@@ -2179,11 +2179,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let shell = s.shellPid else { continue }
             let a = inspect(s, shell: shell)
             if a.aiRuns {
-                let what = clip(a.brief.flatMap { $0.title.isEmpty ? $0.name : $0.title } ?? "An AI chat", 40)
+                let what = clip(a.brief.flatMap { $0.title.isEmpty ? $0.name : $0.title } ?? L("window.restart.anAi"), 40)
                 if let status = a.brief?.status, status != "idle" {
-                    out.append(status == "waiting" ? "\(what) (waiting for you)" : "\(what) (working)")
+                    out.append(L(status == "waiting" ? "window.restart.waiting" : "window.restart.working", ["what": what]))
                 } else if a.ai == nil {
-                    out.append("\(what) (can't be resumed)")
+                    out.append(L("window.restart.noResume", ["what": what]))
                 }
             } else if let job = a.job {
                 out.append(job)
@@ -2314,7 +2314,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// (as at a quit). Terminals are native and don't notice. The notices and the friend chat panels stay (their drafts and
     /// tabs live only in the page), and the dashboard isn't brought to the front.
     func reloadPages() {
-        guard !reloading, !quitting, NSApp.currentEvent?.isARepeat != true else { return }
+        // A held ⌘R repeats; isARepeat throws on a non-key event (a language change comes from a click), so look at the type first.
+        let held = NSApp.currentEvent.map { $0.type == .keyDown && $0.isARepeat } ?? false
+        guard !reloading, !quitting, !held else { return }
         reloading = true
         // Safety: a page that never reports ready doesn't block the next ⌘R for good.
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.reloading = false }
@@ -2456,7 +2458,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func alert(_ title: String, _ text: String) {
-        _ = ask(title, text, ["OK"], style: .warning)
+        _ = ask(title, text, [L("common.ok")], style: .warning)
     }
 
     @discardableResult

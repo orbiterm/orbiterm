@@ -1,0 +1,13 @@
+{
+  "presence.online": "online",
+  "presence.online.hint": "friends see you online",
+  "presence.idle": "away",
+  "presence.idle.hint": "also on by itself after 10 min without input",
+  "presence.dnd": "do not disturb",
+  "presence.dnd.hint": "no message sounds or pop-ups",
+  "presence.invisible": "invisible",
+  "presence.invisible.hint": "you look offline, chat still works",
+  "presence.offline": "offline",
+  "preview.sealed": "🔒 older encrypted message",
+  "preview.code": "</> code"
+}

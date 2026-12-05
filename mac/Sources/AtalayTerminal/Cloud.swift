@@ -674,7 +674,7 @@ final class Cloud {
         restartWhenReady = false
         applying = true
         overdueForcedUpdate = overdueForce
-        state.updating = "restarting into \(staged.version)…"
+        state.updating = L("window.update.restarting", ["version": staged.version])
         do {
             try Updater.apply(staged, relaunch: true)
         } catch {

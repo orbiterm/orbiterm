@@ -56,12 +56,12 @@ enum Theme {
 
     static func statusLabel(_ status: String?) -> String {
         switch status {
-        case "busy": return "WORKING"
-        case "idle": return "YOUR TURN"
-        case "waiting": return "NEEDS YOU"
-        case "starting": return "STARTING"
-        case "terminal": return "TERMINAL"
-        default: return "ENDED"
+        case "busy": return L("system.status.working")
+        case "idle": return L("system.status.yourTurn")
+        case "waiting": return L("system.status.needsYou")
+        case "starting": return L("system.status.starting")
+        case "terminal": return L("system.status.terminal")
+        default: return L("system.status.ended")
         }
     }
 

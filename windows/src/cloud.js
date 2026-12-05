@@ -777,6 +777,7 @@ function createCloud(opts = {}) {
     const url = new URL(p, base);
     const headers = { authorization: 'Bearer ' + token };
     if (accessKey) headers['x-orbiterm-access'] = accessKey;
+    headers['x-orbiterm-lang'] = require('./i18n').lang();
     key.sign('GET', url, undefined, headers);
     try {
       const res = await fetcher(String(url), { method: 'GET', headers, signal: AbortSignal.timeout(120_000) });
@@ -1018,6 +1019,7 @@ function createCloud(opts = {}) {
     if (data !== undefined) headers['content-type'] = 'application/json';
     if (token) headers.authorization = 'Bearer ' + token;
     if (accessKey && new URL(url).origin === base.origin) headers['x-orbiterm-access'] = accessKey;
+    if (new URL(url).origin === base.origin) headers['x-orbiterm-lang'] = require('./i18n').lang();
     key.sign(method, url, data, headers);
     const res = await fetcher(String(url), { method, headers, body: data, signal: AbortSignal.timeout(15_000) });
     key.learn(res);

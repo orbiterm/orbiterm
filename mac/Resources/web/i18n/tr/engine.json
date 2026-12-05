@@ -1,0 +1,13 @@
+{
+  "event.apiError": "API hatası",
+  "event.interrupted": "kullanıcı durdurdu",
+  "event.backgroundDone": "arka plan görevi sonuç bildirdi",
+  "event.compacted": "bağlam sıkıştırıldı",
+  "pending.step": "bir adım",
+  "pending.patch": "yama uygula",
+  "pending.webSearch": "web araması",
+  "ledger.unknownFolder": "bilinmeyen klasör",
+  "ledger.other": "diğer",
+  "label.todos_one": "{count} yapılacak",
+  "label.todos_other": "{count} yapılacak"
+}

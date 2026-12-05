@@ -594,7 +594,7 @@ extension Git {
             let first = all.contains(def) ? def : all[0]
             all.removeAll { $0 == first }
             all.insert(first, at: 0)
-            note = "\(s.base) isn't on \(remote.name) yet, so the PR goes into \(first)."
+            note = L("gitship.note.baseMissing", ["base": s.base, "remote": remote.name, "first": first])
         }
         return (all, note)
     }
@@ -676,7 +676,7 @@ extension Git {
                 o["problem"] = said(r)
             }
         } else {
-            o["problem"] = "git didn't start"
+            o["problem"] = L("gitNative.git.didntStart")
         }
         if let bf = s.baseFolder, pathExists(bf) {
             let changed = Set(lines(read(bf, ["diff", "--name-only", "\(s.baseRev)...\(s.branch)"])))
@@ -756,11 +756,11 @@ extension Git {
     /// Commits what's left (hooks run: the user's commit, as Source Control's), with `message`. Nil: done; else the failure.
     private static func commitAll(_ s: WorktreeStatus, _ message: String, in dir: String) -> [String: Any]? {
         guard let add = exec(dir, ["add", "-A"], timeout: 60, locks: true), add.status == 0 else {
-            return failure("Git couldn't commit the files.", "Nothing was sent.", git: said(exec(dir, ["status", "--short"], timeout: 5, locks: false)), kind: "commit")
+            return failure(L("gitship.err.commit.title"), L("gitship.err.nothingSent"), git: said(exec(dir, ["status", "--short"], timeout: 5, locks: false)), kind: "commit")
         }
         let r = exec(dir, ["commit", "-m", message], timeout: 120, locks: true)
         guard let r, r.status == 0 else {
-            return failure("Git couldn't commit the files.", "Nothing was sent.", git: said(r), kind: "commit")
+            return failure(L("gitship.err.commit.title"), L("gitship.err.nothingSent"), git: said(r), kind: "commit")
         }
         return nil
     }
@@ -768,16 +768,16 @@ extension Git {
     /// Commit what's left, push the branch, then the pull request: with gh when it's signed in, else the host's form in the browser
     /// (returned as `browser`, the app opens it). `step` is told "commit", "push" and "pr" as each starts.
     static func createPR(top: String, title: String, body: String, into: String, step: @escaping (String) -> Void) -> [String: Any] {
-        guard var s = worktreeStatus(top: top), !s.detached, s.branch != s.base else { return failure("There's nothing to send.", "This worktree isn't on a branch of its own.", kind: "nothing") }
-        guard let remote = s.remote else { return failure("This repo has no remote to send it to.", kind: "nothing") }
+        guard var s = worktreeStatus(top: top), !s.detached, s.branch != s.base else { return failure(L("gitship.err.nothingToSend.title"), L("gitship.err.noOwnBranch"), kind: "nothing") }
+        guard let remote = s.remote else { return failure(L("gitship.err.noRemote"), kind: "nothing") }
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return failure("Write a title first.", kind: "nothing") }
+        guard !title.isEmpty else { return failure(L("gitship.err.titleFirst"), kind: "nothing") }
         let into = into.isEmpty ? s.base : into
         var committed = 0
         if s.dirty > 0 {
             // `add -A` takes everything: a file this big can't be pushed (GitHub stops at 100 MB), and it would stay in the commit.
             if let big = leftovers(s.top).first(where: { $0["big"] as? Bool == true }) {
-                return failure("\(big["path"] as? String ?? "A file") is too big to send.", "Files over 50 MB don't go in a pull request. Nothing was committed or sent.", kind: "nothing")
+                return failure(L("gitship.err.bigFile.title", ["path": big["path"] as? String ?? L("gitship.err.aFile")]), L("gitship.err.bigFile.text"), kind: "nothing")
             }
             step("commit")
             committed = s.dirty
@@ -788,24 +788,24 @@ extension Git {
         // The user's own ssh settings stay (several accounts, other keys); no terminal means no question, only a failure.
         let pushName = s.pushRemote?.name ?? remote.name
         let push = exec(s.top, ["push", "-u", pushName, "HEAD:refs/heads/" + s.branch], timeout: 120, locks: true)
-        let sentNote = committed > 0 ? "The \(committed) file\(committed == 1 ? "" : "s") \(committed == 1 ? "is" : "are") committed; nothing was sent." : "Nothing was sent."
+        let sentNote = committed > 0 ? L("gitship.sent.committed", ["count": committed]) : L("gitship.err.nothingSent")
         guard let push, push.status == 0 else {
             let err = String(decoding: push?.err ?? Data(), as: UTF8.self)
             let last = said(push)
-            if push?.status == -1 { return failure("Git took too long to push.", "Nothing else was done.", committed: committed) }
+            if push?.status == -1 { return failure(L("gitship.err.pushSlow.title"), L("gitship.err.nothingElse"), committed: committed) }
             if err.contains("could not read Username") || err.contains("Authentication failed") || err.contains("terminal prompts disabled") || err.contains("could not read Password") {
-                return failure("Git couldn't push \(s.branch).", "It needs your \(remote.label) sign-in, and Orbiterm can't ask for it. \(sentNote) Sign in once in a terminal with gh auth login, then try again.", git: last, committed: committed)
+                return failure(L("gitship.err.push.title", ["branch": s.branch]), L("gitship.err.pushAuth.mac", ["host": remote.label, "sent": sentNote]), git: last, committed: committed)
             }
             if err.contains("passphrase") {
-                return failure("Git couldn't push \(s.branch).", "Your SSH key needs its passphrase. Add it to the keychain once (ssh-add --apple-use-keychain), then try again.", git: last, committed: committed)
+                return failure(L("gitship.err.push.title", ["branch": s.branch]), L("gitship.err.pushPassphrase.mac"), git: last, committed: committed)
             }
             if err.contains("Permission denied") || err.contains("Could not read from remote repository") {
-                return failure("Git couldn't push \(s.branch).", "\(pushName) didn't accept the key or account git used. \(sentNote)", git: last, committed: committed)
+                return failure(L("gitship.err.push.title", ["branch": s.branch]), L("gitship.err.pushDenied.text", ["remote": pushName, "sent": sentNote]), git: last, committed: committed)
             }
             if err.contains("non-fast-forward") || err.contains("fetch first") || err.contains("[rejected]") {
-                return failure("Git didn't push \(s.branch).", "\(s.branch) on \(remote.name) has commits this one doesn't. Pull them in first (Source Control \u{203A} Pull), then try again.", git: last, committed: committed)
+                return failure(L("gitship.err.pushRejected.title", ["branch": s.branch]), L("gitship.err.pushRejected.text", ["branch": s.branch, "remote": remote.name]), git: last, committed: committed)
             }
-            return failure("Git couldn't push \(s.branch).", sentNote, git: last, committed: committed)
+            return failure(L("gitship.err.push.title", ["branch": s.branch]), sentNote, git: last, committed: committed)
         }
         step("pr")
         let repo = remote.owner + "/" + remote.repo
@@ -821,8 +821,8 @@ extension Git {
                 let n = Int(u.split(separator: "/").last ?? "") ?? 0
                 return ["ok": true, "url": u, "number": n, "pushed": true]
             }
-            if r?.status == -1 { return failure("GitHub didn't make the PR.", "\(s.branch) is on \(remote.name). It took too long.", pushed: true, kind: "gh") }
-            return failure("GitHub didn't make the PR.", "\(s.branch) is on \(remote.name).", git: said(r), pushed: true, kind: "gh")
+            if r?.status == -1 { return failure(L("gitship.err.pr.title"), L("gitship.err.pr.slow", ["branch": s.branch, "remote": remote.name]), pushed: true, kind: "gh") }
+            return failure(L("gitship.err.pr.title"), L("gitship.err.pr.text", ["branch": s.branch, "remote": remote.name]), git: said(r), pushed: true, kind: "gh")
         }
         if let u = browserURL(remote, branch: headRef, into: into, title: title, body: body) { return ["ok": true, "browser": u, "pushed": true] }
         return ["ok": true, "pushedOnly": true, "pushed": true]
@@ -833,13 +833,13 @@ extension Git {
     /// `git merge` of the branch into the base: in the base's folder when it has one, else by moving the base's ref without touching
     /// any folder. A conflict found at the last moment is undone at once.
     static func mergeLocal(top: String, message: String, step: @escaping (String) -> Void) -> [String: Any] {
-        guard var s = worktreeStatus(top: top), !s.detached, s.branch != s.base, !s.baseRev.isEmpty else { return failure("There's nothing to merge.", kind: "nothing") }
+        guard var s = worktreeStatus(top: top), !s.detached, s.branch != s.base, !s.baseRev.isEmpty else { return failure(L("gitship.err.nothingToMerge"), kind: "nothing") }
         var committed = 0
         if s.dirty > 0 {
             step("commit")
             committed = s.dirty
             let msg = message.trimmingCharacters(in: .whitespacesAndNewlines)
-            if msg.isEmpty { return failure("Write a message for the \(s.dirty) files first.", kind: "nothing") }
+            if msg.isEmpty { return failure(L("gitship.err.writeMessage", ["count": s.dirty]), kind: "nothing") }
             if let fail = commitAll(s, msg, in: s.top) { return fail }
             s = worktreeStatus(top: top) ?? s
         }
@@ -856,35 +856,35 @@ extension Git {
             if r?.status != 0 {
                 if let st = exec(bf, ["rev-parse", "-q", "--verify", "MERGE_HEAD"], timeout: 10, locks: false), st.status == 0 {
                     _ = exec(bf, ["merge", "--abort"], timeout: 30, locks: true)
-                    return failure("Git stopped: \(s.base) changed while merging.", "Nothing was changed.", git: said(r), committed: committed)
+                    return failure(L("gitship.err.baseMoved.title", ["base": s.base]), L("gitship.err.nothingChanged"), git: said(r), committed: committed)
                 }
-                return failure("Git couldn't merge \(branch).", "Nothing was changed.", git: said(r), committed: committed)
+                return failure(L("gitship.err.merge.title", ["branch": branch]), L("gitship.err.nothingChanged"), git: said(r), committed: committed)
             }
         } else {
-            guard s.baseRev == s.base else { return failure("\(s.base) isn't on this Mac.", "Create a PR instead.", kind: "nothing") }
+            guard s.baseRev == s.base else { return failure(L("gitship.err.notOnMac.title", ["base": s.base]), L("gitship.err.createPrInstead"), kind: "nothing") }
             // Moving the ref under a worktree that has the base checked out (its folder missing: a drive that isn't there) would leave
             // that worktree's files and index behind it.
             if let w = worktreeList(s.top).first(where: { $0.branch == s.base }) {
-                return failure("\(s.base) is checked out in a worktree whose folder isn't there.", "\(w.path) \u{2014} bring the folder back, or run git worktree prune, then try again.", kind: "nothing")
+                return failure(L("gitship.err.baseFolderGone.title", ["base": s.base]), L("gitship.err.baseFolderGone.text", ["path": w.path]), kind: "nothing")
             }
             guard let baseSha = read(s.top, ["rev-parse", "--verify", "refs/heads/" + s.base]).map(text),
                   let branchSha = read(s.top, ["rev-parse", "--verify", "refs/heads/" + branch]).map(text) else {
-                return failure("Git couldn't read the branches.", "Nothing was changed.", committed: committed)
+                return failure(L("gitship.err.branchesRead"), L("gitship.err.nothingChanged"), committed: committed)
             }
             let ancestor = exec(s.top, ["merge-base", "--is-ancestor", baseSha, branchSha], timeout: 10, locks: false)
             var target = branchSha
             if ancestor?.status != 0 {
                 guard let t = exec(s.top, mergeDriverGuards(s.top) + ["merge-tree", "--write-tree", "--no-messages", baseSha, branchSha], timeout: 30, locks: false), t.status == 0 else {
-                    return failure("Git stopped: \(s.base) changed while merging.", "Nothing was changed.", committed: committed)
+                    return failure(L("gitship.err.baseMoved.title", ["base": s.base]), L("gitship.err.nothingChanged"), committed: committed)
                 }
                 let tree = text(String(decoding: t.out, as: UTF8.self).components(separatedBy: "\n").first)
                 guard let c = exec(s.top, ["commit-tree", tree, "-p", baseSha, "-p", branchSha, "-m", "Merge branch '\(branch)' into \(s.base)"], timeout: 30, locks: true), c.status == 0 else {
-                    return failure("Git couldn't make the merge commit.", "Nothing was changed.", git: said(exec(s.top, ["status", "--short"], timeout: 5, locks: false)), committed: committed)
+                    return failure(L("gitship.err.mergeCommit"), L("gitship.err.nothingChanged"), git: said(exec(s.top, ["status", "--short"], timeout: 5, locks: false)), committed: committed)
                 }
                 target = text(String(decoding: c.out, as: UTF8.self))
             }
             let u = exec(s.top, ["update-ref", "-m", "orbiterm: merge \(branch)", "refs/heads/" + s.base, target, baseSha], timeout: 10, locks: true)
-            guard u?.status == 0 else { return failure("Git stopped: \(s.base) changed while merging.", "Nothing was changed.", git: said(u), committed: committed) }
+            guard u?.status == 0 else { return failure(L("gitship.err.baseMoved.title", ["base": s.base]), L("gitship.err.nothingChanged"), git: said(u), committed: committed) }
         }
         return ["ok": true, "base": s.base, "commits": before, "baseFolder": s.baseFolder ?? ""]
     }
@@ -892,19 +892,19 @@ extension Git {
     /// "Push develop": the base branch itself, whatever the folders are on (the upstream is set when there is none). Never a bare
     /// `git push`, which sends the branch a folder happens to be on.
     static func pushBase(top: String) -> [String: Any] {
-        guard let s = worktreeStatus(top: top), let remote = s.remote else { return failure("This repo has no remote to send it to.", kind: "nothing") }
-        guard s.baseRev == s.base else { return failure("\(s.base) isn't on this Mac.", kind: "nothing") }
+        guard let s = worktreeStatus(top: top), let remote = s.remote else { return failure(L("gitship.err.noRemote"), kind: "nothing") }
+        guard s.baseRev == s.base else { return failure(L("gitship.err.notOnMac.title", ["base": s.base]), kind: "nothing") }
         let dir = (s.baseFolder.flatMap { pathExists($0) ? $0 : nil }) ?? s.main
         let hasUp = !text(read(dir, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", s.base + "@{u}"])).isEmpty
         let r = exec(dir, ["push"] + (hasUp ? [] : ["-u"]) + [remote.name, "refs/heads/\(s.base):refs/heads/\(s.base)"], timeout: 120, locks: true)
-        guard let r, r.status == 0 else { return failure("Git couldn't push \(s.base).", git: said(r)) }
+        guard let r, r.status == 0 else { return failure(L("gitship.err.pushBase.title", ["base": s.base]), git: said(r)) }
         return ["ok": true]
     }
 
     // MARK: Merge PR
 
     static func mergePR(top: String, number: Int, sha: String, method: String) -> [String: Any] {
-        guard let s = worktreeStatus(top: top), let remote = s.remote, let gh = ghPath() else { return failure("GitHub CLI isn't available.", kind: "nothing") }
+        guard let s = worktreeStatus(top: top), let remote = s.remote, let gh = ghPath() else { return failure(L("gitship.err.noGh"), kind: "nothing") }
         let repo = remote.owner + "/" + remote.repo
         let flag = method == "squash" ? "--squash" : method == "rebase" ? "--rebase" : "--merge"
         var args = ["pr", "merge", String(number), "--repo", repo, flag]
@@ -913,9 +913,9 @@ extension Git {
         let out = String(decoding: r?.out ?? Data(), as: UTF8.self) + "\n" + String(decoding: r?.err ?? Data(), as: UTF8.self)
         guard r?.status == 0 else {
             if out.contains("Head branch was modified") || out.contains("head branch was modified") || out.contains("match-head-commit") {
-                return failure("\(s.branch) changed since this was opened.", "Look again, then merge.", git: said(r), kind: "gh")
+                return failure(L("gitship.err.changedSince.title", ["branch": s.branch]), L("gitship.err.lookAgainMerge"), git: said(r), kind: "gh")
             }
-            return failure("GitHub didn't merge the PR.", "", git: said(r), kind: "gh")
+            return failure(L("gitship.err.ghMerge.title"), "", git: said(r), kind: "gh")
         }
         let queued = out.contains("merge queue") || out.contains("will be automatically merged") || out.contains("auto-merge")
         return ["ok": true, "queued": queued]
@@ -959,28 +959,28 @@ extension Git {
     /// one: the blob they have now has to be one the base's history has had at that path. Anything unclear is "not done".
     static func cleanupProof(top: String, pr: GitPR? = nil) -> CleanupProof {
         var r = CleanupProof()
-        guard var s = worktreeStatus(top: top, known: nil, strict: true) else { r.unknown = true; r.text = "Can't tell what's in main"; return r }
+        guard var s = worktreeStatus(top: top, known: nil, strict: true) else { r.unknown = true; r.text = L("gitship.proof.cantTell", ["base": "main"]); return r }
         s.pr = pr
         revalidate(&s)
         let base = s.base.isEmpty ? "main" : s.base
-        if s.baseRev.isEmpty || s.mergeBase.isEmpty { r.unknown = true; r.text = "Can't tell what's in \(base)"; return r }
+        if s.baseRev.isEmpty || s.mergeBase.isEmpty { r.unknown = true; r.text = L("gitship.proof.cantTell", ["base": base]); return r }
         let guards = readGuards(top)
         func list(_ args: [String]) -> [String]? {
             guard let o = exec(top, guards + args, timeout: 60, locks: false), o.status == 0 else { return nil }
             return String(decoding: o.out, as: UTF8.self).split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
         }
         guard let tracked = list(["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", s.mergeBase]),
-              let others = list(["ls-files", "-z", "--others", "--exclude-standard"]) else { r.unknown = true; r.text = "Can't tell what's in \(base)"; return r }
+              let others = list(["ls-files", "-z", "--others", "--exclude-standard"]) else { r.unknown = true; r.text = L("gitship.proof.cantTell", ["base": base]); return r }
         var paths: [String] = []
         var seen = Set<String>()
         for p in tracked + others where seen.insert(p).inserted { paths.append(p) }
         r.key = cleanupProofKey(top: top)
         // Merged (a PR, or the base holds every commit) is only the answer when nothing changed since: a merged branch with
         // new uncommitted or untracked work goes on to the content check below like any other.
-        let mergedText = pr?.state == "MERGED" && (pr?.number ?? 0) > 0 ? "Merged \u{00B7} PR #\(pr!.number)" : "All its work is in \(base)"
+        let mergedText = pr?.state == "MERGED" && (pr?.number ?? 0) > 0 ? L("gitship.proof.mergedPr", ["number": pr!.number]) : L("gitship.proof.allIn", ["base": base])
         if s.phase == "merged" { r.done = true; r.text = mergedText; return r }
-        if paths.isEmpty, s.ahead == 0 { r.done = true; r.text = "No changes"; return r }
-        if paths.count > 2000 { r.unknown = true; r.text = "Too many changes to check"; return r }
+        if paths.isEmpty, s.ahead == 0 { r.done = true; r.text = L("gitship.proof.noChanges"); return r }
+        if paths.count > 2000 { r.unknown = true; r.text = L("gitship.proof.tooMany"); return r }
         // The blob each path has now (clean filters, line endings as git would store it). A name with a line break can't be
         // sent one per line: it isn't proven. A folder (a nested repo) can't be hashed either.
         var current: [String: String] = [:]
@@ -997,7 +997,7 @@ extension Git {
         if !onDisk.isEmpty {
             let input = Data((onDisk.joined(separator: "\n") + "\n").utf8)
             guard let h = exec(top, guards + ["hash-object", "--stdin-paths"], timeout: 120, locks: false, input: input), h.status == 0 else {
-                r.unknown = true; r.text = "Can't tell what's in \(base)"; return r
+                r.unknown = true; r.text = L("gitship.proof.cantTell", ["base": base]); return r
             }
             let oids = String(decoding: h.out, as: UTF8.self).split(separator: "\n").map(String.init)
             if oids.count == onDisk.count { for (p, o) in zip(onDisk, oids) { current[p] = o } } else { for p in onDisk { unproven.insert(p) } }
@@ -1018,7 +1018,7 @@ extension Git {
                 let chunk = Array(wanted[i..<min(i + 400, wanted.count)])
                 i += 400
                 guard let o = exec(s.main, guards + ["--literal-pathspecs", "log", rev, "--raw", "--no-abbrev", "--no-renames", "-z", "--format=", "--"] + chunk,
-                                   timeout: 120, locks: false), o.status == 0 else { r.unknown = true; r.text = "Can't tell what's in \(base)"; return r }
+                                   timeout: 120, locks: false), o.status == 0 else { r.unknown = true; r.text = L("gitship.proof.cantTell", ["base": base]); return r }
                 // :<mode> <mode> <old> <new> <letter> NUL <path> NUL; the gaps between commits aren't records.
                 let tokens = String(decoding: o.out, as: UTF8.self).split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
                 var k = 0
@@ -1034,7 +1034,7 @@ extension Git {
         }
         var missing: [String] = Array(unproven)
         for (p, oid) in current where history[p]?.contains(oid) != true { missing.append(p) }
-        if missing.isEmpty { r.done = true; r.text = s.phase == "merged" ? mergedText : "All its work is in \(base)"; return r }
+        if missing.isEmpty { r.done = true; r.text = s.phase == "merged" ? mergedText : L("gitship.proof.allIn", ["base": base]); return r }
         // Not committed: new files, files changed since the last commit or staged.
         var dirtySet = Set(others)
         for p in list(["ls-files", "-z", "--modified"]) ?? [] { dirtySet.insert(p) }
@@ -1042,10 +1042,10 @@ extension Git {
         let uncommitted = missing.filter { dirtySet.contains($0) }
         if !uncommitted.isEmpty || s.ahead == 0 {
             r.files = missing.count
-            r.text = missing.count == 1 ? "1 file isn't in \(base) yet" : "\(missing.count) files aren't in \(base) yet"
+            r.text = L("gitship.proof.files", ["count": missing.count, "base": base])
         } else {
             r.commits = s.ahead
-            r.text = s.ahead == 1 ? "1 commit isn't in \(base) yet" : "\(s.ahead) commits aren't in \(base) yet"
+            r.text = L("gitship.proof.commits", ["count": s.ahead, "base": base])
         }
         return r
     }
@@ -1058,30 +1058,30 @@ extension Git {
     static func deleteCheck(top: String, deleteBranch: Bool, force: Bool, expect: String, known: WorktreeStatus?) -> [String: Any]? {
         // A fresh look is needed: with the old state a commit that came since could go with the branch.
         guard var s = worktreeStatus(top: top, known: known, strict: true) else {
-            return failure("Git couldn't read this worktree right now.", "Nothing was deleted. Try again in a moment.", kind: "nothing")
+            return failure(L("gitship.err.deleteRead.title"), L("gitship.err.deleteRead.text"), kind: "nothing")
         }
         s.pr = known?.pr
         // The sheet showed one state of the branch; commits that came since weren't looked at by the user.
         if !expect.isEmpty, s.localSha != expect {
-            return failure("\(s.branch) changed since this was opened.", "Look again, then decide. Nothing was deleted.", kind: "changed")
+            return failure(L("gitship.err.changedSince.title", ["branch": s.branch]), L("gitship.err.lookAgainDecide"), kind: "changed")
         }
         let page = deletePage(s)
         if let nested = page["nested"] as? [String], let first = nested.first {
-            return failure("Another worktree is inside this one.", "\(first) \u{2014} delete or move it first. Nothing was deleted.", kind: "nested")
+            return failure(L("gitship.err.nested.title"), L("gitship.err.nested.text", ["path": first]), kind: "nested")
         }
         if let n = page["orphans"] as? Int, n > 0 {
-            return failure("\(n) commit\(n == 1 ? " is" : "s are") only on a detached HEAD.", "Deleting the worktree loses \(n == 1 ? "it" : "them") for good. Save \(n == 1 ? "it" : "them") first: git branch <name> \(page["orphanSha"] as? String ?? "HEAD").", kind: "changed")
+            return failure(L("gitship.err.orphans.title", ["count": n]), L("gitship.err.orphans.text", ["count": n, "sha": page["orphanSha"] as? String ?? "HEAD"]), kind: "changed")
         }
         if deleteBranch, !s.detached, page["safe"] as? Bool != true, !force {
-            return failure("\(s.branch) has commits that aren't saved anywhere else.", "Look again, then decide. Nothing was deleted.", kind: "changed")
+            return failure(L("gitship.err.unsaved.title", ["branch": s.branch]), L("gitship.err.lookAgainDecide"), kind: "changed")
         }
-        if s.locked { return failure("Git has \(s.branch) locked.", "Unlock it first: git worktree unlock \(top)", kind: "locked") }
+        if s.locked { return failure(L("gitship.err.locked.title", ["branch": s.branch]), L("gitship.err.locked.text", ["top": top]), kind: "locked") }
         return nil
     }
 
     static func deleteWorktree(top: String, deleteBranch: Bool, force: Bool, expect: String, known: WorktreeStatus?, step: @escaping (String) -> Void) -> [String: Any] {
         if let stop = deleteCheck(top: top, deleteBranch: deleteBranch, force: force, expect: expect, known: known) { return stop }
-        guard let s = worktreeStatus(top: top, known: known, strict: true) else { return failure("Git couldn't read this worktree right now.", "Nothing was deleted. Try again in a moment.", kind: "nothing") }
+        guard let s = worktreeStatus(top: top, known: known, strict: true) else { return failure(L("gitship.err.deleteRead.title"), L("gitship.err.deleteRead.text"), kind: "nothing") }
         let safe = ["-c", "core.hooksPath=/dev/null"]
         var sha = ""
         if !s.detached, let v = read(s.main, ["rev-parse", "--short", "refs/heads/" + s.branch]) { sha = text(v) }
@@ -1090,8 +1090,8 @@ extension Git {
             do { try FileManager.default.trashItem(at: URL(fileURLWithPath: top), resultingItemURL: nil) } catch {
                 let ns = error as NSError
                 let noTrash = ns.code == NSFeatureUnsupportedError || ns.code == NSFileWriteUnsupportedSchemeError
-                return failure(noTrash ? "This disk has no Trash." : "The folder couldn't go to the Trash.",
-                               noTrash ? "Delete the folder yourself, then try again." : "Nothing was deleted.", git: noTrash ? "" : error.localizedDescription, kind: "trash")
+                return failure(noTrash ? L("gitship.err.noTrash.mac") : L("gitship.err.trash.mac"),
+                               noTrash ? L("gitship.err.noTrash.text") : L("gitship.err.nothingDeleted"), git: noTrash ? "" : error.localizedDescription, kind: "trash")
             }
         }
         // The folder is gone: git only forgets its record (never `prune`: another worktree on a drive that isn't there keeps its own).
@@ -1100,7 +1100,7 @@ extension Git {
             let err = said(rm)
             // Its record may already be gone (another git did it): fine, as long as the folder isn't registered any more.
             if worktreeList(s.main).contains(where: { Worktrees.real($0.path) == Worktrees.real(top) || $0.path == top }) {
-                return failure("Git couldn't forget the worktree.", "The folder is in the Trash.", git: err, kind: "remove")
+                return failure(L("gitship.err.forget.title"), L("gitship.err.forget.mac"), git: err, kind: "remove")
             }
         }
         var kept = !deleteBranch

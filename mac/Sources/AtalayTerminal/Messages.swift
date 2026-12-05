@@ -822,3 +822,13 @@ final class WindowShake {
         w.setFrameOrigin(NSPoint(x: w.frame.minX - (last.minX - start.x), y: w.frame.minY - (last.minY - start.y)))
     }
 }
+
+extension MessagePanel {
+    /// A language change: the notices panel and the chat window load their pages again, with the new language's dictionaries.
+    static func reloadAll() {
+        for panel in [notices] + chats {
+            panel.ready = false
+            panel.webView.reloadFromOrigin()
+        }
+    }
+}

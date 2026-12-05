@@ -487,7 +487,7 @@ final class SidebarModel: ObservableObject {
             let id = b.convId ?? b.id
             known.insert(id)
             all.append(ChatItem(id: id, path: "", cwd: b.cwd, mtime: Date().timeIntervalSince1970 * 1000, size: 0,
-                                title: b.title.isEmpty ? "new chat · \(b.name)" : b.title, lastPrompt: "", tool: tool))
+                                title: b.title.isEmpty ? L("dialog.newChat", ["name": b.name]) : b.title, lastPrompt: "", tool: tool))
         }
         return all.sorted { $0.mtime > $1.mtime }
     }
@@ -651,14 +651,14 @@ final class TrashBridge: NSObject, WKScriptMessageHandlerWithReply {
             case "putBackAll": model.putBackAll()
             case "erase":
                 if let id = body["id"] as? String, let chat = model.trash[id],
-                   confirm("Delete “\(clip(chat.title.isEmpty ? "untitled" : chat.title, 60))” now?",
-                           "It's deleted from this Mac for good. This can't be undone.") {
+                   confirm(L("dialog.trash.deleteNow.title", ["title": clip(chat.title.isEmpty ? L("dialog.untitled") : chat.title, 60)]),
+                           L("dialog.trash.deleteNow.body")) {
                     model.erase([id])
                 }
             case "eraseAll":
                 let n = model.trash.count
-                if n > 0, confirm(n == 1 ? "Delete the chat now?" : "Delete all \(n) chats now?",
-                                  "\(n == 1 ? "It's" : "They're") deleted from this Mac for good. This can't be undone.") {
+                if n > 0, confirm(L("dialog.trash.deleteAll.title", ["count": n]),
+                                  L("dialog.trash.deleteAll.body", ["count": n])) {
                     model.erase(Array(model.trash.keys))
                 }
             default: return replyHandler(nil, "unknown request")
@@ -684,13 +684,13 @@ extension SidebarModel {
         func mark(_ kind: String) -> String { kind == "pass" ? " \u{2713}" : kind == "fail" ? " \u{2715}" : kind == "run" ? " \u{25CC}" : "" }
         switch st.phase {
         case "work":
-            if let pr = st.pr, pr.state == "CLOSED" { return "#\(pr.number) closed" }
+            if let pr = st.pr, pr.state == "CLOSED" { return L("window.wt.closed", ["n": pr.number]) }
             return "+\(st.add) \u{2212}\(st.del)"
         case "pr":
             guard let pr = st.pr else { return "" }
-            return "#\(pr.number)" + (pr.draft ? " draft" : mark(pr.checks.kind))
-        case "merged": return "merged \u{2713}"
-        case "gone": return "folder gone"
+            return "#\(pr.number)" + (pr.draft ? " " + L("window.wt.draft") : mark(pr.checks.kind))
+        case "merged": return L("window.wt.merged") + " \u{2713}"
+        case "gone": return L("window.wt.gone")
         default: return ""
         }
     }
@@ -751,7 +751,7 @@ extension SidebarModel {
                 let st = ship.status[g.top]
                 tops.insert(g.top)
                 var text = Self.shipText(st, deleted: isDeleted)
-                if text.isEmpty && g.gone && !isDeleted { text = "folder gone" }
+                if text.isEmpty && g.gone && !isDeleted { text = L("window.wt.gone") }
                 let items = WorktreeShip.items(st, deleted: isDeleted, streamer: streamer)
                     .filter { $0.id != "changes" && $0.id != "reveal" }
                     .map { ["id": $0.id, "title": $0.title, "enabled": $0.enabled] as [String: Any] }

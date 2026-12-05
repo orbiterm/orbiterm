@@ -9,8 +9,9 @@
 //   Worktree.step('made' | 'copied', n)   the native side's progress, while it works
 (() => {
   const BR = '<svg class="i-br" viewBox="0 0 16 16"><circle cx="4.5" cy="3" r="1.6"/><circle cx="4.5" cy="13" r="1.6"/><circle cx="11.5" cy="5" r="1.6"/><path d="M4.5 4.6v6.8M11.5 6.6c0 3.2-7 2.4-7 4.8"/></svg>';
-  const AIS = [{ id: 'claude', label: 'Claude' }, { id: 'codex', label: 'Codex' }, { id: 'agy', label: 'Antigravity' }, { id: 'cursor', label: 'Cursor' }, { id: 'terminal', label: 'Terminal' }];
+  const AIS = [{ id: 'claude', label: 'Claude' }, { id: 'codex', label: 'Codex' }, { id: 'agy', label: 'Antigravity' }, { id: 'cursor', label: 'Cursor' }, { id: 'terminal', label: t('worktree.ai.terminal') }];
   const h = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const esc = h;
   const note = (msg) => typeof toast === 'function' && toast(msg);
   const MOD = window.__platform === 'win32' ? 'Ctrl' : '⌘';
 
@@ -30,21 +31,26 @@
     return { ok: true, folder };
   }
   const MSG = {
-    empty: () => 'Type a name.',
-    chars: () => 'Use only letters, numbers and <code>- _ . /</code>',
-    shape: () => 'A name can’t start with <code>-</code> <code>.</code> or <code>/</code>, end with <code>/</code> or <code>.lock</code>, or have <code>..</code> in it.',
-    head: () => '<b>HEAD</b> is a name git keeps for itself. Pick another name.',
-    branch: (n) => `There’s already a branch called <b>${h(n)}</b>. Pick another name.`,
-    folder: (n, r) => `There’s already a folder called <b>${h(r.folder)}</b> next to your repo. Pick another name.`,
+    empty: () => esc(t('worktree.err.empty')),
+    chars: () => I18N.html('worktree.err.chars'),
+    shape: () => I18N.html('worktree.err.shape'),
+    head: () => I18N.html('worktree.err.head'),
+    branch: (n) => I18N.html('worktree.err.branch', { name: n }),
+    folder: (n, r) => I18N.html('worktree.err.folder', { folder: r.folder }),
   };
 
-  const baseName = () => (st.info.base ? st.info.base : `commit ${st.info.short}`);
+  const baseName = () => (st.info.base ? st.info.base : t('worktree.commitShort', { short: st.info.short }));
 
   // The files the sheet says it copies: the first three, then "and N more"; a directory ends with "/".
   function copyNames(list) {
-    const b = (f) => `<b>${h(f)}</b>`;
-    if (list.length <= 3) return list.length > 1 ? list.slice(0, -1).map(b).join(', ') + ' and ' + b(list[list.length - 1]) : b(list[0]);
-    return list.slice(0, 3).map(b).join(', ') + ` and ${list.length - 3} more`;
+    if (list.length <= 3) {
+      try {
+        return new Intl.ListFormat(I18N.locale, { style: 'long', type: 'conjunction' }).format(list);
+      } catch (e) {
+        return list.join(', ');
+      }
+    }
+    return t('worktree.copy.andMore', { names: list.slice(0, 3).join(', '), count: list.length - 3 });
   }
 
   // ---------- the sheet ----------
@@ -56,18 +62,18 @@
   function stepsHTML(name, ai, copyCount) {
     const folder = st.info.repo + '-' + name.replace(/\//g, '-');
     const s = [
-      [st.k === 0 && !st.partial ? 'Making the worktree' : 'Made the worktree', `<code>${h(folder)}</code>`],
-      [copyCount ? `Copying ${copyCount} file${copyCount > 1 ? 's' : ''}` : 'Nothing to copy', ''],
-      [ai.id === 'terminal' ? 'Opening a terminal' : `Opening ${ai.label}`, ''],
+      [t(st.k === 0 && !st.partial ? 'worktree.step.making' : 'worktree.step.made'), `<code>${h(folder)}</code>`],
+      [copyCount ? t('worktree.step.copying', { count: copyCount }) : t('worktree.step.nothingToCopy'), ''],
+      [ai.id === 'terminal' ? t('worktree.step.openTerminal') : t('worktree.step.openAi', { ai: ai.label }), ''],
     ];
-    return `<ol class="wt-steps" aria-live="polite">${s.map(([t, d], i) => {
+    return `<ol class="wt-steps" aria-live="polite">${s.map(([label, d], i) => {
       const cls = st.partial ? (i === 0 ? 'done' : i === 1 ? 'warn' : '') : i < st.k ? 'done' : i === st.k ? 'now' : '';
-      return `<li class="${cls}"><span class="dot"></span><span>${t}${i === st.k && !st.partial ? '…' : ''} ${d}</span></li>`;
+      return `<li class="${cls}"><span class="dot"></span><span>${h(label)}${i === st.k && !st.partial ? '…' : ''} ${d}</span></li>`;
     }).join('')}</ol>`;
   }
 
   // Opened from a chat's note: the chat itself is not touched.
-  const moveText = (mv, ai) => `${ai.id === 'terminal' ? 'A terminal opens' : `<b>${h(ai.label)}</b> starts`} in the worktree. The <b>${h(mv.tool)}</b> chat in <b>${h(mv.folder)}</b> keeps running.`;
+  const moveText = (mv, ai) => I18N.html(ai.id === 'terminal' ? 'worktree.move.terminal' : 'worktree.move.ai', { ai: ai.label, tool: mv.tool, folder: mv.folder });
 
   function sheetHTML() {
     const info = st.info;
@@ -78,17 +84,17 @@
     const ai = AIS[st.ai];
     const copy = info.copy || [];
     const busy = st.busy || !!st.partial;
-    const problem = info.problem === 'no-commits' ? { title: 'This repo has no commits yet.', text: 'Make a first commit, then try again.' }
-      : info.problem === 'no-permission' ? { title: `Can’t make a folder next to ${info.repo}: no permission.`, text: '' }
+    const problem = info.problem === 'no-commits' ? { title: t('worktree.problem.noCommits'), text: t('worktree.problem.noCommitsHint') }
+      : info.problem === 'no-permission' ? { title: t('worktree.problem.noPermission', { repo: info.repo }), text: '' }
       : null;
 
     let notes = '';
     if (!busy) {
       const copyLine = copy.length
-        ? `<p class="wt-note">${COPY_ICO}<span>Copies ${copyNames(copy)}: git doesn’t keep ${copy.length > 1 ? 'them' : 'it'}. <span class="sm">${info.includeFile ? '(listed in .worktreeinclude)' : '(.env files by default · list others in .worktreeinclude)'}</span></span></p>`
-        : `<p class="wt-note">${COPY_ICO}<span>Nothing to copy: no .env file here. <span class="sm">List files git ignores in .worktreeinclude to bring them along.</span></span></p>`;
+        ? `<p class="wt-note">${COPY_ICO}<span>${I18N.html('worktree.copy.line', { files: copyNames(copy), count: copy.length })} <span class="sm">${h(t(info.includeFile ? 'worktree.copy.listed' : 'worktree.copy.byDefault'))}</span></span></p>`
+        : `<p class="wt-note">${COPY_ICO}<span>${h(t('worktree.copy.none'))} <span class="sm">${h(t('worktree.copy.noneHint'))}</span></span></p>`;
       const dirtyLine = info.dirty
-        ? `<p class="wt-note">${INFO_ICO}<span><b>${info.dirty} uncommitted change${info.dirty > 1 ? 's' : ''}</b> stay${info.dirty > 1 ? '' : 's'} in your main folder. The worktree starts from the last commit on ${h(baseName())}.</span></p>`
+        ? `<p class="wt-note">${INFO_ICO}<span>${I18N.html('worktree.dirty', { count: info.dirty, base: baseName() })}</span></p>`
         : '';
       const MOVE_ICO = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 8h10M9 4.5 12.5 8 9 11.5"/></svg>';
       const mv = st.moving;
@@ -102,7 +108,7 @@
     if (st.partial) {
       const w = st.partial.warnings;
       const first = h(w[0]).replace(/^([^:]+): /, '<code>$1</code>: ');
-      call = stepsHTML(name, ai, copy.length) + `<div class="wt-call warn" role="alert">${WARN_ICO}<span><b>The worktree is ready, but ${w.length} file${w.length > 1 ? 's' : ''} wasn’t copied.</b> ${first}.${w.length > 1 ? ` And ${w.length - 1} more.` : ''} Copy ${w.length > 1 ? 'them' : 'it'} by hand if ${h(ai.label)} needs ${w.length > 1 ? 'them' : 'it'}.</span></div>`;
+      call = stepsHTML(name, ai, copy.length) + `<div class="wt-call warn" role="alert">${WARN_ICO}<span><b>${h(t('worktree.partial.title', { count: w.length }))}</b> ${first}.${w.length > 1 ? ` ${h(t('worktree.partial.more', { count: w.length - 1 }))}` : ''} ${h(t('worktree.partial.hand', { count: w.length, ai: ai.label }))}</span></div>`;
     } else if (st.busy) {
       call = stepsHTML(name, ai, copy.length);
     } else if (st.fail) {
@@ -111,16 +117,16 @@
       call = `<div class="wt-call bad" role="alert">${BAD_ICO}<span><b>${h(problem.title)}</b> ${h(problem.text)}</span></div>`;
     }
 
-    const base = info.base ? `⎇ ${h(info.base)}` : `commit ${h(info.short)}`;
+    const base = info.base ? `⎇ ${h(info.base)}` : h(t('worktree.commitShort', { short: info.short }));
     const folderShown = res.ok ? res.folder : `${info.repo}-…`;
     const canGo = res.ok && !st.busy && !problem && !fieldErr;
     return `<div class="wt-card">
     <div class="wt-bar"></div>
     ${st.alone ? '<div class="pk-border"></div>' : ''}
     <div class="wt-head"><span class="wt-ico">${BR}</span><div style="min-width:0">
-      <h2 class="wt-t" id="wt-t">New worktree</h2>
-      <p class="wt-sub" id="wt-sub"><b style="color:var(--txt2);font-weight:600">${h(info.repo)}</b> · from <span class="base">${base}</span></p></div></div>
-    <label class="wt-lab" for="wt-in">Name</label>
+      <h2 class="wt-t" id="wt-t">${h(t('worktree.title'))}</h2>
+      <p class="wt-sub" id="wt-sub"><b style="color:var(--txt2);font-weight:600">${h(info.repo)}</b> · ${h(t('worktree.from'))} <span class="base">${base}</span></p></div></div>
+    <label class="wt-lab" for="wt-in">${h(t('worktree.name'))}</label>
     <div class="wt-field">
       <input class="wt-in" id="wt-in" value="${h(name)}" maxlength="60" spellcheck="false" autocomplete="off" autocapitalize="off"
         aria-invalid="${showErr ? 'true' : 'false'}" aria-describedby="wt-msg" ${busy ? 'disabled' : ''}>
@@ -128,23 +134,23 @@
     </div>
     <div id="wt-msg" aria-live="polite">${showErr
       ? `<p class="wt-err">${WARN_ICO}<span>${fieldErr ? h(fieldErr) : MSG[res.err](name, res)}</span></p>`
-      : `<p class="wt-hint">New branch <b>${h(res.ok ? name : '…')}</b>, made from <b>${h(baseName())}</b>. Its folder goes next to your repo:<span class="path"><code>${h(info.parent + '/' + folderShown)}</code></span></p>`}</div>
+      : `<p class="wt-hint">${I18N.html('worktree.hint', { name: res.ok ? name : '…', base: baseName() })}<span class="path"><code>${h(info.parent + '/' + folderShown)}</code></span></p>`}</div>
     <div class="wt-group">
-      <span class="wt-lab" id="wt-ai-l">Open with</span>
+      <span class="wt-lab" id="wt-ai-l">${h(t('worktree.openWith'))}</span>
       <div class="wt-seg" role="radiogroup" aria-labelledby="wt-ai-l" style="--i:${st.ai}" ${busy ? 'aria-disabled="true"' : ''}>
         <span class="wt-thumb"></span>
-        ${AIS.map((a, i) => `<button type="button" role="radio" aria-checked="${i === st.ai}" tabindex="${i === st.ai ? 0 : -1}" data-i="${i}" title="${a.id === 'terminal' ? 'A plain terminal in the worktree' : a.label + ' starts in the worktree'} (${MOD}${i + 1})">${a.label}</button>`).join('')}
+        ${AIS.map((a, i) => `<button type="button" role="radio" aria-checked="${i === st.ai}" tabindex="${i === st.ai ? 0 : -1}" data-i="${i}" title="${h(a.id === 'terminal' ? t('worktree.ai.terminalTip') : t('worktree.ai.tip', { ai: a.label }))} (${MOD}${i + 1})">${a.label}</button>`).join('')}
       </div>
     </div>
-    ${st.accts ? `<div class="wt-acct" role="radiogroup" aria-label="Claude account"${ai.id === 'claude' ? '' : ' hidden'}><span class="wt-lab" id="wt-acct-l">Claude account</span><span class="pk-seg">${st.accts.accounts.map((a) => `<button type="button" role="radio" class="${a.id === st.account ? 'on' : ''}" aria-checked="${a.id === st.account}" data-id="${h(a.id)}" style="--ah:${h(a.hue)}"${busy ? ' disabled' : ''}><i class="ac" style="--ah:${h(a.hue)}">${h(a.initial)}</i>${h(a.label)}</button>`).join('')}</span></div>` : ''}
+    ${st.accts ? `<div class="wt-acct" role="radiogroup" aria-label="${h(t('worktree.account'))}"${ai.id === 'claude' ? '' : ' hidden'}><span class="wt-lab" id="wt-acct-l">${h(t('worktree.account'))}</span><span class="pk-seg">${st.accts.accounts.map((a) => `<button type="button" role="radio" class="${a.id === st.account ? 'on' : ''}" aria-checked="${a.id === st.account}" data-id="${h(a.id)}" style="--ah:${h(a.hue)}"${busy ? ' disabled' : ''}><i class="ac" style="--ah:${h(a.hue)}">${h(a.initial)}</i>${h(a.label)}</button>`).join('')}</span></div>` : ''}
     ${notes}
     ${call}
     <div class="wt-act">
-      ${busy || st.fail ? '' : `<span class="keys"><kbd>${MOD}1</kbd>–<kbd>${MOD}4</kbd> pick the AI</span>`}
+      ${busy || st.fail ? '' : `<span class="keys"><kbd>${MOD}1</kbd>–<kbd>${MOD}4</kbd> ${h(t('worktree.pickAi'))}</span>`}
       ${st.partial
-        ? `<button class="wt-btn glass" id="wt-finder">Show in Finder</button><button class="wt-btn go" id="wt-go">Open ${h(ai.label)} anyway <span class="k">↩</span></button>`
-        : `<button class="wt-btn glass" id="wt-back" ${st.busy ? 'disabled' : ''}>${st.alone ? 'Cancel' : 'Back'}</button>
-           <button class="wt-btn go" id="wt-go" ${canGo ? '' : 'disabled'}>${st.busy ? '<span class="spin"></span>Creating…' : st.fail ? 'Try again <span class="k">↩</span>' : 'Create and open <span class="k">↩</span>'}</button>`}
+        ? `<button class="wt-btn glass" id="wt-finder">${h(t('worktree.showInFinder'))}</button><button class="wt-btn go" id="wt-go">${h(t('worktree.openAnyway', { ai: ai.label }))} <span class="k">↩</span></button>`
+        : `<button class="wt-btn glass" id="wt-back" ${st.busy ? 'disabled' : ''}>${h(t(st.alone ? 'worktree.cancel' : 'worktree.back'))}</button>
+           <button class="wt-btn go" id="wt-go" ${canGo ? '' : 'disabled'}>${st.busy ? `<span class="spin"></span>${h(t('worktree.creating'))}` : `${h(t(st.fail ? 'worktree.tryAgain' : 'worktree.create'))} <span class="k">↩</span>`}</button>`}
     </div>
   </div>`;
   }
@@ -248,7 +254,7 @@
     const mv = st.box.querySelector('.wt-note.move span');
     if (mv && st.moving) mv.innerHTML = moveText(st.moving, ai);
     const msg = st.box.querySelector('#wt-go');
-    if (st.partial && msg) msg.firstChild.textContent = `Open ${ai.label} anyway `;
+    if (st.partial && msg) msg.firstChild.textContent = `${t('worktree.openAnyway', { ai: ai.label })} `;
   }
 
   // ---------- making it ----------
@@ -273,7 +279,7 @@
     try {
       r = await API.worktreeCreate(st.dir, name, ai.id);
     } catch (e) {
-      r = { kind: 'git', error: 'The app didn’t answer.' };
+      r = { kind: 'git', error: t('worktree.err.noAnswer') };
     }
     // The sheet is gone or another one stands now: this reply isn't for it.
     if (st !== s) return;
@@ -287,12 +293,12 @@
       }
       return finish();
     }
-    const kind = r && r.kind, text = (r && r.error) || 'Something went wrong.';
+    const kind = r && r.kind, text = (r && r.error) || t('worktree.err.generic');
     if (kind === 'name' || kind === 'branch' || kind === 'folder') {
       st.fieldErr = { name, text };
       render('select');
     } else if (kind === 'git') {
-      st.fail = { title: 'Git couldn’t make the worktree.', text: 'Nothing was changed.', git: text };
+      st.fail = { title: t('worktree.err.gitFailed'), text: t('worktree.err.nothingChanged'), git: text };
       render('go');
     } else {
       st.fail = { title: text, text: '' };
@@ -330,11 +336,11 @@
       info = null;
     }
     if (!info) {
-      note('Worktrees aren’t available here.');
+      note(t('worktree.unavailable'));
       return false;
     }
     if (info.error) {
-      note(info.error === 'gone' ? 'Folder not found' : 'This folder isn’t in a git repo anymore.');
+      note(t(info.error === 'gone' ? 'worktree.folderGone' : 'worktree.notRepo'));
       return false;
     }
     // Two or more Claude accounts: the "Open with" row gets an account choice (shown while Claude is picked).

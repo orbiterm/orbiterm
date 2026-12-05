@@ -14,6 +14,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const { createNotesTools } = require('./notestools');
+const i18n = require('./i18n');
 
 const KEY = 'notesAI';
 const MODES = ['off', 'read', 'write'];
@@ -400,11 +401,11 @@ function createNotesAI({ settings, dialog, parent, notesStore, noteWindows, term
       // The Mac's NotesAIBridge words (its list of AIs as this app has them; a shared note by its owner's AI, others' only with the owner's leave).
       const options = {
         type: write ? 'warning' : 'info',
-        message: write ? 'Let AI read and edit your notes?' : 'Let AI read your notes?',
+        message: write ? i18n.t('notewin.ai.write.title') : i18n.t('notewin.ai.read.title'),
         detail: write
-          ? "AI in Orbiterm's terminals (Claude Code, Codex, Antigravity, Cursor) and Claude Desktop, if you connect it, will be able to read all your notes, add to them, change them, make new ones and pin or open them on your screen. A shared note is read by the AI of its owner, and by others' AI only when its owner allows it. What they read goes to their provider. Passwords and keys are hidden first, but everything else in a note is sent. Every change shows on the note with Undo. You can turn this off at any time."
-          : "AI in Orbiterm's terminals (Claude Code, Codex, Antigravity, Cursor) and Claude Desktop, if you connect it, will be able to read all your notes, never change them. A shared note is read by the AI of its owner, and by others' AI only when its owner allows it. What they read goes to their provider. Passwords and keys are hidden first, but everything else in a note is sent. Hide a note from AI with its eye. You can turn this off at any time.",
-        buttons: ['Cancel', write ? 'Allow reading and editing' : 'Allow reading'],
+          ? i18n.t('notewin.ai.write.text')
+          : i18n.t('notewin.ai.read.text'),
+        buttons: [i18n.t('common.cancel'), write ? i18n.t('notewin.ai.write.ok') : i18n.t('notewin.ai.read.ok')],
         // Cancel is the one Enter presses, and Esc's.
         defaultId: 0,
         cancelId: 0,

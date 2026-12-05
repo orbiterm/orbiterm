@@ -10,8 +10,9 @@
 // came from GitHub goes through esc() and the link through Profile.normalize(): the page never builds markup from it raw.
 window.GhCal = (() => {
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  // A month or weekday name from the locale (UTC dates: 2024-01-07 was a Sunday).
+  const monthName = (m) => I18N.fmtDate(new Date(Date.UTC(2024, m, 1)), { month: 'short', timeZone: 'UTC' });
+  const dowName = (i) => I18N.fmtDate(new Date(Date.UTC(2024, 0, 7 + i)), { weekday: 'short', timeZone: 'UTC' });
   const LOCK = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
   const OUT = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5h5v5M9.5 2.5 3 9"/></svg>';
   // The last day GitHub gave is "today" only while it is (a day either way: GitHub's days run in the commits' time zone).
@@ -19,23 +20,14 @@ window.GhCal = (() => {
   const FRESH_MS = 60_000; // as profile.js CACHE_MS
   const FAIL_MS = 5_000;
 
-  const num = (n) => Number(n || 0).toLocaleString('en-US');
+  const num = (n) => I18N.fmtNumber(Number(n || 0));
   const ms = (d) => Date.parse(`${d}T00:00:00Z`);
   const addDays = (d, n) => new Date(ms(d) + n * 864e5).toISOString().slice(0, 10);
-  const shortDay = (d) => {
-    const x = new Date(ms(d));
-    return `${DOW[x.getUTCDay()]} ${x.getUTCDate()} ${MONTHS[x.getUTCMonth()]}`;
-  };
-  const contrib = (n) => (n === 0 ? 'No contributions' : `${num(n)} ${n === 1 ? 'contribution' : 'contributions'}`);
+  const shortDay = (d) => I18N.fmtDate(new Date(ms(d)), { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const contrib = (n) => (n === 0 ? t('profile.gh.contrib.none') : t('profile.gh.contrib', { count: n, n: num(n) }));
   const ago = (iso) => {
     const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
-    if (!Number.isFinite(s) || s < 90) return 'just now';
-    const m = Math.round(s / 60);
-    if (m < 60) return `${m} minutes ago`;
-    const h = Math.round(m / 60);
-    if (h < 24) return h === 1 ? '1 hour ago' : `${h} hours ago`;
-    const d = Math.round(h / 24);
-    return d === 1 ? '1 day ago' : `${d} days ago`;
+    return !Number.isFinite(s) ? t('common.time.now') : I18N.fmtRelative(new Date(iso));
   };
 
   const cache = new Map(); // key ('me' or an id) -> { at, state: 'ok' | 'down' | 'gone' | 'none', cal }
@@ -72,7 +64,7 @@ window.GhCal = (() => {
     const first = wait ? '2000-01-02' : cal.from; // a Sunday for the skeleton
     const off = new Date(ms(first)).getUTCDay(); // GitHub's weeks start on Sunday; the first one can start later
     const weeks = Math.ceil((off + n) / 7);
-    const wds = [[1, 'Mon'], [3, 'Wed'], [5, 'Fri']].map(([r, t]) => `<span class="gh-wd" style="grid-row:${r + 2}">${t}</span>`).join('');
+    const wds = [1, 3, 5].map((r) => `<span class="gh-wd" style="grid-row:${r + 2}">${esc(dowName(r))}</span>`).join('');
     const parts = [];
     // A month's name over the first week that starts in it, never closer than 3 weeks to the one before.
     let lastM = -1;
@@ -81,7 +73,7 @@ window.GhCal = (() => {
       for (let w = 0; w < weeks; w++) {
         const m = new Date(ms(addDays(first, w * 7 - off))).getUTCMonth();
         if (m !== lastM && w - lastCol >= 3) {
-          parts.push(`<span class="gh-m" style="grid-column:${w + 1} / span 3">${MONTHS[m]}</span>`);
+          parts.push(`<span class="gh-m" style="grid-column:${w + 1} / span 3">${esc(monthName(m))}</span>`);
           lastCol = w;
         }
         lastM = m;
@@ -95,12 +87,12 @@ window.GhCal = (() => {
       if (!wait && c > busiest.n) busiest = { n: c, day: addDays(first, i) };
       parts.push(`<i class="gh-d l${lv}${i === last ? ' today' : ''}" style="grid-column:${Math.floor((off + i) / 7) + 1};grid-row:${((off + i) % 7) + 2}" data-i="${i}"></i>`);
     }
-    const label = wait ? 'GitHub contributions, loading'
-      : `GitHub contributions in the last year: ${num(cal.total)}.` + (busiest.n > 0 ? ` Busiest day: ${shortDay(busiest.day)}, ${contrib(busiest.n).toLowerCase()}.` : '');
+    const label = wait ? t('profile.gh.aria.loading')
+      : t('profile.gh.aria.year', { total: num(cal.total) }) + (busiest.n > 0 ? ` ${t('profile.gh.aria.busiest', { day: shortDay(busiest.day), contrib: contrib(busiest.n).toLocaleLowerCase(I18N.locale) })}` : '');
     return `<div class="gh-cal" style="--weeks:${weeks}" role="img" aria-label="${esc(label)}"><div class="gh-wds" aria-hidden="true">${wds}</div>` +
       `<div class="gh-scroll"><div class="gh-weeks${wait ? ' sk' : ' in'}">${parts.join('')}</div></div></div>`;
   }
-  const KEY = `<span class="gh-key" aria-hidden="true"><span>Less</span>${[0, 1, 2, 3, 4].map((l) => `<i class="gh-d l${l}"></i>`).join('')}<span>More</span></span>`;
+  const KEY = `<span class="gh-key" aria-hidden="true"><span>${esc(t('profile.gh.less'))}</span>${[0, 1, 2, 3, 4].map((l) => `<i class="gh-d l${l}"></i>`).join('')}<span>${esc(t('profile.gh.more'))}</span></span>`;
 
   /** The card's markup, or '' when this viewer sees nothing. `gh` is the profile answer's { login, on }. */
   function html(key, gh, isSelf) {
@@ -114,31 +106,31 @@ window.GhCal = (() => {
     const url = login ? window.Profile?.normalize('github', login) : '';
     const who = login
       ? (url
-        ? `<a class="gh-login" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Open github.com/${esc(login)}">@${esc(login)}${OUT}</a>`
+        ? `<a class="gh-login" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="${esc(t('profile.gh.open', { login }))}">@${esc(login)}${OUT}</a>`
         : `<span class="gh-login">@${esc(login)}</span>`)
       : '';
     const vis = isSelf
-      ? `<div class="gh-vis">${on ? '' : `<span class="gh-only">${LOCK}Only you see this</span>`}` +
-        `<label class="gh-sw"><span>Show on profile</span><button type="button" class="hk-sw" role="switch" aria-checked="${on}" data-gh-sw title="Show your GitHub contributions to everyone who opens your profile"><i></i></button></label></div>`
+      ? `<div class="gh-vis">${on ? '' : `<span class="gh-only">${LOCK}${esc(t('profile.gh.onlyYou'))}</span>`}` +
+        `<label class="gh-sw"><span>${esc(t('profile.gh.show'))}</span><button type="button" class="hk-sw" role="switch" aria-checked="${on}" data-gh-sw title="${esc(t('profile.gh.showTip'))}"><i></i></button></label></div>`
       : '';
     const head = `<div class="gh-head"><h2>GITHUB${who}</h2>${vis}</div>`;
     let body;
     let at = '';
-    if (state === 'down') body = '<div class="gh-wait">Can\'t reach GitHub · your contributions come back on their own</div>';
-    else if (state === 'gone') body = '<div class="gh-wait">GitHub can\'t find this account any more</div>';
+    if (state === 'down') body = `<div class="gh-wait">${esc(t('profile.gh.down'))}</div>`;
+    else if (state === 'gone') body = `<div class="gh-wait">${esc(t('profile.gh.gone'))}</div>`;
     else if (state === 'none') return '';
     else if (state === 'wait') {
       body = calHTML(null, true) + `<div class="gh-foot"><i class="bd-skel" style="display:block;width:15rem;max-width:60%;height:.875rem"></i>${KEY}</div>`;
     } else {
       const cal = c.cal;
-      at = cal.fetchedAt ? ` title="From GitHub · updated ${esc(ago(cal.fetchedAt))}"` : ' title="From GitHub"';
+      at = cal.fetchedAt ? ` title="${esc(t('profile.gh.fromUpdated', { ago: ago(cal.fetchedAt) }))}"` : ` title="${esc(t('profile.gh.from'))}"`;
       const total = Number(cal.total) || 0;
       body = calHTML(cal, false) + `<div class="gh-foot">${total
-        ? `<span${at}><b>${num(total)}</b> ${total === 1 ? 'contribution' : 'contributions'} in the last year</span>`
-        : `<span${at}>No contributions in the last year</span>`}${KEY}</div>` +
-        (isSelf && login ? `<p class="gh-note">Private work counts only if you turned on Private contributions <a href="https://github.com/${esc(encodeURIComponent(login))}" target="_blank" rel="noopener noreferrer">on GitHub</a>.</p>` : '');
+        ? `<span${at}>${I18N.html('profile.gh.total', { count: total, n: num(total) })}</span>`
+        : `<span${at}>${esc(t('profile.gh.totalNone'))}</span>`}${KEY}</div>` +
+        (isSelf && login ? `<p class="gh-note">${esc(t('profile.gh.note'))} <a href="https://github.com/${esc(encodeURIComponent(login))}" target="_blank" rel="noopener noreferrer">${esc(t('profile.gh.onGithub'))}</a>.</p>` : '');
     }
-    return `<section class="pv-gh" aria-label="GitHub contributions">${head}${body}<div class="gh-tip" role="presentation"></div></section>`;
+    return `<section class="pv-gh" aria-label="${esc(t('profile.gh.aria.title'))}">${head}${body}<div class="gh-tip" role="presentation"></div></section>`;
   }
 
   /** Draws the card into `el` (nothing changes when it would look the same). A calendar already drawn keeps its scroll
@@ -202,7 +194,7 @@ window.GhCal = (() => {
       return;
     }
     const day = addDays(cal.from, i);
-    t.innerHTML = `<b>${esc(contrib(Math.max(0, Math.trunc(Number(cal.counts[i])) || 0)))}</b> · ${i === cal.counts.length - 1 && isToday(day) ? 'Today' : esc(shortDay(day))}`;
+    t.innerHTML = `<b>${esc(contrib(Math.max(0, Math.trunc(Number(cal.counts[i])) || 0)))}</b> · ${i === cal.counts.length - 1 && isToday(day) ? esc(window.t('common.time.today')) : esc(shortDay(day))}`;
     const s = sec.getBoundingClientRect();
     const c = cell.getBoundingClientRect();
     const half = t.offsetWidth / 2;

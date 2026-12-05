@@ -73,10 +73,10 @@ struct AccountChip: View {
                         Image(systemName: "clock").font(.system(size: 11)).foregroundColor(to.color)
                         Text("\u{2192}").font(.system(size: 11)).foregroundColor(Theme.cText)
                         AcctDisc(mark: to, size: 14)
-                        Text("after this reply").font(.system(size: 11, weight: .medium)).foregroundColor(Color(nsColor: .secondaryLabelColor))
+                        Text(L("claudeAccounts.chip.after")).font(.system(size: 11, weight: .medium)).foregroundColor(Color(nsColor: .secondaryLabelColor))
                     } else if state.out {
                         Rectangle().fill(hue.opacity(0.35)).frame(width: 1, height: 12)
-                        Text("limit").font(.mono(11, .bold)).foregroundColor(Theme.cRed)
+                        Text(L("claudeAccounts.chip.limit")).font(.mono(11, .bold)).foregroundColor(Theme.cRed)
                     } else if let n = lowNum {
                         Rectangle().fill(hue.opacity(0.35)).frame(width: 1, height: 12)
                         Text("\(n)%").font(.mono(11, .bold)).foregroundColor(Theme.cRed)
@@ -97,10 +97,10 @@ struct AccountChip: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .help("The Claude account this terminal uses. Click to switch.")
-        .accessibilityLabel("Claude account: \(state.mark.label)"
-            + (state.out ? ", out of its 5-hour limit" : lowNum.map { ", \($0)% left" } ?? "")
-            + (state.pending.map { ", moves to \($0.label) when this reply ends" } ?? ""))
+        .help(L("claudeAccounts.chip.help"))
+        .accessibilityLabel(L("claudeAccounts.chip.a11y", ["label": state.mark.label])
+            + (state.out ? L("claudeAccounts.chip.a11y.out") : lowNum.map { L("claudeAccounts.chip.a11y.left", ["n": $0]) } ?? "")
+            + (state.pending.map { L("claudeAccounts.chip.a11y.pending", ["label": $0.label]) } ?? ""))
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -168,12 +168,12 @@ struct AccountNoteBar: View {
     private var spoken: String {
         switch note.kind {
         case .limit(let f, let what, let fills, let to, let out):
-            return "\(f.label) is out of its \(what)." + " It fills again \(fills)." + (to.map { " Continue with \($0.label)?" } ?? " " + (out ?? ""))
+            return L("claudeAccounts.limit.out.\(what)", ["label": f.label]) + L("claudeAccounts.limit.fills", ["when": fills]) + (to.map { L("claudeAccounts.limit.continue", ["label": $0.label]) } ?? " " + (out ?? ""))
         case .low(let f, let what, let to, let idle, _):
-            return "\(f.label) has 5% \(what == "week" ? "of its week " : "")left. " + (idle ? "Continue with \(to.label)?" : "Switch to \(to.label) when this reply ends?")
+            return L("claudeAccounts.low.\(what)", ["label": f.label]) + (idle ? L("claudeAccounts.limit.continue", ["label": to.label]) : L("claudeAccounts.low.switchEnd", ["label": to.label]))
         case .went(let to, let from, let fills):
-            return "This chat went on with \(to.label). \(from) fills again \(fills ?? "later")."
-        case .switching(let to): return "Switching to \(to.label)\u{2026}"
+            return L("claudeAccounts.went.main", ["label": to.label]) + L("claudeAccounts.went.fills", ["from": from, "when": fills ?? L("claudeAccounts.fills.later")])
+        case .switching(let to): return L("claudeAccounts.switching", ["label": to.label])
         }
     }
 
@@ -181,33 +181,33 @@ struct AccountNoteBar: View {
         let hi = Theme.cHi, dim = theme.swiftUI("--txt2")
         switch note.kind {
         case .limit(let f, let what, let fills, let to, let out):
-            let main = Text("\(f.label) is out of its \(what).").fontWeight(.semibold).foregroundColor(hi)
+            let main = Text(L("claudeAccounts.limit.out.\(what)", ["label": f.label])).fontWeight(.semibold).foregroundColor(hi)
             guard wide else { return main }
-            if to == nil, let out { return main + Text(" It fills again \(fills). \(out)").foregroundColor(dim) }
-            return main + Text(" It fills again \(fills).").foregroundColor(dim)
+            if to == nil, let out { return main + Text(L("claudeAccounts.limit.fills", ["when": fills]) + " \(out)").foregroundColor(dim) }
+            return main + Text(L("claudeAccounts.limit.fills", ["when": fills])).foregroundColor(dim)
         case .low(let f, let what, let to, let idle, _):
-            let main = Text(what == "week" ? "\(f.label) has 5% of its week left." : "\(f.label) has 5% left.").fontWeight(.semibold).foregroundColor(hi)
+            let main = Text(L("claudeAccounts.low.\(what)", ["label": f.label])).fontWeight(.semibold).foregroundColor(hi)
             guard wide else { return main }
-            return main + Text(idle ? " Continue with \(to.label)?" : " Switch to \(to.label) when this reply ends?").foregroundColor(dim)
+            return main + Text(idle ? L("claudeAccounts.limit.continue", ["label": to.label]) : L("claudeAccounts.low.switchEnd", ["label": to.label])).foregroundColor(dim)
         case .went(let to, let from, let fills):
-            let main = Text("This chat went on with \(to.label).").fontWeight(.semibold).foregroundColor(hi)
+            let main = Text(L("claudeAccounts.went.main", ["label": to.label])).fontWeight(.semibold).foregroundColor(hi)
             guard wide else { return main }
-            return main + Text(fills.map { " \(from) fills again \($0)." } ?? "").foregroundColor(dim)
+            return main + Text(fills.map { L("claudeAccounts.went.fills", ["from": from, "when": $0]) } ?? "").foregroundColor(dim)
         case .switching(let to):
-            return Text("Switching to \(to.label)\u{2026}").foregroundColor(Theme.cAccentSoft)
+            return Text(L("claudeAccounts.switching", ["label": to.label])).foregroundColor(Theme.cAccentSoft)
         }
     }
 
     @ViewBuilder private var buttons: some View {
         switch note.kind {
         case .limit(_, _, _, let to, _):
-            if let to { go(to, "Continue with \(to.label)", now: true) }
-            notNow("Not now", help: "Hide this until the next limit hit.")
+            if let to { go(to, L("claudeAccounts.go.continue", ["label": to.label]), now: true) }
+            notNow(L("claudeAccounts.notNow"), help: L("claudeAccounts.help.limit"))
         case .low(_, _, let to, let idle, _):
-            go(to, idle ? "Continue with \(to.label)" : "After this reply", now: idle)
-            notNow("Not now", help: "Hide this until that window fills again.")
+            go(to, idle ? L("claudeAccounts.go.continue", ["label": to.label]) : L("claudeAccounts.go.after"), now: idle)
+            notNow(L("claudeAccounts.notNow"), help: L("claudeAccounts.help.low"))
         case .went:
-            notNow("Dismiss", help: "Hide this note.", dismiss: true)
+            notNow(L("claudeAccounts.dismiss"), help: L("claudeAccounts.help.dismiss"), dismiss: true)
         case .switching:
             EmptyView()
         }
@@ -265,6 +265,7 @@ struct AcctWindows {
 private func clockText(_ ms: Double, full: Bool = false) -> String {
     let d = Date(timeIntervalSince1970: ms / 1000)
     let f = DateFormatter()
+    f.locale = I18n.locale
     if d.timeIntervalSinceNow < 20 * 3600 { f.dateFormat = "HH:mm" } else { f.dateFormat = full ? "EEEE HH:mm" : "EEEE" }
     return f.string(from: d)
 }
@@ -338,14 +339,14 @@ extension ChatWindowController {
         if b.limitHit, !hud.limitQuiet.contains(b.id) {
             let weekOut = (w.week?.left ?? 100) <= 0 && (w.five?.left ?? 0) > 0
             let reset = (weekOut ? w.week?.resets : w.five?.resets) ?? 0
-            let fills = reset > 0 ? (weekOut ? "on \(clockText(reset))" : "at \(clockText(reset))") : "later"
-            let what = weekOut ? "weekly limit" : "5-hour limit"
+            let fills = reset > 0 ? L(weekOut ? "claudeAccounts.fills.on" : "claudeAccounts.fills.at", ["when": clockText(reset)]) : L("claudeAccounts.fills.later")
+            let what = weekOut ? "week" : "5h"
             if let best {
                 note = AcctNote(kind: .limit(from: me, what: what, fills: fills, to: AcctMark(best), otherOut: nil), sid: b.id)
             } else if let first = others.first {
                 let r = AcctWindows(first).five?.resets ?? 0
                 note = AcctNote(kind: .limit(from: me, what: what, fills: fills, to: nil,
-                                             otherOut: others.count == 1 ? "\(first.label) is out too\(r > 0 ? ", until \(clockText(r))" : "")." : "The others are out too."), sid: b.id)
+                                             otherOut: others.count == 1 ? L("claudeAccounts.others.one", ["label": first.label, "until": r > 0 ? L("claudeAccounts.others.until", ["time": clockText(r)]) : ""]) : L("claudeAccounts.others.many")), sid: b.id)
             }
         } else if !b.limitHit {
             // 5% or less in a window, and another account has more than 20% in that window, once per window per reset.
@@ -372,8 +373,8 @@ extension ChatWindowController {
             if let note, let w = window {
                 let text: String
                 switch note.kind {
-                case .limit(let f, let what, _, let to, _): text = "\(f.label) is out of its \(what)." + (to.map { " Continue with \($0.label) is in the note under the header." } ?? "")
-                case .low(let f, _, let to, _, _): text = "\(f.label) has 5% left. Switch to \(to.label) is in the note under the header."
+                case .limit(let f, let what, _, let to, _): text = L("claudeAccounts.limit.out.\(what)", ["label": f.label]) + (to.map { L("claudeAccounts.announce.limit", ["label": $0.label]) } ?? "")
+                case .low(let f, _, let to, _, _): text = L("claudeAccounts.announce.low", ["label": f.label, "to": to.label])
                 default: text = ""
                 }
                 if !text.isEmpty { NSAccessibility.post(element: w, notification: .announcementRequested, userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue]) }
@@ -421,7 +422,7 @@ extension ChatWindowController {
         let pending = b.flatMap { hud.pendingSwitch[$0.id] }
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let title = "Claude Account for This Tab"
+        let title = L("claudeAccounts.menu.title")
         if #available(macOS 14, *) { menu.addItem(NSMenuItem.sectionHeader(title: title)) } else {
             let h = NSMenuItem(title: title, action: nil, keyEquivalent: ""); h.isEnabled = false; menu.addItem(h)
         }
@@ -430,15 +431,15 @@ extension ChatWindowController {
             let w = AcctWindows(a)
             let sub: String = {
                 if a.id != curId, !a.orgId.isEmpty, accounts.first(where: { $0.id == curId })?.orgId == a.orgId, let c = accounts.first(where: { $0.id == curId }) {
-                    return "shares \(c.label)\u{2019}s limits"
+                    return L("claudeAccounts.menu.shares", ["label": c.label])
                 }
-                if pending == a.id { return "\u{25F7} next, when this reply ends" + (w.five.map { " \u{00B7} 5h \(Int($0.left.rounded()))% left" } ?? "") }
-                guard w.five != nil || w.week != nil else { return "no limits seen yet" }
-                let wk = w.week.map { " \u{00B7} week \(Int($0.left.rounded()))%" } ?? ""
-                guard let f = w.five else { return "week \(Int(w.week?.left.rounded() ?? 0))% left" }
-                if f.left <= 0 { return "5h used up, fills again \(clockText(f.resets))" + wk }
-                if f.left < 50 { return "5h \(Int(f.left.rounded()))% left, fills again \(clockText(f.resets))" + wk }
-                return "5h \(Int(f.left.rounded()))% left" + wk
+                if pending == a.id { return L("claudeAccounts.menu.next") + (w.five.map { L("claudeAccounts.menu.next5h", ["n": Int($0.left.rounded())]) } ?? "") }
+                guard w.five != nil || w.week != nil else { return L("claudeAccounts.menu.none") }
+                let wk = w.week.map { L("claudeAccounts.menu.wk", ["n": Int($0.left.rounded())]) } ?? ""
+                guard let f = w.five else { return L("claudeAccounts.menu.weekLeft", ["n": Int(w.week?.left.rounded() ?? 0)]) }
+                if f.left <= 0 { return L("claudeAccounts.menu.usedUp", ["when": clockText(f.resets)]) + wk }
+                if f.left < 50 { return L("claudeAccounts.menu.fiveLow", ["n": Int(f.left.rounded()), "when": clockText(f.resets)]) + wk }
+                return L("claudeAccounts.menu.five", ["n": Int(f.left.rounded())]) + wk
             }()
             let item = BlockMenuItem(title: a.label + (a.email.isEmpty ? "" : "   " + a.email)) { [weak self] in
                 DispatchQueue.main.async { self?.acctPick(a.id) }
@@ -452,14 +453,14 @@ extension ChatWindowController {
             menu.addItem(.separator())
             let others = accounts.filter { $0.id != curId }
             if let pending, let target = ClaudeAccounts.account(pending) {
-                menu.addItem(BlockMenuItem(title: "Cancel Switch to \(target.label)") { [weak self] in
+                menu.addItem(BlockMenuItem(title: L("claudeAccounts.menu.cancelSwitch", ["label": target.label])) { [weak self] in
                     DispatchQueue.main.async { self?.hud.pendingSwitch[b.id] = nil; self?.acctRefresh() }
                 })
-                menu.addItem(BlockMenuItem(title: "Continue with \(target.label) Now") { [weak self] in
+                menu.addItem(BlockMenuItem(title: L("claudeAccounts.menu.continueNow", ["label": target.label])) { [weak self] in
                     DispatchQueue.main.async { self?.hud.pendingSwitch[b.id] = nil; self?.acctPerform(target.id, now: true) }
                 })
             } else if others.count == 1, let o = others.first {
-                menu.addItem(BlockMenuItem(title: "Switch to \(o.label) When This Reply Ends") { [weak self] in
+                menu.addItem(BlockMenuItem(title: L("claudeAccounts.menu.switchEnd", ["label": o.label])) { [weak self] in
                     DispatchQueue.main.async { self?.hud.pendingSwitch[b.id] = o.id; self?.acctRefresh() }
                 })
             } else if others.count > 1 {
@@ -469,21 +470,21 @@ extension ChatWindowController {
                         DispatchQueue.main.async { self?.hud.pendingSwitch[b.id] = o.id; self?.acctRefresh() }
                     })
                 }
-                let parent = NSMenuItem(title: "Switch When This Reply Ends", action: nil, keyEquivalent: "")
+                let parent = NSMenuItem(title: L("claudeAccounts.menu.switchWhen"), action: nil, keyEquivalent: "")
                 parent.submenu = sub
                 menu.addItem(parent)
             }
         } else if let b, let pending, let target = ClaudeAccounts.account(pending) {
             menu.addItem(.separator())
-            menu.addItem(BlockMenuItem(title: "Cancel Switch to \(target.label)") { [weak self] in
+            menu.addItem(BlockMenuItem(title: L("claudeAccounts.menu.cancelSwitch", ["label": target.label])) { [weak self] in
                 DispatchQueue.main.async { self?.hud.pendingSwitch[b.id] = nil; self?.acctRefresh() }
             })
         }
         menu.addItem(.separator())
-        menu.addItem(BlockMenuItem(title: "Add Claude Account\u{2026}") { [weak self] in
+        menu.addItem(BlockMenuItem(title: L("claudeAccounts.menu.add")) { [weak self] in
             DispatchQueue.main.async { self?.manager?.openClaudeSettings(add: true) }
         })
-        menu.addItem(BlockMenuItem(title: "Manage Claude Accounts\u{2026}") { [weak self] in
+        menu.addItem(BlockMenuItem(title: L("claudeAccounts.menu.manage")) { [weak self] in
             DispatchQueue.main.async { self?.manager?.openClaudeSettings(add: false) }
         })
         var loc = window.mouseLocationOutsideOfEventStream
@@ -515,11 +516,11 @@ extension ChatWindowController {
             // Claude is answering (or asking a permission question inside its reply): a sheet first, because switching
             // now stops the reply.
             let alert = NSAlert()
-            alert.messageText = "Continue this chat with \(to.label)?"
-            alert.informativeText = "Claude is still answering. After this reply, the same chat goes on with \(to.label) without stopping. Continue Now stops the reply here."
-            alert.addButton(withTitle: "After This Reply")
-            alert.addButton(withTitle: "Continue Now")
-            alert.addButton(withTitle: "Cancel")
+            alert.messageText = L("claudeAccounts.pick.title", ["label": to.label])
+            alert.informativeText = L("claudeAccounts.pick.text", ["label": to.label])
+            alert.addButton(withTitle: L("claudeAccounts.pick.after"))
+            alert.addButton(withTitle: L("claudeAccounts.pick.now"))
+            alert.addButton(withTitle: L("common.cancel"))
             alert.beginSheetModal(for: window) { [weak self] r in
                 guard let self else { return }
                 if r == .alertFirstButtonReturn { self.hud.pendingSwitch[b.id] = id; self.acctRefresh() }
@@ -563,8 +564,8 @@ extension ChatWindowController {
         guard let t = acctTarget(pane), let to = ClaudeAccounts.account(id), let pty = t.pty else { return NSSound.beep() }
         let inFront = t.tv === focusedTerminal
         let from = ClaudeAccounts.account(acctId(t))
-        let fromLabel = from?.label ?? "The other account"
-        let fromFills = from.flatMap { AcctWindows($0).five?.resets }.flatMap { $0 > 0 ? "at " + clockText($0) : nil }
+        let fromLabel = from?.label ?? L("claudeAccounts.otherAccount")
+        let fromFills = from.flatMap { AcctWindows($0).five?.resets }.flatMap { $0 > 0 ? L("claudeAccounts.fills.at", ["when": clockText($0)]) : nil }
         let folder = pty.shellPid.flatMap { Proc.cwd($0) } ?? cwd
         // The chat in this pane: its brief, else (no brief yet: a Claude that just started, e.g. right after another switch)
         // the Claude chat the session was started to resume, while it is on its way or runs.
@@ -599,7 +600,7 @@ extension ChatWindowController {
             guard inFront else { return }
             hud.wentAt = Date().timeIntervalSince1970 * 1000
             hud.acctNote = AcctNote(kind: .went(to: AcctMark(to), fromLabel: fromLabel, fills: fromFills), sid: chat.id)
-            if let w = window { NSAccessibility.post(element: w, notification: .announcementRequested, userInfo: [.announcement: "This chat went on with \(to.label)", .priority: NSAccessibilityPriorityLevel.medium.rawValue]) }
+            if let w = window { NSAccessibility.post(element: w, notification: .announcementRequested, userInfo: [.announcement: L("claudeAccounts.announce.went", ["label": to.label]), .priority: NSAccessibilityPriorityLevel.medium.rawValue]) }
             return
         }
         // A plain terminal, or a chat that ended: restarted in its folder; asked first when something runs in it.
@@ -610,10 +611,10 @@ extension ChatWindowController {
         }
         if paneRuns(t.tv), let window {
             let alert = NSAlert()
-            alert.messageText = "Restart this terminal with \(to.label)?"
-            alert.informativeText = "What runs in it stops."
-            alert.addButton(withTitle: "Restart")
-            alert.addButton(withTitle: "Cancel")
+            alert.messageText = L("claudeAccounts.restart.title", ["label": to.label])
+            alert.informativeText = L("claudeAccounts.restart.text")
+            alert.addButton(withTitle: L("claudeAccounts.restart.ok"))
+            alert.addButton(withTitle: L("common.cancel"))
             alert.beginSheetModal(for: window) { r in if r == .alertFirstButtonReturn { go() } }
         } else {
             go()

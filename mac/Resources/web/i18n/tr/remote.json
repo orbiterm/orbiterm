@@ -1,0 +1,19 @@
+{
+  "menu.connected.mac_one": "Bu Mac'e bir tarayıcı bağlı",
+  "menu.connected.mac_other": "Bu Mac'e {count} tarayıcı bağlı",
+  "menu.connected.win_one": "Bu bilgisayara bir tarayıcı bağlı",
+  "menu.connected.win_other": "Bu bilgisayara {count} tarayıcı bağlı",
+  "menu.disconnect": "Tarayıcıların bağlantısını kes",
+  "menu.turnOff": "Uzaktan kontrolü kapat",
+  "confirm.title": "Web'den uzaktan kontrol açılsın mı?",
+  "confirm.body.mac": "Bağlantıyı açarak ya da QR kodunu okutarak bu Mac'le eşleştirdiğin tarayıcı, Claude Code, Codex, Antigravity, Cursor ve Gemini CLI oturumlarını görür: adlarını, klasörlerini ve seni bekleyip beklemediklerini. Bu Mac ile o tarayıcı arasındaki her şey şifrelidir; Orbiterm'in sunucusu yalnızca iletir. İstediğin an bir oturumu gizleyebilir, bir tarayıcıyı unutabilir ya da bunu kapatabilirsin.",
+  "confirm.body.win": "Bağlantıyı açarak bu bilgisayarla eşleştirdiğin tarayıcı, Claude Code, Codex, Antigravity, Cursor ve Gemini CLI oturumlarını görür: adlarını, klasörlerini ve seni bekleyip beklemediklerini. Bu bilgisayar ile o tarayıcı arasındaki her şey şifrelidir; Orbiterm'in sunucusu yalnızca iletir. İstediğin an bir oturumu gizleyebilir, bir tarayıcıyı unutabilir ya da bunu kapatabilirsin.",
+  "confirm.turnOn": "Aç",
+  "reply.approvalClosed": "Bu onay artık açık değil. Hiçbir şeye basılmadı.",
+  "reply.answerPending": "Bu oturuma başka bir cevap gidiyor. Hiçbir şeye basılmadı.",
+  "reply.approvalOld": "Bu onay 10 dakikadan önce istenmişti. Hiçbir şeye basılmadı.",
+  "reply.badOption": "Bu, sunulan seçeneklerden biri değil. Hiçbir şeye basılmadı.",
+  "reply.notShown": "Bu oturum web'de gösterilmiyor.",
+  "reply.noTerminal": "Bu oturumun terminali web'de gösterilemiyor.",
+  "reply.checkFail": "Oturum kontrol edilemedi ({why}). Hiçbir şeye basılmadı."
+}

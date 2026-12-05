@@ -1,0 +1,13 @@
+{
+  "event.apiError": "API error",
+  "event.interrupted": "interrupted by user",
+  "event.backgroundDone": "background task reported back",
+  "event.compacted": "context compacted",
+  "pending.step": "a step",
+  "pending.patch": "apply patch",
+  "pending.webSearch": "web search",
+  "ledger.unknownFolder": "unknown folder",
+  "ledger.other": "other",
+  "label.todos_one": "{count} todo",
+  "label.todos_other": "{count} todos"
+}

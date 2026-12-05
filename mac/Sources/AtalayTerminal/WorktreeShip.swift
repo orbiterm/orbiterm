@@ -144,7 +144,7 @@ final class WorktreeShip: ObservableObject {
     /// Checks finishing is said once (WCAG 4.1.3), as the colour change isn't the only sign.
     private func announce(old: WorktreeStatus?, new: WorktreeStatus) {
         guard let o = old?.pr, let n = new.pr, o.number == n.number, o.checks.kind != n.checks.kind else { return }
-        let text = n.checks.kind == "pass" ? "PR #\(n.number): checks passed." : n.checks.kind == "fail" ? "PR #\(n.number): a check failed." : ""
+        let text = n.checks.kind == "pass" ? L("wtship.announce.checksPass", ["number": n.number]) : n.checks.kind == "fail" ? L("wtship.announce.checksFail", ["number": n.number]) : ""
         guard !text.isEmpty, let w = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         NSAccessibility.post(element: w, notification: .announcementRequested, userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
@@ -169,51 +169,51 @@ final class WorktreeShip: ObservableObject {
         let b = s.branch, base = streamer ? Streamer.fake("branch", s.base) : s.base
         switch s.phase {
         case "gone":
-            return ShipFace(kind: "delete", label: "Delete worktree", symbol: "trash", tip: "The folder of \(b) is gone. Delete the worktree and its branch.", enabled: true)
+            return ShipFace(kind: "delete", label: L("wtship.face.delete"), symbol: "trash", tip: L("wtship.tip.gone", ["branch": b]), enabled: true)
         case "merged":
-            return ShipFace(kind: "delete", label: "Delete worktree", symbol: "trash", tip: "\(b) is merged. Delete its folder and branch.", enabled: true)
+            return ShipFace(kind: "delete", label: L("wtship.face.delete"), symbol: "trash", tip: L("wtship.tip.merged", ["branch": b]), enabled: true)
         case "pr":
             let n = s.pr?.number ?? 0
             if s.pr?.draft == true {
-                return ShipFace(kind: "openpr", label: "Open PR", symbol: "arrow.up.forward.square", tip: "PR #\(n) is a draft. Mark it ready on GitHub first.", enabled: true)
+                return ShipFace(kind: "openpr", label: L("wtship.face.openPr"), symbol: "arrow.up.forward.square", tip: L("wtship.tip.draft", ["number": n]), enabled: true)
             }
-            return ShipFace(kind: "prmerge", label: "Merge PR", symbol: "arrow.triangle.merge", tip: "Merge PR #\(n) on GitHub", enabled: true)
+            return ShipFace(kind: "prmerge", label: L("wtship.face.mergePr"), symbol: "arrow.triangle.merge", tip: L("wtship.tip.mergePr", ["number": n]), enabled: true)
         case "work":
             if s.remote == nil {
-                return ShipFace(kind: "merge", label: "Merge into \(base)", symbol: "arrow.triangle.merge", tip: "Merge \(b) into \(base) on this Mac", enabled: true)
+                return ShipFace(kind: "merge", label: L("wtship.face.merge", ["base": base]), symbol: "arrow.triangle.merge", tip: L("wtship.tip.merge.mac", ["branch": b, "base": base]), enabled: true)
             }
-            return ShipFace(kind: "create", label: "Create PR", symbol: "arrow.triangle.pull", tip: "Send \(b)'s work as a pull request into \(base) (\u{21E7}\u{2318}P)", enabled: true)
+            return ShipFace(kind: "create", label: L("wtship.face.create"), symbol: "arrow.triangle.pull", tip: L("wtship.tip.create", ["branch": b, "base": base, "keys": "\u{21E7}\u{2318}P"]), enabled: true)
         case "detached":
-            return ShipFace(kind: "create", label: "Create PR", symbol: "arrow.triangle.pull", tip: "This worktree isn't on a branch right now.", enabled: false)
+            return ShipFace(kind: "create", label: L("wtship.face.create"), symbol: "arrow.triangle.pull", tip: L("wtship.tip.detached"), enabled: false)
         default:
-            return ShipFace(kind: "create", label: "Create PR", symbol: "arrow.triangle.pull", tip: "Nothing to send yet: \(b) has no changes.", enabled: false)
+            return ShipFace(kind: "create", label: L("wtship.face.create"), symbol: "arrow.triangle.pull", tip: L("wtship.tip.nothing", ["branch": b]), enabled: false)
         }
     }
 
     /// The ▾ menu's entries (spec 4.2): none is hidden, the unavailable ones are dimmed.
     static func items(_ s: WorktreeStatus?, deleted: Bool = false, streamer: Bool = false) -> [ShipItem] {
         guard let s, !deleted else {
-            return [ShipItem(id: "create", title: "Create Pull Request…", key: "\u{21E7}\u{2318}P", enabled: false),
-                    ShipItem(id: "merge", title: "Merge into develop…", enabled: false),
-                    ShipItem(id: "delete", title: "Delete Worktree…", enabled: false),
-                    ShipItem(id: "changes", title: "Show Changes", enabled: false, after: true),
-                    ShipItem(id: "reveal", title: "Show in Finder", enabled: false)]
+            return [ShipItem(id: "create", title: L("wtship.menu.create"), key: "\u{21E7}\u{2318}P", enabled: false),
+                    ShipItem(id: "merge", title: L("wtship.menu.merge", ["base": "develop"]), enabled: false),
+                    ShipItem(id: "delete", title: L("wtship.menu.delete"), enabled: false),
+                    ShipItem(id: "changes", title: L("wtship.menu.changes"), enabled: false, after: true),
+                    ShipItem(id: "reveal", title: L("wtship.menu.reveal.mac"), enabled: false)]
         }
         let phase = s.phase
         let gone = s.gone
         var out: [ShipItem] = []
         if phase == "pr", let pr = s.pr {
-            out.append(ShipItem(id: "prmerge", title: "Merge PR #\(pr.number)…", enabled: !pr.draft, tip: pr.draft ? "Mark it ready on GitHub first." : nil))
-            out.append(ShipItem(id: "openpr", title: "Open PR #\(pr.number) on GitHub"))
+            out.append(ShipItem(id: "prmerge", title: L("wtship.menu.mergePr", ["number": pr.number]), enabled: !pr.draft, tip: pr.draft ? L("wtship.menu.draftTip") : nil))
+            out.append(ShipItem(id: "openpr", title: L("wtship.menu.openPr", ["number": pr.number])))
         } else {
             let canCreate = phase == "work" && s.remote != nil
-            out.append(ShipItem(id: "create", title: "Create Pull Request…", key: "\u{21E7}\u{2318}P", enabled: canCreate,
-                                tip: s.remote == nil && phase == "work" ? "This repo has no remote to send it to." : nil))
+            out.append(ShipItem(id: "create", title: L("wtship.menu.create"), key: "\u{21E7}\u{2318}P", enabled: canCreate,
+                                tip: s.remote == nil && phase == "work" ? L("gitship.err.noRemote") : nil))
         }
-        out.append(ShipItem(id: "merge", title: "Merge into \(streamer ? Streamer.fake("branch", s.base) : s.base)…", enabled: phase == "work" || phase == "pr"))
-        out.append(ShipItem(id: "delete", title: "Delete Worktree…"))
-        out.append(ShipItem(id: "changes", title: "Show Changes", enabled: !gone && phase != "nothing", after: true))
-        out.append(ShipItem(id: "reveal", title: "Show in Finder", enabled: !gone))
+        out.append(ShipItem(id: "merge", title: L("wtship.menu.merge", ["base": streamer ? Streamer.fake("branch", s.base) : s.base]), enabled: phase == "work" || phase == "pr"))
+        out.append(ShipItem(id: "delete", title: L("wtship.menu.delete")))
+        out.append(ShipItem(id: "changes", title: L("wtship.menu.changes"), enabled: !gone && phase != "nothing", after: true))
+        out.append(ShipItem(id: "reveal", title: L("wtship.menu.reveal.mac"), enabled: !gone))
         return out
     }
 
@@ -278,7 +278,7 @@ final class WorktreeShip: ObservableObject {
         let streamer = Streamer.on
         Git.queue.async {
             guard var s = Git.worktreeStatus(top: top, known: known) else {
-                return DispatchQueue.main.async { reply(["error": "This isn't a worktree."]) }
+                return DispatchQueue.main.async { reply(["error": L("wtship.err.notWorktree")]) }
             }
             if !s.gone {
                 let r = Git.prStatus(s)
@@ -354,8 +354,8 @@ final class WorktreeShip: ObservableObject {
     private func end(_ top: String) { busy[top] = nil }
 
     func createPR(top: String, title: String, body: String, into: String, reply: @escaping ([String: Any]) -> Void) {
-        guard busy[top] == nil, let remote = status[top]?.remote else { return reply(["kind": "nothing", "title": "Something else is running here."]) }
-        begin(top, "Creating PR…")
+        guard busy[top] == nil, let remote = status[top]?.remote else { return reply(["kind": "nothing", "title": L("wtship.err.busy")]) }
+        begin(top, L("wtship.busy.creating"))
         Git.queue.async {
             let r = Git.createPR(top: top, title: title, body: body, into: into) { name in
                 DispatchQueue.main.async { MainActor.assumeIsolated { self.manager?.overlay.shipStep(name) } }
@@ -373,8 +373,8 @@ final class WorktreeShip: ObservableObject {
     }
 
     func mergeLocal(top: String, message: String, reply: @escaping ([String: Any]) -> Void) {
-        guard busy[top] == nil else { return reply(["kind": "nothing", "title": "Something else is running here."]) }
-        begin(top, "Merging…")
+        guard busy[top] == nil else { return reply(["kind": "nothing", "title": L("wtship.err.busy")]) }
+        begin(top, L("wtship.busy.merging"))
         Git.queue.async {
             let r = Git.mergeLocal(top: top, message: message) { name in
                 DispatchQueue.main.async { MainActor.assumeIsolated { self.manager?.overlay.shipStep(name) } }
@@ -391,8 +391,8 @@ final class WorktreeShip: ObservableObject {
     }
 
     func mergePR(top: String, number: Int, sha: String, method: String, reply: @escaping ([String: Any]) -> Void) {
-        guard busy[top] == nil else { return reply(["kind": "nothing", "title": "Something else is running here."]) }
-        begin(top, "Merging…")
+        guard busy[top] == nil else { return reply(["kind": "nothing", "title": L("wtship.err.busy")]) }
+        begin(top, L("wtship.busy.merging"))
         Git.queue.async {
             let r = Git.mergePR(top: top, number: number, sha: sha, method: method)
             ShipJobs.finish()
@@ -416,19 +416,19 @@ final class WorktreeShip: ObservableObject {
     /// Delete (spec 9.2): first the blockers again, then the chats and terminals that were open here end (only when the sheet said so,
     /// and never while an AI is working), then the folder goes to the Trash, git forgets it, and the branch goes when asked.
     func delete(top: String, deleteBranch: Bool, force: Bool, ids: [String], sha: String, reply: @escaping ([String: Any]) -> Void) {
-        guard busy[top] == nil else { return reply(["kind": "nothing", "title": "Something else is running here."]) }
+        guard busy[top] == nil else { return reply(["kind": "nothing", "title": L("wtship.err.busy")]) }
         let live = manager?.shipLive(top: top) ?? []
         // The sheet said which chats end; one that came up since wasn't agreed to.
         if Set(live.map(\.id)) != Set(ids) {
-            return reply(["kind": "changed", "title": "Something opened or closed in this worktree.", "text": "Look again, then decide."])
+            return reply(["kind": "changed", "title": L("wtship.err.changed.title"), "text": L("wtship.err.changed.text")])
         }
         if let working = live.first(where: { $0.working }) {
-            return reply(["kind": "working", "title": "\(working.name) is working in this worktree right now.", "text": "Wait until it's done, or end it yourself first."])
+            return reply(["kind": "working", "title": L("wtship.err.working.title", ["name": working.name]), "text": L("wtship.err.working.text")])
         }
         if let out = live.first(where: { !$0.inApp }) {
-            return reply(["kind": "outside", "title": "A \(out.name) chat outside Orbiterm is open in this worktree.", "text": "End it there first."])
+            return reply(["kind": "outside", "title": L("wtship.err.outside.title", ["name": out.name]), "text": L("wtship.err.outside.text")])
         }
-        begin(top, "Deleting…")
+        begin(top, L("wtship.busy.deleting"))
         let known = status[top]
         Git.queue.async {
             // Before any chat ends: what the worktree holds is looked at again, so nothing ends for a delete that won't happen.
@@ -444,7 +444,7 @@ final class WorktreeShip: ObservableObject {
                             if !ok {
                                 self.end(top)
                                 ShipJobs.finish()
-                                return reply(["kind": "end", "title": "\(live[0].name) didn't stop.", "text": "Try again in a moment."])
+                                return reply(["kind": "end", "title": L("wtship.err.end.title", ["name": live[0].name]), "text": L("wtship.err.end.text")])
                             }
                         }
                         Git.queue.async {
@@ -474,8 +474,8 @@ final class WorktreeShip: ObservableObject {
     /// folder to the Trash, git forgetting its record, the branch always kept (no `--force`, no `prune`, no stash). A delete that
     /// is under way here already isn't started twice.
     func cleanupTrash(top: String, main: String, branch: String, done: @escaping ([String: Any]) -> Void) {
-        guard busy[top] == nil else { return done(["kind": "nothing", "title": "Something else is running here."]) }
-        begin(top, "Deleting\u{2026}")
+        guard busy[top] == nil else { return done(["kind": "nothing", "title": L("wtship.err.busy")]) }
+        begin(top, L("wtship.busy.deleting"))
         var known = status[top]
         // A folder git lists but that is gone (a disk that isn't there): nothing to read, so the record is all there is to forget.
         if known == nil, !FileManager.default.fileExists(atPath: top) {

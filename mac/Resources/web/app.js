@@ -1,29 +1,36 @@
 'use strict';
 
+// The engines' waiting text keeps an English prefix as data ("approval: …", "question: …"); shown in the user's language.
+const waitShown = (w) => {
+  if (!w) return w;
+  for (const k of ['approval', 'question']) if (w.startsWith(k + ': ')) return t('notify.waiting.prefix.' + k, { what: w.slice(k.length + 2) });
+  return w;
+};
+window.waitShown = waitShown;
 // ---------- constants ----------
 // Each kind of tool call's colour: `color` is the orbit map's, which keeps the default theme's colours (orbit.js),
 // `css` the theme's, for the rest of the page.
 const CAT = {
-  web: { color: '#38bdf8', css: 'var(--sky)', label: 'web', station: 'web.research' },
-  browser: { color: '#5b8cff', css: 'var(--blue)', label: 'browser', station: 'browser.drive' },
-  read: { color: '#3dffa8', css: 'var(--green)', label: 'read', station: 'files.read' },
-  search: { color: '#b8ff3d', css: 'var(--lime)', label: 'search', station: 'code.search' },
-  edit: { color: '#ffd23f', css: 'var(--amber)', label: 'edit', station: 'files.write' },
-  bash: { color: '#ff5c8a', css: 'var(--orange)', label: 'shell', station: 'shell.exec' },
-  agent: { color: '#9d6bff', css: 'var(--violet)', label: 'agents', station: 'agents.spawn' },
-  mcp: { color: '#e879f9', css: 'var(--magenta)', label: 'mcp', station: 'mcp.call' },
-  plan: { color: '#a99bc4', css: 'var(--lavender)', label: 'plan', station: 'plan.skill' },
+  web: { color: '#38bdf8', css: 'var(--sky)', label: t('app.cat.web'), station: t('app.station.web') },
+  browser: { color: '#5b8cff', css: 'var(--blue)', label: t('app.cat.browser'), station: t('app.station.browser') },
+  read: { color: '#3dffa8', css: 'var(--green)', label: t('app.cat.read'), station: t('app.station.read') },
+  search: { color: '#b8ff3d', css: 'var(--lime)', label: t('app.cat.search'), station: t('app.station.search') },
+  edit: { color: '#ffd23f', css: 'var(--amber)', label: t('app.cat.edit'), station: t('app.station.edit') },
+  bash: { color: '#ff5c8a', css: 'var(--orange)', label: t('app.cat.bash'), station: t('app.station.bash') },
+  agent: { color: '#9d6bff', css: 'var(--violet)', label: t('app.cat.agent'), station: t('app.station.agent') },
+  mcp: { color: '#e879f9', css: 'var(--magenta)', label: t('app.cat.mcp'), station: t('app.station.mcp') },
+  plan: { color: '#a99bc4', css: 'var(--lavender)', label: t('app.cat.plan'), station: t('app.station.plan') },
 };
 const CATS = Object.keys(CAT);
 const STATUS = {
-  busy: { color: '#f88008', label: 'WORKING' },
-  waiting: { color: '#ff2e63', label: 'NEEDS YOU' },
-  idle: { color: '#00e5ff', label: 'YOUR TURN' },
-  ended: { color: '#5c4d40', label: 'ENDED' },
+  busy: { color: '#f88008', label: t('app.status.busy') },
+  waiting: { color: '#ff2e63', label: t('app.status.waiting') },
+  idle: { color: '#00e5ff', label: t('app.status.idle') },
+  ended: { color: '#5c4d40', label: t('app.status.ended') },
 };
 // A session's colour: the orbit map's (HUES) and the theme's (--hue0…--hue9, sessCss).
 const HUES = ['#ffb057', '#00e5ff', '#9d6bff', '#3dffa8', '#ff5c8a', '#5b8cff', '#ffd23f', '#b8ff3d', '#e879f9', '#f5ebe0'];
-const LOG_CAT = { prompt: ['you', '#ffffff'], say: ['claude', 'var(--txt2)'], sys: ['system', 'var(--amber)'], state: ['status', 'var(--accent-soft)'] };
+const LOG_CAT = { prompt: [t('app.log.you'), '#ffffff'], say: ['claude', 'var(--txt2)'], sys: [t('app.log.system'), 'var(--amber)'], state: [t('app.log.status'), 'var(--accent-soft)'] };
 const FONT = '"SF Mono", Menlo, Monaco, Consolas, monospace';
 
 // ---------- native app bridge ----------
@@ -63,7 +70,7 @@ function memText(s) {
   const text = g >= 1 ? `${g >= 10 ? Math.round(g) : g.toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1048576))} MB`;
   const f = (b) => (b >= 1073741824 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1048576))} MB`);
   const top = Array.isArray(s.memTop) ? s.memTop : [];
-  return { text, heavy: g >= 2, title: top.length ? `This chat and what it started: ${top.map(([n, b]) => `${n} ${f(b)}`).join(' · ')}` : 'This chat and what it started' };
+  return { text, heavy: g >= 2, title: top.length ? t('app.mem.title.top', { list: top.map(([n, b]) => `${n} ${f(b)}`).join(' · ') }) : t('app.mem.title') };
 }
 function fmtTok(n) {
   n = n || 0;
@@ -75,27 +82,28 @@ function fmtTok(n) {
 }
 function fmtUsd(n) {
   n = n || 0;
-  if (n >= 1000) return '$' + Math.round(n).toLocaleString('en-US');
+  if (n >= 1000) return '$' + I18N.fmtNumber(Math.round(n));
   if (n >= 100) return '$' + n.toFixed(0);
   if (n >= 0.01) return '$' + n.toFixed(2);
   return n > 0 ? '$' + n.toFixed(3) : '$0';
 }
 function fmtDur(ms) {
   if (ms == null) return '';
-  if (ms < 1000) return Math.round(ms) + 'ms';
+  if (ms < 1000) return Math.round(ms) + t('app.unit.ms');
   const s = Math.round(ms / 1000);
-  if (s < 60) return s + 's';
+  if (s < 60) return s + t('app.unit.s');
   const m = Math.floor(s / 60);
-  if (m < 60) return m + 'm' + String(s % 60).padStart(2, '0');
+  if (m < 60) return m + t('app.unit.m') + String(s % 60).padStart(2, '0');
   const h = Math.floor(m / 60);
-  return h + 'h' + String(m % 60).padStart(2, '0');
+  return h + t('app.unit.h') + String(m % 60).padStart(2, '0');
 }
 function clock(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
   return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(x).padStart(2, '0');
 }
-const ago = (t) => (t ? fmtDur(Math.max(0, Date.now() - t)) : '');
+const ago = (at) => (at ? fmtDur(Math.max(0, Date.now() - at)) : '');
+const agoText = (at) => t('app.ago', { dur: ago(at) });
 const hhmmss = (t) => new Date(t).toTimeString().slice(0, 8);
 const ctxColor = (p) => (p < 0.5 ? '#f88008' : p < 0.8 ? '#ffd23f' : '#ff4d4d');
 const ctxCss = (p) => (p < 0.5 ? 'var(--accent)' : p < 0.8 ? 'var(--amber)' : 'var(--red)');
@@ -289,6 +297,11 @@ const Streamer = (() => {
   function set(v) {
     on = !!v;
     document.documentElement.classList.toggle('streamer', on);
+    try {
+      const box = ['☐  ', '☐  ', '☑  ', '☐  '].map((m, i) => m + t(`app.streamer.todo.${i + 1}`).replace(/["\\]/g, '')).join('\\A');
+      document.documentElement.style.setProperty('--streamer-todo-title', `"${t('app.streamer.todo.title')}"`);
+      document.documentElement.style.setProperty('--streamer-todo', `"${box}"`);
+    } catch {}
   }
   return {
     get on() {
@@ -498,8 +511,8 @@ const Party = (() => {
     if (!here(s) || s.status !== 'busy') return;
     s.waitingFor = pickFor(s.cast, 'wait');
     s.pending = [];
-    status(s, 'waiting', `⚠ needs you · ${s.waitingFor}`, 'err');
-    later(rand(3, 8) * 1000, () => here(s) && s.status === 'waiting' && status(s, 'busy', '▶ unblocked · working again'));
+    status(s, 'waiting', t('app.log.needs', { what: waitShown(s.waitingFor) }), 'err');
+    later(rand(3, 8) * 1000, () => here(s) && s.status === 'waiting' && status(s, 'busy', t('app.log.unblocked')));
   }
   function finish(s) {
     if (!here(s) || s.status === 'ended') return;
@@ -507,14 +520,14 @@ const Party = (() => {
     s.turnMs = Date.now() - s.turnAt;
     s.pending = [];
     say({ k: 'say', t: Date.now(), s: s.id, l: pickFor(s.cast, 'reply'), fake: true });
-    status(s, 'idle', '◆ turn finished · your move');
+    status(s, 'idle', t('app.log.finished'));
     if (s.until && Date.now() > s.until) later(rand(3, 6) * 1000, () => leave(s));
     else later((DEMO ? rand(1.5, 3) : s.crew ? rand(3, 7) : rand(4, 11)) * 1000, () => turn(s));
   }
   // Done: ended for a moment (its card last, its planet dim), then gone (blown up), a new one coming meanwhile.
   function leave(s) {
     if (!here(s)) return;
-    status(s, 'ended', 'session ended');
+    status(s, 'ended', t('app.log.ended'));
     later(rand(2, 5) * 1000, () => arrive(s.cast));
     later(rand(5, 9) * 1000, () => here(s) && sessions.delete(s.id));
   }
@@ -531,7 +544,7 @@ const Party = (() => {
     sessions.set(s.id, s);
     NAMES.set(s.id, s.name);
     x.made++;
-    logLine({ k: 'state', t: Date.now(), s: s.id, l: `● session online · ${s.cwd}`, fake: true }, true);
+    logLine({ k: 'state', t: Date.now(), s: s.id, l: t('app.log.online', { cwd: s.cwd }), fake: true }, true);
     for (let k = 0; k < s.lanes; k++) lane(s, null, s.lanes > 1);
     for (let k = 0; k < s.crew; k++) later(DEMO ? rand(300, 2500) : rand(300, 6000), () => spawn(s));
     turn(s);
@@ -764,7 +777,7 @@ function setPowerSave(s) {
   b.hidden = false;
   b.classList.toggle('on', s.on);
   b.setAttribute('aria-checked', String(s.on));
-  setText(b.querySelector('em'), s.automatic ? (s.lowPower ? `auto · ${saverName(s).toLowerCase()}` : `auto · ${s.battery}%`) : '');
+  setText(b.querySelector('em'), s.automatic ? (s.lowPower ? t('app.power.auto.saver', { saver: saverName(s).toLowerCase() }) : t('app.power.auto.battery', { n: s.battery })) : '');
   if ($('pwr-tip').classList.contains('show')) powerTip();
   window.Cloud?.renderPower?.();
 }
@@ -774,17 +787,17 @@ function powerTip() {
   if (!s || !Q) return;
   const full = Math.min(Q.front.dpr, devicePixelRatio || 1), saved = Math.min(Q.saver.dpr, full);
   const row = (what, off, on) => `<div class="r"><span>${what}</span>${off} → <b>${on}</b></div>`;
-  const why = s.automatic ? (s.lowPower ? `on by itself · ${saverName(s)}` : `on by itself · battery ${s.battery}%`) : '';
+  const why = s.automatic ? (s.lowPower ? t('app.power.why.saver', { saver: saverName(s) }) : t('app.power.why.battery', { n: s.battery })) : '';
   setHTML(
     $('pwr-tip'),
-    `<div class="h">power save · ${s.on ? 'on' : 'off'}${why ? ` <i>${why}</i>` : ''}</div>` +
-      '<div class="d">on, the map in front draws:</div>' +
-      row('frame rate', `${Q.front.fps} fps`, `${Q.saver.fps} fps`) +
-      (saved < full ? row('resolution', `${full}×`, `${saved}× · ${Math.round(100 * (1 - (saved / full) ** 2))}% fewer pixels`) : '') +
-      row('camera tour', 'when you\'re away', 'never') +
-      `<div class="d gap">the same either way: ${Q.behind.fps} fps at ${Q.behind.dpr}× behind another window, ${Q.front.fps} fps while you drag or the camera flies, nothing drawn while the dashboard is hidden</div>` +
-      `<div class="d">${s.auto ? `on by itself below ${s.threshold}% on battery and in ${saverName(s)}` : 'never on by itself'} · Settings · General</div>` +
-      `<div class="d">click to turn it ${s.on ? 'off' : 'on'}</div>`,
+    `<div class="h">${esc(t('app.power.head', { state: s.on ? t('app.power.on') : t('app.power.off') }))}${why ? ` <i>${esc(why)}</i>` : ''}</div>` +
+      `<div class="d">${esc(t('app.power.intro'))}</div>` +
+      row(esc(t('app.power.fps')), t('app.power.fpsVal', { n: Q.front.fps }), t('app.power.fpsVal', { n: Q.saver.fps })) +
+      (saved < full ? row(esc(t('app.power.res')), `${full}×`, t('app.power.resVal', { saved, pct: Math.round(100 * (1 - (saved / full) ** 2)) })) : '') +
+      row(esc(t('app.power.tour')), esc(t('app.power.tour.away')), t('app.power.tour.never')) +
+      `<div class="d gap">${esc(t('app.power.same', { bfps: Q.behind.fps, bdpr: Q.behind.dpr, ffps: Q.front.fps }))}</div>` +
+      `<div class="d">${esc(s.auto ? t('app.power.auto.on', { n: s.threshold, saver: saverName(s) }) : t('app.power.auto.off'))} · ${esc(t('app.power.settings'))}</div>` +
+      `<div class="d">${esc(s.on ? t('app.power.clickOff') : t('app.power.clickOn'))}</div>`,
   );
 }
 $('pwr').addEventListener('click', () => native({ type: 'powerSave', on: !window.__powerSave?.on }));
@@ -839,27 +852,27 @@ function transitions(next) {
     const prev = lastStatus.get(s.id);
     const prevPrompts = lastPrompts.get(s.id);
     if (prev === undefined) {
-      logState(s, `● session online · ${s.cwd}`, 'state');
+      logState(s, t('app.log.online', { cwd: s.cwd }), 'state');
     } else if (prev !== s.status) {
       map('status', s.id, s.status, prev);
       if (s.status === 'waiting') {
         flashEdge();
         ping('waiting');
         Hooks.pulse('session-status', { value: s.status, sid: s.id });
-        logState(s, `⚠ needs you · ${s.waitingFor || 'waiting'}`, 'err');
+        logState(s, t('app.log.needs', { what: waitShown(s.waitingFor) || t('app.log.needs.default') }), 'err');
       } else if (s.status === 'idle') {
         if (prev === 'busy' || prev === 'waiting') ping('done');
         Hooks.pulse('session-status', { value: s.status, sid: s.id });
-        logState(s, '◆ turn finished · your move', 'state');
+        logState(s, t('app.log.finished'), 'state');
       } else if (s.status === 'ended') {
-        logState(s, 'session ended', 'state');
+        logState(s, t('app.log.ended'), 'state');
       } else if (s.status === 'busy' && prev === 'waiting') {
-        logState(s, '▶ unblocked · working again', 'state');
+        logState(s, t('app.log.unblocked'), 'state');
       }
     } else if (s.status === 'idle' && prevPrompts !== undefined && (s.prompts || 0) > prevPrompts) {
       // A fast turn that started and finished between two state snapshots still announces its completion.
       ping('done');
-      logState(s, '◆ turn finished · your move', 'state');
+      logState(s, t('app.log.finished'), 'state');
     }
     lastStatus.set(s.id, s.status);
     lastPrompts.set(s.id, s.prompts || 0);
@@ -868,7 +881,7 @@ function transitions(next) {
   const here = new Set(next.sessions.map((s) => s.id));
   for (const [id, prev] of lastStatus) {
     if (here.has(id)) continue;
-    if (prev !== 'ended') logState({ id }, 'session ended', 'state');
+    if (prev !== 'ended') logState({ id }, t('app.log.ended'), 'state');
     lastStatus.delete(id);
     lastPrompts.delete(id);
   }
@@ -949,7 +962,7 @@ function ping(kind) {
 }
 // The switch is a speaker (index.html): its tooltip and its name to a screen reader say which way it is set.
 function paintSound() {
-  const b = $('sound'), label = soundOn ? 'Sound on' : 'Sound off';
+  const b = $('sound'), label = soundOn ? t('app.sound.on') : t('app.sound.off');
   b.title = label;
   b.setAttribute('aria-label', label);
   b.classList.toggle('on', soundOn);
@@ -1128,7 +1141,7 @@ function lineParts(ev) {
   if (ev.k === 'tool') return [CAT[ev.c]?.label || ev.c, CAT[ev.c]?.css || 'var(--lavender)', toolText(ev)];
   let [cat, col] = LOG_CAT[ev.k] || ['·', 'var(--lavender)'];
   // Another AI tool's answer (Codex's, Antigravity's: their sessions are "ai:…") is its own, not Claude's.
-  if (ev.k === 'say' && String(ev.s || '').startsWith('ai:')) cat = 'reply';
+  if (ev.k === 'say' && String(ev.s || '').startsWith('ai:')) cat = t('app.log.reply');
   return [cat, col, ev.k === 'prompt' ? `› ${ev.l}` : ev.l];
 }
 // A line written again from its event (streamer mode on or off).
@@ -1236,25 +1249,25 @@ function renderAll() {
   map('state', STATE);
   const T = STATE.totals;
   const lc = clearedOf('p-log');
-  setText($('m-log'), lc ? `live tool stream · ${since(lc)}` : 'live tool stream');
-  setText($('m-map'), `${T.live} live · ${T.runningAgents} agents running · ${T.sessionsToday} sessions today`);
+  setText($('m-log'), lc ? t('app.log.m.liveSince', { since: since(lc) }) : t('app.log.m.live'));
+  setText($('m-map'), t('app.map.meta', { live: T.live, agents: T.runningAgents, sessions: T.sessionsToday }));
 }
 
 function renderTop() {
   const T = STATE.totals;
   setNum('k-sessions', T.live, (v) => String(Math.round(v)));
-  setText($('k-sessions-sub'), `${T.sessionsToday} today`);
+  setText($('k-sessions-sub'), t('app.kpi.today', { n: T.sessionsToday }));
   setNum('k-agents', T.runningAgents, (v) => String(Math.round(v)));
-  setText($('k-agents-sub'), `${T.agentsToday} today`);
+  setText($('k-agents-sub'), t('app.kpi.today', { n: T.agentsToday }));
   setNum('k-tpm', T.toolsPerMin, (v) => v.toFixed(1));
   setNum('k-tokm', T.tokPerMin, fmtTok);
   setNum('k-cost', T.cost, fmtUsd);
-  setText($('k-burn'), `${fmtUsd(T.costPerHour)}/h burn`);
-  setNum('k-cache', T.cacheHit * 100, (v) => v.toFixed(1) + '%');
-  setText($('k-saved'), `saved ${fmtUsd(T.saved)}`);
+  setText($('k-burn'), t('app.kpi.burn', { usd: fmtUsd(T.costPerHour) }));
+  setNum('k-cache', T.cacheHit * 100, (v) => I18N.fmtNumber(v / 100, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }));
+  setText($('k-saved'), t('app.kpi.saved', { usd: fmtUsd(T.saved) }));
   setNum('k-web', T.web, (v) => String(Math.round(v)));
-  setNum('k-ok', T.okRate * 100, (v) => v.toFixed(1) + '%');
-  setText($('k-err'), `${T.errors} failed`);
+  setNum('k-ok', T.okRate * 100, (v) => I18N.fmtNumber(v / 100, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }));
+  setText($('k-err'), t('app.kpi.failed', { n: T.errors }));
   renderLimits();
 }
 
@@ -1264,7 +1277,7 @@ function renderTop() {
 // tool reports them; Antigravity a column per group of models it draws on (agy argon, agy claude…). The same whichever
 // chat is in front. A window a column doesn't have (Argon's 5 hours) or no number yet draws no bar: an empty bar reads as
 // used up.
-const LIMIT_ROWS = [['fiveHour', '5h', '5-hour'], ['week', 'week', 'weekly']];
+const LIMIT_ROWS = [['fiveHour', t('app.limit.5h.short'), t('app.limit.5h.long')], ['week', t('app.limit.week.short'), t('app.limit.week.long')]];
 // The engine's list. The Windows app's engine still sends Claude's limits apart and Codex's on its chats.
 function limitsByAI() {
   if (!STATE) return [];
@@ -1287,7 +1300,7 @@ const limitClass = (left) => (left === null ? 'na' : left >= 50 ? 'ok' : left >=
 function resetAt(at, full) {
   if (!at) return '';
   if (at - Date.now() < 20 * 3600_000) return new Date(at).toTimeString().slice(0, 5);
-  return new Date(at).toLocaleString('en-GB', full ? { weekday: 'short', hour: '2-digit', minute: '2-digit' } : { weekday: 'short' }).toLowerCase();
+  return I18N.fmtDate(new Date(at), full ? { weekday: 'short', hour: '2-digit', minute: '2-digit' } : { weekday: 'short' }).toLocaleLowerCase(I18N.locale);
 }
 let limitMinute = 0;
 function renderLimits() {
@@ -1306,21 +1319,21 @@ function renderLimits() {
     const cc = isClaude ? ` lim-claude${gap ? ' gap-after' : ''}` : '';
     const wins = LIMIT_ROWS.map(([key, , long]) => ({ w: a[key], left: limitLeft(a[key]), long: (a.labels && a.labels[key]) || long, none: !!a.windows && !a.windows.includes(key) }));
     // A monthly one (Cursor's billing cycle) says its reset as a date, not a weekday.
-    const reset = (w, full) => (a.monthly ? new Date(w.resetsAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }).toLowerCase() : resetAt(w.resetsAt, full));
+    const reset = (w, full) => (a.monthly ? I18N.fmtDate(new Date(w.resetsAt), { day: 'numeric', month: 'short' }).toLocaleLowerCase(I18N.locale) : resetAt(w.resetsAt, full));
     const tip = [
       `${a.tool}${a.group ? ` · ${a.group}` : ''}`,
       ...wins.map(({ w, left, long, none }) =>
-        none ? `no ${long} limit` : !w ? `${long}: no data yet` : left === null ? `${long}: waiting for ${a.tool} to report again` : `${long}: ${Math.round(left)}% left, fills again ${reset(w, true)}`,
+        none ? t('app.limit.none', { long }) : !w ? t('app.limit.nodata', { long }) : left === null ? t('app.limit.waiting', { long, tool: a.tool }) : t('app.limit.left', { long, pct: Math.round(left), when: reset(w, true) }),
       ),
     ];
-    if (a.at) tip.push(`as of ${hhmmss(a.at).slice(0, 5)}`);
+    if (a.at) tip.push(t('app.limit.asOf', { time: hhmmss(a.at).slice(0, 5) }));
     const title = esc(tip.join('\n'));
     html +=
-      (isClaude ? window.ClaudeAcct.nameCell(a, tip.join('\n'), gap) : `<span class="lim-n" title="${title}">${esc(a.name)}${a.monthly ? ' · mo' : ''}</span>`) +
+      (isClaude ? window.ClaudeAcct.nameCell(a, tip.join('\n'), gap) : `<span class="lim-n" title="${title}">${esc(a.name)}${a.monthly ? esc(t('app.limit.monthly')) : ''}</span>`) +
       wins
         .map(
           ({ w, left }) =>
-            `<span class="lim-c ${limitClass(left)}${cc}" title="${title}">${left === null ? '<i></i>' : `<i class="lim-b"><i style="width:${left}%"></i></i>`}<b>${left === null ? '—' : Math.round(left) + '%'}</b>${left !== null && left < 50 && w.resetsAt ? `<small>↻${reset(w)}</small>` : ''}</span>`,
+            `<span class="lim-c ${limitClass(left)}${cc}" title="${title}">${left === null ? '<i></i>' : `<i class="lim-b"><i style="width:${left}%"></i></i>`}<b>${left === null ? '—' : I18N.fmtNumber((Math.round(left)) / 100, { style: 'percent' })}</b>${left !== null && left < 50 && w.resetsAt ? `<small>↻${reset(w)}</small>` : ''}</span>`,
         )
         .join('');
   }
@@ -1329,12 +1342,12 @@ function renderLimits() {
 }
 
 function actionHTML(s) {
-  if (s.status === 'waiting') return `<span class="red">⚠ ${esc(s.waitingFor || 'waiting for you')}</span>`;
+  if (s.status === 'waiting') return `<span class="red">⚠ ${esc(waitShown(s.waitingFor) || t('app.act.waiting'))}</span>`;
   const p = s.pending[0] || s.agents.find((a) => a.pending.length)?.pending[0];
   if (p) return `<span style="color:${CAT[p.c]?.css}">▸ ${esc(p.n)}</span> ${esc(p.l)} <i class="dim">${fmtDur(Date.now() - p.t)}</i>`;
-  if (s.status === 'busy') return `<span class="teal">◌ thinking…</span>${s.last ? ` <i class="dim">last ${esc(s.last.n)} ${esc(clipT(s.last.l, 36))}</i>` : ''}`;
-  if (s.status === 'idle') return `<span class="amber">◆ finished · your turn</span>${s.turnMs ? ` <i class="dim">last turn ${fmtDur(s.turnMs)}</i>` : ''}`;
-  return `<span class="dim">ended ${ago(s.lastTs)} ago</span>`;
+  if (s.status === 'busy') return `<span class="teal">${esc(t('app.act.thinking'))}</span>${s.last ? ` <i class="dim">${esc(t('app.act.last', { n: s.last.n, what: clipT(s.last.l, 36) }))}</i>` : ''}`;
+  if (s.status === 'idle') return `<span class="amber">${esc(t('app.act.finished'))}</span>${s.turnMs ? ` <i class="dim">${esc(t('app.act.lastTurn', { dur: fmtDur(s.turnMs) }))}</i>` : ''}`;
+  return `<span class="dim">${esc(t('app.act.ended', { ago: agoText(s.lastTs) }))}</span>`;
 }
 
 // Cards folded to one line with their yellow button, by session id, kept across reloads.
@@ -1362,7 +1375,7 @@ function askBox({ title, text, ok }) {
   return new Promise((resolve) => {
     const root = document.createElement('div');
     root.className = 'askbox';
-    root.innerHTML = `<div class="ab"><b>${esc(title)}</b><p>${esc(text)}</p><div class="btns"><button type="button" class="cancel">Cancel</button><button type="button" class="ok">${esc(ok)}</button></div></div>`;
+    root.innerHTML = `<div class="ab"><b>${esc(title)}</b><p>${esc(text)}</p><div class="btns"><button type="button" class="cancel">${esc(t('common.cancel'))}</button><button type="button" class="ok">${esc(ok)}</button></div></div>`;
     const key = (e) => {
       if (e.key !== 'Escape' && e.key !== 'Enter') return;
       e.preventDefault();
@@ -1394,13 +1407,13 @@ async function endSession(id) {
   if (s.status !== 'ended') {
     const winOpen = !!(window.__winOpen && window.__winOpen[s.id]);
     const where = s.host === 'term' && !winOpen
-      ? `Claude stops in the terminal it runs in${s.tty ? ` (${String(s.tty).replace('/dev/', '')})` : ''}.`
-      : 'Claude stops and its window closes.';
-    const busy = s.status === 'busy' ? " It's working right now." : s.status === 'waiting' ? ' It is waiting for you.' : '';
+      ? t('app.end.where.term', { tty: s.tty ? ` (${String(s.tty).replace('/dev/', '')})` : '' })
+      : t('app.end.where.win');
+    const busy = s.status === 'busy' ? t('app.end.busy') : s.status === 'waiting' ? t('app.end.waiting') : '';
     const yes = await askBox({
-      title: `End “${clipT(s.title || s.name, 60)}”?`,
-      text: `${where}${busy} The conversation stays saved and you can resume it later.`,
-      ok: 'End Session',
+      title: t('app.end.title', { name: clipT(s.title || s.name, 60) }),
+      text: t('app.end.text', { where, busy }),
+      ok: t('app.end.ok'),
     });
     if (!yes) return;
   }
@@ -1414,8 +1427,8 @@ function createCard() {
   el.__born = Date.now();
   el.innerHTML = `<div class="ch"><span class="lights"><i class="l-close"></i><i class="l-min"></i></span><b class="nm"></b><span class="kind"></span><span class="pill"></span></div>
 <div class="title"></div><div class="path"></div><div class="act"></div>
-<div class="ctx"><span>ctx</span><div class="bar"><i></i></div><span class="cv"></span></div>
-<div class="kv"><span class="md"></span><span>tools <b class="tl"></b></span><span>web <b class="wb"></b></span><span>err <b class="er"></b></span><span class="mem" hidden>mem <b class="mm"></b></span><span class="cost"></span></div>
+<div class="ctx"><span>${esc(t('app.card.ctx'))}</span><div class="bar"><i></i></div><span class="cv"></span></div>
+<div class="kv"><span class="md"></span><span>${esc(t('app.card.tools'))} <b class="tl"></b></span><span>${esc(t('app.card.web'))} <b class="wb"></b></span><span>${esc(t('app.card.err'))} <b class="er"></b></span><span class="mem" hidden>${esc(t('app.card.mem'))} <b class="mm"></b></span><span class="cost"></span></div>
 <svg class="spark" viewBox="0 0 120 20" preserveAspectRatio="none"></svg><div class="ag"></div><div class="flags"></div>`;
   el.addEventListener('click', () => focusSession(el.dataset.key));
   el.querySelector('.l-close').addEventListener('click', (e) => {
@@ -1431,7 +1444,7 @@ function createCard() {
 function pathHTML(s) {
   const wt = s.wt;
   if (!wt) return `<span class="p"><bdi>${esc(s.cwd + (s.branch ? `  ⎇ ${s.branch}` : ''))}</bdi></span>`;
-  return `<span class="p"><bdi>${esc(wt.main + (wt.sub ? '/' + wt.sub : ''))}</bdi></span><span class="wtchip">⎇ <span class="k">worktree ·</span> ${esc(wt.branch)}</span>`;
+  return `<span class="p"><bdi>${esc(wt.main + (wt.sub ? '/' + wt.sub : ''))}</bdi></span><span class="wtchip">⎇ <span class="k">${esc(t('app.card.worktree'))}</span> ${esc(wt.branch)}</span>`;
 }
 function updateCard(el, s) {
   const q = (sel) => el.querySelector(sel);
@@ -1440,12 +1453,12 @@ function updateCard(el, s) {
   // Folded: one line, the name Claude gave it and its status.
   const folded = collapsed.has(s.id);
   el.classList.toggle('collapsed', folded);
-  q('.l-close').title = s.status === 'ended' ? 'Remove from the list' : 'End session';
-  q('.l-min').title = folded ? 'Expand' : 'Collapse';
+  q('.l-close').title = s.status === 'ended' ? t('app.card.removeTitle') : t('app.card.endTitle');
+  q('.l-min').title = folded ? t('app.card.expand') : t('app.card.collapse');
   setText(q('.nm'), s.name);
   const winOpen = !!(window.__winOpen && window.__winOpen[s.id]);
   el.classList.toggle('winopen', winOpen);
-  const host = winOpen ? 'window' : s.host === 'app' ? 'in app' : s.host === 'term' ? `ext ${String(s.tty || 'terminal').replace('/dev/', '')}` : '';
+  const host = winOpen ? t('app.card.window') : s.host === 'app' ? t('app.card.inApp') : s.host === 'term' ? t('app.card.ext', { tty: String(s.tty || t('chats.term.label')).replace('/dev/', '') }) : '';
   setText(q('.kind'), [s.kind && s.kind !== 'interactive' ? s.kind : '', host].filter(Boolean).join(' · '));
   const pill = q('.pill');
   pill.className = `pill ${s.status}`;
@@ -1476,12 +1489,12 @@ function updateCard(el, s) {
   }
   setText(q('.cost'), s.tool && s.tool !== 'Claude Code' ? '' : fmtUsd(s.cost)); // the others have no price list
   setHTML(q('.spark'), sparkBars(s.spark, col));
-  setText(q('.ag'), s.agents.length ? `⤷ ${s.agentsRunning} running · ${s.agents.length} subagents (15 min)` : '');
+  setText(q('.ag'), s.agents.length ? t('app.card.agents', { running: s.agentsRunning, count: s.agents.length }) : '');
   const clash = CLASH.get(s.id);
   setHTML(
     q('.flags'),
     s.flags.map((f) => `<span class="flag">${esc(f)}</span>`).join('') +
-      (clash ? `<span class="flag clash" title="${esc(`Another chat is writing the same file: ${clash.join(' · ')}`)}">⚠ same file</span>` : ''),
+      (clash ? `<span class="flag clash" title="${esc(t('app.card.sameFile.tip', { list: clash.join(' · ') }))}">${esc(t('app.card.sameFile'))}</span>` : ''),
   );
 }
 // Files two chats wrote in the last 20 minutes (the engine's `collision`; a chat and its own subagents are one chat), by
@@ -1499,7 +1512,7 @@ function clashes() {
     for (const s of sids) {
       const others = sids.filter((x) => x !== s).map(sessName);
       if (!m.has(s)) m.set(s, []);
-      m.get(s).push(`${f.short} (also ${others.join(', ')})`);
+      m.get(s).push(t('app.card.also', { file: f.short, others: others.join(', ') }));
     }
   }
   return m;
@@ -1593,7 +1606,7 @@ function setCleared(id, on) {
   if (id === 'p-log') for (const el of $('log').children) el.classList.toggle('gone', on);
   renderAll();
 }
-const since = (c) => `since ${hhmmss(c.t).slice(0, 5)}`;
+const since = (c) => t('app.since', { time: hhmmss(c.t).slice(0, 5) });
 // The minute buckets (oldest first, the last one this minute's) up to the clearing minute go blank.
 function sparkSince(spark, c) {
   if (!c) return spark;
@@ -1613,10 +1626,10 @@ function panelMenu(e) {
   const can = CLEARABLE.includes(p.id) && STATE;
   const naiOk = p.id === 'p-notes' && window.Notes?.openAi && window.webkit?.messageHandlers?.notesai;
   menu.innerHTML =
-    (naiOk ? `<button type="button" data-ctx="notesai">\u2726 notes and AI\u2026</button>${window.PanelLayout?.hide ? '<hr>' : ''}` : '') +
-    (can ? `<button type="button" data-ctx="clear">⌫ clear this panel</button>` : '') +
-    (can && clearedOf(p.id) ? `<button type="button" data-ctx="restore">↺ show what was cleared</button>` : '') +
-    (window.PanelLayout?.hide ? `${can ? '<hr>' : ''}<button type="button" data-ctx="hide">– hide this panel</button>` : '');
+    (naiOk ? `<button type="button" data-ctx="notesai">${esc(t('app.menu.notesAi'))}</button>${window.PanelLayout?.hide ? '<hr>' : ''}` : '') +
+    (can ? `<button type="button" data-ctx="clear">${esc(t('app.menu.clear'))}</button>` : '') +
+    (can && clearedOf(p.id) ? `<button type="button" data-ctx="restore">${esc(t('app.menu.restore'))}</button>` : '') +
+    (window.PanelLayout?.hide ? `${can ? '<hr>' : ''}<button type="button" data-ctx="hide">${esc(t('app.menu.hide'))}</button>` : '');
   document.body.appendChild(menu);
   menu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`;
   menu.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`;
@@ -1646,8 +1659,8 @@ function renderResearch() {
   const box = $('research');
   const c = clearedOf('p-research');
   const items = c ? STATE.research.filter((r) => r.t >= c.t) : STATE.research;
-  setText($('m-research'), c ? `${Math.max(0, STATE.totals.web - c.web)} web calls ${since(c)}` : `${STATE.totals.web} web calls today`);
-  if (!items.length) return placeholder(box, c ? `cleared · no web search or fetch ${since(c)}` : 'no web search or fetch yet today');
+  setText($('m-research'), c ? t('app.research.webCalls', { n: Math.max(0, STATE.totals.web - c.web), since: since(c) }) : t('app.research.webCallsToday', { n: STATE.totals.web }));
+  if (!items.length) return placeholder(box, esc(c ? t('app.research.cleared', { since: since(c) }) : t('app.research.empty')));
   keyed(
     box,
     items,
@@ -1663,13 +1676,13 @@ function renderResearch() {
       el.__sid = r.s;
       const k = el.querySelector('.k');
       k.className = 'k ' + r.kind;
-      setText(k, r.kind === 'search' ? 'SRCH' : 'FTCH');
+      setText(k, r.kind === 'search' ? t('app.research.search') : t('app.research.fetch'));
       setText(el.querySelector('.q'), r.kind === 'search' ? `“${r.l}”` : r.l);
       const bits = [sessName(r.s) + (r.a ? ' ⤷' : '')];
       if (r.hosts?.length) bits.push('→ ' + r.hosts.join(', '));
       if (r.m) bits.push(r.m);
       if (r.d != null) bits.push(fmtDur(r.d));
-      bits.push(ago(r.t) + ' ago');
+      bits.push(agoText(r.t));
       setHTML(el.querySelector('.m'), `<i class="dot" style="background:${sessCss(r.s)}"></i>${esc(bits.join(' · '))}`);
       // A call whose result never shows up (interrupted turn) must not blink forever.
       el.classList.toggle('pending', r.ok === null && Date.now() - r.t < 120_000);
@@ -1695,8 +1708,8 @@ function renderFiles() {
   const collisions = items.filter((f) => f.collision).length;
   // A collision stays marked on the panel's strip, not only in its line (a ⚠ blinked three times and was gone).
   $('p-files').classList.toggle('clash', collisions > 0);
-  setText($('m-files'), collisions ? `⚠ ${collisions} file edited by 2+ agents` : c ? `${items.length} touched ${since(c)}` : `${items.length} most-touched today`);
-  if (!items.length) return placeholder(box, c ? `cleared · no file reads or edits ${since(c)}` : 'no file reads or edits yet today');
+  setText($('m-files'), collisions ? t('app.files.clash', { count: collisions }) : c ? t('app.files.touched', { n: items.length, since: since(c) }) : t('app.files.mostToday', { n: items.length }));
+  if (!items.length) return placeholder(box, esc(c ? t('app.files.cleared', { since: since(c) }) : t('app.files.empty')));
   const max = Math.max(1, ...items.map((f) => f.r + f.w));
   keyed(
     box,
@@ -1724,11 +1737,11 @@ function renderMix() {
   const cl = clearedOf('p-mix');
   const by = Object.fromEntries(CATS.map((c) => [c, Math.max(0, (STATE.byCat[c] || 0) - (cl?.cats[c] || 0))]));
   const total = CATS.reduce((a, c) => a + by[c], 0);
-  setText($('m-mix'), cl ? `${Math.max(0, STATE.totals.tools - cl.tools)} calls ${since(cl)} · 30 min trend` : `${STATE.totals.tools} calls today · 30 min trend`);
+  setText($('m-mix'), cl ? t('app.mix.cleared', { n: Math.max(0, STATE.totals.tools - cl.tools), since: since(cl) }) : t('app.mix.today', { n: STATE.totals.tools }));
   setHTML(
     $('mix'),
     `<div class="mixbar">${CATS.map((c) => `<i style="width:${total ? ((by[c] / total) * 100).toFixed(2) : 0}%;background:${CAT[c].css}"></i>`).join('')}</div>` +
-      `<div class="mixlegend">${CATS.map((c) => `<span><i style="background:${CAT[c].css}"></i>${CAT[c].label} <b>${by[c]}</b></span>`).join('')}</div>` +
+      `<div class="mixlegend">${CATS.map((c) => `<span><i style="background:${CAT[c].css}"></i>${esc(CAT[c].label)} <b>${by[c]}</b></span>`).join('')}</div>` +
       `<svg class="chart" viewBox="0 0 300 34" preserveAspectRatio="none">${areaChart(sparkSince(STATE.toolSpark, cl), 'var(--accent)', 300, 34)}</svg>`,
   );
 }
@@ -1739,9 +1752,9 @@ function renderWorkers() {
   for (const s of STATE.sessions) for (const a of s.agents) if (!c || a.lastTs >= c.t) list.push({ ...a, sname: s.name });
   list.sort((a, b) => b.running - a.running || b.lastTs - a.lastTs);
   const running = list.filter((a) => a.running).length;
-  setText($('m-workers'), list.length ? `${running} running · ${list.length} ${c ? since(c) : 'in last 15 min'}` : 'subagents & forks');
+  setText($('m-workers'), list.length ? t('app.workers.meta', { running, count: list.length, range: c ? since(c) : t('app.workers.range.15') }) : t('app.workers.default'));
   const box = $('workers');
-  if (!list.length) return placeholder(box, c ? `cleared · no subagents ${since(c)}` : 'no subagents in the last 15 min');
+  if (!list.length) return placeholder(box, esc(c ? t('app.workers.cleared', { since: since(c) }) : t('app.workers.empty')));
   keyed(
     box,
     list.slice(0, 12),
@@ -1758,11 +1771,11 @@ function renderWorkers() {
       el.classList.toggle('done', !a.running);
       setText(el.querySelector('b'), a.desc);
       setText(el.querySelector('.ty'), [a.type, a.sname].filter(Boolean).join(' · '));
-      setText(el.querySelector('.tm'), a.running ? clock(Date.now() - a.firstTs) : `✓ ${ago(a.lastTs)} ago`);
+      setText(el.querySelector('.tm'), a.running ? clock(Date.now() - a.firstTs) : `✓ ${agoText(a.lastTs)}`);
       const p = a.pending[0] || a.last;
       setHTML(
         el.querySelector('.l2'),
-        `${p ? `<span style="color:${CAT[p.c]?.css}">▸ ${esc(p.n)}</span> ${esc(clipT(p.l, 50))} · ` : ''}${a.tools} tools · ${fmtUsd(a.cost)}${a.errors ? ` · <span class="red">${a.errors} err</span>` : ''}`,
+        `${p ? `<span style="color:${CAT[p.c]?.css}">▸ ${esc(p.n)}</span> ${esc(clipT(p.l, 50))} · ` : ''}${esc(t('app.workers.l2', { tools: a.tools, cost: fmtUsd(a.cost) }))}${a.errors ? ` · <span class="red">${esc(t('app.workers.err', { n: a.errors }))}</span>` : ''}`,
       );
     },
   );
@@ -1772,8 +1785,8 @@ function renderWorkers() {
 // Today: the live figures. 7d, 30d, 12w, 12m: spend by project (a git repo, else the folder) from the app's ledger
 // (Ledger.swift), asked of the app when the tab changes and once a minute while it shows; its last bar is today, live.
 const SPEND_RANGES = ['today', '7d', '30d', '12w', '12m'];
-const SPEND_SPAN = { '7d': '7 days', '30d': '30 days', '12w': '12 weeks', '12m': '12 months' };
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const SPEND_SPAN = { '7d': t('app.spend.span.7d'), '30d': t('app.spend.span.30d'), '12w': t('app.spend.span.12w'), '12m': t('app.spend.span.12m') };
+const SPEND_UNIT = { day: 'app.unit.day', week: 'app.unit.week', month: 'app.unit.month' };
 let spendRange = 'today';
 try {
   const r = localStorage.getItem('spend.range');
@@ -1818,8 +1831,9 @@ function setSpendRange(r) {
 // "2026-11-05" in the panel's words: "5 Nov"; a month by its name ("Nov 2026" in full).
 function spendLabel(key, unit, full) {
   const [y, m, d] = String(key).split('-').map(Number);
-  if (unit === 'month') return full || m === 1 ? `${MONTHS[m - 1]} ${y}` : MONTHS[m - 1];
-  return `${d} ${MONTHS[m - 1]}`;
+  const at = new Date(Date.UTC(y, m - 1, d || 1));
+  if (unit === 'month') return I18N.fmtDate(at, full || m === 1 ? { month: 'short', year: 'numeric', timeZone: 'UTC' } : { month: 'short', timeZone: 'UTC' });
+  return I18N.fmtDate(at, { day: 'numeric', month: 'short', timeZone: 'UTC' });
 }
 
 // The AIs in spend.ledger's rows, in this order; Claude Code's limits and spend are the Claude account's.
@@ -1848,7 +1862,7 @@ function stackBars(d, w, h) {
       y -= bh;
       rects += `<rect x="${x}" y="${y.toFixed(2)}" width="${width}" height="${bh.toFixed(2)}" style="fill:${spendColor(p, j)}"/>`;
     });
-    const when = d.unit === 'week' ? `week of ${spendLabel(d.starts[i], 'day')}` : spendLabel(d.starts[i], d.unit, true);
+    const when = d.unit === 'week' ? t('app.spend.weekOf', { date: spendLabel(d.starts[i], 'day') }) : spendLabel(d.starts[i], d.unit, true);
     out += `<g><title>${esc(when)} · ${fmtUsd(d.totals[i])}</title><rect x="${x}" y="0" width="${width}" height="${h}" style="fill:transparent"/>${rects}</g>`;
   }
   return out;
@@ -1859,14 +1873,14 @@ function renderSpendHistory() {
   const c = clearedOf('p-spend');
   if (c) {
     setNum('spend-big', Math.max(0, STATE.totals.cost - c.cost), fmtUsd);
-    setText($('spend-sub'), `${since(c)} · history hidden while cleared`);
+    setText($('spend-sub'), t('app.spend.hidden', { since: since(c) }));
     for (const id of ['spend-chart', 'spend-rows', 'spend-models', 'spend-kv']) setHTML($(id), '');
     return;
   }
   askSpend(false);
   const d = Streamer.spend(spendHist);
   if (!d || !d.totals) {
-    setText($('spend-sub'), `last ${SPEND_SPAN[spendRange]} · loading…`);
+    setText($('spend-sub'), t('app.spend.loading', { span: SPEND_SPAN[spendRange] }));
     for (const id of ['spend-chart', 'spend-rows', 'spend-models', 'spend-kv']) setHTML($(id), '');
     return;
   }
@@ -1876,7 +1890,7 @@ function renderSpendHistory() {
   let first = 0;
   if (d.since) d.starts.forEach((s, i) => s <= d.since && (first = i));
   const bars = d.starts.length - first;
-  setText($('spend-sub'), `last ${SPEND_SPAN[spendRange]} · ${fmtUsd(d.total / Math.max(1, bars))}/${d.unit} avg · api-eq`);
+  setText($('spend-sub'), t('app.spend.sub.hist', { span: SPEND_SPAN[spendRange], avg: fmtUsd(d.total / Math.max(1, bars)), unit: t(SPEND_UNIT[d.unit] || 'app.unit.day') }));
   setHTML($('spend-chart'), stackBars(d, 300, 34));
   setHTML(
     $('spend-rows'),
@@ -1884,34 +1898,34 @@ function renderSpendHistory() {
       ? d.projects
           .map(
             (p, j) =>
-              `<div class="sr"><span title="${esc(p.path)}"><i class="sw" style="background:${spendColor(p, j)}"></i><b>${esc(p.label)}</b>${p.model ? ` · ${esc(p.model)}` : ''}</span><span>${Math.round(p.share * 100)}%</span><span class="c">${fmtUsd(p.cost)}</span></div>`,
+              `<div class="sr"><span title="${esc(p.path)}"><i class="sw" style="background:${spendColor(p, j)}"></i><b>${esc(p.label)}</b>${p.model ? ` · ${esc(p.model)}` : ''}</span><span>${I18N.fmtNumber((Math.round(p.share * 100)) / 100, { style: 'percent' })}</span><span class="c">${fmtUsd(p.cost)}</span></div>`,
           )
           .join('')
-      : `<div class="sr"><span>${d.reading ? 'reading your transcripts…' : 'no spend in this period'}</span></div>`,
+      : `<div class="sr"><span>${esc(d.reading ? t('app.spend.reading') : t('app.spend.none'))}</span></div>`,
   );
   // Every project's spend by model, in one line: the three costliest, the rest counted.
   const models = d.models || [];
   setHTML(
     $('spend-models'),
     models.length
-      ? '<span class="lbl">models</span>' +
+      ? `<span class="lbl">${esc(t('app.spend.models'))}</span>` +
           models
             .slice(0, 3)
             .map(
               (m) =>
-                `<span title="${m.calls} calls · ${fmtTok(m.out)} out"><b>${esc(m.model)}</b> ${m.cost > 0 ? `${fmtUsd(m.cost)} <i>${Math.round(m.share * 100)}%</i>` : 'no price'}</span>`,
+                `<span title="${esc(t('app.spend.modelTip', { calls: m.calls, out: fmtTok(m.out) }))}"><b>${esc(m.model)}</b> ${m.cost > 0 ? `${fmtUsd(m.cost)} <i>${I18N.fmtNumber((Math.round(m.share * 100)) / 100, { style: 'percent' })}</i>` : esc(t('app.spend.noPrice'))}</span>`,
             )
             .join('') +
-          (models.length > 3 ? `<span title="${esc(models.slice(3).map((m) => `${m.model} ${fmtUsd(m.cost)}`).join(' · '))}">+${models.length - 3} more</span>` : '')
+          (models.length > 3 ? `<span title="${esc(models.slice(3).map((m) => `${m.model} ${fmtUsd(m.cost)}`).join(' · '))}">${esc(t('app.spend.more', { n: models.length - 3 }))}</span>` : '')
       : '',
   );
   let top = 0;
   d.totals.forEach((v, i) => v > d.totals[top] && (top = i));
   const kv = [];
-  const busiest = (d.unit === 'week' ? 'week of ' : '') + spendLabel(d.starts[top], d.unit);
-  if (d.total > 0) kv.push(`<span>busiest <b>${esc(busiest)}</b> ${fmtUsd(d.totals[top])}</span>`);
-  if (d.since) kv.push(`<span>history from <b>${esc(spendLabel(d.since, 'day'))}</b></span>`);
-  if (d.reading) kv.push('<span>reading transcripts…</span>');
+  const busiest = d.unit === 'week' ? t('app.spend.weekOf', { date: spendLabel(d.starts[top], d.unit) }) : spendLabel(d.starts[top], d.unit);
+  if (d.total > 0) kv.push(`<span>${esc(t('app.spend.k.busiest'))} <b>${esc(busiest)}</b> ${fmtUsd(d.totals[top])}</span>`);
+  if (d.since) kv.push(`<span>${esc(t('app.spend.k.since'))} <b>${esc(spendLabel(d.since, 'day'))}</b></span>`);
+  if (d.reading) kv.push(`<span>${esc(t('app.spend.reading2'))}</span>`);
   setHTML($('spend-kv'), kv.join(''));
 }
 
@@ -1948,7 +1962,7 @@ function renderSpend() {
       .sort((a, b) => b.cost - a.cost);
   }
   setNum('spend-big', T.cost, fmtUsd);
-  setText($('spend-sub'), `${c ? since(c) : 'today'} · ${fmtTok(T.tok.out)} out · ${fmtTok(T.tok.cr)} cache read · ${fmtTok(T.tok.cw)} cache write`);
+  setText($('spend-sub'), t('app.spend.sub.today', { when: c ? since(c) : t('app.spend.today'), out: fmtTok(T.tok.out), cr: fmtTok(T.tok.cr), cw: fmtTok(T.tok.cw) }));
   setHTML($('spend-chart'), areaChart(spark, 'var(--amber)', 300, 34));
   // A row per AI, always in the same order; the Windows app's engine doesn't name the AI of a model yet.
   const byAI = new Map();
@@ -1968,7 +1982,7 @@ function renderSpend() {
       .sort((a, b) => rank(a.tool) - rank(b.tool) || a.tool.localeCompare(b.tool))
       .map(
         (a) =>
-          `<div class="sr"><span><b>${esc(aiName(a.tool))}</b> · ${a.calls} calls</span><span>${fmtTok(a.out)} out</span>${a.priced ? `<span class="c">${fmtUsd(a.cost)}</span>` : '<span class="c na" title="No price list for this AI">no price</span>'}</div>`,
+          `<div class="sr"><span><b>${esc(aiName(a.tool))}</b> · ${esc(t('app.spend.calls', { count: a.calls }))}</span><span>${esc(t('app.spend.out', { n: fmtTok(a.out) }))}</span>${a.priced ? `<span class="c">${fmtUsd(a.cost)}</span>` : `<span class="c na" title="${esc(t('app.spend.noPriceTip'))}">${esc(t('app.spend.noPrice'))}</span>`}</div>`,
       )
       .join(''),
   );
@@ -1976,17 +1990,17 @@ function renderSpend() {
   setHTML(
     $('spend-models'),
     models.length
-      ? '<span class="lbl">models</span>' +
+      ? `<span class="lbl">${esc(t('app.spend.models'))}</span>` +
           models
             .slice(0, 4)
-            .map((m) => `<span title="${m.calls} calls · ${fmtTok(m.tok.out)} out"><b>${esc(m.model)}</b> ${m.cost > 0 ? `${fmtUsd(m.cost)} <i>${Math.round((m.cost / total) * 100)}%</i>` : `${fmtTok(m.tok.out)} out`}</span>`)
+            .map((m) => `<span title="${esc(t('app.spend.modelTip', { calls: m.calls, out: fmtTok(m.tok.out) }))}"><b>${esc(m.model)}</b> ${m.cost > 0 ? `${fmtUsd(m.cost)} <i>${I18N.fmtNumber((Math.round((m.cost / total) * 100)) / 100, { style: 'percent' })}</i>` : esc(t('app.spend.out', { n: fmtTok(m.tok.out) }))}</span>`)
             .join('') +
-          (models.length > 4 ? `<span title="${esc(models.slice(4).map((m) => `${m.model} ${m.cost > 0 ? fmtUsd(m.cost) : fmtTok(m.tok.out) + ' out'}`).join(' · '))}">+${models.length - 4} more</span>` : '')
+          (models.length > 4 ? `<span title="${esc(models.slice(4).map((m) => `${m.model} ${m.cost > 0 ? fmtUsd(m.cost) : t('app.spend.out', { n: fmtTok(m.tok.out) })}`).join(' · '))}">${esc(t('app.spend.more', { n: models.length - 4 }))}</span>` : '')
       : '',
   );
   setHTML(
     $('spend-kv'),
-    `<span>cache saved <b class="g">${fmtUsd(T.saved)}</b></span><span>burn <b>${fmtUsd(T.costPerHour)}/h</b></span><span>subagents <b>${Math.round(T.agentShare * 100)}%</b></span><span>avg turn <b>${fmtDur(T.avgTurn)}</b></span>`,
+    `<span>${esc(t('app.spend.k.saved'))} <b class="g">${fmtUsd(T.saved)}</b></span><span>${esc(t('app.spend.k.burn'))} <b>${esc(t('app.perHour', { usd: fmtUsd(T.costPerHour) }))}</b></span><span>${esc(t('app.spend.k.sub'))} <b>${I18N.fmtNumber((Math.round(T.agentShare * 100)) / 100, { style: 'percent' })}</b></span><span>${esc(t('app.spend.k.avgTurn'))} <b>${fmtDur(T.avgTurn)}</b></span>`,
   );
 }
 
@@ -1994,7 +2008,7 @@ function renderSpend() {
 function renderTitle() {
   const nW = STATE.sessions.filter((s) => s.status === 'waiting').length;
   const n = nW + STATE.sessions.filter((s) => s.status === 'idle').length;
-  const title = nW ? `⚠ ${nW} needs you · Orbiterm` : n ? `◆ ${n} your turn · Orbiterm` : 'Orbiterm';
+  const title = nW ? t('app.title.need', { n: nW }) : n ? t('app.title.turn', { n }) : 'Orbiterm';
   if (document.title !== title) document.title = title;
 }
 function renderCall() {
@@ -2004,10 +2018,10 @@ function renderCall() {
   const nW = need.filter((s) => s.status === 'waiting').length;
   $('p-call').classList.toggle('hot', nW > 0);
   renderTitle();
-  setText($('m-call'), nW ? `${nW} blocked on you` : need.length ? `${need.length} waiting for your next prompt` : 'nothing needs you');
+  setText($('m-call'), nW ? t('app.call.blocked', { n: nW }) : need.length ? t('app.call.waiting', { n: need.length }) : t('app.call.none'));
   const box = $('call');
   if (!need.length)
-    return placeholder(box, STATE.totals.live ? 'all quiet · every live session is working<small>you will hear a ping if sound is on</small>' : 'no live Claude Code session', 'quiet');
+    return placeholder(box, STATE.totals.live ? `${esc(t('app.call.quiet.live'))}<small>${esc(t('app.call.quiet.hint'))}</small>` : esc(t('app.call.quiet.none')), 'quiet');
   keyed(
     box,
     need,
@@ -2022,10 +2036,10 @@ function renderCall() {
     (el, s) => {
       el.classList.toggle('waiting', s.status === 'waiting');
       el.classList.toggle('idle', s.status === 'idle');
-      setText(el.querySelector('.b'), s.status === 'waiting' ? 'NEEDS YOU' : 'YOUR TURN');
+      setText(el.querySelector('.b'), s.status === 'waiting' ? STATUS.waiting.label : STATUS.idle.label);
       setText(el.querySelector('.nm'), s.name);
       setText(el.querySelector('.tm'), clock(Date.now() - (s.statusSince || s.lastTs)));
-      setText(el.querySelector('.why'), s.status === 'waiting' ? `${s.waitingFor || 'waiting'} · click to jump` : s.title || s.lastPrompt || '');
+      setText(el.querySelector('.why'), s.status === 'waiting' ? t('app.call.jump', { what: waitShown(s.waitingFor) || t('app.call.waitingDefault') }) : s.title || s.lastPrompt || '');
     },
   );
 }
@@ -2054,7 +2068,7 @@ function renderTicker() {
     },
   );
   const run = items.filter((t) => t.st === 'run').length, err = items.filter((t) => t.st === 'err').length;
-  setText($('ticker-meta'), `${run} running · ${err} failed`);
+  setText($('ticker-meta'), t('app.ticker.meta', { run, err }));
 }
 
 // ---------- 3D orbit map (orbit.js) ----------
@@ -2067,28 +2081,28 @@ function map(fn, ...args) {
 
 // ---------- tooltip ----------
 function sessionTip(s) {
-  const pct = s.ctxMax ? ` (${Math.round((s.ctx / s.ctxMax) * 100)}%)` : '';
+  const pct = s.ctxMax ? ` (${I18N.fmtNumber((Math.round((s.ctx / s.ctxMax) * 100)) / 100, { style: 'percent' })})` : '';
   const p = s.pending[0];
-  const sys = [s.model, s.effort, s.tty && s.tty.replace('/dev/', ''), s.cpu ? s.cpu.toFixed(0) + '% cpu' : '', memText(s).text].filter(Boolean).join(' · ');
+  const sys = [s.model, s.effort, s.tty && s.tty.replace('/dev/', ''), s.cpu ? t('app.tip.cpu', { n: s.cpu.toFixed(0) }) : '', memText(s).text].filter(Boolean).join(' · ');
   return (
-    `<div class="h" style="color:${STATUS[s.status].color}">${esc(s.name)} · ${STATUS[s.status].label}${s.waitingFor ? ' · ' + esc(s.waitingFor) : ''}</div>` +
+    `<div class="h" style="color:${STATUS[s.status].color}">${esc(s.name)} · ${STATUS[s.status].label}${s.waitingFor ? ' · ' + esc(waitShown(s.waitingFor)) : ''}</div>` +
     (s.title ? `<div class="r">${esc(s.title)}</div>` : '') +
     (s.lastPrompt ? `<div class="d">› ${esc(clipT(s.lastPrompt, 170))}</div>` : '') +
     (s.wt
-      ? `<div class="d">${esc(s.wt.main + (s.wt.sub ? '/' + s.wt.sub : ''))} <span class="w">⎇ worktree · ${esc(s.wt.branch)}</span></div>`
+      ? `<div class="d">${esc(s.wt.main + (s.wt.sub ? '/' + s.wt.sub : ''))} <span class="w">${esc(t('app.tip.worktree', { branch: s.wt.branch }))}</span></div>`
       : `<div class="d">${esc(s.cwd)}${s.branch ? ' ⎇ ' + esc(s.branch) : ''}</div>`) +
     (sys ? `<div class="d">${esc(sys)}</div>` : '') +
-    `<div class="r">ctx ${fmtTok(s.ctx)}${pct}${s.tool && s.tool !== 'Claude Code' ? '' : ` · ${fmtUsd(s.cost)}`} · ${s.tools} tools · ${s.web} web · ${s.errors} err · ${s.prompts} prompts</div>` +
+    `<div class="r">${esc(t('app.tip.stats', { ctx: fmtTok(s.ctx), pct, cost: s.tool && s.tool !== 'Claude Code' ? '' : ` · ${fmtUsd(s.cost)}`, tools: s.tools, web: s.web, errors: s.errors, prompts: s.prompts }))}</div>` +
     (p ? `<div class="r" style="color:${CAT[p.c]?.color}">▸ ${esc(p.n)} ${esc(p.l)} · ${fmtDur(Date.now() - p.t)}</div>` : '') +
-    '<div class="d">click → open its chat window · drag to move it</div>'
+    `<div class="d">${esc(t('app.tip.open'))}</div>`
   );
 }
 function agentTip(a, parent) {
   const p = a.pending[0] || a.last;
   return (
     `<div class="h" style="color:#9d6bff">◆ ${esc(a.desc)}</div>` +
-    `<div class="d">${esc([a.type, a.model, a.bg ? 'background' : '', parent ? 'from ' + parent.name : ''].filter(Boolean).join(' · '))}</div>` +
-    `<div class="r">${a.running ? 'running ' + clock(Date.now() - a.firstTs) : a.parked ? 'idle · quiet ' + ago(a.lastTs) : 'finished ' + ago(a.lastTs) + ' ago'} · ${a.tools} tools · ${fmtUsd(a.cost)} · ${a.errors} err</div>` +
+    `<div class="d">${esc([a.type, a.model, a.bg ? t('app.tip.background') : '', parent ? t('app.tip.from', { name: parent.name }) : ''].filter(Boolean).join(' · '))}</div>` +
+    `<div class="r">${esc(t('app.tip.agentStats', { state: a.running ? t('app.tip.running', { dur: clock(Date.now() - a.firstTs) }) : a.parked ? t('app.tip.parked', { dur: ago(a.lastTs) }) : t('app.tip.finished', { ago: agoText(a.lastTs) }), tools: a.tools, cost: fmtUsd(a.cost), errors: a.errors }))}</div>` +
     (p ? `<div class="r" style="color:${CAT[p.c]?.color}">▸ ${esc(p.n)} ${esc(p.l)}</div>` : '')
   );
 }
@@ -2096,22 +2110,22 @@ function stationTip(c) {
   const last = STATE?.lastByCat?.[c];
   return (
     `<div class="h" style="color:${CAT[c].color}">${CAT[c].station}</div>` +
-    `<div class="r">${STATE?.byCat?.[c] ?? 0} calls today · ${STATE?.pendingByCat?.[c] || 0} running now</div>` +
-    (last ? `<div class="d">last: ${esc(last.l)} · ${esc(sessName(last.s))} · ${ago(last.t)} ago</div>` : '')
+    `<div class="r">${esc(t('app.tip.station', { calls: STATE?.byCat?.[c] ?? 0, running: STATE?.pendingByCat?.[c] || 0 }))}</div>` +
+    (last ? `<div class="d">${esc(t('app.tip.last', { what: last.l, who: sessName(last.s), ago: agoText(last.t) }))}</div>` : '')
   );
 }
-function terminalTip(t) {
-  if (t.left) {
+function terminalTip(tm) {
+  if (tm.left) {
     return (
-      `<div class="h" style="color:#ffa040">▸ ${esc(t.cmd)}</div>` +
-      `<div class="r">${esc(t.cwd)}</div>` +
-      `<div class="d">its terminal closed, it kept running · click to end it</div>`
+      `<div class="h" style="color:#ffa040">▸ ${esc(tm.cmd)}</div>` +
+      `<div class="r">${esc(tm.cwd)}</div>` +
+      `<div class="d">${esc(t('app.tip.term.left'))}</div>`
     );
   }
   return (
-    `<div class="h" style="color:#8fd3ff">▸ ${esc(t.running ? t.cmd : 'terminal')}</div>` +
-    `<div class="r">${esc(t.cwd)}</div>` +
-    `<div class="d">${t.running ? `running${t.cpu >= 1 ? ` · ${Math.round(t.cpu)}% cpu` : ''}` : 'idle shell'} · click to open</div>`
+    `<div class="h" style="color:#8fd3ff">▸ ${esc(tm.running ? tm.cmd : t('chats.term.label'))}</div>` +
+    `<div class="r">${esc(tm.cwd)}</div>` +
+    `<div class="d">${esc(t('app.tip.term.open', { state: tm.running ? `${t('app.tip.term.running')}${tm.cpu >= 1 ? ` · ${t('app.tip.cpu', { n: Math.round(tm.cpu) })}` : ''}` : t('app.tip.term.idle') }))}</div>`
   );
 }
 // A terminal car was clicked: the app shows that terminal's window (hidden or behind others).

@@ -1,0 +1,13 @@
+{
+  "presence.online": "çevrimiçi",
+  "presence.online.hint": "arkadaşların seni çevrimiçi görür",
+  "presence.idle": "uzakta",
+  "presence.idle.hint": "10 dakika hareketsiz kalınca kendiliğinden de açılır",
+  "presence.dnd": "rahatsız etme",
+  "presence.dnd.hint": "mesaj sesi ve bildirim penceresi yok",
+  "presence.invisible": "görünmez",
+  "presence.invisible.hint": "çevrimdışı görünürsün, sohbet yine çalışır",
+  "presence.offline": "çevrimdışı",
+  "preview.sealed": "🔒 eski şifreli mesaj",
+  "preview.code": "</> kod"
+}

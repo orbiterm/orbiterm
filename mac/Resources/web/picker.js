@@ -18,6 +18,7 @@
     return /^[A-Za-z]:$/.test(up) ? up + SEP : up;
   };
   const note = (msg) => typeof toast === 'function' && toast(msg);
+  const errMsg = (c) => (typeof c === 'string' && I18N.has('errors.' + c) ? t('errors.' + c) : t('common.error.generic'));
 
   const root = document.createElement('div');
   root.id = 'picker';
@@ -53,17 +54,17 @@
     return undefined;
   }
 
-  const rel = (t) => {
-    const s = Math.max(0, (Date.now() - t) / 1000);
-    if (s < 60) return 'now';
-    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-    if (s < 86400 * 30) return `${Math.floor(s / 86400)}d ago`;
-    return `${Math.floor(s / (86400 * 30))}mo ago`;
+  const rel = (ts) => {
+    const s = Math.max(0, (Date.now() - ts) / 1000);
+    if (s < 60) return t('common.time.now');
+    if (s < 3600) return t('common.time.min', { count: Math.floor(s / 60) });
+    if (s < 86400) return t('common.time.hour', { count: Math.floor(s / 3600) });
+    if (s < 86400 * 30) return t('common.time.day', { count: Math.floor(s / 86400) });
+    return t('picker.time.month', { count: Math.floor(s / (86400 * 30)) });
   };
   const tild = (p) => (st && st.home && p.startsWith(st.home) ? '~' + p.slice(st.home.length) : p);
 
-  async function open({ title = 'CHOOSE A FOLDER', forLabel = '', start = '~/Documents/Repos', around = null, mode = 'term', onPick, onCancel } = {}) {
+  async function open({ title = t('picker.title.default'), forLabel = '', start = '~/Documents/Repos', around = null, mode = 'term', onPick, onCancel } = {}) {
     st = { cwd: null, list: null, sel: -1, back: [], fwd: [], onPick, onCancel, places: null, showHidden: false, filter: '', home: '',
       forLabel, around, slots: [], assign: -1, mode, wtOk: null };
     gitCache.clear();
@@ -73,20 +74,20 @@
     root.innerHTML = (around ? SIDES.map(([side]) => `<div class="pk-around ${side}"></div>`).join('') : '') + `
       <div class="pk crt-on">
         <div class="pk-border"></div>
-        <div class="pk-title"><span class="lights"><i class="l-close" title="Cancel"></i><i class="l-min"></i><i class="l-max"></i></span><span class="hex">⬡</span><b>${esc(title)}</b><span class="for">${esc(forLabel)}</span></div>
+        <div class="pk-title"><span class="lights"><i class="l-close" title="${esc(t('common.cancel'))}"></i><i class="l-min"></i><i class="l-max"></i></span><span class="hex">⬡</span><b>${esc(title)}</b><span class="for">${esc(forLabel)}</span></div>
         <div class="pk-bar">
-          <button class="pk-back" title="Back">‹</button><button class="pk-fwd" title="Forward">›</button><button class="pk-up" title="Enclosing folder (${WIN ? 'Ctrl+↑' : '⌘↑'})">↑</button>
+          <button class="pk-back" title="${esc(t('common.back'))}">‹</button><button class="pk-fwd" title="${esc(t('picker.forward'))}">›</button><button class="pk-up" title="${esc(t('picker.up.title', { key: WIN ? 'Ctrl+↑' : '⌘↑' }))}">↑</button>
           <div class="pk-crumbs"></div>
-          <input class="pk-filter" placeholder="filter folders" spellcheck="false">
-          <label class="pk-hid"><input type="checkbox"> hidden</label>
+          <input class="pk-filter" placeholder="${esc(t('picker.filter.placeholder'))}" spellcheck="false">
+          <label class="pk-hid"><input type="checkbox"> ${esc(t('picker.hidden'))}</label>
         </div>
         <div class="pk-main">
-          <aside class="pk-side"><div class="pk-h">FAVORITES</div><div class="pk-skel"></div><div class="pk-skel"></div></aside>
+          <aside class="pk-side"><div class="pk-h">${esc(t('picker.favorites'))}</div><div class="pk-skel"></div><div class="pk-skel"></div></aside>
           <div class="pk-list"><div class="pk-skel"></div><div class="pk-skel"></div><div class="pk-skel"></div></div>
         </div>
-        <div class="pk-foot"><span class="pk-sel"></span><span class="pk-acct" hidden></span><button class="pk-cancel">Cancel</button>
-          <button class="pk-wt" hidden title="A separate copy of the repo, on a branch of its own (${WIN ? 'Alt+↩' : '⌥↩'})"><svg class="i-br" viewBox="0 0 16 16"><circle cx="4.5" cy="3" r="1.6"/><circle cx="4.5" cy="13" r="1.6"/><circle cx="11.5" cy="5" r="1.6"/><path d="M4.5 4.6v6.8M11.5 6.6c0 3.2-7 2.4-7 4.8"/></svg>New worktree…</button>
-          <button class="pk-use pk-ok">Use this folder</button></div>
+        <div class="pk-foot"><span class="pk-sel"></span><span class="pk-acct" hidden></span><button class="pk-cancel">${esc(t('common.cancel'))}</button>
+          <button class="pk-wt" hidden title="${esc(t('picker.worktree.title', { key: WIN ? 'Alt+↩' : '⌥↩' }))}"><svg class="i-br" viewBox="0 0 16 16"><circle cx="4.5" cy="3" r="1.6"/><circle cx="4.5" cy="13" r="1.6"/><circle cx="11.5" cy="5" r="1.6"/><path d="M4.5 4.6v6.8M11.5 6.6c0 3.2-7 2.4-7 4.8"/></svg>${esc(t('picker.worktree.btn'))}</button>
+          <button class="pk-use pk-ok">${esc(t('picker.use'))}</button></div>
       </div>`;
     root.classList.add('on');
     const q = (s) => root.querySelector(s);
@@ -196,8 +197,8 @@
     const side = root.querySelector('.pk-side');
     const row = (p, glyph, sub) => `<div class="pk-place${p.path === st.cwd ? ' on' : ''}" data-path="${esc(p.path)}" title="${esc(tild(p.path))}"><span class="gl">${glyph}</span><span>${esc(p.name)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></div>`;
     side.innerHTML =
-      '<div class="pk-h">FAVORITES</div>' + st.places.favorites.map((f) => row(f, GLYPH[f.icon] || '▸')).join('') +
-      (st.places.recents.length ? '<div class="pk-h">RECENT · CLAUDE</div>' + st.places.recents.map((r) => row(r, GLYPH.recent, `${(WIN ? winParent(tild(r.path)) : tild(r.path).split('/').slice(0, -1).join('/')) || '~'} · ${rel(r.t)}`)).join('') : '');
+      `<div class="pk-h">${esc(t('picker.favorites'))}</div>` + st.places.favorites.map((f) => row(f, GLYPH[f.icon] || '▸')).join('') +
+      (st.places.recents.length ? `<div class="pk-h">${esc(t('picker.recent'))}</div>` + st.places.recents.map((r) => row(r, GLYPH.recent, `${(WIN ? winParent(tild(r.path)) : tild(r.path).split('/').slice(0, -1).join('/')) || '~'} · ${rel(r.t)}`)).join('') : '');
     side.querySelectorAll('.pk-place').forEach((n) => (n.onclick = () => go(n.dataset.path, null)));
   }
 
@@ -210,14 +211,14 @@
     }
     const items = visible();
     if (!items.length) {
-      box.innerHTML = `<div class="pk-empty">${st.filter ? 'no folder matches “' + esc(st.filter) + '”' : 'no folders here — you can use this folder itself'}</div>`;
+      box.innerHTML = `<div class="pk-empty">${st.filter ? esc(t('picker.empty.filter', { q: st.filter })) : esc(t('picker.empty.none'))}</div>`;
       return updateFoot();
     }
     box.innerHTML = items
       .map((e, i) => `<div class="pk-row${i === st.sel ? ' sel' : ''}${e.hidden ? ' hidden-dir' : ''}" data-i="${i}" style="animation-delay:${Math.min(i, 18) * 14}ms">
         <svg viewBox="0 0 24 24"><path class="fd-fill" d="${FOLDER}"/><path class="fd" d="${FOLDER}"/></svg>
         <span class="nm">${esc(e.name)}</span>
-        <span class="badges">${e.worktree ? '<span class="badge wtb">⎇ worktree</span>' : e.git ? '<span class="badge git">⎇ git</span>' : ''}${e.claude ? '<span class="badge claude">✻ claude</span>' : ''}</span>
+        <span class="badges">${e.worktree ? `<span class="badge wtb">${esc(t('picker.badge.worktree'))}</span>` : e.git ? `<span class="badge git">${esc(t('picker.badge.git'))}</span>` : ''}${e.claude ? `<span class="badge claude">${esc(t('picker.badge.claude'))}</span>` : ''}</span>
         <span class="dt">${e.modified ? rel(e.modified) : ''}</span></div>`)
       .join('');
     box.querySelectorAll('.pk-row').forEach((n) => {
@@ -238,23 +239,23 @@
 
   function updateFoot() {
     if (!st?.cwd) return;
-    const t = target();
-    const label = st.assign >= 0 ? `shortcut ${st.assign + 1} →` : st.mode === 'wt' ? 'worktree of' : 'terminal opens in';
+    const tg = target();
+    const label = st.assign >= 0 ? t('picker.foot.assign', { n: st.assign + 1 }) : st.mode === 'wt' ? t('picker.foot.worktree') : t('picker.foot.terminal');
     // The path is cut from its left (the folder's own name always shows); then the branch it's on, or that it isn't a repo.
-    const g = st.assign >= 0 ? undefined : gitOf(t);
+    const g = st.assign >= 0 ? undefined : gitOf(tg);
     // Who already works in that folder's working tree (gitInfo's `ais`): a fact, nothing to click. Ring and menus don't say it.
     const ais = g && g.repo && Array.isArray(g.ais) ? g.ais : [];
-    const who = ais.length === 1 ? ais[0] : ais.length === 2 ? `${ais[0]} and ${ais[1]}` : `${ais.length} AI chats`;
-    const working = ais.length ? `<span class="ai">· <i></i>${esc(who)} ${ais.length > 2 ? 'are' : ais.length === 2 ? 'are' : 'is'} working here</span>` : '';
-    const tail = g ? (g.repo ? `<span class="br">⎇ ${esc(g.branch)}</span>${working}` : '<span class="nogit">· not a git repo</span>') : '';
-    root.querySelector('.pk-sel').innerHTML = `<b>${label}</b><span class="p"><bdi>${esc(tild(t))}</bdi></span>${tail}`;
-    acctFoot(t);
+    const who = ais.length === 1 ? ais[0] : ais.length === 2 ? t('picker.who.two', { a: ais[0], b: ais[1] }) : t('picker.who.many', { count: ais.length });
+    const working = ais.length ? `<span class="ai">· <i></i>${esc(t(ais.length > 1 ? 'picker.working.many' : 'picker.working.one', { who }))}</span>` : '';
+    const tail = g ? (g.repo ? `<span class="br">⎇ ${esc(g.branch)}</span>${working}` : `<span class="nogit">${esc(t('picker.nogit'))}</span>`) : '';
+    root.querySelector('.pk-sel').innerHTML = `<b>${label}</b><span class="p"><bdi>${esc(tild(tg))}</bdi></span>${tail}`;
+    acctFoot(tg);
     // ⎇ New worktree…: only where the app can make one; live in a git repo, faint (and the line says why) when not.
     const wt = root.querySelector('.pk-wt'), use = root.querySelector('.pk-use');
     wt.hidden = !st.wtOk || st.assign >= 0 || !window.Worktree;
     const repo = !!(g && g.repo);
     wt.disabled = !repo;
-    wt.title = repo ? `A separate copy of the repo, on a branch of its own (${WIN ? 'Alt+↩' : '⌥↩'})` : 'Only for folders in a git repo';
+    wt.title = repo ? t('picker.worktree.title', { key: WIN ? 'Alt+↩' : '⌥↩' }) : t('picker.worktree.only');
     // Opened with ⌥⇧⌘N, the two buttons swap weight.
     wt.classList.toggle('pk-ok', st.mode === 'wt' && !wt.hidden);
     use.classList.toggle('pk-ok', st.mode !== 'wt' || wt.hidden);
@@ -277,7 +278,7 @@
     if (!st.picked) st.account = (r.accounts.find((a) => a.id === r.last) || r.accounts[0]).id;
     const cur = r.accounts.find((a) => a.id === st.account) || r.accounts[0];
     box.hidden = false;
-    box.innerHTML = `claude <button type="button" class="acct-chip" style="--ah:${AH(cur)}" aria-haspopup="menu" aria-label="Claude account: ${esc(cur.label)}"><i class="ac">${esc(cur.initial)}</i>${esc(cur.label)}<svg class="chev" viewBox="0 0 8 8"><path d="M1 2.5 4 5.5 7 2.5"/></svg></button>`;
+    box.innerHTML = `claude <button type="button" class="acct-chip" style="--ah:${AH(cur)}" aria-haspopup="menu" aria-label="${esc(t('picker.account.label', { name: cur.label }))}"><i class="ac">${esc(cur.initial)}</i>${esc(cur.label)}<svg class="chev" viewBox="0 0 8 8"><path d="M1 2.5 4 5.5 7 2.5"/></svg></button>`;
     box.querySelector('.acct-chip').onclick = (e) => {
       e.stopPropagation();
       const old = box.querySelector('.pk-acct-menu');
@@ -338,13 +339,13 @@
     const cls = `sc-tile ${side}${s ? (s.missing ? ' missing' : '') : ' empty'}${delay == null ? '' : ' in'}`;
     const anim = delay == null ? '' : ` style="animation-delay:${delay}ms"`;
     const shown = s ? s.display || tild(s.dir) : '';
-    const tip = s ? esc(shown) + (s.missing ? ' (folder not found)' : '') : `Shortcut ${i + 1}: choose a folder`;
+    const tip = s ? esc(shown) + (s.missing ? t('picker.tile.missing') : '') : t('picker.tile.tip', { n: i + 1 });
     // Under the name, the folder it's in (the name is the path's end).
     const body = s
       ? `<svg class="fold" viewBox="0 0 24 24"><path class="fd-fill" d="${FOLDER}"/><path class="fd" d="${FOLDER}"/><text x="12" y="16.4">&gt;_</text></svg>
          <span class="nm">${esc(s.name)}</span><span class="sub">${esc((WIN ? winParent(shown) || shown : shown.replace(/\/[^/]*$/, '')) || '/')}</span>`
       : `<svg class="plus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M7.5 12h9M12 7.5v9"/></svg>
-         <span class="nm">${st.assign === i ? 'pick a folder' : 'add folder'}</span>`;
+         <span class="nm">${esc(st.assign === i ? t('picker.tile.pick') : t('picker.tile.add'))}</span>`;
     return `<div class="${cls}${st.assign === i ? ' assigning' : ''}" data-i="${i}" data-side="${side}" title="${tip}"${anim}><span class="n">${i + 1}</span>${body}</div>`;
   }
 
@@ -399,9 +400,9 @@
     if (was >= 0 && was !== i) paint(was);
     paint(i);
     root.classList.add('assigning');
-    root.querySelector('.pk-title .for').textContent = `pick a folder for shortcut ${i + 1}`;
-    root.querySelector('.pk-use').textContent = `Save as shortcut ${i + 1}`;
-    root.querySelector('.pk-cancel').textContent = 'Back';
+    root.querySelector('.pk-title .for').textContent = t('picker.assign.for', { n: i + 1 });
+    root.querySelector('.pk-use').textContent = t('picker.assign.save', { n: i + 1 });
+    root.querySelector('.pk-cancel').textContent = t('common.back');
     if (dir) go(dir, null);
     else updateFoot();
   }
@@ -412,8 +413,8 @@
     if (i >= 0) paint(i);
     root.classList.remove('assigning');
     root.querySelector('.pk-title .for').textContent = st.forLabel;
-    root.querySelector('.pk-use').textContent = 'Use this folder';
-    root.querySelector('.pk-cancel').textContent = 'Cancel';
+    root.querySelector('.pk-use').textContent = t('picker.use');
+    root.querySelector('.pk-cancel').textContent = t('common.cancel');
     updateFoot();
   }
 
@@ -425,7 +426,7 @@
     const r = await API.saveSlots(next, around).catch(() => ({ error: 'network' }));
     if (!st || st.around !== around) return false;
     if (r.error) {
-      note(`could not save shortcut: ${r.error}`);
+      note(t('picker.saveFailed', { error: errMsg(r.error) }));
       return false;
     }
     st.slots = r.slots;
@@ -437,7 +438,7 @@
     if (!(await saveSlot(i, { name: baseName(dir), dir }))) return;
     endAssign();
     paint(i, true);
-    note(`shortcut ${i + 1} → ${st.slots[i].name}`);
+    note(t('picker.saved', { n: i + 1, name: st.slots[i].name }));
   }
 
   function tileMenu(i, x, y) {
@@ -448,8 +449,8 @@
     m.className = 'pk-ctx';
     m.style.left = Math.min(x, innerWidth - 230) + 'px';
     m.style.top = Math.min(y, innerHeight - 130) + 'px';
-    const wt = s.git && !s.missing && st.wtOk ? '<button data-a="worktree">New worktree here…</button>' : '';
-    m.innerHTML = `<div class="t">${esc(s.display || tild(s.dir))}</div><button data-a="open">New terminal here</button>${wt}<button data-a="change">Change folder…</button><button data-a="remove">Remove shortcut ${i + 1}</button>`;
+    const wt = s.git && !s.missing && st.wtOk ? `<button data-a="worktree">${esc(t('picker.menu.worktree'))}</button>` : '';
+    m.innerHTML = `<div class="t">${esc(s.display || tild(s.dir))}</div><button data-a="open">${esc(t('picker.menu.terminal'))}</button>${wt}<button data-a="change">${esc(t('picker.menu.change'))}</button><button data-a="remove">${esc(t('picker.menu.remove', { n: i + 1 }))}</button>`;
     m.onmousedown = (e) => e.stopPropagation();
     m.onclick = async (e) => {
       const a = e.target.dataset.a;

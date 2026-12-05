@@ -86,9 +86,9 @@ window.WebPriv = (() => {
       for (const k of Object.keys(set)) if (W[k] === set[k]) back[k] = prev[k];
       W = back;
       paintAll();
-      const t = r && r.error === 'offline' ? "Couldn't change it · can't reach the server" : "Couldn't change it · try again";
-      say(t);
-      announce(t);
+      const msg = r && r.error === 'offline' ? t('settings.wp.failOffline') : t('settings.wp.failRetry');
+      say(msg);
+      announce(msg);
       return false;
     }
     if (r.web) W = r.web;
@@ -101,28 +101,28 @@ window.WebPriv = (() => {
   }
 
   const setProfile = (on) =>
-    save({ profile: on }, on ? 'Your profile is shown to everyone' : 'Your profile is hidden. Only friends see it');
+    save({ profile: on }, on ? t('settings.wp.shown') : t('settings.wp.hidden'));
   const setBadges = (on) =>
-    save({ badges: on }, on ? 'All your badges are shown' : 'Only the badge beside your name is shown');
+    save({ badges: on }, on ? t('settings.wp.badgesOn') : t('settings.wp.badgesOff'));
 
   const setWhen = (on) =>
-    save({ when: on }, on ? 'When you work is shown' : 'When you work is hidden');
+    save({ when: on }, on ? t('settings.wp.whenOn') : t('settings.wp.whenOff'));
 
   async function setHours(on) {
     if (hoursOn() === on || !window.Cloud?.toggleActivity) return;
     await window.Cloud.toggleActivity(); // Cloud saves it, toasts, and tells us with a 'webpriv' event
-    if (hoursOn() === on) announce(on ? 'Your hours are shown' : 'Your hours are hidden');
+    if (hoursOn() === on) announce(on ? t('settings.wp.hoursOn') : t('settings.wp.hoursOff'));
   }
   async function setTools(on) {
     if (toolsOn() === on || !window.Social?.setPref) return;
     const r = await window.Social.setPref('tokensDetail', on);
     if (r && r.error) {
-      say("Couldn't change it · try again");
+      say(t('settings.wp.failRetry'));
       return;
     }
-    const t = on ? 'Your AI tools and models are shown' : 'Your AI tools and models are hidden';
-    say(t);
-    announce(t);
+    const msg = on ? t('settings.wp.toolsOn') : t('settings.wp.toolsOff');
+    say(msg);
+    announce(msg);
     paintAll();
   }
 
@@ -146,53 +146,53 @@ window.WebPriv = (() => {
   async function copyLink() {
     if (!ready()) return;
     const ok = await copyText(url());
-    const t = ok ? 'Link copied' : "Couldn't copy the link";
-    say(t);
-    announce(t);
+    const msg = ok ? t('settings.wp.copied') : t('settings.wp.copyFailed');
+    say(msg);
+    announce(msg);
   }
 
   // ---------- your profile page ----------
   const PARTS = {
-    hours: { box: '.ps-hours', head: '.ps-hours .ps-head', short: false, what: 'your hours' },
-    ai: { box: '.pp-ai', head: '.pp-ai .ps-ch', short: true, what: 'your AI tools' },
-    tok: { box: '.pv-tok', head: '.pv-tok > h2', short: false, what: 'your AI tools' },
-    badges: { box: '.me-inv', head: '.me-inv .sc-bar', short: false, what: 'your badges' },
+    hours: { box: '.ps-hours', head: '.ps-hours .ps-head', short: false, what: 'hours' },
+    ai: { box: '.pp-ai', head: '.pp-ai .ps-ch', short: true, what: 'tools' },
+    tok: { box: '.pv-tok', head: '.pv-tok > h2', short: false, what: 'tools' },
+    badges: { box: '.me-inv', head: '.me-inv .sc-bar', short: false, what: 'badges' },
   };
   const partOn = (kind) => (kind === 'hours' ? hoursOn() : kind === 'badges' ? badgesOn() : toolsOn() && hoursOn());
 
   function whoHTML(kind, part) {
     const on = partOn(kind);
     const friends = !pub();
-    const words = !on ? 'Only you see this' : friends ? 'Friends see this' : 'Everyone sees this';
-    const shortW = !on ? 'Only you' : friends ? 'Friends' : 'Everyone';
-    const verb = on ? 'Hide' : 'Show';
+    const words = !on ? t('settings.wp.who.you') : friends ? t('settings.wp.who.friends') : t('settings.wp.who.everyone');
+    const shortW = !on ? t('settings.wp.who.youShort') : friends ? t('settings.wp.who.friendsShort') : t('settings.wp.who.everyoneShort');
+    const verb = on ? t('settings.wp.hide') : t('settings.wp.show');
     return {
       cls: `pv-who${on ? '' : ' off'}`,
-      label: `${part.what[0].toUpperCase()}${part.what.slice(1)}: ${words.toLowerCase()}. ${verb} ${part.what}`,
-      html: `${!on ? ICON.lock : friends ? ICON.friends : ICON.eye}<span>${part.short ? shortW : words}</span><em>${verb}</em>`,
+      label: t('settings.wp.who.label', { name: t(`settings.wp.part.${part.what}.name`), words: words.toLocaleLowerCase(window.I18N ? I18N.locale : undefined), action: t(`settings.wp.part.${part.what}.${on ? 'hide' : 'show'}`) }),
+      html: `${!on ? ICON.lock : friends ? ICON.friends : ICON.eye}<span>${esc(part.short ? shortW : words)}</span><em>${esc(verb)}</em>`,
       on,
     };
   }
 
   function barHTML() {
     if (!pub()) {
-      return `<span class="vis-st">${ICON.lock}<span><b>Hidden.</b> Only friends can see your profile</span></span>` +
-        `<button type="button" class="bd-primary" data-vis="show">${ICON.eye}Show my profile</button>`;
+      return `<span class="vis-st">${ICON.lock}<span>${I18N.html('settings.wp.bar.hidden')}</span></span>` +
+        `<button type="button" class="bd-primary" data-vis="show">${ICON.eye}${esc(t('settings.wp.bar.showMine'))}</button>`;
     }
-    return `<span class="vis-st">${ICON.globe}<span><b>Everyone</b> can see it at</span>` +
-      `<a class="vis-url" href="${esc(url())}" target="_blank" rel="noopener noreferrer" title="View on the web">${esc(shortUrl())}</a>` +
-      `<button type="button" class="vis-copy" data-vis="copy" title="Copy the link">${ICON.copy}Copy link</button></span>` +
-      `<button type="button" class="bd-glassbtn" data-vis="hide">${ICON.eyeOff}Hide my profile</button>`;
+    return `<span class="vis-st">${ICON.globe}<span>${I18N.html('settings.wp.bar.public')}</span>` +
+      `<a class="vis-url" href="${esc(url())}" target="_blank" rel="noopener noreferrer" title="${esc(t('settings.wp.bar.viewWeb'))}">${esc(shortUrl())}</a>` +
+      `<button type="button" class="vis-copy" data-vis="copy" title="${esc(t('settings.wp.bar.copyTip'))}">${ICON.copy}${esc(t('settings.page.copy'))}</button></span>` +
+      `<button type="button" class="bd-glassbtn" data-vis="hide">${ICON.eyeOff}${esc(t('settings.wp.bar.hideMine'))}</button>`;
   }
 
   function noticeHTML() {
     const p = pub();
     return `<span class="g">${ICON.globe}</span>` +
       (p
-        ? `<div><h3>Your profile is now on orbiterm.dev</h3><p>Everyone can open it at <b>${esc(shortUrl())}</b> and find you by name: your hours, when you work, your AI tools and your badges. Keep it public, or make it private. You can change it any time, and hide any part with its <b>Hide</b> button.</p></div>` +
-          `<div class="a"><button type="button" class="bd-glassbtn" data-wp-notice="private">${ICON.eyeOff}Make it private</button><button type="button" class="bd-primary" data-wp-notice="keep">Keep it public</button></div>`
-        : `<div><h3>Your profile is private</h3><p>Only you and your friends can see it. Everyone else sees your name and the word private. You can show it to everyone any time.</p></div>` +
-          `<div class="a"><button type="button" class="bd-glassbtn" data-wp-notice="public">${ICON.globe}Show to everyone</button><button type="button" class="bd-primary" data-wp-notice="keep">Keep it private</button></div>`);
+        ? `<div><h3>${esc(t('settings.wp.note.pubTitle'))}</h3><p>${I18N.html('settings.wp.note.pubBody', { url: shortUrl() })}</p></div>` +
+          `<div class="a"><button type="button" class="bd-glassbtn" data-wp-notice="private">${ICON.eyeOff}${esc(t('settings.wp.note.makePrivate'))}</button><button type="button" class="bd-primary" data-wp-notice="keep">${esc(t('settings.wp.note.keepPublic'))}</button></div>`
+        : `<div><h3>${esc(t('settings.wp.note.privTitle'))}</h3><p>${esc(t('settings.wp.note.privBody'))}</p></div>` +
+          `<div class="a"><button type="button" class="bd-glassbtn" data-wp-notice="public">${ICON.globe}${esc(t('settings.wp.note.showAll'))}</button><button type="button" class="bd-primary" data-wp-notice="keep">${esc(t('settings.wp.note.keepPrivate'))}</button></div>`);
   }
 
   // Idempotent: draws only what changed, keeps the nodes (and the focus) it can.
@@ -240,7 +240,7 @@ window.WebPriv = (() => {
       b.className = w.cls;
       b.setAttribute('aria-pressed', String(w.on));
       b.setAttribute('aria-label', w.label);
-      b.title = w.on ? `Hide ${part.what} from others` : `Show ${part.what} to others`;
+      b.title = t(`settings.wp.part.${part.what}.title.${w.on ? 'hide' : 'show'}`);
       if (b.__h !== w.html) { b.__h = w.html; b.innerHTML = w.html; }
     }
 
@@ -251,7 +251,7 @@ window.WebPriv = (() => {
         note = document.createElement('section');
         note.className = 'pv-new';
         note.setAttribute('role', 'region');
-        note.setAttribute('aria-label', 'Your profile on the web');
+        note.setAttribute('aria-label', t('settings.wp.note.aria'));
         grid.prepend(note);
       }
       const h = noticeHTML();
@@ -276,12 +276,12 @@ window.WebPriv = (() => {
     const hint = page.querySelector('.wp-pub-hint');
     if (hint) {
       hint.classList.toggle('st-off-note', !pub());
-      hint.textContent = !ok ? 'sign in to get your own page on orbiterm.dev'
-        : pub() ? 'anyone can open your page on orbiterm.dev and find you by name · off: only friends see it'
-        : 'off: only friends see your profile · everyone else sees your name and “private”';
+      hint.textContent = !ok ? t('settings.wp.hint.signIn')
+        : pub() ? t('settings.pub.hint')
+        : t('settings.wp.hint.private');
     }
     const u = page.querySelector('.wp-url');
-    if (u) u.textContent = ok ? shortUrl() : 'no page yet';
+    if (u) u.textContent = ok ? shortUrl() : t('settings.wp.noPage');
     const copy = page.querySelector('.wp-copy');
     if (copy) copy.hidden = !ok;
     const open = page.querySelector('.wp-open');
@@ -290,8 +290,7 @@ window.WebPriv = (() => {
       if (ok) open.href = url();
     }
     const note = page.querySelector('.wp-note');
-    if (note) note.textContent = 'Your picture, name, level and place on the leaderboard always show with your profile. ' +
-      (pub() ? 'The same switches sit on your profile page, on each part.' : 'Friends still see the parts switched on above.');
+    if (note) note.textContent = `${t('settings.wp.settingsNote')} ${pub() ? t('settings.wp.settingsNotePub') : t('settings.wp.settingsNotePriv')}`;
   }
 
   function mountSettings(page) {
@@ -318,16 +317,16 @@ window.WebPriv = (() => {
 
   // ---------- wiring ----------
   document.addEventListener('click', (e) => {
-    const t = e.target;
-    if (!t || !t.closest) return;
-    const vis = t.closest('#profile-view [data-vis]');
+    const el = e.target;
+    if (!el || !el.closest) return;
+    const vis = el.closest('#profile-view [data-vis]');
     if (vis) {
       const a = vis.dataset.vis;
       if (a === 'copy') copyLink();
       else setProfile(a === 'show');
       return;
     }
-    const who = t.closest('#profile-view .pv-who');
+    const who = el.closest('#profile-view .pv-who');
     if (who) {
       const kind = who.dataset.who;
       const on = partOn(kind);
@@ -338,11 +337,11 @@ window.WebPriv = (() => {
       else setTools(false);
       return;
     }
-    const n = t.closest('#profile-view [data-wp-notice]');
+    const n = el.closest('#profile-view [data-wp-notice]');
     if (n) {
       const a = n.dataset.wpNotice;
-      if (a === 'private') save({ profile: false, noticeSeen: true }, 'Your profile is hidden. Only friends see it');
-      else if (a === 'public') save({ profile: true, noticeSeen: true }, 'Your profile is shown to everyone');
+      if (a === 'private') save({ profile: false, noticeSeen: true }, t('settings.wp.hidden'));
+      else if (a === 'public') save({ profile: true, noticeSeen: true }, t('settings.wp.shown'));
       else save({ noticeSeen: true });
     }
   });

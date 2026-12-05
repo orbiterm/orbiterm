@@ -31,20 +31,20 @@ window.Settings = (() => {
   const svg = (d) => `<svg class="st-ico" viewBox="0 0 16 16" aria-hidden="true">${d}</svg>`;
   // Her on/off switch: native keeps it and sets window.__mascotEnabled (then fires 'mascotchange').
   const mascotOn = () => window.__mascotEnabled === true && (window.MascotUI ? window.MascotUI.ready() : true);
-  const MISCHIEF_NAMES = ['Calm', 'Playful', 'Naughty', 'Crazy'];
+  const MISCHIEF_NAMES = [0, 1, 2, 3].map((i) => t(`settings.mischief.${i}`));
   const mischiefLevel = () => {
     const n = Number(window.__mascotMischief);
     return Number.isInteger(n) && n >= 0 && n <= 3 ? n : 3;
   };
   const PANES = [
-    { id: 'account', name: 'Account', icon: svg('<circle cx="8" cy="5.4" r="2.7"/><path d="M2.6 14c.6-2.8 2.8-4.3 5.4-4.3s4.8 1.5 5.4 4.3"/>') },
-    { id: 'appearance', name: 'Appearance', icon: svg('<path d="M8 1.8a6.2 6.2 0 1 0 0 12.4c.9 0 1.3-.6 1.3-1.2 0-.9-.8-1.2-.8-2 0-.7.6-1.2 1.3-1.2h1.6c1.7 0 2.8-1.1 2.8-2.7C14.2 4.1 11.4 1.8 8 1.8z"/><circle cx="4.9" cy="7.4" r=".9"/><circle cx="6.9" cy="4.6" r=".9"/><circle cx="10.2" cy="4.8" r=".9"/>') },
-    { id: 'chats', name: 'Chats', icon: svg('<path d="M3 3h10a1.5 1.5 0 0 1 1.5 1.5v5.5A1.5 1.5 0 0 1 13 11.5H8.2L5 14v-2.5H3A1.5 1.5 0 0 1 1.5 10V4.5A1.5 1.5 0 0 1 3 3z"/><path d="M4.6 6.2 6.2 7.4 4.6 8.6M7.6 8.6h3"/>') },
-    { id: 'claude', name: 'Claude', icon: svg('<circle cx="4.2" cy="8" r="2.1"/><circle cx="11.8" cy="8" r="2.1"/><path d="M6.3 8h3.4"/>') },
+    { id: 'account', name: t('settings.pane.account'), icon: svg('<circle cx="8" cy="5.4" r="2.7"/><path d="M2.6 14c.6-2.8 2.8-4.3 5.4-4.3s4.8 1.5 5.4 4.3"/>') },
+    { id: 'appearance', name: t('settings.pane.appearance'), icon: svg('<path d="M8 1.8a6.2 6.2 0 1 0 0 12.4c.9 0 1.3-.6 1.3-1.2 0-.9-.8-1.2-.8-2 0-.7.6-1.2 1.3-1.2h1.6c1.7 0 2.8-1.1 2.8-2.7C14.2 4.1 11.4 1.8 8 1.8z"/><circle cx="4.9" cy="7.4" r=".9"/><circle cx="6.9" cy="4.6" r=".9"/><circle cx="10.2" cy="4.8" r=".9"/>') },
+    { id: 'chats', name: t('settings.pane.chats'), icon: svg('<path d="M3 3h10a1.5 1.5 0 0 1 1.5 1.5v5.5A1.5 1.5 0 0 1 13 11.5H8.2L5 14v-2.5H3A1.5 1.5 0 0 1 1.5 10V4.5A1.5 1.5 0 0 1 3 3z"/><path d="M4.6 6.2 6.2 7.4 4.6 8.6M7.6 8.6h3"/>') },
+    { id: 'claude', name: t('settings.pane.claude'), icon: svg('<circle cx="4.2" cy="8" r="2.1"/><circle cx="11.8" cy="8" r="2.1"/><path d="M6.3 8h3.4"/>') },
     // Right after Chats: both are about working in the terminals (Arc's word: the wheel opens with the mouse too).
-    { id: 'shortcuts', name: 'Shortcuts', icon: svg('<rect x="1.5" y="4" width="13" height="8.5" rx="1.5"/><path d="M4.2 6.7h.01M6.4 6.7h.01M8.6 6.7h.01M10.8 6.7h.01M4.8 9.8h6.4"/>') },
-    { id: 'privacy', name: 'Privacy', icon: svg('<rect x="3" y="7" width="10" height="7.2" rx="1.4"/><path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2"/><path d="M8 10v1.6"/>') },
-    { id: 'general', name: 'General', icon: svg('<circle cx="8" cy="8" r="2.2"/><circle cx="8" cy="8" r="4.6"/><path d="M8 1.4v2M8 12.6v2M1.4 8h2M12.6 8h2M3.3 3.3l1.4 1.4M11.3 11.3l1.4 1.4M3.3 12.7l1.4-1.4M11.3 4.7l1.4-1.4"/>') },
+    { id: 'shortcuts', name: t('settings.pane.shortcuts'), icon: svg('<rect x="1.5" y="4" width="13" height="8.5" rx="1.5"/><path d="M4.2 6.7h.01M6.4 6.7h.01M8.6 6.7h.01M10.8 6.7h.01M4.8 9.8h6.4"/>') },
+    { id: 'privacy', name: t('settings.pane.privacy'), icon: svg('<rect x="3" y="7" width="10" height="7.2" rx="1.4"/><path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2"/><path d="M8 10v1.6"/>') },
+    { id: 'general', name: t('settings.pane.general'), icon: svg('<circle cx="8" cy="8" r="2.2"/><circle cx="8" cy="8" r="4.6"/><path d="M8 1.4v2M8 12.6v2M1.4 8h2M12.6 8h2M3.3 3.3l1.4 1.4M11.3 11.3l1.4 1.4M3.3 12.7l1.4-1.4M11.3 4.7l1.4-1.4"/>') },
   ];
   // The categories this page has: Shortcuts only where the app keeps the keys (the Mac app's keys handler, html()).
   let panes = PANES;
@@ -58,8 +58,16 @@ window.Settings = (() => {
   const group = (title, body, cls = '') => `<section class="st-group${cls ? ` ${cls}` : ''}">${title ? `<h3 class="st-h">${title}</h3>` : ''}<div class="st-box">${body}</div></section>`;
   const row = (label, hint, control, cls = '') =>
     `<div class="hk-row st-row${cls ? ` ${cls}` : ''}"><span class="st-l"><b>${label}</b>${hint == null ? '' : `<small${typeof hint === 'object' ? ` class="${hint.cls}"${hint.attr || ''}` : ''}>${typeof hint === 'object' ? hint.text : hint}</small>`}</span>${control}</div>`;
+  // The sentence with {name} marks turned into the given HTML (links, spans, buttons): the text is escaped first.
+  const withLinks = (key, links, params) => {
+    const marks = {};
+    Object.keys(links).forEach((k) => (marks[k] = `\u0001${k}\u0001`));
+    let s = esc(t(key, Object.assign({}, params, marks)));
+    for (const k of Object.keys(links)) s = s.split(marks[k]).join(links[k]);
+    return s;
+  };
   const sw = (cls, title, on, attr = '') => `<button type="button" class="hk-sw ${cls}" role="switch" aria-checked="${on}" title="${esc(title)}"${attr}><i></i></button>`;
-  const more = (what, body) => `<details class="st-more"><summary><span>advanced</span><small>${what}</small></summary><div class="st-box">${body}</div></details>`;
+  const more = (what, body) => `<details class="st-more"><summary><span>${esc(t('settings.advanced'))}</span><small>${what}</small></summary><div class="st-box">${body}</div></details>`;
   const pane = (id, title, lead, body) =>
     `<div class="st-pane" id="st-pane-${id}" data-pane="${id}" role="tabpanel" aria-labelledby="st-tab-${id}" tabindex="0"${id === current ? '' : ' hidden'}><h2 class="st-title">${title}</h2>${lead ? `<p class="st-lead">${lead}</p>` : ''}${body}</div>`;
 
@@ -68,71 +76,72 @@ window.Settings = (() => {
     panes = PANES.filter((p) => p.id !== 'shortcuts' || c.keys);
     current = last(); // the gear opens the one used last; openSettings picks its own after (show(pane, false))
     const pw = window.__powerSave, dc = window.__discord;
+    const T = (k, p) => esc(t(k, p));
     const nav =
-      '<nav class="st-nav" role="tablist" aria-label="Settings" aria-orientation="vertical">' +
+      `<nav class="st-nav" role="tablist" aria-label="${T('settings.title')}" aria-orientation="vertical">` +
       panes.map((p) =>
-        `<button type="button" role="tab" id="st-tab-${p.id}" aria-controls="st-pane-${p.id}" data-pane="${p.id}" aria-label="${p.name}" title="${p.name}" aria-selected="${p.id === current}" tabindex="${p.id === current ? 0 : -1}" class="${p.id === current ? 'on' : ''}">${p.icon}<span>${p.name}</span></button>`).join('') +
+        `<button type="button" role="tab" id="st-tab-${p.id}" aria-controls="st-pane-${p.id}" data-pane="${p.id}" aria-label="${esc(p.name)}" title="${esc(p.name)}" aria-selected="${p.id === current}" tabindex="${p.id === current ? 0 : -1}" class="${p.id === current ? 'on' : ''}">${p.icon}<span>${esc(p.name)}</span></button>`).join('') +
       '</nav>';
 
     const account =
       // Your name, picture and links are changed on your profile page, where they show: a row that opens it with "Edit
       // profile" open (profile.js).
       (window.Profile
-        ? group('profile', `<div class="prof-host">${row('name, picture and links', 'what friends and the leaderboard see on your card', '<button type="button" class="st-btn prof-edit">edit profile…</button>')}</div>`, 'st-pf')
+        ? group(T('settings.g.profile'), `<div class="prof-host">${row(T('settings.profile.name'), T('settings.profile.hint'), `<button type="button" class="st-btn prof-edit">${T('settings.profile.edit')}</button>`)}</div>`, 'st-pf')
         : '') +
-      (window.Account ? group('account', '<div class="acct-host"></div>', 'st-acct') : '') +
+      (window.Account ? group(T('settings.g.account'), '<div class="acct-host"></div>', 'st-acct') : '') +
       (window.Account ? '<div class="danger-host"></div>' : '');
 
     const appearance =
-      group('colours', row('theme', 'the colours of the whole app', '<span class="st-val"><b class="st-theme-name">…</b><button type="button" class="st-btn st-theme">change…</button></span>')) +
+      group(T('settings.g.colours'), row(T('settings.theme'), T('settings.theme.hint'), `<span class="st-val"><b class="st-theme-name">…</b><button type="button" class="st-btn st-theme">${T('settings.theme.change')}</button></span>`)) +
       // Viktoria has her own switch (any theme; the app keeps it, Mascot.swift). Mischief (mascot.js MISCHIEF table; the app
       // keeps the level) and the credits show only while she is on.
-      group('mascot',
-        row('Viktoria', 'An anime companion who walks around your screen',
-          (window.MascotUI?.slot() ?? '') + sw('st-mascot mas-when-ready' + (mascotOn() ? ' on' : ''), 'Show Viktoria', mascotOn(), window.MascotUI?.ready() === false ? ' hidden' : '')) +
+      group(T('settings.g.mascot'),
+        row('Viktoria', T('settings.mascot.hint'),
+          (window.MascotUI?.slot() ?? '') + sw('st-mascot mas-when-ready' + (mascotOn() ? ' on' : ''), t('settings.mascot.show'), mascotOn(), window.MascotUI?.ready() === false ? ' hidden' : '')) +
         `<div class="st-mascot-more"${mascotOn() ? '' : ' hidden'}>` +
-        row('Mischief', 'How often Viktoria clicks around and wanders',
-          `<span class="lb-seg ui-seg st-mischief">${MISCHIEF_NAMES.map((n, i) => `<button type="button" data-level="${i}" class="${i === mischiefLevel() ? 'on' : ''}">${n}</button>`).join('')}</span>`) +
+        row(T('settings.mascot.mischief'), T('settings.mascot.mischiefHint'),
+          `<span class="lb-seg ui-seg st-mischief">${MISCHIEF_NAMES.map((n, i) => `<button type="button" data-level="${i}" class="${i === mischiefLevel() ? 'on' : ''}">${esc(n)}</button>`).join('')}</span>`) +
         '</div>' +
         // The downloaded files can go again (a quiet button, only while she is downloaded: cloud.js MascotUI).
-        `<div class="mas-rm-wrap" hidden><button type="button" class="mas-remove">Remove download (<span class="mas-mb">34</span> MB)</button></div>`) +
+        `<div class="mas-rm-wrap" hidden><button type="button" class="mas-remove">${withLinks('settings.mascot.remove', { size: '<span class="mas-mb">34</span> MB' })}</button></div>`) +
       // Credits the licences ask for (VRoid: that exact phrase; WalkLoop: its readme's credit format), and the model's.
       `<p class="st-note st-mascot-more"${mascotOn() ? '' : ' hidden'}>Model: Mei Sakuraniwa © ProjectCorelinjp<br>Character animation credits to pixiv Inc.'s VRoid Project<br>モーション：WalkLoop_v1_MotionDa／AirisuAsbel（だらてん） https://daraten.booth.pm/<br>Motions: Sachi (sachi2222, CC0), rerofumi (CC0), Maron Yatsuhashi, miracorabo</p>` +
       (c.ui
-        ? group('dashboard text',
-            row('size', 'the dashboard and messages, for text too small to read', '<span class="lb-seg ui-seg ui-scale"></span>') +
-            row('font', 'the dashboard and messages', '<span class="lb-seg ui-seg ui-font"></span>'))
+        ? group(T('settings.g.dashText'),
+            row(T('settings.size'), T('settings.dashSize.hint'), '<span class="lb-seg ui-seg ui-scale"></span>') +
+            row(T('settings.font'), T('settings.dashFont.hint'), '<span class="lb-seg ui-seg ui-font"></span>'))
         : '') +
       (c.ui && window.Fonts
-        ? group('terminal text',
-            row('font', { cls: 'tf-note', text: 'the text in every terminal' }, '<select class="tf-font" title="The terminals\' font" disabled></select>') +
-            row('size', { cls: 'tf-keys', text: '' }, '<span class="tf-size"></span>') +
+        ? group(T('settings.g.termText'),
+            row(T('settings.font'), { cls: 'tf-note', text: T('settings.termFont.hint') }, `<select class="tf-font" title="${T('settings.termFont.tip')}" disabled></select>`) +
+            row(T('settings.size'), { cls: 'tf-keys', text: '' }, '<span class="tf-size"></span>') +
             '<div class="tf-demo" aria-hidden="true"><b>❯</b> claude <i>"make the login page faster"</i><em>0O 1lI {}</em></div>')
         : '') +
       (c.ui
-        ? more('AI tool colours',
-            row("AI tools use the theme's colours", "Claude Code, Codex and Antigravity text follows the theme · from their next chat", sw('ui-ai', "AI tools in the theme's colours", true)))
+        ? more(T('settings.g.aiColours'),
+            row(T('settings.aiColours'), T('settings.aiColours.hint'), sw('ui-ai', t('settings.aiColours.tip'), true)))
         : '');
 
     const chats =
       (window.__sound
-        ? group('sound', row('play a sound when a chat needs you', "a short ping · the top bar's sound button does the same", sw('st-sound', 'Play a sound when a chat needs you', !!window.__sound.on())))
+        ? group(T('settings.g.sound'), row(T('settings.sound'), T('settings.sound.hint'), sw('st-sound', t('settings.sound.tip'), !!window.__sound.on())))
         : '') +
       // Only where the app answers the switch (the Mac app sets window.__worktreeNudge): Windows has no worktrees yet.
       (typeof window.__worktreeNudge === 'boolean'
-        ? group('worktrees', row('suggest a worktree for a second AI',
-            'when an AI starts in a folder where another one is working · a note in its window until you send it something',
-            sw('st-wtnudge' + (window.__worktreeNudge !== false ? ' on' : ''), 'Suggest a worktree for a second AI', window.__worktreeNudge !== false)))
+        ? group(T('settings.g.worktrees'), row(T('settings.worktree'),
+            T('settings.worktree.hint'),
+            sw('st-wtnudge' + (window.__worktreeNudge !== false ? ' on' : ''), t('settings.worktree.tip'), window.__worktreeNudge !== false)))
         : '') +
       (c.savers
-        ? group('save tokens',
-            row('shorter command output <em class="st-tag">rtk</em>', { cls: 'ts-note', attr: ' data-which="rtk"', text: '…' }, sw('ts', 'Turn rtk on or off', false, ' data-which="rtk"'), 'ts-row') +
-            row('shorter answers <em class="st-tag">caveman</em>', { cls: 'ts-note', attr: ' data-which="caveman"', text: '…' }, sw('ts', 'Turn caveman on or off', false, ' data-which="caveman"'), 'ts-row'))
+        ? group(T('settings.g.savers'),
+            row(`${T('settings.saver.rtk')} <em class="st-tag">rtk</em>`, { cls: 'ts-note', attr: ' data-which="rtk"', text: '…' }, sw('ts', t('cloud.saver.turn', { which: 'rtk' }), false, ' data-which="rtk"'), 'ts-row') +
+            row(`${T('settings.saver.caveman')} <em class="st-tag">caveman</em>`, { cls: 'ts-note', attr: ' data-which="caveman"', text: '…' }, sw('ts', t('cloud.saver.turn', { which: 'caveman' }), false, ' data-which="caveman"'), 'ts-row'))
         : '') +
       (c.archive || c.trash
-        ? group('archived and deleted',
-            (c.archive ? row('archived chats', 'out of the chats list until you bring them back', '<button type="button" class="st-btn arc-open">show…</button>') : '') +
-            (c.trash ? row('deleted chats', 'kept 30 days, then gone for good · put one back from here', '<button type="button" class="st-btn trash-open">show…</button>') : ''))
+        ? group(T('settings.g.archived'),
+            (c.archive ? row(T('settings.archived'), T('settings.archived.hint'), `<button type="button" class="st-btn arc-open">${T('settings.show')}</button>`) : '') +
+            (c.trash ? row(T('settings.deleted'), T('settings.deleted.hint'), `<button type="button" class="st-btn trash-open">${T('settings.show')}</button>`) : ''))
         : '');
 
     // The keys of the app's actions, to change: a search on top for the 40-odd rows (VS Code's and Warp's keyboard
@@ -140,104 +149,117 @@ window.Settings = (() => {
     // (cheatsheet.js), apart from Settings.
     const shortcuts =
       '<label class="st-find"><svg class="st-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.3 10.3 3.6 3.6"/></svg>' +
-      '<input type="search" class="ks-find" placeholder="search shortcuts" aria-label="Search shortcuts" spellcheck="false" autocomplete="off" autocapitalize="off"></label>' +
+      `<input type="search" class="ks-find" placeholder="${T('settings.keys.search')}" aria-label="${T('settings.keys.searchAria')}" spellcheck="false" autocomplete="off" autocapitalize="off"></label>` +
       '<div class="mn-keys"></div>';
 
     // Claude Desktop and Claude Code on this computer reaching the chats (Mcp.swift, the Windows app's mcp.js, the "mcp" handler):
     // off until turned on, and the app asks in its own window when it is, so this page can only ask. The sign that it's on is
     // in the Mac's menu bar, in Windows' system tray.
-    const MCP_MODES = [['off', 'Off'], ['watch', 'Watch only'], ['write', 'Watch and type']];
+    const MCP_MODES = [['off', t('settings.mcp.off')], ['watch', t('settings.mcp.watch')], ['write', t('settings.mcp.write')]];
+    const naiOpen = `<button type="button" class="st-ln st-nai-open">${T('settings.notesAi')}</button>`;
     const claude =
       // The accounts group (claude-accounts.js fills it, in the Mac app: the accounts bridge).
       (window.ClaudeAcct && window.webkit?.messageHandlers?.claudeAccounts ? '<div class="ca-mount"></div>' : '') +
-      group('claude can use orbiterm',
-        row('let Claude use my chats', { cls: 'mcp-note', text: '…' },
-          `<span class="lb-seg ui-seg st-mcp-mode">${MCP_MODES.map(([m, n]) => `<button type="button" data-mode="${m}">${n}</button>`).join('')}</span>`)) +
+      group(T('settings.g.mcp'),
+        row(T('settings.mcp.use'), { cls: 'mcp-note', text: '…' },
+          `<span class="lb-seg ui-seg st-mcp-mode">${MCP_MODES.map(([m, n]) => `<button type="button" data-mode="${m}">${esc(n)}</button>`).join('')}</span>`)) +
       `<div class="st-mcp-more" hidden>` +
-      group('connect',
+      group(T('settings.g.connect'),
         row('Claude Desktop', { cls: 'mcp-desktop-note', text: '…' }, '<button type="button" class="st-btn mcp-desktop"></button>') +
         row('Claude Code', { cls: 'mcp-code-note', text: '…' }, '<button type="button" class="st-btn mcp-code"></button>') +
-        row('as a Claude extension', "if Claude Desktop, or Dispatch on your phone, doesn't show Orbiterm · Claude asks you to confirm", '<button type="button" class="st-btn mcp-ext">install…</button>')) +
+        row(T('settings.mcp.ext'), T('settings.mcp.ext.hint'), `<button type="button" class="st-btn mcp-ext">${T('settings.mcp.ext.btn')}</button>`)) +
       '</div>' +
       '<p class="st-note mcp-error" hidden></p>' +
       // Only where the notes' AI switch is (Settings > Privacy, the "notesai" handler).
-      (c.notesai ? '<p class="st-note">Notes follow your Notes setting, not this one. Set it in <button type="button" class="st-ln st-nai-open">Notes \u203a AI</button>.</p>' : '') +
-      `<p class="st-note">Watch and type lets Claude type into your terminals. Notes follow your Notes setting.</p>` +
-      `<p class="st-note">Claude only sees Claude Code, Codex, Antigravity and Cursor chats, never a plain terminal. Passwords, keys and tokens are masked before anything leaves Orbiterm. It can't answer approvals, and can't type into a chat started with permissions bypassed. While it's on, ${WIN ? 'an icon shows in the system tray' : 'a sign shows in the menu bar'} with a way to turn it off.</p>`;
+      (c.notesai ? `<p class="st-note">${withLinks('settings.mcp.notesNote', { link: naiOpen })}</p>` : '') +
+      `<p class="st-note">${T('settings.mcp.note1')}</p>` +
+      `<p class="st-note">${T('settings.mcp.note2', { sign: t(WIN ? 'settings.mcp.signTray' : 'settings.mcp.signMenu') })}</p>`;
 
     const privacy =
-      group('your profile',
-        row('show my profile to everyone', { cls: 'wp-pub-hint', text: 'anyone can open your page on orbiterm.dev and find you by name \u00b7 off: only friends see it' }, sw('pub', 'Show my profile to everyone', true)) +
-        row('your page', { cls: 'st-url wp-url', text: '\u2026' }, '<span class="st-two"><button type="button" class="st-btn wp-copy">copy link</button><a class="st-btn wp-open" href="https://orbiterm.dev" target="_blank" rel="noopener noreferrer">open \u2197</a></span>') +
-        row('show my hours', 'how long you work, your calendar and your flame \u00b7 friends see them too', sw('act', 'Show my hours', true), 'st-sub') +
-        row('show when I work', 'the hours of the day and the days of the week you work', sw('whn', 'Show when I work', true), 'st-sub') +
-        row('show which AI tools and models I use', 'your time with each AI, your models and tokens \u00b7 on the Tokens board too', sw('tkd', 'Show which AI tools and models I use', true), 'st-sub') +
-        row('show all my badges', 'off: only the badge beside your name', sw('bdg', 'Show all my badges', true), 'st-sub')) +
+      group(T('settings.g.yourProfile'),
+        row(T('settings.pub'), { cls: 'wp-pub-hint', text: T('settings.pub.hint') }, sw('pub', t('settings.pub.tip'), true)) +
+        row(T('settings.page'), { cls: 'st-url wp-url', text: '…' }, `<span class="st-two"><button type="button" class="st-btn wp-copy">${T('settings.page.copy')}</button><a class="st-btn wp-open" href="https://orbiterm.dev" target="_blank" rel="noopener noreferrer">${T('settings.page.open')}</a></span>`) +
+        row(T('settings.act'), T('settings.act.hint'), sw('act', t('settings.act.tip'), true), 'st-sub') +
+        row(T('settings.whn'), T('settings.whn.hint'), sw('whn', t('settings.whn.tip'), true), 'st-sub') +
+        row(T('settings.tkd'), T('settings.tkd.hint'), sw('tkd', t('settings.tkd.tip'), true), 'st-sub') +
+        row(T('settings.bdg'), T('settings.bdg.hint'), sw('bdg', t('settings.bdg.tip'), true), 'st-sub')) +
       '<p class="st-note wp-note"></p>' +
-      group('friends and leaderboard',
-        row('show my name on the leaderboard', 'off: you show as Anonymous, and nobody can add you from there', sw('brd', 'Show my name on the leaderboard', true)) +
+      group(T('settings.g.friendsBoard'),
+        row(T('settings.brd'), T('settings.brd.hint'), sw('brd', t('settings.brd.tip'), true)) +
         // Kept by the app on this computer, not by the API (Cloud.swift, the Windows app's cloud.js): off, no token counts
         // leave it at all. The two under it are about how the counts it sent show on the board.
-        row('share my token counts for the Tokens board', `how many tokens each AI, model and effort used a day, never what was in them · off: none leave this ${MACHINE}, not even later · what was sent stays`, sw('tks', 'Share my token counts for the Tokens board', true)) +
-        row('show my name on the Tokens board', 'off: Anonymous on the Tokens board only · your total still counts', sw('tkn', 'Show my name on the Tokens board', true)) +
+        row(T('settings.tks'), T('settings.tks.hint', { machine: MACHINE }), sw('tks', t('settings.tks.tip'), true)) +
+        row(T('settings.tkn'), T('settings.tkn.hint'), sw('tkn', t('settings.tkn.tip'), true)) +
         // A friend's spaceship attack (attack.js): the switch's clicks and its state are attack.js's; its words too.
         (window.Attack?.on
           ? row(window.Attack.text.setting.title, window.Attack.text.setting.hint, sw(`atk-on${window.Attack.on() ? ' on' : ''}`, window.Attack.text.setting.aria, window.Attack.on()))
           : '') +
         // A friend's nudge (messages.js, nudge.ts): `social.nudges`, kept with the account like the others; mutual, so off stops you sending too.
-        row('let friends nudge me', "a friend's nudge shakes your chat with them for half a second and buzzes once \u00b7 off: nobody can nudge you, and you can't nudge them either", sw('ndg-on on', 'Let friends nudge me', true))) +
-      '<p class="st-note">Do not disturb stops nudges too: friends see the button greyed out until it\u2019s off.</p>' +
+        row(T('settings.ndg'), T('settings.ndg.hint'), sw('ndg-on on', t('settings.ndg.tip'), true))) +
+      `<p class="st-note">${T('settings.ndg.note')}</p>` +
       (c.notesai
-        ? group('notes and AI',
-            row('what AI can do with my notes', { cls: 'na-note', text: '…' },
-              '<span class="lb-seg ui-seg st-notesai"><button type="button" data-mode="off">Off</button><button type="button" data-mode="read">Read</button><button type="button" data-mode="write">Read and edit</button></span>')) +
-          '<p class="st-note">Shared notes are stored on Orbiterm\u2019s server, encrypted.</p>' +
-          '<p class="st-note">Hide a note from AI or connect Claude Desktop from <button type="button" class="st-ln st-nai-open">Notes \u203a AI</button></p>'
+        ? group(T('settings.g.notesAi'),
+            row(T('settings.na'), { cls: 'na-note', text: '…' },
+              `<span class="lb-seg ui-seg st-notesai"><button type="button" data-mode="off">${T('settings.na.off')}</button><button type="button" data-mode="read">${T('settings.na.read')}</button><button type="button" data-mode="write">${T('settings.na.write')}</button></span>`)) +
+          `<p class="st-note">${T('settings.na.note1')}</p>` +
+          `<p class="st-note">${withLinks('settings.na.note2', { link: naiOpen })}</p>`
         : '') +
       (dc
-        ? group('discord',
-            row("show what I'm doing on Discord", { cls: 'dc-note', text: '…' }, sw('dc-on', "Show what I'm doing on Discord", false)) +
-            row("show the project's name", "the folder you're working in, like my-app · off: only how many chats are open", sw('dc-proj', "Show the project's name on Discord", false), 'st-sub') +
-            row('show my active time today', 'like 4h 12m today', sw('dc-act', 'Show my active time on Discord', true), 'st-sub'))
+        ? group(T('settings.g.discord'),
+            row(T('settings.dc'), { cls: 'dc-note', text: '…' }, sw('dc-on', t('settings.dc.tip'), false)) +
+            row(T('settings.dc.proj'), T('settings.dc.proj.hint'), sw('dc-proj', t('settings.dc.proj.tip'), false), 'st-sub') +
+            row(T('settings.dc.act'), T('settings.dc.act.hint'), sw('dc-act', t('settings.dc.act.tip'), true), 'st-sub'))
         : '') +
       // What Orbiterm stores and the rules, in writing (orbiterm.dev; the Privacy Notice and the Terms), and where to ask.
-      '<p class="st-note"><a class="st-ln" href="https://orbiterm.dev/privacy/" target="_blank" rel="noopener noreferrer">Privacy Notice</a> \u00b7 ' +
-      '<a class="st-ln" href="https://orbiterm.dev/terms/" target="_blank" rel="noopener noreferrer">Terms of Use</a> \u00b7 ' +
-      'Data requests: <a class="st-ln" href="mailto:privacy@orbiterm.dev">privacy@orbiterm.dev</a></p>';
+      `<p class="st-note">${withLinks('settings.legal', {
+        privacy: `<a class="st-ln" href="https://orbiterm.dev/privacy/" target="_blank" rel="noopener noreferrer">${T('settings.legal.privacy')}</a>`,
+        terms: `<a class="st-ln" href="https://orbiterm.dev/terms/" target="_blank" rel="noopener noreferrer">${T('settings.legal.terms')}</a>`,
+        mail: '<a class="st-ln" href="mailto:privacy@orbiterm.dev">privacy@orbiterm.dev</a>',
+      })}</p>`;
+
+    // The language, first in General: System follows the computer, then every language in its own name (I18N.languages()).
+    const langs = window.I18N && I18N.languages ? I18N.languages() : [];
+    const langNow = window.I18N ? I18N.setting : 'system';
+    const langPick =
+      `<select class="st-lang" aria-label="${T('settings.language')}" style="flex:none;height:2rem;max-width:15rem;padding:0 10px;border:1px solid rgba(var(--accent-rgb),0.45);border-radius:7px;background:transparent;color:var(--txt);font:500 0.8125rem/1 var(--font-sans);cursor:pointer">` +
+      [{ code: 'system', name: t('settings.language.system') }, ...langs].map((l) =>
+        `<option value="${esc(l.code)}"${l.code === langNow ? ' selected' : ''} style="background:rgb(var(--panel-rgb));color:var(--txt)">${esc(l.name)}</option>`).join('') +
+      '</select>';
 
     const general =
+      group(T('settings.g.language'), row(T('settings.language'), T('settings.language.hint'), langPick)) +
       // The fun layer's announcements (community.js): one switch for what you hear of others, where people look to turn
       // notices off (Atalay, 2026-11-15; it used to sit in Privacy as "community feed").
       (window.Community
-        ? group('notifications',
-            row('announcements', "a friend on fire, a friend's rare badge, a new #1 this week, the weekly goal · short lines at the top left of the screen and in the bell", sw('cf-feed', 'Show announcements', true)) +
+        ? group(T('settings.g.notifications'),
+            row(T('settings.announce'), T('settings.announce.hint'), sw('cf-feed', t('settings.announce.tip'), true)) +
             // Who fired at me (messages.js, attack.js): the card in the corner that waits until it's seen.
-            row('show who fired at me', "when a friend's spaceship hits you, a card in the corner says who, until you close it \u00b7 off: only the alarm and the line in your chat with them", sw('cf-hit', 'Show who fired at me', true)) +
-            '<p class="st-note">Attacks themselves are in <button type="button" class="st-ln st-atk-priv">Privacy \u203a let friends fire spaceships at me</button>.</p>')
+            row(T('settings.hit'), T('settings.hit.hint'), sw('cf-hit', t('settings.hit'), true)) +
+            `<p class="st-note">${withLinks('settings.hit.note', { link: `<button type="button" class="st-ln st-atk-priv">${T('settings.hit.noteLink')}</button>` })}</p>`)
         : '') +
-      group('updates', '<div class="hk-info"></div>') +
+      group(T('settings.g.updates'), '<div class="hk-info"></div>') +
       (pw
-        ? group('battery', row('power save at low battery', `below ${esc(pw.threshold)}% battery or in ${esc(pw.saver || 'Low Power Mode')}, the map moves less to save battery · the switch on the map turns it off`, sw('pwr-auto', 'Power save on by itself at low battery', true)))
+        ? group(T('settings.g.battery'), row(T('settings.power'), T('settings.power.hint', { threshold: pw.threshold, saver: pw.saver || 'Low Power Mode' }), sw('pwr-auto', t('settings.power.tip'), true)))
         : '') +
       // Clean Up (cleanup.js, Cleanup.swift): what the line on the map does when the Mac runs low on memory, and when a chat counts as idle.
       // Only where the app answers (it sends its settings first). The Windows app lists no worktrees (yet).
-      (!window.__cleanupPrefs ? '' : group('memory',
-        row('suggest a clean up', `when your ${MACHINE} runs low on memory, a line on the map offers to close what you aren't using · nothing closes by itself`, sw('cu-sug', 'Suggest a clean up', true)) +
-        row('when the disk holds more than', `memory your ${MACHINE} had to move onto the disk`, '<span class="lb-seg ui-seg cu-swap">' + [2, 4, 8].map((g) => `<button type="button" data-v="${g}">${g} GB</button>`).join('') + '</span>', 'st-sub cu-swaprow') +
-        row('tick idle chats after', 'in Clean Up, chats left alone this long are ticked for you', '<span class="lb-seg ui-seg cu-idle">' + [[1, '1 hour'], [12, '12 hours'], [24, '1 day'], [72, '3 days']].map(([h, n]) => `<button type="button" data-v="${h}">${n}</button>`).join('') + '</span>') +
-        row('clean up now', WIN ? 'end idle chats, stop leftover programs' : 'end idle chats, stop leftover programs, remove finished worktrees', '<button type="button" class="st-btn cu-now">Open Clean Up…</button>')));
+      (!window.__cleanupPrefs ? '' : group(T('settings.g.memory'),
+        row(T('settings.cu'), T('settings.cu.hint', { machine: MACHINE }), sw('cu-sug', t('settings.cu.tip'), true)) +
+        row(T('settings.cu.swap'), T('settings.cu.swap.hint', { machine: MACHINE }), '<span class="lb-seg ui-seg cu-swap">' + [2, 4, 8].map((g) => `<button type="button" data-v="${g}">${g} GB</button>`).join('') + '</span>', 'st-sub cu-swaprow') +
+        row(T('settings.cu.idle'), T('settings.cu.idle.hint'), '<span class="lb-seg ui-seg cu-idle">' + [[1, t('settings.cu.h1')], [12, t('settings.cu.h12')], [24, t('settings.cu.d1')], [72, t('settings.cu.d3')]].map(([h, n]) => `<button type="button" data-v="${h}">${esc(n)}</button>`).join('') + '</span>') +
+        row(T('settings.cu.now'), T(WIN ? 'settings.cu.now.hintWin' : 'settings.cu.now.hint'), `<button type="button" class="st-btn cu-now">${T('settings.cu.open')}</button>`)));
 
 
     return (
       nav +
       '<div class="st-main">' +
-      pane('account', 'Account', '', account) +
-      pane('appearance', 'Appearance', '', appearance) +
-      pane('chats', 'Chats', '', chats) +
-      pane('claude', 'Claude', window.ClaudeAcct && window.webkit?.messageHandlers?.claudeAccounts ? 'your Claude accounts, and what Claude can do with your chats' : `let Claude on this ${MACHINE} see your AI chats, and type into them`, claude) +
-      (c.keys ? pane('shortcuts', 'Shortcuts', 'click a shortcut, then press the new keys · esc cancels, delete takes them off', shortcuts) : '') +
-      pane('privacy', 'Privacy', 'who can see your profile, and what friends, the leaderboard and Discord see', privacy) +
-      pane('general', 'General', '', general) +
+      pane('account', T('settings.pane.account'), '', account) +
+      pane('appearance', T('settings.pane.appearance'), '', appearance) +
+      pane('chats', T('settings.pane.chats'), '', chats) +
+      pane('claude', T('settings.pane.claude'), window.ClaudeAcct && window.webkit?.messageHandlers?.claudeAccounts ? T('settings.claude.leadAccts') : T('settings.claude.lead', { machine: MACHINE }), claude) +
+      (c.keys ? pane('shortcuts', T('settings.pane.shortcuts'), T('settings.keys.lead'), shortcuts) : '') +
+      pane('privacy', T('settings.pane.privacy'), T('settings.privacy.lead'), privacy) +
+      pane('general', T('settings.pane.general'), '', general) +
       '</div>'
     );
   }
@@ -288,21 +310,21 @@ window.Settings = (() => {
       b.disabled = !s;
     });
     const note = page.querySelector('.mcp-note');
-    if (note) note.textContent = { off: "Claude can't see Orbiterm · off until you turn it on", watch: 'Claude can see your chats and read their answers · it can\'t type', write: "Claude can also send a prompt to a chat that's waiting for one · it can't answer approvals" }[mode];
+    if (note) note.textContent = t(`settings.mcp.note.${mode}`);
     const more = page.querySelector('.st-mcp-more');
     if (more) more.hidden = mode === 'off';
     if (!s) return;
     const d = page.querySelector('.mcp-desktop'), c = page.querySelector('.mcp-code');
-    d.textContent = s.desktop ? 'remove' : 'connect';
+    d.textContent = s.desktop ? t('settings.mcp.remove') : t('settings.mcp.connect');
     d.disabled = !s.desktopFound && !s.desktop;
     d.dataset.on = s.desktop ? '1' : '';
-    c.textContent = s.code ? 'connected' : 'connect';
+    c.textContent = s.code ? t('settings.mcp.connected') : t('settings.mcp.connect');
     c.disabled = !!s.code;
     // Windows' Claude Desktop goes on in the tray when its window closes: it reads its settings again only once quit from there.
-    page.querySelector('.mcp-desktop-note').textContent = !s.desktopFound && !s.desktop ? `Claude Desktop isn't on this ${MACHINE}`
-      : s.desktop ? (WIN ? 'connected · quit Claude Desktop from its tray icon and reopen it once if it was open' : 'connected · quit and reopen Claude Desktop once if it was open')
-      : WIN ? 'adds Orbiterm to Claude Desktop · then quit it from its tray icon and reopen it' : 'adds Orbiterm to Claude Desktop · then quit and reopen it';
-    page.querySelector('.mcp-code-note').textContent = s.code ? 'connected · new Claude Code chats can use it' : 'adds Orbiterm to Claude Code in your terminal';
+    page.querySelector('.mcp-desktop-note').textContent = !s.desktopFound && !s.desktop ? t('settings.mcp.noDesktop', { machine: MACHINE })
+      : s.desktop ? t(WIN ? 'settings.mcp.desktopOnWin' : 'settings.mcp.desktopOn')
+      : t(WIN ? 'settings.mcp.desktopAddWin' : 'settings.mcp.desktopAdd');
+    page.querySelector('.mcp-code-note').textContent = s.code ? t('settings.mcp.codeOn') : t('settings.mcp.codeAdd');
   }
   async function mcpAsk(msg) {
     const err = page && page.querySelector('.mcp-error');
@@ -405,9 +427,9 @@ window.Settings = (() => {
         hit.disabled = true;
         const r = await Social.setPref('hitCard', v);
         hit.disabled = false;
-        if (r.error) return typeof window.toast === 'function' && window.toast(r.error === 'offline' ? "can't reach the server" : "couldn't change it");
+        if (r.error) return typeof window.toast === 'function' && window.toast(r.error === 'offline' ? t('settings.toast.offline') : t('settings.toast.failed'));
         paintHit();
-        if (typeof window.toast === 'function') window.toast(v ? 'the card for who fired at you is on' : 'the card for who fired at you is off');
+        if (typeof window.toast === 'function') window.toast(v ? t('settings.toast.hitOn') : t('settings.toast.hitOff'));
       };
       if (hitOff) hitOff();
       hitOff = Social.on((ev) => ['prefs', 'settings', 'snapshot'].includes(ev.type) && paintHit());
@@ -428,14 +450,17 @@ window.Settings = (() => {
         ndg.disabled = true;
         const r = await Social.setNudges(v);
         ndg.disabled = false;
-        if (r.error) return typeof window.toast === 'function' && window.toast(r.error === 'offline' ? "can't reach the server" : "couldn't change it");
+        if (r.error) return typeof window.toast === 'function' && window.toast(r.error === 'offline' ? t('settings.toast.offline') : t('settings.toast.failed'));
         paintNdg();
-        if (typeof window.toast === 'function') window.toast(v ? 'friends can nudge you' : 'nudges are off · nobody can nudge you, and you can\u2019t nudge them');
+        if (typeof window.toast === 'function') window.toast(v ? t('settings.toast.ndgOn') : t('settings.toast.ndgOff'));
       };
       if (ndgOff) ndgOff();
       ndgOff = Social.on((ev) => ['prefs', 'settings', 'snapshot'].includes(ev.type) && paintNdg());
       paintNdg();
     }
+    // The language: System or one of I18N.languages(); the app applies it at once (menus rebuilt, pages reloaded).
+    const lang = page.querySelector('.st-lang');
+    if (lang) lang.onchange = () => window.I18N && I18N.setLanguage(lang.value);
     const toPriv = page.querySelector('.st-atk-priv');
     if (toPriv) toPriv.onclick = () => show('privacy');
     const mcpMode = page.querySelector('.st-mcp-mode');

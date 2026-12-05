@@ -244,25 +244,58 @@ window.BadgeArt = (() => {
   // Names come with the catalog (the notices panel only has ids). How many tiers a badge has is never in the app: only
   // whether it has several (`cat.tiered`), and the names of the steps whose names aren't metals (Veteran, Idea Maker)
   // only for the tiers somebody holds (`cat.tierNames`; the first one always, never one nobody reached).
-  const TIER = ['', 'Bronze', 'Silver', 'Gold', 'Diamond'];
   const NAMED_IDS = new Set(['tenure', 'idea']);
-  const name = (id) => cat?.names?.[id] || (id.startsWith('season-') ? 'Season Medal' : id.startsWith('service-') ? 'Service Medal' : '');
+  // A badge's own text in the app's language (the API sends English): `badges.<id>.name` / `.how`; the seasons' and the
+  // Service Medals' ids carry their period, so they share one key each. Without a translation the API's text shows.
+  const keyOf = (id) => (id.startsWith('season-') ? 'season' : id.startsWith('service-') ? 'service' : id);
+  const has = (k) => !!(window.I18N && window.I18N.has(k));
+  const name = (id, fallback) => {
+    id = cleanId(id);
+    const k = `badges.${keyOf(id)}.name`;
+    return has(k) ? window.t(k) : fallback || cat?.names?.[id] || '';
+  };
+  // What a badge is for. Founder, Merge Shark and Glitch Reaper send their line with the numbers in it ("You're #4 of the
+  // first 1,000", "3 pull requests of yours taken…"): the numbers are read back out and the line is built here.
+  const total = () => (window.I18N ? window.I18N.fmtNumber(1000) : '1,000');
+  function how(id, text) {
+    id = cleanId(id);
+    const k = `badges.${keyOf(id)}.how`;
+    const s = String(text ?? '');
+    if (id === 'founder') {
+      let m = /^(?:You're )?#(\d+) of/.exec(s);
+      if (m) return has('badges.founder.how_me') ? window.t(s.startsWith('You') ? 'badges.founder.how_me' : 'badges.founder.how_them', { no: m[1], total: total() }) : s;
+      m = /: ([\d,]+) left$/.exec(s);
+      if (m) return has('badges.founder.how_left') ? window.t('badges.founder.how_left', { left: window.I18N.fmtNumber(Number(m[1].replace(/,/g, ''))), total: total() }) : s;
+      if (/^All /.test(s) && has('badges.founder.how_all')) return window.t('badges.founder.how_all', { total: total() });
+    }
+    if (id === 'shark' || id === 'reaper') {
+      const m = /^(\d+) (?:pull request|security report)/.exec(s);
+      if (m) {
+        const base = `badges.${id}.how_${/ of yours /.test(s) ? 'me' : 'them'}`;
+        if (has(`${base}_other`)) return window.t(base, { count: Number(m[1]) });
+      }
+    }
+    return has(k) ? window.t(k, { total: total() }) : s;
+  }
   /** Whether the badge has more than one tier: the catalog's list, or what the caller knows (`hint`: true, or a count above 1).
    *  `cat.tiers` too: an API before `tiered` (api-staging until it is updated) sends only that map (above 1: tiered). */
   const isTiered = (id, hint) => !!cat?.tiered?.includes(cleanId(id)) || Number(cat?.tiers?.[cleanId(id)]) > 1 || hint === true || Number(hint) > 1;
   /** A metal's name ("Gold"), for a tier of the badges that go by metals. */
-  const metalName = (tier) => TIER[cleanTier(tier)] || '';
+  const metalName = (tier) => (cleanTier(tier) >= 1 && cleanTier(tier) <= 4 ? window.t(`badges.tier.${cleanTier(tier)}`) : '');
   /** "Gold", a medal's level, a named step ("1 year"), or nothing for a one-off. `hint`: whether the badge is tiered, as the caller knows it. */
   function tierName(id, tier, hint) {
     id = cleanId(id);
     tier = cleanTier(tier);
-    if (id.startsWith('service-')) return `Level ${tier} · ${id.slice(8)}`;
-    if (id.startsWith('season-')) return `${TIER[tier] || ''} · ${id.slice(7, 11)} Q${id.slice(12)}`;
-    if (NAMED_IDS.has(id)) return cat?.tierNames?.[id]?.[tier - 1] || '';
+    if (id.startsWith('service-')) return window.t('badges.level', { level: tier, year: id.slice(8) });
+    if (id.startsWith('season-')) return `${metalName(tier)} · ${window.t('badges.season.period', { year: id.slice(7, 11), quarter: id.slice(12) })}`;
+    if (NAMED_IDS.has(id)) {
+      const k = `badges.${id}.tier.${tier}`;
+      return has(k) ? window.t(k) : cat?.tierNames?.[id]?.[tier - 1] || '';
+    }
     if (!isTiered(id, hint)) return '';
-    return TIER[tier] || `Tier ${tier}`;
+    return metalName(tier) || window.t('badges.tier.n', { n: tier });
   }
 
   refresh();
-  return { svg, src, gleam, name, tierName, metalName, isTiered, revealed, glow, grand, known, refresh };
+  return { svg, src, gleam, name, how, tierName, metalName, isTiered, revealed, glow, grand, known, refresh };
 })();

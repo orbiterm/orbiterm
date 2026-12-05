@@ -53,7 +53,7 @@ extension GitBridge {
             alert.informativeText = body["detail"] as? String ?? ""
             let buttons = body["buttons"] as? [String] ?? []
             buttons.forEach { alert.addButton(withTitle: $0) }
-            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: L("common.cancel"))
             let done = { (r: NSApplication.ModalResponse) in
                 let i = r.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
                 reply(i >= 0 && i < buttons.count ? i : -1, nil)
@@ -217,13 +217,13 @@ enum Git {
 
     /// A change to the repo; when it fails, git's last words for the page to show.
     private static func change(_ dir: String, _ args: [String]) -> [String: Any] {
-        guard let r = exec(dir, args, timeout: 60, locks: true) else { return ["error": "git didn't start"] }
+        guard let r = exec(dir, args, timeout: 60, locks: true) else { return ["error": L("gitNative.git.didntStart")] }
         if r.status == 0 { return ["ok": true] }
         // Git's reason ("fatal: …"), or the last lines it wrote (a hook's, or "nothing to commit" on its output).
         let said = (r.err.isEmpty ? r.out : r.err).split(separator: 10).map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         if let reason = said.first(where: { $0.hasPrefix("fatal: ") || $0.hasPrefix("error: ") }) { return ["error": String(reason.dropFirst(7))] }
-        return ["error": said.isEmpty ? "git failed" : said.suffix(3).joined(separator: " ")]
+        return ["error": said.isEmpty ? L("gitNative.git.failed") : said.suffix(3).joined(separator: " ")]
     }
 
     // MARK: the project of a folder (notes)
@@ -433,21 +433,21 @@ enum Git {
     }
 
     private static func diff(_ root: String, _ file: String, staged: Bool, commit: String) -> [String: Any] {
-        guard let abs = inside(root, file) else { return ["error": "outside the repo"] }
+        guard let abs = inside(root, file) else { return ["error": L("gitNative.err.outsideRepo")] }
         if !commit.isEmpty {
-            guard isHash(commit) else { return ["error": "bad commit"] }
+            guard isHash(commit) else { return ["error": L("gitNative.err.badCommit")] }
             let shown = read(root, ["show", "--first-parent", "-m", "--no-color", "--no-ext-diff", "--no-textconv", "-U1000000", "--pretty=format:", commit, "--", file], max: 32 << 20)
-            return shown.map { $0.isEmpty ? ["abs": abs, "note": "no differences"] : ["diff": $0, "abs": abs] } ?? ["abs": abs, "note": "no differences"]
+            return shown.map { $0.isEmpty ? ["abs": abs, "note": L("gitNative.note.noDifferences")] : ["diff": $0, "abs": abs] } ?? ["abs": abs, "note": L("gitNative.note.noDifferences")]
         }
         let out = read(root, ["diff"] + (staged ? ["--cached"] : []) + ["--no-color", "--no-ext-diff", "--no-textconv", "-U1000000", "--", file], max: 32 << 20)
         if let out, !out.isEmpty { return ["diff": out, "abs": abs] }
         // Untracked: the whole file is new.
         guard let size = (try? FileManager.default.attributesOfItem(atPath: abs))?[.size] as? Int else {
-            return ["abs": abs, "note": out == nil ? "no diff" : "deleted"]
+            return ["abs": abs, "note": out == nil ? L("gitNative.note.noDiff") : L("gitNative.note.deleted")]
         }
-        if size > 2 << 20 { return ["abs": abs, "note": "file too large to show"] }
-        guard let data = FileManager.default.contents(atPath: abs) else { return ["abs": abs, "note": "no diff"] }
-        if data.contains(0) { return ["abs": abs, "note": "binary file"] }
+        if size > 2 << 20 { return ["abs": abs, "note": L("gitNative.note.tooLarge")] }
+        guard let data = FileManager.default.contents(atPath: abs) else { return ["abs": abs, "note": L("gitNative.note.noDiff")] }
+        if data.contains(0) { return ["abs": abs, "note": L("gitNative.note.binary")] }
         var lines = String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
         if lines.last == "" { lines.removeLast() }
         return ["abs": abs, "diff": "@@ -0,0 +1,\(lines.count) @@\n" + lines.map { "+" + $0 }.joined(separator: "\n") + "\n", "untracked": true]
@@ -486,7 +486,7 @@ enum Git {
 
     /// Who last changed a line, and when and why (GitLens's line blame): in the working tree, or as of a commit.
     private static func blame(_ root: String, _ file: String, line: Int, commit: String) -> [String: Any] {
-        guard inside(root, file) != nil, line > 0 else { return ["error": "bad line"] }
+        guard inside(root, file) != nil, line > 0 else { return ["error": L("gitNative.err.badLine")] }
         let out = read(root, ["blame", "--no-textconv", "--porcelain", "-L", "\(line),\(line)"] + (commit.isEmpty ? [] : [commit]) + ["--", file]) ?? ""
         var info: [String: Any] = [:]
         for (i, l) in out.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
@@ -496,7 +496,7 @@ enum Git {
             else if l.hasPrefix("author-time ") { info["time"] = Double(l.dropFirst(12)) ?? 0 }
             else if l.hasPrefix("summary ") { info["summary"] = String(l.dropFirst(8)) }
         }
-        guard info["hash"] != nil, info["author"] != nil else { return ["error": "no blame"] }
+        guard info["hash"] != nil, info["author"] != nil else { return ["error": L("gitNative.err.noBlame")] }
         info["me"] = read(root, ["config", "user.name"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return info
     }
@@ -504,10 +504,10 @@ enum Git {
     /// One commit: its message, author and the files it changed, with their counts.
     private static func show(_ root: String, _ hash: String) -> [String: Any] {
         guard let head = read(root, ["show", "-s", "--date=iso-strict", "--pretty=format:%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%B", hash]) else {
-            return ["error": "no such commit"]
+            return ["error": L("gitNative.err.noSuchCommit")]
         }
         let f = head.components(separatedBy: "\u{1f}")
-        guard f.count >= 6 else { return ["error": "no such commit"] }
+        guard f.count >= 6 else { return ["error": L("gitNative.err.noSuchCommit")] }
         let names = read(root, ["show", "--first-parent", "-m", "--name-status", "--pretty=format:", hash]) ?? ""
         let counts = numstat(read(root, ["show", "--first-parent", "-m", "--numstat", "--pretty=format:", hash]))
         let files: [[String: Any]] = names.split(separator: "\n").compactMap { line -> [String: Any]? in
@@ -526,7 +526,7 @@ enum Git {
         let known = repos(src)
         if type == "repos" { return ["repos": known] }
         // Only today's repos: the page can't point git anywhere else.
-        guard let root = body["root"] as? String, known.contains(where: { $0["root"] as? String == root }) else { return ["error": "unknown repo"] }
+        guard let root = body["root"] as? String, known.contains(where: { $0["root"] as? String == root }) else { return ["error": L("gitNative.err.unknownRepo")] }
         switch type {
         case "diff":
             return diff(root, body["path"] as? String ?? "", staged: body["staged"] as? Bool == true, commit: body["commit"] as? String ?? "")
@@ -534,10 +534,10 @@ enum Git {
             return log(root, max(1, min(1000, body["n"] as? Int ?? 50)), all: body["all"] as? Bool == true)
         case "show":
             let hash = body["hash"] as? String ?? ""
-            return isHash(hash) ? show(root, hash) : ["error": "unknown commit"]
+            return isHash(hash) ? show(root, hash) : ["error": L("gitNative.err.unknownCommit")]
         case "blame":
             let commit = body["commit"] as? String ?? ""
-            guard commit.isEmpty || isHash(commit) else { return ["error": "bad commit"] }
+            guard commit.isEmpty || isHash(commit) else { return ["error": L("gitNative.err.badCommit")] }
             return blame(root, body["path"] as? String ?? "", line: (body["line"] as? NSNumber)?.intValue ?? 0, commit: commit)
         default:
             break
@@ -546,11 +546,11 @@ enum Git {
         var r: [String: Any]
         switch type {
         case "stage":
-            r = paths.isEmpty ? ["error": "nothing to stage"] : change(root, ["add", "-A", "--"] + paths)
+            r = paths.isEmpty ? ["error": L("gitNative.err.nothingStage")] : change(root, ["add", "-A", "--"] + paths)
         case "unstage":
-            r = paths.isEmpty ? ["error": "nothing to unstage"] : change(root, ["restore", "--staged", "--"] + paths)
+            r = paths.isEmpty ? ["error": L("gitNative.err.nothingUnstage")] : change(root, ["restore", "--staged", "--"] + paths)
         case "discard":
-            if paths.isEmpty { return ["error": "nothing to discard"] }
+            if paths.isEmpty { return ["error": L("gitNative.err.nothingDiscard")] }
             // Tracked files go back to their last commit; new (untracked) ones are thrown away.
             let status = read(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--"] + paths) ?? ""
             let untracked = Set(status.components(separatedBy: "\0").filter { $0.hasPrefix("?? ") }.map { String($0.dropFirst(3)) })
@@ -564,7 +564,7 @@ enum Git {
             }
         case "commit":
             let message = (body["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if message.isEmpty { return ["error": "write a commit message"] }
+            if message.isEmpty { return ["error": L("gitNative.err.writeMessage")] }
             if body["all"] as? Bool == true {
                 let added = change(root, ["add", "-A"])
                 if added["error"] != nil { return added }
@@ -580,7 +580,7 @@ enum Git {
         case "publish":
             r = change(root, ["push", "-u", "origin", "HEAD"])
         default:
-            return ["error": "unknown request"]
+            return ["error": L("gitNative.err.unknownRequest")]
         }
         lock.lock()
         cache.at = 0
@@ -602,11 +602,11 @@ extension Git {
 
     /// What git said when a run failed: its "fatal: …" or "error: …" line, else its last lines.
     static func said(_ r: (status: Int32, out: Data, err: Data)?) -> String {
-        guard let r else { return "git didn't start" }
+        guard let r else { return L("gitNative.git.didntStart") }
         let lines = (r.err.isEmpty ? r.out : r.err).split(separator: 10).map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         if let reason = lines.first(where: { $0.hasPrefix("fatal: ") || $0.hasPrefix("error: ") }) { return String(reason.dropFirst(7)) }
-        return lines.isEmpty ? "git failed" : lines.suffix(3).joined(separator: " ")
+        return lines.isEmpty ? L("gitNative.git.failed") : lines.suffix(3).joined(separator: " ")
     }
 
     /// What the name sheet shows for the folder `dir`: the repo, the branch it's made from, the names already taken, what
@@ -696,29 +696,29 @@ extension Git {
     /// "git") for the sheet. When git fails half way, what it made is removed again.
     static func addWorktree(from rawDir: String, name: String) -> [String: Any] {
         let dir = FolderLister.expand(rawDir)
-        guard let info = Worktrees.info(of: dir) else { return ["kind": "repo", "error": "This folder isn't in a git repo anymore."] }
-        if name == "HEAD" { return ["kind": "name", "error": "HEAD is a name git keeps for itself. Pick another name."] }
+        guard let info = Worktrees.info(of: dir) else { return ["kind": "repo", "error": L("gitNative.wt.err.noRepo")] }
+        if name == "HEAD" { return ["kind": "name", "error": L("gitNative.wt.err.headName")] }
         if let bad = Worktrees.validate(name) {
-            return ["kind": "name", "error": bad == "empty" ? "Type a name." : bad == "chars" ? "Use only letters, numbers and - _ . /"
-                    : "A name can't start with - . or /, end with / or .lock, or have .. in it."]
+            return ["kind": "name", "error": bad == "empty" ? L("gitNative.wt.err.empty") : bad == "chars" ? L("gitNative.wt.err.chars")
+                    : L("gitNative.wt.err.shape")]
         }
         let top = info.top
-        let shape = ["kind": "name", "error": "A name can't start with - . or /, end with / or .lock, or have .. in it."]
+        let shape = ["kind": "name", "error": L("gitNative.wt.err.shape")]
         guard let ref = exec(top, ["check-ref-format", "--branch", name], timeout: 10, locks: false), ref.status == 0 else { return shape }
         if let have = exec(top, ["show-ref", "--verify", "--quiet", "refs/heads/" + name], timeout: 10, locks: false), have.status == 0 {
-            return ["kind": "branch", "error": "There's already a branch called \(name). Pick another name."]
+            return ["kind": "branch", "error": L("gitNative.wt.err.branchExists", ["name": name])]
         }
         let leaf = Worktrees.home(info.main).leaf
         let folder = Worktrees.folder(main: info.main, name: name)
         var there = stat()
         if lstat(folder, &there) == 0 {
-            return ["kind": "folder", "error": "There's already a folder called \((folder as NSString).lastPathComponent) next to your repo. Pick another name."]
+            return ["kind": "folder", "error": L("gitNative.wt.err.folderExists", ["folder": (folder as NSString).lastPathComponent])]
         }
         if !FileManager.default.isWritableFile(atPath: Worktrees.home(info.main).parent) {
-            return ["kind": "permission", "error": "Can't make a folder next to \(leaf): no permission."]
+            return ["kind": "permission", "error": L("gitNative.wt.err.noPermission", ["leaf": leaf])]
         }
         guard read(top, ["rev-parse", "--verify", "-q", "HEAD"]) != nil else {
-            return ["kind": "commits", "error": "This repo has no commits yet. Make a first commit, then try again."]
+            return ["kind": "commits", "error": L("gitNative.wt.err.noCommits")]
         }
         // No hooks (core.hooksPath) in any call below: a repo that came in a zip can't run one of its own. The repo's filters
         // stay (git-crypt, LFS need them for the checkout). Nothing is pruned: another worktree on a drive that isn't
@@ -729,7 +729,7 @@ extension Git {
             var why = said(r)
             // An old record of a worktree at this path (its folder deleted by hand): not overridden, it may be one moved in Finder.
             let stale = String(decoding: r?.err ?? Data(), as: UTF8.self).contains("already registered")
-            if stale { why = "An old worktree record still uses this name. Pick another name, or run `git worktree prune`." }
+            if stale { why = L("gitNative.wt.err.staleRecord") }
             // What this run made is taken away again; nothing else is touched (the folder didn't exist before it).
             if lstat(folder, &there) == 0 {
                 _ = exec(top, safe + ["worktree", "remove", "--force", folder], timeout: 60, locks: true)

@@ -138,7 +138,7 @@ window.GitEditor = (() => {
     }
     const label = (path) => {
       const s = scopeOf(path);
-      return s ? window.__tmLanguages.labels[s] || s : 'Plain Text';
+      return s ? window.__tmLanguages.labels[s] || s : t('git.ed.plainText');
     };
     return { init, tokenize, label, scopeOf, ready: () => !!registry };
   })();
@@ -355,7 +355,7 @@ window.GitEditor = (() => {
     if (v.mode === 'single') {
       const side = v.single;
       for (const r of rows) {
-        if (r.kind === 'gap') html += `<div class="vs-dr gap"><span>${r.n ? `${r.n} hidden lines` : '⋯'}</span></div>`;
+        if (r.kind === 'gap') html += `<div class="vs-dr gap"><span>${r.n ? esc(t('git.ed.hidden', { count: r.n })) : '⋯'}</span></div>`;
         else {
           const n = side === 'b' ? r.b : r.a, text = side === 'b' ? r.tb : r.ta;
           html += `<div class="vs-dr">${lineCell(side, n, text, (side === 'b' ? v.tokB : v.tokA)?.[n], '', null, css)}</div>`;
@@ -364,7 +364,7 @@ window.GitEditor = (() => {
     } else if (v.mode === 'inline') {
       for (const r of rows) {
         if (r.kind === 'gap') {
-          html += `<div class="vs-dr gap"><span>${r.n ? `${r.n} hidden lines` : '⋯'}</span></div>`;
+          html += `<div class="vs-dr gap"><span>${r.n ? esc(t('git.ed.hidden', { count: r.n })) : '⋯'}</span></div>`;
           continue;
         }
         if (r.kind === 'eq') html += `<div class="vs-dr inl">${lineCell('b', r.b, r.tb, v.tokB?.[r.b], '', null, css, '', [r.a, r.b])}</div>`;
@@ -382,7 +382,7 @@ window.GitEditor = (() => {
         return `<div class="vs-h">${lineCell(side, n, text, toks, cls, side === 'a' ? r.ma : r.mb, css, sign)}<div class="vs-pad"></div></div>`;
       };
       for (const r of rows) {
-        if (r.kind === 'gap') html += `<div class="vs-dr gap"><span>${r.n ? `${r.n} hidden lines` : '⋯'}</span></div>`;
+        if (r.kind === 'gap') html += `<div class="vs-dr gap"><span>${r.n ? esc(t('git.ed.hidden', { count: r.n })) : '⋯'}</span></div>`;
         else if (r.kind === 'del') html += `<div class="vs-dr">${cell('a', r)}<div class="vs-mid"></div>${fill}</div>`;
         else if (r.kind === 'ins') html += `<div class="vs-dr">${fill}<div class="vs-mid"></div>${cell('b', r)}</div>`;
         else html += `<div class="vs-dr">${cell('a', r)}<div class="vs-mid"></div>${cell('b', r)}</div>`;
@@ -535,19 +535,19 @@ window.GitEditor = (() => {
     const b = await git('blame', { root: v.spec.root, path: v.spec.path, line, commit });
     if (my !== blameSeq || b.error || view !== v) return v.onBlame?.(null);
     const uncommitted = /^0+$/.test(b.hash);
-    const who = uncommitted || b.author === b.me ? 'You' : b.author;
-    const when = uncommitted ? 'now' : ago(b.time * 1000);
-    const text = uncommitted ? `${who}, ${when} • Uncommitted changes` : `${who}, ${when} • ${b.summary || ''}`;
-    const t = lineEl.querySelector('.vs-t');
+    const who = uncommitted || b.author === b.me ? t('git.ed.you') : b.author;
+    const when = uncommitted ? t('git.ed.now') : ago(b.time * 1000);
+    const text = uncommitted ? `${who}, ${when} • ${t('git.ed.uncommitted')}` : `${who}, ${when} • ${b.summary || ''}`;
+    const vt = lineEl.querySelector('.vs-t');
     // After the line's end and wrapping nothing (a zero-width box whose text runs on, cut at the editor's edge).
-    if (lineEl.classList.contains('cur')) t.insertAdjacentHTML('beforeend', `<span class="vs-blame"><span>${esc(text)}</span></span>`);
-    v.onBlame?.({ who, when, author: uncommitted ? 'You' : b.author, hash: b.hash, summary: b.summary, uncommitted });
+    if (lineEl.classList.contains('cur')) vt.insertAdjacentHTML('beforeend', `<span class="vs-blame"><span>${esc(text)}</span></span>`);
+    v.onBlame?.({ who, when, author: uncommitted ? t('git.ed.you') : b.author, hash: b.hash, summary: b.summary, uncommitted });
   }
 
   const ago = (ms) => {
     const s = Math.max(0, (Date.now() - ms) / 1000);
-    const unit = (n, w) => `${n} ${w}${n === 1 ? '' : 's'} ago`;
-    if (s < 60) return 'just now';
+    const unit = (count, w) => t(`git.ed.ago.${w}`, { count });
+    if (s < 60) return t('git.ed.ago.justNow');
     if (s < 3600) return unit(Math.floor(s / 60), 'minute');
     if (s < 86400) return unit(Math.floor(s / 3600), 'hour');
     if (s < 86400 * 30) return unit(Math.floor(s / 86400), 'day');
@@ -583,7 +583,7 @@ window.GitEditor = (() => {
       prev = m.startsWith('\t') ? prev : m.length;
     }
     const step = [...steps].sort((a, b) => b[1] - a[1])[0]?.[0] || 4;
-    return { indent: tabs > spaces ? 'Tab Size: 4' : `Spaces: ${step}`, eol: lines.some((l) => l.cr) ? 'CRLF' : 'LF' };
+    return { indent: tabs > spaces ? t('git.ed.tabSize', { n: 4 }) : t('git.ed.spaces', { n: step }), eol: lines.some((l) => l.cr) ? 'CRLF' : 'LF' };
   }
 
   // Opens a file: `spec` { root, path, staged, kind: 'change' | 'commit', hash, parent }. Answers the diff's facts (or
@@ -594,8 +594,8 @@ window.GitEditor = (() => {
     if (d.error || d.note || !d.diff) {
       view = null;
       el.className = 'vs-dv';
-      el.innerHTML = `<div class="vs-note">${esc(d.error || d.note || 'No changes')}</div>`;
-      return { abs: d.abs, note: d.error || d.note || 'No changes' };
+      el.innerHTML = `<div class="vs-note">${esc(d.error || d.note || t('git.ed.noChanges'))}</div>`;
+      return { abs: d.abs, note: d.error || d.note || t('git.ed.noChanges') };
     }
     const lines = parse(d.diff);
     const [A, B] = sides(lines);

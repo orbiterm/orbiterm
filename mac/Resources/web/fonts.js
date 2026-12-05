@@ -27,18 +27,18 @@ window.Fonts = (() => {
     const demo = page.querySelector('.tf-demo');
     if (!pick || !size) return;
     // The usual font first, as it came; the others by name.
-    const usual = `${st.usual}${st.iterm ? ' · as in iTerm2' : ''}`;
+    const usual = `${st.usual}${st.iterm ? t('fonts.asInIterm') : ''}`;
     const others = (families || [st.current]).filter((f) => f !== st.usual);
     const on = st.current === st.usual ? '' : st.current;
     setHTML(pick, `<option value="">${esc(usual)}</option>` + others.map((f) => `<option value="${esc(f)}"${f === on ? ' selected' : ''}>${esc(f)}</option>`).join(''));
     pick.value = on;
     pick.disabled = false;
-    note.textContent = st.family && st.family !== st.current ? `${st.family} isn't on this Mac · ${st.current} for now` : 'the text in every terminal';
+    note.textContent = st.family && st.family !== st.current ? t('fonts.missing', { family: st.family, current: st.current }) : t('fonts.note');
     setHTML(size,
-      `<button type="button" data-d="-1" title="Smaller"${st.size <= MIN ? ' disabled' : ''}>−</button>` +
-      `<b>${st.size} pt</b>` +
-      `<button type="button" data-d="1" title="Bigger"${st.size >= MAX ? ' disabled' : ''}>+</button>`);
-    page.querySelector('.tf-keys').textContent = keyHint || 'the terminals change at once';
+      `<button type="button" data-d="-1" title="${esc(t('fonts.smaller'))}"${st.size <= MIN ? ' disabled' : ''}>−</button>` +
+      `<b>${esc(t('fonts.size', { n: st.size }))}</b>` +
+      `<button type="button" data-d="1" title="${esc(t('fonts.bigger'))}"${st.size >= MAX ? ' disabled' : ''}>+</button>`);
+    page.querySelector('.tf-keys').textContent = keyHint || t('fonts.hint');
     if (demo) {
       demo.style.fontFamily = css(st.current);
       demo.style.fontSize = `${(st.size / zoom).toFixed(2)}px`;
@@ -57,7 +57,7 @@ window.Fonts = (() => {
     if (ui && ui.scale) zoom = ui.scale;
     const all = (k && k.shortcuts) || [];
     const big = all.find((x) => x.id === 'biggerText'), small = all.find((x) => x.id === 'smallerText');
-    if (big && small && big.label && small.label) keyHint = `${big.label} and ${small.label} in a terminal too`;
+    if (big && small && big.label && small.label) keyHint = t('fonts.keyHint', { big: big.label, small: small.label });
     paint();
   }
 

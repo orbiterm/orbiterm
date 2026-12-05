@@ -77,75 +77,75 @@ window.Attack = (() => {
   // Long waits (a friend's day cap ends at their midnight): "3 h 12 min", or m:ss under an hour.
   const wait = (ms) => {
     const m = Math.max(0, Math.ceil(ms / 60000));
-    return m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : clock(ms);
+    return m >= 60 ? (m % 60 ? t('attack.wait.hm', { h: Math.floor(m / 60), m: m % 60 }) : t('attack.wait.h', { h: Math.floor(m / 60) })) : clock(ms);
   };
-  // Every word the attack shows, in one place.
+  // Every word the attack shows, in one place (the catalog's `attack.*`).
   const TEXT = {
     // The lock-on's one line, worded only here: banner() puts it on the strip and hands it to the screen's show
     // (AttackScreen.lock(label); the 3D cockpit draws no line of its own, so the strip is where it shows). The lock names
     // nobody today (the dashboard sends it with no name), so it reads LOCKED ON; given a name it says who.
-    lock: (n) => (n ? `${n} locked on you` : 'LOCKED ON'),
-    lockAria: (n) => (n ? `Locked on. ${n} locked on you.` : 'Locked on.'),
-    lostBig: 'LOCK LOST',
-    lostAria: 'Lock lost.',
-    dangerBig: 'DANGER',
-    dangerWho: (n) => `<b>${n}</b> fired at you`,
-    dangerAria: (n) => `Danger. ${n} fired at you.`,
-    // What the ship says as it attacks: the line under who fired in DANGER.
+    lock: (n) => (n ? t('attack.lock.named', { name: n }) : t('attack.lock')),
+    lockAria: (n) => (n ? t('attack.lock.ariaNamed', { name: n }) : t('attack.lock.aria')),
+    lostBig: t('attack.lost'),
+    lostAria: t('attack.lost.aria'),
+    dangerBig: t('attack.danger'),
+    dangerWho: (n) => I18N.html('attack.danger.who', { name: n }),
+    dangerAria: (n) => t('attack.danger.aria', { name: n }),
+    // What the ship says as it attacks: the line under who fired in DANGER (a meme, the same in every language).
     taunt: 'hahaha yowai mo',
     // The firing buttons.
-    fire: 'Fire',
-    fireAria: (n) => `Fire at ${n}`,
+    fire: t('attack.fire'),
+    fireAria: (n) => t('attack.fire.aria', { name: n }),
     // Who fired at me (messages.js): the card's and the chat's button.
-    fireBack: 'Fire back',
-    fireBackAria: (n, p) => `Fire back at ${n}${p ? `, ${p} ORB` : ''}`,
-    fireTip: (n, p, cd) => `Fire a little spaceship at ${n}${p ? ` · ${p} ORB` : ''}${cd > 0 ? ` · once every ${cd === 1 ? 'minute' : `${cd} minutes`}` : ''}`,
-    firePrice: (p) => (p ? ` · ${p} ORB` : ''),
-    menuFire: (n) => `🚀 fire at ${n}`,
-    locking: 'Locking on…',
-    cancel: 'Cancel',
-    lockingAria: (n) => `Locking on to ${n}. Cancel`,
-    fired: (n) => `🚀 Fired at ${n}`,
-    inFlight: 'In flight',
-    hitToast: (n) => `\u{1F4A5} Your ship hit ${n}`,
-    hitPlate: 'HIT',
-    cancelled: (n, back) => `Lock cancelled · no ship fired at ${n}${back ? ` · ${back} ORB back` : ''}`,
+    fireBack: t('attack.fireBack'),
+    fireBackAria: (n, p) => (p ? t('attack.fireBack.ariaPrice', { name: n, price: p }) : t('attack.fireBack.aria', { name: n })),
+    fireTip: (n, p, cd) => t('attack.fire.tip', { name: n }) + (p ? ` \u00b7 ${t('attack.price', { price: p })}` : '') + (cd > 0 ? ` \u00b7 ${t(cd === 1 ? 'attack.fire.everyMinute' : 'attack.fire.everyMinutes', { n: cd })}` : ''),
+    firePrice: (p) => (p ? ` \u00b7 ${t('attack.price', { price: p })}` : ''),
+    menuFire: (n) => t('attack.menuFire', { name: n }),
+    locking: t('attack.locking'),
+    cancel: t('common.cancel'),
+    lockingAria: (n) => t('attack.locking.aria', { name: n }),
+    fired: (n) => t('attack.fired', { name: n }),
+    inFlight: t('attack.inFlight'),
+    hitToast: (n) => t('attack.hitToast', { name: n }),
+    hitPlate: t('attack.hit'),
+    cancelled: (n, back) => (back ? t('attack.cancelled.back', { name: n, back }) : t('attack.cancelled', { name: n })),
     // Their state changed as you pressed.
     changed: {
-      away: (n) => `${n} just went away · no ship fired`,
-      dnd: (n) => `${n} just went on do not disturb · no ship fired`,
-      offline: (n) => `${n} just went offline · no ship fired`,
+      away: (n) => t('attack.changed.away', { name: n }),
+      dnd: (n) => t('attack.changed.dnd', { name: n }),
+      offline: (n) => t('attack.changed.offline', { name: n }),
     },
-    oneAtATime: 'One at a time · wait for the lock',
-    // Why it's greyed out: [short label, what the tooltip and the note say]. `t` is m:ss.
+    oneAtATime: t('attack.oneAtATime'),
+    // Why it's greyed out: [short label, what the tooltip and the note say]. `tm` is m:ss.
     blocked: {
-      away: { label: () => 'away', tip: (n) => `${n} is away. You can fire when they're back.` },
-      dnd: { label: () => 'do not disturb', tip: (n) => `${n} is on do not disturb. You can fire when it's off.` },
-      offline: { label: () => 'offline', tip: (n) => `${n} is offline. You can fire when they're online.` },
-      off: { label: () => 'turned off', tip: (n) => `${n} turned off spaceship attacks.` },
+      away: { label: () => t('attack.blocked.away'), tip: (n) => t('attack.blocked.away.tip', { name: n }) },
+      dnd: { label: () => t('attack.blocked.dnd'), tip: (n) => t('attack.blocked.dnd.tip', { name: n }) },
+      offline: { label: () => t('attack.blocked.offline'), tip: (n) => t('attack.blocked.offline.tip', { name: n }) },
+      off: { label: () => t('attack.blocked.off'), tip: (n) => t('attack.blocked.off.tip', { name: n }) },
       // Their app is too old for the ship (the API's `outdated`, from the capabilities each app announces): nothing is charged.
-      outdated: { label: () => 'needs to update', tip: (n) => `${n} needs to update Orbiterm. You can fire when they have.` },
+      outdated: { label: () => t('attack.blocked.outdated'), tip: (n) => t('attack.blocked.outdated.tip', { name: n }) },
       // Your own status is Away, Do Not Disturb or Invisible: no firing at all, not even back (the API's `mine_busy`).
-      mine_busy: { label: () => `you're ${myStatusName()}`, tip: () => `You're ${myStatusName()}, so you can't fire. Set your status to online to fire.` },
-      mine_off: { label: () => 'turn attacks on in Settings', tip: () => 'Spaceship attacks are off for you, so you can\'t fire either. Turn them on in Settings > Privacy.' },
-      shield: { label: (t) => `shielded · ${t}`, tip: (n, t) => `${n} was just attacked: no one can fire at them for ${(ORB() || {}).shieldMin || 30} minutes after an attack. ${t} left.` },
-      cooldown: { label: (t) => `ready in ${t}`, tip: (n, t) => `You can fire at ${n} again in ${t}.` },
+      mine_busy: { label: () => t('attack.blocked.mineBusy', { status: myStatusName() }), tip: () => t('attack.blocked.mineBusy.tip', { status: myStatusName() }) },
+      mine_off: { label: () => t('attack.blocked.mineOff'), tip: () => t('attack.blocked.mineOff.tip') },
+      shield: { label: (tm) => t('attack.blocked.shield', { time: tm }), tip: (n, tm) => t('attack.blocked.shield.tip', { name: n, min: (ORB() || {}).shieldMin || 30, time: tm }) },
+      cooldown: { label: (tm) => t('attack.blocked.cooldown', { time: tm }), tip: (n, tm) => t('attack.blocked.cooldown.tip', { name: n, time: tm }) },
       // Your ORB (CONTRACT v3): not enough for the price (`funds`), or the friend was hit as often as allowed today (`target_daily_max`).
-      funds: { label: () => 'not enough ORB', tip: (n, t, o) => `Firing costs ${orbT(o.attackPrice)} ORB. You have ${orbT(o.balance)}.` },
-      target_daily_max: { label: (t) => `max hits today · ${t}`, tip: (n, t, o) => `${n} was hit ${o.hitsPerDayMax || 3} times today, the most a day allows. You can fire again in ${t}.` },
+      funds: { label: () => t('attack.blocked.funds'), tip: (n, tm, o) => t('attack.blocked.funds.tip', { price: orbT(o.attackPrice), balance: orbT(o.balance) }) },
+      target_daily_max: { label: (tm) => t('attack.blocked.max', { time: tm }), tip: (n, tm, o) => t('attack.blocked.max.tip', { name: n, n: o.hitsPerDayMax || 3, time: tm }) },
     },
     // Your own shield.
-    shielded: (t) => `Shielded · ${t}`,
-    shieldTip: () => `No one can attack you for ${(ORB() || {}).shieldMin || 30} minutes after an attack`,
+    shielded: (tm) => t('attack.shielded', { time: tm }),
+    shieldTip: () => t('attack.shield.tip', { min: (ORB() || {}).shieldMin || 30 }),
     // Settings › Privacy.
     setting: {
-      title: 'let friends fire spaceships at me',
-      hint: "a friend's little spaceship flies at your screen and cracks the glass for a few seconds (nothing is really broken) · off: nobody can fire at you, and you can't fire at them either",
-      aria: 'Let friends fire spaceships at me',
-      on: 'friends can fire spaceships at you again',
-      off: "friends can't fire spaceships at you now",
+      title: t('attack.setting.title'),
+      hint: t('attack.setting.hint'),
+      aria: t('attack.setting.aria'),
+      on: t('attack.setting.on'),
+      off: t('attack.setting.off'),
     },
-    offlineNote: "can't reach the server",
+    offlineNote: t('common.error.offline'),
   };
 
   // ======================= shared by every page =======================
@@ -153,8 +153,8 @@ window.Attack = (() => {
   // on the who-fired-at-me card and in a chat (the notices and chat pages) all say the same words.
   const me = () => (window.Social && Social.state() && Social.state().me) || null;
   // The statuses you can't fire from (the API's `mine_busy`): picked by you, not the automatic away after 10 idle minutes.
-  const NO_FIRE = { idle: 'away', dnd: 'on do not disturb', invisible: 'invisible' };
-  const myStatusName = () => NO_FIRE[(me() || {}).status] || 'on do not disturb';
+  const NO_FIRE = { idle: 'attack.status.idle', dnd: 'attack.status.dnd', invisible: 'attack.status.invisible' };
+  const myStatusName = () => t(NO_FIRE[(me() || {}).status] || 'attack.status.dnd');
   let takes = null; // your switch, once known; on until then
   const on = () => (takes !== null ? takes !== false : !me() || me().attacks !== false);
   // Why a friend can't be fired at right now, or null: from the presence the app has live (away, do not disturb, offline,
@@ -344,7 +344,7 @@ window.Attack = (() => {
         ? `<div class="atk-hitplate${still}" aria-hidden="true">${pic}<i>\u2715</i><b>${TEXT.hitPlate}</b><span>${name}</span></div>`
         : kind === 'danger'
         ? `<div class="atk-banner${still}" aria-hidden="true"><i class="atk-haz"></i><div class="atk-in"><b class="atk-big"><i>⚠</i>${TEXT.dangerBig}</b>` +
-          `<span class="atk-who">${TEXT.dangerWho(name)}</span>${b.taunt ? `<span class="atk-taunt">${esc(TEXT.taunt)}</span>` : ''}</div><i class="atk-haz"></i></div>`
+          `<span class="atk-who">${TEXT.dangerWho(String(b.name || '').slice(0, 40))}</span>${b.taunt ? `<span class="atk-taunt">${esc(TEXT.taunt)}</span>` : ''}</div><i class="atk-haz"></i></div>`
         : `<div class="atk-banner lock${kind === 'lost' ? ' lost' : ''}${still}" aria-hidden="true"><i class="atk-ret">${RET}</i><div class="atk-in">` +
           `<b class="atk-big">${kind === 'lost' ? TEXT.lostBig : esc(label)}</b></div></div>`;
       sr.textContent = kind === 'hit' ? `${TEXT.hitToast(String(b.name || '').slice(0, 40))}` : kind === 'danger' ? `${TEXT.dangerAria(String(b.name || '').slice(0, 40))}${b.taunt ? ` ${TEXT.taunt}` : ''}` : kind === 'lost' ? TEXT.lostAria : TEXT.lockAria(String(b.name || '').slice(0, 40));
@@ -386,7 +386,7 @@ window.Attack = (() => {
   const say = (m) => typeof window.toast === 'function' && window.toast(m);
   const html = document.documentElement;
   // What you call them: your nickname for them (live, else as the API sent it), else their name.
-  const nameOf = (ev) => (ev.from && Social.nick(ev.from.id)) || ev.nick || (ev.from && ev.from.name) || 'a friend';
+  const nameOf = (ev) => (ev.from && Social.nick(ev.from.id)) || ev.nick || (ev.from && ev.from.name) || t('attack.aFriend');
 
   // ---------- fired at you ----------
   // The show itself is on the notices page, on the whole screen (attack-screen.js): the dashboard decides (do not disturb,
@@ -751,7 +751,7 @@ window.Attack = (() => {
     sw.disabled = true;
     const r = await Social.setPref('attacks', v);
     sw.disabled = false;
-    if (r.error) return say(r.error === 'offline' ? TEXT.offlineNote : "couldn't change it");
+    if (r.error) return say(r.error === 'offline' ? TEXT.offlineNote : t('attack.setting.failed'));
     setTakes(v);
     say(v ? TEXT.setting.on : TEXT.setting.off);
   }
@@ -873,8 +873,8 @@ window.Attack = (() => {
   function explain(f, r) {
     const n = f.nick || f.name;
     if (r.error) {
-      return say(r.error === 'offline' ? TEXT.offlineNote : r.error === 'not_friends' ? `${n} isn't your friend anymore`
-        : r.error === 'rate_limited' ? 'too many at once · wait a moment' : "couldn't fire · try again");
+      return say(r.error === 'offline' ? TEXT.offlineNote : r.error === 'not_friends' ? t('attack.notFriends', { name: n })
+        : r.error === 'rate_limited' ? t('attack.rateLimited') : t('attack.fireFailed'));
     }
     remember(f, r);
     const why = r.why === 'unavailable' ? r.reason : r.why;

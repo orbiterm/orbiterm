@@ -1,0 +1,20 @@
+{
+  "saveFailed": "could not save shortcut: {error}",
+  "add": "add folder",
+  "hub.title": "RING",
+  "hub.pick": "pick a folder",
+  "hub.addAll": "add your folders",
+  "hint": "{how} · keys 1–5 · right-click a folder to change it · esc",
+  "how.win": "Ctrl + middle click",
+  "how.mac": "4-finger click",
+  "slot": "SLOT {n}",
+  "slot.missing": "folder not found",
+  "slot.terminal": "terminal here",
+  "slot.choose": "choose a folder",
+  "for": "for shortcut {n}",
+  "saved": "shortcut {n} → {name}",
+  "menu.worktree": "New worktree here…",
+  "menu.change": "Change folder…",
+  "menu.remove": "Remove from slot {n}",
+  "menu.missing": " (missing)"
+}

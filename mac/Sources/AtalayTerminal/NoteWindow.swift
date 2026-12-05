@@ -71,7 +71,7 @@ final class NoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
 
         // A titled window, as a terminal's: native resize edges, rounded corners and a shadow, and a click makes it key
         // (the Edit menu's Cut, Copy, Paste and Select All reach it). Its strip is the page's; the traffic lights go.
-        window.title = "Note"
+        window.title = L("notewin.title")
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
@@ -441,7 +441,7 @@ final class NoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
             reply(nil)
             delete()
         case "title":
-            window.title = String((body["name"] as? String ?? "Note").prefix(80))
+            window.title = String((body["name"] as? String ?? L("notewin.title")).prefix(80))
             reply(nil)
         default:
             reply(["error": "unknown request"])
@@ -505,11 +505,11 @@ final class NoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
     /// Delete this note? Asked on the note's own window (`{ title, text, ok }`), answered `{ yes }`.
     private func confirm(_ body: [String: Any], _ reply: @escaping @MainActor (Any?) -> Void) {
         let a = NSAlert()
-        a.messageText = body["title"] as? String ?? "Are you sure?"
+        a.messageText = body["title"] as? String ?? L("notewin.confirm.default")
         a.informativeText = body["text"] as? String ?? ""
         a.alertStyle = .warning
-        a.addButton(withTitle: body["ok"] as? String ?? "OK").hasDestructiveAction = true
-        a.addButton(withTitle: "Cancel")
+        a.addButton(withTitle: body["ok"] as? String ?? L("notewin.confirm.ok")).hasDestructiveAction = true
+        a.addButton(withTitle: L("common.cancel"))
         a.beginSheetModal(for: window) { response in
             MainActor.assumeIsolated { reply(["yes": response == .alertFirstButtonReturn]) }
         }

@@ -15,6 +15,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { gitExecutable, readGuards } = require('./git');
+const { t } = require('./i18n');
 
 const WIN = process.platform === 'win32';
 const HOME = os.homedir();
@@ -159,11 +160,11 @@ const text = (s) => String(s || '').trim();
 const lines = (s) => String(s || '').split('\n').map((l) => l.trim()).filter(Boolean);
 // What git (or gh) said last: its "fatal: …" or "error: …", else its last lines. The Mac's Git.said.
 function said(r) {
-  if (!r) return "git didn't start";
+  if (!r) return t('gitNative.git.didntStart');
   const all = lines((r.err && r.err.length ? r.err : r.out || Buffer.alloc(0)).toString('utf8'));
   const reason = all.find((l) => /^(fatal|error): /.test(l));
   if (reason) return reason.replace(/^(fatal|error): /, '');
-  return all.slice(-2).join(' ') || (r.status === -1 ? 'it took too long' : 'it failed');
+  return all.slice(-2).join(' ') || (r.status === -1 ? t('gitNative.git.tookTooLong') : t('gitNative.git.itFailed'));
 }
 
 // ---------- what a folder is (Worktrees.swift) ----------
@@ -810,7 +811,7 @@ async function intoBranches(s) {
     const def = text(await read(s.top, ['symbolic-ref', '-q', `refs/remotes/${r.name}/HEAD`])).replace(`refs/remotes/${prefix}`, '');
     const first = all.includes(def) ? def : all[0];
     all = [first, ...all.filter((x) => x !== first)];
-    note = `${s.base} isn't on ${r.name} yet, so the PR goes into ${first}.`;
+    note = t('gitship.note.baseMissing', { base: s.base, remote: r.name, first });
   }
   return { list: all, note };
 }
@@ -902,7 +903,7 @@ async function mergeCheck(s) {
   }
   // Commits only: what isn't committed yet is committed first, then this runs again.
   const r = await exec(s.top, [...(await mergeDriverGuards(s.top)), 'merge-tree', '--write-tree', '--name-only', '--no-messages', s.baseRev, s.branch], { timeout: 30_000 });
-  if (!r) o.problem = "git didn't start";
+  if (!r) o.problem = t('gitNative.git.didntStart');
   else if (r.status === 1) o.conflicts = conflictFiles(r);
   else if (r.status !== 0) o.problem = said(r);
   if (s.baseFolder && exists(s.baseFolder)) {
@@ -942,8 +943,8 @@ async function prMergePage(s) {
     } catch {}
   }
   if (s.pr.mergeable === 'CONFLICTING' && s.pr.base) {
-    const t = await exec(s.top, [...(await mergeDriverGuards(s.top)), 'merge-tree', '--write-tree', '--name-only', '--no-messages', `${s.remote.name}/${s.pr.base}`, s.branch], { timeout: 30_000 });
-    if (t && t.status === 1) o.conflicts = conflictFiles(t);
+    const mt = await exec(s.top, [...(await mergeDriverGuards(s.top)), 'merge-tree', '--write-tree', '--name-only', '--no-messages', `${s.remote.name}/${s.pr.base}`, s.branch], { timeout: 30_000 });
+    if (mt && mt.status === 1) o.conflicts = conflictFiles(mt);
   }
   return o;
 }
@@ -976,9 +977,9 @@ const failure = (title, txt = '', { git = '', committed = 0, pushed = false, kin
 // Commits what's left (hooks run: the user's commit, as Source Control's) with `message`. Null: done; else the failure.
 async function commitAll(dir, message) {
   const add = await exec(dir, ['add', '-A'], { timeout: 60_000, locks: true });
-  if (!add || add.status !== 0) return failure("Git couldn't commit the files.", 'Nothing was sent.', { git: said(add), kind: 'commit' });
+  if (!add || add.status !== 0) return failure(t('gitship.err.commit.title'), t('gitship.err.nothingSent'), { git: said(add), kind: 'commit' });
   const r = await exec(dir, ['commit', '-m', message], { timeout: 120_000, locks: true });
-  if (!r || r.status !== 0) return failure("Git couldn't commit the files.", 'Nothing was sent.', { git: said(r), kind: 'commit' });
+  if (!r || r.status !== 0) return failure(t('gitship.err.commit.title'), t('gitship.err.nothingSent'), { git: said(r), kind: 'commit' });
   return null;
 }
 
@@ -989,17 +990,17 @@ async function commitAll(dir, message) {
  */
 async function createPR(top, title0, body, into0, step = () => {}) {
   let s = await worktreeStatus(top);
-  if (!s || s.detached || s.branch === s.base) return failure("There's nothing to send.", "This worktree isn't on a branch of its own.", { kind: 'nothing' });
+  if (!s || s.detached || s.branch === s.base) return failure(t('gitship.err.nothingToSend.title'), t('gitship.err.noOwnBranch'), { kind: 'nothing' });
   const remote = s.remote;
-  if (!remote) return failure('This repo has no remote to send it to.', '', { kind: 'nothing' });
+  if (!remote) return failure(t('gitship.err.noRemote'), '', { kind: 'nothing' });
   const title = String(title0 || '').trim();
-  if (!title) return failure('Write a title first.', '', { kind: 'nothing' });
+  if (!title) return failure(t('gitship.err.titleFirst'), '', { kind: 'nothing' });
   const into = String(into0 || '') || s.base;
   let committed = 0;
   if (s.dirty > 0) {
     // `add -A` takes everything: a file this big can't be pushed (GitHub stops at 100 MB), and it would stay in the commit.
     const big = (await leftovers(s.top)).find((x) => x.big);
-    if (big) return failure(`${big.path} is too big to send.`, "Files over 50 MB don't go in a pull request. Nothing was committed or sent.", { kind: 'nothing' });
+    if (big) return failure(t('gitship.err.bigFile.title', { path: big.path }), t('gitship.err.bigFile.text'), { kind: 'nothing' });
     step('commit');
     committed = s.dirty;
     const fail = await commitAll(s.top, title);
@@ -1011,24 +1012,24 @@ async function createPR(top, title0, body, into0, step = () => {}) {
   // that needs a password fails at once instead of waiting.
   const pushName = s.pushRemote ? s.pushRemote.name : remote.name;
   const push = await exec(s.top, ['push', '-u', pushName, `HEAD:refs/heads/${s.branch}`], { timeout: 120_000, locks: true, env: await pushEnv(s.top) });
-  const sentNote = committed > 0 ? `The ${committed} file${committed === 1 ? ' is' : 's are'} committed; nothing was sent.` : 'Nothing was sent.';
+  const sentNote = committed > 0 ? t('gitship.sent.committed', { count: committed }) : t('gitship.err.nothingSent');
   if (!push || push.status !== 0) {
     const err = push ? push.err.toString('utf8') : '';
     const last = said(push);
-    if (push && push.status === -1) return failure('Git took too long to push.', 'Nothing else was done.', { committed });
+    if (push && push.status === -1) return failure(t('gitship.err.pushSlow.title'), t('gitship.err.nothingElse'), { committed });
     if (/could not read Username|Authentication failed|terminal prompts disabled|could not read Password|Logon failed|no credential/i.test(err)) {
-      return failure(`Git couldn't push ${s.branch}.`, `It needs your ${label(remote)} sign-in, and Orbiterm can't ask for it. ${sentNote} Sign in once in a terminal with gh auth login (or a git push there), then try again.`, { git: last, committed });
+      return failure(t('gitship.err.push.title', { branch: s.branch }), t('gitship.err.pushAuth.win', { host: label(remote), sent: sentNote }), { git: last, committed });
     }
     if (err.includes('passphrase')) {
-      return failure(`Git couldn't push ${s.branch}.`, 'Your SSH key needs its passphrase. Add it to the ssh-agent once (ssh-add), then try again.', { git: last, committed });
+      return failure(t('gitship.err.push.title', { branch: s.branch }), t('gitship.err.pushPassphrase.win'), { git: last, committed });
     }
     if (err.includes('Permission denied') || err.includes('Could not read from remote repository')) {
-      return failure(`Git couldn't push ${s.branch}.`, `${pushName} didn't accept the key or account git used. ${sentNote}`, { git: last, committed });
+      return failure(t('gitship.err.push.title', { branch: s.branch }), t('gitship.err.pushDenied.text', { remote: pushName, sent: sentNote }), { git: last, committed });
     }
     if (/non-fast-forward|fetch first|\[rejected\]/.test(err)) {
-      return failure(`Git didn't push ${s.branch}.`, `${s.branch} on ${remote.name} has commits this one doesn't. Pull them in first (Source Control › Pull), then try again.`, { git: last, committed });
+      return failure(t('gitship.err.pushRejected.title', { branch: s.branch }), t('gitship.err.pushRejected.text', { branch: s.branch, remote: remote.name }), { git: last, committed });
     }
-    return failure(`Git couldn't push ${s.branch}.`, sentNote, { git: last, committed });
+    return failure(t('gitship.err.push.title', { branch: s.branch }), sentNote, { git: last, committed });
   }
   step('pr');
   const repo = `${remote.owner}/${remote.repo}`;
@@ -1043,8 +1044,8 @@ async function createPR(top, title0, body, into0, step = () => {}) {
     const out = r ? `${r.out.toString('utf8')}\n${r.err.toString('utf8')}` : '';
     const url = out.split(/[\s]+/).filter((w) => w.startsWith('https://') && w.includes('/pull/')).pop();
     if (url && r && (r.status === 0 || out.includes('already exists'))) return { ok: true, url, number: Number(url.split('/').pop()) || 0, pushed: true };
-    if (r && r.status === -1) return failure("GitHub didn't make the PR.", `${s.branch} is on ${remote.name}. It took too long.`, { pushed: true, kind: 'gh' });
-    return failure("GitHub didn't make the PR.", `${s.branch} is on ${remote.name}.`, { git: said(r), pushed: true, kind: 'gh' });
+    if (r && r.status === -1) return failure(t('gitship.err.pr.title'), t('gitship.err.pr.slow', { branch: s.branch, remote: remote.name }), { pushed: true, kind: 'gh' });
+    return failure(t('gitship.err.pr.title'), t('gitship.err.pr.text', { branch: s.branch, remote: remote.name }), { git: said(r), pushed: true, kind: 'gh' });
   }
   const u = browserURL(remote, headRef, into, title, String(body || '').replace(/\r\n/g, '\n'));
   if (u) return { ok: true, browser: u, pushed: true };
@@ -1057,13 +1058,13 @@ async function createPR(top, title0, body, into0, step = () => {}) {
  */
 async function mergeLocal(top, message, step = () => {}) {
   let s = await worktreeStatus(top);
-  if (!s || s.detached || s.branch === s.base || !s.baseRev) return failure("There's nothing to merge.", '', { kind: 'nothing' });
+  if (!s || s.detached || s.branch === s.base || !s.baseRev) return failure(t('gitship.err.nothingToMerge'), '', { kind: 'nothing' });
   let committed = 0;
   if (s.dirty > 0) {
     step('commit');
     committed = s.dirty;
     const msg = String(message || '').trim();
-    if (!msg) return failure(`Write a message for the ${s.dirty} files first.`, '', { kind: 'nothing' });
+    if (!msg) return failure(t('gitship.err.writeMessage', { count: s.dirty }), '', { kind: 'nothing' });
     const fail = await commitAll(s.top, msg);
     if (fail) return fail;
     s = (await worktreeStatus(top)) || s;
@@ -1082,31 +1083,31 @@ async function mergeLocal(top, message, step = () => {}) {
       const mid = await exec(bf, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
       if (mid && mid.status === 0) {
         await exec(bf, ['merge', '--abort'], { timeout: 30_000, locks: true });
-        return failure(`Git stopped: ${s.base} changed while merging.`, 'Nothing was changed.', { git: said(r), committed });
+        return failure(t('gitship.err.baseMoved.title', { base: s.base }), t('gitship.err.nothingChanged'), { git: said(r), committed });
       }
-      return failure(`Git couldn't merge ${branch}.`, 'Nothing was changed.', { git: said(r), committed });
+      return failure(t('gitship.err.merge.title', { branch }), t('gitship.err.nothingChanged'), { git: said(r), committed });
     }
   } else {
-    if (s.baseRev !== s.base) return failure(`${s.base} isn't on this PC.`, 'Create a PR instead.', { kind: 'nothing' });
+    if (s.baseRev !== s.base) return failure(t('gitship.err.notOnPc.title', { base: s.base }), t('gitship.err.createPrInstead'), { kind: 'nothing' });
     // Moving the ref under a worktree that has the base checked out (its folder missing: a drive that isn't there) would
     // leave that worktree's files and index behind it.
     const w = (await worktreeList(s.top)).find((x) => x.branch === s.base);
-    if (w) return failure(`${s.base} is checked out in a worktree whose folder isn't there.`, `${w.path} — bring the folder back, or run git worktree prune, then try again.`, { kind: 'nothing' });
+    if (w) return failure(t('gitship.err.baseFolderGone.title', { base: s.base }), t('gitship.err.baseFolderGone.text', { path: w.path }), { kind: 'nothing' });
     const baseSha = text(await read(s.top, ['rev-parse', '--verify', `refs/heads/${s.base}`]));
     const branchSha = text(await read(s.top, ['rev-parse', '--verify', `refs/heads/${branch}`]));
-    if (!baseSha || !branchSha) return failure("Git couldn't read the branches.", 'Nothing was changed.', { committed });
+    if (!baseSha || !branchSha) return failure(t('gitship.err.branchesRead'), t('gitship.err.nothingChanged'), { committed });
     const anc = await exec(s.top, ['merge-base', '--is-ancestor', baseSha, branchSha]);
     let target = branchSha;
     if (!anc || anc.status !== 0) {
-      const t = await exec(s.top, [...(await mergeDriverGuards(s.top)), 'merge-tree', '--write-tree', '--no-messages', baseSha, branchSha], { timeout: 30_000 });
-      if (!t || t.status !== 0) return failure(`Git stopped: ${s.base} changed while merging.`, 'Nothing was changed.', { committed });
-      const tree = text(t.out.toString('utf8').split('\n')[0]);
+      const mt = await exec(s.top, [...(await mergeDriverGuards(s.top)), 'merge-tree', '--write-tree', '--no-messages', baseSha, branchSha], { timeout: 30_000 });
+      if (!mt || mt.status !== 0) return failure(t('gitship.err.baseMoved.title', { base: s.base }), t('gitship.err.nothingChanged'), { committed });
+      const tree = text(mt.out.toString('utf8').split('\n')[0]);
       const c = await exec(s.top, ['commit-tree', tree, '-p', baseSha, '-p', branchSha, '-m', `Merge branch '${branch}' into ${s.base}`], { timeout: 30_000, locks: true });
-      if (!c || c.status !== 0) return failure("Git couldn't make the merge commit.", 'Nothing was changed.', { git: said(c), committed });
+      if (!c || c.status !== 0) return failure(t('gitship.err.mergeCommit'), t('gitship.err.nothingChanged'), { git: said(c), committed });
       target = text(c.out.toString('utf8'));
     }
     const u = await exec(s.top, ['update-ref', '-m', `orbiterm: merge ${branch}`, `refs/heads/${s.base}`, target, baseSha], { timeout: 10_000, locks: true });
-    if (!u || u.status !== 0) return failure(`Git stopped: ${s.base} changed while merging.`, 'Nothing was changed.', { git: said(u), committed });
+    if (!u || u.status !== 0) return failure(t('gitship.err.baseMoved.title', { base: s.base }), t('gitship.err.nothingChanged'), { git: said(u), committed });
   }
   return { ok: true, base: s.base, commits: before, baseFolder: s.baseFolder || '' };
 }
@@ -1114,12 +1115,12 @@ async function mergeLocal(top, message, step = () => {}) {
 /** "Push develop": the base branch itself, whatever the folders are on (never a bare `git push`). The Mac's pushBase. */
 async function pushBase(top) {
   const s = await worktreeStatus(top);
-  if (!s || !s.remote) return failure('This repo has no remote to send it to.', '', { kind: 'nothing' });
-  if (s.baseRev !== s.base) return failure(`${s.base} isn't on this PC.`, '', { kind: 'nothing' });
+  if (!s || !s.remote) return failure(t('gitship.err.noRemote'), '', { kind: 'nothing' });
+  if (s.baseRev !== s.base) return failure(t('gitship.err.notOnPc.title', { base: s.base }), '', { kind: 'nothing' });
   const dir = s.baseFolder && exists(s.baseFolder) ? s.baseFolder : s.main;
   const hasUp = !!text(await read(dir, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${s.base}@{u}`]));
   const r = await exec(dir, ['push', ...(hasUp ? [] : ['-u']), s.remote.name, `refs/heads/${s.base}:refs/heads/${s.base}`], { timeout: 120_000, locks: true, env: await pushEnv(dir) });
-  if (!r || r.status !== 0) return failure(`Git couldn't push ${s.base}.`, '', { git: said(r) });
+  if (!r || r.status !== 0) return failure(t('gitship.err.pushBase.title', { base: s.base }), '', { git: said(r) });
   return { ok: true };
 }
 
@@ -1127,7 +1128,7 @@ async function pushBase(top) {
 async function mergePR(top, number, sha, method) {
   const s = await worktreeStatus(top);
   const gh = ghPath();
-  if (!s || !s.remote || !gh) return failure("GitHub CLI isn't available.", '', { kind: 'nothing' });
+  if (!s || !s.remote || !gh) return failure(t('gitship.err.noGh'), '', { kind: 'nothing' });
   const repo = `${s.remote.owner}/${s.remote.repo}`;
   const flag = method === 'squash' ? '--squash' : method === 'rebase' ? '--rebase' : '--merge';
   const args = ['pr', 'merge', String(Math.trunc(Number(number) || 0)), '--repo', repo, flag];
@@ -1135,8 +1136,8 @@ async function mergePR(top, number, sha, method) {
   const r = await run(gh, args, { cwd: s.top, env: await ghEnvIn(s.top, s.remote.host), timeout: 60_000 });
   const out = r ? `${r.out.toString('utf8')}\n${r.err.toString('utf8')}` : '';
   if (!r || r.status !== 0) {
-    if (/head branch was modified|match-head-commit/i.test(out)) return failure(`${s.branch} changed since this was opened.`, 'Look again, then merge.', { git: said(r), kind: 'gh' });
-    return failure("GitHub didn't merge the PR.", '', { git: said(r), kind: 'gh' });
+    if (/head branch was modified|match-head-commit/i.test(out)) return failure(t('gitship.err.changedSince.title', { branch: s.branch }), t('gitship.err.lookAgainMerge'), { git: said(r), kind: 'gh' });
+    return failure(t('gitship.err.ghMerge.title'), '', { git: said(r), kind: 'gh' });
   }
   return { ok: true, queued: /merge queue|will be automatically merged|auto-merge/.test(out) };
 }
@@ -1147,17 +1148,17 @@ async function mergePR(top, number, sha, method) {
  */
 async function deleteCheck(top, { deleteBranch, force, expect, known }) {
   const s = await worktreeStatus(top, known, true);
-  if (!s) return failure("Git couldn't read this worktree right now.", 'Nothing was deleted. Try again in a moment.', { kind: 'nothing' });
+  if (!s) return failure(t('gitship.err.deleteRead.title'), t('gitship.err.deleteRead.text'), { kind: 'nothing' });
   s.pr = known ? known.pr : null;
-  if (expect && s.localSha !== expect) return failure(`${s.branch} changed since this was opened.`, 'Look again, then decide. Nothing was deleted.', { kind: 'changed' });
+  if (expect && s.localSha !== expect) return failure(t('gitship.err.changedSince.title', { branch: s.branch }), t('gitship.err.lookAgainDecide'), { kind: 'changed' });
   const page = await deletePage(s);
-  if (page.nested.length) return failure('Another worktree is inside this one.', `${page.nested[0]} — delete or move it first. Nothing was deleted.`, { kind: 'nested' });
+  if (page.nested.length) return failure(t('gitship.err.nested.title'), t('gitship.err.nested.text', { path: page.nested[0] }), { kind: 'nested' });
   if (page.orphans > 0) {
     const n = page.orphans;
-    return failure(`${n} commit${n === 1 ? ' is' : 's are'} only on a detached HEAD.`, `Deleting the worktree loses ${n === 1 ? 'it' : 'them'} for good. Save ${n === 1 ? 'it' : 'them'} first: git branch <name> ${page.orphanSha || 'HEAD'}.`, { kind: 'changed' });
+    return failure(t('gitship.err.orphans.title', { count: n }), t('gitship.err.orphans.text', { count: n, sha: page.orphanSha || 'HEAD' }), { kind: 'changed' });
   }
-  if (deleteBranch && !s.detached && !page.safe && !force) return failure(`${s.branch} has commits that aren't saved anywhere else.`, 'Look again, then decide. Nothing was deleted.', { kind: 'changed' });
-  if (s.locked) return failure(`Git has ${s.branch} locked.`, `Unlock it first: git worktree unlock ${top}`, { kind: 'locked' });
+  if (deleteBranch && !s.detached && !page.safe && !force) return failure(t('gitship.err.unsaved.title', { branch: s.branch }), t('gitship.err.lookAgainDecide'), { kind: 'changed' });
+  if (s.locked) return failure(t('gitship.err.locked.title', { branch: s.branch }), t('gitship.err.locked.text', { top }), { kind: 'locked' });
   return null;
 }
 
@@ -1176,32 +1177,32 @@ function createGitShip({ trash }) {
     const stop = await deleteCheck(top, { deleteBranch, force, expect, known });
     if (stop) return stop;
     const s = await worktreeStatus(top, known, true);
-    if (!s) return failure("Git couldn't read this worktree right now.", 'Nothing was deleted. Try again in a moment.', { kind: 'nothing' });
+    if (!s) return failure(t('gitship.err.deleteRead.title'), t('gitship.err.deleteRead.text'), { kind: 'nothing' });
     const safe = ['-c', `core.hooksPath=${NO_HOOKS}`];
     let sha = '';
     if (!s.detached) sha = text(await read(s.main, ['rev-parse', '--short', `refs/heads/${s.branch}`]));
     step('trash');
     if (exists(top)) {
       // A network share has no Recycle Bin: never sent there (it would only fail), never deleted for good.
-      if (/^[\\/]{2}/.test(top)) return failure("This folder's disk has no Recycle Bin.", 'Delete the folder yourself, then try again.', { kind: 'trash' });
+      if (/^[\\/]{2}/.test(top)) return failure(t('gitship.err.noBin.win'), t('gitship.err.noTrash.text'), { kind: 'trash' });
       try {
         await trash(top);
       } catch (e) {
         const msg = String((e && e.message) || e);
-        if (/abort/i.test(msg)) return failure("The folder can't go to the Recycle Bin.", "Its disk has none, or it's too big for it. Delete the folder yourself, then try again.", { kind: 'trash' });
+        if (/abort/i.test(msg)) return failure(t('gitship.err.bin.win'), t('gitship.err.bin.text.win'), { kind: 'trash' });
         // Windows locks a file a program has open: a dev server holding node_modules, an editor.
-        if (exists(top)) return failure(`A program is still using files in ${leaf(top)} (a dev server?).`, 'Close it, then try again. Nothing was deleted.', { git: msg, kind: 'trash' });
-        return failure("The folder couldn't go to the Recycle Bin.", 'Nothing was deleted.', { git: msg, kind: 'trash' });
+        if (exists(top)) return failure(t('gitship.err.inUse.title', { folder: leaf(top) }), t('gitship.err.inUse.text'), { git: msg, kind: 'trash' });
+        return failure(t('gitship.err.bin.fail.win'), t('gitship.err.nothingDeleted'), { git: msg, kind: 'trash' });
       }
       // Some of it may be left (a file locked half way): its record stays, and the user is told.
-      if (exists(top)) return failure(`A program is still using files in ${leaf(top)} (a dev server?).`, 'What could go is in the Recycle Bin. Close it, then try again.', { kind: 'trash' });
+      if (exists(top)) return failure(t('gitship.err.inUse.title', { folder: leaf(top) }), t('gitship.err.inUse.partial'), { kind: 'trash' });
     }
     // The folder is gone: git only forgets its record (never `prune`: another worktree on a drive that isn't there keeps
     // its own).
     const rm = await exec(s.main, [...safe, 'worktree', 'remove', '--', top], { timeout: 60_000, locks: true });
     if (!rm || rm.status !== 0) {
       // Its record may already be gone (another git did it): fine, as long as the folder isn't registered any more.
-      if ((await worktreeList(s.main)).some((w) => same(w.path, top))) return failure("Git couldn't forget the worktree.", 'The folder is in the Recycle Bin.', { git: said(rm), kind: 'remove' });
+      if ((await worktreeList(s.main)).some((w) => same(w.path, top))) return failure(t('gitship.err.forget.title'), t('gitship.err.forget.win'), { git: said(rm), kind: 'remove' });
     }
     let kept = !deleteBranch;
     let was = sha;
