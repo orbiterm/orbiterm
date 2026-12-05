@@ -55,7 +55,7 @@ function textOf(q) {
  * Clipboard History and the save that keeps a file's permissions, `clipboard` the plain copy when it can't. `onState(found)`:
  * the view opened or closed, or its changes not saved came or went (c.envOpen, c.envDirty).
  */
-function createEnvBridge({ ipcMain, chatOf, clipboard, streamer, tildify, home, rootOf, native = null, onState = () => {} }) {
+function createEnvBridge({ ipcMain, chatOf, clipboard, streamer, tildify, home, rootOf, native = null, team = null, onState = () => {} }) {
   const rootFor = rootOf || ((found) => found[1].cwd || home);
   // The folder each page's view lists, fixed then (by the page's webContents): its reads, writes and looks at the disk use
   // that one, wherever the shell has gone since. A page that hasn't listed has none, and is refused.
@@ -113,6 +113,20 @@ function createEnvBridge({ ipcMain, chatOf, clipboard, streamer, tildify, home, 
         } catch (err) {
           return fail(err);
         }
+      }
+      // The Team page (envshare.js): what it shows, or an action on a computer or a file of the team. Paths and the repo's
+      // name carry made-up folder names in streamer mode, as the list does.
+      case 'team': {
+        if (!root || !team) return { stage: 'offline' };
+        const v = await team.handle(root, { action: str(q.action), device: str(q.device), rel: relOf(q.rel) }, page);
+        if (streamer.on) {
+          const shown = (p) => p.split('/').map((s, i, a) => (i < a.length - 1 ? streamer.fake('project', s) : s)).join('/');
+          if (v.repo) v.repo = streamer.fake('project', v.repo);
+          for (const s of v.shared || []) s.shown = shown(s.path);
+          v.freeShown = (v.free || []).map(shown);
+          for (const d of v.devices || []) d.login = '';
+        }
+        return v;
       }
       // When the file last changed (the page's 1.5 s look), null when it's gone.
       case 'modified':

@@ -8,7 +8,7 @@ import SwiftUI
 
 @MainActor
 final class EnvModel: ObservableObject {
-    enum Phase { case scanning, empty, picker, editor }
+    enum Phase { case scanning, empty, picker, editor, team }
     enum Notice: Equatable { case saved, reloaded, changedOnDisk, copiedAll(Int), error(String) }
 
     let root: String
@@ -29,6 +29,9 @@ final class EnvModel: ObservableObject {
     @Published var hasList = false
     /// The file is hard-linked (shared with another name): shown and copied, not changed.
     @Published var locked = false
+    /// The Team page (EnvShare.swift), made the first time it is opened; what was shown before it comes back after.
+    @Published var team: EnvTeam?
+    private var beforeTeam = Phase.picker
     private var crlf = false, finalNewline = true, bom = false
     private var base: Double = 0
     private var loadToken = 0
@@ -138,6 +141,22 @@ final class EnvModel: ObservableObject {
         forgetFile()
         phase = .picker
         onTitle()
+    }
+
+    func showTeam() {
+        guard phase != .team else { return }
+        if team == nil { team = EnvTeam(root: root) }
+        beforeTeam = phase == .scanning ? (files.isEmpty ? .empty : .picker) : phase
+        phase = .team
+        onTitle()
+    }
+
+    /// Back from the Team page to the file or the list, which is looked at again (a pull may have made a file).
+    func leaveTeam() {
+        guard phase == .team else { return }
+        phase = beforeTeam
+        onTitle()
+        if beforeTeam != .editor { scan(refresh: true) }
     }
 
     func forgetFile() {
@@ -304,6 +323,7 @@ struct EnvPanel: View {
             case .empty: empty
             case .picker: picker
             case .editor: editor
+            case .team: if let t = model.team { EnvTeamView(team: t, model: model, hud: hud) }
             }
             if model.phase == .editor { status }
         }
@@ -340,12 +360,22 @@ struct EnvPanel: View {
                 .buttonStyle(StripButton())
                 .help(L("env.strip.files.help"))
             }
+            if model.phase == .team {
+                Button(action: { model.leaveTeam() }) { Label(L("env.strip.files"), systemImage: "list.bullet") }
+                    .buttonStyle(StripButton())
+                    .help(L("env.strip.files.help"))
+            }
             Text(title).foregroundColor(Theme.cHi).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
             if model.dirty { Circle().fill(Theme.cAmber).frame(width: 7, height: 7).help(L("env.unsaved")) }
             Spacer(minLength: 6)
             if hud.streamer {
                 Label(L("env.hidden"), systemImage: "eye.slash").foregroundColor(Theme.cDim)
                     .help(L("env.hidden.help"))
+            }
+            if model.phase != .team && model.phase != .scanning {
+                Button(action: { model.showTeam() }) { Label(L("env.strip.team"), systemImage: "person.2") }
+                    .buttonStyle(StripButton())
+                    .help(L("env.strip.team.help"))
             }
             if model.phase == .editor {
                 if !hud.streamer {
@@ -380,6 +410,9 @@ struct EnvPanel: View {
         case .editor:
             guard let rel = model.openRel else { return "env" }
             return L("env.title", ["path": path(rel)])
+        case .team:
+            guard let repo = model.team?.repo else { return L("env.team.title", ["repo": folder]) }
+            return L("env.team.title", ["repo": hud.streamer ? Streamer.fake("project", repo) : repo])
         default: return L("env.title", ["path": folder])
         }
     }
@@ -758,5 +791,139 @@ final class EnvHostingView: NSHostingView<EnvPanel> {
             model.selection = 0
         }
         return true
+    }
+}
+
+// MARK: - the Team page (EnvShare.swift)
+
+struct EnvTeamView: View {
+    @ObservedObject var team: EnvTeam
+    @ObservedObject var model: EnvModel
+    @ObservedObject var hud: ChatHUD
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let e = team.error ?? team.notice {
+                Label(e, systemImage: team.error != nil ? "exclamationmark.circle" : "checkmark.circle")
+                    .foregroundColor(team.error != nil ? Theme.cRed : Theme.cGreen)
+                    .font(.mono(10)).padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                    .background(Color.black.opacity(0.16))
+            }
+        }
+        .task { await team.refresh() }
+        .onReceive(Timer.publish(every: 6, on: .main, in: .common).autoconnect()) { _ in
+            if hud.visible, !team.busy, team.stage != .noRepo { Task { await team.refresh() } }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch team.stage {
+        case .noRepo: centered(L("env.team.noRepo"), "person.2.slash", L("env.team.noRepo.detail"))
+        case .loading: centered(L("env.team.loading"), "person.2")
+        case .offline: centered(L("env.team.offline"), "wifi.slash")
+        case .unlinked: centered(L("env.team.unlinked"), "link", L("env.team.unlinked.detail"))
+        case .verify:
+            centered(team.expiresAt != nil ? L("env.team.expired") : L("env.team.verify.title"), "checkmark.shield",
+                     team.waitingForGitHub ? L("env.team.verify.waiting") : L("env.team.verify.detail"),
+                     action: (L("env.team.verify"), team.verify))
+        case .noKey: centered(L("env.team.noKey"), "key", L("env.team.noKey.detail"), action: (L("env.team.start"), team.start))
+        case .join: centered(L("env.team.join.title"), "person.badge.plus", L("env.team.fingerprint", ["fingerprint": team.fingerprint]),
+                             action: (L("env.team.join"), team.join))
+        case .pending: centered(L("env.team.pending"), "hourglass", L("env.team.pending.detail", ["fingerprint": team.fingerprint]))
+        case .team: members
+        }
+    }
+
+    private var members: some View {
+        let local = Set(model.files.map(\.rel))
+        let waiting = team.devices.filter { !$0.approved }, inside = team.devices.filter(\.approved)
+        let free = team.shareable(model.files)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(L("env.team.code", ["code": team.teamCode])).foregroundColor(Theme.cHi)
+                        .help(L("env.team.code.help"))
+                    if let until = team.expiresAt {
+                        Text(L("env.team.until", ["date": until.formatted(date: .abbreviated, time: .omitted)])).foregroundColor(Theme.cDim2)
+                    }
+                    if team.rotating { ProgressView().controlSize(.small); Text(L("env.team.rotating")).foregroundColor(Theme.cDim) }
+                    Spacer()
+                }
+                .padding(.bottom, 6)
+                if !waiting.isEmpty {
+                    header(L("env.team.waiting"), waiting.count)
+                    ForEach(waiting) { d in
+                        row(d, buttons: [(L("env.team.approve"), { team.approve(d) }), (L("env.team.deny"), { team.remove(d) })])
+                    }
+                }
+                header(L("env.team.computers"), inside.count)
+                ForEach(inside) { d in row(d, buttons: [(d.me ? L("env.team.leave") : L("env.team.remove"), { team.remove(d) })]) }
+                header(L("env.team.files"), team.shared.count)
+                if team.shared.isEmpty { Text(L("env.team.files.none")).foregroundColor(Theme.cDim2).padding(.vertical, 4) }
+                ForEach(team.shared) { f in
+                    line(icon: "doc.text", title: path(f.path),
+                         detail: L("env.team.file.detail", ["version": f.version, "by": f.by ?? "?"]) + (local.contains(f.path) ? "" : " · " + L("env.team.file.notHere")),
+                         buttons: [(L("env.team.pull"), { team.pull(f.path) { model.scan(refresh: true) } })]
+                            + (local.contains(f.path) ? [(L("env.team.push"), { team.push(f.path) })] : [])
+                            + [(L("env.team.unshare"), { team.unshare(f) })])
+                }
+                if !free.isEmpty {
+                    header(L("env.team.here"), free.count)
+                    ForEach(free, id: \.rel) { f in
+                        line(icon: "doc", title: path(f.rel), detail: nil, buttons: [(L("env.team.share"), { team.push(f.rel) })])
+                    }
+                }
+                Text(L("env.team.footnote")).foregroundColor(Theme.cDim2).font(.mono(10)).padding(.top, 12)
+            }
+            .padding(14)
+        }
+        .disabled(team.busy)
+    }
+
+    private func header(_ title: String, _ count: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(title).foregroundColor(Theme.cAmber).fontWeight(.semibold)
+            Text("\(count)").foregroundColor(Theme.cDim2)
+        }
+        .font(.mono(10.5)).padding(.top, 10).padding(.bottom, 2)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func row(_ d: EnvTeam.Device, buttons: [(String, () -> Void)]) -> some View {
+        let who = d.name + (hud.streamer || d.login.isEmpty ? "" : " · @" + d.login) + (d.me ? " · " + L("env.team.thisComputer") : "")
+        return line(icon: d.me ? "laptopcomputer" : "desktopcomputer", title: who, detail: L("env.team.fp", ["fingerprint": d.fingerprint]), buttons: buttons)
+    }
+
+    private func line(icon: String, title: String, detail: String?, buttons: [(String, () -> Void)]) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).foregroundColor(Theme.cAccent).frame(width: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).foregroundColor(Theme.cHi).lineLimit(1).truncationMode(.middle)
+                if let detail { Text(detail).foregroundColor(Theme.cDim).font(.mono(10)) }
+            }
+            Spacer(minLength: 8)
+            ForEach(Array(buttons.enumerated()), id: \.offset) { _, b in
+                Button(b.0, action: b.1).buttonStyle(StripButton())
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func centered(_ text: String, _ symbol: String, _ detail: String? = nil, action: (String, () -> Void)? = nil) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 22, weight: .light)).foregroundColor(Theme.cDim)
+            Text(text).foregroundColor(Theme.cText).multilineTextAlignment(.center)
+            if let detail { Text(detail).foregroundColor(Theme.cDim).font(.mono(10.5)).multilineTextAlignment(.center).frame(maxWidth: 460) }
+            if let action { Button(action.0, action: action.1).buttonStyle(StripButton(active: true)).disabled(team.busy) }
+        }
+        .padding(24)
+    }
+
+    /// As the editor shows it: in streamer and party mode the folders carry made-up names.
+    private func path(_ rel: String) -> String {
+        guard hud.streamer else { return rel }
+        let parts = rel.split(separator: "/").map(String.init)
+        return (parts.dropLast().map { Streamer.fake("project", $0) } + [parts.last ?? ""]).joined(separator: "/")
     }
 }

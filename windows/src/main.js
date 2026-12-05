@@ -105,7 +105,7 @@ if (guard) {
 }
 
 const { createEngine, renamedAt } = require('./engine');
-const { createGit } = require('./git');
+const { createGit, gitExecutable } = require('./git');
 const { createCloud } = require('./cloud');
 const { createTokenLedger } = require('./tokenledger');
 const { createThemes } = require('./themes');
@@ -148,8 +148,9 @@ const tr = require('./i18n').t;
 const tabdrag = require('./tabdrag');
 const { createLoopBreaker } = require('./windowloop');
 const { createEnvBridge } = require('./envbridge');
+const { createEnvShare } = require('./envshare');
 const { createEnvNative } = require('./envnative');
-const { createGitShip } = require('./gitship');
+const { createGitShip, parseRemote } = require('./gitship');
 const { createWorktreeShip, menuLabel } = require('./worktreeship');
 const vendor = require('./vendor');
 
@@ -4101,12 +4102,52 @@ const chatOf = (e) => !mascot.has(e.sender) && [...chats.entries()].find(([, c])
 // shell is when the view opens, termCwd), read and written by the app, named by the page only by their path below it.
 // Copies stay out of Clipboard History and saves keep a file's permissions through the env helper (envnative.js), built
 // in the app's own folder as Cursor's hook program is.
+// The env view's Team page (envshare.js): env files shared with the people who can push to the folder's GitHub repo, end to
+// end encrypted. This PC's key for it is kept sealed by Windows for this user, one per API as the token is.
+const envKeyFile = (() => {
+  const u = new URL(API_BASE);
+  return path.join(app.getPath('userData'), `env-device-${u.hostname}${u.port ? `-${u.port}` : ''}.bin`);
+})();
+const envNativeHelper = process.platform === 'win32' ? createEnvNative({ ownDir: path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'atalay-terminal') }) : null;
+const envShare = createEnvShare({
+  call: (method, p, body) => cloud.appCall(method, p, body),
+  keys: {
+    async load() {
+      try {
+        if (!(await safeStorage.isAsyncEncryptionAvailable())) return null;
+        const k = Buffer.from((await safeStorage.decryptStringAsync(fs.readFileSync(envKeyFile))).result, 'base64');
+        return k.length === 32 ? k : null;
+      } catch {
+        return null;
+      }
+    },
+    async save(k) {
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error("Windows can't protect the env key right now");
+      const tmp = `${envKeyFile}.${process.pid}.part`;
+      fs.writeFileSync(tmp, await safeStorage.encryptStringAsync(k.toString('base64')), { mode: 0o600 });
+      fs.renameSync(tmp, envKeyFile);
+    },
+  },
+  remoteOf: (root) => new Promise((resolve) => {
+    execFile(gitExecutable(), ['-C', root, 'remote', 'get-url', 'origin'], { windowsHide: true, timeout: 6000 }, (err, out) => resolve(err ? '' : String(out)));
+  }),
+  parseRemote,
+  envFiles: require('./envfiles'),
+  native: envNativeHelper,
+  openExternal: (url) => shell.openExternal(url),
+  async ask(page, { title, text, ok }) {
+    const win = page && !page.isDestroyed() ? BrowserWindow.fromWebContents(page) || BaseWindow.getFocusedWindow() : null;
+    const r = await dialog.showMessageBox(win || undefined, { type: 'question', message: title, detail: text, buttons: [ok, tr('common.cancel')], defaultId: 1, cancelId: 1, noLink: true });
+    return r.response === 0;
+  },
+  t: tr,
+});
 createEnvBridge({
-  ipcMain, chatOf, clipboard, streamer, tildify, home: os.homedir(),
+  ipcMain, chatOf, clipboard, streamer, tildify, home: os.homedir(), team: envShare,
   rootOf: ([id, c]) => termCwd(id, c),
   // The view opened or closed, or holds changes not saved: the window's bar over a split shows it on its env button.
   onState: ([, c]) => c.frame && c.frame.views.size > 1 && pushBar(c.frame),
-  native: process.platform === 'win32' ? createEnvNative({ ownDir: path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'atalay-terminal') }) : null,
+  native: envNativeHelper,
 });
 
 // ---------- env changes not saved ----------
