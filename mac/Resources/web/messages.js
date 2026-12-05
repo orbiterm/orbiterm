@@ -1578,7 +1578,7 @@ window.Messages = (() => {
     const name = convs.get(id)?.name || t('messages.chat.them');
     return { id, gone: true, name, short: name.replace(/#\d+$/, ''), presence: 'offline' };
   }
-  const stateLabel = (p) => Social.label(p.presence, p.afk);
+  const stateLabel = (p) => Social.presenceLabel(p.presence, p.afk);
   // Their picture (GitHub's, or one of their own), else their initial in their rank's colour, as on the friends list.
   const pic = (p, cls) =>
     `<span class="${cls}" style="--rc:${Xp.rank(p.xp ? p.xp.level : 1).color}">` +

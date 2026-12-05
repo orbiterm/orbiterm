@@ -22,8 +22,8 @@ window.Social = (() => {
   };
   // A friend away by itself (the API's `afk`: no input on any of their computers for 10 min) reads "AFK"; the away they
   // picked reads "away". An older API sends no `afk`: plain away then.
-  const label = (p, afk) => (afk && p === 'idle' ? t('social.presence.afk') : PRESENCE[p || 'offline']?.label || p);
-  const dot = (p, afk) => `<i class="pdot p-${p || 'offline'}" title="${label(p, afk)}"></i>`;
+  const presenceLabel = (p, afk) => (afk && p === 'idle' ? t('social.presence.afk') : PRESENCE[p || 'offline']?.label || p);
+  const dot = (p, afk) => `<i class="pdot p-${p || 'offline'}" title="${presenceLabel(p, afk)}"></i>`;
   // The app's own id for a message (a random UUID): its row in the chat, and a message sent twice counts once.
   const uuid = () => {
     const b = crypto.getRandomValues(new Uint8Array(16));
@@ -408,7 +408,7 @@ window.Social = (() => {
 
   return {
     PRESENCE,
-    label,
+    presenceLabel,
     dot,
     adminMark,
     handle,

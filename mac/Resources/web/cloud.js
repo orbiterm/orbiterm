@@ -1590,7 +1590,7 @@ window.Cloud = (() => {
     const friendRow = (f, i) => {
       const x = f.xp;
       const r = Xp.rank(x ? x.level : 1);
-      const line = f.last ? `${f.last.mine ? esc(t('cloud.friends.you')) : ''}${esc(Social.preview(f.last))}` : `${esc(Social.label(f.presence, f.afk))}${x ? ` · ${esc(t('cloud.id.lv', { level: x.level }))} · ${esc(r.name)}` : ''}`;
+      const line = f.last ? `${f.last.mine ? esc(t('cloud.friends.you')) : ''}${esc(Social.preview(f.last))}` : `${esc(Social.presenceLabel(f.presence, f.afk))}${x ? ` · ${esc(t('cloud.id.lv', { level: x.level }))} · ${esc(r.name)}` : ''}`;
       // Who fired at me (messages.js, attack.js): whichever is newer, the last message or the last attack between you, as in a
       // chat's own order; theirs counts as unread until you open the chat. Short ages (2m, 3h, 2d).
       // A nudge (messages.js, nudge.ts) the same way: the newest of the three says it.
