@@ -51,6 +51,7 @@ window.Settings = (() => {
   const last = () => (panes.some((p) => p.id === stored('settings.pane')) ? stored('settings.pane') : 'account');
   let current = last();
   let page = null;
+  let mmeOff = null; // the "let friends send me memes" switch's Social listener (the same)
   let ndgOff = null; // the "let friends nudge me" switch's Social listener (the same)
   let hitOff = null; // the "show who fired at me" switch's Social listener, one at a time (mount() runs at every opening)
 
@@ -195,7 +196,9 @@ window.Settings = (() => {
           ? row(window.Attack.text.setting.title, window.Attack.text.setting.hint, sw(`atk-on${window.Attack.on() ? ' on' : ''}`, window.Attack.text.setting.aria, window.Attack.on()))
           : '') +
         // A friend's nudge (messages.js, nudge.ts): `social.nudges`, kept with the account like the others; mutual, so off stops you sending too.
-        row(T('settings.ndg'), T('settings.ndg.hint'), sw('ndg-on on', t('settings.ndg.tip'), true))) +
+        row(T('settings.ndg'), T('settings.ndg.hint'), sw('ndg-on on', t('settings.ndg.tip'), true)) +
+        // A friend's meme GIF (memes.js, meme.ts): `social.memes`, mutual as the nudge.
+        (window.Memes ? row(T('settings.mme'), T('settings.mme.hint'), sw('mme-on on', t('settings.mme.tip'), true)) : '')) +
       `<p class="st-note">${T('settings.ndg.note')}</p>` +
       (c.notesai
         ? group(T('settings.g.notesAi'),
@@ -507,6 +510,29 @@ window.Settings = (() => {
       if (ndgOff) ndgOff();
       ndgOff = Social.on((ev) => ['prefs', 'settings', 'snapshot'].includes(ev.type) && paintNdg());
       paintNdg();
+    }
+    // Let friends send me memes: its switch, kept with the account (`social.memes`, one of the prefs).
+    const mme = page.querySelector('.hk-sw.mme-on');
+    const paintMme = () => {
+      if (!mme || !mme.isConnected) return;
+      const v = Social.prefs().memes !== false;
+      mme.classList.toggle('on', v);
+      mme.setAttribute('aria-checked', String(v));
+      mme.disabled = !Social.state();
+    };
+    if (mme) {
+      mme.onclick = async () => {
+        const v = Social.prefs().memes === false;
+        mme.disabled = true;
+        const r = await Social.setPref('memes', v);
+        mme.disabled = false;
+        if (r.error) return typeof window.toast === 'function' && window.toast(r.error === 'offline' ? t('settings.toast.offline') : t('settings.toast.failed'));
+        paintMme();
+        if (typeof window.toast === 'function') window.toast(v ? t('settings.toast.mmeOn') : t('settings.toast.mmeOff'));
+      };
+      if (mmeOff) mmeOff();
+      mmeOff = Social.on((ev) => ['prefs', 'settings', 'snapshot'].includes(ev.type) && paintMme());
+      paintMme();
     }
     // The language: System or one of I18N.languages(); the app applies it at once (menus rebuilt, pages reloaded).
     const lang = page.querySelector('.st-lang');

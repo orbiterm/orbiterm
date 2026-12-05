@@ -545,6 +545,8 @@ window.Profile = (() => {
         ? `<button type="button" class="bd-primary" data-pv-act="msg">${PV_ICONS.msg}${esc(t('profile.message'))}</button>` +
           // A spaceship at them (attack.js): secondary, dimmed with its reason when they can't be fired at.
           `${window.Attack?.button && f ? window.Attack.button(f, 'pv') : ''}` +
+          // A meme GIF for them (memes.js): dimmed with why while one can't go now; the picker says it too.
+          (window.Memes && f ? memeBtn(f) : '') +
           `<button type="button" class="bd-glassbtn pv-more" data-pv-act="more" aria-label="${esc(t('profile.more.label'))}" title="${esc(t('profile.more'))}">${PV_ICONS.more}</button>`
         : (relation === 'requested'
           ? `<span class="pv-state">${esc(t('profile.requestSent'))}</span>`
@@ -842,6 +844,12 @@ window.Profile = (() => {
     }
   }
 
+  function memeBtn(f) {
+    const why = window.Memes.reason(window.Social.memeState(f));
+    const tip = why || t('messages.meme.buttonTitle');
+    return `<button type="button" class="bd-glassbtn pv-meme${why ? ' off' : ''}" data-pv-act="meme" aria-haspopup="dialog" aria-label="${esc(t('messages.meme.button'))}" title="${esc(tip)}">${window.Memes.ICON}${esc(t('messages.meme.title'))}</button>`;
+  }
+
   async function handleAction(act, btn) {
     if (!currentId || currentId === 'me') return;
     // The person this click was for: the page can step to someone else while a request is on its way.
@@ -850,6 +858,7 @@ window.Profile = (() => {
     const person = prof || seed || f;
     if (!person) return;
     if (act === 'msg') return window.Social?.openChat(id);
+    if (act === 'meme') return window.Memes && f && window.Memes.open(id, btn);
     if (act === 'add' || act === 'accept') {
       if (btn) btn.disabled = true;
       const S = window.Social?.state();

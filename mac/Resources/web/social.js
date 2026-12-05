@@ -74,6 +74,23 @@ window.Social = (() => {
   const syncNow = (r) => {
     if (r && typeof r.now === 'number' && Number.isFinite(r.now)) nudgeSkew = r.now - Date.now();
   };
+  // A meme for friend `f` now: ready, wait (the pair's minutes; `left` seconds, `why` cooldown or daily_max) or a reason, in the
+  // API's order (meme.ts) so the button says what a click would be told.
+  let memeList = null;
+  function memeState(f) {
+    if (!S || !f) return { k: 'down' };
+    if (prefs().memes === false) return { k: 'mine_off' };
+    if (!f.presence || f.presence === 'offline') return { k: 'offline' };
+    if (f.presence === 'dnd') return { k: 'dnd' };
+    const m = f.meme || {};
+    if (m.off) return { k: 'off' };
+    if (m.outdated) return { k: 'outdated' };
+    const left = Math.ceil(((m.readyAt || 0) - (Date.now() + nudgeSkew)) / 1000);
+    if (left > 0) return { k: m.why === 'daily_max' ? 'daily_max' : 'wait', left };
+    const o = O;
+    if (o && Number.isFinite(o.memePrice) && Number.isFinite(o.balance) && o.balance < o.memePrice) return { k: 'orb' };
+    return { k: 'ready' };
+  }
   let loading = null;
   function load() {
     loading =
@@ -132,8 +149,9 @@ window.Social = (() => {
   // friend's nudge only works while their chat with that friend is open (Mac and Windows both: Messages.swift / main.js chatSeen).
   // Only the main page says it (the notices and chat panels share the app's connection).
   const NUDGE_CHAT = true;
-  // `attack-revenge`: a fire back shows even on do not disturb (attack.js arrive).
-  const CAPS = ['nudge', ...(NUDGE_CHAT ? ['nudge-chat'] : []), 'attack-screen', 'attack-revenge'];
+  // `attack-revenge`: a fire back shows even on do not disturb (attack.js arrive). `meme`: a friend's meme GIF shows as the
+  // notices panel's alert (messages.js memeAlert).
+  const CAPS = ['nudge', ...(NUDGE_CHAT ? ['nudge-chat'] : []), 'attack-screen', 'attack-revenge', 'meme'];
   const announceCaps = () => {
     if (window.__MESSAGES_ROLE__) return;
     api('POST', 'v1/social/caps', { caps: CAPS }).catch(() => {});
@@ -311,6 +329,19 @@ window.Social = (() => {
         const caps = Array.isArray(ev.caps) ? ev.caps : [];
         f.nudge = { ...(f.nudge || {}), outdated: !caps.includes('nudge'), away: caps.includes('nudge-chat') && !!ev.away };
         f.attack = { ...(f.attack || {}), outdated: !caps.includes('attack-screen') };
+        f.meme = { ...(f.meme || {}), outdated: !caps.includes('meme') };
+        break;
+      }
+      // A friend's meme switch changed (meme.ts): their GIF button greys out or comes back.
+      case 'meme_state': {
+        const f = friend(ev.id);
+        if (f) f.meme = { ...(f.meme || {}), off: !!ev.off };
+        break;
+      }
+      // You sent a friend a meme (here or on another of your computers): their button waits out the pair's time.
+      case 'meme_sent': {
+        const f = friend(ev.with);
+        if (f && Number.isFinite(ev.readyAt)) f.meme = { ...(f.meme || {}), why: 'cooldown', readyAt: ev.readyAt };
         break;
       }
       // A friend opened or closed their chat with you (the API's `nudge_chat`, only for their apps that report it): the nudge button
@@ -387,8 +418,8 @@ window.Social = (() => {
 
   // Settings' "community feed" and the Tokens board's two switches (the API's feed.ts): on unless turned off, kept with
   // the account's synced settings (social.feed, social.tokensName, social.tokensDetail).
-  const prefs = () => ({ feed: true, tokensName: true, tokensDetail: true, hitCard: true, ...((S && S.me && S.me.prefs) || {}) });
-  const prefsFrom = (set) => Object.fromEntries(['feed', 'tokensName', 'tokensDetail', 'hitCard']
+  const prefs = () => ({ feed: true, tokensName: true, tokensDetail: true, hitCard: true, memes: true, ...((S && S.me && S.me.prefs) || {}) });
+  const prefsFrom = (set) => Object.fromEntries(['feed', 'tokensName', 'tokensDetail', 'hitCard', 'memes']
     .filter((k) => `social.${k}` in set).map((k) => [k, set[`social.${k}`] !== false]));
 
   // The admin plate (social.css "root#"): `size` is row | tab | dgr | lg | only (the caret cell alone, for tight places).
@@ -488,6 +519,24 @@ window.Social = (() => {
     nudge: (id) =>
       api('POST', `v1/friends/${id}/nudge`, {}).then((r) => {
         syncNow(r);
+        return r;
+      }),
+    // Memes (meme.ts, memes.js): the catalog (asked once a page, kept), whether a friend can get one now, and the send (its
+    // refusals answer 200 with `sent: false` and `why`, the nudge's way).
+    memes: () => (memeList = memeList || api('GET', 'v1/friends/memes').then((r) => (r && Array.isArray(r.memes) ? r.memes : (memeList = null, [])))),
+    memeState,
+    sendMeme: (id, meme) =>
+      api('POST', `v1/friends/${id}/meme`, { meme }).then((r) => {
+        syncNow(r);
+        const f = friend(id);
+        if (f && r && !r.error) {
+          if (r.sent || r.why === 'cooldown' || r.why === 'daily_max') f.meme = { ...(f.meme || {}), why: r.sent ? 'cooldown' : r.why, readyAt: r.readyAt || null };
+          if (r.why === 'off') f.meme = { ...(f.meme || {}), off: true };
+          if (r.why === 'outdated') f.meme = { ...(f.meme || {}), outdated: true };
+        }
+        if (r && r.why === 'mine_off' && S) S.me.prefs = { ...prefs(), memes: false };
+        if (r && Number.isFinite(r.balance)) setOrb({ balance: r.balance, ...(Number.isFinite(r.price) && r.price > 0 ? { memePrice: r.price } : {}) });
+        emit({ type: 'meme_answer', id, answer: r });
         return r;
       }),
     // Seen: the card's ×, or a click that opens the chat. Here at once; the API tells your other computers.

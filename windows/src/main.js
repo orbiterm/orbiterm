@@ -2304,6 +2304,8 @@ function handleRadar(msg) {
     case 'streamer':
       if (streamer.set(msg.on === true)) {
         noteWindows.setStreamer(streamer.on);
+        // A friend's meme alert shows without their name on stream (messages.js memeAlert).
+        toNotices(`streamer && __messages.streamer(${streamer.on})`);
         pushChats(true);
         pushChatInfos();
       }
@@ -4989,6 +4991,7 @@ function handleMessages(win, body) {
       if (role === 'notices') {
         tellFocus();
         if (panels.showing.size) tellShowing();
+        if (streamer.on) toNotices('streamer && __messages.streamer(true)');
         const xp = cloud.json().xp;
         if (xp) toNotices(`xp(${JSON.stringify(xp)})`);
       }
