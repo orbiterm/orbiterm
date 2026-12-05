@@ -24,7 +24,7 @@ window.Messages = (() => {
     const xp = p.xp || Social.friend(p.id)?.xp;
     // A nickname you gave them shows instead of their name, as on Steam; their own name#tag on hover.
     const nick = p.id && Social.nick(p.id);
-    return `${Social.dot(p.presence)}<span${nick ? ` title="${esc(Social.handle(p))}"` : ''}>${esc(nick || Social.handle(p))}</span>${Social.adminMark({ admin: p.admin ?? Social.friend(p.id)?.admin }, 'only')}${xp ? Xp.badge(xp.level) : ''}`;
+    return `${Social.dot(p.presence, p.afk)}<span${nick ? ` title="${esc(Social.handle(p))}"` : ''}>${esc(nick || Social.handle(p))}</span>${Social.adminMark({ admin: p.admin ?? Social.friend(p.id)?.admin }, 'only')}${xp ? Xp.badge(xp.level) : ''}`;
   };
   const PEEK_MS = 12_000;
   // The nudge (nudge.ts): its mark, a chat bubble with two buzz lines, and Reduce Motion (the page's CSS and the native shake
@@ -1574,11 +1574,11 @@ window.Messages = (() => {
       return { id, me: true, name: m.name, tag: m.tag, short: m.name, presence: m.status || 'online', avatar: you && you.avatar, xp: you && you.xp, admin: m.admin };
     }
     const f = Social.friend(id);
-    if (f) return { id, name: f.name, tag: f.tag, nick: f.nick, short: f.nick || f.name, presence: f.presence || 'offline', avatar: f.avatar, xp: f.xp, badge: f.badge, admin: f.admin };
+    if (f) return { id, name: f.name, tag: f.tag, nick: f.nick, short: f.nick || f.name, presence: f.presence || 'offline', afk: f.afk, avatar: f.avatar, xp: f.xp, badge: f.badge, admin: f.admin };
     const name = convs.get(id)?.name || t('messages.chat.them');
     return { id, gone: true, name, short: name.replace(/#\d+$/, ''), presence: 'offline' };
   }
-  const stateLabel = (p) => Social.PRESENCE[p.presence]?.label || p.presence;
+  const stateLabel = (p) => Social.label(p.presence, p.afk);
   // Their picture (GitHub's, or one of their own), else their initial in their rank's colour, as on the friends list.
   const pic = (p, cls) =>
     `<span class="${cls}" style="--rc:${Xp.rank(p.xp ? p.xp.level : 1).color}">` +
