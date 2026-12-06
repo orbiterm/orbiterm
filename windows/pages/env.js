@@ -52,7 +52,7 @@
   const fresh = () => ({
     phase: 'scanning', files: [], truncated: false, where: '', query: '', selection: 0, rel: null, lines: [], dirty: false,
     notice: null, banner: null, revealed: new Set(), revealAll: false, filter: '', hasList: false, locked: false, crlf: false,
-    finalNewline: true, bom: false, base: 0, token: 0, copied: null,
+    finalNewline: true, bom: false, base: 0, token: 0, copied: null, textMode: false, draft: '', draftBase: '',
   });
   atl.on('term:keys', (k) => {
     if (k && k.closePane !== undefined) closeKeys = k.closePane;
@@ -184,6 +184,9 @@
       rel: f.rel, lines: lines.map((l) => ({ ...l, id: nextId++ })), crlf: r.crlf, finalNewline: r.finalNewline, bom: r.bom,
       base: r.mtime, locked: !!r.hardLinked, dirty: false, banner: null, filter: '', phase: 'editor',
     });
+    const drafted = !S.textMode || (await fillDraft());
+    if (!S || token !== S.token) return;
+    if (!drafted) S.textMode = false;
     mask();
     tellDirty();
     render();
@@ -230,7 +233,7 @@
   atl.on('term:env', toggle);
   async function backToList() {
     if (!(await settle())) return;
-    Object.assign(S, { rel: null, lines: [], dirty: false, banner: null, notice: null, phase: 'picker' });
+    Object.assign(S, { rel: null, lines: [], dirty: false, banner: null, notice: null, phase: 'picker', textMode: false });
     mask();
     tellDirty();
     render();
@@ -279,6 +282,7 @@
       say(tr('env.err.hardLinked'), true);
       return false;
     }
+    if (!(await applyDraft())) return false;
     const bad = pairs().find((l) => (l.key || l.value || l.raw) && !isKey(l.key));
     if (bad) {
       say(bad.key ? tr('env.err.badName.w', { key: bad.key }) : tr('env.err.noName'), true);
@@ -329,10 +333,50 @@
     setTimeout(() => S && S.copied === id && ((S.copied = null), renderRow(id)), 1200);
   }
   async function copyAll() {
+    if (!(await applyDraft())) return;
     await ask({ type: 'copy', lines: S.lines, crlf: S.crlf, finalNewline: S.finalNewline }).catch(() => null);
     if (!S) return;
     const n = pairs().filter((l) => l.enabled).length;
     say(tr('env.status.copied', { count: n }));
+  }
+
+  // ---------- the text view: the file as .env text ----------
+  // The app makes the text from the lines and the lines from the text (the page has no parser). A textarea holds \n only:
+  // the file's own line end is put back before the text is parsed.
+  async function fillDraft() {
+    const r = await ask({ type: 'text', lines: S.lines, crlf: S.crlf, finalNewline: S.finalNewline }).catch(() => null);
+    if (!S) return false;
+    if (!r || typeof r.text !== 'string') {
+      say(words(r), true);
+      return false;
+    }
+    S.draft = S.draftBase = r.text.replace(/\r\n/g, '\n');
+    return true;
+  }
+  /** What was typed becomes the lines, each written back as typed (comments, quotes, `export` and all). False when it
+   *  can't (over 1 MB). */
+  async function applyDraft() {
+    if (!S.textMode || S.draft === S.draftBase) return true;
+    const { draft, rel } = S;
+    const text = draft.replace(/\r\n/g, '\n');
+    const r = await ask({ type: 'parse', text: S.crlf ? text.replace(/\n/g, '\r\n') : text }).catch(() => null);
+    if (!S || S.rel !== rel) return false;
+    let lines = null;
+    try {
+      lines = r && !r.error ? JSON.parse(r.linesJSON) : null;
+    } catch {}
+    if (!Array.isArray(lines)) {
+      say(words(r), true);
+      return false;
+    }
+    Object.assign(S, { lines: lines.map((l) => ({ ...l, id: nextId++ })), finalNewline: r.finalNewline, draftBase: draft });
+    return true;
+  }
+  async function setTextMode(on) {
+    if (!(await (on ? fillDraft() : applyDraft()))) return;
+    S.textMode = on;
+    render();
+    if (on) view.querySelector('.env-text')?.focus();
   }
 
   // ---------- drawing ----------
@@ -381,7 +425,8 @@
       `<span class="env-where"><b>env</b> · ${esc(editor ? fileTitle() : S.where)}</span>` +
       (S.dirty ? `<i class="env-dot" title="${esc(tr('env.unsaved'))}" aria-label="${esc(tr('env.unsaved'))}"></i>` : '') +
       '<span class="env-sp"></span>' +
-      (editor && !streamer && n ? `<button type="button" data-act="all">${S.revealAll ? ICON.eyeOff + esc(tr('env.hideAll')) : ICON.eye + esc(tr('env.showAll'))}</button>` : '') +
+      (editor ? `<button type="button" data-act="mode" title="${esc(tr(S.textMode ? 'env.rows.help' : 'env.text.help'))}"${streamer && !S.textMode ? ' disabled' : ''}>${esc(tr(S.textMode ? 'env.rows' : 'env.text'))}</button>` : '') +
+      (editor && !streamer && n && !S.textMode ? `<button type="button" data-act="all">${S.revealAll ? ICON.eyeOff + esc(tr('env.hideAll')) : ICON.eye + esc(tr('env.showAll'))}</button>` : '') +
       (editor ? `<button type="button" data-act="copyall" title="${esc(tr('env.copyAll.help'))}">${ICON.copy}${esc(tr('env.copyAll'))}</button>` : '') +
       (editor ? `<button type="button" class="go" data-act="save" title="${esc(tr('env.save.help'))}"${S.dirty && !S.locked ? '' : ' disabled'}>${esc(tr('common.save'))}</button>` : '');
   }
@@ -441,6 +486,15 @@
   const ago = (ms) => (window.I18N ? window.I18N.fmtRelative(new Date(ms)) : '');
 
   function renderEditor(body) {
+    if (S.textMode) {
+      // Values show in full here: never in streamer mode.
+      body.innerHTML = streamer ? `<p class="env-center">${esc(tr('env.text.hidden.w'))}</p>`
+        : `<textarea class="env-text" spellcheck="false" autocomplete="off" wrap="off" aria-label="${esc(tr('env.text.a11y'))}"${S.locked ? ' readonly' : ''}></textarea>`;
+      // Set as a value: markup would drop a first blank line.
+      const ta = body.querySelector('.env-text');
+      if (ta) ta.value = S.draft;
+      return;
+    }
     const many = pairs().length > 15;
     body.innerHTML = (many ? `<input class="env-filter" type="search" spellcheck="false" autocomplete="off" placeholder="${esc(tr('env.filterName'))}" aria-label="${esc(tr('env.filterName'))}" value="${esc(S.filter)}">` : '') +
       '<div class="env-lines"></div>' +
@@ -511,7 +565,7 @@
     if (S.filter) applyFilter();
   }
   function focusFirst() {
-    (view.querySelector('.env-q') || view.querySelector('.env-v, .env-k, .env-raw') || view.querySelector('[data-act="back"]'))?.focus();
+    (view.querySelector('.env-q') || view.querySelector('.env-text, .env-v, .env-k, .env-raw') || view.querySelector('[data-act="back"]'))?.focus();
   }
 
   // ---------- the line menu (⋯ and right-click) ----------
@@ -572,6 +626,7 @@
     if (a === 'files') return backToList();
     if (a === 'save') return save(false);
     if (a === 'copyall') return copyAll();
+    if (a === 'mode') return setTextMode(!S.textMode);
     if (a === 'all') {
       S.revealAll = !S.revealAll;
       if (!S.revealAll) S.revealed.clear();
@@ -621,6 +676,11 @@
     renderRow(l.id, '.env-on');
   });
   view.addEventListener('input', (e) => {
+    if (S && e.target.classList.contains('env-text')) {
+      S.draft = e.target.value;
+      if (!S.dirty) setDirty();
+      return;
+    }
     const row = e.target.closest('.env-line');
     const l = S && row && S.lines.find((x) => x.id === Number(row.dataset.id));
     if (!l) return;

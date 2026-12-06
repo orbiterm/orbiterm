@@ -269,6 +269,13 @@ async function read(rel, root) {
   return { linesJSON: json, crlf, bom: r.bom, mtime: r.mtime, hardLinked: info.nlink > 1, finalNewline: !r.text || r.text.endsWith('\n') };
 }
 
+/** A text typed in the editor's text view, as read gives a file's lines ({ linesJSON, crlf, finalNewline }): parsed on
+ *  the worker too. */
+async function parseText(text) {
+  const { json, crlf } = await inWorker({ op: 'lines', text }, PARSE_MS);
+  return { linesJSON: json, crlf, finalNewline: !text || text.endsWith('\n') };
+}
+
 /** When the file last changed; null when it is gone or not allowed any more. */
 function modified(rel, root) {
   const info = check(rel, root);
@@ -708,4 +715,4 @@ if (!isMainThread && workerData === WORKER) {
   });
 }
 
-module.exports = { discover, check, read, write, modified, parse, serialize, textOf, looksSecret, linesOf, kindOf, isKey, EnvError, MAX_SIZE };
+module.exports = { discover, check, read, parseText, write, modified, parse, serialize, textOf, looksSecret, linesOf, kindOf, isKey, EnvError, MAX_SIZE };

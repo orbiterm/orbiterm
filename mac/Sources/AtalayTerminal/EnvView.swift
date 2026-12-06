@@ -29,6 +29,10 @@ final class EnvModel: ObservableObject {
     @Published var hasList = false
     /// The file is hard-linked (shared with another name): shown and copied, not changed.
     @Published var locked = false
+    /// The text view: the file as .env text, edited as it is; back in the rows (or at a save) it is parsed again.
+    @Published var textMode = false
+    @Published var draft = ""
+    private var draftBase = ""
     private var crlf = false, finalNewline = true, bom = false
     private var base: Double = 0
     private var loadToken = 0
@@ -129,6 +133,7 @@ final class EnvModel: ObservableObject {
         revealAll = false
         filter = ""
         notice = nil
+        if textMode { fillDraft() }
         phase = .editor
         onTitle()
     }
@@ -141,6 +146,7 @@ final class EnvModel: ObservableObject {
     }
 
     func forgetFile() {
+        textMode = false
         openRel = nil
         lines = []
         dirty = false
@@ -175,6 +181,40 @@ final class EnvModel: ObservableObject {
     /// The text as it would be saved now.
     var text: String { EnvFiles.text(of: cleaned, crlf: crlf, finalNewline: finalNewline) }
 
+    // MARK: the text view
+
+    /// Into the text view, or back to the rows with what was typed parsed into them (refused over 1 MB).
+    func showText(_ on: Bool) {
+        if on { fillDraft() } else if !applyDraft() { return }
+        textMode = on
+    }
+
+    func typed(_ s: String) {
+        guard s != draft else { return }
+        draft = s
+        dirty = true
+        if notice == .saved { notice = nil }
+    }
+
+    // The text view holds \n only; the file's own line end is put back when it is parsed.
+    private func fillDraft() {
+        draft = text.replacingOccurrences(of: "\r\n", with: "\n")
+        draftBase = draft
+    }
+
+    /// What was typed becomes the lines, each written back as typed (comments, quotes, `export` and all).
+    private func applyDraft() -> Bool {
+        guard textMode, draft != draftBase else { return true }
+        let lf = draft.replacingOccurrences(of: "\r\n", with: "\n")
+        let t = crlf ? lf.replacingOccurrences(of: "\n", with: "\r\n") : lf
+        guard t.utf8.count + (bom ? 3 : 0) <= EnvFiles.maxSize else { say(.error(L("env.err.tooBig"))); return false }
+        lines = EnvFiles.parse(t)
+        finalNewline = t.isEmpty || t.utf8.last == 0x0A
+        draftBase = draft
+        dirty = true
+        return true
+    }
+
     private var cleaned: [EnvFiles.Line] {
         lines.filter { !($0.kind == .pair && $0.key.isEmpty && $0.value.isEmpty && $0.raw.isEmpty) }
     }
@@ -189,6 +229,7 @@ final class EnvModel: ObservableObject {
     func save(force: Bool = false) -> Bool {
         guard let rel = openRel else { return false }
         if locked { say(.error(L("env.err.hardLinked"))); return false }
+        guard applyDraft() else { return false }
         if let bad = cleaned.first(where: { $0.kind == .pair && !EnvFiles.validKey($0.key) }) {
             say(.error(bad.key.isEmpty ? L("env.err.noName") : L("env.err.badName", ["key": bad.key])))
             return false
@@ -272,6 +313,7 @@ final class EnvModel: ObservableObject {
     /// The whole file as it would be saved, values and all (even masked on screen), for a teammate. Copies in streamer and
     /// party mode too; the screen shows only how many variables went.
     func copyAll() {
+        guard applyDraft() else { return }
         let n = lines.filter { $0.kind == .pair && $0.enabled }.count
         copy(text, id: nil)
         say(.copiedAll(n))
@@ -279,6 +321,8 @@ final class EnvModel: ObservableObject {
 
     /// Masks again: the view was left, or hidden.
     func mask() {
+        // The text view shows every value: masking goes back to the rows, what was typed kept.
+        if textMode { showText(false) }
         revealed = []
         revealAll = false
     }
@@ -348,7 +392,13 @@ struct EnvPanel: View {
                     .help(L("env.hidden.help"))
             }
             if model.phase == .editor {
-                if !hud.streamer {
+                Button(action: { model.showText(!model.textMode) }) {
+                    Label(model.textMode ? L("env.rows") : L("env.text"), systemImage: model.textMode ? "list.bullet" : "doc.plaintext")
+                }
+                .buttonStyle(StripButton())
+                .disabled(hud.streamer && !model.textMode)
+                .help(model.textMode ? L("env.rows.help") : L("env.text.help"))
+                if !hud.streamer && !model.textMode {
                     Button(action: { model.revealAll.toggle(); if !model.revealAll { model.revealed = [] } }) {
                         Label(model.revealAll ? L("env.hideAll") : L("env.showAll"), systemImage: model.revealAll ? "eye.slash" : "eye")
                     }
@@ -501,7 +551,7 @@ struct EnvPanel: View {
         let dup = model.duplicates
         let big = model.lines.filter { $0.kind == .pair }.count > 15
         return VStack(spacing: 0) {
-            if big {
+            if big && !model.textMode {
                 HStack(spacing: 8) {
                     Image(systemName: "line.3.horizontal.decrease").foregroundColor(Theme.cDim)
                     TextField(L("env.filterName"), text: $model.filter).textFieldStyle(.plain).foregroundColor(Theme.cHi)
@@ -511,7 +561,7 @@ struct EnvPanel: View {
             }
             if model.locked { lockedBanner }
             if let n = model.notice, case .changedOnDisk = n { changedBanner }
-            ScrollViewReader { proxy in
+            if model.textMode { textView } else { ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(model.lines.filter { visible($0) }) { l in
@@ -529,7 +579,21 @@ struct EnvPanel: View {
                     }
                     .padding(.vertical, 6)
                 }
-            }
+            } }
+        }
+    }
+
+    @ViewBuilder
+    private var textView: some View {
+        if hud.streamer {
+            centered(L("env.text.hidden"), symbol: "eye.slash")
+        } else {
+            TextEditor(text: Binding(get: { model.draft }, set: { model.typed($0) }))
+                .font(.mono(11.5)).foregroundColor(Theme.cText)
+                .scrollContentBackground(.hidden).disableAutocorrection(true)
+                .disabled(model.locked)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .accessibilityLabel(L("env.text.a11y"))
         }
     }
 

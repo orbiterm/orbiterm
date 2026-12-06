@@ -114,6 +114,24 @@ function createEnvBridge({ ipcMain, chatOf, clipboard, streamer, tildify, home, 
           return fail(err);
         }
       }
+      // The text view: the page's lines as the .env text they make ('text'), and a text typed there back as lines
+      // ('parse'). Nothing is read or written.
+      case 'text': {
+        try {
+          return { text: textOf(q).text };
+        } catch (err) {
+          return fail(err);
+        }
+      }
+      case 'parse': {
+        const text = str(q.text);
+        if (Buffer.byteLength(text) > MAX) return fail(tooBig());
+        try {
+          return await envFiles.parseText(text);
+        } catch (err) {
+          return fail(err);
+        }
+      }
       // When the file last changed (the page's 1.5 s look), null when it's gone.
       case 'modified':
         return root ? envFiles.modified(relOf(q.rel), root) : null;
