@@ -6343,6 +6343,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // The server's list, once the line is (re)connected: what happened while it was down (a removal, a new note).
   async function reconcile() {
     await isLoaded;
+    await capsReady;
     if (WINDOW || !canShare) return;
     // Only notes that were shared before the question was asked can be told gone by its answer, and only for the account that
     // is signed in now (after a sign-out nothing of the other account's is touched).
@@ -7085,6 +7086,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         stamp();
         refocus();
         loaded();
+        // Local notes are drawn before the app says it can share: the Share button follows its answer.
+        capsReady.then(() => paintShare());
       });
     });
   } else if (STORE) {
@@ -7123,8 +7126,12 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         loaded();
         // The app opens the notes left out at the last quit, and says which are out (this page loaded again).
         if (NATIVE) toApp({ type: 'notesReady' });
-        // The shared notes' small pages are brought up to date, one after the other.
-        capsReady.then((ok) => ok && notes.forEach((n) => n.shared && peekShared(n)));
+        // The shared notes' small pages are brought up to date, one after the other; the Share button and invites follow the answer.
+        capsReady.then((ok) => {
+          paintShare();
+          drawBoard();
+          if (ok) notes.forEach((n) => n.shared && peekShared(n));
+        });
       });
   } else {
     loadAll(readHere());
