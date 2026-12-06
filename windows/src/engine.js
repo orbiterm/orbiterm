@@ -22,7 +22,6 @@ const { createCodexHooks, codexSession } = require('./codexhooks');
 const { createCursorHooks } = require('./cursorhooks');
 const { readCursorUsage } = require('./cursorusage');
 const { isCodexLogIn } = require('./chattrash');
-const { geminiWaiting } = require('./approvalprompt');
 
 const HOME = os.homedir();
 const WIN = process.platform === 'win32';
@@ -3752,7 +3751,6 @@ class RadarEngine {
       if (O.tool === 'Codex') this.readCodexLog(O, O.cwd, O.firstTs, now);
       if (O.tool === 'Antigravity') this.readAntigravity(O, O.cwd, now);
       if (O.tool === 'Cursor') this.readCursorEvents(O);
-      if (O.tool === 'Gemini') this.readGeminiScreen(O);
       const shown = this.otherStatus(O, now).status;
       if (shown !== O.shown) {
         O.shown = shown;
@@ -3762,34 +3760,12 @@ class RadarEngine {
     }
   }
 
-  // Gemini CLI writes a tool call to its log only once it ran, so what it asks the user is on its screen alone (a box with
-  // a question and numbered options: approvalprompt.js's geminiWaiting). Read in this app's own terminal only (main.js's
-  // reader: the window's screen), one read at a time, and taken in at the next look. The Mac's readGeminiScreen.
-  readGeminiScreen(O) {
-    if (typeof this.readScreen !== 'function' || typeof O.hostTab !== 'string') {
-      O.geminiAsk = null;
-      return;
-    }
-    if (O.geminiReading) return;
-    O.geminiReading = true;
-    Promise.resolve(this.readScreen(O.hostTab))
-      .then((text) => {
-        O.geminiAsk = typeof text === 'string' ? geminiWaiting(text) : null;
-      }, () => {
-        O.geminiAsk = null;
-      })
-      .finally(() => {
-        O.geminiReading = false;
-      });
-  }
-
   // Its status: ended, or what its records say (over is the user's turn, unless its subagents still work, as Claude's
   // background ones; a step waiting for the user's permission, its own or a subagent's, waits; without Antigravity's
   // steps to tell, a tool call that runs nothing and burns nothing for a few seconds does), else busy while it works the
   // CPU or runs a command.
   otherStatus(O, now = Date.now()) {
     if (O.endedAt > 0) return { status: 'ended', waiting: null };
-    if (O.tool === 'Gemini' && O.geminiAsk) return { status: 'waiting', waiting: `approval: ${O.geminiAsk}` };
     if (O.turnOpen != null && (O.waitsForUser || O.agentWaiting)) {
       const p = O.waitsForUser ? O.call && O.call.p : O.agentWaiting;
       return { status: 'waiting', waiting: `approval: ${p ? p.l : i18n.t('engine.pending.step')}` };
@@ -5356,10 +5332,6 @@ function createEngine(opts = {}) {
     written: () => e.written(),
     live: () => e.live(),
     setOthers: (list, usage) => e.setOthers(list, usage),
-    // How a session's screen is read (mcp.js's screenText, by its tab id): for Gemini CLI's approvals (readGeminiScreen).
-    setScreenReader: (fn) => {
-      e.readScreen = fn;
-    },
     sessionCwd: (sessionId) => e.sessionCwd(sessionId),
     sessionTool: (sessionId) => e.sessionTool(sessionId),
     // Chats were deleted from the disk (chattrash.js): the list is read again now, not at the engine's next look.

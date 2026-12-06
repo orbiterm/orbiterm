@@ -13,11 +13,11 @@
   "mcp.tray.off": "Kapat",
   "mcp.tray.connected": "Claude, Orbiterm'e bağlı",
   "mcp.ask.write.title": "Claude AI oturumlarına yazabilsin mi?",
-  "mcp.ask.write.body.mac": "Claude, Orbiterm'de çalışan Claude Code, Codex, Antigravity, Cursor ve Gemini CLI oturumlarına prompt gönderebilecek ve yazdıklarını görebilecek. Düz bir terminale ya da izinleri atlanarak başlatılmış bir oturuma yazamaz, onayları da cevaplayamaz. Notlar etkilenmez: Notlar ayarını izler. Sırlar Orbiterm'den çıkmadan önce gizlenir. Bunu istediğin zaman menü çubuğundan kapatabilirsin.",
-  "mcp.ask.write.body.win": "Claude, Orbiterm'de çalışan Claude Code, Codex, Antigravity, Cursor ve Gemini CLI oturumlarına prompt gönderebilecek ve yazdıklarını görebilecek. Düz bir terminale ya da izinleri atlanarak başlatılmış bir oturuma yazamaz, onayları da cevaplayamaz. Sırlar Orbiterm'den çıkmadan önce gizlenir. Bunu istediğin zaman sistem tepsisindeki simgesinden kapatabilirsin.",
+  "mcp.ask.write.body.mac": "Claude, Orbiterm'de çalışan Claude Code, Codex, Antigravity ve Cursor oturumlarına prompt gönderebilecek ve yazdıklarını görebilecek. Düz bir terminale ya da izinleri atlanarak başlatılmış bir oturuma yazamaz, onayları da cevaplayamaz. Notlar etkilenmez: Notlar ayarını izler. Sırlar Orbiterm'den çıkmadan önce gizlenir. Bunu istediğin zaman menü çubuğundan kapatabilirsin.",
+  "mcp.ask.write.body.win": "Claude, Orbiterm'de çalışan Claude Code, Codex, Antigravity ve Cursor oturumlarına prompt gönderebilecek ve yazdıklarını görebilecek. Düz bir terminale ya da izinleri atlanarak başlatılmış bir oturuma yazamaz, onayları da cevaplayamaz. Sırlar Orbiterm'den çıkmadan önce gizlenir. Bunu istediğin zaman sistem tepsisindeki simgesinden kapatabilirsin.",
   "mcp.ask.watch.title": "Claude AI oturumlarını görebilsin mi?",
-  "mcp.ask.watch.body.mac": "Claude, Orbiterm'de çalışan Claude Code, Codex, Antigravity, Cursor ve Gemini CLI oturumlarını listeleyebilecek ve son cevaplarını okuyabilecek. Hiçbir şey yazamaz. Sırlar Orbiterm'den çıkmadan önce gizlenir. Bunu istediğin zaman menü çubuğundan kapatabilirsin.",
-  "mcp.ask.watch.body.win": "Claude, Orbiterm'de çalışan Claude Code, Codex, Antigravity, Cursor ve Gemini CLI oturumlarını listeleyebilecek ve son cevaplarını okuyabilecek. Hiçbir şey yazamaz. Sırlar Orbiterm'den çıkmadan önce gizlenir. Bunu istediğin zaman sistem tepsisindeki simgesinden kapatabilirsin.",
+  "mcp.ask.watch.body.mac": "Claude, Orbiterm'de çalışan Claude Code, Codex, Antigravity ve Cursor oturumlarını listeleyebilecek ve son cevaplarını okuyabilecek. Hiçbir şey yazamaz. Sırlar Orbiterm'den çıkmadan önce gizlenir. Bunu istediğin zaman menü çubuğundan kapatabilirsin.",
+  "mcp.ask.watch.body.win": "Claude, Orbiterm'de çalışan Claude Code, Codex, Antigravity ve Cursor oturumlarını listeleyebilecek ve son cevaplarını okuyabilecek. Hiçbir şey yazamaz. Sırlar Orbiterm'den çıkmadan önce gizlenir. Bunu istediğin zaman sistem tepsisindeki simgesinden kapatabilirsin.",
   "mcp.ask.allowTyping": "Yazmaya izin ver",
   "mcp.ask.allow": "İzin ver"
 }

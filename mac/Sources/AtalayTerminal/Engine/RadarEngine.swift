@@ -1351,7 +1351,6 @@ final class RadarEngine {
                 if !cwd.isEmpty { O.cwd = cwd }
                 readCursorEvents(O)
             }
-            if O.tool == "Gemini" { readGeminiScreen(O) }
             if busy != O.busy || cwd != O.cwd || O.tty != f.info.tty || O.ppid != f.info.ppid {
                 O.busy = busy
                 O.cwd = cwd
@@ -1390,20 +1389,6 @@ final class RadarEngine {
         otherCpu = otherCpu.filter { measured.contains($0.key) }
     }
 
-    /// Gemini CLI writes a tool call to its log only once it ran, so what it asks the user is on its screen alone (a box
-    /// with a question and numbered options). Read in Orbiterm's own terminal only, on the main thread, and taken in at
-    /// the next look (async both ways: the main thread never waits on this queue, nor this one on it).
-    private func readGeminiScreen(_ O: OtherAI) {
-        guard let session = Detached.sessionName(hosting: O.pid) else {
-            O.geminiAsk = nil
-            return
-        }
-        DispatchQueue.main.async {
-            let ask = MainActor.assumeIsolated { MainWindowController.shared?.terminalText(session: session) }.flatMap(ApprovalPrompt.geminiWaiting)
-            self.queue.async { O.geminiAsk = ask }
-        }
-    }
-
     private static let shellNames: Set<String> = ["sh", "bash", "zsh", "fish", "dash"]
 
     /// The command a tool has a shell run right now (`zsh -lc "npm test"`), from its child processes, and when that shell started.
@@ -1426,7 +1411,6 @@ final class RadarEngine {
     /// runs a command.
     private func otherStatus(_ O: OtherAI, _ now: Double) -> (status: String, waiting: String?) {
         guard O.endedAt == 0 else { return ("ended", nil) }
-        if O.tool == "Gemini", let ask = O.geminiAsk { return ("waiting", "approval: " + ask) }
         let command = otherCommand(O)
         guard let open = O.turnOpen else { return ((O.tool != "Antigravity" && O.busy) || command != nil ? "busy" : "idle", nil) }
         if O.waitsForUser || O.agentWaiting != nil {

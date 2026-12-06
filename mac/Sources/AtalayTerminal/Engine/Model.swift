@@ -94,9 +94,6 @@ final class OtherAI: Track {
     var call: (id: String, p: Pending)?
     /// Its own record says it waits for the user (Antigravity's step WAITING: a permission).
     var waitsForUser = false
-    /// What a Gemini CLI asks the user, as its screen in Orbiterm's terminal shows it (ApprovalPrompt.geminiWaiting); nil
-    /// when it asks nothing, or its screen isn't one of Orbiterm's.
-    var geminiAsk: String?
     /// Antigravity's: the conversation id in conversation_summaries.db, the tool calls of its last reply, and whether its
     /// steps tell which of them runs (its database read).
     var convId: String?

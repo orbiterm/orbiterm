@@ -964,8 +964,6 @@ const mcp = createMcp({
   // Asked only once the app runs (start, refresh), after notesAI is made.
   notesAccess: () => notesAI.access(),
 });
-// Gemini CLI's approvals are read from its screen (engine.readGeminiScreen).
-engine.setScreenReader((tab) => mcp.screenText(tab));
 
 // ---------- a worktree's next step: Create PR, Merge, Delete (gitship.js, worktreeship.js; the Mac's WorktreeShip) ----------
 // A terminal window in a linked worktree shows a chip and a split button in its header (pages/terminal.js); the chats
