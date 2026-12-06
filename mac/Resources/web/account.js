@@ -1138,7 +1138,9 @@ window.Account = (() => {
       const set = {};
       const now = Date.now();
       for (const it of ITEMS) {
-        if (cur[it.key] === undefined || same(cur[it.key], this.base[it.key]) || this.quiet[it.key] > now) continue;
+        // Null (the dashboard's own layout) never goes out: the API can't keep a null and refuses the whole call with
+        // it, so the other keys never got written and the same call went out again every 5 s.
+        if (cur[it.key] == null || same(cur[it.key], this.base[it.key]) || this.quiet[it.key] > now) continue;
         set[it.key] = cur[it.key];
       }
       if (Object.keys(set).length) await this.put(set);
