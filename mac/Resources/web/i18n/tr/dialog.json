@@ -10,6 +10,8 @@
   "quit.running_other": "{count} terminal hâlâ çalışıyor",
   "quit.running.body": "Çıkınca tüm terminaller ve içlerinde çalışan her şey kapanır: sohbetler, bölmeler, düz terminaller ve programları, gizli olanlar dahil. Sohbet geçmişi kayıtlı kalır, sonra kaldığın yerden devam edebilirsin.",
   "folderNotFound": "Klasör bulunamadı",
+  "reloadChanged.title": "Orbiterm'i kapatıp yeniden aç",
+  "reloadChanged.body": "Orbiterm açıkken yerine yeni bir kopyası kondu. Şimdi yenilemek, yeniden başlatana kadar hesabının sunucuyla bağlantısını keserdi; bu yüzden sayfalar olduğu gibi kaldı. Yeni sürüm için Orbiterm'i kapatıp yeniden aç.",
   "projectFolderNotFound": "Proje klasörü bulunamadı",
   "unknownFolder": "Bu sohbetin hangi klasörde başladığı anlaşılamadı.",
   "nothingToDelete": "Silinecek bir şey yok",

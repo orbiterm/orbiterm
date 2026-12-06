@@ -25,6 +25,12 @@ enum WebIntegrity {
         return !broken
     }
 
+    /// Whether the pages may load again without stopping the signing (check() would): their folder is still this build's
+    /// own, or the signing has stopped already. ⌘R asks first: a build put in the app's place while it runs (a staging
+    /// build made again over it) left other pages, and loading them cost the app the API (friends, profile, XP) until it
+    /// started again.
+    static var safeToReload: Bool { broken || files(in: RadarView.webDirectory()) == manifest }
+
     /// Every file under `dir` (by its path inside it) and its SHA-256; a link or anything but a plain file counts as
     /// changed. Finder's .DS_Store is left out.
     private static func files(in dir: URL) -> [String: String] {
@@ -46,6 +52,7 @@ enum WebIntegrity {
     }
     #else
     static var intact: Bool { true }
+    static var safeToReload: Bool { true }
     @discardableResult static func check() -> Bool { true }
     #endif
 }

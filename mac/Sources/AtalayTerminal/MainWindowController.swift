@@ -2322,7 +2322,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.reloading = false }
         flushFiles { [weak self] in
             guard let self, !self.quitting else { self?.reloading = false; return }
-            WebIntegrity.check()
+            // The pages on disk aren't this build's own any more (a staging build made again over the running app): loading
+            // them would stop the signing for the rest of the run (WebIntegrity), and the API would refuse every call. The
+            // pages it has stay; the app opened again loads the new ones.
+            guard WebIntegrity.safeToReload else {
+                self.reloading = false
+                NSLog("Orbiterm: ⌘R left the pages as they are, the app's files changed on disk since it started")
+                self.alert(L("dialog.reloadChanged.title"), L("dialog.reloadChanged.body"))
+                return
+            }
             self.radar.reload()
             FeedPanel.reloadIfCreated()
             if Mascot.isEnabled { Mascot.shared.reloadPage() }

@@ -10,6 +10,8 @@
   "quit.running_other": "{count} terminals are still running",
   "quit.running.body": "Quitting closes every terminal and everything running in it: chats, panes, plain terminals and their programs, including hidden ones. Conversations stay saved and can be resumed.",
   "folderNotFound": "Folder not found",
+  "reloadChanged.title": "Quit Orbiterm and open it again",
+  "reloadChanged.body": "A new copy of Orbiterm was put in place while it was open. Reloading now would cut your account off from the server until a restart, so the pages stay as they are. Quit Orbiterm and open it again to get the new version.",
   "projectFolderNotFound": "Project folder not found",
   "unknownFolder": "Couldn't tell which folder this chat started in.",
   "nothingToDelete": "Nothing to delete",

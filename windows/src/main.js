@@ -168,8 +168,13 @@ const PROBE = RELEASE ? '' : process.env.ATL_PROBE || '';
 // (web/app.js's DEMO), without the chats list. With ORBITERM_DEMO_SHOT=<folder>, pictures of it land there (demoShots).
 const DEMO = !RELEASE && process.env.ORBITERM_DEMO === '1';
 // The pages still the release's own, checked before one loads: once they aren't, the guard signs nothing more.
+// `pagesOwn`: no check has locked it yet (Ctrl+R then leaves changed pages unloaded rather than lock it, reloadPages).
+let pagesOwn = true;
 function checkPages() {
-  if (guard && !sameFiles(WEB, builtFiles && builtFiles.web)) guard.lock();
+  if (guard && !sameFiles(WEB, builtFiles && builtFiles.web)) {
+    pagesOwn = false;
+    guard.lock();
+  }
 }
 
 // Run from the sources on a Mac (development), its data must not land in the Mac app's own folder.
@@ -5828,7 +5833,15 @@ function reloadPages() {
       reloading = false;
       return;
     }
-    checkPages();
+    // The pages on disk aren't the release's own any more (another build put in the app's place while it runs): loading
+    // them would lock the guard for the rest of the run (checkPages), and the API would refuse every call. The pages it
+    // has stay; the app opened again loads the new ones (the Mac's WebIntegrity.safeToReload).
+    if (guard && pagesOwn && !sameFiles(WEB, builtFiles && builtFiles.web)) {
+      reloading = false;
+      console.warn('Ctrl+R left the pages as they are: the app\'s files changed on disk since it started');
+      dialog.showMessageBox(dash || undefined, { type: 'warning', message: tr('dialog.reloadChanged.title'), detail: tr('dialog.reloadChanged.body'), buttons: [tr('common.ok')], noLink: true }).catch(() => {});
+      return;
+    }
     reloadDashboard();
     feedPanel.reloadIfCreated();
     mascot.reloadPage();
