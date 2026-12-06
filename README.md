@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/atalaykarahan/orbiterm-releases/main/assets/icon.png" width="140" alt="Orbiterm">
+  <img src="https://raw.githubusercontent.com/orbiterm/orbiterm-releases/main/assets/icon.png" width="140" alt="Orbiterm">
 </p>
 
 <h1 align="center">Orbiterm</h1>
@@ -13,15 +13,15 @@
 <p align="center">
   <a href="https://orbiterm.dev/"><b>orbiterm.dev</b></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/atalaykarahan/orbiterm-releases/releases/latest/download/Orbiterm.dmg"><b>⬇&nbsp; Download for macOS</b></a>
+  <a href="https://github.com/orbiterm/orbiterm-releases/releases/latest/download/Orbiterm.dmg"><b>⬇&nbsp; Download for macOS</b></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/atalaykarahan/orbiterm-releases/releases/download/windows/Orbiterm-Setup.exe"><b>⬇&nbsp; Download for Windows</b></a>
+  <a href="https://github.com/orbiterm/orbiterm-releases/releases/download/windows/Orbiterm-Setup.exe"><b>⬇&nbsp; Download for Windows</b></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/atalaykarahan/orbiterm-releases">Install notes and screenshots</a>
+  <a href="https://github.com/orbiterm/orbiterm-releases">Install notes and screenshots</a>
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/atalaykarahan/orbiterm-releases/main/assets/preview.gif" width="900" alt="Claude Code sessions orbiting live, with their subagents, tool calls, files, web research and spend">
+  <img src="https://raw.githubusercontent.com/orbiterm/orbiterm-releases/main/assets/preview.gif" width="900" alt="Claude Code sessions orbiting live, with their subagents, tool calls, files, web research and spend">
 </p>
 
 ## What it does
