@@ -5,6 +5,15 @@ Each version's lines are its release notes: the app lists them on its "what's ne
 
 ## Next
 
+## 0.30.0
+
+- Orbiterm in Turkish: pick English or Türkçe in Settings; your language, look and dashboard layout follow your account to every computer
+- Orbiterm team members carry a root# plate after their name in friends, the leaderboard, profiles, chats and the feed
+- Orbited plays right in the app, with music, as soon as yours is ready
+- Build board: a task moved to review without a pull request shows as in review
+- Cmd+R: if Orbiterm was updated on disk while it was open, it asks you to reopen it instead of losing its connection
+- Profile: the back button no longer sits under the panel header
+
 ## 0.28.0
 
 - Spaceship attack in 3D: when a friend locks on, a metal cockpit frame closes round your screen, their ship comes in from deep space, every shot cracks the glass the moment it lands, air vents out and the glass seals itself again. Each shot and crack has its own sound
