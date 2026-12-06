@@ -193,31 +193,32 @@ window.Roadmap = (() => {
   // The head of the page: what this place is, and the people on it right now. A press goes to the Building column.
   // With fewer than two people on a task the number would read as "nobody cares", so the people who already shipped
   // speak instead (and the press goes to Shipped); with nothing to show at all, the box is left out.
-  function builders() {
-    const seen = [];
-    for (const it of [...B.building, ...B.review].sort((a, b) => !!b.mine - !!a.mine)) {
-      const n = it.mine ? 'you' : whoName(it);
-      if (!seen.includes(n)) seen.push(n);
+  // Each person once (by account where the API sent it, else by name), with their picture.
+  function people(items, you) {
+    const seen = new Map();
+    for (const it of items) {
+      const n = you && it.mine ? 'you' : whoName(it);
+      const k = n === 'you' ? n : it.team ? 'team' : it.by?.id || n;
+      if (!seen.has(k)) seen.set(k, { n, pic: picOf(it) });
     }
-    return seen;
+    return [...seen.values()];
   }
+  const builders = () => people([...B.building, ...B.review].sort((a, b) => !!b.mine - !!a.mine), true);
   function listNames(a) {
-    const n = a.map((x) => (x === 'you' ? T('build.you') : x));
+    const n = a.map(({ n: x }) => (x === 'you' ? T('build.you') : x));
     if (n.length > 4) return T('build.people.more', { names: n.slice(0, 3).join(', '), count: n.length - 3 });
     return new Intl.ListFormat(I18N.locale, { style: 'long', type: 'conjunction' }).format(n);
   }
   function peopleHTML() {
     const a = builders();
     const few = a.length < 2;
-    const done = [...new Set(B.shipped.map(whoName))];
+    const done = people(B.shipped, false);
     const total = B.shippedTotal ?? B.shipped.length;
     const who = few ? done : a;
     if (!who.length) return '';
     const line = esc(few ? T('build.people.few', { count: total }) : T('build.people.many', { count: a.length }));
     const sub = few ? esc(T('build.people.latest', { names: listNames(done) })) : esc(listNames(a));
-    const pics = new Map();
-    for (const it of all()) if (picOf(it)) pics.set(whoName(it), picOf(it)).set(it.mine ? 'you' : whoName(it), picOf(it));
-    const stack = `<span class="vb-stack" aria-hidden="true">${who.slice(0, 5).map((n) => av(n, 0, pics.get(n))).join('')}${who.length > 5 ? `<span class="vb-more">+${who.length - 5}</span>` : ''}</span>`;
+    const stack = `<span class="vb-stack" aria-hidden="true">${who.slice(0, 5).map((p) => av(p.n, 0, p.pic)).join('')}${who.length > 5 ? `<span class="vb-more">+${who.length - 5}</span>` : ''}</span>`;
     return (
       `<button type="button" class="vb-people" data-jump="${few ? 'shipped' : 'build'}" title="${esc(T(few ? 'build.people.seeBuilt' : 'build.people.seeBuilding'))}">${stack}<span><b>${line}</b><small>${sub}</small></span>` +
       '<svg class="vb-go" viewBox="0 0 7 12" aria-hidden="true"><path d="M1 1l5 5-5 5"/></svg></button>'
@@ -349,10 +350,10 @@ window.Roadmap = (() => {
   const picOf = (it) => (!it.team && /^https?:\/\//.test(it.by?.avatar || '') ? it.by.avatar : '');
   const ppTip = (it) => esc(T('build.person.profile', { name: handle(it.by) }));
   // On a card (itself a button) the builder is a plain span a click on opens their profile; the sheet has a real button.
-  const ppCard = (it, inner) => (it.by?.id ? `<span class="bld-pp" data-pp="${esc(it.by.id)}" title="${ppTip(it)}">${inner}</span>` : inner);
+  const ppCard = (it, inner) => (!it.team && it.by?.id ? `<span class="bld-pp" data-pp="${esc(it.by.id)}" title="${ppTip(it)}">${inner}</span>` : inner);
   const personHTML = (it, name, sub) => {
     const inner = `${av(whoName(it), 36, picOf(it))}<div><b>${esc(name)}</b><small>${esc(sub)}</small></div>`;
-    return it.by?.id ? `<button type="button" class="bld-person bld-pp" data-pp="${esc(it.by.id)}" title="${ppTip(it)}">${inner}</button>` : `<div class="bld-person">${inner}</div>`;
+    return !it.team && it.by?.id ? `<button type="button" class="bld-person bld-pp" data-pp="${esc(it.by.id)}" title="${ppTip(it)}">${inner}</button>` : `<div class="bld-person">${inner}</div>`;
   };
   const hasPr = (it) => !!(it.pr || it.prUrl);
   const prLink = (it) => it.prUrl || (it.pr ? `${REPO}/pull/${it.pr}` : REPO);
@@ -890,7 +891,7 @@ window.Roadmap = (() => {
   // The same control in the sheet drawn again: by what it does (its data-*), the close button by its class.
   function focusSel(n) {
     if (n.classList.contains('bld-x')) return '.bld-x';
-    const q = ['act', 'ust', 'tick', 'uid', 'sel', 'text']
+    const q = ['act', 'ust', 'tick', 'uid', 'sel', 'pp', 'text']
       .filter((k) => n.dataset?.[k] != null)
       .map((k) => `[data-${k}="${CSS.escape(n.dataset[k])}"]`)
       .join('');
