@@ -284,7 +284,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case "ready":
             reloading = false
             // A reloaded page has no menu open.
-            for c in chats.values { c.stepBack() }
             MessagePanel.stepAside(false)
             NoteWindow.stepAside(false)
             modalOpen = false
@@ -343,7 +342,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // A menu (friends, settings, an update) opened or closed on the dashboard.
         case "modal":
             let open = msg["open"] as? Bool == true
-            for c in chats.values { open ? c.stepAside() : c.stepBack() }
             MessagePanel.stepAside(open)
             NoteWindow.stepAside(open)
             modalOpen = open
@@ -382,8 +380,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         case "dragWindow":
             guard let w = window, let event = NSApp.currentEvent, event.type == .leftMouseDown, event.window === w else { return }
-            // Terminals still free since a minimize join first, so they ride this drag (only those it moves nothing for).
-            rejoinRiders()
             w.performDrag(with: event)
             // The release of that press goes to the drag, not the page: it gets one, or it would go on as a held button (a
             // move would select the bar's text).
@@ -509,56 +505,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidResize(_ notification: Notification) { positionTrafficLights() }
 
-    /// Chat windows ride the dashboard as its child windows, and AppKit takes a minimized parent's children into the Dock
-    /// with it. Minimizing the dashboard must not hide a terminal on screen, so they let go first and stay where they are.
-    private var ridersToRejoin = Set<String>()
-    func windowWillMiniaturize(_ notification: Notification) {
-        guard let dash = window else { return }
-        for (id, c) in chats where c.detachForDashboardMinimize(dash) { ridersToRejoin.insert(id) }
-    }
-
-    func windowDidDeminiaturize(_ notification: Notification) { rejoinRiders() }
-
-    /// The terminals that let go for a minimize ride the dashboard again, each only when that moves nothing. AppKit orders a
-    /// parent and its children as one group, and attaching a child orders that group: pinned the moment the dashboard came
-    /// back from the Dock (Orbiterm not the active app yet, Chrome clicked meanwhile) with the terminal behind Chrome, it took
-    /// the restored dashboard down behind Chrome. So a terminal pins only while Orbiterm is the active app and with no other
-    /// app's window between it and the dashboard: one right under the restored dashboard comes back on top of it, one behind
-    /// another app stays there, free. Those are asked again at the next chance: the app comes forward, the dashboard or a
-    /// terminal gets the keyboard, the dashboard is dragged.
-    @objc func rejoinRiders() {
-        ridersToRejoin = ridersToRejoin.filter { id in
-            guard let c = chats[id], let w = c.window else { return false }
-            // Pinned again some other way (a card, a menu closing, its own Dock trip), closed, or pinned on top: done here.
-            return w.parent == nil && c.isShown && c.hud.attached
-        }
-        guard !ridersToRejoin.isEmpty, NSApp.isActive, let dash = window, dash.isVisible, !dash.isMiniaturized else { return }
-        // An ordering reaches the window server when the run loop turn ends; the list must see this turn's (a click's).
-        CATransaction.flush()
-        let me = Int(ProcessInfo.processInfo.processIdentifier)
-        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        // The list is one stack for every display, and a terminal rides only on the dashboard's: Chrome used on the other
-        // display meanwhile sat between them and kept a terminal buried under the restored dashboard, though the pin moves
-        // nothing anyone sees there. (Quartz's frames count from the main display's top left, downwards.)
-        let main = NSScreen.screens.first?.frame ?? .zero
-        let display = dash.screen.map { CGRect(x: $0.frame.minX, y: main.maxY - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height) } ?? .infinite
-        // Normal-level windows, front to back, and whether each may sit between a terminal and the dashboard: Orbiterm's, or
-        // another app's that is wholly on another display.
-        let stack = info.filter { $0[kCGWindowLayer as String] as? Int == 0 }.map { w -> (number: Int, ours: Bool) in
-            let bounds = (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) } ?? .infinite
-            return (w[kCGWindowNumber as String] as? Int ?? 0, w[kCGWindowOwnerPID as String] as? Int == me || !bounds.intersects(display))
-        }
-        guard let d = stack.firstIndex(where: { $0.number == dash.windowNumber }) else { return }
-        let riders = ridersToRejoin.compactMap { id -> (id: String, chat: ChatWindowController, at: Int)? in
-            guard let c = chats[id], let n = c.window?.windowNumber, let at = stack.firstIndex(where: { $0.number == n }) else { return nil }
-            return (id, c, at)
-        }
-        // Each pin goes on top of the dashboard's other children: back one first, so overlapping terminals keep their stacking.
-        for r in riders.sorted(by: { $0.at > $1.at }) where stack[min(r.at, d) + 1 ..< max(r.at, d)].allSatisfy(\.ours) {
-            if r.chat.repinAfterDashboardRestore() { ridersToRejoin.remove(r.id) }
-        }
-    }
-
     func windowWillEnterFullScreen(_ notification: Notification) {
         radar.webView.evaluateJavaScript("document.documentElement.classList.add('mac-full'); true", completionHandler: nil)
     }
@@ -666,10 +612,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.standalone.formIntersection(running.map(\.name))
                 self.saveStandalone()
                 let panes = running.compactMap { s in self.standalone.contains(s.name) ? nil : Detached.extraInfo(s.name).map { (s, $0) } }
+                // Each window where it was (when that is still on a display).
+                var frames: [String: NSRect] = [:]
+                for e in snapshot?.sessions ?? [] {
+                    guard let f = e.frame, f.count == 4, f[2] >= 200, f[3] >= 120 else { continue }
+                    let r = NSRect(x: f[0], y: f[1], width: f[2], height: f[3])
+                    if NSScreen.screens.contains(where: { $0.visibleFrame.intersection(r).width >= 120 }) { frames[e.name] = r }
+                }
                 for s in running where (Detached.extraInfo(s.name) == nil || self.standalone.contains(s.name))
                     && self.window(showing: s.name) == nil {
                     self.openWindow(cwd: s.cwd, claudeArgs: s.claude ? [] : nil, sessionId: s.sessionId, title: s.title,
-                                    detached: DetachedLink(name: s.name), show: false, restored: true)
+                                    detached: DetachedLink(name: s.name), show: false, restored: true, frame: frames[s.name])
                 }
                 // A parked one stays a car on the orbit.
                 for (s, info) in panes where self.parked[s.name] == nil && !self.chats.values.contains(where: { c in c.extras.contains { $0.link?.name == s.name } }) {
@@ -1048,8 +1001,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         for name in appNames {
             nc.addObserver(self, selector: #selector(dashboardVisibilityChanged), name: name, object: nil)
         }
-        // Orbiterm in front again (the Dock, ⌘-Tab, a click): terminals free since a minimize may ride the dashboard again.
-        nc.addObserver(self, selector: #selector(rejoinRiders), name: NSApplication.didBecomeActiveNotification, object: nil)
     }
 
     @objc func dashboardVisibilityChanged() {
@@ -1141,9 +1092,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         radar.newFile()
     }
 
-    // Friend chats stay above the dashboard when it's clicked, like the terminals.
+    // Friend chats stay above the dashboard when it's clicked (terminals are windows of their own: they don't).
     func windowDidBecomeKey(_ notification: Notification) {
-        rejoinRiders()
         MessagePanel.pinAll()
         NoteWindow.pinAll()
     }
@@ -2131,7 +2081,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func removeChat(_ id: String) {
         guard let c = chats.removeValue(forKey: id) else { return }
         c.endPanes()
-        c.window?.parent?.removeChildWindow(c.window!)
         c.window?.orderOut(nil)
         dashboardVisibilityChanged()
         if activeTerminalWindow == id { activeTerminalWindow = activeChat?.id }
@@ -2396,7 +2345,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             let b = a.brief
             let folder = b.flatMap { $0.cwd.isEmpty ? nil : $0.cwd } ?? Proc.cwd(shell) ?? s.cwd
             let title = b.flatMap { $0.title.isEmpty ? nil : $0.title } ?? (folder as NSString).lastPathComponent
-            entries.append(.init(name: s.name, cwd: folder, title: title, ai: a.ai.map { .init(tool: $0.tool, id: $0.id) }, account: s.account))
+            let f = chats.values.first { $0.detached?.name == s.name }?.window?.frame
+            entries.append(.init(name: s.name, cwd: folder, title: title, ai: a.ai.map { .init(tool: $0.tool, id: $0.id) }, account: s.account,
+                                 frame: f.map { [$0.minX, $0.minY, $0.width, $0.height].map { $0.rounded() } }))
         }
         return SessionSnapshot(reason: reason, sessions: entries)
     }

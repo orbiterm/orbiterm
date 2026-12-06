@@ -272,6 +272,8 @@ struct SessionSnapshot: Codable, Equatable {
         var ai: AI?
         /// The Claude account it ran with (nil: the default one, and what a file from an older build says).
         var account: String?
+        /// Where its window was on screen (x, y, width, height), so it comes back there; nil for a pane or an older file.
+        var frame: [Double]?
     }
     var v = 1
     /// "running" (what a crash leaves) or "update".
