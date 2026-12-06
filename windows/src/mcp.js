@@ -210,8 +210,7 @@ function agyRisk(v, depth = 0) {
     if (['toolpermission', 'permissionpreset', 'autoexecutionpolicy', 'terminalautoexecutionpolicy'].includes(key)) {
       if (typeof value !== 'string') return `Antigravity's ${k} can't be read`;
       const norm = value.toLowerCase().replace(/_/g, '-').replace(/^(agent-permission-preset-|tool-permission-|permission-preset-)/, '');
-      // CASCADE_COMMANDS_AUTO_EXECUTION_OFF: commands never run by themselves (AUTO, EAGER, PROCEED_IN_SANDBOX do).
-      if (!['', 'default', 'request-review', 'strict', 'unspecified', 'cascade-commands-auto-execution-off'].includes(norm)) return `Antigravity's ${k} is ${value}`;
+      if (!['', 'default', 'request-review', 'strict', 'unspecified'].includes(norm)) return `Antigravity's ${k} is ${value}`;
     }
     const bare = key.replace(/[_-]/g, '');
     if (['yolo', 'skippermission', 'dangerous', 'autoapprove', 'alwaysproceed'].some((w) => bare.includes(w)) &&

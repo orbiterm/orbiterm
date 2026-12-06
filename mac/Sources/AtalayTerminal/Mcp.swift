@@ -862,8 +862,7 @@ extension McpTools {
                 guard let s = value as? String else { return "Antigravity's \(k) can't be read" }
                 var norm = s.lowercased().replacingOccurrences(of: "_", with: "-")
                 for p in ["agent-permission-preset-", "tool-permission-", "permission-preset-"] where norm.hasPrefix(p) { norm.removeFirst(p.count) }
-                // CASCADE_COMMANDS_AUTO_EXECUTION_OFF: commands never run by themselves (AUTO, EAGER, PROCEED_IN_SANDBOX do).
-                if !["", "default", "request-review", "strict", "unspecified", "cascade-commands-auto-execution-off"].contains(norm) { return "Antigravity's \(k) is \(s)" }
+                if !["", "default", "request-review", "strict", "unspecified"].contains(norm) { return "Antigravity's \(k) is \(s)" }
             }
             if ["yolo", "skippermission", "dangerous", "autoapprove", "alwaysproceed"].contains(where: { key.replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "").contains($0) }),
                (value as? Bool == true) || ((value as? String).map { ["true", "on", "yes", "1", "always", "enabled"].contains($0.lowercased()) } ?? false) {
