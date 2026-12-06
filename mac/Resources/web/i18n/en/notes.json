@@ -247,6 +247,7 @@
   "scope.more": "more",
   "scope.moreAria_one": "{count} more project",
   "scope.moreAria_other": "{count} more projects",
+  "secret.tip": "Hidden: click to show it while the cursor is in it",
   "secs": "{s}s",
   "selectedAll": "Every note, selected",
   "share.aloneNew": "Shared note · no one else is in it yet",
