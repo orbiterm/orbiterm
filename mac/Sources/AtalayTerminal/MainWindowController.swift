@@ -353,7 +353,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             sidebar.streamer = on
             for c in chats.values { c.setStreamer(on) }
             NoteWindow.setStreamer(on)
-            MessagePanel.notices.streamer(on)
         // A note out of the dashboard in its own window (NoteWindow), closed from the dashboard, and the dashboard's notes
         // loaded (the notes left out at the last quit come back, a reloaded page learns which are out).
         case "noteWindow": if let id = msg["id"] as? String { NoteWindow.show(id: id) }

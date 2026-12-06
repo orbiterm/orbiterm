@@ -321,11 +321,6 @@ final class MessagePanel: NSObject, WKScriptMessageHandler, WKNavigationDelegate
         run("window.__messages && __messages.xp && __messages.xp(\(json))")
     }
 
-    /// Streamer mode (the dashboard's): a friend's meme alert shows without their name (messages.js memeAlert).
-    func streamer(_ on: Bool) {
-        run("window.__messages && __messages.streamer && __messages.streamer(\(on))")
-    }
-
     /// ⌘W in a friend's chat: it closes the way its × does. False when no chat is in front.
     static func closeKeyChat() -> Bool {
         guard let chat = chats.first(where: { $0.panel.isKeyWindow }) else { return false }
@@ -513,7 +508,6 @@ final class MessagePanel: NSObject, WKScriptMessageHandler, WKNavigationDelegate
                 tellFocus()
                 // Your XP as it stands, not only when it changes: a day already past five hours lights up at launch.
                 if let x = Cloud.shared.state.xp { xp(x) }
-                if Streamer.on { streamer(true) }
             }
         case "layout":
             if role == .chat { WindowShake.stop(panel) }
