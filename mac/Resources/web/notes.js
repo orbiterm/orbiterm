@@ -392,7 +392,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // A note's name: its first line with words in it, whatever kind of block holds it; an empty note is its noteN.
   function nameOf(n) {
     const top = blocksOf(n).find((b) => TYPES[b.type] && b.type !== 'divider' && b.text.trim());
-    return top ? veil(unlink(top.text)).trim().split('\n')[0].trim().slice(0, 80) : n.name;
+    return top ? veil(unlink(top.text).trim().split('\n')[0]).trim().slice(0, 80) : n.name;
   }
   const NAME_HINT = tr('notes.nameHint');
 
@@ -495,10 +495,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   const LK_URL = /(?:https?:\/\/|www\.)[^\s<>"'`\[\]]+/gi;
   // A password or key in the text (notes-secrets.js) shows as dots, like a password box, until the cursor is in it.
   const secretsIn = window.notesSecrets || (() => []);
+  const veil = window.notesSecrets ? window.notesSecrets.veil : (s) => s;
   const SEC_TIP = tr('notes.secret.tip');
-  // Where the text is only read (the board's previews, the note's name): its secrets as dots of one length, not even the
-  // length shown.
-  const veil = (text) => secretsIn(text).reduceRight((t, k) => t.slice(0, k.s) + '••••••••' + t.slice(k.e), text);
   const unlink = (s) => s.replace(LK_MD, '$1');
   // The address a link goes to, or null when it's not one the notes open.
   function safeHref(s) {
@@ -641,7 +639,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       const at = Math.min(c.start, b.text.length);
       // The cursor inside a named link (its address being typed, say) keeps it open, so the cursor stays where it was
       // rather than going to the end of the words.
-      const k = scan(b.text).filter((x) => x.md).findIndex((x) => at > x.s && at < x.e);
+      const k = b.type === 'code' ? -1 : scan(b.text).filter((x) => x.md).findIndex((x) => at > x.s && at < x.e);
       if (k >= 0) t.querySelectorAll('.lk-m')[k]?.classList.add('open');
       place(t, at);
     }
@@ -2309,6 +2307,12 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     for (const o of ed.querySelectorAll('.sec')) o.classList.toggle('here', !!r && r.intersectsNode(o));
     lkWatch();
   });
+  // ...and goes back to dots when the writing stops with the selection still in it: Esc, a click on a button, another
+  // window, the app hidden. selectionchange fires for none of these.
+  const hideSecrets = (root) => root.querySelectorAll('.sec.here').forEach((o) => o.classList.remove('here'));
+  ed.addEventListener('focusout', (e) => e.target.querySelectorAll && hideSecrets(e.target));
+  addEventListener('blur', () => hideSecrets(ed));
+  document.addEventListener('visibilitychange', () => document.hidden && hideSecrets(ed));
   addEventListener('compositionend', (e) => {
     const t = e.target.closest && e.target.closest('.np-ed .nb-text');
     const b = t && blockOf(t);
@@ -4602,7 +4606,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // The notes friends invited you to wait at the board's start, in a dashed card.
   function inviteCards() {
     return (canShare ? window.Social?.noteInvites?.() || [] : [])
-      .map((v) => `<section class="np-invite" role="listitem" data-invite="${esc(v.id)}" aria-label="${esc(tr('notes.invite.aria', { title: v.title || '' }))}"><div>${esc(tr('notes.invite.text', { name: v.owner.name || tr('notes.invite.friend'), title: v.title || tr('notes.invite.aNote') }))}</div><span><button type="button" class="topbtn primary" data-sh="accept">${esc(tr('notes.invite.accept'))}</button><button type="button" class="topbtn" data-sh="decline">${esc(tr('notes.invite.decline'))}</button></span></section>`)
+      .map((v) => `<section class="np-invite" role="listitem" data-invite="${esc(v.id)}" aria-label="${esc(tr('notes.invite.aria', { title: veil(v.title || '') }))}"><div>${esc(tr('notes.invite.text', { name: v.owner.name || tr('notes.invite.friend'), title: veil(v.title || '') || tr('notes.invite.aNote') }))}</div><span><button type="button" class="topbtn primary" data-sh="accept">${esc(tr('notes.invite.accept'))}</button><button type="button" class="topbtn" data-sh="decline">${esc(tr('notes.invite.decline'))}</button></span></section>`)
       .join('');
   }
   document.addEventListener('click', async (e) => {
@@ -6011,7 +6015,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
           got.add(st.u.id);
           const mem = sh.members.find((x) => x.id === st.u.id) || {};
           const at = st.c && st.c.b ? blocks[idx(st.c.b)] : null;
-          const words = at && at.text ? at.text.replace(/\s+/g, ' ').trim() : '';
+          const words = at && at.text ? veil(at.text).replace(/\s+/g, ' ').trim() : '';
           const where = esc(words ? tr('notes.sheet.onText', { text: words.length > 34 ? `${words.slice(0, 34).trim()}\u2026` : words }) : tr('notes.sheet.inNote'));
           hereRows.push(`<button type="button" class="sh-row sh-jump" data-jump="${cid}"${at ? '' : ' disabled'}>${shAv({ ...mem, id: st.u.id, name: st.u.name || mem.name })}<span>${esc(st.u.name || mem.name || '?')}<small>${where}</small></span></button>`);
         }

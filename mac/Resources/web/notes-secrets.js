@@ -7,14 +7,15 @@
 //   node windows/tests/notes-secrets.selfcheck.js
 (() => {
   // The name may be part of a longer one joined by "_", "." or "-" (db_password, TOKEN_SECRET), bounded so a long run of
-  // letters can't backtrack for long; "bypass:" and "passport:" are not names. The value: quoted (spaces and all, only
-  // what's inside) or up to the next space.
+  // letters can't backtrack for long; "bypass:" and "passport:" are not names. A quoted name ("password": in JSON) counts.
+  // The value: quoted (spaces and all, only what's inside) or up to the next space.
   const NAMED =
-    /(^|[^\p{L}\p{N}])((?:[\p{L}\p{N}]{1,32}[_.-]){0,3}(?:password|passwd|pass|pwd|[sş][iİ]fre|parola|secret|token|api[ _-]?key)(?:s[iıİ]?|m)?(?:[_.-][\p{L}\p{N}]{1,32}){0,3}[ \t]*[:=][ \t]*)(?:"([^"\n]+)"|'([^'\n]+)'|([^\s"'`]+))/giu;
-  // (text before the value)(the value), or the whole match.
+    /(^|[^\p{L}\p{N}])((?:[\p{L}\p{N}]{1,32}[_.-]){0,3}(?:password|passwd|pass|pwd|[sş][iİ]fre|parola|secret|token|api[ _-]?key)(?:s[iıİ]?|m)?(?:[_.-][\p{L}\p{N}]{1,32}){0,3}["'`]?[ \t]*[:=][ \t]*)(?:"([^"\n]+)"|'([^'\n]+)'|`([^`\n]+)`|([^\s"'`]+))/giu;
+  // (text before the value)(the value), or the whole match. Nothing unbounded before a literal: a long run of "a-a-a…"
+  // would be tried again from each of its letters.
   const KEYS = [
     /-----BEGIN [A-Z ]*(?:PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]*?(?:-----END [A-Z ]*-----|$)/g,
-    /(\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s:/@]+:)([^\s@/]+)@/g,
+    /(\b[a-zA-Z][a-zA-Z0-9+.-]{0,30}:\/\/[^\s:/@]{1,256}:)([^\s@/]+)@/g,
     /(\bbearer[ \t]+)([A-Za-z0-9._~+/=-]{8,})/gi,
     /sk-ant-[A-Za-z0-9_-]{10,}/g,
     /\bsk-[A-Za-z0-9_-]{20,}/g,
@@ -39,8 +40,8 @@
     let m;
     NAMED.lastIndex = 0;
     while ((m = NAMED.exec(text))) {
-      const v = m[3] ?? m[4] ?? m[5];
-      const s = m.index + m[1].length + m[2].length + (m[5] === undefined ? 1 : 0);
+      const v = m[3] ?? m[4] ?? m[5] ?? m[6];
+      const s = m.index + m[1].length + m[2].length + (m[6] === undefined ? 1 : 0);
       all.push({ s, e: s + v.length });
     }
     for (const rx of KEYS) {
@@ -55,6 +56,8 @@
     for (const x of all) if (!out.length || x.s >= out[out.length - 1].e) out.push(x);
     return out;
   }
+  // Where text is only read (previews, titles): its secrets as dots of one length, not even the length shown.
+  secretsIn.veil = (text) => secretsIn(text).reduceRight((t, k) => t.slice(0, k.s) + '••••••••' + t.slice(k.e), text);
   if (typeof module === 'object' && module.exports) module.exports = secretsIn;
   else window.notesSecrets = secretsIn;
 })();
