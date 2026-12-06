@@ -25,9 +25,9 @@ function live(f) {
   return !!f && deps.frames.has(f) && !f.win.isDestroyed();
 }
 
-// A window that can take a drop: alive, on screen, not minimised, not stepped aside, with a tab (the Mac's `accepts`).
+// A window that can take a drop: alive, on screen, not minimised, with a tab (the Mac's `accepts`).
 function showing(f) {
-  return live(f) && f.win.isVisible() && !f.win.isMinimized() && !f.steppedAside && f.tabs.length > 0;
+  return live(f) && f.win.isVisible() && !f.win.isMinimized() && f.tabs.length > 0;
 }
 
 // The native handle of a window as the number the desk helper reports for it.

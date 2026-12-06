@@ -251,8 +251,8 @@ let escMuteUntil = 0;
 let dash = null, dashView = null;
 const boots = new Map(); // webContents id -> what its preload asks for before the page loads
 // A terminal's `page` is its own view (pages/terminal.js); `win` is the window it's a tab or a pane of (its `frame`'s),
-// and so are `steppedAside` and `pinned`: a window's tabs show, hide and pin together (openChatWindow).
-const chats = new Map(); // terminal id -> { page, frame, win, sessionId, cwd, claude, title, startedAt, steppedAside, envDirty }
+// and so is `pinned`: a window's tabs show, hide and pin together (openChatWindow).
+const chats = new Map(); // terminal id -> { page, frame, win, sessionId, cwd, claude, title, startedAt, envDirty }
 let activeTerminalId = null;
 const panels = { notices: null, chats: new Map(), showing: new Set() }; // the messages panels: the corner's notices, friends' chats
 // The dashboard's streamer mode: made-up names in the chats list, the chat windows and the notices too (streamer.js).
@@ -1637,7 +1637,8 @@ function createDashboard() {
   setTimeout(show, 4000);
   const visibility = () => toDash(`visibility(${win.isVisible() && !win.isMinimized()}, ${!!BaseWindow.getFocusedWindow()})`);
   for (const ev of ['focus', 'blur', 'minimize', 'restore', 'show', 'hide']) win.on(ev, () => setImmediate(visibility));
-  // Its terminal, chat and note windows ride on it again once it has settled (whenSettled), never inside these events.
+  // Its friend chat and note windows ride on it again once it has settled (whenSettled), never inside these events. The
+  // terminals are windows of their own.
   for (const ev of ['focus', 'restore', 'show']) {
     win.on(ev, () => whenSettled(win, () => {
       pinAllToDash();
@@ -1669,8 +1670,8 @@ function createDashboard() {
   for (const ev of ['focus', 'blur']) win.on(ev, () => setImmediate(syncTerminalItems));
   // The File menu's worktree items are off while the dashboard is in front: Ctrl+Shift+P stays Source Control editor's.
   win.on('focus', () => syncShipMenu());
-  // Closing the dashboard leaves the chats and terminals open: let them go before it closes, or Windows closes its
-  // child windows with it.
+  // Closing the dashboard leaves the friend chats and notes open: let them go before it closes, or Windows closes its
+  // child windows with it (the terminals are windows of their own).
   win.on('close', () => {
     for (const c of win.getChildWindows()) if (!c.isDestroyed()) c.setParentWindow(null);
   });
@@ -1724,7 +1725,7 @@ function pushWinOpen(force) {
   if (!dashView) return;
   const map = {};
   for (const c of chats.values()) {
-    if (c.sessionId && (c.steppedAside || (c.win && !c.win.isDestroyed() && c.win.isVisible()))) map[c.sessionId] = true;
+    if (c.sessionId && c.win && !c.win.isDestroyed() && c.win.isVisible()) map[c.sessionId] = true;
   }
   const json = JSON.stringify(map);
   if (json === winOpenJSON && !force) return;
@@ -2357,17 +2358,16 @@ function handleRadar(msg) {
 }
 
 // ---------- terminal and chat windows ----------
-// Terminal and friend-chat windows ride above the dashboard as its children, so clicking the dashboard never buries
-// them, while going behind other apps with it; when a menu opens on the dashboard they step out of its way.
+// Terminal windows are windows of their own, in front of or behind the dashboard as the user clicked them, each with its
+// taskbar button. Friend-chat panels and notes ride above the dashboard as its children, so clicking the dashboard never
+// buries them, while going behind other apps with it; when a menu opens on the dashboard they step out of its way.
 let modalOpen = false;
-// The terminal windows pinned on top of every app (their strip's pin, term:pin): never the dashboard's children then.
-const pinnedWins = new WeakSet();
 // A window minimized and restored, or hidden and shown, over and over (windowloop.js): while it's held nothing re-owns or
 // refocuses it, and it stays off the dashboard, so a loop nobody foresaw dies out instead of freezing the PC.
 const loops = createLoopBreaker();
 function pinToDash(win) {
   if (PROBE || !win || win.isDestroyed() || win.isMinimized()) return;
-  const parent = !modalOpen && !pinnedWins.has(win) && dash && !dash.isDestroyed() && dash.isVisible() && !dash.isMinimized()
+  const parent = !modalOpen && dash && !dash.isDestroyed() && dash.isVisible() && !dash.isMinimized()
     && !loops.held(win) && !loops.held(dash) ? dash : null;
   if (win.getParentWindow() === parent) return;
   win.setParentWindow(parent);
@@ -2412,25 +2412,11 @@ function windowChanged(win) {
 }
 function pinAllToDash() {
   if (modalOpen || !dash || dash.isDestroyed() || !dash.isVisible() || dash.isMinimized() || loops.held(dash)) return;
-  for (const c of chats.values()) if (!c.steppedAside && c.win && !c.win.isDestroyed() && c.win.isVisible() && !c.win.isMinimized()) pinToDash(c.win);
   for (const w of panels.chats.values()) if (!w.steppedAside && !w.isDestroyed() && w.isVisible()) pinToDash(w);
 }
 function stepAside(open) {
   modalOpen = open;
   noteWindows.stepAside(open);
-  for (const c of chats.values()) {
-    if (!c.win || c.win.isDestroyed()) continue;
-    // One pinned on top stays, as on the Mac: it floats above the dashboard's menus as above every app.
-    if (open && c.win.isVisible() && !c.win.isMinimized() && !c.steppedAside && !c.pinned) {
-      c.steppedAside = true;
-      c.win.setParentWindow(null);
-      c.win.hide();
-    } else if (!open && c.steppedAside) {
-      c.steppedAside = false;
-      pinToDash(c.win);
-      c.win.showInactive();
-    }
-  }
   for (const w of panels.chats.values()) {
     if (w.isDestroyed()) continue;
     if (open && w.isVisible() && !w.steppedAside) {
@@ -2732,7 +2718,6 @@ function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!
   // Its window's: the tabs and panes of a window show, hide and stay on top together.
   Object.defineProperties(c, {
     win: { get: () => (c.frame ? c.frame.win : null) },
-    steppedAside: { get: () => !!c.frame && c.frame.steppedAside, set: (v) => c.frame && (c.frame.steppedAside = v) },
     pinned: { get: () => !!c.frame && c.frame.pinned, set: (v) => c.frame && (c.frame.pinned = v) },
   });
   chats.set(id, c);
@@ -2769,11 +2754,6 @@ function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!
   wc.once('did-finish-load', () => {
     if (!show || f.win.isDestroyed() || f.win.isVisible()) return;
     if (PROBE) return f.win.showInactive();
-    if (modalOpen) {
-      f.steppedAside = true;
-      return void pushWinOpen();
-    }
-    pinToDash(f.win);
     f.win.show();
     f.win.focus();
     focusPane(f, id);
@@ -2813,10 +2793,12 @@ function newFrame(place) {
   // (sendInfo), for its chip; `zoom`: the pane alone in its tab (Maximize Pane).
   const f = {
     win, tabs: [], active: 0, focus: null, zoom: null, views: new Map(), last: new Map(), history: [], dividers: [],
-    barLoaded: false, barTimer: null, stateKey: '', steppedAside: false, pinned: false,
+    barLoaded: false, barTimer: null, stateKey: '', pinned: false,
     chipGeom: null,
   };
   frames.add(f);
+  // Where it is, kept for the next launch (saveLayout).
+  for (const ev of ['moved', 'resize', 'maximize', 'unmaximize']) win.on(ev, saveLayout);
   windowsChanged();
   // The window's title is the app's ("project · title" of the pane with the keys, sendInfo), not a page's.
   win.on('page-title-updated', (e) => e.preventDefault());
@@ -2850,17 +2832,6 @@ function newFrame(place) {
   // Alt shows the menu bar (autoHideMenuBar) and the content area loses its height with no resize event: the window's own
   // view says so, and the panes fit in what's left (Claude's input line isn't cut off at the bottom).
   win.contentView.on('bounds-changed', () => layoutFrame(f));
-  // A window pinned above the dashboard is its child, and Windows minimizes an owned window to a bar on the desktop
-  // rather than the taskbar: it lets go of the dashboard on its way to the taskbar and pins again when it comes back,
-  // as on the Mac.
-  if (process.platform === 'win32') {
-    win.hookWindowMessage(0x0112, (wParam) => {
-      if ((wParam.readUInt32LE(0) & 0xfff0) === 0xf020 && win.getParentWindow()) win.setParentWindow(null);
-    });
-  }
-  win.on('minimize', () => win.getParentWindow() && win.setParentWindow(null));
-  // Pinned again once the restore has settled (whenSettled), not inside it.
-  win.on('restore', () => pinSoon(win, () => !f.steppedAside));
   watchLoop(win);
   // Closing a window (Ctrl+Shift+W, its ×) only hides it, as on the Mac: what runs in its tabs and panes goes on, Claude as a
   // session on the orbit and a terminal as the same car it was (no blast), and a click there brings the window back. End
@@ -2869,9 +2840,7 @@ function newFrame(place) {
     const live = [...f.views.keys()].filter((id) => terminals.has(id));
     if (quitting || !live.length) return;
     e.preventDefault();
-    f.steppedAside = false;
     const hadKeys = win.isFocused();
-    win.setParentWindow(null);
     win.hide();
     // Undo Close brings it back, the one hidden last first: by any of its terminals that still runs then (the one with the
     // keys first). Panes closed out of other windows earlier and put here since don't go back there any more.
@@ -3774,28 +3743,18 @@ ipcMain.on('term:rename', (e, name) => {
   if (found && typeof name === 'string') renamePane(found[0], name);
 });
 
-/** The strip's pin (term:pin) for a window and all its tabs: on top of every app, or riding on the dashboard again. */
+/** The strip's pin (term:pin) for a window and all its tabs: on top of every app, or an ordinary window again. */
 function setPinned(f, on) {
   f.pinned = on;
-  if (on) {
-    pinnedWins.add(f.win);
-    f.win.setParentWindow(null);
-    f.win.setAlwaysOnTop(true, 'floating');
-  } else {
-    pinnedWins.delete(f.win);
-    f.win.setAlwaysOnTop(false);
-    if (f.win.isVisible() && !f.win.isMinimized()) pinToDash(f.win);
-  }
+  f.win.setAlwaysOnTop(on, 'floating');
   for (const id of f.views.keys()) if (chats.has(id)) sendInfo(id, chats.get(id));
 }
 
 /** Window `f` to the front with pane `id` (its tab) in front, as a click on its session in the dashboard brings it. */
 function showFrame(f, id, keepPlace = false) {
   if (!f || f.win.isDestroyed()) return false;
-  f.steppedAside = false;
   if (!keepPlace && !f.win.isVisible() && !PROBE) f.win.setBounds(wholeOnDisplay(f.win.getBounds(), chatHome()));
   if (f.win.isMinimized()) f.win.restore();
-  pinToDash(f.win);
   f.win.show();
   f.win.focus();
   focusPane(f, id || f.focus);
@@ -3808,9 +3767,9 @@ function showFrame(f, id, keepPlace = false) {
 }
 
 // ---------- the windows' layouts across launches ----------
-// Which terminals share a window, as tabs and splits: settings.json's "terminalLayout", for the sessions the host keeps
-// (terminals.restore), which come back hidden in the same windows. Only windows of more than one; not before the last
-// launch's have been read back, nor while quitting.
+// Which terminals share a window, as tabs and splits, and where each window is: settings.json's "terminalLayout", for the
+// sessions the host keeps (terminals.restore), which come back hidden in the same windows at the same places (a quit, an
+// update's restart). Not before the last launch's have been read back, nor while quitting.
 let layoutRestored = false, layoutTimer = null;
 function saveLayout() {
   if (!layoutRestored || quitting || layoutTimer) return;
@@ -3820,7 +3779,8 @@ function saveLayout() {
 function writeLayout() {
   clearTimeout(layoutTimer);
   layoutTimer = null;
-  const list = [...frames].filter((f) => f.views.size > 1).map((f) => ({ tabs: f.tabs, active: f.active }));
+  const list = [...frames].filter((f) => f.views.size && !f.win.isDestroyed())
+    .map((f) => ({ tabs: f.tabs, active: f.active, bounds: f.win.getNormalBounds() }));
   settings.set('terminalLayout', list.length ? list : undefined);
 }
 /** The sessions back from the last launch (terminals.restore), hidden, in the windows, tabs and splits they were in. */
@@ -3844,6 +3804,12 @@ function restoreWindows(found, read = true) {
     if (!ids.length) continue;
     open(ids[0]);
     const f = chats.get(ids[0]).frame;
+    // Where it was, whole on the display nearest to that (one unplugged since: on another).
+    const b = w.bounds;
+    if (b && [b.x, b.y, b.width, b.height].every(Number.isFinite) && b.width >= 200 && b.height >= 120) {
+      const r = { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) };
+      f.win.setBounds(wholeOnDisplay(r, screen.getDisplayMatching(r)));
+    }
     for (const id of ids.slice(1)) open(id, { frame: f, how: 'tab' });
     f.tabs = tabs;
     f.active = Math.min(Math.max(0, Number(w.active) || 0), tabs.length - 1);
@@ -3872,7 +3838,7 @@ function undoClose() {
   while (closedTerminals.length) {
     const id = closedTerminals.pop();
     const c = chats.get(id);
-    if (!(c && c.win && !c.win.isDestroyed() && !c.win.isVisible() && !c.steppedAside && terminals.has(id))) continue;
+    if (!(c && c.win && !c.win.isDestroyed() && !c.win.isVisible() && terminals.has(id))) continue;
     const back = c.closedFrom, as = c.closedAs;
     c.closedFrom = null;
     c.closedAs = null;
@@ -4893,7 +4859,7 @@ function nudgeDashboard() {
   const wins = new Set();
   for (const c of chats.values()) {
     const w = c.win;
-    if (!c.steppedAside && (front || c.pinned) && w && !w.isDestroyed() && w.isVisible() && !w.isMinimized() && !w.isMaximized() && !w.isFullScreen()) wins.add(w);
+    if ((front || c.pinned) && w && !w.isDestroyed() && w.isVisible() && !w.isMinimized() && !w.isMaximized() && !w.isFullScreen()) wins.add(w);
   }
   if (wins.size) {
     for (const w of wins) shakeWin(w, 1);
