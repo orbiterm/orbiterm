@@ -29,6 +29,7 @@ final class ChatHUD: ObservableObject {
     /// The AI this chat starts, for "starting …": claude, codex or antigravity.
     var aiName = "claude"
     @Published var exited = false
+    @Published var attached = true
     /// Above every app's windows (floating), like an always-on-top pin.
     @Published var onTop = false
     /// A second screen on a chat another build of the app runs: closing it leaves the chat running.
@@ -955,6 +956,8 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     private var glowing: [NSView] = []
     private var themeWatch: NSObjectProtocol?
     private var copiedUntil = Date.distantPast
+    /// Out of the way while the dashboard shows a menu (see stepAside).
+    private var steppedAside = false
     /// The window's own name (the chat's title, a terminal's folder), for streamer mode to name it again.
     private var realTitle: String
     /// Streamer mode: frosted glass over the terminals (what they show can't be swapped for made-up text). They go on
@@ -1029,7 +1032,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         w.isReleasedWhenClosed = false
         super.init(window: w)
         w.delegate = self
-        w.onHeaderPress = { [weak self] in self?.startDrag() }
+        w.onHeaderPress = { [weak self] in self?.letGoForDrag() }
         var adopted = false
         var unavailable = false
         if let d = detached, let pty = Sessions.live[d.name], !pty.ownerIsLive {
@@ -1354,6 +1357,14 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
             reopenAfterHide = true
             return
         }
+        // A card can be clicked while this window is still considered shown but was ordered out for a dashboard modal,
+        // or while another app owns the foreground. Reclaim and repin it before ordering it front; otherwise the click
+        // reaches openSession successfully yet appears to do nothing.
+        steppedAside = false
+        if hud.attached, let parent = showOnDashboard(for: w), w.parent != parent {
+            w.parent?.removeChildWindow(w)
+            parent.addChildWindow(w, ordered: .above)
+        }
         // Pinned on top it follows the user wherever they are (another app's full-screen Space too): no bringing
         // Orbiterm forward, which would switch Spaces.
         let pinned = hud.onTop
@@ -1377,6 +1388,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         // A window that attached while hidden takes over the session size now.
         fitSession()
         extras.forEach { $0.fit() }
+        if hud.attached, let parent = showOnDashboard(for: w) { parent.addChildWindow(w, ordered: .above) }
         w.layoutIfNeeded()
         setButtonsHidden(true)
         container.layer?.sublayerTransform = squeeze(0.003, 0.003)
@@ -1404,6 +1416,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         runPowerOff { [weak self] in
             guard let self else { return }
             self.hiding = false
+            w.parent?.removeChildWindow(w)
             w.orderOut(nil)
             self.isShown = false
             // Nothing to draw while hidden; SwiftTerm resumes when the window is shown again.
@@ -1549,13 +1562,16 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         }
     }
 
-    /// The pin: on top of every app's windows (Discord, Chrome…), on any desktop. A terminal is a window of its own,
-    /// in front of or behind the dashboard as the user clicked them; pinned, it floats over everything. Unpinned, it is
-    /// an ordinary window again.
+    /// The pin: on top of every app's windows (Discord, Chrome…), on any desktop. A window rides above the dashboard
+    /// by default, as its child, and goes behind other apps with it; pinned, it leaves the dashboard (a child takes
+    /// its parent's level, and can't leave a full-screen dashboard's Space) and floats. Unpinned, it rides on the
+    /// dashboard again.
     func togglePin() {
         guard let w = window else { return }
         hud.onTop.toggle()
+        hud.attached = !hud.onTop
         if hud.onTop {
+            w.parent?.removeChildWindow(w)
             // On every Space and over other apps' full-screen Spaces (a nonactivating panel), whatever the dashboard
             // does; no ordering out and in, which would move the user to another Space.
             (w as? TerminalWindow)?.pinnedTop = true
@@ -1572,6 +1588,10 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
             w.level = .normal
             w.collectionBehavior = [.fullScreenAuxiliary, .participatesInCycle]
             w.canHide = true
+            // Only while the dashboard is on this Space: a child window drags its parent's Space along (as NoteWindow.attach).
+            if let parent = rideableDashboard(for: w) {
+                parent.addChildWindow(w, ordered: .above)
+            }
             // Unpinned while Orbiterm is in the background (the click hit a nonactivating panel): keys go to it from now on,
             // as to any window clicked. Key and front first, so the activation lands on this Space, not on a full-screen
             // dashboard's.
@@ -3162,6 +3182,26 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         acctRefresh()
     }
 
+    /// The dashboard's menus (friends, settings, updates) open on the dashboard, under the windows pinned above it:
+    /// those step out of the way meanwhile. Always-on-top windows stay, and so do windows in the Dock: ordered out and
+    /// in again (stepBack), a minimized window came back out of the Dock when the menu closed.
+    func stepAside() {
+        guard let w = window, isShown, !hud.onTop, !steppedAside, !w.isMiniaturized else { return }
+        steppedAside = true
+        w.parent?.removeChildWindow(w)
+        w.orderOut(nil)
+        manager?.dashboardVisibilityChanged()
+    }
+
+    func stepBack() {
+        guard steppedAside, let w = window else { return }
+        steppedAside = false
+        guard isShown else { return }
+        if hud.attached, let parent = rideableDashboard(for: w) { parent.addChildWindow(w, ordered: .above) }
+        w.orderFront(nil)
+        manager?.dashboardVisibilityChanged()
+    }
+
     /// `confirm` false: asked already (a dashboard card's red button).
     func endChat(confirm: Bool = true) {
         // Env changes not saved: asked first (what is dropped then is dropped with the window).
@@ -3524,7 +3564,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
 
     // MARK: dragging a pinned window (TerminalWindow)
 
-    private var dragTimer: Timer?
+    private var repinTimer: Timer?
 
     /// A header drag over another terminal window: where the window started, the window under the pointer and since when,
     /// and the one that shows its drop mark (after about a third of a second): letting go there merges this window into it.
@@ -3548,7 +3588,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     private var splitArmPoint = NSPoint.zero
     private var splitByOption = false
     private var mergeCancelled = false
-    /// A window is being dragged by its header (startDrag to the mouse-up): the app's Esc monitor cancels its merge then,
+    /// A window is being dragged by its header (letGoForDrag to the mouse-up): the app's Esc monitor cancels its merge then,
     /// and Esc never reaches the terminal.
     static var headerDragActive = false
     private static weak var headerDragger: ChatWindowController?
@@ -3559,14 +3599,15 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         headerDragger?.clearMergeHover()
     }
 
-    private func startDrag() {
+    private func letGoForDrag() {
         guard let w = window else { return }
         dragStartFrame = w.frame
         mergeCancelled = false
         Self.headerDragActive = true
         Self.headerDragger = self
         clearMergeHover()
-        dragTimer?.invalidate()
+        w.parent?.removeChildWindow(w)
+        repinTimer?.invalidate()
         // In .common modes: a drag tracks the mouse, and default-mode timers wait.
         // Stops itself if the controller is gone, or it would fire 20 times a second for good.
         let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] t in
@@ -3575,18 +3616,18 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
                     Self.headerDragActive = false
                     return t.invalidate()
                 }
-                self.dragEnded()
+                self.repinAfterDrag()
             }
         }
         RunLoop.main.add(t, forMode: .common)
-        dragTimer = t
+        repinTimer = t
     }
 
-    /// The button is up: a drop on another window's mark merges into it; anything else leaves the window where it went.
-    private func dragEnded() {
+    /// The button is up: pinned again, unless the press changed that (the pin button, minimize, close).
+    private func repinAfterDrag() {
         guard NSEvent.pressedMouseButtons & 1 == 0 else { return trackMergeHover() }
-        dragTimer?.invalidate()
-        dragTimer = nil
+        repinTimer?.invalidate()
+        repinTimer = nil
         Self.headerDragActive = false
         // Let go over a pane that showed its preview: this window (or its tab in front) joins it as a split there, or as tabs
         // for the middle.
@@ -3611,6 +3652,9 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
             return
         }
         clearMergeHover()
+        guard let w = window, w.parent == nil, isShown, !hiding, !steppedAside, !w.isMiniaturized, hud.attached,
+              let parent = rideableDashboard(for: w) else { return }
+        parent.addChildWindow(w, ordered: .above)
     }
 
     /// While the button is down: the window under the pointer (below this one) that could take this window's tabs (its
@@ -3710,27 +3754,80 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         if let w = window, abs(hud.width - w.frame.width) >= 1 { hud.width = w.frame.width }
     }
 
+    // A window pinned above the dashboard is the dashboard's child, and a child minimized on its own left the
+    // dashboard black. So it lets go of the dashboard on its way to the Dock and pins again when it comes back.
     func windowWillMiniaturize(_ notification: Notification) {
-        // A press on the minimize button (in the header) or ⌘M mid-drag left the drag timer running: it would act on a drop
-        // during the Dock animation.
-        dragTimer?.invalidate()
-        dragTimer = nil
+        // A press on the minimize button (in the header) or ⌘M mid-drag left the repin timer running: it could pin the
+        // window again during the Dock animation. windowDidDeminiaturize pins it again.
+        repinTimer?.invalidate()
+        repinTimer = nil
         Self.headerDragActive = false
         clearMergeHover()
+        guard let w = window else { return }
+        w.parent?.removeChildWindow(w)
     }
 
+    // The window clicked last comes to the front of the others pinned above the dashboard: AppKit doesn't reorder a
+    // parent's child windows on a click.
     func windowDidBecomeKey(_ notification: Notification) {
         focusChanged()
         if let top = hud.wtTop { WorktreeShip.shared.refresh(top, pr: true) }
         manager?.terminalFocused(window: id)
         fitSession()
+        // Clicked forward while free since a dashboard minimize: it rides the dashboard again if that moves nothing.
+        manager?.rejoinRiders()
+        guard let w = window, let parent = w.parent, parent.childWindows?.last != w else { return }
+        parent.removeChildWindow(w)
+        parent.addChildWindow(w, ordered: .above)
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
         guard let w = window else { return }
         // Restored from the Dock on another display than the one it was minimized on: it comes to the user's display and
-        // stays there.
+        // stays free there (its old frame is still on the dashboard's, which would pull it onto that Space).
         _ = (w as? TerminalWindow)?.moveToUsersScreen()
+        guard hud.attached, let parent = rideableDashboard(for: w) else { return }
+        parent.addChildWindow(w, ordered: .above)
+    }
+
+    /// The dashboard was minimized: AppKit takes a parent's child windows into the Dock with it, so the window lets go first
+    /// and stays on screen where it is. Returns whether it was riding the dashboard (so restoring can pin it again).
+    func detachForDashboardMinimize(_ dash: NSWindow) -> Bool {
+        guard let w = window, w.parent === dash else { return false }
+        dash.removeChildWindow(w)
+        return true
+    }
+
+    /// Back from the Dock, the dashboard takes a window that let go of it for that again (MainWindowController.rejoinRiders
+    /// says when) by the same rules as everywhere else (shown, not minimized, still free, dashboard on this Space and display),
+    /// so one the user minimized, closed or moved to another display meanwhile stays free. True when it pinned.
+    @discardableResult
+    func repinAfterDashboardRestore() -> Bool {
+        guard let w = window, w.parent == nil, isShown, !hiding, !steppedAside, !w.isMiniaturized, hud.attached,
+              let parent = rideableDashboard(for: w) else { return false }
+        parent.addChildWindow(w, ordered: .above)
+        return true
+    }
+
+    /// The dashboard show() puts this window on as its child: wherever the window is when the user is on the dashboard (a card
+    /// or its menu was clicked, so it is key), else only as rideableDashboard allows. A tab torn off, a merge or ⌘] on the
+    /// desktop pulled the window onto a full-screen dashboard's Space elsewhere. Key but off the active Space (swiped to an
+    /// empty desktop, the app still in front) isn't "on the dashboard".
+    private func showOnDashboard(for w: NSWindow) -> NSWindow? {
+        if let parent = manager?.window, parent.isKeyWindow, parent.isVisible, !parent.isMiniaturized, parent.isOnActiveSpace { return parent }
+        return rideableDashboard(for: w)
+    }
+
+    /// The dashboard this window may ride on as its child right now, or nil to stay free where it is. A child is pulled
+    /// to its parent's Space: brought back from the Dock on the main display while the dashboard was full screen on
+    /// another one, the window showed for a moment and then slid onto the dashboard's Space. So only while the dashboard
+    /// is on the Space the user is looking at and, when it's full screen, on this window's display. A card opened from
+    /// the dashboard (show) still brings the window to it.
+    private func rideableDashboard(for w: NSWindow) -> NSWindow? {
+        guard let parent = manager?.window, parent.isVisible, !parent.isMiniaturized, parent.isOnActiveSpace else { return nil }
+        // Each display's current Space counts as active: only on the dashboard's own display.
+        guard w.screen == parent.screen else { return nil }
+        return parent
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
