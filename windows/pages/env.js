@@ -52,7 +52,7 @@
   const fresh = () => ({
     phase: 'scanning', files: [], truncated: false, where: '', query: '', selection: 0, rel: null, lines: [], dirty: false,
     notice: null, banner: null, revealed: new Set(), revealAll: false, filter: '', hasList: false, locked: false, crlf: false,
-    finalNewline: true, bom: false, base: 0, token: 0, copied: null, team: null, beforeTeam: 'picker', teamBusy: false,
+    finalNewline: true, bom: false, base: 0, token: 0, copied: null,
   });
   atl.on('term:keys', (k) => {
     if (k && k.closePane !== undefined) closeKeys = k.closePane;
@@ -190,71 +190,6 @@
     if (quiet) say(NOTICES.reloaded);
     else if (S.locked) say(tr('env.locked.copy.w'), true);
     focusFirst();
-  }
-
-  // ---------- the Team page (envshare.js, the Mac's EnvTeamView): env files shared with the repo's team ----------
-  // The app does the work and the asking; this page shows what it answers: names, fingerprints, paths, never a key or a value.
-  function openTeam() {
-    if (S.phase === 'team') return;
-    S.beforeTeam = S.phase === 'scanning' ? (S.files.length ? 'picker' : 'empty') : S.phase;
-    S.phase = 'team';
-    render();
-    teamAct('state');
-  }
-  function leaveTeam() {
-    S.phase = S.beforeTeam;
-    if (S.phase === 'editor') render();
-    else scan();
-  }
-  async function teamAct(action, extra = {}) {
-    if (!S || S.teamBusy) return;
-    S.teamBusy = action !== 'state';
-    if (S.teamBusy) render();
-    const v = await ask({ type: 'team', action, ...extra }).catch(() => ({ stage: 'offline' }));
-    if (!S) return;
-    S.teamBusy = false;
-    S.team = { ...v, waiting: v.waiting || (S.team && S.team.waiting && v.stage === 'verify') };
-    if (S.phase !== 'team') return;
-    render();
-    if (v.words) say(v.words, true);
-    else if (v.notice) say(v.notice);
-    if (v.pulled) {
-      const r = await ask({ type: 'list' }).catch(() => null);
-      if (S && r) S.files = r.files || [];
-    }
-  }
-  setInterval(() => S && S.phase === 'team' && !S.teamBusy && !askOpen && !document.hidden && teamAct('state'), 6000);
-  function renderTeam(body) {
-    const v = S.team;
-    const b = (x, label, more = '', go = false) => `<button type="button" class="${go ? 'go' : ''}" data-act="tm" data-x="${x}"${more}${S.teamBusy ? ' disabled' : ''}>${esc(label)}</button>`;
-    const center = (title, detail, action) => `<div class="env-center"><b>${esc(title)}</b>${detail ? `<p>${esc(detail)}</p>` : ''}${action || ''}</div>`;
-    if (!v) return (body.innerHTML = `<p class="env-center">${esc(tr('env.team.loading'))}</p>`);
-    const fp = v.fingerprint;
-    switch (v.stage) {
-      case 'noRepo': return (body.innerHTML = center(tr('env.team.noRepo'), tr('env.team.noRepo.detail')));
-      case 'offline': return (body.innerHTML = center(tr('env.team.offline')));
-      case 'unlinked': return (body.innerHTML = center(tr('env.team.unlinked'), tr('env.team.unlinked.detail')));
-      case 'verify': return (body.innerHTML = center(v.expired ? tr('env.team.expired') : tr('env.team.verify.title'), v.waiting ? tr('env.team.verify.waiting') : tr('env.team.verify.detail'), b('verify', tr('env.team.verify'), '', true)));
-      case 'noKey': return (body.innerHTML = center(tr('env.team.noKey'), tr('env.team.noKey.detail'), b('start', tr('env.team.start'), '', true)));
-      case 'join': return (body.innerHTML = center(tr('env.team.join.title'), tr('env.team.fingerprint', { fingerprint: fp }), b('join', tr('env.team.join'), '', true)));
-      case 'pending': return (body.innerHTML = center(tr('env.team.pending'), tr('env.team.pending.detail', { fingerprint: fp })));
-      default: break;
-    }
-    const dev = (d, buttons) => `<div class="env-trow"><span class="env-name">${esc(d.name)}${d.login ? ` · @${esc(d.login)}` : ''}${d.me ? ` · ${esc(tr('env.team.thisComputer'))}` : ''}</span>` +
-      `<span class="env-meta">${esc(tr('env.team.fp', { fingerprint: d.fingerprint }))}</span><span class="env-sp"></span>${buttons}</div>`;
-    const dd = (d) => ` data-d="${esc(d.id)}"`;
-    const rr = (p) => ` data-r="${esc(p)}"`;
-    const head = (title, n) => `<h3 class="env-group">${esc(title)} <i>${n}</i></h3>`;
-    const waiting = v.devices.filter((d) => !d.approved), inside = v.devices.filter((d) => d.approved);
-    const until = v.expiresAt ? ` · ${esc(tr('env.team.until', { date: new Date(v.expiresAt).toLocaleDateString() }))}` : '';
-    body.innerHTML = `<div class="env-team"><p title="${esc(tr('env.team.code.help'))}"><b>${esc(tr('env.team.code', { code: v.teamCode }))}</b>${until}</p>` +
-      (waiting.length ? head(tr('env.team.waiting'), waiting.length) + waiting.map((d) => dev(d, b('approve', tr('env.team.approve'), dd(d), true) + b('remove', tr('env.team.deny'), dd(d)))).join('') : '') +
-      head(tr('env.team.computers'), inside.length) + inside.map((d) => dev(d, b('remove', d.me ? tr('env.team.leave') : tr('env.team.remove'), dd(d)))).join('') +
-      head(tr('env.team.files'), v.shared.length) + (v.shared.length ? '' : `<p class="env-note">${esc(tr('env.team.files.none'))}</p>`) +
-      v.shared.map((f) => `<div class="env-trow"><span class="env-name">${esc(f.shown || f.path)}</span><span class="env-meta">${esc(tr('env.team.file.detail', { version: f.version, by: f.by || '?' }))}${f.here ? '' : ` · ${esc(tr('env.team.file.notHere'))}`}</span><span class="env-sp"></span>` +
-        b('pull', tr('env.team.pull'), rr(f.path)) + (f.here ? b('push', tr('env.team.push'), rr(f.path)) : '') + b('unshare', tr('env.team.unshare'), rr(f.path)) + '</div>').join('') +
-      (v.free.length ? head(tr('env.team.here'), v.free.length) + v.free.map((p, i) => `<div class="env-trow"><span class="env-name">${esc((v.freeShown && v.freeShown[i]) || p)}</span><span class="env-sp"></span>${b('push', tr('env.team.share'), rr(p))}</div>`).join('') : '') +
-      `<p class="env-note">${esc(tr('env.team.footnote'))}</p></div>`;
   }
 
   // ---------- closing: unsaved changes are asked about first ----------
@@ -431,7 +366,6 @@
       body.innerHTML = `<div class="env-center"><b>${esc(tr('env.empty.title'))}</b><p>${esc(tr('env.empty.detail1.w'))}</p>` +
         `<p>${esc(tr('env.empty.detail2.w'))}</p></div>`;
     } else if (S.phase === 'picker') renderPicker(body);
-    else if (S.phase === 'team') renderTeam(body);
     else renderEditor(body);
     renderStatus();
   }
@@ -444,11 +378,9 @@
     strip.innerHTML =
       `<button type="button" data-act="back" title="${esc(tr('env.strip.back.w'))}">‹ ${esc(tr('env.strip.terminal'))}</button>` +
       (editor && S.hasList ? `<button type="button" data-act="files" title="${esc(tr('env.strip.files.help'))}">☰ ${esc(tr('env.strip.files'))}</button>` : '') +
-      (S.phase === 'team' ? `<button type="button" data-act="teamback" title="${esc(tr('env.strip.files.help'))}">☰ ${esc(tr('env.strip.files'))}</button>` : '') +
-      `<span class="env-where"><b>env</b> · ${esc(S.phase === 'team' ? tr('env.team.title', { repo: (S.team && S.team.repo) || S.where }) : editor ? fileTitle() : S.where)}</span>` +
+      `<span class="env-where"><b>env</b> · ${esc(editor ? fileTitle() : S.where)}</span>` +
       (S.dirty ? `<i class="env-dot" title="${esc(tr('env.unsaved'))}" aria-label="${esc(tr('env.unsaved'))}"></i>` : '') +
       '<span class="env-sp"></span>' +
-      (S.phase !== 'team' && S.phase !== 'scanning' ? `<button type="button" data-act="team" title="${esc(tr('env.strip.team.help'))}">${esc(tr('env.strip.team'))}</button>` : '') +
       (editor && !streamer && n ? `<button type="button" data-act="all">${S.revealAll ? ICON.eyeOff + esc(tr('env.hideAll')) : ICON.eye + esc(tr('env.showAll'))}</button>` : '') +
       (editor ? `<button type="button" data-act="copyall" title="${esc(tr('env.copyAll.help'))}">${ICON.copy}${esc(tr('env.copyAll'))}</button>` : '') +
       (editor ? `<button type="button" class="go" data-act="save" title="${esc(tr('env.save.help'))}"${S.dirty && !S.locked ? '' : ' disabled'}>${esc(tr('common.save'))}</button>` : '');
@@ -637,12 +569,6 @@
     }
     if (!a) return;
     if (a === 'back') return close();
-    if (a === 'team') return openTeam();
-    if (a === 'teamback') return leaveTeam();
-    if (a === 'tm') {
-      const b = e.target.closest('[data-act]');
-      return teamAct(b.dataset.x, { device: b.dataset.d || '', rel: b.dataset.r || '' });
-    }
     if (a === 'files') return backToList();
     if (a === 'save') return save(false);
     if (a === 'copyall') return copyAll();

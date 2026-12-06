@@ -51,15 +51,6 @@ const APP_CALLS = [
   ['POST', new RegExp(`^v1/notes/${ID}/ticket$`)],
   ['POST', new RegExp(`^v1/attachments/${ID}/(?:done|restore)$`)],
   ['DELETE', new RegExp(`^v1/attachments/${ID}$`)],
-  // Shared env files (envshare.js; the paths it builds from what the API and the folder's remote said).
-  ['PUT', /^v1\/env\/device$/],
-  ['POST', /^v1\/env\/verify$/],
-  ['GET', /^v1\/env\/state\?repo=[A-Za-z0-9._~%-]{3,300}$/],
-  ['POST', /^v1\/env\/[1-9][0-9]{0,18}\/(?:init|join|approve|rotate)$/],
-  ['DELETE', new RegExp(`^v1/env/[1-9][0-9]{0,18}/devices/${ID}$`)],
-  ['GET', /^v1\/env\/[1-9][0-9]{0,18}\/(?:key|files)$/],
-  ['PUT', /^v1\/env\/[1-9][0-9]{0,18}\/files$/],
-  ['DELETE', /^v1\/env\/[1-9][0-9]{0,18}\/files\?path=[A-Za-z0-9._~%-]{1,800}&base=[1-9][0-9]{0,9}$/],
 ];
 const FILE_PATH = new RegExp(`^v1/attachments/${ID}/file$`);
 // A note's file is 20 MB at most (attachments.js): a download that says it's bigger isn't read.
