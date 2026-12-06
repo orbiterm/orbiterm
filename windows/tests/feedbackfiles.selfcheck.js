@@ -116,6 +116,19 @@ assert.strictEqual(fits(['image', 'image', 'image', 'video'], 'image'), false);
   assert.deepStrictEqual(await ff2.handle({ type: 'fbkSend', body: 'x', refs: [p2.files[0].ref] }), { error: 'too_big', kind: 'video', limit: 50 * MB });
   assert.strictEqual((await ff2.handle({ type: 'fbkDrop', refs: [p2.files[0].ref] })).ok, true);
 
+  // Send-time checks: a file that grew past its limit, or went, since it was picked; a folder is never taken.
+  fs.mkdirSync(path.join(dir, 'folder.png'));
+  const grows = write('grows.png', png, 500);
+  const goes = write('goes.jpg', jpg, 500);
+  const ff3 = createFeedbackFiles({ cloud, fetch: fetcher, dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [path.join(dir, 'folder.png'), grows, goes] }) } });
+  const p3 = await ff3.handle({ type: 'fbkPick', have: [] });
+  assert.deepStrictEqual(p3.errors.map((e) => [e.name, e.error]), [['folder.png', 'read']]);
+  assert.deepStrictEqual(p3.files.map((f) => f.name), ['grows.png', 'goes.jpg']);
+  write('grows.png', png, 10 * MB + 1);
+  assert.deepStrictEqual(await ff3.handle({ type: 'fbkSend', body: 'x', refs: [p3.files[0].ref] }), { error: 'too_big', kind: 'image', limit: 10 * MB, name: 'grows.png' });
+  fs.rmSync(goes);
+  assert.deepStrictEqual(await ff3.handle({ type: 'fbkSend', body: 'x', refs: [p3.files[1].ref] }), { error: 'read', name: 'goes.jpg' });
+
   fs.rmSync(dir, { recursive: true, force: true });
   console.log('feedbackfiles: ok');
 })().catch((e) => {

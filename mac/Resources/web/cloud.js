@@ -63,6 +63,8 @@ window.Cloud = (() => {
   let waitFor = null; // { test, then, until }: runs once a state shows the name just sent
   let feedbackDraft = ''; // the feedback window's text, kept until it's sent
   let feedbackFiles = []; // and its photos and videos, { ref, name, size, mime, kind } (the app keeps the files, by ref)
+  let feedbackSending = false; // a send is under way (the window may have been closed and opened again meanwhile)
+  let feedbackRepaint = null; // the open feedback window's redraw, for a send that ends after it was opened again
   // Restrictions (the API's sanctions.ts): v1/me/sanctions, asked once signed in, every 15 minutes, when the heartbeat's
   // `suspended` changes and after an appeal. { id, scope: social | feedback | full, state: active | lifted, notice, ends_at,
   // appeal, appeals_left }; 'lifted' ones are those an accepted appeal lifted lately.
@@ -880,7 +882,8 @@ window.Cloud = (() => {
     const $ = (sel) => root.querySelector(sel);
     const box = $('.fbk-in'), send = $('.fbk-send'), status = $('.fbk-status');
     const add = $('.fbk-add'), chips = $('.fbk-chips'), warn = $('.fbk-warn');
-    let busy = false;
+    let picking = false; // the picker is open: one at a time, so the count can't be gone around
+    const busy = () => picking || feedbackSending;
     const warnWith = (lines) => {
       warn.hidden = !lines.length;
       warn.textContent = [...new Set(lines)].join('\n');
@@ -889,61 +892,85 @@ window.Cloud = (() => {
       chips.innerHTML = feedbackFiles
         .map((f) => `<span class="fbk-chip ${f.kind}" title="${esc(f.name)}"><b>${esc(f.name)}</b><i>${fbkSize(f.size)}</i><button type="button" class="fbk-x" data-ref="${esc(f.ref)}" title="${esc(t('cloud.feedback.remove'))}" aria-label="${esc(t('cloud.feedback.remove'))} ${esc(f.name)}">×</button></span>`)
         .join('');
-      add.disabled = busy || feedbackFiles.length >= 4;
-      chips.querySelectorAll('.fbk-x').forEach((b) => (b.disabled = busy));
+      add.disabled = busy() || feedbackFiles.length >= 4;
+      chips.querySelectorAll('.fbk-x').forEach((b) => (b.disabled = busy()));
     };
     add.onclick = async () => {
-      if (busy) return;
-      const r = await askApp('fbkPick', { have: feedbackFiles.map((f) => f.ref) });
-      if (modal !== 'feedback' || !r || r.error) return r && r.error && warnWith([fbkErr(r)]);
-      if (Array.isArray(r.files)) feedbackFiles = feedbackFiles.concat(r.files);
-      warnWith((r.errors || []).map(fbkErr));
+      if (busy()) return;
+      picking = true;
       paintFiles();
+      update();
+      let r;
+      try {
+        r = await askApp('fbkPick', { have: feedbackFiles.map((f) => f.ref) });
+      } finally {
+        picking = false;
+      }
+      // This window went (closed, or closed and opened again) while the picker was up: what was picked is let go.
+      if (modal !== 'feedback' || !root.contains(add)) {
+        if (r && Array.isArray(r.files) && r.files.length) askApp('fbkDrop', { refs: r.files.map((f) => f.ref) });
+        return;
+      }
+      if (r && Array.isArray(r.files)) feedbackFiles = feedbackFiles.concat(r.files);
+      warnWith(!r ? [] : r.error ? [fbkErr(r)] : (r.errors || []).map(fbkErr));
+      paintFiles();
+      update();
     };
     chips.onclick = (e) => {
       const x = e.target.closest('.fbk-x');
-      if (!x || busy) return;
+      if (!x || busy()) return;
       feedbackFiles = feedbackFiles.filter((f) => f.ref !== x.dataset.ref);
       askApp('fbkDrop', { refs: [x.dataset.ref] });
       warnWith([]);
       paintFiles();
     };
-    paintFiles();
     const say = (cls, msg) => {
       status.className = `pk-sel hk-status fbk-status ${cls}`;
       status.textContent = msg;
     };
     const update = () => {
       const n = box.value.length;
-      send.disabled = !box.value.trim();
+      send.disabled = !box.value.trim() || busy();
+      if (feedbackSending) return say('wait', t('cloud.feedback.sending'));
       say(n >= FEEDBACK_MAX ? 'full' : '', n > FEEDBACK_MAX - 400 ? `${n} / ${FEEDBACK_MAX}` : '');
     };
     box.value = feedbackDraft;
+    paintFiles();
     update();
+    feedbackRepaint = (msg) => {
+      paintFiles();
+      update();
+      if (msg) say('bad', msg);
+    };
     box.addEventListener('input', () => {
       feedbackDraft = box.value;
       update();
     });
     const submit = async () => {
       const text = box.value.trim();
-      if (!text || send.disabled) return;
+      if (!text || send.disabled || busy()) return;
+      feedbackSending = true;
       send.disabled = true;
-      busy = true;
       paintFiles();
       const files = feedbackFiles.length;
       say('wait', t(files ? 'cloud.feedback.uploading' : 'cloud.feedback.sending'));
       // Text only goes as it always did; with files the app sends the feedback, uploads each file and finishes it.
-      const r = files ? await askApp('fbkSend', { body: text, refs: feedbackFiles.map((f) => f.ref) }) : await Social.feedback(text);
-      busy = false;
-      paintFiles();
+      let r;
+      try {
+        r = files ? await askApp('fbkSend', { body: text, refs: feedbackFiles.map((f) => f.ref) }) : await Social.feedback(text);
+      } finally {
+        feedbackSending = false;
+      }
       if (!r || r.error) {
-        send.disabled = false;
         if (r && r.error === 'feedback_banned') loadSanctions();
-        return say('bad', r ? (files ? fbkErr(r) : errorText(r.error, r.until)) : errorText());
+        const msg = r ? (files ? fbkErr(r) : errorText(r.error, r.until)) : errorText();
+        // Said in the feedback window that's open now (this one, or one opened again while it was sending).
+        if (modal === 'feedback' && feedbackRepaint) feedbackRepaint(msg);
+        return;
       }
       feedbackDraft = '';
       feedbackFiles = [];
-      close();
+      if (modal === 'feedback') close();
       toast(t(r.failed ? 'cloud.feedback.sentSome' : 'cloud.feedback.sent'));
     };
     send.onclick = submit;

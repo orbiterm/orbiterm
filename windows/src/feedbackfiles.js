@@ -72,6 +72,35 @@ function createFeedbackFiles({ cloud, fetch: fetcher, dialog, parent }) {
   const refs = new Map();
   const known = (list) => (Array.isArray(list) ? list.filter((r) => typeof r === 'string' && refs.has(r)) : []);
 
+  // A file's size as it is now (only a regular file), its first bytes and the check: { size, mime, kind } or { error, … }.
+  async function look(p, name) {
+    let st;
+    try {
+      st = await fs.promises.stat(p);
+      if (!st.isFile()) return { error: 'read' };
+      const c = check(name, st.size, st.size ? await readHead(p) : Buffer.alloc(0));
+      return c.error ? c : { ...c, size: st.size };
+    } catch {
+      return { error: 'read' };
+    }
+  }
+
+  // The SHA-256 of a file read in chunks, never more than `limit` bytes: { sha, size } or { error: 'too_big' | 'read' }.
+  async function hashFile(p, limit) {
+    const h = crypto.createHash('sha256');
+    let size = 0;
+    try {
+      for await (const chunk of fs.createReadStream(p, { highWaterMark: MB })) {
+        size += chunk.length;
+        if (size > limit) return { error: 'too_big' };
+        h.update(chunk);
+      }
+    } catch {
+      return { error: 'read' };
+    }
+    return { sha: h.digest('hex'), size };
+  }
+
   async function readHead(p) {
     const fh = await fs.promises.open(p, 'r');
     try {
@@ -100,14 +129,7 @@ function createFeedbackFiles({ cloud, fetch: fetcher, dialog, parent }) {
     const errors = [];
     for (const p of r.filePaths.slice(0, 20)) {
       const name = cleanName(path.basename(p));
-      let c;
-      try {
-        const st = await fs.promises.stat(p);
-        c = check(name, st.size, st.size ? await readHead(p) : Buffer.alloc(0));
-        if (!c.error) c.size = st.size;
-      } catch {
-        c = { error: 'read' };
-      }
+      let c = await look(p, name);
       if (!c.error && !fits(kinds, c.kind)) c = { error: 'too_many_files' };
       if (c.error) {
         errors.push({ ...c, name });
@@ -128,30 +150,35 @@ function createFeedbackFiles({ cloud, fetch: fetcher, dialog, parent }) {
     const picked = known(list).map((r) => refs.get(r));
     if (!picked.length || picked.length !== (Array.isArray(list) ? list.length : 0)) return { error: 'read' };
     const kinds = [];
-    const datas = [];
+    const metas = [];
     for (const f of picked) {
-      let d;
-      try {
-        d = await fs.promises.readFile(f.path);
-      } catch {
-        return { error: 'read', name: f.name };
-      }
-      // Changed since it was picked: checked again as it is now.
-      const c = check(f.name, d.length, d.subarray(0, HEAD));
+      // Changed since it was picked: checked again as it is now, and hashed in chunks (no file is held whole here).
+      const c = await look(f.path, f.name);
       if (c.error) return { ...c, name: f.name };
       if (!fits(kinds, c.kind)) return { error: 'too_many_files' };
+      const hsh = await hashFile(f.path, LIMIT[c.kind]);
+      if (hsh.error) return { error: hsh.error, name: f.name, ...(hsh.error === 'too_big' ? { kind: c.kind, limit: LIMIT[c.kind] } : {}) };
       kinds.push(c.kind);
-      datas.push({ data: d, name: f.name, mime: c.mime, sha: crypto.createHash('sha256').update(d).digest('hex') });
+      metas.push({ path: f.path, name: f.name, size: hsh.size, mime: c.mime, kind: c.kind, sha256: hsh.sha });
     }
-    const m = await cloud.appCall('POST', 'v1/feedback', { body, files: datas.map((x) => ({ name: x.name, size: x.data.length, mime: x.mime, sha256: x.sha })) });
+    const m = await cloud.appCall('POST', 'v1/feedback', { body, files: metas.map((x) => ({ name: x.name, size: x.size, mime: x.mime, sha256: x.sha256 })) });
     if (!m || typeof m !== 'object') return { error: 'offline' };
     if (typeof m.error === 'string') return m;
     // The feedback is in: from here a failed file is counted, not sent again with the text.
     for (const r of list) refs.delete(r);
     const signed = Array.isArray(m.files) ? m.files : [];
     let failed = 0;
-    for (let i = 0; i < datas.length; i++) {
-      if (!(await upload(signed[i], datas[i].data))) failed++;
+    // One file in memory at a time, read right before its own PUT and let go after it. A file changed since it was hashed is
+    // refused by the storage (it checks the signed length and checksum).
+    for (let i = 0; i < metas.length; i++) {
+      const f = metas[i];
+      let data = null;
+      try {
+        const st = await fs.promises.stat(f.path);
+        if (st.isFile() && st.size === f.size && st.size <= LIMIT[f.kind]) data = await fs.promises.readFile(f.path);
+      } catch {}
+      if (!data || data.length !== f.size || !(await upload(signed[i], data))) failed++;
+      data = null;
     }
     return { ok: true, failed };
   }

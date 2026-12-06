@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import UniformTypeIdentifiers
 
@@ -18,7 +19,7 @@ enum FeedbackFiles {
         "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif",
         "mp4": "video/mp4", "mov": "video/quicktime", "webm": "video/webm",
     ]
-    private static let head = 16
+    nonisolated private static let head = 16
 
     private struct Picked { let url: URL; let name: String; let size: Int; let mime: String; let kind: String }
     /// The files picked for the feedback window, by ref, until it's sent or one is removed.
@@ -61,6 +62,39 @@ enum FeedbackFiles {
         have.count < maxFiles && (kind != "video" || have.filter { $0 == "video" }.count < maxVideos)
     }
 
+    /// A file as it is now: its size and first 16 bytes, nil when it isn't a regular file or can't be read. Call it off the main actor.
+    nonisolated static func facts(_ u: URL) -> (size: Int, head: Data)? {
+        guard let v = try? u.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), v.isRegularFile == true, let size = v.fileSize else { return nil }
+        if size == 0 { return (0, Data()) }
+        guard let h = try? FileHandle(forReadingFrom: u) else { return nil }
+        defer { try? h.close() }
+        guard let d = try? h.read(upToCount: head) else { return nil }
+        return (size, d)
+    }
+
+    /// `facts` checked: `{ size, mime, kind }` or `{ error, … }`.
+    nonisolated static func look(name: String, _ f: (size: Int, head: Data)?) -> [String: Any] {
+        guard let f else { return ["error": "read"] }
+        var c = check(name: name, size: f.size, head: f.head)
+        if c["error"] == nil { c["size"] = f.size }
+        return c
+    }
+
+    /// The SHA-256 of a file read in 1 MB chunks, never more than `limit` bytes: `(sha, size)`, or the error (too_big, read).
+    nonisolated static func hashFile(_ u: URL, limit: Int) -> (sha: String, size: Int)? {
+        guard let h = try? FileHandle(forReadingFrom: u) else { return nil }
+        defer { try? h.close() }
+        var hasher = SHA256(), size = 0
+        while true {
+            guard let chunk = try? h.read(upToCount: 1 << 20) else { return nil }
+            if chunk.isEmpty { break }
+            size += chunk.count
+            if size > limit { return nil }
+            hasher.update(data: chunk)
+        }
+        return (hasher.finalize().map { String(format: "%02x", $0) }.joined(), size)
+    }
+
     static func handle(_ body: [String: Any]) async -> [String: Any] {
         switch body["type"] as? String {
         case "fbkPick":
@@ -89,16 +123,11 @@ enum FeedbackFiles {
         }
         var kinds = have.compactMap { refs[$0]?.kind }
         var files: [[String: Any]] = [], errors: [[String: Any]] = []
-        for u in urls.prefix(20) {
+        // Each file's size and first bytes, read off the main actor.
+        let found = await Task.detached { urls.prefix(20).map { ($0, facts($0)) } }.value
+        for (u, f) in found {
             let name = Attachments.cleanName(u.lastPathComponent)
-            var c: [String: Any]
-            if let size = try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                let first = size > 0 ? ((try? FileHandle(forReadingFrom: u)).flatMap { h in defer { try? h.close() }; return try? h.read(upToCount: head) } ?? Data()) : Data()
-                c = check(name: name, size: size, head: first)
-                c["size"] = size
-            } else {
-                c = ["error": "read"]
-            }
+            var c = look(name: name, f)
             if c["error"] == nil, let kind = c["kind"] as? String, !fits(kinds, kind) { c = ["error": "too_many_files"] }
             guard c["error"] == nil, let mime = c["mime"] as? String, let kind = c["kind"] as? String, let size = c["size"] as? Int else {
                 c["name"] = name
@@ -121,23 +150,24 @@ enum FeedbackFiles {
         let picked = list.compactMap { refs[$0] }
         guard !picked.isEmpty, picked.count == list.count else { return ["error": "read"] }
         var kinds: [String] = []
-        var out: [(data: Data, name: String, mime: String, sha: String)] = []
+        var out: [(url: URL, name: String, size: Int, mime: String, sha: String)] = []
         for f in picked {
+            // Changed since it was picked: checked again as it is now, and hashed in chunks (no file is held whole here).
             let url = f.url
-            let read = await Task.detached { () -> (Data, String)? in
-                guard let d = try? Data(contentsOf: url) else { return nil }
-                return (d, Attachments.hex(d))
-            }.value
-            guard let (data, sha) = read else { return ["error": "read", "name": f.name] }
-            // Changed since it was picked: checked again as it is now.
-            var c = check(name: f.name, size: data.count, head: data.prefix(head))
+            var c = look(name: f.name, await Task.detached { facts(url) }.value)
             if c["error"] != nil { c["name"] = f.name; return c }
-            guard let mime = c["mime"] as? String, let kind = c["kind"] as? String else { return ["error": "read"] }
+            guard let mime = c["mime"] as? String, let kind = c["kind"] as? String else { return ["error": "read", "name": f.name] }
             if !fits(kinds, kind) { return ["error": "too_many_files"] }
+            let max = limit[kind] ?? 0
+            guard let (sha, size) = await Task.detached(operation: { hashFile(url, limit: max) }).value else {
+                // Over the limit while it was read, or unreadable: said as at pick time.
+                let now = await Task.detached { facts(url) }.value
+                return now.map { $0.size > max } == true ? ["error": "too_big", "kind": kind, "limit": max, "name": f.name] : ["error": "read", "name": f.name]
+            }
             kinds.append(kind)
-            out.append((data, f.name, mime, sha))
+            out.append((url, f.name, size, mime, sha))
         }
-        let meta = out.map { ["name": $0.name, "size": $0.data.count, "mime": $0.mime, "sha256": $0.sha] as [String: Any] }
+        let meta = out.map { ["name": $0.name, "size": $0.size, "mime": $0.mime, "sha256": $0.sha] as [String: Any] }
         let made = await Cloud.shared.social("POST", "v1/feedback", body: ["body": body, "files": meta])
         guard let m = made as? [String: Any] else { return ["error": "offline"] }
         if m["error"] is String { return m }
@@ -145,19 +175,21 @@ enum FeedbackFiles {
         for r in list { refs[r] = nil }
         let signed = m["files"] as? [[String: Any]] ?? []
         var failed = 0
-        for (i, f) in out.enumerated() where !(await upload(i < signed.count ? signed[i] : [:], f.data)) { failed += 1 }
+        for (i, f) in out.enumerated() where !(await upload(i < signed.count ? signed[i] : [:], f.url, size: f.size)) { failed += 1 }
         return ["ok": true, "failed": failed]
     }
 
-    /// One file to the storage at the address the API signed (the files come back in the order they were sent), then done.
-    private static func upload(_ s: [String: Any], _ data: Data) async -> Bool {
+    /// One file to the storage at the address the API signed (the files come back in the order they were sent), straight from
+    /// disk, then done. A file changed since it was hashed is refused by the storage (it checks the signed length and checksum).
+    private static func upload(_ s: [String: Any], _ file: URL, size: Int) async -> Bool {
         guard let id = s["id"] as? String, UUID(uuidString: id) != nil, let str = s["url"] as? String, let url = URL(string: str),
               url.scheme == "https" || url.scheme == "http", let headers = s["headers"] as? [String: String] else { return false }
+        guard await Task.detached(operation: { facts(file) }).value?.size == size else { return false }
         var req = URLRequest(url: url)
         req.httpMethod = "PUT"
         for (k, v) in headers where k.lowercased() != "content-length" { req.setValue(v, forHTTPHeaderField: k) }
         do {
-            let (_, response) = try await Attachments.session.upload(for: req, from: data)
+            let (_, response) = try await Attachments.session.upload(for: req, fromFile: file)
             guard (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0) else { return false }
         } catch { return false }
         let done = await Cloud.shared.social("POST", "v1/feedback/files/\(id.lowercased())/done", body: [:])
