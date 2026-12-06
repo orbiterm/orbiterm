@@ -1423,7 +1423,7 @@ async function endSession(id) {
 
 function createCard() {
   const el = document.createElement('div');
-  el.className = 'card sl-mini';
+  el.className = 'card';
   el.__born = Date.now();
   el.innerHTML = `<div class="ch"><span class="lights"><i class="l-close"></i><i class="l-min"></i></span><b class="nm"></b><span class="kind"></span><span class="pill"></span></div>
 <div class="title"></div><div class="path"></div><div class="act"></div>
