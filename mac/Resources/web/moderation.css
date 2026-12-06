@@ -1,0 +1,240 @@
+/* ===== Moderasyon (moderation.css): the admin's mode on a profile. Everything admin wears the root# plate's colours
+   (social.css .adm): terminal black, cream, the orange cell. Fixed colours, not themed, like the plate and DANGER.
+   Sizes in rem. Spec: araştırma/admin-yetkileri/moderasyon/spec.md ===== */
+:root {
+  --md-bg: #0f0907; --md-cream: #fff1de; --md-cream-rgb: 255, 241, 222; --md-orange: #ff8a1a; --md-orange-rgb: 255, 138, 26; --md-ink: #1a0d00;
+  --md-txt2: #d9c3a8; --md-txt3: #b39a82;
+  --md-line: rgba(255, 241, 222, 0.16); --md-hair: rgba(255, 241, 222, 0.09); --md-raise: rgba(255, 241, 222, 0.045);
+  --md-red: #ff8a8a; --md-red-rgb: 255, 77, 77; --md-amber: #ffd23f; --md-amber-rgb: 255, 210, 63;
+  --md-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --md-spring: linear(0, 0.006, 0.025 2.8%, 0.101 6.1%, 0.539 18.9%, 0.721 25.3%, 0.849 31.5%, 0.937 38.1%, 0.968 41.8%, 0.991 45.7%, 1.006 50.1%, 1.015 55%, 1.017 63.9%, 1.001);
+}
+
+/* ---------- the way in: a switch at the right of the profile's top row (.pv-top) ---------- */
+.pv-top-r { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.md-sw { gap: 0.5rem; padding: 0 0.5rem 0 0.625rem; color: var(--txt2); transition: background 0.2s var(--md-ease), box-shadow 0.2s var(--md-ease), color 0.2s; }
+.md-sw .adm { margin: 0; }
+.md-sw-l { white-space: nowrap; }
+.md-t { position: relative; flex: none; width: 2rem; height: 1.125rem; border-radius: 999px; background: rgba(0, 0, 0, 0.5); box-shadow: inset 0 0 0 1px rgba(var(--md-cream-rgb), 0.46); transition: background 0.2s var(--md-ease), box-shadow 0.2s var(--md-ease); }
+.md-t i { position: absolute; top: 0.1875rem; left: 0.1875rem; width: 0.75rem; height: 0.75rem; border-radius: 50%; background: var(--md-txt3); transition: transform 0.3s var(--md-spring), background 0.2s; }
+[aria-checked="true"] > .md-t { background: var(--md-orange); box-shadow: inset 0 1px 0 rgba(255, 232, 196, 0.55); }
+[aria-checked="true"] > .md-t i { transform: translateX(0.875rem); background: var(--md-ink); }
+.md-sw[aria-checked="true"] { background: var(--md-bg); color: var(--md-cream); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: inset 0 0 0 1px rgba(var(--md-orange-rgb), 0.75), 0 0 0 0.1875rem rgba(var(--md-orange-rgb), 0.14), 0 0.375rem 1.25rem rgba(0, 0, 0, 0.45); }
+.md-sw[aria-checked="true"]:hover { color: var(--md-cream); box-shadow: inset 0 0 0 1px var(--md-orange), 0 0 0 0.1875rem rgba(var(--md-orange-rgb), 0.2), 0 0.375rem 1.25rem rgba(0, 0, 0, 0.45); }
+.md-sw:focus-visible, .md-own-sw:focus-visible { outline: 2px solid var(--md-cream); outline-offset: 2px; }
+.md-out { padding: 0 0.25rem; color: var(--txt3); font-size: 0.75rem; white-space: nowrap; }
+
+/* The second sign that the mode is on: a plate beside the panel's own tag ("profil"). */
+.md-tag { display: flex; align-items: center; gap: 0.3125rem; height: 100%; margin-left: -0.25rem; padding: 0 0.75rem 0 0.625rem; background: var(--md-bg); color: var(--md-cream); font-weight: 700; letter-spacing: 0.04em; clip-path: polygon(0.3125rem 0, 100% 0, calc(100% - 0.3125rem) 100%, 0 100%); }
+.md-tag i { display: grid; width: 0.625rem; height: 0.8125rem; place-items: center; background: var(--md-orange); color: var(--md-ink); font-style: normal; font-weight: 800; line-height: 1; }
+
+/* ---------- the console: over the page's main column while the mode is on; on a narrow page (one column) over the card too,
+   so it is never below the fold of the switch that opened it ---------- */
+#profile-view .me-grid.md-on { grid-template-rows: auto 1fr; }
+#profile-view .me-grid.md-on > .md:where(section) { grid-row: 1; grid-column: 2; }
+#profile-view .me-grid.md-on > .me-top { grid-row: 1 / span 2; grid-column: 1; }
+#profile-view .me-grid.md-on > .me-main { grid-row: 2; grid-column: 2; }
+@container pp (max-width: 880px) {
+  #profile-view .me-grid.md-on { grid-template-rows: none; }
+  #profile-view .me-grid.md-on > .md:where(section), #profile-view .me-grid.md-on > .me-top, #profile-view .me-grid.md-on > .me-main { grid-row: auto; grid-column: 1; }
+}
+.md:where(section) { position: relative; isolation: isolate; container: md / inline-size; border-radius: 4px; background: linear-gradient(180deg, #1c110a 0, var(--md-bg) 3.25rem); box-shadow: inset 0 0 0 1px var(--md-line), 0 1rem 2.5rem rgba(0, 0, 0, 0.5); color: var(--md-cream); font: 13px/18px var(--font-sans); }
+.md:where(section)::before, .md:where(section)::after { content: ""; position: absolute; z-index: 1; width: 0.625rem; height: 0.625rem; border: 0 solid var(--md-orange); pointer-events: none; }
+.md:where(section)::before { top: 0; left: 0; border-width: 2px 0 0 2px; }
+.md:where(section)::after { right: 0; bottom: 0; border-width: 0 2px 2px 0; }
+.md-in { animation: md-in 0.26s var(--md-ease) backwards; }
+@keyframes md-in { from { opacity: 0; transform: translateY(-0.5rem); } }
+
+.md-head { display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem 0.625rem; min-height: 2.75rem; padding: 0.5rem 1.25rem; border-bottom: 1px solid var(--md-hair); }
+.md-head .adm { margin: 0; }
+/* The plate never blinks or moves, here or on the switch, whatever another sheet says. */
+.md:where(section) .adm, .md:where(section) .adm *, .md-sw .adm, .md-sw .adm * { animation: none !important; }
+.md-head h2 { display: flex; align-items: baseline; gap: 0.375rem; min-width: 0; margin: 0; overflow: hidden; color: var(--md-cream); font: 650 0.9375rem/1.25rem var(--font-sans); white-space: nowrap; }
+.md-head h2 span { overflow: hidden; color: var(--md-txt2); font-weight: 500; text-overflow: ellipsis; }
+.md-head h2 i { color: var(--md-txt3); font: 500 0.8125rem/1 var(--font-mono); font-style: normal; }
+.md-only { display: inline-flex; flex: none; align-items: center; gap: 0.375rem; margin: 0 0 0 auto; color: var(--md-txt3); font-size: 0.75rem; white-space: nowrap; }
+.md:where(section) svg { flex: none; width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.md-only svg { width: 0.875rem; height: 0.875rem; }
+
+.md-top { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+.md-l { display: flex; flex-direction: column; gap: 1rem; min-width: 0; padding: 1rem 1.25rem 1.125rem; }
+.md-r { min-width: 0; padding: 1rem 1.25rem 1.125rem; border-left: 1px solid var(--md-hair); }
+.md-h { margin: 0 0 0.625rem; color: var(--md-orange); font: 700 11px/14px var(--font); letter-spacing: 0.16em; text-transform: uppercase; }
+
+/* What only an admin knows about the person, in one strip: status, rockets in 7 days. */
+.md-now { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-radius: 0.5rem; background: var(--md-raise); box-shadow: inset 0 0 0 1px var(--md-hair); }
+.md-now > div { display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; padding: 0.5625rem 0.875rem 0.625rem; }
+.md-now > div + div { border-left: 1px solid var(--md-hair); }
+.md-now label { color: var(--md-txt3); font: 700 0.625rem/0.875rem var(--font); letter-spacing: 0.16em; text-transform: uppercase; white-space: nowrap; }
+.md-now b { display: flex; align-items: baseline; gap: 0.375rem; min-width: 0; color: var(--md-cream); font: 650 1.0625rem/1.375rem var(--font-sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.md-now b small { overflow: hidden; color: var(--md-txt2); font: 500 0.8125rem/1.125rem var(--font-sans); text-overflow: ellipsis; }
+.md-now b .pdot { align-self: center; --dot-bg: var(--md-bg); }
+.md-now em { color: var(--md-txt3); font-size: 0.75rem; font-style: normal; line-height: 1rem; }
+
+/* What runs on the person now: one row each, the way out (Kaldır) at its end. */
+.md-curbs { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.md-none { margin: 0; color: var(--md-txt3); }
+.md-curb { position: relative; display: grid; grid-template-columns: 2rem minmax(0, 1fr) auto; align-items: center; gap: 0.125rem 0.75rem; padding: 0.5625rem 0.625rem 0.6875rem 0.625rem; overflow: hidden; border-radius: 0.5rem; background: var(--md-raise); box-shadow: inset 0 0 0 1px var(--md-hair); }
+.md-ic { display: grid; grid-row: 1 / 3; align-self: start; width: 2rem; height: 2rem; place-items: center; border-radius: 0.375rem; background: rgba(var(--k), 0.14); box-shadow: inset 0 0 0 1px rgba(var(--k), 0.32); color: rgb(var(--kt)); }
+[data-kind="shield"] { --k: var(--md-cream-rgb); --kt: var(--md-cream-rgb); }
+[data-kind="slow"] { --k: var(--md-amber-rgb); --kt: var(--md-amber-rgb); }
+[data-kind="ban"] { --k: var(--md-red-rgb); --kt: 255, 138, 138; }
+.md-curb h4 { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 0.5rem; margin: 0; color: var(--md-cream); font: 650 0.8125rem/1.125rem var(--font-sans); }
+.md-curb h4 span { color: var(--md-txt2); font-weight: 500; }
+.md-curb h4 time { margin-left: auto; color: var(--md-cream); font: 600 0.8125rem/1.125rem var(--font-sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The reason is read before acting, so it wraps (two lines at most) and is never cut after a few words. */
+.md-curb p { display: -webkit-box; grid-column: 2; margin: 0; overflow: hidden; color: var(--md-txt3); font-size: 0.75rem; line-height: 1rem; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.md-curb p q { color: var(--md-txt2); quotes: "“" "”"; }
+.md-curb .md-btn { grid-row: 1 / 3; grid-column: 3; }
+.md-curb > u { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: rgba(var(--k), 0.14); text-decoration: none; }
+.md-curb > u::after { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--left, 50%); background: rgba(var(--kt), 0.7); }
+.md-curb.md-new { animation: md-new 1.2s ease-out; }
+@keyframes md-new { from { background: rgba(var(--k), 0.26); } }
+
+/* Small buttons inside the console. */
+.md-btn { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 0.375rem; height: 1.875rem; padding: 0 0.75rem; border: 0; border-radius: 999px; background: rgba(var(--md-cream-rgb), 0.07); box-shadow: inset 0 0 0 1px var(--md-line); color: var(--md-cream); font: 600 0.8125rem/1 var(--font-sans); white-space: nowrap; cursor: pointer; transition: background 0.12s, box-shadow 0.12s; }
+.md-btn:hover { background: rgba(var(--md-cream-rgb), 0.13); box-shadow: inset 0 0 0 1px rgba(var(--md-cream-rgb), 0.4); }
+.md-btn:disabled { opacity: 0.4; cursor: default; }
+.md-btn:disabled:hover { background: rgba(var(--md-cream-rgb), 0.07); box-shadow: inset 0 0 0 1px var(--md-line); }
+.md-btn:active, .md-tile:active, .md-go:active { transform: scale(0.97); }
+.md-btn:focus-visible, .md-tile:focus-visible, .md-go:focus-visible, .md-chip:focus-visible, .md:where(section) .bd-seg button:focus-visible { outline: 2px solid var(--md-cream); outline-offset: 2px; }
+.md-btn svg { width: 0.875rem; height: 0.875rem; stroke-width: 1.7; }
+
+/* ---------- the record: who did what, in words ---------- */
+.md-log { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.md-log li { display: grid; grid-template-columns: 4.75rem minmax(0, 1fr); gap: 0 0.75rem; padding: 0.4375rem 0; }
+.md-log li + li { border-top: 1px solid var(--md-hair); }
+.md-log time { color: var(--md-txt3); font: 500 0.75rem/1.125rem var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.md-log p { margin: 0; color: var(--md-txt2); }
+.md-log p b { color: var(--md-cream); font-weight: 600; }
+.md-log p q { display: block; overflow: hidden; color: var(--md-txt3); font-size: 0.75rem; line-height: 1rem; quotes: "“" "”"; text-overflow: ellipsis; white-space: nowrap; }
+.md-log li.md-new p { animation: md-newt 1.6s ease-out; }
+@keyframes md-newt { from { color: var(--md-orange); } }
+
+/* ---------- acting: three tiles, the one that helps apart from the two that curb ---------- */
+.md-do { padding: 1rem 1.25rem 1.125rem; border-top: 1px solid var(--md-hair); }
+.md-acts { display: flex; align-items: flex-end; gap: 1.5rem; }
+.md-grp { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
+.md-grp + .md-grp { flex: 1; padding-left: 1.5rem; border-left: 1px solid var(--md-line); }
+.md-gl { color: var(--md-txt3); font: 700 0.625rem/0.875rem var(--font); letter-spacing: 0.16em; text-transform: uppercase; }
+.md-tiles { display: flex; gap: 0.5rem; }
+.md-tile { display: grid; grid-template-columns: 2rem minmax(0, 1fr); align-items: center; gap: 0 0.625rem; width: 14.5rem; max-width: 100%; min-height: 3.25rem; padding: 0.5rem 0.75rem 0.5rem 0.625rem; border: 0; border-radius: 0.625rem; background: var(--md-raise); box-shadow: inset 0 1px 0 rgba(var(--md-cream-rgb), 0.06), inset 0 0 0 1px var(--md-line); color: var(--md-cream); font: inherit; text-align: left; cursor: pointer; transition: background 0.12s, box-shadow 0.12s; }
+.md-tile .md-ic { grid-row: 1 / 3; align-self: center; }
+.md-tile b { font: 650 0.8125rem/1.125rem var(--font-sans); }
+.md-tile span { overflow: hidden; color: var(--md-txt3); font-size: 0.75rem; line-height: 1rem; text-overflow: ellipsis; white-space: nowrap; }
+.md-tile:hover { background: rgba(var(--md-cream-rgb), 0.08); box-shadow: inset 0 1px 0 rgba(var(--md-cream-rgb), 0.08), inset 0 0 0 1px rgba(var(--kt), 0.5); }
+.md-tile[data-kind="ban"] b { color: var(--md-red); }
+.md-tile[aria-expanded="true"] { background: rgba(var(--k), 0.12); box-shadow: inset 0 0 0 1px rgba(var(--kt), 0.7); }
+.md-tile:disabled { opacity: 0.4; cursor: default; }
+.md-tile:disabled:hover { background: var(--md-raise); box-shadow: inset 0 1px 0 rgba(var(--md-cream-rgb), 0.06), inset 0 0 0 1px var(--md-line); }
+
+/* The form of the picked tile: what it does, how long, why, what the person will read, then the button that says it. */
+.md-form { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 0.875rem 1.5rem; margin-top: 0.75rem; padding: 0.875rem 1rem 1rem; border-radius: 0.625rem; background: rgba(0, 0, 0, 0.36); box-shadow: inset 0 0 0 1px rgba(var(--kt), 0.38); }
+.md-form.md-in { animation-name: md-form; }
+@keyframes md-form { from { opacity: 0; transform: translateY(-0.375rem); } }
+.md-what { grid-column: 1 / -1; margin: 0; color: var(--md-txt2); font-size: 0.8125rem; line-height: 1.125rem; }
+.md-what b { margin-right: 0.5rem; color: var(--md-cream); font-weight: 650; }
+.md-fields { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
+.md-row { display: grid; grid-template-columns: 6.75rem minmax(0, 1fr); align-items: center; gap: 0.25rem 0.75rem; }
+.md-row.md-rt { align-items: start; }
+.md-lab { color: var(--md-txt2); font: 600 0.8125rem/1.875rem var(--font-sans); }
+.md:where(section) .bd-seg { justify-self: start; background: rgba(var(--md-cream-rgb), 0.06); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: inset 0 0 0 1px var(--md-line); }
+.md:where(section) .bd-seg button { min-width: 4.5rem; color: var(--md-txt2); font-family: var(--font-sans); }
+.md:where(section) .bd-seg button[aria-checked="true"] { color: var(--md-cream); }
+.md:where(section) .bd-seg-thumb { background: linear-gradient(rgba(var(--md-orange-rgb), 0.5), rgba(var(--md-orange-rgb), 0.3)); box-shadow: inset 0 1px 0 rgba(255, 226, 190, 0.32), inset 0 0 0 1px rgba(var(--md-orange-rgb), 0.55); }
+/* The long one is the heavy one: its thumb turns red and the button below asks to be held. */
+.md:where(section) .bd-seg.md-heavy .bd-seg-thumb { background: linear-gradient(rgba(var(--md-red-rgb), 0.46), rgba(var(--md-red-rgb), 0.26)); box-shadow: inset 0 1px 0 rgba(255, 200, 200, 0.28), inset 0 0 0 1px rgba(var(--md-red-rgb), 0.6); }
+.md-reason { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
+.md-chips { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.md-chip { height: 1.5rem; padding: 0 0.625rem; border: 0; border-radius: 999px; background: rgba(var(--md-cream-rgb), 0.06); box-shadow: inset 0 0 0 1px var(--md-line); color: var(--md-txt2); font: 500 0.75rem/1 var(--font-sans); cursor: pointer; }
+.md-chip:hover { box-shadow: inset 0 0 0 1px rgba(var(--md-cream-rgb), 0.4); color: var(--md-cream); }
+.md-inw { position: relative; }
+.md-inp { width: 100%; height: 2.125rem; padding: 0 3.25rem 0 0.625rem; border: 0; border-radius: 0.375rem; background: rgba(0, 0, 0, 0.45); box-shadow: inset 0 0 0 1px var(--md-line); color: var(--md-cream); font: 13px/18px var(--font-sans); outline: 0; }
+.md-inp:focus { box-shadow: inset 0 0 0 1px var(--md-orange), 0 0 0 0.1875rem rgba(var(--md-orange-rgb), 0.16); }
+.md-cnt { position: absolute; top: 50%; right: 0.5rem; color: var(--md-txt3); font: 500 0.6875rem/1 var(--font-mono); transform: translateY(-50%); pointer-events: none; }
+.md-hint { margin: 0; color: var(--md-txt3); font-size: 0.75rem; line-height: 1rem; }
+.md-hint.md-need { color: var(--md-amber); }
+/* The right half: what the person reads, then the buttons. */
+.md-side { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
+.md-pl { margin: 0 0 0.375rem; color: var(--md-txt2); font: 600 0.8125rem/1.125rem var(--font-sans); }
+.md-prev { display: grid; grid-template-columns: 1.75rem minmax(0, 1fr); gap: 0 0.625rem; padding: 0.625rem 0.75rem 0.6875rem 0.625rem; border-radius: 0.5rem; background: rgba(var(--md-cream-rgb), 0.05); box-shadow: inset 0 0 0 1px var(--md-hair), inset 2px 0 0 rgba(var(--kt), 0.75); }
+.md-prev .md-bell { display: grid; width: 1.75rem; height: 1.75rem; place-items: center; border-radius: 50%; background: rgba(var(--md-orange-rgb), 0.14); color: var(--md-orange); }
+.md-prev b { display: block; color: var(--md-cream); font: 650 0.8125rem/1.125rem var(--font-sans); }
+.md-prev p { margin: 0.0625rem 0 0; color: var(--md-txt2); font-size: 0.75rem; line-height: 1.0625rem; overflow-wrap: anywhere; }
+.md-prev p mark { background: none; color: var(--md-cream); }
+.md-prev p mark.md-gap { color: var(--md-amber); }
+.md-end { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 0.5rem; margin-top: auto; }
+.md-end .md-hint { flex: 1 1 100%; text-align: right; }
+.md-go { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; height: 2.25rem; padding: 0 1.125rem; overflow: hidden; border: 0; border-radius: 999px; font: 700 0.8125rem/1 var(--font-sans); white-space: nowrap; cursor: pointer; -webkit-user-select: none; user-select: none; }
+/* Helping is the app's own orange button. */
+.md-go.md-ok { background: linear-gradient(#ff9a2a, #f88008); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 0.375rem 1.125rem rgba(248, 128, 8, 0.3); color: var(--md-ink); }
+.md-go.md-ok:hover { background: linear-gradient(#ffad4d, #ff8a14); }
+/* Curbing is red, and never the filled orange: the red fills only as far as the press has gone. */
+.md-go.md-bad { background: rgba(var(--md-red-rgb), 0.16); box-shadow: inset 0 0 0 1px rgba(var(--md-red-rgb), 0.7); color: #ffd0d0; }
+.md-go.md-bad:hover { background: rgba(var(--md-red-rgb), 0.26); color: #fff; }
+.md-go[aria-disabled="true"] { background: rgba(var(--md-cream-rgb), 0.05); box-shadow: inset 0 0 0 1px var(--md-line); color: var(--md-txt3); cursor: not-allowed; }
+.md-go > * { position: relative; z-index: 1; }
+.md-go svg { width: 0.875rem; height: 0.875rem; stroke-width: 1.8; }
+/* Hold to give (the heavy tier): the fill follows the press from the left; letting go empties it. */
+.md-hold { min-width: 17rem; touch-action: none; }
+.md-hold::before { content: ""; position: absolute; inset: 0; z-index: 0; background: linear-gradient(90deg, #b82a26, #d63a30); transform: scaleX(var(--p, 0)); transform-origin: 0 50%; }
+.md-hold.md-press { color: #fff; }
+.md-hold kbd { padding: 0.125rem 0.375rem; border-radius: 0.25rem; background: rgba(0, 0, 0, 0.35); color: inherit; font: 700 0.625rem/1 var(--font); letter-spacing: 0.1em; text-transform: uppercase; }
+.md-sure { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
+.md-sure > span { flex: 1 1 100%; color: var(--md-cream); font-weight: 600; text-align: right; }
+
+.md-locked { margin: 0.75rem 0 0; color: var(--md-txt2); }
+.md:where(section) .bd-skel { border-radius: 0.375rem; }
+.md:where(section) .md-r .bd-skel + .bd-skel, .md:where(section) .md-now .bd-skel + .bd-skel { margin-top: 0.5rem; }
+.md-foot svg { width: 0.875rem; height: 0.875rem; color: var(--md-amber); }
+.md-foot { display: flex; align-items: center; gap: 0.5rem; margin: 0; padding: 0.5625rem 1.25rem 0.625rem; border-top: 1px solid var(--md-hair); color: var(--md-txt3); font-size: 0.75rem; line-height: 1rem; }
+
+/* ---------- a narrow console (the page's main column under 46rem): one column ---------- */
+@container md (max-width: 46rem) {
+  .md-top { grid-template-columns: minmax(0, 1fr); }
+  .md-r { border-top: 1px solid var(--md-hair); border-left: 0; }
+  .md-form { grid-template-columns: minmax(0, 1fr); }
+  .md-acts { align-items: stretch; flex-direction: column; gap: 0.875rem; }
+  .md-grp + .md-grp { padding: 0.875rem 0 0; border-top: 1px solid var(--md-line); border-left: 0; }
+  .md-tiles { flex-wrap: wrap; }
+  .md-tile { flex: 1 1 12rem; width: auto; }
+}
+@container md (max-width: 30rem) {
+  .md-now { grid-template-columns: minmax(0, 1fr); }
+  .md-now > div + div { border-top: 1px solid var(--md-hair); border-left: 0; }
+  .md-row { grid-template-columns: minmax(0, 1fr); }
+  .md-lab { line-height: 1.125rem; }
+  .md-curb { grid-template-columns: 2rem minmax(0, 1fr); }
+  .md-curb .md-btn { grid-row: 3; grid-column: 2; justify-self: start; margin-top: 0.375rem; }
+  .md-hold { min-width: 0; width: 100%; white-space: normal; }
+  .md-go { flex: 1 1 auto; }
+}
+/* The switch keeps its word in a narrow window; the stepper gives way first. */
+@container pp (max-width: 640px) { .pv-top-r .pv-step b + * { display: none; } }
+
+/* ---------- the admin's own shield: a real switch in its own row of the card, away from Paylaş / Profili düzenle ---------- */
+.md-own { display: grid; grid-template-columns: 2rem minmax(0, 1fr) auto; align-items: center; gap: 0 0.625rem; margin-top: 0.875rem; padding: 0.5rem 0.75rem 0.5625rem 0.5rem; border-radius: 0.5rem; background: var(--md-bg); box-shadow: inset 0 0 0 1px var(--md-line); color: var(--md-cream); }
+.md-own .md-ic { grid-row: 1 / 3; align-self: center; --k: var(--md-cream-rgb); --kt: var(--md-cream-rgb); }
+.md-own svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.md-own b { font: 650 0.8125rem/1.125rem var(--font-sans); }
+.md-own-s { grid-column: 2; color: var(--md-txt3); font: 0.75rem/1rem var(--font-sans); }
+.md-own-sw { display: grid; grid-row: 1 / 3; grid-column: 3; width: 2.75rem; height: 2.75rem; margin: -0.5rem -0.375rem -0.5rem 0; place-items: center; border: 0; border-radius: 0.5rem; background: none; cursor: pointer; }
+.md-own.on { box-shadow: inset 0 0 0 1px rgba(var(--md-orange-rgb), 0.6); }
+.md-own.on .md-ic { --k: var(--md-orange-rgb); --kt: var(--md-orange-rgb); }
+
+/* ---------- what everybody sees: a rocket button that can't fire says why on its second line, and never overflows ---------- */
+.pv-acts .atk-pv.md-why, .pv-acts .atk-pv.md-why:hover { display: flex; flex-direction: column; gap: 0.0625rem; height: auto; min-height: 2.75rem; padding: 0.375rem 0.5rem 0.4375rem; border-radius: 1.125rem; background: var(--bd-glass); opacity: 1; white-space: normal; }
+.md-why > span:first-child { opacity: 0.5; }
+.md-why > span + span { max-width: 100%; color: var(--txt2); font-size: 0.6875rem; font-weight: 650; line-height: 0.875rem; text-align: center; text-wrap: balance; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.md-why[data-why="banned"] > span + span { color: var(--red-soft); }
+.md-why[data-why="admin_shield"] > span + span, .md-why[data-why="shield_given"] > span + span { color: var(--accent-pale); }
+#toast.md-toast { max-width: min(36rem, 80vw); opacity: 1; color: var(--txt); font: 13px/18px var(--font-sans); text-align: center; }
+
+@media (prefers-reduced-motion: reduce) {
+  .md-in, .md-form.md-in, .md-curb.md-new, .md-log li.md-new p { animation: none; }
+  .md-sw, .md-t, .md-t i, .md-btn, .md-tile, .md:where(section) .bd-seg-thumb { transition: none; }
+  .md-btn:active, .md-tile:active, .md-go:active { transform: none; }
+}
+.md-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (forced-colors: active) { .md:where(section), .md-tile, .md-curb, .md-form, .md-own { border: 1px solid CanvasText; } .md-t { border: 1px solid CanvasText; } }
+

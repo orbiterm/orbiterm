@@ -69,9 +69,10 @@
   "fireFailed": "ateş edilemedi · tekrar dene",
   "wait.h": "{h} sa",
   "wait.hm": "{h} sa {m} dk",
-  "blocked.banned": "roket yasağı · {time}",
+  "blocked.banned": "yasaklısın · {time}",
   "blocked.banned.tip": "Bir admin roket atmanı yasakladı. {time} kaldı. Sebep: {reason}",
-  "blocked.adminShield": "admin kalkanı",
+  "blocked.adminShield": "admin kalkanı açık",
   "blocked.adminShield.tip": "{name} admin kalkanını açtı: şu an kimse ona roket atamaz.",
-  "blocked.shieldGiven.tip": "Bir admin {name} adlı kişiye kalkan verdi: kimse ona roket atamaz. {time} kaldı."
+  "blocked.shieldGiven.tip": "Bir admin {name} adlı kişiye kalkan verdi: kimse ona roket atamaz. {time} kaldı.",
+  "wait.m": "{m} dk"
 }

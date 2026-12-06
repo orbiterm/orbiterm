@@ -1588,9 +1588,11 @@ window.Cloud = (() => {
     // their own name#tag beside it, quieter) and the badge they display; under it what they're up to (your last
     // message, or their presence and level); their last 24 hours on the right; the buttons on hover. Online first.
     const friendRow = (f, i) => {
+      // Someone's "invisible" reads as offline here, unless moderation is on (moderation.js).
+      const pres = window.Mod ? window.Mod.seen(f.presence) : f.presence;
       const x = f.xp;
       const r = Xp.rank(x ? x.level : 1);
-      const line = f.last ? `${f.last.mine ? esc(t('cloud.friends.you')) : ''}${esc(Social.preview(f.last))}` : `${esc(Social.PRESENCE[f.presence].label)}${x ? ` · ${esc(t('cloud.id.lv', { level: x.level }))} · ${esc(r.name)}` : ''}`;
+      const line = f.last ? `${f.last.mine ? esc(t('cloud.friends.you')) : ''}${esc(Social.preview(f.last))}` : `${esc(Social.PRESENCE[pres].label)}${x ? ` · ${esc(t('cloud.id.lv', { level: x.level }))} · ${esc(r.name)}` : ''}`;
       // Who fired at me (messages.js, attack.js): whichever is newer, the last message or the last attack between you, as in a
       // chat's own order; theirs counts as unread until you open the chat. Short ages (2m, 3h, 2d).
       // A nudge (messages.js, nudge.ts) the same way: the newest of the three says it.
@@ -1623,14 +1625,15 @@ window.Cloud = (() => {
       const pic = f.avatar ? `<img alt="" src="${esc(f.avatar)}">` : `<b>${esc((f.nick || f.name || '?').trim().charAt(0).toUpperCase())}</b>`;
       const hover = f.nick ? `${f.name}${tag} · ` : '';
       return `<div class="mn-row fr-row${fire.cls}" data-id="${esc(f.id)}"${fire.tip}>` +
-        `${fire.canvas}<span class="fr-av st-${esc(f.presence || 'offline')}" style="--rc:${r.color}">${pic}${Social.dot(f.presence)}</span>` +
+        `${fire.canvas}<span class="fr-av st-${esc(pres || 'offline')}" style="--rc:${r.color}">${pic}${Social.dot(pres)}</span>` +
         `<div class="mn-main" title="${esc(hover)}${esc(t('cloud.friends.clickProfile'))}"><span class="lb-l1">${name}${Social.adminMark(f, 'row')}` +
         `${window.Badges && f.badge ? window.Badges.small(f.badge, 24, f.id) : ''}${fire.mark}</span><small${(ndgNew && nudges) || (atkNew && unseen) || (f.last && f.unread) ? ' class="fr-new"' : ''}>${sub}</small></div>` +
         `${today}${count ? `<i class="cnt hot">${count}</i>` : ''}<span class="fr-btns">${window.Attack?.button ? window.Attack.button(f, 'row') : ''}<button class="mn-btn mn-ic" type="button" data-act="profile" aria-label="${esc(t('cloud.friends.profile'))}" title="${esc(t('cloud.friends.profile'))}">${FR_IC.person}</button>` +
         `<button class="mn-btn mn-ic" type="button" data-act="chat" aria-label="${esc(t('cloud.friends.message'))}" title="${esc(t('cloud.friends.messageTip'))}">${FR_IC.bubble}</button></span></div>`;
     };
-    const on = s.friends.filter((f) => f.presence && f.presence !== 'offline');
-    const off = s.friends.filter((f) => !f.presence || f.presence === 'offline');
+    const seen = (f) => (window.Mod ? window.Mod.seen(f.presence) : f.presence);
+    const on = s.friends.filter((f) => seen(f) && seen(f) !== 'offline');
+    const off = s.friends.filter((f) => !seen(f) || seen(f) === 'offline');
     const section = (label, list) => (list.length ? `<div class="fr-sec">${esc(label)} — ${list.length}</div>${list.map(friendRow).join('')}` : '');
     setHTML(
       fq('.mn-friends'),
@@ -3079,6 +3082,7 @@ window.Cloud = (() => {
     paintStatus();
   }
   Social.on(() => renderSocial());
+  window.addEventListener('modmode', () => renderSocial());
 
   // Settings: the version and its updates. They download by themselves and go in when you step away (or at once, with
   // the switch); "check for updates" asks now, "update now" shows what's new and restarts into it.

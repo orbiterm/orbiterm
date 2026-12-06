@@ -79,6 +79,12 @@ window.Attack = (() => {
     const m = Math.max(0, Math.ceil(ms / 60000));
     return m >= 60 ? (m % 60 ? t('attack.wait.hm', { h: Math.floor(m / 60), m: m % 60 }) : t('attack.wait.h', { h: Math.floor(m / 60) })) : clock(ms);
   };
+  // The same wait, rounded for a button's second line: an hour or more in whole hours ("2 sa"), under an hour in minutes
+  // rounded up ("41 dk"). The tip and the toast keep the exact wait().
+  const waitShort = (ms) => {
+    const m = Math.max(1, Math.ceil(ms / 60000));
+    return m >= 60 ? t('attack.wait.h', { h: Math.round(m / 60) }) : t('attack.wait.m', { m });
+  };
   // Every word the attack shows, in one place (the catalog's `attack.*`).
   const TEXT = {
     // The lock-on's one line, worded only here: banner() puts it on the strip and hands it to the screen's show
@@ -202,7 +208,8 @@ window.Attack = (() => {
     if (!why && o && Number.isFinite(o.attackPrice) && Number.isFinite(o.balance) && o.balance < o.attackPrice) why = 'funds';
     if (!why) return null;
     const t = until ? (why === 'cooldown' ? clock(until - now) : wait(until - now)) : '';
-    return { why, until, label: TEXT.blocked[why].label(t), tip: TEXT.blocked[why].tip(n, t, o || {}) };
+    const ts = until ? (why === 'cooldown' ? t : waitShort(until - now)) : '';
+    return { why, until, label: TEXT.blocked[why].label(t), short: TEXT.blocked[why].label(ts), tip: TEXT.blocked[why].tip(n, t, o || {}) };
   }
 
   // ---------- Fire back: the card in the corner and the chat ----------
@@ -794,6 +801,10 @@ window.Attack = (() => {
     const body = fl && !(locking && locking.id === f.id) ? `🚀 ${flt}` : lk ? `🚀 ${TEXT.locking} · ${TEXT.cancel}` : null;
     if (kind === 'menu') {
       return `<button ${attrs} data-ctx="attack" class="${dim.trim()}${lk ? ' locking' : ''}" title="${esc(tip)}">${lk ? body : `${esc(TEXT.menuFire(n))}${s ? ` · ${esc(s.label)}` : esc(TEXT.firePrice(price))}`}</button>`;
+    }
+    if (kind === 'pv' && s && !lk) {
+      // A button that can't fire says why on a second line, so no reason can run over the picture beside it.
+      return `<button ${attrs} class="bd-glassbtn atk-pv atk-off md-why" data-why="${esc(s.why)}" title="${esc(tip)}" aria-label="${esc(aria)}"><span>🚀 ${TEXT.fire}</span><span>${esc(s.short)}</span></button>`;
     }
     if (kind === 'pv') {
       return `<button ${attrs} class="bd-glassbtn atk-pv${dim}${lk ? ' locking' : ''}" title="${esc(tip)}" aria-label="${esc(aria)}">${lk ? body : `🚀 ${TEXT.fire}${s ? ` · ${esc(s.label)}` : esc(TEXT.firePrice(price))}`}</button>`;

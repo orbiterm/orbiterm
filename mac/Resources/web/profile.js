@@ -500,8 +500,10 @@ window.Profile = (() => {
     const avatar = isSelf ? (look ? look.avatar : (A?.signedIn ? A.avatar : src.avatar)) : (src.avatar ?? f?.avatar ?? null);
     const fire = !isSelf && isHidden ? 0 : (src.fire || 0);
     const nick = isFriend ? (prof?.nick ?? f?.nick ?? null) : null;
-    // An admin gets a presence on anyone's profile (the API's adminView), invisible shown as invisible.
-    const presence = isSelf ? (Social?.state()?.me?.status || 'offline') : (isFriend || prof?.adminView ? (prof?.presence || f?.presence || 'offline') : null);
+    // The card shows what everybody sees: a stranger has no status dot (an admin's moderation console shows the real one), and
+    // someone else's "invisible" is drawn as offline.
+    const presence = isSelf ? (Social?.state()?.me?.status || 'offline') : (isFriend ? (prof?.presence || f?.presence || 'offline') : null);
+    const cardPresence = presence === 'invisible' && !isSelf ? 'offline' : presence;
     const themeId = prof?.theme ?? seed?.theme ?? null;
 
     host.classList.add('pv-body');
@@ -528,18 +530,14 @@ window.Profile = (() => {
         `<button type="button" data-pv-go="${nextIdx >= 0 ? esc(list[nextIdx].id) : ''}" aria-label="${esc(t('profile.step.next'))}" title="${esc(t('profile.step.next'))}"${nextIdx >= 0 ? '' : ' disabled'}>${PV_ICONS.down}</button></div>`;
     }
 
-    // Admin powers (the API's adminpowers.ts): the ··· menu on anyone else's profile who isn't an admin, your own admin shield.
-    const meAdmin = !!window.Social?.isAdmin();
-    const adminMore = meAdmin && !isSelf && !isFriend && !(prof?.admin)
-      ? `<button type="button" class="bd-glassbtn pv-more" data-pv-act="more" aria-label="${esc(t('profile.more.label'))}" title="${esc(t('profile.more'))}">${PV_ICONS.more}</button>`
-      : '';
-    const myShieldOn = !!Social?.state()?.me?.adminShield;
-    const adminShieldBtn = meAdmin && isSelf
-      ? `<button type="button" class="pp-share" data-pv-admin-shield="${myShieldOn ? '0' : '1'}" aria-pressed="${myShieldOn}" title="${esc(t('profile.admin.shield.tip'))}"><span>${esc(t(myShieldOn ? 'profile.admin.shield.on' : 'profile.admin.shield.off'))}</span></button>`
-      : '';
+    // Admin powers live in the moderation mode (moderation.js): a switch at the top right of someone else's profile, and your own
+    // shield as a switch in its own row of your card.
+    // Only the API's `admin: true` (as the root# plate reads it): any other answer draws none of it.
+    const meAdmin = !!window.Social?.isAdmin() && Social.state()?.me?.admin === true;
+    const modSwitch = meAdmin && !isSelf && window.Mod;
+    const modOn = !!modSwitch && window.Mod.on();
     const acts = isSelf
       ? '<div class="pp-acts">' + (window.ShareCard ? `<button type="button" class="pp-share" data-me="share" aria-haspopup="dialog">${window.ShareCard.icon}<span>${esc(t('profile.share'))}</span></button>` : '') +
-        adminShieldBtn +
         `<button type="button" class="pp-edit" data-me="edit" aria-expanded="${!!look}">${PV_ICONS.pen}<span>${esc(t('profile.edit'))}</span></button></div>`
       : '<div class="pv-acts">' + (isFriend
         ? `<button type="button" class="bd-primary" data-pv-act="msg">${PV_ICONS.msg}${esc(t('profile.message'))}</button>` +
@@ -550,7 +548,7 @@ window.Profile = (() => {
           ? `<span class="pv-state">${esc(t('profile.requestSent'))}</span>`
           : relation === 'asked'
             ? `<button type="button" class="bd-primary" data-pv-act="accept">${PV_ICONS.check}${esc(t('profile.accept'))}</button>`
-            : `<button type="button" class="bd-primary" data-pv-act="add">${PV_ICONS.add}${esc(t('profile.addFriend'))}</button>`) + adminMore) + '</div>';
+            : `<button type="button" class="bd-primary" data-pv-act="add">${PV_ICONS.add}${esc(t('profile.addFriend'))}</button>`)) + '</div>';
 
     const xpObj = prof?.xp || src.xp || null;
     const totalXp = prof?.totalXp ?? (typeof src.xp === 'number' ? src.xp : src.xp?.total) ?? 0;
@@ -581,7 +579,7 @@ window.Profile = (() => {
     const picHTML = avatar
       ? `<img class="me-pic" alt="" src="${esc(avatar)}">`
       : `<span class="me-pic pp-mono" aria-hidden="true">${esc(name.trim().charAt(0).toUpperCase() || '?')}</span>`;
-    const dotHTML = presence ? Social.dot(presence) : '';
+    const dotHTML = cardPresence ? Social.dot(cardPresence) : '';
     // On the team (the API's `admin: true`, never the name): the root# plate and "Orbiterm team" under the name. The profile's
     // answer decides once it's here; until then the row or friend it was opened from (yours: the social state's `me`).
     const admin = (prof ? prof.admin : isSelf ? Social?.state()?.me?.admin : (seed || f || {}).admin) === true;
@@ -611,10 +609,10 @@ window.Profile = (() => {
     const joinedStr = formatDate(prof?.joined);
     const sinceStr = formatDate(prof?.friendsSince);
     const statusHTML = isSelf
-      ? `<p class="pp-status"><span class="pp-pres">${esc(Social?.PRESENCE[presence]?.label || presence)}</span>${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}` +
+      ? `<p class="pp-status"><span class="pp-pres">${esc(Social?.PRESENCE[cardPresence]?.label || cardPresence)}</span>${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}` +
         `<span class="pp-acct">${A?.signedIn ? `${esc(t('profile.signedIn'))}${A.github ? ` · GitHub ${esc(A.github)}` : ''}` : esc(t('profile.notSignedIn'))}</span></p>`
       : isFriend
-        ? `<p class="pp-status">${presence ? `<span class="pp-pres">${esc(Social?.PRESENCE[presence]?.label || presence)}</span>` : ''}${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}${sinceStr ? `<span class="pp-acct">${esc(t('profile.friendsSince', { date: sinceStr }))}</span>` : ''}</p>`
+        ? `<p class="pp-status">${cardPresence ? `<span class="pp-pres">${esc(Social?.PRESENCE[cardPresence]?.label || cardPresence)}</span>` : ''}${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}${sinceStr ? `<span class="pp-acct">${esc(t('profile.friendsSince', { date: sinceStr }))}</span>` : ''}</p>`
         : '';
 
     const heroHTML =
@@ -623,10 +621,10 @@ window.Profile = (() => {
       `${acts}<div class="pp-who">${nameHTML}` +
       `<p class="pp-rank"><span class="pp-dl"><span>${esc(r.name.toUpperCase())}</span><span>${esc(t('profile.levelCaps', { level }))}</span></span></p>` +
       `<div class="pf-bar pp-bar" role="progressbar" aria-label="${esc(t('profile.xp.bar'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><i style="width:${pct.toFixed(1)}%"></i></div>` +
-      `${xpLine}${fireChip}${isSelf && window.Attack?.shieldChip ? window.Attack.shieldChip() : ''}</div>${standHTML}<div class="me-show"></div>` +
+      `${xpLine}${fireChip}${isSelf && window.Attack?.shieldChip ? window.Attack.shieldChip() : ''}${isSelf && meAdmin && window.Mod ? window.Mod.ownShieldHTML() : ''}</div>${standHTML}<div class="me-show"></div>` +
       (!isHidden ? (window.ProfileStats?.ai(targetKey) || '') : '') +
       (linksHTML ? `<div class="pp-links">${linksHTML}</div>` : '') +
-      `${themeRow}${statusHTML}${adminViewHTML(prof?.adminView)}</section>`;
+      `${themeRow}${statusHTML}</section>`;
 
     const lockHTML = isFriend
       ? `<section class="pv-lock" style="--rc:${rc}"><div class="pv-lock-art">${[40, 70, 55, 90, 30, 62, 48].map((h) => `<i style="height:${h}%"></i>`).join('')}${PV_ICONS.lock}</div>` +
@@ -642,26 +640,47 @@ window.Profile = (() => {
     const tokSection = !isHidden ? (tokensHTML(tokData, rc) || tokSkel) : '';
     const howSection = isSelf ? howXPHTML(level, prof?.strip?.goal || 3) : '';
 
+    // The mode's second sign (the first is the switch, the third the console): a plate beside the panel's own tag.
+    const hdr = view.querySelector('.cv-me > header');
+    if (hdr) {
+      hdr.querySelector('.md-tag')?.remove();
+      if (modOn) hdr.querySelector('.tag')?.insertAdjacentHTML('afterend', `<span class="md-tag"><i aria-hidden="true">#</i>${esc(t('profile.admin.tag'))}</span>`);
+    }
     if (metaEl) {
       const pos = board?.week?.pos;
       metaEl.textContent = isSelf ? t('profile.meta.you') : `${isFriend ? t('profile.meta.friend') : t('profile.meta.notFriend')}${pos ? ` · ${t('profile.meta.pos', { pos })}` : ''}`;
     }
 
+    const modCtx = { name, tag: tagText(tag) };
     const prevGrid = host.querySelector('.me-grid');
     const samePerson = prevGrid && prevGrid.dataset.pid === targetKey;
     const showMainHours = showHours || hoursPending;
     const sameLayout = samePerson && prevGrid.dataset.hidden === String(!showMainHours) && prevGrid.dataset.friend === String(isFriend);
     if (!sameLayout) {
       host.innerHTML =
-        `<div class="pv-top"><button type="button" class="bd-glassbtn" data-pv-back title="${esc(t('profile.backEsc'))}">${PV_ICONS.prev}${esc(backLabel)}</button>${stepper}</div>` +
-        `<div class="me-grid${!samePerson && animate && !reduced() ? ' pv-in' : ''}" data-pid="${esc(targetKey)}" data-hidden="${!showMainHours}" data-friend="${isFriend}">` +
-        `<div class="me-top">${heroHTML}</div>` +
+        `<div class="pv-top"><button type="button" class="bd-glassbtn" data-pv-back title="${esc(t('profile.backEsc'))}">${PV_ICONS.prev}${esc(backLabel)}</button><div class="pv-top-r">${stepper}${modSwitch ? `<span class="md-sw-host" style="display:contents">${window.Mod.switchHTML()}</span>` : ''}</div></div>` +
+        `<div class="me-grid${modOn ? ' md-on' : ''}${!samePerson && animate && !reduced() ? ' pv-in' : ''}" data-pid="${esc(targetKey)}" data-hidden="${!showMainHours}" data-friend="${isFriend}">` +
+        `${modOn ? window.Mod.consoleHTML(prof, currentId, modCtx) : ''}<div class="me-top">${heroHTML}</div>` +
         `<div class="me-main">${showMainHours ? '<div class="me-more"></div>' : lockHTML}` +
         `${isFriend ? `<div class="pv-h2h-host" data-id="${esc(currentId)}"></div>` : ''}` +
         `<div class="pv-gh-host"></div><div class="me-inv"></div><div class="pv-tok-host">${tokSection}</div>` +
         `${isSelf ? `<div class="me-how">${howSection}</div>` : ''}</div></div>`;
       window.Badges?.mountShowcase(host.querySelector('.me-show'), host.querySelector('.me-inv'), targetKey, { skipFetch: true });
     } else {
+      // The mode's switch and console follow the mode (and a new answer) without redrawing the rest.
+      const swHost = host.querySelector('.md-sw-host');
+      if (swHost && modSwitch) {
+        const swHTML = window.Mod.switchHTML();
+        if (swHost.__h !== swHTML) {
+          const hadFocus = swHost.contains(document.activeElement);
+          swHost.__h = swHTML;
+          swHost.innerHTML = swHTML;
+          if (hadFocus) swHost.querySelector('[data-fk="mode"]')?.focus({ preventScroll: true });
+        }
+      }
+      host.querySelector('.me-grid')?.classList.toggle('md-on', modOn);
+      if (modOn) window.Mod.paint(prevGrid, prof, currentId, modCtx);
+      else prevGrid.querySelector(':scope > .md')?.remove();
       const top = host.querySelector('.me-top');
       if (top && top.__h !== heroHTML) {
         top.__h = heroHTML;
@@ -762,6 +781,8 @@ window.Profile = (() => {
     const S = window.Social?.state();
     const rawId = !id || id === 'me' || (S?.me?.id && id === S.me.id) ? 'me' : String(id);
     const prevFrom = currentId ? currentOpts.from : null;
+    // Another person (or the same one opened again from nothing): the moderation console's open form is dropped.
+    if (currentId && currentId !== rawId) window.Mod?.leave?.();
     const from = opts.from || prevFrom || (document.querySelector('#board-view.on') ? 'board' : document.querySelector('#friends-view.on') ? 'friends' : 'dash');
     if (!currentId && from === 'board') {
       scrollWas = document.querySelector('#board-view .bd-scroll')?.scrollTop || 0;
@@ -803,6 +824,7 @@ window.Profile = (() => {
   function closePerson() {
     if (!currentId && !document.querySelector('#profile-view.on')) return;
     const closedId = currentId;
+    window.Mod?.leave?.();
     const from = currentOpts.from || 'dash';
     const onBack = currentOpts.onBack;
     currentId = null;
@@ -872,49 +894,6 @@ window.Profile = (() => {
     if (act === 'more') openMoreMenu(btn, person);
   }
 
-  // ---------- admin powers (the API's adminpowers.ts) ----------
-  // What only an admin sees on someone's profile: their rocket ban / slow mode / given shield, 7 days of rockets, the last admin log lines.
-  // shortcut: plain list, no design yet (Linear P-ATA-27 item 7; the admin look is Atalay's to draw).
-  const CURB_LABEL = { ban: 'profile.admin.curb.ban', slow: 'profile.admin.curb.slow', shield: 'profile.admin.curb.shield' };
-  function adminViewHTML(v) {
-    if (!v) return '';
-    const until = (ms) => formatDate(new Date(ms).toISOString()) + ' ' + new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const curbs = ['ban', 'slow', 'shield'].filter((k) => v.curbs && v.curbs[k]).map((k) => {
-      const c = v.curbs[k];
-      return `<li><b>${esc(t(CURB_LABEL[k]))}</b> · ${esc(t('profile.admin.until', { when: until(c.endsAt) }))}${c.cooldownMin ? ` · ${esc(t('profile.admin.every', { n: c.cooldownMin }))}` : ''}${c.reason ? ` · ${esc(c.reason)}` : ''}</li>`;
-    });
-    const log = (v.log || []).slice(0, 5).map((l) =>
-      `<li><span>${esc(formatDate(l.at) || '')}</span> ${esc(l.action)}${l.by ? ` · ${esc(l.by.name)}` : ''}${l.note ? ` · ${esc(l.note)}` : ''}</li>`);
-    const r = v.rockets7d || {};
-    return `<div class="pv-admin" role="group" aria-label="${esc(t('profile.admin.title'))}"><h3>${esc(t('profile.admin.title'))}</h3>` +
-      `<p>${esc(t('profile.admin.rockets', { fired: r.fired || 0, taken: r.taken || 0 }))}</p>` +
-      `<ul>${curbs.length ? curbs.join('') : `<li>${esc(t('profile.admin.noCurbs'))}</li>`}</ul>` +
-      (log.length ? `<h4>${esc(t('profile.admin.log'))}</h4><ul class="pv-admin-log">${log.join('')}</ul>` : '') + '</div>';
-  }
-  // The ban / slow mode / shield form in the ··· menu: how long, (slow) how often, and why.
-  function curbForm(m, kind, id) {
-    const durs = [[60, 'profile.admin.dur.1h'], [1440, 'profile.admin.dur.24h'], [10080, 'profile.admin.dur.7d']];
-    m.innerHTML =
-      `<form class="pv-nick-pop pv-curb-pop"><b>${esc(t(CURB_LABEL[kind]))}</b>` +
-      `<select name="minutes" aria-label="${esc(t('profile.admin.duration'))}">${durs.map(([v, k], i) => `<option value="${v}"${i === 1 ? ' selected' : ''}>${esc(t(k))}</option>`).join('')}</select>` +
-      (kind === 'slow' ? `<select name="cooldown" aria-label="${esc(t('profile.admin.cooldown'))}">${[10, 30, 60].map((n) => `<option value="${n}"${n === 60 ? ' selected' : ''}>${esc(t('profile.admin.every', { n }))}</option>`).join('')}</select>` : '') +
-      (kind !== 'shield' ? `<input type="text" name="reason" maxlength="300" placeholder="${esc(t('profile.admin.reason'))}"${kind === 'ban' ? ' required' : ''}>` : '') +
-      `<div class="pv-nick-row"><button type="submit" class="pe-btn pe-primary">${esc(t('profile.admin.give'))}</button></div></form>`;
-    const form = m.querySelector('form');
-    form.querySelector('select, input')?.focus();
-    form.onsubmit = async (fe) => {
-      fe.preventDefault();
-      const body = { kind, minutes: Number(form.minutes.value) };
-      if (form.reason && form.reason.value.trim()) body.reason = form.reason.value.trim();
-      if (form.cooldown) body.cooldownMin = Number(form.cooldown.value);
-      m.remove();
-      const r = await window.Social.adminCurb(id, body);
-      if (r?.error) return say(errText(r.error));
-      say(t('profile.admin.done', { what: t(CURB_LABEL[kind]) }));
-      fetchPerson(id, id, true);
-    };
-  }
-
   function openMoreMenu(btn, person) {
     document.querySelector('.pv-more-menu')?.remove();
     const m = document.createElement('div');
@@ -926,28 +905,13 @@ window.Profile = (() => {
     m.style.top = `${Math.max(8, Math.min(r.bottom + 6, innerHeight - 100))}px`;
     const curNick = window.Social?.nick(currentId) || '';
     const isFriend = !!window.Social?.friend(currentId);
-    // Admin items: never on another admin (the API refuses those too). Each curb is given, or lifted when one runs.
-    const adminItems = window.Social?.isAdmin() && !person.admin
-      ? ['ban', 'slow', 'shield'].map((k) => (person.adminView?.curbs?.[k]
-        ? `<button type="button" role="menuitem" data-pvm="lift" data-kind="${k}">${esc(t(`profile.admin.lift.${k}`))}</button>`
-        : `<button type="button" role="menuitem" data-pvm="curb" data-kind="${k}">${esc(t(`profile.admin.menu.${k}`))}</button>`)).join('')
-      : '';
     m.innerHTML = (isFriend
       ? `<button type="button" role="menuitem" data-pvm="nick">${esc(curNick ? t('profile.menu.changeNick') : t('profile.menu.setNick'))}</button>` +
         `<button type="button" role="menuitem" class="danger" data-pvm="remove">${esc(t('profile.menu.remove'))}</button>`
-      : '') + adminItems;
+      : '');
     m.onclick = async (ev) => {
       const item = ev.target.closest('[data-pvm]');
       if (!item) return;
-      if (item.dataset.pvm === 'curb') return curbForm(m, item.dataset.kind, currentId);
-      if (item.dataset.pvm === 'lift') {
-        m.remove();
-        const id = currentId;
-        const r = await window.Social.adminLift(id, item.dataset.kind);
-        if (r?.error) return say(errText(r.error));
-        say(t('profile.admin.lifted', { what: t(CURB_LABEL[item.dataset.kind]) }));
-        return fetchPerson(id, id, true);
-      }
       if (item.dataset.pvm === 'nick') {
         m.innerHTML =
           `<form class="pv-nick-pop"><input type="text" maxlength="32" placeholder="${esc(t('profile.nick.placeholder', { name: person.name }))}" value="${esc(curNick)}">` +
@@ -1005,15 +969,6 @@ window.Profile = (() => {
       const seed = (Array.isArray(currentOpts.list) && currentOpts.list.find((x) => x.id === goBtn.dataset.pvGo)) || null;
       return openPerson(goBtn.dataset.pvGo, { ...currentOpts, seed, instant: true, picEl: null });
     }
-    const shieldBtn = e.target.closest('[data-pv-admin-shield]');
-    if (shieldBtn) {
-      e.preventDefault();
-      shieldBtn.disabled = true;
-      return window.Social.setAdminShield(shieldBtn.dataset.pvAdminShield === '1').then((r) => {
-        if (r?.error) say(errText(r.error));
-        renderPerson(false);
-      });
-    }
     const actBtn = e.target.closest('[data-pv-act]');
     if (actBtn) {
       e.preventDefault();
@@ -1033,6 +988,12 @@ window.Profile = (() => {
         e.stopPropagation();
         moreMenu.remove();
         document.querySelector('#profile-view .pv-more')?.focus();
+        return;
+      }
+      // An open moderation form closes first, then the profile.
+      if (window.Mod?.escape?.()) {
+        e.preventDefault();
+        e.stopPropagation();
         return;
       }
       if (document.querySelector('.bdg-ctx, .pic-zoom, .pe.on, .mn-ctx')) return;
@@ -1059,6 +1020,8 @@ window.Profile = (() => {
   // Viktoria switched, levelled, downloaded or removed in this app: your own row, and "same as you" on theirs.
   const repaintOpen = () => { if (currentId && document.querySelector('#profile-view.on')) renderPerson(false); };
   window.addEventListener('mascotchange', repaintOpen);
+  // Moderation turned on or off (moderation.js): the switch, the plate in the header and the console follow.
+  window.addEventListener('modmode', repaintOpen);
   // mascotasset fires several times a second while downloading: repaint only when readiness flips.
   let mascotReady = null;
   window.addEventListener('mascotasset', () => {
@@ -1098,6 +1061,7 @@ window.Profile = (() => {
   });
 
   function reset() {
+    window.Mod?.leave?.();
     currentId = null;
     currentOpts = {};
     applyOwnerTheme(null, true);
@@ -1108,6 +1072,7 @@ window.Profile = (() => {
   return {
     mount, links, normalize, detect, safe, shortText, zoom, open, cut, square, api, say, errText, takes,
     SITES, site, ICONS, MAX_URL, SIZE,
+    repaint: repaintOpen, refresh: (id) => fetchPerson(id, id, true),
     openPerson, closePerson, reset, isVisiting: () => !!(currentId && currentId !== 'me'), currentId: () => currentId,
     // How the open profile was opened (where Back goes, the list to step through): attack.js opens it again so after an attack.
     opts: () => ({ ...currentOpts }),

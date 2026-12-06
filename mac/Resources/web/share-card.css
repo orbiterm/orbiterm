@@ -13,6 +13,7 @@
 /* the profile: Share above Edit profile, the same button */
 .pp-acts { display: flex; grid-area: edit; flex-direction: column; align-items: stretch; align-self: start; justify-self: end; gap: 8px; }
 .pp-acts .pp-edit { align-self: stretch; justify-content: flex-start; }
+.pp-acts .pp-share, .pp-acts .pp-edit { padding: 0 12px; }
 @container pp (max-width: 640px) { .pp-acts { flex-direction: row; justify-self: start; margin-top: 16px; } .pp-acts .pp-edit { margin-top: 0; align-self: auto; } }
 .pp-share { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px; border: 1px solid rgba(var(--accent-rgb), 0.5); border-radius: 6px; background: rgba(var(--accent-rgb), 0.1); color: var(--accent-pale); font: 600 13px/1 var(--font-sans); white-space: nowrap; cursor: pointer; transition: background 0.14s, border-color 0.14s, color 0.14s; }
 .pp-share:hover { border-color: var(--accent); background: rgba(var(--accent-rgb), 0.2); color: var(--hi); }

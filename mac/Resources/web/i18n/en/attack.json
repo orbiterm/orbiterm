@@ -69,9 +69,10 @@
   "fireFailed": "couldn't fire · try again",
   "wait.h": "{h} h",
   "wait.hm": "{h} h {m} min",
-  "blocked.banned": "rocket ban · {time}",
+  "blocked.banned": "you’re banned · {time}",
   "blocked.banned.tip": "An admin banned you from firing rockets. {time} left. Reason: {reason}",
-  "blocked.adminShield": "admin shield",
+  "blocked.adminShield": "admin shield on",
   "blocked.adminShield.tip": "{name} has their admin shield on: nobody can fire at them right now.",
-  "blocked.shieldGiven.tip": "An admin gave {name} a shield: nobody can fire at them. {time} left."
+  "blocked.shieldGiven.tip": "An admin gave {name} a shield: nobody can fire at them. {time} left.",
+  "wait.m": "{m} min"
 }
