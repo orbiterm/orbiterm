@@ -4814,10 +4814,13 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // The documents of the shared notes, read from the app before the notes are bound (a note is bound at once, and is not
   // made again from its blocks: that would give it new places the others don't have).
   async function prefetchY(list) {
+    const shared = list.filter((n) => n && n.shared && NS.validId(n.id));
+    // Local notes alone don't wait for the app's sync answer to show.
+    if (!shared.length) return;
     await capsReady;
     if (!canShare) return;
     await Promise.all(
-      list.filter((n) => n && n.shared && NS.validId(n.id)).map((n) =>
+      shared.map((n) =>
         askApp('loadY', { id: n.id }).then((r) => {
           if (r && typeof r.b64 === 'string') ydocs.set(n.id, NS.unb64(r.b64));
           ydocFresh.add(n.id);
