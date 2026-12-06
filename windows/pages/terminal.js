@@ -670,30 +670,6 @@
     }
     atl.send('term:screen', { rid, text: rows.map((r) => r.replace(/\s+$/, '')).join('\n').slice(-60000) });
   });
-  // The screen with its cells, for the web remote control's live terminal (remotecontrol.js, remotescreen.js): the rows the
-  // program draws (the bottom of the buffer, wherever the view is scrolled), each [wrapped, cells], a cell [text, width,
-  // fg, bg, style bits] (colours: -1 the default, 0-255 the palette, 0x1000000 + RGB), and the cursor on them. Only read:
-  // main.js masks and draws it.
-  atl.on('term:cells', (rid) => {
-    const b = term.buffer.active;
-    const lines = [];
-    const cell = b.getNullCell();
-    const color = (dflt, pal, rgb, v) => (dflt ? -1 : pal ? v : rgb ? 0x1000000 + v : -1);
-    for (let y = b.baseY; y < b.baseY + term.rows; y++) {
-      const line = b.getLine(y);
-      if (!line) break;
-      const cells = [];
-      for (let x = 0; x < term.cols; x++) {
-        if (!line.getCell(x, cell)) break;
-        const style = (cell.isBold() ? 1 : 0) | (cell.isDim() ? 2 : 0) | (cell.isItalic() ? 4 : 0) | (cell.isUnderline() ? 8 : 0)
-          | (cell.isInverse() ? 16 : 0) | (cell.isInvisible() ? 32 : 0) | (cell.isStrikethrough() ? 64 : 0);
-        cells.push([cell.getChars(), cell.getWidth(), color(cell.isFgDefault(), cell.isFgPalette(), cell.isFgRGB(), cell.getFgColor()),
-          color(cell.isBgDefault(), cell.isBgPalette(), cell.isBgRGB(), cell.getBgColor()), style]);
-      }
-      lines.push([line.isWrapped, cells]);
-    }
-    atl.send('term:cells', { rid, screen: { cols: term.cols, rows: term.rows, cursor: [b.cursorY, b.cursorX], lines } });
-  });
   // Tokens as the Mac's strip writes them: 950, 9.5k, 95k, 1.2M.
   const fmtTok = (n) => {
     n = Math.max(0, Math.trunc(Number(n) || 0));

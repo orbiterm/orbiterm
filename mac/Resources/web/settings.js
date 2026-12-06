@@ -207,19 +207,6 @@ window.Settings = (() => {
           `<p class="st-note">${T('settings.na.note1')}</p>` +
           `<p class="st-note">${withLinks('settings.na.note2', { link: naiOpen })}</p>`
         : '') +
-      // Remote control from the web (RemoteControl.swift): off until turned on here; its link, browsers and hidden
-      // sessions are painted by paintRemote from window.__remote.
-      (remoteHandler()
-        ? group(T('settings.g.remote'),
-            row(T('settings.rc'), { cls: 'rc-note', text: '…' }, sw('rc-on', t('settings.rc.tip'), false)) +
-            '<div class="rc-more" hidden>' +
-              row(T('settings.rc.pair'), { cls: 'rc-how', text: T('settings.rc.howQr') }, `<span class="st-two"><button type="button" class="st-btn rc-copy">${T('settings.page.copy')}</button><button type="button" class="st-btn rc-new">${T('settings.rc.new')}</button></span>`, 'st-sub') +
-              `<div class="hk-row st-row st-sub rc-qr"><img alt="${T('settings.rc.qrAlt', { machine: MACHINE })}" width="160" height="160"></div>` +
-              '<div class="rc-browsers"></div>' +
-              '<div class="rc-sessions"></div>' +
-            '</div>') +
-          `<p class="st-note">${T('settings.rc.note', { machine: MACHINE })}</p>`
-        : '') +
       (dc
         ? group(T('settings.g.discord'),
             row(T('settings.dc'), { cls: 'dc-note', text: '…' }, sw('dc-on', t('settings.dc.tip'), false)) +
@@ -357,43 +344,6 @@ window.Settings = (() => {
     return r;
   }
   window.addEventListener('mcpchange', paintMcp);
-
-  // Remote control from the web: what the app says (window.__remote, pushed on every change) and the buttons that ask it.
-  const remoteHandler = () => window.webkit?.messageHandlers?.remote;
-  const ago = (ms) => I18N.fmtRelative(new Date(ms));
-  function paintRemote() {
-    const box = page && page.querySelector('.rc-more');
-    if (!box) return;
-    const s = window.__remote;
-    const on = !!s?.on;
-    const b = page.querySelector('.hk-sw.rc-on');
-    b.classList.toggle('on', on);
-    b.setAttribute('aria-checked', String(on));
-    b.disabled = !s;
-    page.querySelector('.rc-note').textContent = !on ? t('settings.rc.off')
-      : !s.signedIn ? t('settings.rc.pickName') : s.hosting ? t('settings.rc.hosting', { machine: MACHINE }) : t('settings.rc.connecting');
-    box.hidden = !on;
-    if (!on) return;
-    const img = page.querySelector('.rc-qr img');
-    img.hidden = !s.qr;
-    // No QR code (the Windows app makes none): the link alone, opened in the browser to pair.
-    page.querySelector('.rc-qr').hidden = !s.qr;
-    page.querySelector('.rc-how').textContent = s.qr ? t('settings.rc.howQr') : t('settings.rc.howNoQr');
-    if (s.qr && img.getAttribute('src') !== s.qr) img.src = s.qr;
-    page.querySelector('.rc-copy').disabled = page.querySelector('.rc-new').disabled = !s.link;
-    page.querySelector('.rc-browsers').innerHTML = (s.browsers || []).map((x) =>
-      row(esc(x.name), esc(`${x.live ? t('settings.rc.liveNow') : t('settings.rc.lastSeen', { when: ago(x.seen) })} \u00b7 ${t('settings.rc.paired', { when: ago(x.added) })}`),
-        `<button type="button" class="st-btn rc-forget" data-id="${esc(x.id)}">${esc(t('settings.rc.forget'))}</button>`, 'st-sub')).join('');
-    page.querySelector('.rc-sessions').innerHTML = (s.sessions || []).map((x) =>
-      row(esc(x.title || x.name), `${esc(x.name)} \u00b7 ${esc(t('settings.rc.hide'))}`,
-        sw(`rc-hide${x.hidden ? ' on' : ''}`, t('settings.rc.hideTip'), !!x.hidden, ` data-sid="${esc(x.id)}"`), 'st-sub')).join('');
-  }
-  async function remoteAsk(msg) {
-    const r = await remoteHandler()?.postMessage(msg).catch(() => null);
-    if (r) window.__remote = r;
-    paintRemote();
-  }
-  window.addEventListener('remotechange', paintRemote);
 
   function paintSound() {
     const b = page && page.querySelector('.st-sound');
@@ -551,17 +501,6 @@ window.Settings = (() => {
     const mcpE = page.querySelector('.mcp-ext');
     if (mcpE) mcpE.onclick = () => mcpAsk({ type: 'connect', target: 'extension' });
     mcpAsk({ type: 'state' });
-    const rc = page.querySelector('.rc-more')?.closest('.st-group');
-    if (rc) rc.onclick = (e) => {
-      const b = e.target.closest('button');
-      if (!b || b.disabled) return;
-      if (b.classList.contains('rc-on')) remoteAsk({ type: 'enable', on: b.getAttribute('aria-checked') !== 'true' });
-      else if (b.classList.contains('rc-copy')) remoteAsk({ type: 'copy' }).then(() => { b.textContent = t('common.copied'); setTimeout(() => (b.textContent = t('settings.page.copy')), 1500); });
-      else if (b.classList.contains('rc-new')) remoteAsk({ type: 'newLink' });
-      else if (b.classList.contains('rc-forget')) remoteAsk({ type: 'forget', id: b.dataset.id });
-      else if (b.classList.contains('rc-hide')) remoteAsk({ type: 'hide', sid: b.dataset.sid, on: b.getAttribute('aria-checked') !== 'true' });
-    };
-    if (rc) remoteAsk({ type: 'state' });
     show(current);
     paintSound();
     paintTheme();

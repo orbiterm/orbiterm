@@ -295,7 +295,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             pushPower(force: true)
             pushDiscord()
             pushMcp()
-            pushRemote()
             pushCloud()
             // The socket stays open through a reload, so the `hello` it sent at connect is replayed: the modules that load their
             // data on it (attack, community, notes, social) refresh.
@@ -772,7 +771,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         WaitNotifier.shared.update(live)
         McpHub.shared.update(live)
-        RemoteControl.shared.update(list)
         DiscordPresence.shared.update(list)
         // Only what the chats list uses of a session (its state, its host, its conversation, its folder, its title): the rest
         // (context, cost, tools…) changes many times a second while it works, and each change would rebuild the list's
@@ -1041,7 +1039,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Settings · DISCORD shows its switches and whether Discord answers (DiscordPresence).
     /// Settings › Claude: what the page shows of the local MCP server (Mcp.swift).
     func pushMcp() { radar.push("mcp", McpHub.shared.json) }
-    func pushRemote() { radar.push("remote", RemoteControl.shared.json) }
 
     /// The text of a session's terminal (the end of its scrollback and screen), for Claude's read_session; nil when no window shows it.
     /// `noDim`: only the rows on screen, a dim cell as a space: what is typed, without the grey hint an AI draws in its input

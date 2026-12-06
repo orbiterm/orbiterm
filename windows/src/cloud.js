@@ -777,19 +777,6 @@ function createCloud(opts = {}) {
     return { error: typeof d.error === 'string' ? d.error : 'offline' };
   }
 
-  // The web remote control's host socket (remotecontrol.js, the Mac's RemoteControl.open): a one-use ticket and the
-  // address to open it at, with this PC's device id (the browser asks for a ticket to this PC by it): { url, device }, or
-  // null when the API can't give one. The staging API's gate takes the `ak` proof in the address, as the live line does.
-  async function remoteTicket() {
-    const d = await social('POST', 'v1/remote/ticket', {}, true);
-    if (!d || typeof d.ticket !== 'string' || !d.ticket) return null;
-    const u = new URL('v1/remote/host', base);
-    u.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
-    u.searchParams.set('ticket', d.ticket);
-    if (accessKey) u.searchParams.set('ak', crypto.createHmac('sha256', accessKey).update(d.ticket).digest('hex'));
-    return { url: u.href, device: typeof d.device === 'string' ? d.device : null };
-  }
-
   // A signed GET of a shared note's file, streamed by the API: { data, headers } (names in lower case), or { error, headers }
   // with the API's code ("offline", "signed_out", "http_<status>"). Two minutes at most.
   async function fileData(p) {
@@ -1207,7 +1194,7 @@ function createCloud(opts = {}) {
   };
 
   // `social`: the pages' calls (the allow-list above), for a note window's page, which has no `cloud` handler (notewindow.js).
-  return { start, stop, kick, json, lastHello: () => lastHello, handle, api, social: (method, p, body) => (allowed(String(p)) ? social(String(method || 'GET'), String(p), body) : { error: 'bad_path' }), appCall, notesTicket, remoteTicket, fileData };
+  return { start, stop, kick, json, lastHello: () => lastHello, handle, api, social: (method, p, body) => (allowed(String(p)) ? social(String(method || 'GET'), String(p), body) : { error: 'bad_path' }), appCall, notesTicket, fileData };
 }
 
 module.exports = { createCloud };

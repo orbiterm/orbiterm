@@ -23,7 +23,6 @@ const path = require('path');
 const { performance } = require('perf_hooks');
 const { redactMore, wrap, envelopeNote, clip } = require('./mcpshared');
 const { createCodexHooks } = require('./codexhooks');
-const approvalPrompt = require('./approvalprompt');
 
 const MODES = ['off', 'watch', 'write'];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -243,13 +242,6 @@ function screenSaysBypass(screen) {
 
 /** A screen's last line that isn't blank. */
 const lastLine = (screen) => String(screen || '').split('\n').filter((l) => l.trim()).pop() || '';
-/**
- * What the bypass check reads with a menu on the screen: the screen above it, and the screen's last line (Antigravity's
- * footer names its mode there, under its menu too); never the menu's options, whose words aren't the session's mode.
- */
-const modeText = (p, screen) => `${p.above}\n${lastLine(screen)}`;
-// The tools whose approvals the web may answer (their keys checked by hand: approvalprompt.js); not Cursor.
-const ANSWERABLE = new Set(['claude', 'codex', 'agy', 'gemini']);
 
 // ---------- the AI's last reply (their own records: the Mac's LastReply and McpReply) ----------
 /** The last `max` bytes of a file, from the first whole line in them; null when it can't be read. */
@@ -389,8 +381,6 @@ function createMcp(deps) {
   const { settings, engine, terminals, which, source } = deps;
   const tag = /^[a-z]?$/.test(deps.tag || '') ? deps.tag || '' : 's';
   let notesAccess = typeof deps.notesAccess === 'function' ? deps.notesAccess : () => false;
-  // The web remote control (remotecontrol.js) reads the processes in front of a session too, through the same server.
-  let remoteAccess = () => false;
   // One pipe, token and list per build (the Mac's McpPaths.tag: atl, atls, atld), and per user (the pipe's name has its SID).
   const KEY = `atl${tag}`;
   // The token, the tools list and the audit log: in the app's own data folder, the same for every build and profile,
@@ -828,52 +818,6 @@ function createMcp(deps) {
     if (!f.front) return { why: "The AI isn't running in front of this session (only a shell is). Nothing was typed." };
     if (!f.ai) return { why: "The AI isn't running in front of this session (something else is). Nothing was typed." };
     return { list, shellId, f, why: null };
-  }
-
-  // ----- approvals answered from the web (remotecontrol.js; the Mac's McpTools.approvalOffer and answerFromWeb) -----
-
-  /**
-   * The approval a waiting session shows, when the web may answer it: Claude Code, Codex, Antigravity or Gemini CLI (the
-   * tools whose keys were checked by hand: approvalprompt.js; not Cursor), the AI in front of its own session, its
-   * permissions not bypassed. With the session's statusSince, which an answer must still find: { prompt, since }, or null.
-   */
-  async function approvalOffer(sid) {
-    const t = find(sid);
-    if (!t || t.brief.status !== 'waiting' || !ANSWERABLE.has(t.kind)) return null;
-    const screen = await screenText(t.screen);
-    const p = screen == null ? null : approvalPrompt.parse(screen, t.kind);
-    if (!p) return null;
-    const a = await aiFront(t);
-    if (a.why || (await bypassing(a.list, a.shellId, a.f, t, modeText(p, screen)))) return null;
-    return { prompt: p, since: t.brief.statusSince };
-  }
-
-  /**
-   * An answer from the web: `option`'s key into session `sid`, only when everything still holds that held when the offer
-   * was made: the session waits since the same moment, the same menu is on its screen with that option in it, the AI is
-   * in front, its permissions aren't bypassed. Null when the key went in and the menu went away; otherwise why not
-   * (nothing was pressed, unless it says so).
-   */
-  async function answerFromWeb(sid, since, fingerprint, option) {
-    const t = find(sid);
-    if (!t) return 'That session is gone. Nothing was pressed.';
-    if (!ANSWERABLE.has(t.kind) || t.brief.status !== 'waiting' || t.brief.statusSince !== since) return "The session isn't waiting for that approval any more. Nothing was pressed.";
-    const a = await aiFront(t);
-    if (a.why) return a.why.replace('typed', 'pressed');
-    const screen = await screenText(t.screen);
-    const p = screen == null ? null : approvalPrompt.parse(screen, t.kind);
-    if (!p || p.fingerprint !== fingerprint || !p.options.some((o) => o.n === option.n && o.key === option.key && o.label === option.label)) {
-      return 'The approval on the screen changed. Nothing was pressed.';
-    }
-    const why = await bypassing(a.list, a.shellId, a.f, t, modeText(p, screen));
-    if (why) return `This session may run with permissions bypassed (${why}). Nothing was pressed.`;
-    if (!stuff(t.screen, option.key)) return "Couldn't press the key. Nothing was pressed.";
-    for (let i = 0; i < 8; i++) {
-      await sleep(250);
-      const now = await screenText(t.screen);
-      if ((now == null ? null : approvalPrompt.parse(now, t.kind))?.fingerprint !== fingerprint) return null;
-    }
-    return `Pressed ${option.label}, but the menu still shows.`;
   }
 
   /**
@@ -1353,7 +1297,7 @@ function createMcp(deps) {
 
   // ---------- on or off, the tray, the page (the Mac's McpHub) ----------
   let wantedChain = Promise.resolve();
-  /** The pipe is open while the Claude access, the notes' tools or the web remote control is on (the last two offer no session tools through it: remotecontrol.js only reads processes), and closed the moment all are off. */
+  /** The pipe is open while either the Claude access or the notes' tools are on, and closed the moment both are off. */
   function refresh() {
     wantedChain = wantedChain.then(refreshNow, refreshNow);
     return wantedChain;
@@ -1363,7 +1307,7 @@ function createMcp(deps) {
     if (quitting || !started) return;
     let notes = false;
     try {
-      notes = notesAccess() === true || remoteAccess() === true;
+      notes = notesAccess() === true;
     } catch {}
     if (mode !== 'off' || notes) {
       if (server) return;
@@ -1683,16 +1627,8 @@ function createMcp(deps) {
     serverName,
     refresh,
     askFromApp,
-    approvalOffer,
-    answerFromWeb,
     /** A terminal's screen as text (its tab id), or null: the engine reads Gemini CLI's approvals from it. */
     screenText,
-    /** The terminal (its tab id) of an AI session this app runs, or null (remotecontrol.js's live terminal). */
-    tabOf: (sid) => find(sid)?.screen || null,
-    /** remotecontrol.js's switch: while it says so, the server that reads the processes stays up (as for the notes). */
-    setRemoteAccess(fn) {
-      if (typeof fn === 'function') remoteAccess = fn;
-    },
     mode: () => mode,
     update,
     handle,

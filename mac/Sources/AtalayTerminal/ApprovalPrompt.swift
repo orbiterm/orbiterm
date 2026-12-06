@@ -1,10 +1,9 @@
 import CryptoKit
 import Foundation
 
-/// An approval menu at the bottom of an AI session's screen (Claude Code's, Codex's, Antigravity's or Gemini CLI's), read for the web remote control
-/// (RemoteControl.swift): what it asks, the options a browser may pick, and the key each one takes. Only a menu in the
-/// exact form checked by hand is read; anything else (another tool, another layout) is nil, and then the browser gets no
-/// buttons. An option too long for the terminal wraps onto lines indented under its label: they're read as its rest.
+/// An approval menu at the bottom of an AI session's screen (Claude Code's, Codex's, Antigravity's or Gemini CLI's), read for what it asks (a Gemini CLI's
+/// question marks its session as waiting; the web remote control that once offered Yes and No is gone). Only a menu in the
+/// exact form checked by hand is read; anything else (another tool, another layout) is nil. An option too long for the terminal wraps onto lines indented under its label: they're read as its rest.
 ///
 /// Checked by hand on 2026-12-05, in a real pty with SwiftTerm's terminal (as the app's chat views), screens in
 /// tests/approval/fixtures:

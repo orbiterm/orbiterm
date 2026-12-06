@@ -1,11 +1,10 @@
 'use strict';
-// An approval menu at the bottom of an AI session's screen (Claude Code's, Codex's, Antigravity's or Gemini CLI's), read for the web remote control
-// (remotecontrol.js): what it asks, the options a browser may pick, and the key each one takes. The Mac's
+// An approval menu at the bottom of an AI session's screen (Claude Code's, Codex's, Antigravity's or Gemini CLI's), read for what it asks (a Gemini CLI's
+// question marks its session as waiting; the web remote control that once offered Yes and No is gone). The Mac's
 // ApprovalPrompt.swift, line for line: the same screens give the same menu, the same options and the same fingerprint
 // (tests/approvalprompt.selfcheck.js reads the Mac's fixtures, mac/tests/approval/fixtures).
 //
-// Only a menu in the exact form checked by hand is read; anything else (another tool, another layout) is null, and then
-// the browser gets no buttons. An option too long for the terminal wraps onto lines indented under its label: they're
+// Only a menu in the exact form checked by hand is read; anything else (another tool, another layout) is null. An option too long for the terminal wraps onto lines indented under its label: they're
 // read as its rest. Only Yes and No are ever offered, never an option that keeps a permission ("always allow", "don't ask
 // again"), switches a mode ("auto mode", "accept edits") or that a later version adds: a list of what's allowed, not of
 // what isn't.

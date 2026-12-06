@@ -673,49 +673,6 @@ extension McpTools {
         return isAI ? (front, nil) : (nil, "The AI isn't running in front of this session (something else is). Nothing was typed.")
     }
 
-    // MARK: approvals answered from the web (RemoteControl.swift)
-
-    /// The approval a waiting session shows, when the web may answer it: Claude Code, Codex, Antigravity or Gemini CLI (the
-    /// tools whose keys were checked by hand: ApprovalPrompt; not Cursor), the AI in front of its own session, its
-    /// permissions not bypassed. With the session's statusSince, which an answer must still find. On the main thread
-    /// (offers are made there).
-    @MainActor static func approvalOffer(_ sid: String) -> (prompt: ApprovalPrompt, since: Double)? {
-        guard let t = targets().first(where: { $0.brief.id == sid }), t.brief.status == "waiting", answerable.contains(t.kind),
-              let screen = MainWindowController.shared?.terminalText(session: t.screen),
-              let p = ApprovalPrompt.parse(screen, kind: t.kind),
-              let front = aiFront(t).front, bypassing(front, t, screen: modeText(p, screen)) == nil
-        else { return nil }
-        return (p, t.brief.statusSince)
-    }
-
-    private static let answerable: Set<String> = ["claude", "codex", "agy", "gemini"]
-
-    /// What the bypass check reads with a menu on the screen: the screen above it, and the screen's last line (Antigravity's
-    /// footer names its mode there, under its menu too); never the menu's options, whose words aren't the session's mode.
-    private static func modeText(_ p: ApprovalPrompt, _ screen: String) -> String {
-        p.above + "\n" + (screen.components(separatedBy: "\n").last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ?? "")
-    }
-
-    /// An answer from the web: `option`'s key into session `sid`, only when everything still holds that held when the
-    /// offer was made: the session waits since the same moment, the same menu is on its screen with that option in it,
-    /// the AI is in front, its permissions aren't bypassed. Nil when the key went in and the menu went away; otherwise why
-    /// not (nothing was pressed, unless it says so). Not on the main thread (it reads the screen there, and waits).
-    static func answerFromWeb(_ sid: String, since: Double, fingerprint: String, option: ApprovalPrompt.Option) -> String? {
-        guard let t = targets().first(where: { $0.brief.id == sid }) else { return "That session is gone. Nothing was pressed." }
-        guard answerable.contains(t.kind), t.brief.status == "waiting", t.brief.statusSince == since else { return "The session isn't waiting for that approval any more. Nothing was pressed." }
-        let ai = aiFront(t)
-        guard let front = ai.front else { return ai.why?.replacingOccurrences(of: "typed", with: "pressed") }
-        guard let screen = screenText(t), let p = ApprovalPrompt.parse(screen, kind: t.kind), p.fingerprint == fingerprint, p.options.contains(option)
-        else { return "The approval on the screen changed. Nothing was pressed." }
-        if let why = bypassing(front, t, screen: modeText(p, screen)) { return "This session may run with permissions bypassed (\(why)). Nothing was pressed." }
-        guard stuff(t.screen, option.key) else { return "Couldn't press the key. Nothing was pressed." }
-        for _ in 0 ..< 8 {
-            Thread.sleep(forTimeInterval: 0.25)
-            if screenText(t).flatMap({ ApprovalPrompt.parse($0, kind: t.kind) })?.fingerprint != fingerprint { return nil }
-        }
-        return "Pressed \(option.label), but the menu still shows."
-    }
-
     /// Whether the AI (or what it launched from) runs with its permission checks off, or might: the reason, nil when it surely doesn't.
     private static func bypassing(_ pid: Int32, _ t: Target, screen: String) -> String? {
         var all: [Int32] = [pid]

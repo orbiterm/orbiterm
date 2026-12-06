@@ -125,7 +125,6 @@ final class RadarView: NSObject, WKScriptMessageHandler, WKNavigationDelegate, W
         ucc.add(WeakMessageHandler(self), name: "radar")
         ucc.addScriptMessageHandler(CloudBridge(), contentWorld: .page, name: "cloud")
         ucc.addScriptMessageHandler(McpPageBridge(), contentWorld: .page, name: "mcp")
-        ucc.addScriptMessageHandler(RemotePageBridge(), contentWorld: .page, name: "remote")
         ucc.addScriptMessageHandler(ThemeBridge(), contentWorld: .page, name: "theme")
         ucc.addScriptMessageHandler(KeysBridge(), contentWorld: .page, name: "keys")
         ucc.addScriptMessageHandler(SaversBridge(), contentWorld: .page, name: "savers")

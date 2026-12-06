@@ -13,10 +13,9 @@ const full = !boot.mascot;
 const handlers = {};
 // `mcp`: Settings > Claude, the local MCP server (mcp.js); `notesai`: Settings > Privacy > AI tools and my notes
 // (notesai.js); `keys`: Settings › Shortcuts (shortcuts.js); `claudeAccounts`: Settings › Claude's accounts and the top bar's
-// limits popover (claudeaccounts.js); `remote`: Settings › Privacy's remote control from the web (remotecontrol.js).
-// main.js answers them for the dashboard's page only.
+// limits popover (claudeaccounts.js). main.js answers them for the dashboard's page only.
 for (const name of full
-  ? ['radar', 'cloud', 'git', 'theme', 'overlay', 'messages', 'savers', 'chats', 'archive', 'trash', 'spend', 'files', 'notes', 'noteWindow', 'feed', 'mcp', 'notesai', 'keys', 'claudeAccounts', 'remote']
+  ? ['radar', 'cloud', 'git', 'theme', 'overlay', 'messages', 'savers', 'chats', 'archive', 'trash', 'spend', 'files', 'notes', 'noteWindow', 'feed', 'mcp', 'notesai', 'keys', 'claudeAccounts']
   : ['mascot']) {
   handlers[name] = { postMessage: (body) => ipcRenderer.invoke('atl:post', name, body) };
 }
