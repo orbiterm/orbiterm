@@ -62,6 +62,7 @@ window.Cloud = (() => {
   let shownNameError = null;
   let waitFor = null; // { test, then, until }: runs once a state shows the name just sent
   let feedbackDraft = ''; // the feedback window's text, kept until it's sent
+  let feedbackFiles = []; // and its photos and videos, { ref, name, size, mime, kind } (the app keeps the files, by ref)
   // Restrictions (the API's sanctions.ts): v1/me/sanctions, asked once signed in, every 15 minutes, when the heartbeat's
   // `suspended` changes and after an appeal. { id, scope: social | feedback | full, state: active | lifted, notice, ends_at,
   // appeal, appeals_left }; 'lifted' ones are those an accepted appeal lifted lately.
@@ -849,6 +850,16 @@ window.Cloud = (() => {
   // Goes straight to the developer with who sent it and when, no e-mail; ⌘↩ sends, esc goes back to the menu. Up to
   // 4000 characters (the API and the database hold the same limit); the count shows once it's close.
   const FEEDBACK_MAX = 4000;
+  // Photos and videos go with it: the app's picker, the app checks each file (type, first bytes, 10 MB a photo, 50 MB a video,
+  // 4 files with 1 video at most) and does the upload; the page only gets what each file is, under a ref.
+  const askApp = (type, payload) => window.webkit.messageHandlers.cloud.postMessage(Object.assign({ type }, payload)).catch(() => ({ error: 'offline' }));
+  const fbkSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+  // A file that can't go, or the API's refusal, in words that name the limit.
+  const fbkErr = (e) => {
+    const key = { too_big: e.kind === 'video' ? 'videoBig' : 'imageBig', bad_type: 'badType', empty: 'badType', too_many_files: 'tooMany', day_limit: 'dayLimit', read: 'read' }[e.error];
+    const msg = key ? t(`cloud.feedback.err.${key}`) : errorText(e.error, e.until);
+    return e.name ? `${msg} · ${e.name}` : msg;
+  };
   // Feedback (the activity bar's foot): a window of its own that sends straight to the developer.
   function openFeedback() {
     if (modal) return;
@@ -861,11 +872,43 @@ window.Cloud = (() => {
         <div class="pk-title"><span class="lights"><i class="l-close" title="${esc(t('common.close'))}"></i><i class="l-min"></i><i class="l-max"></i></span>${BUBBLE}<b>${esc(t('cloud.feedback.title'))}</b></div>
         <div class="hk-body">
           <label class="hk-field fbk-field"><textarea class="fbk-in" maxlength="${FEEDBACK_MAX}" placeholder="${esc(t('cloud.feedback.placeholder'))}"></textarea></label>
+          <div class="fbk-att"><button type="button" class="fbk-add">${esc(t('cloud.feedback.attach'))}</button><span class="fbk-chips"></span></div>
+          <div class="fbk-warn" role="alert" hidden></div>
         </div>
         <div class="pk-foot"><span class="pk-sel hk-status fbk-status"></span><button class="pk-ok fbk-send" title="${MOD}↩" disabled>${esc(t('cloud.feedback.send'))}</button></div>
       </div>`;
     const $ = (sel) => root.querySelector(sel);
     const box = $('.fbk-in'), send = $('.fbk-send'), status = $('.fbk-status');
+    const add = $('.fbk-add'), chips = $('.fbk-chips'), warn = $('.fbk-warn');
+    let busy = false;
+    const warnWith = (lines) => {
+      warn.hidden = !lines.length;
+      warn.textContent = [...new Set(lines)].join('\n');
+    };
+    const paintFiles = () => {
+      chips.innerHTML = feedbackFiles
+        .map((f) => `<span class="fbk-chip ${f.kind}" title="${esc(f.name)}"><b>${esc(f.name)}</b><i>${fbkSize(f.size)}</i><button type="button" class="fbk-x" data-ref="${esc(f.ref)}" title="${esc(t('cloud.feedback.remove'))}" aria-label="${esc(t('cloud.feedback.remove'))} ${esc(f.name)}">×</button></span>`)
+        .join('');
+      add.disabled = busy || feedbackFiles.length >= 4;
+      chips.querySelectorAll('.fbk-x').forEach((b) => (b.disabled = busy));
+    };
+    add.onclick = async () => {
+      if (busy) return;
+      const r = await askApp('fbkPick', { have: feedbackFiles.map((f) => f.ref) });
+      if (modal !== 'feedback' || !r || r.error) return r && r.error && warnWith([fbkErr(r)]);
+      if (Array.isArray(r.files)) feedbackFiles = feedbackFiles.concat(r.files);
+      warnWith((r.errors || []).map(fbkErr));
+      paintFiles();
+    };
+    chips.onclick = (e) => {
+      const x = e.target.closest('.fbk-x');
+      if (!x || busy) return;
+      feedbackFiles = feedbackFiles.filter((f) => f.ref !== x.dataset.ref);
+      askApp('fbkDrop', { refs: [x.dataset.ref] });
+      warnWith([]);
+      paintFiles();
+    };
+    paintFiles();
     const say = (cls, msg) => {
       status.className = `pk-sel hk-status fbk-status ${cls}`;
       status.textContent = msg;
@@ -885,16 +928,23 @@ window.Cloud = (() => {
       const text = box.value.trim();
       if (!text || send.disabled) return;
       send.disabled = true;
-      say('wait', t('cloud.feedback.sending'));
-      const r = await Social.feedback(text);
-      if (r.error) {
+      busy = true;
+      paintFiles();
+      const files = feedbackFiles.length;
+      say('wait', t(files ? 'cloud.feedback.uploading' : 'cloud.feedback.sending'));
+      // Text only goes as it always did; with files the app sends the feedback, uploads each file and finishes it.
+      const r = files ? await askApp('fbkSend', { body: text, refs: feedbackFiles.map((f) => f.ref) }) : await Social.feedback(text);
+      busy = false;
+      paintFiles();
+      if (!r || r.error) {
         send.disabled = false;
-        if (r.error === 'feedback_banned') loadSanctions();
-        return say('bad', errorText(r.error, r.until));
+        if (r && r.error === 'feedback_banned') loadSanctions();
+        return say('bad', r ? (files ? fbkErr(r) : errorText(r.error, r.until)) : errorText());
       }
       feedbackDraft = '';
+      feedbackFiles = [];
       close();
-      toast(t('cloud.feedback.sent'));
+      toast(t(r.failed ? 'cloud.feedback.sentSome' : 'cloud.feedback.sent'));
     };
     send.onclick = submit;
     box.addEventListener('keydown', (e) => {

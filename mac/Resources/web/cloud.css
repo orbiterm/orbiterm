@@ -493,6 +493,19 @@
 .fbk-field textarea::placeholder { color: var(--dim2); }
 .fbk .pk-foot .fbk-status { min-height: 0; color: var(--dim); }
 .fbk .pk-foot .fbk-status.full { color: var(--amber); }
+.fbk-att { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.fbk-add { height: 24px; padding: 0 10px; border: 1px dashed var(--dim2); border-radius: 6px; background: transparent; color: var(--dim); font: 12px/1 var(--font); cursor: pointer; }
+.fbk-add:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.fbk-add:disabled { opacity: 0.4; cursor: default; }
+.fbk-chips { display: contents; }
+.fbk-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 24px; padding: 0 4px 0 8px; border: 1px solid var(--dim2); border-radius: 6px; color: var(--hi); font: 12px/1 var(--font); }
+.fbk-chip b { overflow: hidden; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.fbk-chip i { flex: none; color: var(--dim); font-style: normal; }
+.fbk-chip.video { border-color: rgba(var(--glow), 0.5); }
+.fbk-x { flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--dim); font: 14px/1 var(--font); cursor: pointer; }
+.fbk-x:hover:not(:disabled) { background: rgba(var(--red-rgb), 0.15); color: var(--red); }
+.fbk-warn { margin-top: 8px; color: var(--amber); font: 12px/1.4 var(--font); white-space: pre-line; }
+.fbk-warn[hidden] { display: none; }
 
 /* -- restrictions: the chip after your name (red suspended, amber restricted, green an accepted appeal) and its window -- */
 #top .sx-chip { flex: none; height: 1.375rem; padding: 0 0.625rem; border: 1px solid rgba(var(--amber-rgb), 0.7); border-radius: 999px; background: rgba(var(--amber-rgb), 0.12); color: var(--amber); font: 600 0.75rem/1 var(--font-sans); letter-spacing: 0.02em; cursor: pointer; -webkit-app-region: no-drag; animation: id-in 200ms ease-out; }

@@ -127,6 +127,7 @@ const { createCursorHooks } = require('./cursorhooks');
 const { createMcp } = require('./mcp');
 const { createNotesStore } = require('./notesstore');
 const { createAttachments } = require('./attachments');
+const { createFeedbackFiles } = require('./feedbackfiles');
 const { createNotesSync } = require('./notessync');
 const notesProjects = require('./notesprojects');
 const { createStreamer } = require('./streamer');
@@ -688,6 +689,9 @@ const notesSync = createNotesSync({
     parent: (wc) => (wc && !wc.isDestroyed() ? BrowserWindow.fromWebContents(wc) || dash : dash),
   }),
 });
+// Photos and videos sent with feedback (feedbackfiles.js; the Mac's FeedbackFiles.swift): picked, checked and uploaded here, the
+// dashboard's feedback window only sees what each file is.
+const feedbackFiles = createFeedbackFiles({ cloud, fetch: (url, init) => net.fetch(url, init), dialog, parent: () => dash });
 // The folder each of the app's terminals is in: the AI's own when one runs there (the engine reads it from its records), else
 // the folder the terminal opened in (Windows doesn't tell another process's current folder, the Mac's Proc.cwd). For the
 // notes' projects (notesprojects.js): the board's "move to project" and the AI tools' project filter.
@@ -5700,6 +5704,10 @@ ipcMain.handle('atl:post', async (e, name, body) => {
         if (shareCard.handles(body.type)) {
           if (e.sender !== pageOf(dashView)) throw new Error('not this page');
           return await shareCard.handle(body);
+        }
+        if (feedbackFiles.handles(body.type)) {
+          if (e.sender !== pageOf(dashView)) throw new Error('not this page');
+          return await feedbackFiles.handle(body, e.sender);
         }
         if (body.type === 'terminalFont') return await terminalFont(body.size, body.family);
         if (body.type === 'terminalFonts') return { families: await termFont.families() };

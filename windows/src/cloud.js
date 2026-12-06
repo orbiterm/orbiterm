@@ -51,6 +51,9 @@ const APP_CALLS = [
   ['POST', new RegExp(`^v1/notes/${ID}/ticket$`)],
   ['POST', new RegExp(`^v1/attachments/${ID}/(?:done|restore)$`)],
   ['DELETE', new RegExp(`^v1/attachments/${ID}$`)],
+  // Feedback with photos or videos (feedbackfiles.js): the feedback with its files' list, then each file's done.
+  ['POST', /^v1\/feedback$/],
+  ['POST', new RegExp(`^v1/feedback/files/${ID}/done$`)],
 ];
 const FILE_PATH = new RegExp(`^v1/attachments/${ID}/file$`);
 // A note's file is 20 MB at most (attachments.js): a download that says it's bigger isn't read.
@@ -733,6 +736,9 @@ function createCloud(opts = {}) {
       const failure = { error: json && typeof json.error === 'string' ? json.error : `http_${r.status}` };
       // A timed ban (403 feedback_banned) says until when; the page words it.
       if (json && typeof json.until === 'string') failure.until = json.until;
+      // A file too big for its kind (413 too_big) says which kind and its limit; the feedback window words it.
+      if (json && typeof json.kind === 'string') failure.kind = json.kind;
+      if (json && typeof json.limit === 'number') failure.limit = json.limit;
       return failure;
     } catch {
       return { error: 'offline' };
