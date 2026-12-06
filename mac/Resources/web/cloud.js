@@ -1590,7 +1590,7 @@ window.Cloud = (() => {
     const friendRow = (f, i) => {
       const x = f.xp;
       const r = Xp.rank(x ? x.level : 1);
-      const line = f.last ? `${f.last.mine ? esc(t('cloud.friends.you')) : ''}${esc(Social.preview(f.last))}` : `${esc(Social.presenceLabel(f.presence, f.afk))}${x ? ` · ${esc(t('cloud.id.lv', { level: x.level }))} · ${esc(r.name)}` : ''}`;
+      const line = f.last ? `${f.last.mine ? esc(t('cloud.friends.you')) : ''}${esc(Social.preview(f.last))}` : `${esc(Social.PRESENCE[f.presence].label)}${x ? ` · ${esc(t('cloud.id.lv', { level: x.level }))} · ${esc(r.name)}` : ''}`;
       // Who fired at me (messages.js, attack.js): whichever is newer, the last message or the last attack between you, as in a
       // chat's own order; theirs counts as unread until you open the chat. Short ages (2m, 3h, 2d).
       // A nudge (messages.js, nudge.ts) the same way: the newest of the three says it.
@@ -1623,7 +1623,7 @@ window.Cloud = (() => {
       const pic = f.avatar ? `<img alt="" src="${esc(f.avatar)}">` : `<b>${esc((f.nick || f.name || '?').trim().charAt(0).toUpperCase())}</b>`;
       const hover = f.nick ? `${f.name}${tag} · ` : '';
       return `<div class="mn-row fr-row${fire.cls}" data-id="${esc(f.id)}"${fire.tip}>` +
-        `${fire.canvas}<span class="fr-av st-${esc(f.presence || 'offline')}" style="--rc:${r.color}">${pic}${Social.dot(f.presence, f.afk)}</span>` +
+        `${fire.canvas}<span class="fr-av st-${esc(f.presence || 'offline')}" style="--rc:${r.color}">${pic}${Social.dot(f.presence)}</span>` +
         `<div class="mn-main" title="${esc(hover)}${esc(t('cloud.friends.clickProfile'))}"><span class="lb-l1">${name}${Social.adminMark(f, 'row')}` +
         `${window.Badges && f.badge ? window.Badges.small(f.badge, 24, f.id) : ''}${fire.mark}</span><small${(ndgNew && nudges) || (atkNew && unseen) || (f.last && f.unread) ? ' class="fr-new"' : ''}>${sub}</small></div>` +
         `${today}${count ? `<i class="cnt hot">${count}</i>` : ''}<span class="fr-btns">${window.Attack?.button ? window.Attack.button(f, 'row') : ''}<button class="mn-btn mn-ic" type="button" data-act="profile" aria-label="${esc(t('cloud.friends.profile'))}" title="${esc(t('cloud.friends.profile'))}">${FR_IC.person}</button>` +

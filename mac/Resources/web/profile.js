@@ -502,8 +502,6 @@ window.Profile = (() => {
     const nick = isFriend ? (prof?.nick ?? f?.nick ?? null) : null;
     // An admin gets a presence on anyone's profile (the API's adminView), invisible shown as invisible.
     const presence = isSelf ? (Social?.state()?.me?.status || 'offline') : (isFriend || prof?.adminView ? (prof?.presence || f?.presence || 'offline') : null);
-    // Away by itself (the API's afk), not picked: "AFK". A friend's only: your own card shows the status you picked.
-    const afk = !isSelf && !!f?.afk;
     const themeId = prof?.theme ?? seed?.theme ?? null;
 
     host.classList.add('pv-body');
@@ -583,7 +581,7 @@ window.Profile = (() => {
     const picHTML = avatar
       ? `<img class="me-pic" alt="" src="${esc(avatar)}">`
       : `<span class="me-pic pp-mono" aria-hidden="true">${esc(name.trim().charAt(0).toUpperCase() || '?')}</span>`;
-    const dotHTML = presence ? Social.dot(presence, afk) : '';
+    const dotHTML = presence ? Social.dot(presence) : '';
     // On the team (the API's `admin: true`, never the name): the root# plate and "Orbiterm team" under the name. The profile's
     // answer decides once it's here; until then the row or friend it was opened from (yours: the social state's `me`).
     const admin = (prof ? prof.admin : isSelf ? Social?.state()?.me?.admin : (seed || f || {}).admin) === true;
@@ -616,7 +614,7 @@ window.Profile = (() => {
       ? `<p class="pp-status"><span class="pp-pres">${esc(Social?.PRESENCE[presence]?.label || presence)}</span>${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}` +
         `<span class="pp-acct">${A?.signedIn ? `${esc(t('profile.signedIn'))}${A.github ? ` · GitHub ${esc(A.github)}` : ''}` : esc(t('profile.notSignedIn'))}</span></p>`
       : isFriend
-        ? `<p class="pp-status">${presence ? `<span class="pp-pres">${Social.dot(presence, afk)} ${esc(Social.presenceLabel(presence, afk))}</span>` : ''}${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}${sinceStr ? `<span class="pp-acct">${esc(t('profile.friendsSince', { date: sinceStr }))}</span>` : ''}</p>`
+        ? `<p class="pp-status">${presence ? `<span class="pp-pres">${esc(Social?.PRESENCE[presence]?.label || presence)}</span>` : ''}${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}${sinceStr ? `<span class="pp-acct">${esc(t('profile.friendsSince', { date: sinceStr }))}</span>` : ''}</p>`
         : '';
 
     const heroHTML =
