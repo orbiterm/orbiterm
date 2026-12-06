@@ -147,6 +147,8 @@ final class EnvModel: ObservableObject {
 
     func forgetFile() {
         textMode = false
+        draft = ""
+        draftBase = ""
         openRel = nil
         lines = []
         dirty = false
@@ -190,7 +192,7 @@ final class EnvModel: ObservableObject {
     }
 
     func typed(_ s: String) {
-        guard s != draft else { return }
+        guard !locked, s != draft else { return }
         draft = s
         dirty = true
         if notice == .saved { notice = nil }
@@ -321,8 +323,10 @@ final class EnvModel: ObservableObject {
 
     /// Masks again: the view was left, or hidden.
     func mask() {
-        // The text view shows every value: masking goes back to the rows, what was typed kept.
-        if textMode { showText(false) }
+        // The text view shows every value: masking goes back to the rows, what was typed kept. A text over 1 MB, which
+        // can't be saved anyway, is dropped rather than left on show.
+        if textMode, !applyDraft() { fillDraft() }
+        textMode = false
         revealed = []
         revealAll = false
     }
@@ -588,10 +592,7 @@ struct EnvPanel: View {
         if hud.streamer {
             centered(L("env.text.hidden"), symbol: "eye.slash")
         } else {
-            TextEditor(text: Binding(get: { model.draft }, set: { model.typed($0) }))
-                .font(.mono(11.5)).foregroundColor(Theme.cText)
-                .scrollContentBackground(.hidden).disableAutocorrection(true)
-                .disabled(model.locked)
+            EnvTextEditor(text: Binding(get: { model.draft }, set: { model.typed($0) }), editable: !model.locked)
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .accessibilityLabel(L("env.text.a11y"))
         }
@@ -770,6 +771,54 @@ struct EnvPanel: View {
         .frame(height: 24)
         .background(Color.black.opacity(0.16))
         .overlay(alignment: .top) { Rectangle().fill(Theme.cLineSoft).frame(height: 1) }
+    }
+}
+
+/// The text view's editor: an NSTextView with every substitution off (smart quotes, dashes or a text replacement would
+/// change a value); a locked file's is read only but can still be selected and copied.
+private struct EnvTextEditor: NSViewRepresentable {
+    @Binding var text: String
+    var editable: Bool
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let sv = NSTextView.scrollableTextView()
+        let tv = sv.documentView as! NSTextView
+        tv.isRichText = false
+        tv.allowsUndo = true
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.isAutomaticSpellingCorrectionEnabled = false
+        tv.isContinuousSpellCheckingEnabled = false
+        tv.isGrammarCheckingEnabled = false
+        tv.isAutomaticLinkDetectionEnabled = false
+        tv.isAutomaticDataDetectionEnabled = false
+        tv.isAutomaticTextCompletionEnabled = false
+        tv.smartInsertDeleteEnabled = false
+        tv.font = Theme.mono(11.5)
+        tv.drawsBackground = false
+        sv.drawsBackground = false
+        tv.delegate = context.coordinator
+        return sv
+    }
+
+    func updateNSView(_ sv: NSScrollView, context: Context) {
+        guard let tv = sv.documentView as? NSTextView else { return }
+        context.coordinator.parent = self
+        if tv.string != text { tv.string = text }
+        tv.isEditable = editable
+        tv.textColor = ThemeStore.shared.color("--txt")
+        tv.insertionPointColor = ThemeStore.shared.color("--txt")
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: EnvTextEditor
+        init(_ parent: EnvTextEditor) { self.parent = parent }
+        func textDidChange(_ n: Notification) {
+            if let tv = n.object as? NSTextView { parent.text = tv.string }
+        }
     }
 }
 

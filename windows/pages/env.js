@@ -62,6 +62,13 @@
     if (on === streamer) return;
     streamer = on;
     if (S) {
+      // The text view shows every value: streamer mode takes it away at once (a draw put off for the question or an IME
+      // included) and goes back to the rows, as the Mac's mask() does.
+      if (on && S.textMode) {
+        if (view.querySelector('.env-text')) composing = false;
+        view.querySelector('.env-text')?.remove();
+        leaveText();
+      }
       mask();
       render();
       // The folder names follow: made-up ones from now on, or the real ones again (the Mac's Streamer.fake).
@@ -176,6 +183,7 @@
     } catch {}
     if (!Array.isArray(lines)) {
       S.rel = null;
+      S.textMode = false;
       S.phase = S.hasList ? 'picker' : 'empty';
       render();
       return say(words(r), true);
@@ -233,7 +241,7 @@
   atl.on('term:env', toggle);
   async function backToList() {
     if (!(await settle())) return;
-    Object.assign(S, { rel: null, lines: [], dirty: false, banner: null, notice: null, phase: 'picker', textMode: false });
+    Object.assign(S, { rel: null, lines: [], dirty: false, banner: null, notice: null, phase: 'picker', textMode: false, draft: '', draftBase: '' });
     mask();
     tellDirty();
     render();
@@ -293,7 +301,8 @@
     if (r && typeof r.mtime === 'number') {
       S.base = r.mtime;
       S.lines = S.lines.filter((l) => !(l.kind === 'pair' && !l.key && !l.value && !l.raw));
-      S.dirty = false;
+      // Text typed while it was being saved is still not saved.
+      S.dirty = S.textMode && S.draft !== S.draftBase;
       S.banner = null;
       tellDirty();
       render();
@@ -356,21 +365,30 @@
   /** What was typed becomes the lines, each written back as typed (comments, quotes, `export` and all). False when it
    *  can't (over 1 MB). */
   async function applyDraft() {
-    if (!S.textMode || S.draft === S.draftBase) return true;
-    const { draft, rel } = S;
-    const text = draft.replace(/\r\n/g, '\n');
-    const r = await ask({ type: 'parse', text: S.crlf ? text.replace(/\n/g, '\r\n') : text }).catch(() => null);
-    if (!S || S.rel !== rel) return false;
-    let lines = null;
-    try {
-      lines = r && !r.error ? JSON.parse(r.linesJSON) : null;
-    } catch {}
-    if (!Array.isArray(lines)) {
-      say(words(r), true);
-      return false;
+    // Again while text was typed during the parse, so none of it is left out.
+    while (S.textMode && S.draft !== S.draftBase) {
+      const { draft, rel } = S;
+      const text = draft.replace(/\r\n/g, '\n');
+      const r = await ask({ type: 'parse', text: S.crlf ? text.replace(/\n/g, '\r\n') : text, bom: S.bom }).catch(() => null);
+      if (!S || S.rel !== rel) return false;
+      let lines = null;
+      try {
+        lines = r && !r.error ? JSON.parse(r.linesJSON) : null;
+      } catch {}
+      if (!Array.isArray(lines)) {
+        say(words(r), true);
+        return false;
+      }
+      Object.assign(S, { lines: lines.map((l) => ({ ...l, id: nextId++ })), finalNewline: r.finalNewline, draftBase: draft });
     }
-    Object.assign(S, { lines: lines.map((l) => ({ ...l, id: nextId++ })), finalNewline: r.finalNewline, draftBase: draft });
     return true;
+  }
+  /** Out of the text view whatever happens (streamer mode): a text over 1 MB, which can't be saved anyway, is dropped. */
+  async function leaveText() {
+    await applyDraft();
+    if (!S) return;
+    Object.assign(S, { textMode: false, draft: '', draftBase: '' });
+    render();
   }
   async function setTextMode(on) {
     if (!(await (on ? fillDraft() : applyDraft()))) return;

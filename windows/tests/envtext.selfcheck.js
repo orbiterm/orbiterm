@@ -1,7 +1,7 @@
 'use strict';
 // The env view's text view (pages/env.js fillDraft / applyDraft over envbridge.js 'text' and 'parse'): a file's text
 // survives lines -> text -> lines unchanged (comments, quotes, export, LF/CRLF, final newline), pasted KEY=value lines
-// all become variables, and a text over 1 MB is refused.
+// all become variables, and a text over 1 MB (the BOM counted) is refused either way.
 //   node tests/envtext.selfcheck.js
 const assert = require('assert');
 const { createEnvBridge } = require('../src/envbridge');
@@ -43,6 +43,12 @@ const samples = [base, base + '\n', base.replace(/\n/g, '\r\n'), base.replace(/\
   }
   const big = await ask({ type: 'parse', text: 'A=' + 'x'.repeat(MAX_SIZE) });
   assert.strictEqual(big.error, 'tooBig');
+  // The BOM counts toward the 1 MB, as the Mac counts it.
+  assert.ok(!(await ask({ type: 'parse', text: 'x'.repeat(MAX_SIZE - 2) })).error);
+  assert.strictEqual((await ask({ type: 'parse', text: 'x'.repeat(MAX_SIZE - 2), bom: true })).error, 'tooBig');
+  // Lines that would make more than a file may hold aren't made into a text.
+  const half = { kind: 'other', raw: 'x'.repeat(MAX_SIZE / 2 + 1) };
+  assert.strictEqual((await ask({ type: 'text', lines: [half, half] })).error, 'tooBig');
   console.log('envtext selfcheck ok');
   process.exit(0);
 })().catch((e) => {
