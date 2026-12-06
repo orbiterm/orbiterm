@@ -434,7 +434,7 @@ window.Social = (() => {
     if (!p || p.admin !== true) return '';
     const s = ADM_SIZES.has(size) ? size : 'row';
     const label = String(t('social.adminAria')).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    return `<span class="adm ${s}" role="img" aria-label="${label}" title="${label}">${s === 'only' ? '' : '<b class="adm-w" aria-hidden="true">root</b>'}<i class="adm-k" aria-hidden="true">${HASH}</i></span>`;
+    return `<span class="adm ${s}" role="img" aria-label="${label}" title="${label}"><b class="adm-w" aria-hidden="true">root</b><i class="adm-k" aria-hidden="true">${HASH}</i></span>`;
   };
 
   return {
