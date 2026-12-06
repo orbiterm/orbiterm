@@ -32,6 +32,7 @@
   "person.merged_one": "{count} task merged before",
   "person.merged_other": "{count} tasks merged before",
   "person.first": "First task",
+  "person.profile": "Open {name}'s profile",
   "card.updated": "Updated",
   "card.open_one": "{size} · {count} wants it",
   "card.open_other": "{size} · {count} want it",
