@@ -392,7 +392,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // A note's name: its first line with words in it, whatever kind of block holds it; an empty note is its noteN.
   function nameOf(n) {
     const top = blocksOf(n).find((b) => TYPES[b.type] && b.type !== 'divider' && b.text.trim());
-    return top ? unlink(top.text).trim().split('\n')[0].trim().slice(0, 80) : n.name;
+    return top ? veil(unlink(top.text)).trim().split('\n')[0].trim().slice(0, 80) : n.name;
   }
   const NAME_HINT = tr('notes.nameHint');
 
@@ -493,6 +493,12 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   const LK_MD = /\[([^\[\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s()]+)\)/gi;
   const LK_EMPTY = /\[\]\((?:https?:\/\/|mailto:)[^\s()]*\)/gi;
   const LK_URL = /(?:https?:\/\/|www\.)[^\s<>"'`\[\]]+/gi;
+  // A password or key in the text (notes-secrets.js) shows as dots, like a password box, until the cursor is in it.
+  const secretsIn = window.notesSecrets || (() => []);
+  const SEC_TIP = tr('notes.secret.tip');
+  // Where the text is only read (the board's previews, the note's name): its secrets as dots of one length, not even the
+  // length shown.
+  const veil = (text) => secretsIn(text).reduceRight((t, k) => t.slice(0, k.s) + '••••••••' + t.slice(k.e), text);
   const unlink = (s) => s.replace(LK_MD, '$1');
   // The address a link goes to, or null when it's not one the notes open.
   function safeHref(s) {
@@ -541,6 +547,12 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     }
     return out.sort((a, b) => a.s - b.s);
   }
+  // The links, then the secrets outside them (a code block has no links, but may hold a password).
+  const pieces = (text, type) => {
+    const lk = type === 'code' ? [] : scan(text);
+    const sec = secretsIn(text).filter((x) => !lk.some((k) => k.s < x.e && k.e > x.s)).map((x) => ({ ...x, sec: true }));
+    return lk.concat(sec).sort((a, b) => a.s - b.s);
+  };
   // How a block is cut into pieces, as lengths: what the links call for (sigOf) and what is drawn (domSig). Typing next to a
   // link's end lands in its span; the two then differ and the block is drawn again.
   const sigOf = (toks, len) => {
@@ -548,7 +560,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     let at = 0;
     for (const k of toks) {
       if (k.s > at) out.push(`t${k.s - at}`);
-      out.push(`${k.md ? 'm' : 'u'}${k.e - k.s}`);
+      out.push(`${k.sec ? 's' : k.md ? 'm' : 'u'}${k.e - k.s}`);
       at = k.e;
     }
     if (len > at) out.push(`t${len - at}`);
@@ -562,15 +574,15 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       else {
         if (run) out.push(`t${run}`);
         run = 0;
-        out.push(`${n.classList.contains('lk-m') ? 'm' : 'u'}${n.textContent.length}`);
+        out.push(`${n.classList.contains('lk-m') ? 'm' : n.classList.contains('sec') ? 's' : 'u'}${n.textContent.length}`);
       }
     }
     if (run) out.push(`t${run}`);
     return out.join(',');
   }
-  // A block's text drawn: the same characters, the links wrapped. A code block is never linked.
+  // A block's text drawn: the same characters, the links and secrets wrapped. A code block is never linked.
   function paint(t, text, type) {
-    const toks = type === 'code' ? [] : scan(text);
+    const toks = pieces(text, type);
     const frag = document.createDocumentFragment();
     let at = 0;
     const raw = (a, z) => a < z && frag.appendChild(document.createTextNode(text.slice(a, z)));
@@ -582,7 +594,11 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     };
     for (const k of toks) {
       raw(at, k.s);
-      if (k.md) {
+      if (k.sec) {
+        const w = span('sec', text.slice(k.s, k.e));
+        w.title = SEC_TIP;
+        frag.appendChild(w);
+      } else if (k.md) {
         const w = span('lk lk-m', '');
         w.dataset.href = k.href;
         w.title = k.href;
@@ -603,9 +619,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   }
   // After typing: the links drawn again when they changed, the cursor kept. A named link emptied of its words goes whole.
   function relink(t, b) {
-    if (b.type === 'code') return;
     let c = null;
-    if (LK_EMPTY.test(b.text)) {
+    if (b.type !== 'code' && LK_EMPTY.test(b.text)) {
       c = caretIn(t);
       let at = c ? c.start : 0;
       const text = b.text.replace(LK_EMPTY, (m, i) => {
@@ -618,7 +633,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       c = { start: at };
     }
     LK_EMPTY.lastIndex = 0;
-    if (!c && sigOf(scan(b.text), b.text.length + (b.text.endsWith('\n') ? 1 : 0)) === domSig(t)) return;
+    if (!c && sigOf(pieces(b.text, b.type), b.text.length + (b.text.endsWith('\n') ? 1 : 0)) === domSig(t)) return;
     c = c || caretIn(t);
     paint(t, b.text, b.type);
     t.classList.toggle('is-empty', !b.text);
@@ -2289,6 +2304,9 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const w = n && (n.nodeType === 1 ? n : n.parentElement)?.closest('.np-ed .lk-m');
     for (const o of ed.querySelectorAll('.lk-m.open')) if (o !== w) o.classList.remove('open');
     if (w) w.classList.add('open');
+    // A secret shows while the cursor or the selection is in it: clicked, reached with the arrows, typed in.
+    const r = s.rangeCount ? s.getRangeAt(0) : null;
+    for (const o of ed.querySelectorAll('.sec')) o.classList.toggle('here', !!r && r.intersectsNode(o));
     lkWatch();
   });
   addEventListener('compositionend', (e) => {
@@ -4565,7 +4583,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         return (
           `<div class="nb nb-${b.type}${b.checked ? ' done' : ''}"${ind}>` +
           (mark ? `<span class="nb-mark">${mark}</span>` : '') +
-          `<div class="nb-text">${esc(unlink(b.text)) || '&nbsp;'}</div></div>`
+          `<div class="nb-text">${esc(veil(unlink(b.text))) || '&nbsp;'}</div></div>`
         );
       })
       .join('');
