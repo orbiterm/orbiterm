@@ -556,7 +556,7 @@ function createMcp(deps) {
     const text = typeof m.text === 'string' ? m.text.replace(/(?:[ \t]*\r?\n)+[ \t]*$/, '') : null;
     w.done(text == null ? null : text.length > 60_000 ? text.slice(-60_000).replace(/^[^\n]*\n/, '') : text);
   });
-  function screenText(id, noDim = false) {
+  function screenText(id) {
     const win = deps.chatWindow(id);
     const wc = win && !win.isDestroyed() ? win.webContents : null;
     if (!wc || wc.isDestroyed() || wc.isLoadingMainFrame()) return Promise.resolve(null);
@@ -567,7 +567,7 @@ function createMcp(deps) {
         resolve(null);
       }, 2000);
       screens.set(rid, { wc, done: (text) => (clearTimeout(timer), resolve(text)) });
-      wc.send('term:screen', noDim ? { rid, noDim } : rid); // preload passes one argument
+      wc.send('term:screen', rid);
     });
   }
 
@@ -793,8 +793,7 @@ function createMcp(deps) {
     if (screen == null) return { why: "This session's terminal can't be read, so it can't be checked. Nothing was typed.", front: '' };
     const why = await bypassing(list, shellId, f, cur, screen);
     if (why) return { why: `This session may run with permissions bypassed (${why}). Typing into it from here is off.`, front: '' };
-    // The input box without its dim hints (a suggested prompt isn't typed text); the bypass check above reads them all.
-    const input = inputState(await screenText(cur.screen, true));
+    const input = inputState(screen);
     // After our own typing, an empty box means the text never showed: no Enter (stricter than the Mac).
     if (text && input.kind !== 'typed') return { why: "The typed prompt didn't show in the AI's input box.", front: '' };
     if (input.kind === 'typed') {

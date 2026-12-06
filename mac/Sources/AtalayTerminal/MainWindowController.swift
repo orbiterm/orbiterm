@@ -1089,9 +1089,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func pushMcp() { radar.push("mcp", McpHub.shared.json) }
 
     /// The text of a session's terminal (the end of its scrollback and screen), for Claude's read_session; nil when no window shows it.
-    /// `noDim`: only the rows on screen, a dim cell as a space: what is typed, without the grey hint an AI draws in its input
-    /// box (Claude Code's suggested next prompt after a turn), which the plain text can't tell from typed text.
-    func terminalText(session name: String, noDim: Bool = false) -> String? {
+    func terminalText(session name: String) -> String? {
         // A pty session shows its view with or without a window (a parked pane too).
         var view: ChatTerminalView? = Sessions.live[name]?.terminal
         for c in chats.values where view == nil {
@@ -1100,7 +1098,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             if view != nil { break }
         }
         guard let view else { return nil }
-        if noDim { return view.screenWithoutDim() }
         var data = view.getBufferAsData(kind: .normal)
         if data.count < 200 { data = view.getBufferAsData(kind: .alt) }
         return String(decoding: data.suffix(60_000), as: UTF8.self)

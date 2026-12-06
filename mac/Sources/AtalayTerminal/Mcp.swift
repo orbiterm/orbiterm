@@ -618,9 +618,9 @@ extension McpTools {
         return .unknown
     }
 
-    private static func screenText(_ t: Target, noDim: Bool = false) -> String? {
+    private static func screenText(_ t: Target) -> String? {
         var text: String?
-        DispatchQueue.main.sync { text = MainActor.assumeIsolated { MainWindowController.shared?.terminalText(session: t.screen, noDim: noDim) } }
+        DispatchQueue.main.sync { text = MainActor.assumeIsolated { MainWindowController.shared?.terminalText(session: t.screen) } }
         return text
     }
 
@@ -639,9 +639,7 @@ extension McpTools {
         let screen = screenText(t)
         guard let screen else { return ("This session's terminal can't be read, so it can't be checked. Nothing was typed.", 0) }
         if let why = bypassing(front, t, screen: screen) { return ("This session may run with permissions bypassed (\(why)). Typing into it from here is off.", 0) }
-        // The input box without its dim hints (a suggested prompt isn't typed text); the bypass check above reads them all.
-        let input = inputState(screenText(t, noDim: true))
-        switch input {
+        switch inputState(screen) {
         case .empty: break
         case .typed(let now):
             // After our own typing: the input must hold what we typed.
@@ -649,7 +647,7 @@ extension McpTools {
         case .bash: return ("The input is in bash mode (!). Nothing was typed.", 0)
         case .unknown: return ("The AI's input box can't be found on the screen. Nothing was typed.", 0)
         }
-        if text == nil, case .typed = input { return ("The input box isn't empty (the user is typing). Nothing was typed.", 0) }
+        if text == nil, case .typed = inputState(screen) { return ("The input box isn't empty (the user is typing). Nothing was typed.", 0) }
         return (nil, front)
     }
 

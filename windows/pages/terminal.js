@@ -640,27 +640,9 @@
   // The local MCP server (the app's mcp.js, the Mac's terminalText): what this terminal shows, as text, for Claude's
   // read_session and for the checks before it types a prompt. The screen in front (Claude's full-screen view is the
   // alternate one), row by row, the last 60,000 characters.
-  // `noDim` (mcp.js's input check): only the rows on screen, a dim cell as a space: what is typed, without the grey hint an
-  // AI draws in its input box (Claude Code's suggested next prompt after a turn), which the plain text can't tell from typed text.
-  atl.on('term:screen', (m) => {
-    const noDim = !!(m && m.noDim);
-    const rid = noDim ? m.rid : m;
+  atl.on('term:screen', (rid) => {
     const b = term.buffer.active;
     const rows = [];
-    if (noDim) {
-      const cell = b.getNullCell();
-      for (let y = b.baseY; y < b.baseY + term.rows; y++) {
-        const line = b.getLine(y);
-        if (!line) break;
-        let r = '';
-        for (let x = 0; x < term.cols && line.getCell(x, cell); x++) {
-          if (cell.getWidth() === 0) continue; // the second half of a wide character
-          r += cell.isDim() || !cell.getChars() ? ' ' : cell.getChars();
-        }
-        rows.push(r);
-      }
-      return atl.send('term:screen', { rid, text: rows.map((r) => r.replace(/\s+$/, '')).join('\n') });
-    }
     // Row by row as the screen shows them, wrapped rows not joined: Claude draws its box's top rule the full width of the
     // window, so xterm counts the input row under it as wrapped, and joined the two the input box (❯) was lost and an
     // older prompt above it was taken for typed text.

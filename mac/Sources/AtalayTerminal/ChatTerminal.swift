@@ -230,23 +230,6 @@ final class ChatTerminalView: LocalProcessTerminalView {
         return FileTarget(url: URL(fileURLWithPath: path), line: numbers.first, column: numbers.dropFirst().first)
     }
 
-    /// The rows on screen with each dim cell as a space (MainWindowController.terminalText's `noDim`).
-    func screenWithoutDim() -> String? {
-        guard let t = engine else { return nil }
-        return t.terminalLock.withLock {
-            (0..<t.rows).compactMap { r in
-                t.getLine(row: r).map { l in
-                    String((0..<t.cols).compactMap { c -> Character? in
-                        let cd = l[c]
-                        guard cd.width > 0 else { return nil } // the second half of a wide character
-                        let ch = cd.getCharacter()
-                        return cd.attribute.style.contains(.dim) || ch == "\u{0}" ? " " : ch
-                    })
-                }
-            }.joined(separator: "\n")
-        }
-    }
-
     /// The longest existing path that `piece`, found on screen, is part of, up to two lines above and below it.
     private func wholePath(around piece: String) -> FileTarget? {
         guard let terminal = engine else { return nil }
