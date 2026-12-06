@@ -1567,6 +1567,8 @@ window.Cloud = (() => {
   const ago = (at) => I18N.fmtRelative(new Date(at));
   const tagged = (p) => `<b>${esc(p.name)}<i>#${String(p.tag).padStart(4, '0')}</i></b>`;
 
+  // What the friends search compares: lower case with Turkish I/İ/ı/i as one letter and accents dropped (Çağrı, cagri).
+  const foldName = (v) => String(v || '').toLocaleLowerCase('tr').replace(/\u0131/g, 'i').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   // Friends and requests (their view), from Social's snapshot. Your status is in the account menu (account.js).
   function renderSocial() {
     badges();
@@ -1579,6 +1581,8 @@ window.Cloud = (() => {
     setText(fq('.cv-friends .meta'), s ? `${t('cloud.friends.meta', { count: s.friends.length, online })}${unread ? ` · ${t('cloud.friends.unread', { count: unread })}` : ''}` : '');
     setText(fq('.cv-requests .meta'), requests ? t('cloud.friends.waiting', { count: requests }) : '');
     if (!s) {
+      const box = fq('.fr-find');
+      if (box) box.hidden = true;
       const why = S && S.reachable ? t('common.loading') : t('cloud.friends.offline');
       setHTML(fq('.mn-friends'), `<div class="mn-empty">${esc(why)}</div>`);
       return;
@@ -1632,14 +1636,22 @@ window.Cloud = (() => {
         `<button class="mn-btn mn-ic" type="button" data-act="chat" aria-label="${esc(t('cloud.friends.message'))}" title="${esc(t('cloud.friends.messageTip'))}">${FR_IC.bubble}</button></span></div>`;
     };
     const seen = (f) => (window.Mod ? window.Mod.seen(f.presence) : f.presence);
-    const on = s.friends.filter((f) => seen(f) && seen(f) !== 'offline');
-    const off = s.friends.filter((f) => !seen(f) || seen(f) === 'offline');
+    // The search box over the list: a friend whose nickname or name#tag holds what's typed, in any case.
+    const findBox = fq('.fr-find'), findIn = fq('.fr-find-in');
+    if (findBox) findBox.hidden = !s.friends.length;
+    if (findIn && !s.friends.length) findIn.value = ''; // the next friend isn't hidden under an old search
+    const typed = (findIn?.value || '').trim(), query = foldName(typed);
+    const list = query ? s.friends.filter((f) => foldName(`${f.nick || ''} ${f.name}#${String(f.tag).padStart(4, '0')}`).includes(query)) : s.friends;
+    const on = list.filter((f) => seen(f) && seen(f) !== 'offline');
+    const off = list.filter((f) => !seen(f) || seen(f) === 'offline');
     const section = (label, list) => (list.length ? `<div class="fr-sec">${esc(label)} — ${list.length}</div>${list.map(friendRow).join('')}` : '');
     setHTML(
       fq('.mn-friends'),
-      s.friends.length
-        ? section(t('cloud.friends.online'), on) + section(t('cloud.friends.offlineSec'), off)
-        : `<div class="mn-empty">${I18N.html('cloud.friends.none', { tag: `${S.hackerName || ''}${tagText(S.tag)}` })}</div>`,
+      !s.friends.length
+        ? `<div class="mn-empty">${I18N.html('cloud.friends.none', { tag: `${S.hackerName || ''}${tagText(S.tag)}` })}</div>`
+        : list.length
+          ? section(t('cloud.friends.online'), on) + section(t('cloud.friends.offlineSec'), off)
+          : `<div class="mn-empty">${esc(t('cloud.friends.noMatch', { query: typed }))}</div>`,
     );
     lightFires(fq('.mn-friends'));
     setHTML(
@@ -3431,7 +3443,9 @@ window.Cloud = (() => {
     `<section class="panel cv-friends"><header><span class="tag">${esc(t('cloud.view.friends'))}</span><span class="meta"></span></header><div class="body">` +
     '<div class="me-card-host"></div>' +
     `<label class="hk-field mn-add"><span class="hk-prompt">+</span><input class="mn-handle-in" maxlength="21" spellcheck="false" autocomplete="off" placeholder="${esc(t('cloud.friends.addPlaceholder'))}"><button class="mn-send" type="button" disabled>${esc(t('cloud.friends.sendRequest'))}</button></label>` +
-    '<p class="hk-status mn-add-status"></p><div class="mn-list mn-friends"></div></div></section>' +
+    '<p class="hk-status mn-add-status"></p>' +
+    `<label class="hk-field mn-add fr-find" hidden><span class="hk-prompt">\u2315</span><input class="fr-find-in" maxlength="40" spellcheck="false" autocomplete="off" placeholder="${esc(t('cloud.friends.search'))}"></label>` +
+    '<div class="mn-list mn-friends"></div></div></section>' +
     '<div class="cv-col">' +
     `<section class="panel cv-requests"><header><span class="tag">${esc(t('cloud.view.requests'))}</span><span class="meta"></span></header><div class="body">` +
     `<div class="hk-h">${esc(t('cloud.friends.incoming'))}</div><div class="mn-list mn-in"></div><div class="hk-h">${esc(t('cloud.friends.sent'))}</div><div class="mn-list mn-out"></div></div></section></div>`;
@@ -3491,6 +3505,23 @@ window.Cloud = (() => {
     send.onclick = request;
     add.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') request();
+    });
+  }
+  // Friends: the search box filters the list as you type; Esc with something typed empties it first (the full list is back).
+  {
+    const find = fq('.fr-find-in');
+    let soon = 0; // one redraw once typing pauses, not one per key (a long list redraws every row)
+    find.addEventListener('input', () => {
+      clearTimeout(soon);
+      soon = setTimeout(renderSocial, 80);
+    });
+    find.addEventListener('keydown', (e) => {
+      // A menu or a card open over the list (right click, nickname, remove) keeps Esc for itself; so does an IME.
+      if (e.key !== 'Escape' || e.isComposing || !find.value || modal || views.friends.querySelector('.mn-ctx, .mn-confirm')) return;
+      clearTimeout(soon);
+      e.stopPropagation();
+      find.value = '';
+      renderSocial();
     });
   }
   // The bell: an inbox in two panes (inbox.js; its look: notifications.css). Left, the developer's notes, what's new in
