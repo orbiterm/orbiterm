@@ -184,6 +184,15 @@ window.Settings = (() => {
         row(T('settings.tkd'), T('settings.tkd.hint'), sw('tkd', t('settings.tkd.tip'), true), 'st-sub') +
         row(T('settings.bdg'), T('settings.bdg.hint'), sw('bdg', t('settings.bdg.tip'), true), 'st-sub')) +
       '<p class="st-note wp-note"></p>' +
+      // Comments on your profile (comments.js): who can write, the notice, the bad-word mask, and who you blocked.
+      (window.Comments
+        ? group(T('settings.g.comments'),
+            row(T('settings.cmt'), T('settings.cmt.hint'),
+              `<span class="lb-seg ui-seg st-cmt-who" role="group" aria-label="${esc(t('settings.cmt.tip'))}"><button type="button" data-v="everyone" aria-pressed="false">${T('settings.cmt.everyone')}</button><button type="button" data-v="friends" aria-pressed="false">${T('settings.cmt.friends')}</button><button type="button" data-v="off" aria-pressed="false">${T('settings.cmt.off')}</button></span>`) +
+            row(T('settings.cmtn'), T('settings.cmtn.hint'), sw('cm-notify', t('settings.cmtn.tip'), true)) +
+            row(T('settings.cmf'), T('settings.cmf.hint'), sw('cm-filter', t('settings.cmf.tip'), true)) +
+            row(T('settings.cmb'), T('settings.cmb.hint'), '', 'st-cmb') + '<div class="cm-blocks"></div>')
+        : '') +
       group(T('settings.g.friendsBoard'),
         row(T('settings.brd'), T('settings.brd.hint'), sw('brd', t('settings.brd.tip'), true)) +
         // Kept by the app on this computer, not by the API (Cloud.swift, the Windows app's cloud.js): off, no token counts
@@ -480,6 +489,7 @@ window.Settings = (() => {
     paintTheme();
     paintMascot();
     window.WebPriv?.mountSettings(page);
+    window.Comments?.mountSettings(page);
   }
 
   // What takes the keys when Settings shows (cloud.js showTab): in Account the e-mail sign-in's field if it's open,

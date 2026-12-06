@@ -733,6 +733,8 @@ function createCloud(opts = {}) {
       const failure = { error: json && typeof json.error === 'string' ? json.error : `http_${r.status}` };
       // A timed ban (403 feedback_banned) says until when; the page words it.
       if (json && typeof json.until === 'string') failure.until = json.until;
+      // A wait in seconds (429 too_frequent on a profile comment); the page counts it down.
+      if (json && typeof json.retryAfter === 'number' && Number.isFinite(json.retryAfter)) failure.retryAfter = json.retryAfter;
       return failure;
     } catch {
       return { error: 'offline' };

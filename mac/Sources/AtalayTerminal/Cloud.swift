@@ -789,6 +789,8 @@ final class Cloud {
             var failure: [String: Any] = ["error": (json as? [String: Any])?["error"] as? String ?? "http_\(status)"]
             // A timed ban (403 feedback_banned) says until when; the page words it.
             if let until = (json as? [String: Any])?["until"] as? String { failure["until"] = until }
+            // A wait in seconds (429 too_frequent on a profile comment); the page counts it down.
+            if let wait = (json as? [String: Any])?["retryAfter"] as? NSNumber { failure["retryAfter"] = wait.doubleValue }
             return failure
         } catch {
             return ["error": "offline"]

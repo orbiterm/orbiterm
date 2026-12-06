@@ -239,5 +239,21 @@
   "wp.noPage": "no page yet",
   "wp.settingsNote": "Your picture, name, level and place on the leaderboard always show with your profile.",
   "wp.settingsNotePub": "The same switches sit on your profile page, on each part.",
-  "wp.settingsNotePriv": "Friends still see the parts switched on above."
+  "wp.settingsNotePriv": "Friends still see the parts switched on above.",
+  "g.comments": "profile comments",
+  "cmt": "who can comment on my profile",
+  "cmt.hint": "friends: only your friends can write · off: the comments are hidden from everyone but you",
+  "cmt.everyone": "Everyone",
+  "cmt.friends": "Friends",
+  "cmt.off": "Off",
+  "cmt.tip": "Who can comment on my profile",
+  "cmtn": "tell me about new comments",
+  "cmtn.hint": "one notice, counting up, while you haven't read it",
+  "cmtn.tip": "Tell me about new comments",
+  "cmf": "hide bad words",
+  "cmf.hint": "swears in comments show as ♥♥♥ for you · the text itself isn't changed",
+  "cmf.tip": "Hide bad words in comments",
+  "cmb": "blocked people",
+  "cmb.hint": "they can't comment on your profile, message you or send you a friend request, but they can still see your profile",
+  "toast.cmtFailed": "couldn't save that · try again"
 }

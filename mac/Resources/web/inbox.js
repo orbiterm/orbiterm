@@ -167,7 +167,7 @@ window.Inbox = (() => {
     // News: the developer's notes, and every release you have.
     const N = window.Social ? Social.notes() : null;
     const fresh = C.fresh();
-    if (N) for (const n of N.list) out.push({ id: `n:${n.id}`, kind: 'dev', f: 'news', at: +new Date(n.at), unread: fresh.has(n.id) || !n.read, note: n });
+    if (N) for (const n of N.list) out.push({ id: `n:${n.id}`, kind: n.kind === 'profile_comment' ? 'comment' : 'dev', f: 'news', at: +new Date(n.at), unread: fresh.has(n.id) || !n.read, note: n });
     const rels = (window.WhatsNew?.on && C.releases()) || [];
     const cur = rels.length ? C.current(rels) : null;
     for (const r of rels) {
@@ -306,6 +306,7 @@ window.Inbox = (() => {
       case 'release': return t('inbox.release.here', { version: it.rel.version });
       case 'update': return t('inbox.release.ready', { version: it.rel.version });
       case 'dev': return it.note.title || t('inbox.dev.from');
+      case 'comment': return it.note.title || t('comments.inbox.eyebrow');
       case 'badge': {
         const tn = tierName(it.b);
         return t('inbox.badge.earned', { badge: `${badgeName(it.b)}${tn ? ` · ${tn}` : ''}` });
@@ -327,6 +328,7 @@ window.Inbox = (() => {
       }
       case 'update': return t('inbox.release.restart');
       case 'dev': return String(it.note.body || '').split(/\n\s*\n/)[0];
+      case 'comment': return String(it.note.body || '').split(/\n\s*\n/)[0];
       case 'badge': return it.b.rare != null ? t(rare(it.b.rare) ? 'inbox.badge.prev.rare' : 'inbox.badge.prev', { pct: pct(it.b.rare) }) : it.b.how || '';
       case 'level': {
         const nx = nextRank(it.lv.level);
@@ -346,6 +348,7 @@ window.Inbox = (() => {
     switch (it.kind) {
       case 'release': case 'update': return `<span class="nf-ic nf-ic-ver" aria-hidden="true">${esc(shortVer(it.rel.version))}</span>`;
       case 'dev': return '<span class="nf-ic nf-ic-dev" aria-hidden="true"><img src="logo.png" alt=""></span>';
+      case 'comment': return `<span class="nf-ic nf-ic-cm" aria-hidden="true">${window.Comments ? Comments.ICON.bubble : ''}</span>`;
       case 'badge': return `<span class="nf-ic nf-ic-badge" aria-hidden="true">${art(it.b.id, it.b.tier, 46)}</span>`;
       case 'level': return `<span class="nf-ic nf-ic-lvl" aria-hidden="true">${it.lv.level}</span>`;
       case 'week': return `<span class="nf-ic nf-ic-week${it.w.place <= 3 ? ` m${it.w.place}` : ''}" aria-hidden="true">#${it.w.place}</span>`;
@@ -423,6 +426,14 @@ window.Inbox = (() => {
       `<div class="nf-from"><span class="nf-ic nf-ic-dev"><img src="logo.png" alt=""></span><span><b>Atalay</b><small>${esc(t('inbox.dev.role'))}</small></span></div>` +
       `<h2 class="nf-note-title">${C.richText(x.title || '')}</h2>${x.body ? `<div class="nf-note-text">${C.richText(x.body)}</div>` : ''}` +
       `<div class="nf-actions">${button('glass', 'feedback', t('inbox.dev.feedback'))}</div>`;
+  }
+
+  // Someone wrote on your profile (the API's `profile_comment`, its text already in your language): the notice, and the way to the comments.
+  function commentSheet(it) {
+    const x = it.note;
+    return eyebrow(it, t('comments.inbox.eyebrow')) +
+      `<h2 class="nf-note-title">${esc(x.title || '')}</h2>${x.body ? `<div class="nf-note-text">${esc(x.body).replace(/\n/g, '<br>')}</div>` : ''}` +
+      `<div class="nf-actions">${button('glass', 'comments', t('comments.inbox.open'))}</div>`;
   }
 
   function badgeSheet(it) {
@@ -561,6 +572,7 @@ window.Inbox = (() => {
       case 'noteInvite': return noteInviteSheet(it);
       case 'release': case 'update': return releaseSheet(it);
       case 'dev': return devSheet(it);
+      case 'comment': return commentSheet(it);
       case 'badge': return badgeSheet(it);
       case 'level': return levelSheet(it);
       case 'friend': return friendSheet(it);
@@ -805,6 +817,7 @@ window.Inbox = (() => {
           render();
         });
       }
+      case 'comments': return window.Comments?.showMine();
       case 'roadmap': return window.GitView?.view('roadmap');
       case 'board': return window.GitView?.view('board');
       case 'inventory': return window.GitView?.view('profile');
