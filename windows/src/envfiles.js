@@ -708,4 +708,35 @@ if (!isMainThread && workerData === WORKER) {
   });
 }
 
-module.exports = { discover, check, read, write, modified, parse, serialize, textOf, looksSecret, linesOf, kindOf, isKey, EnvError, MAX_SIZE };
+/** A file's text as it is, for the team to share whole (envshare.js encrypts it): { text, bom }. */
+function readText(rel, root) {
+  const info = check(rel, root);
+  if (!info || !folderStill(info.real)) throw new EnvError('notAllowed');
+  const r = readFile(info.real);
+  return { text: r.text, bom: r.bom };
+}
+
+/**
+ * A file the team shares that isn't here yet (envshare.js's pull): made empty, in a folder below `root` that already
+ * exists and is no link or junction, under the rules `check` keeps; `write` then fills it. A file there already is a
+ * conflict; a missing folder is not allowed.
+ */
+function create(rel, root) {
+  if (typeof rel !== 'string' || !rel || rel.length > 1024 || /[\\:*?"<>|\0]/.test(rel) || rel.startsWith('/')) throw new EnvError('notAllowed');
+  const parts = rel.split('/');
+  if (parts.some((p) => !p || p === '.' || p === '..' || /[. ]$/.test(p)) || !kindOf(parts[parts.length - 1])) throw new EnvError('notAllowed');
+  const realRoot = real(root);
+  if ((isShallow(realRoot) && parts.length > 1) || parts.length - 1 > MAX_DEPTH || parts.slice(0, -1).some(hiddenOrSkipped)) throw new EnvError('notAllowed');
+  const dir = path.join(realRoot, ...parts.slice(0, -1));
+  const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (!fs.existsSync(dir) || !same(real(dir), dir)) throw new EnvError('notAllowed');
+  let fd;
+  try {
+    fd = fs.openSync(path.join(dir, parts[parts.length - 1]), 'wx', 0o600);
+  } catch (e) {
+    throw new EnvError(e.code === 'EEXIST' ? 'conflict' : 'failed');
+  }
+  fs.closeSync(fd);
+}
+
+module.exports = { discover, check, read, readText, create, write, modified, parse, serialize, textOf, looksSecret, linesOf, kindOf, isKey, EnvError, MAX_SIZE };

@@ -254,6 +254,25 @@ enum EnvFiles {
         return mtime(st)
     }
 
+    /// A file the team shares that isn't here yet (EnvTeam's pull): made empty and readable by this user only, in a folder
+    /// that already exists below `root`, under the rules `check` keeps; `write` then fills it. A file there already is a
+    /// conflict; a missing folder, or a link on the way, is not allowed.
+    static func create(_ rel: String, in root: String) throws {
+        let realRoot = real(root)
+        let parts = rel.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !rel.isEmpty, !rel.hasPrefix("/"), !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }),
+              !rel.contains("\0"), kind(of: parts[parts.count - 1]) != nil, parts.count - 1 <= maxDepth else { throw Failure.notAllowed }
+        if (realRoot == real(NSHomeDirectory()) || realRoot == "/") && parts.count > 1 { throw Failure.notAllowed }
+        for dir in parts.dropLast() where dir.hasPrefix(".") || skipped.contains(dir.lowercased()) { throw Failure.notAllowed }
+        let dir = ([realRoot == "/" ? "" : realRoot] + parts.dropLast()).joined(separator: "/")
+        let dfd = open(dir.isEmpty ? "/" : dir, O_RDONLY | O_DIRECTORY | noLinks)
+        guard dfd >= 0 else { throw Failure.notAllowed }
+        defer { close(dfd) }
+        let fd = openat(dfd, parts[parts.count - 1], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw errno == EEXIST ? Failure.conflict : Failure.failed }
+        close(fd)
+    }
+
     // MARK: the text as lines
 
     struct Line: Identifiable, Equatable {
