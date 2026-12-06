@@ -66,6 +66,14 @@
 .sl-row:focus-visible, .sl-fold:focus-visible, .sl-root button:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 1px; }
 .sl-root .sl-more { display: block; width: 100%; text-align: left; text-decoration: none; padding: .35em 0 .35em 2.6em; color: var(--txt3); font-size: .9em; }
 .sl-more:hover { color: var(--hi); }
+/* A worktree inside its folder: "⎇ feat/raid-loot  +42 −7", its chats under a branch line. */
+.sl-wt { position: relative; margin-left: 1.25em; padding-left: .6em; }
+.sl-wt::before { content: ""; position: absolute; left: 0; top: 1.2em; bottom: .6em; width: 1.5px; background: linear-gradient(rgba(var(--accent-soft-rgb), .8), rgba(var(--accent-rgb), .12)); }
+.sl-wth { display: flex; align-items: center; gap: .45em; min-height: 2em; color: var(--accent-soft); font-size: .92em; }
+.sl-wth svg { width: 1em; height: 1em; }
+.sl-wth .k { color: var(--txt3); } .sl-wth .d { margin-left: auto; color: var(--txt3); font-size: .95em; }
+.sl-wth .d .a { color: var(--accent-soft); } .sl-wth .d .r { color: var(--red-soft); }
+.sl-wt .sl-row { padding-left: .6em; }
 /* One of the app's terminals with no AI in it. */
 .sl-row.term .t { color: var(--txt2); }
 .sl-row.term svg { width: 1em; height: 1em; color: var(--cyan); }
@@ -75,6 +83,11 @@
 .sl-find span { flex: 1; color: var(--dim); }
 .sl-find kbd { font: inherit; font-size: .85em; color: var(--dim); }
 
+/* Mini session card: the dashboard's own card (app.js createCard/updateCard), its details folded away. */
+/* Its warnings stay (.flags: loop?, slow tool, ctx 80%+, ⚠ same file): empty unless one is up. */
+.card.sl-mini .ctx, .card.sl-mini .kv, .card.sl-mini svg.spark, .card.sl-mini .ag { display: none; }
+.card.sl-mini { padding: .55em .7em .5em .9em; }
+.card.sl-mini:hover { transform: none; }
 .card.front { background: linear-gradient(90deg, rgba(var(--accent-rgb), .20), rgba(var(--panel-rgb), var(--glass-a)) 70%); box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), .7), 0 0 1.4em rgba(var(--accent-rgb), .3); }
 
 /* ======================================================================================================================
@@ -191,6 +204,13 @@ html.chats-closed #chats .sl-fb.arrive .fb-shut { animation: sl-fb-in .6s cubic-
 .sl-row.term.is-win { box-shadow: inset 2px 0 0 var(--cyan); }
 .sl-row .hov button.on { color: var(--amber); }
 .sl-row .hov button.on svg { fill: currentColor; }
+.sl-wth .plus { position: absolute; right: 0; top: 0; display: grid; place-items: center; width: 1.9em; height: 100%; border-radius: .3em; color: var(--accent); opacity: 0; transition: opacity .12s; }
+.sl-wth { position: relative; }
+.sl-wth:hover .plus, .sl-wth .plus:focus-visible { opacity: 1; background: rgba(var(--accent-rgb), .16); }
+.sl-wth:hover .d { opacity: 0; }
+.sl-wt.gone .sl-wth, .sl-wt.gone .sl-wth .k, .sl-wt.gone .sl-wth .d { color: var(--dim); }
+.sl-wth svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.sl-wth b { font-weight: 600; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sl-empty { display: flex; align-items: center; gap: .4em; padding: .35em .5em .35em 1.3em; color: var(--dim2); font-size: .95em; }
 .sl-empty button { color: var(--accent-soft); text-decoration: underline; text-underline-offset: 2px; }
 .sl-none { padding: 1.4em .6em; color: var(--txt3); text-align: center; }
@@ -256,5 +276,6 @@ html.on-mac.mac-full #top { padding-left: 10px; }
 .sl-fold .wts .a { color: var(--accent-soft); } .sl-fold .wts .r { color: var(--red-soft); }
 .sl-fold:hover .wts { display: none; }
 .sl-fold.gone, .sl-fold.gone .nm { color: var(--dim); }
+.sl-wth .n { color: var(--txt3); font-size: .9em; }
 /* a folder (its strip and its rows) is the mock's flat pair, one pixel apart */
 .sl-grp { display: flex; flex-direction: column; gap: 1px; }
