@@ -73,6 +73,12 @@ window.Messages = (() => {
   // The danger alarm (below): a runaway process, in the middle of the screen while it's up.
   const alertBox = NOTICES ? mount('dangerbox') : null;
   let alertOn = null;
+  // A friend's meme on screen and the ones waiting (below), and streamer mode (the app tells it).
+  const memeBox = NOTICES ? mount('memebox') : null;
+  const memeQueue = [];
+  let memeOn = null;
+  let memeTimer = 0;
+  let streamerOn = false;
   const queue = []; // notices waiting for the one on screen (an update, the daily bonus)
   const waits = new Map(); // chats that need you (below), session id -> { sid, title, folder, what }, the newest last
   const clashes = new Map(); // files two chats are writing (below), path -> { key, file, path, chats }, the newest last
@@ -86,6 +92,8 @@ window.Messages = (() => {
 
   function sizeNotes() {
     if (ROLE !== 'notices') return;
+    // A takeover, the flames, DANGER or the alarm came over a meme on screen: the meme goes (the next one waits for them).
+    if (memeOn && screenHeld()) return hideMeme();
     const box = notes.firstElementChild;
     // Layout size, not the on-screen one: the slide-in animation scales the box while it starts. The level-up takeover
     // has the whole screen (a notice can wait under it).
@@ -100,6 +108,9 @@ window.Messages = (() => {
     // The danger alarm has the middle of the screen (the corner's notices wait under it).
     const alarm = alertOn && alertBox.firstElementChild;
     if (alarm) return post({ type: 'layout', w: alarm.offsetWidth + 16, h: alarm.offsetHeight + 16, place: 'center' });
+    // A friend's meme has the middle too, for its few seconds (the corner's notices wait under it).
+    const mm = memeOn && memeBox.firstElementChild;
+    if (mm) return post({ type: 'layout', w: mm.offsetWidth + 16, h: mm.offsetHeight + 16, place: 'center' });
     post(box ? { type: 'layout', w: box.offsetWidth + 16, h: box.offsetHeight + 16, place: 'corner' } : { type: 'layout', w: 0, h: 0 });
   }
 
@@ -1373,6 +1384,10 @@ window.Messages = (() => {
         if (!Social.nudgeChat) nudgeCard({ kind: 'nudge', from: n.from || Social.friend(n.with), at: n.at, quiet: false });
         return;
       }
+      // A friend's meme GIF (meme.ts): the alert in the middle of the screen (below).
+      case 'meme':
+        if (ev.meme && !Social.dnd()) memeAlert(ev.meme);
+        return;
       case 'request':
         Sfx.play('request');
         if (!Social.dnd()) showPeek({ kind: 'request', request: ev.request });
@@ -1543,7 +1558,10 @@ window.Messages = (() => {
       `<button class="fc-send" data-act="send" title="${esc(t('messages.chat.sendTitle'))}" aria-label="${esc(t('messages.chat.send'))}" disabled>${ICON_SEND}</button></div>` +
       `<div class="fc-well"><button class="mb-tool" data-act="emoji" title="${esc(t('messages.chat.emojiTitle'))}" aria-label="${esc(t('messages.chat.emoji'))}">${ICON_EMOJI}</button>` +
       `<button class="mb-tool" data-act="code" title="${esc(t('messages.chat.codeTitle'))}" aria-label="${esc(t('messages.chat.code'))}">${ICON_CODE}</button>` +
-      `<button type="button" class="mb-tool ndg-btn" data-act="nudge" aria-label="${esc(t('messages.chat.nudge'))}" title="${esc(t('messages.chat.nudgeTitle'))}">${GLYPH}</button></div></div></div>` +
+      `<button type="button" class="mb-tool ndg-btn" data-act="nudge" aria-label="${esc(t('messages.chat.nudge'))}" title="${esc(t('messages.chat.nudgeTitle'))}">${GLYPH}</button>` +
+      // A meme GIF for them (memes.js, meme.ts).
+      (window.Memes ? `<button type="button" class="mb-tool mm-btn" data-act="meme" aria-haspopup="dialog" aria-label="${esc(t('messages.meme.button'))}">${Memes.ICON}</button>` : '') +
+      `</div></div></div>` +
       `<div class="mb-menu" hidden></div><div class="mb-toast" hidden></div><div class="fc-card" hidden></div><div class="fc-ask" hidden></div></div>` +
       GRIPS.map((g) => `<i class="fc-grip ${g}" data-grip="${g}"></i>`).join('');
   }
@@ -1807,8 +1825,26 @@ window.Messages = (() => {
       : NDG_WHY[s.k] ? NDG_WHY[s.k](name) : '';
   let ndgTimer = 0;
   let ndgBusy = false; // a nudge on its way to the API
+  // The GIF button: dimmed with why while a meme can't go now (social.js memeState); a click still opens the picker, which says it.
+  let memeBtnTimer = 0;
+  function paintMeme() {
+    clearTimeout(memeBtnTimer);
+    const b = isOpen && q('.mm-btn');
+    if (!b) return;
+    const f = Social.friend(current);
+    b.hidden = !f;
+    if (!f) return Memes.close();
+    const st = Social.memeState(f);
+    const why = Memes.reason(st);
+    b.classList.toggle('off', !!why);
+    b.title = why || t('messages.meme.buttonTitle');
+    // A wait counts down in the title and the button comes back when it ends.
+    if (st.k === 'wait' || st.k === 'daily_max') memeBtnTimer = setTimeout(paintMeme, 1000);
+  }
+
   function paintNudge() {
     clearTimeout(ndgTimer);
+    paintMeme();
     const b = isOpen && q('.ndg-btn');
     if (!b) return;
     const f = Social.friend(current);
@@ -2869,6 +2905,7 @@ window.Messages = (() => {
   }
 
   function chatEvent(ev) {
+    if (isOpen && ['meme_state', 'meme_sent', 'meme_answer', 'orb_state', 'caps', 'presence', 'prefs', 'snapshot'].includes(ev.type)) paintMeme();
     switch (ev.type) {
       // A nickname set or taken off: the tabs and the blocks follow.
       case 'nickname':
@@ -3201,6 +3238,8 @@ window.Messages = (() => {
           return setCode(false);
         case 'nudge':
           return void nudge();
+        case 'meme':
+          return void (window.Memes && Social.friend(current) && Memes.open(current, el2, flash));
         case 'emoji':
           return hideEmoji() || showEmoji();
         case 'emojiclose':
@@ -3470,6 +3509,56 @@ window.Messages = (() => {
     });
   }
 
+  // ======================= a friend's meme =======================
+  // A friend's meme GIF (meme.ts) pops up like a stream's donation alert: in the middle of the screen for 7 s with who sent it,
+  // one at a time (the next waits its turn; a burst past 5 waiting is dropped). It waits for whatever holds the screen (a
+  // takeover, the flames, DANGER, the alarm), at most 30 s, else it's dropped. Do not disturb shows nothing (the API refuses one
+  // then anyway). In streamer mode (the dashboard's, told by the app: streamer below) it shows without the sender's name.
+  // A click puts it away.
+  const MEME_MS = 7000;
+  function memeAlert(m) {
+    if (!window.Memes || !m.meme) return;
+    if (memeQueue.length >= 5) return;
+    memeQueue.push(m);
+    if (!memeOn) nextMeme();
+  }
+  function nextMeme(tries = 0) {
+    clearTimeout(memeTimer);
+    if (memeOn || !memeQueue.length) return;
+    if (Social.dnd()) return void (memeQueue.length = 0);
+    if (screenHeld()) {
+      if (tries < 75) memeTimer = setTimeout(() => nextMeme(tries + 1), 400);
+      else memeQueue.length = 0;
+      return;
+    }
+    const m = memeQueue.shift();
+    memeOn = m;
+    const draw = () => {
+      if (memeOn !== m) return;
+      const def = Memes.byId(m.meme) || { id: m.meme, emoji: '🎁' };
+      const who = streamerOn || !m.from ? t('messages.meme.fromAnon') : t('messages.meme.from', { name: Social.label(m.from) });
+      memeBox.innerHTML = `<div class="mm-alert" role="status"><span class="mm-tag">${esc(t('messages.meme.tag'))}</span>${Memes.art(def, true)}<p class="mm-who">${esc(who)}</p></div>`;
+      document.body.classList.add('meme-on');
+      sizeNotes();
+      Sfx.play('friend');
+      memeTimer = setTimeout(hideMeme, MEME_MS);
+    };
+    // The list is asked for once a page: the first meme may wait for it (a failed ask still shows the emoji fallback).
+    if (Memes.byId(m.meme)) draw();
+    else Memes.load().then(draw, draw);
+  }
+  function hideMeme() {
+    if (!memeOn) return;
+    clearTimeout(memeTimer);
+    memeOn = null;
+    memeBox.innerHTML = '';
+    document.body.classList.remove('meme-on');
+    sizeNotes();
+    if (memeQueue.length) nextMeme();
+    else if (!takeover && !peek) nextPeek();
+  }
+  if (NOTICES) memeBox.addEventListener('click', () => hideMeme());
+
   // ======================= the app's panels =======================
   window.__messages = {
     event: (ev) => Social.event(ev),
@@ -3508,6 +3597,10 @@ window.Messages = (() => {
     restartOver: () => restartOver(),
     // The dashboard's 🚀 for a friend changed (attack.js): Fire back here follows it.
     attackBtn: (s) => attackBtn(s),
+    // Streamer mode on or off (the app's, as the dashboard set it): a meme's alert hides the sender's name.
+    streamer: (on) => {
+      streamerOn = !!on;
+    },
   };
   Social.load();
   post({ type: 'ready' });

@@ -258,5 +258,10 @@
   "wp.noPage": "no page yet",
   "wp.settingsNote": "Your picture, name, level and place on the leaderboard always show with your profile.",
   "wp.settingsNotePub": "The same switches sit on your profile page, on each part.",
-  "wp.settingsNotePriv": "Friends still see the parts switched on above."
+  "wp.settingsNotePriv": "Friends still see the parts switched on above.",
+  "mme": "let friends send me memes",
+  "mme.hint": "a friend's meme GIF pops up in the middle of your screen for a few seconds · off: nobody can send you one, and you can't send them either",
+  "mme.tip": "Let friends send me memes",
+  "toast.mmeOn": "friends can send you memes",
+  "toast.mmeOff": "memes are off · nobody can send you one, and you can’t send them"
 }

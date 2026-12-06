@@ -258,5 +258,10 @@
   "wp.noPage": "henüz sayfa yok",
   "wp.settingsNote": "Resmin, adın, seviyen ve sıralamadaki yerin profilinle birlikte her zaman görünür.",
   "wp.settingsNotePub": "Aynı anahtarlar profil sayfanda, her bölümde de var.",
-  "wp.settingsNotePriv": "Arkadaşların yukarıda açık olan bölümleri yine görür."
+  "wp.settingsNotePriv": "Arkadaşların yukarıda açık olan bölümleri yine görür.",
+  "mme": "arkadaşlar bana meme gönderebilsin",
+  "mme.hint": "bir arkadaşın meme GIF’i birkaç saniye ekranının ortasında belirir · kapalı: kimse sana gönderemez, sen de kimseye gönderemezsin",
+  "mme.tip": "Arkadaşlar bana meme gönderebilsin",
+  "toast.mmeOn": "arkadaşların sana meme gönderebilir",
+  "toast.mmeOff": "memeler kapalı · kimse sana gönderemez, sen de kimseye gönderemezsin"
 }
