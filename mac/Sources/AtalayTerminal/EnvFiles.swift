@@ -381,6 +381,9 @@ enum EnvFiles {
                 guard !unclosed.contains(q), let (inner, after, used) = quoted(q, first: String(rest.dropFirst()), raws: raws, from: i, budget: &budget, unclosed: &unclosed) else {
                     lines.append(plain(raw)); continue
                 }
+                // A commented line is one line: other programs read the lines under it as live ones, so a switched-off quote
+                // never takes them in (and never hides live variables under it).
+                if !enabled && used > 0 { lines.append(plain(raw)); continue }
                 let afterTrim = after.trimmingCharacters(in: .whitespaces)
                 guard afterTrim.isEmpty || afterTrim.hasPrefix("#") else { lines.append(plain(raw)); continue }
                 for k in 0..<used { raw += "\n" + raws[i + k].replacingOccurrences(of: "\r", with: "") }
@@ -490,6 +493,9 @@ enum EnvFiles {
     static func setValue(_ l: inout Line, canonical v: String, enabled: Bool) -> Bool {
         let sc = v.unicodeScalars
         let nl = sc.contains("\n")
+        // A switched-off value is written after `# `, which covers its first line only: a real line break would put the rest on
+        // a live line of its own (dotenv reads it as a variable, `source` runs it). Never written; the caller raises a band.
+        if !enabled && (nl || sc.contains("\r")) { return false }
         let dq = sc.contains("\"")
         let escSeq = v.contains("\\n") || v.contains("\\r") // a backslash and an n: a PEM key, a JSON string
         var cands: [Character?] = [l.quote, nil]
