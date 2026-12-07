@@ -1,0 +1,692 @@
+import AppKit
+import SwiftUI
+
+// The screens of the shared env (EnvSync.swift): the Share sheet and its manage view, the window an invite opens ("where do the
+// files go"), and the bands the env view shows. Values reach these only as far as they are needed (what the user ticks to send, a
+// count of names that differ); they stay in memory and go nowhere but the API call the user asked for.
+
+/// A folder as the windows say it: with the streamer on, the made-up one the dashboard uses.
+@MainActor
+private func folderText(_ path: String) -> String { Streamer.on ? Streamer.folder(path) : tildify(path) }
+
+@MainActor
+private func openWindow(_ w: NSWindow) {
+    w.center()
+    NSApp.activate(ignoringOtherApps: true)
+    w.makeKeyAndOrderFront(nil)
+}
+
+@MainActor
+private func makeWindow<V: View>(_ title: String, width: CGFloat, height: CGFloat, _ view: V) -> NSWindow {
+    let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    w.title = title
+    w.isReleasedWhenClosed = false
+    w.appearance = NSAppearance(named: .darkAqua)
+    w.backgroundColor = Theme.bg
+    w.contentView = NSHostingView(rootView: view)
+    return w
+}
+
+@MainActor
+private func confirm(_ title: String, _ text: String, _ button: String) -> Bool {
+    let a = NSAlert()
+    a.messageText = title
+    a.informativeText = text
+    a.addButton(withTitle: button)
+    a.addButton(withTitle: L("common.cancel"))
+    return a.runModal() == .alertFirstButtonReturn
+}
+
+private struct Face: View {
+    let name: String
+    let avatar: String?
+    var size: CGFloat = 22
+    var body: some View {
+        ZStack {
+            Circle().fill(Theme.cAccent.opacity(0.28))
+            Text(String(name.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased()).font(.system(size: size * 0.5, weight: .semibold)).foregroundColor(Theme.cHi)
+            if let avatar, let url = URL(string: avatar) {
+                AsyncImage(url: url) { img in img.resizable().scaledToFill() } placeholder: { Color.clear }.clipShape(Circle())
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+private struct Section_: View {
+    let title: String
+    let content: AnyView
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 11, weight: .semibold)).foregroundColor(Theme.cDim)
+            content
+        }
+    }
+}
+
+// MARK: - Share sheet
+
+@MainActor
+final class ShareSheetModel: ObservableObject {
+    struct VarRow: Identifiable {
+        let id = UUID()
+        var name: String
+        var value: String
+        var enabled: Bool
+        var ticked = true
+    }
+    struct FileRow: Identifiable {
+        var id: String { path }
+        var path: String
+        var ticked: Bool
+        var prod: Bool
+        var vars: [VarRow]
+        var open = false
+    }
+
+    let folder: String
+    let sync = EnvSync.shared
+    @Published var files: [FileRow] = []
+    @Published var loading = true
+    @Published var chosen = Set<String>()
+    @Published var query = ""
+    @Published var busy = false
+    @Published var error: String?
+    @Published var adding = false
+    var root = ""
+    var remotes: [String] = []
+    @Published var title = ""
+    var close: () -> Void = {}
+
+    init(folder: String) { self.folder = folder }
+
+    func load() {
+        let folder = folder
+        DispatchQueue.global(qos: .userInitiated).async {
+            let root = EnvSync.rootOf(folder)
+            let found = EnvFiles.discover(in: root).files.filter { $0.kind == .env && EnvFiles.canShare($0.rel) }
+            let keys = EnvSync.remoteKeys(root)
+            let rows: [FileRow] = found.map { f in
+                let text = (try? EnvFiles.read(f.rel, in: root).text) ?? ""
+                let eff = EnvSync.effective(EnvFiles.parse(text))
+                let vars = eff.sorted { $0.key < $1.key }.map { VarRow(name: $0.key, value: $0.value.value, enabled: $0.value.enabled) }
+                let prod = f.name.lowercased().contains("prod")
+                return FileRow(path: f.rel, ticked: !prod, prod: prod, vars: vars)
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.root = root
+                    self.remotes = keys
+                    self.title = (root as NSString).lastPathComponent
+                    self.files = rows
+                    self.loading = false
+                }
+            }
+        }
+    }
+
+    var friends: [EnvPerson] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return sync.friends.filter { q.isEmpty || $0.name.lowercased().contains(q) }
+    }
+
+    var canGo: Bool { !busy && !chosen.isEmpty && files.contains { $0.ticked } }
+
+    func go() {
+        busy = true
+        error = nil
+        var out: [(path: String, vars: [(name: String, value: String, enabled: Bool)], onlyMe: [String])] = []
+        for f in files where f.ticked {
+            var send: [(name: String, value: String, enabled: Bool)] = [], mine: [String] = []
+            for v in f.vars {
+                if v.ticked && EnvSync.sendable(v.name, v.value) { send.append((v.name, v.value, v.enabled)) } else { mine.append(v.name) }
+            }
+            out.append((f.path, send, mine))
+        }
+        Task {
+            let e = await sync.create(title: title, remotes: remotes, members: Array(chosen), root: root, files: out)
+            busy = false
+            if let e { error = e } else { close() }
+        }
+    }
+}
+
+private struct ShareSheetView: View {
+    @ObservedObject var model: ShareSheetModel
+    @ObservedObject var sync = EnvSync.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("env.share.sheet.title")).font(.system(size: 16, weight: .semibold)).foregroundColor(Theme.cHi)
+                Text(L("env.share.sheet.project", ["title": sync.shown(model.title)])).font(.system(size: 12)).foregroundColor(Theme.cDim)
+            }
+            Section_(title: L("env.share.sheet.friends"), content: AnyView(FriendPicker(query: $model.query, people: model.friends, chosen: $model.chosen, multi: true, empty: sync.friends.isEmpty)))
+            Section_(title: L("env.share.sheet.files"), content: AnyView(filesList))
+            Text(L("env.share.sheet.note")).font(.system(size: 11)).foregroundColor(Theme.cDim)
+            Text(L("env.share.sheet.stored")).font(.system(size: 11)).foregroundColor(Theme.cDim)
+            if let e = model.error { Text(e).font(.system(size: 11)).foregroundColor(Theme.cRed) }
+            HStack {
+                Spacer()
+                Button(L("common.cancel")) { model.close() }.keyboardShortcut(.cancelAction)
+                Button(goTitle) { model.go() }.keyboardShortcut(.defaultAction).disabled(!model.canGo)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+        .background(Theme.cBg)
+    }
+
+    private var goTitle: String {
+        let n = model.chosen.count
+        if n == 1, let p = sync.friends.first(where: { model.chosen.contains($0.id) }) { return L("env.share.sheet.go_one", ["name": p.name]) }
+        return L("env.share.sheet.go_other", ["count": max(n, 2)])
+    }
+
+    @ViewBuilder
+    private var filesList: some View {
+        if model.loading {
+            ProgressView().controlSize(.small)
+        } else if model.files.isEmpty {
+            Text(L("env.share.sheet.noFiles")).font(.system(size: 12)).foregroundColor(Theme.cDim)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach($model.files) { $f in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Toggle(isOn: $f.ticked) { Text(f.path).font(.mono(11.5)).foregroundColor(Theme.cHi) }.toggleStyle(.checkbox)
+                                Spacer()
+                                Button(action: { f.open.toggle() }) {
+                                    Text(L("env.variables", ["count": f.vars.count])).font(.system(size: 11)).foregroundColor(Theme.cAccent)
+                                }.buttonStyle(.plain)
+                                let mine = f.vars.filter { !$0.ticked }.count
+                                if mine > 0 { Text(L("env.share.sheet.file.onlyMe", ["count": mine])).font(.system(size: 11)).foregroundColor(Theme.cDim) }
+                            }
+                            if f.prod { Text(L("env.share.sheet.file.prodHint")).font(.system(size: 11)).foregroundColor(Theme.cAmber).padding(.leading, 22) }
+                            if f.open {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("env.share.sheet.names")).font(.system(size: 11)).foregroundColor(Theme.cDim)
+                                    ForEach($f.vars) { $v in
+                                        Toggle(isOn: $v.ticked) { Text(v.name).font(.mono(11)).foregroundColor(Theme.cText) }.toggleStyle(.checkbox)
+                                    }
+                                }
+                                .padding(.leading, 22)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 190)
+        }
+    }
+}
+
+private struct FriendPicker: View {
+    @Binding var query: String
+    let people: [EnvPerson]
+    @Binding var chosen: Set<String>
+    let multi: Bool
+    let empty: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if empty {
+                Text(L("env.share.sheet.noFriends")).font(.system(size: 12)).foregroundColor(Theme.cDim)
+            } else {
+                TextField(L("env.share.sheet.search"), text: $query).textFieldStyle(.roundedBorder)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(people, id: \.id) { p in
+                            Button(action: {
+                                if chosen.contains(p.id) { chosen.remove(p.id) } else { if !multi { chosen = [] }; chosen.insert(p.id) }
+                            }) {
+                                HStack(spacing: 8) {
+                                    Face(name: p.name, avatar: p.avatar)
+                                    Text(p.name).foregroundColor(Theme.cHi)
+                                    if let t = p.tag { Text("#" + String(format: "%04d", t)).foregroundColor(Theme.cDim2).font(.system(size: 11)) }
+                                    Spacer()
+                                    Image(systemName: chosen.contains(p.id) ? "checkmark.circle.fill" : "circle").foregroundColor(chosen.contains(p.id) ? Theme.cGreen : Theme.cDim2)
+                                }
+                                .padding(.vertical, 3).padding(.horizontal, 6)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 130)
+            }
+        }
+    }
+}
+
+// MARK: - Manage view
+
+@MainActor
+final class ManageModel: ObservableObject {
+    let id: String
+    @Published var query = ""
+    @Published var pick = Set<String>()
+    @Published var adding = false
+    @Published var error: String?
+    @Published var busy = false
+    var close: () -> Void = {}
+    init(id: String) { self.id = id }
+}
+
+private struct ManageView: View {
+    @ObservedObject var model: ManageModel
+    @ObservedObject var sync = EnvSync.shared
+
+    var body: some View {
+        if let s = sync.share(model.id) {
+            let owner = sync.isOwner(s)
+            VStack(alignment: .leading, spacing: 14) {
+                Text(L("env.share.manage.title")).font(.system(size: 16, weight: .semibold)).foregroundColor(Theme.cHi)
+                VStack(alignment: .leading, spacing: 4) {
+                    person(s.owner.name, s.owner.avatar, tag: L("env.share.manage.owner"), removable: false, id: s.owner.id)
+                    ForEach(s.members.filter { $0.owner != true && $0.id != s.owner.id }, id: \.id) { m in
+                        person(m.name, m.avatar, tag: m.invited == true ? L("env.share.manage.invited") : nil, removable: owner || m.id == sync.accountId, id: m.id)
+                    }
+                }
+                if owner {
+                    if model.adding {
+                        FriendPicker(query: $model.query, people: addable(s), chosen: $model.pick, multi: false, empty: addable(s).isEmpty && model.query.isEmpty)
+                        HStack {
+                            Button(L("common.cancel")) { model.adding = false; model.pick = [] }
+                            Button(L("env.share.manage.add")) { add(s) }.disabled(model.pick.isEmpty || model.busy)
+                        }
+                    } else {
+                        Button(L("env.share.manage.add")) { model.adding = true }
+                    }
+                }
+                if let e = model.error { Text(e).font(.system(size: 11)).foregroundColor(Theme.cRed) }
+                HStack {
+                    Spacer()
+                    if owner {
+                        Button(L("env.share.manage.stop")) { stop(s) }.foregroundColor(Theme.cRed)
+                    } else {
+                        Button(L("env.share.manage.leave")) { leave(s) }.foregroundColor(Theme.cRed)
+                    }
+                    Button(L("common.close")) { model.close() }.keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20)
+            .frame(width: 400)
+            .background(Theme.cBg)
+        } else {
+            Color.clear.frame(width: 400, height: 120).onAppear { model.close() }
+        }
+    }
+
+    private func addable(_ s: EnvShare) -> [EnvPerson] {
+        let inside = Set(s.members.map(\.id) + [s.owner.id])
+        let q = model.query.trimmingCharacters(in: .whitespaces).lowercased()
+        return sync.friends.filter { !inside.contains($0.id) && (q.isEmpty || $0.name.lowercased().contains(q)) }
+    }
+
+    private func person(_ name: String, _ avatar: String?, tag: String?, removable: Bool, id: String) -> some View {
+        HStack(spacing: 8) {
+            Face(name: name, avatar: avatar)
+            Text(name).foregroundColor(Theme.cHi)
+            if let tag { Text(tag).font(.system(size: 11)).foregroundColor(Theme.cDim) }
+            Spacer()
+            if removable && id != sync.accountId {
+                Button(L("env.share.manage.remove")) { remove(id, name) }.buttonStyle(.link)
+            }
+        }
+    }
+
+    private func add(_ s: EnvShare) {
+        guard let f = model.pick.first else { return }
+        model.busy = true
+        Task {
+            let e = await sync.addMember(s.id, friend: f)
+            model.busy = false
+            model.error = e
+            if e == nil { model.adding = false; model.pick = [] }
+        }
+    }
+
+    private func remove(_ member: String, _ name: String) {
+        guard confirm(L("env.share.remove.title", ["name": name]), L("env.share.keepNote"), L("env.share.manage.remove")) else { return }
+        Task { model.error = await sync.removeMember(model.id, member: member) }
+    }
+
+    private func stop(_ s: EnvShare) {
+        guard confirm(L("env.share.stop.title", ["title": sync.shown(s.title)]), L("env.share.stop.text"), L("env.share.manage.stop")) else { return }
+        Task { model.error = await sync.stopSharing(s.id); if model.error == nil { model.close() } }
+    }
+
+    private func leave(_ s: EnvShare) {
+        guard confirm(L("env.share.leave.title", ["title": sync.shown(s.title)]), L("env.share.leave.text"), L("env.share.manage.leave")) else { return }
+        Task {
+            if let me = sync.accountId { model.error = await sync.removeMember(s.id, member: me) }
+            if model.error == nil { model.close() }
+        }
+    }
+}
+
+@MainActor
+enum EnvShareWindow {
+    private static var window: NSWindow?
+
+    /// The Share sheet for a folder (`manage` nil), or the manage view of the share the folder is in.
+    static func show(manage: EnvShare?, folder: String) {
+        window?.close()
+        let w: NSWindow
+        if let manage {
+            let m = ManageModel(id: manage.id)
+            w = makeWindow(L("env.share.manage.title"), width: 400, height: 300, ManageView(model: m))
+            m.close = { [weak w] in w?.close() }
+        } else {
+            let m = ShareSheetModel(folder: folder)
+            w = makeWindow(L("env.share.sheet.title"), width: 480, height: 520, ShareSheetView(model: m))
+            m.close = { [weak w] in w?.close() }
+            m.load()
+        }
+        window = w
+        openWindow(w)
+    }
+}
+
+// MARK: - The window an invite opens
+
+@MainActor
+final class LinkModel: ObservableObject {
+    struct Preview: Identifiable {
+        var id: String { path }
+        var path: String
+        var creates = false
+        var noFolder: String?
+        var total = 0
+        var same = 0
+        var different: [String] = []
+        var mine = 0
+        var danger: [String] = []
+    }
+
+    let share: EnvShare
+    let snapshot: [String: [String: EnvRemote]]
+    let sync = EnvSync.shared
+    @Published var candidates: [(known: EnvSync.Known, same: Bool)] = []
+    @Published var root: String?
+    @Published var previews: [Preview] = []
+    @Published var keepMine = Set<String>()
+    @Published var danger = Set<String>()
+    @Published var linkedElsewhere = false
+    @Published var searched = false
+    var close: () -> Void = {}
+    private let preselect: String?
+    /// Opened by a fresh invite: only then may "I don't want this" leave the share (for everyone's computers of this account).
+    let invite: Bool
+
+    init(share: EnvShare, snapshot: [String: [String: EnvRemote]], preselect: String?, invite: Bool) {
+        self.share = share
+        self.snapshot = snapshot
+        self.preselect = preselect
+        self.invite = invite
+    }
+
+    /// The owner never leaves from here, and a share that was accepted already is only left alone on this folder.
+    var canLeave: Bool { invite && share.owner.id != sync.accountId }
+
+    func load() {
+        sync.knownRoots { [self] roots in
+            let m = sync.matches(share, among: roots)
+            candidates = m.same.map { ($0, true) } + m.hint.map { ($0, false) }
+            searched = true
+            if let p = preselect { choose(p) } else if let first = m.same.first { choose(first.root) }
+        }
+    }
+
+    func choose(_ path: String) {
+        let r = EnvSync.rootOf(path)
+        if let other = sync.linkedRoots()[r], other != share.id { linkedElsewhere = true; return }
+        linkedElsewhere = false
+        root = r
+        keepMine = []
+        danger = []
+        compute(r)
+    }
+
+    func pickFolder() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = false
+        p.allowsMultipleSelection = false
+        p.prompt = L("env.share.accept.choose")
+        guard p.runModal() == .OK, let url = p.url else { return }
+        choose(url.path)
+    }
+
+    private func compute(_ root: String) {
+        let paths = share.paths
+        let snap = snapshot
+        DispatchQueue.global(qos: .userInitiated).async {
+            var out: [Preview] = []
+            for path in paths {
+                var p = Preview(path: path)
+                let theirs = (snap[path] ?? [:]).filter { !$0.value.deleted }
+                p.total = theirs.count
+                if let c = try? EnvFiles.read(path, in: root) {
+                    let eff = EnvSync.effective(EnvFiles.parse(c.text))
+                    for (n, r) in theirs.sorted(by: { $0.key < $1.key }) {
+                        let l = eff[n]
+                        let same = l != nil && EnvSync.same(l!.value, r.value) && l!.enabled == r.enabled
+                        if same { p.same += 1 } else if l != nil { p.different.append(n) }
+                        if !same && EnvSync.isDangerous(n) { p.danger.append(n) }
+                    }
+                    p.mine = eff.keys.filter { theirs[$0] == nil }.count
+                } else {
+                    p.creates = true
+                    let dir = (path as NSString).deletingLastPathComponent
+                    if !dir.isEmpty {
+                        var isDir: ObjCBool = false
+                        if !(FileManager.default.fileExists(atPath: (root as NSString).appendingPathComponent(dir), isDirectory: &isDir) && isDir.boolValue) { p.noFolder = dir }
+                    }
+                    p.danger = theirs.keys.filter(EnvSync.isDangerous).sorted()
+                }
+                out.append(p)
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.previews = out } }
+        }
+    }
+
+    func add() {
+        guard let root else { return }
+        let key = { (path: String, n: String) in path + "\u{1}" + n }
+        var mine = Set<String>()
+        for p in previews { for n in p.different where keepMine.contains(key(p.path, n)) { mine.insert(key(p.path, n)) } }
+        sync.link(share.id, root: root, initial: EnvInitial(auto: false, link: true, mine: mine, danger: danger))
+        close()
+    }
+
+    func leave() {
+        guard canLeave, confirm(L("env.share.leave.title", ["title": sync.shown(share.title)]), L("env.share.leave.text"), L("env.share.manage.leave")) else { return }
+        Task {
+            if let me = sync.accountId { _ = await sync.removeMember(share.id, member: me) }
+            close()
+        }
+    }
+
+    /// "Not here": this folder only; the share stays everywhere else and the offer for this folder is not made again.
+    func notHere() {
+        if let root { sync.dismissOffer(share.id, root: root) }
+        close()
+    }
+}
+
+private struct LinkView: View {
+    @ObservedObject var model: LinkModel
+    @ObservedObject var sync = EnvSync.shared
+
+    var body: some View {
+        let s = model.share
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("env.share.accept.title", ["name": s.owner.name])).font(.system(size: 16, weight: .semibold)).foregroundColor(Theme.cHi)
+                Text(L("env.share.accept.subtitle", ["title": sync.shown(s.title), "files": L("env.share.files", ["count": s.files.count]), "vars": L("env.variables", ["count": s.vars])]))
+                    .font(.system(size: 12)).foregroundColor(Theme.cDim)
+            }
+            Section_(title: L("env.share.accept.folder"), content: AnyView(folderRow))
+            if model.root != nil { ScrollView { VStack(alignment: .leading, spacing: 10) { ForEach(model.previews) { preview($0) } } }.frame(maxHeight: 230) }
+            HStack {
+                if model.canLeave {
+                    Button(L("env.share.accept.leave")) { model.leave() }.foregroundColor(Theme.cRed)
+                } else {
+                    Button(L("env.share.offer.dismiss")) { model.notHere() }.help(L("env.share.notHere.help"))
+                }
+                Spacer()
+                Button(L("env.share.accept.later")) { model.close() }.keyboardShortcut(.cancelAction).help(L("env.share.accept.later.help"))
+                Button(L("env.share.accept.go")) { model.add() }.keyboardShortcut(.defaultAction).disabled(model.root == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 500)
+        .background(Theme.cBg)
+        .onAppear { model.load() }
+    }
+
+    @ViewBuilder
+    private var folderRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if model.candidates.isEmpty && model.root == nil {
+                if model.searched { Text(L("env.share.accept.none")).font(.system(size: 12)).foregroundColor(Theme.cDim) }
+            }
+            ForEach(model.candidates, id: \.known.root) { c in
+                Button(action: { model.choose(c.known.root) }) {
+                    HStack(spacing: 8) {
+                        Image(systemName: model.root == c.known.root ? "largecircle.fill.circle" : "circle").foregroundColor(model.root == c.known.root ? Theme.cAccent : Theme.cDim2)
+                        Text(folderText(c.known.root)).font(.mono(11.5)).foregroundColor(Theme.cHi).lineLimit(1).truncationMode(.middle)
+                        Text(c.same ? L("env.share.accept.sameRepo") : L("env.share.accept.maybe")).font(.system(size: 11)).foregroundColor(Theme.cDim)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            if let r = model.root, !model.candidates.contains(where: { $0.known.root == r }) {
+                Text(folderText(r)).font(.mono(11.5)).foregroundColor(Theme.cHi)
+            }
+            if model.linkedElsewhere { Text(L("env.share.accept.linked")).font(.system(size: 11)).foregroundColor(Theme.cAmber) }
+            Button(model.candidates.isEmpty && model.root == nil ? L("env.share.accept.choose") : L("env.share.accept.change")) { model.pickFolder() }
+        }
+    }
+
+    private func preview(_ p: LinkModel.Preview) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(p.path).font(.mono(11.5).weight(.semibold)).foregroundColor(Theme.cHi)
+            if let dir = p.noFolder {
+                Text(L("env.share.accept.noFolder", ["dir": dir, "file": (p.path as NSString).lastPathComponent])).font(.system(size: 11)).foregroundColor(Theme.cAmber)
+            } else if p.creates {
+                Text(L("env.share.accept.create", ["file": (p.path as NSString).lastPathComponent, "vars": L("env.variables", ["count": p.total])])).font(.system(size: 11)).foregroundColor(Theme.cDim)
+            } else {
+                Text(L("env.share.accept.diff", ["same": p.same, "different": p.different.count, "mine": p.mine])).font(.system(size: 11)).foregroundColor(Theme.cDim)
+            }
+            ForEach(p.different, id: \.self) { n in
+                let key = p.path + "\u{1}" + n
+                HStack(spacing: 8) {
+                    Text(n).font(.mono(11)).foregroundColor(Theme.cText)
+                    Spacer()
+                    Picker("", selection: Binding(get: { model.keepMine.contains(key) }, set: { if $0 { model.keepMine.insert(key) } else { model.keepMine.remove(key) } })) {
+                        Text(L("env.share.accept.theirs")).tag(false)
+                        Text(L("env.share.accept.mine")).tag(true)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 220)
+                }
+            }
+            ForEach(p.danger, id: \.self) { n in
+                let key = p.path + "\u{1}" + n
+                Toggle(isOn: Binding(get: { model.danger.contains(key) }, set: { if $0 { model.danger.insert(key) } else { model.danger.remove(key) } })) {
+                    Text(L("env.share.accept.danger", ["key": n])).font(.system(size: 11)).foregroundColor(Theme.cAmber)
+                }
+                .toggleStyle(.checkbox)
+            }
+        }
+    }
+}
+
+@MainActor
+enum EnvLinkWindow {
+    private static var window: NSWindow?
+
+    static func show(share: EnvShare, snapshot: [String: [String: EnvRemote]], seq: Int, preselect: String?, invite: Bool = false) {
+        window?.close()
+        let m = LinkModel(share: share, snapshot: snapshot, preselect: preselect, invite: invite)
+        let w = makeWindow(L("env.share.accept.title", ["name": share.owner.name]), width: 500, height: 420, LinkView(model: m))
+        m.close = { [weak w] in w?.close() }
+        window = w
+        openWindow(w)
+    }
+}
+
+// MARK: - Bands in the env view
+
+/// Under the top strip: a share offered for this folder, one that ended, one linked without asking, and the last error.
+struct EnvBands: View {
+    @ObservedObject var sync = EnvSync.shared
+    let root: String
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let s = sync.offer(for: root) {
+                band(L("env.share.offer", ["name": s.owner.name]), symbol: "person.2.fill") {
+                    Button(L("env.share.offer.go")) { if let r = sync.shareRoot(of: root) { sync.openLinkWindow(s, root: r) } }.buttonStyle(BandButton(active: true))
+                    Button(L("env.share.offer.dismiss")) { if let r = sync.shareRoot(of: root) { sync.dismissOffer(s.id, root: r) } }.buttonStyle(BandButton())
+                }
+            }
+            if let t = sync.ended {
+                band(t, symbol: "person.crop.circle.badge.xmark") { Button(L("common.ok")) { sync.ended = nil }.buttonStyle(BandButton()) }
+            }
+            if let n = sync.linkedNote, sync.shareRoot(of: root) == n.root {
+                band(L("env.share.linked", ["folder": Streamer.on ? Streamer.project(n.root) : n.folder]), symbol: "checkmark.circle.fill") { Button(L("common.ok")) { sync.linkedNote = nil }.buttonStyle(BandButton()) }
+            }
+            ForEach(sync.missingFiles(root: root), id: \.self) { p in
+                band(L("env.share.err.fileMissing", ["file": (p as NSString).lastPathComponent]), symbol: "doc.badge.ellipsis") {
+                    Button(L("env.share.file.stopHere")) { sync.stopSyncingHere(folder: root, path: p) }.buttonStyle(BandButton())
+                }
+            }
+            if let l = sync.link(for: root), let e = sync.errorText[l.share.id] {
+                band(e, symbol: "exclamationmark.circle", color: Theme.cRed) { EmptyView() }
+            }
+        }
+    }
+
+    private func band<A: View>(_ text: String, symbol: String, color: Color = Theme.cAmber, @ViewBuilder actions: () -> A) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).foregroundColor(color)
+            Text(text).foregroundColor(Theme.cText).lineLimit(2)
+            Spacer()
+            actions()
+        }
+        .font(.mono(10.5))
+        .padding(.horizontal, 14).frame(minHeight: 32)
+        .background(color.opacity(0.14))
+    }
+}
+
+struct BandButton: ButtonStyle {
+    var active = false
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundColor(active ? Theme.cInk : Theme.cText)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(active ? Theme.cAmber : Color.white.opacity(configuration.isPressed ? 0.16 : 0.07))
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+/// The share button's little row of pictures.
+struct EnvFaces: View {
+    let share: EnvShare
+    var body: some View {
+        HStack(spacing: -5) {
+            ForEach(Array(([share.owner.name] + share.members.filter { $0.owner != true }.map(\.name)).prefix(3).enumerated()), id: \.offset) { _, n in
+                Text(String(n.prefix(1)).uppercased()).font(.system(size: 8, weight: .bold)).foregroundColor(Theme.cInk)
+                    .frame(width: 14, height: 14).background(Circle().fill(Theme.cAccent)).overlay(Circle().stroke(Theme.cBg, lineWidth: 1))
+            }
+        }
+    }
+}

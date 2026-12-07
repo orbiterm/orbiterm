@@ -16,6 +16,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     let files = FilesBridge()
 
     private var chats: [String: ChatWindowController] = [:]
+
+    /// The folder of every terminal pane that is open now (the shared env offers these as places for a project's files).
+    func openFolders() -> [String] { chats.values.flatMap { $0.openFolders } }
     private var briefs: [String: SessionBrief] = [:]
     private var lastStatus: [String: String] = [:]
     private var lastWinOpen = ""
@@ -212,7 +215,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             MessagePanel.pushToChats(json)
             Mascot.shared.onSocialJSON(json)
             if json.contains(#""type":"xp""#) { Cloud.shared.apply(xpEvent: json) }
+            // Shared env (EnvSync.swift): its own events, and the line's hello, which makes it look at everything again.
+            if json.contains(#""type":"env."#) || json.contains(#""type":"hello""#) { EnvSync.shared.handle(json) }
         }
+        EnvSync.shared.start()
         // The "update available" notice was clicked: the dashboard in front, on its "what's new" screen.
         MessagePanel.onOpenUpdate = { [weak self] in
             self?.showDashboard()
@@ -310,6 +316,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             MemoryWatch.shared.pushMemory(force: true)
         // Power save: the switch on the map, and Settings' "on by itself at low battery".
         // Clean Up (Cleanup.swift, web/cleanup.js): the view opened or closed, the list asked for, the run and what goes with it.
+        // A shared env's invite (inbox.js, the bell): Open accepts it and asks where the files go; decline says no (EnvSync.invite).
+        case "envInvite":
+            if let id = msg["id"] as? String, let act = msg["act"] as? String, ["open", "decline"].contains(act) { EnvSync.shared.invite(id, act) }
         case "cleanupOpen": showCleanup()
         case "cleanupView": Cleanup.shared.viewChanged(open: msg["open"] as? Bool == true)
         case "cleanupList": Cleanup.shared.pushList(force: true)

@@ -179,6 +179,13 @@ window.Messages = (() => {
         head(t('messages.noteInvite.tag'), n.owner, p.at) +
         `<div class="mb-text">${I18N.html('messages.noteInvite.text', { name: Social.handle(n.owner), title: n.title || t('messages.noteInvite.fallback') })}</div>` +
         `<div class="mb-actions"><button class="go" data-act="noteOpen">${esc(t('messages.accept'))}</button><button data-act="noteDecline">${esc(t('messages.decline'))}</button></div>`;
+    } else if (p.kind === 'envInvite') {
+      // A friend wants to share a project's env files with you: Open (the app accepts and asks where the files go) or decline.
+      const n = p.share;
+      body =
+        head(t('messages.envInvite.tag'), n.owner, p.at) +
+        `<div class="mb-text">${I18N.html('messages.envInvite.text', { name: Social.handle(n.owner), title: n.title })}</div>` +
+        `<div class="mb-actions"><button class="go" data-act="envOpen">${esc(t('messages.envInvite.open'))}</button><button data-act="envDecline">${esc(t('messages.decline'))}</button></div>`;
     } else if (p.kind === 'nudge') {
       return nudgeHTML(p);
     } else if (p.kind === 'fired') {
@@ -388,6 +395,14 @@ window.Messages = (() => {
         return id && Social.openChat(id);
       }
       if (act === 'send') return replyFromPeek(notes.querySelector('textarea'));
+      if (act === 'envOpen' || act === 'envDecline') {
+        const id = peek.share.id;
+        el.disabled = true;
+        Sfx.play(act === 'envOpen' ? 'accept' : 'decline');
+        hidePeek();
+        // The app does the rest: it answers the API and, for Open, shows where the files go (never a value in a page).
+        return void post({ type: 'envInvite', act: act === 'envOpen' ? 'open' : 'decline', id });
+      }
       if (act === 'noteOpen' || act === 'noteDecline') {
         const note = peek.note;
         el.disabled = true;
@@ -1396,6 +1411,14 @@ window.Messages = (() => {
         return;
       case 'note.invite_gone':
         if (peek && peek.kind === 'noteInvite' && peek.note.id === ev.id) hidePeek();
+        return;
+      case 'env.invite':
+        if (!Social.envSharing || !ev.share || !ev.share.pending) return;
+        Sfx.play('request');
+        if (!Social.dnd()) showPeek({ kind: 'envInvite', share: ev.share, at: Date.now() });
+        return;
+      case 'env.invite_gone':
+        if (peek && peek.kind === 'envInvite' && peek.share.id === ev.id) hidePeek();
         return;
       case 'xp':
         return progress(ev);

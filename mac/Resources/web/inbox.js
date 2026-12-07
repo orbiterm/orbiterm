@@ -215,6 +215,8 @@ window.Inbox = (() => {
     }
     // A shared note a friend invited you to: stays here until you answer it.
     for (const n of window.Social?.noteInvites?.() || []) out.push({ id: `ni:${n.id}`, kind: 'noteInvite', f: 'friends', at: +new Date(n.updatedAt) || Date.now(), unread: true, inv: n });
+    // A shared env a friend invited you to: the same, stays until you answer it.
+    for (const n of window.Social?.envInvites?.() || []) out.push({ id: `ei:${n.id}`, kind: 'envInvite', f: 'friends', at: +new Date(n.updatedAt) || Date.now(), unread: true, inv: n });
     out.sort((a, b) => b.at - a.at);
     // An update waiting to go in: pinned above them all, never filtered out.
     if (S.update && window.WhatsNew) out.unshift({ id: 'u', kind: 'update', f: 'news', at: 0, unread: false, rel: S.update, pinned: true });
@@ -316,6 +318,7 @@ window.Inbox = (() => {
       case 'stack': return stackTitle(it);
       case 'goal': return t('inbox.goal.title');
       case 'noteInvite': return t('inbox.noteInvite.title', { name: who(it.inv.owner).name, title: it.inv.title || t('inbox.noteInvite.fallback') });
+      case 'envInvite': return t('inbox.envInvite.title', { name: who(it.inv.owner).name, title: it.inv.title });
     }
     return '';
   }
@@ -337,6 +340,7 @@ window.Inbox = (() => {
       case 'stack': return stackNames(it);
       case 'goal': return t('inbox.goal.prev', { hours: num(it.line.hours) });
       case 'noteInvite': return guest() ? t('inbox.noteInvite.signIn.prev') : t('inbox.noteInvite.prev');
+      case 'envInvite': return guest() ? t('inbox.noteInvite.signIn.prev') : t('inbox.envInvite.prev');
     }
     return '';
   }
@@ -351,6 +355,7 @@ window.Inbox = (() => {
       case 'week': return `<span class="nf-ic nf-ic-week${it.w.place <= 3 ? ` m${it.w.place}` : ''}" aria-hidden="true">#${it.w.place}</span>`;
       case 'goal': return '<span class="nf-ic nf-ic-goal" aria-hidden="true">🏆</span>';
       case 'noteInvite': return `<span class="nf-ic" aria-hidden="true">${av(who(it.inv.owner), '✎')}</span>`;
+      case 'envInvite': return `<span class="nf-ic" aria-hidden="true">${av(who(it.inv.owner), '⚿')}</span>`;
       case 'stack': {
         const ppl = [];
         for (const k of it.kids) if (!ppl.some((p) => p.id === k.line.who?.id)) ppl.push(who(k.line.who));
@@ -556,8 +561,18 @@ window.Inbox = (() => {
       `<p class="nf-note-body">${esc(t('inbox.noteInvite.stored'))}</p>` +
       `<div class="nf-actions">${guest() ? button('glass', 'noteSignIn', t('inbox.noteInvite.signIn'), ` data-note="${esc(n.id)}"`) : button('glass', 'noteAccept', t('inbox.noteInvite.acceptBtn'), ` data-note="${esc(n.id)}"`)}${button('glass', 'noteDecline', t('inbox.noteInvite.decline'), ` data-note="${esc(n.id)}"`)}</div>`;
   }
+  // A shared env's invite: who, which project, how many files and variables (counts only), and the two answers. Opening it is done by
+  // the app (it accepts, then asks which folder the files go to): a page never holds an env value.
+  function envInviteSheet(it) {
+    const n = it.inv, files = (n.files || []).length;
+    return eyebrow(it, t('inbox.envInvite.eyebrow')) + `<h2 class="nf-note-title nf-top">${esc(n.title)}</h2>` +
+      `<p class="nf-note-body">${esc(t('inbox.envInvite.wants', { name: who(n.owner).name, title: n.title, files: t('env.share.files', { count: files }), vars: t('env.variables', { count: n.vars || 0 }) }))}</p>` +
+      `<p class="nf-note-body">${esc(t('inbox.envInvite.stored'))}</p>` +
+      `<div class="nf-actions">${guest() ? button('glass', 'envSignIn', t('inbox.envInvite.signIn'), ` data-env="${esc(n.id)}"`) : button('glass', 'envOpen', t('inbox.envInvite.open'), ` data-env="${esc(n.id)}"`)}${button('glass', 'envDecline', t('inbox.envInvite.decline'), ` data-env="${esc(n.id)}"`)}</div>`;
+  }
   function sheet(it) {
     switch (it.kind) {
+      case 'envInvite': return envInviteSheet(it);
       case 'noteInvite': return noteInviteSheet(it);
       case 'release': case 'update': return releaseSheet(it);
       case 'dev': return devSheet(it);
@@ -792,6 +807,28 @@ window.Inbox = (() => {
           }),
         });
       }
+      case 'envSignIn': {
+        const id = b.dataset.env, box = b.closest('.nf-actions');
+        if (!box || !window.Notes?.mountSignIn) return;
+        box.innerHTML = '';
+        box.classList.add('si-inline');
+        return void window.Notes.mountSignIn(box, {
+          why: 'open',
+          onDone: () => {
+            window.webkit?.messageHandlers?.radar?.postMessage({ type: 'envInvite', act: 'open', id });
+            st.sel = null;
+            reading(false);
+            render();
+          },
+        });
+      }
+      case 'envOpen':
+      case 'envDecline': {
+        // The app answers the API and, for Open, shows where the files go.
+        window.webkit?.messageHandlers?.radar?.postMessage({ type: 'envInvite', act: b.dataset.act === 'envOpen' ? 'open' : 'decline', id: b.dataset.env });
+        b.disabled = true;
+        return;
+      }
       case 'noteAccept':
       case 'noteDecline': {
         const id = b.dataset.note, me = Social.state()?.me?.id;
@@ -962,7 +999,7 @@ window.Inbox = (() => {
   // don't: they light the Friends filter only.
   function unseen() {
     if (isOpen) return 0;
-    let n = levels().filter((l) => l.at > seenAt).length + weeksKept().filter((w) => w.at > seenAt).length + (window.Social?.noteInvites?.() || []).length;
+    let n = levels().filter((l) => l.at > seenAt).length + weeksKept().filter((w) => w.at > seenAt).length + (window.Social?.noteInvites?.() || []).length + (window.Social?.envInvites?.() || []).length;
     const B = window.Badges?.mine();
     if (B && B.badges) {
       n += B.badges.filter((b) => b.tier && b.earnedAt && +new Date(b.earnedAt) > seenAt && Date.now() - +new Date(b.earnedAt) < BADGE_DAYS * DAY).length;

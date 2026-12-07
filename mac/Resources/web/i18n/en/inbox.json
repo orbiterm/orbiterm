@@ -149,5 +149,13 @@
   "meta.read": "all read · {n} in all",
   "meta.allRead": "all read",
   "newCount": "{n} new",
-  "live": "New notification: {title}"
+  "live": "New notification: {title}",
+  "envInvite.title": "{name} wants to share env files: {title}",
+  "envInvite.prev": "Open it to choose where the files go.",
+  "envInvite.eyebrow": "Shared env",
+  "envInvite.wants": "{name} wants to share the env files of {title} with you ({files}, {vars}). You both get every change.",
+  "envInvite.stored": "Values are kept encrypted on Orbiterm's server, so your other computers get them too.",
+  "envInvite.open": "Open",
+  "envInvite.decline": "Decline",
+  "envInvite.signIn": "Sign in to accept"
 }

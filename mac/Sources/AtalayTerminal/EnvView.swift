@@ -4,7 +4,8 @@ import SwiftUI
 // The env button's view (the header's "env", ChatWindowController.toggleEnv): the env files under the terminal's folder, as a
 // tab-like view over the terminal, inside the same window. One file opens at once; several first show a list. Values are
 // masked until the user opens them, and always in streamer and party mode. What a file holds stays in this model: it is
-// never logged, sent, put in a note or given to the AI tools, and the model goes away when the view is left.
+// never logged, put in a note or given to the AI tools, and the model goes away when the view is left. A file is sent only when
+// the user shares it with friends (the Share button, EnvSync.swift): then its variables go to the API, which keeps them encrypted.
 
 @MainActor
 final class EnvModel: ObservableObject {
@@ -39,7 +40,18 @@ final class EnvModel: ObservableObject {
     /// The "Files" button: the window asks about unsaved changes first.
     var onBack: () -> Void = {}
 
-    init(root: String) { self.root = root }
+    init(root: String) {
+        self.root = root
+        EnvSync.shared.register(self)
+        EnvSync.shared.viewOpened(folder: root)
+    }
+
+    /// The shared env wrote this file (a friend's change): shown again, unless something here isn't saved.
+    func syncWritten(root shareRoot: String, path: String) {
+        guard !dirty, let rel = openRel, let l = EnvSync.shared.link(for: root), l.root == shareRoot, EnvSync.shared.sharePath(l, rel) == path else { return }
+        base = EnvFiles.modified(rel, in: root) ?? base
+        reload()
+    }
 
     // MARK: files
 
@@ -131,6 +143,7 @@ final class EnvModel: ObservableObject {
         notice = nil
         phase = .editor
         onTitle()
+        EnvSync.shared.editorSettled(folder: root)
     }
 
     /// Back to the list (the caller has asked about unsaved changes).
@@ -147,6 +160,7 @@ final class EnvModel: ObservableObject {
         revealed = []
         revealAll = false
         notice = nil
+        EnvSync.shared.editorSettled(folder: root)
     }
 
     // MARK: editing
@@ -198,6 +212,7 @@ final class EnvModel: ObservableObject {
             lines = cleaned
             dirty = false
             say(.saved)
+            EnvSync.shared.editorSettled(folder: root)
             return true
         } catch EnvFiles.Failure.conflict {
             notice = .changedOnDisk
@@ -290,8 +305,10 @@ struct EnvPanel: View {
     @ObservedObject var model: EnvModel
     @ObservedObject var hud: ChatHUD
     @ObservedObject var theme = ThemeStore.shared
+    @ObservedObject var sync = EnvSync.shared
     @FocusState private var focus: Field?
     @State private var previous: Field?
+    @State private var showDeleted = false
     private enum Field: Hashable { case key(UUID), value(UUID), raw(UUID) }
 
     var body: some View {
@@ -299,6 +316,7 @@ struct EnvPanel: View {
         VStack(spacing: 0) {
             strip(hex: hex)
             Divider().overlay(Theme.cLineSoft)
+            EnvBands(sync: sync, root: model.root)
             switch model.phase {
             case .scanning: centered(L("env.scanning"), symbol: "magnifyingglass")
             case .empty: empty
@@ -360,6 +378,7 @@ struct EnvPanel: View {
                     .buttonStyle(StripButton())
                     .help(L("env.copyAll.help"))
                     .accessibilityLabel(L("env.copyAll"))
+                shareButton
                 Button(action: { model.save() }) {
                     Label(L("common.save"), systemImage: "square.and.arrow.down")
                 }
@@ -367,11 +386,30 @@ struct EnvPanel: View {
                 .disabled(!model.dirty || model.locked)
                 .help(L("env.save.help.mac"))
                 .accessibilityLabel(L("common.save"))
+            } else if model.phase == .picker {
+                shareButton
             }
         }
         .padding(.horizontal, 10)
         .frame(height: 32)
         .font(.mono(10.5))
+    }
+
+    /// Share (person.badge.plus), with the pictures of who it is shared with once it is. Guests are told to sign in (EnvSync.openShare).
+    private var shareButton: some View {
+        let linked = sync.link(for: model.root)
+        let names = linked.map { l in
+            ([(l.share.owner.id, l.share.owner.name)] + l.share.members.filter { $0.owner != true }.map { ($0.id, $0.name) }).filter { $0.0 != sync.accountId }.map(\.1)
+        } ?? []
+        return Button(action: { sync.openShare(folder: model.root) }) {
+            HStack(spacing: 5) {
+                Label(L("env.share.button"), systemImage: "person.badge.plus")
+                if let l = linked { EnvFaces(share: l.share) }
+            }
+        }
+        .buttonStyle(StripButton(active: linked != nil))
+        .help(linked == nil ? L("env.share.button.help") : L("env.share.button.shared.help", ["names": names.joined(separator: ", ")]))
+        .accessibilityLabel(L("env.share.button"))
     }
 
     private var title: String {
@@ -461,6 +499,11 @@ struct EnvPanel: View {
     }
 
     private func pickerRow(_ f: EnvFiles.Found, selected: Bool) -> some View {
+        let linked = sync.link(for: model.root)
+        let ignored = linked != nil && sync.isIgnored(folder: model.root, rel: f.rel)
+        let shared = linked != nil && sync.isShared(folder: model.root, rel: f.rel)
+        let canShareToo = linked != nil && !shared && !ignored && f.kind == .env && EnvFiles.canShare(sync.sharePath(linked!, f.rel))
+        return HStack(spacing: 0) {
         Button(action: { model.open(f) }) {
             HStack(spacing: 10) {
                 Image(systemName: f.kind == .template ? "doc.badge.ellipsis" : f.kind == .envrc ? "terminal" : "doc.text")
@@ -468,6 +511,7 @@ struct EnvPanel: View {
                 Text(f.name).foregroundColor(f.kind == .template ? Theme.cDim : Theme.cHi).fontWeight(.semibold)
                 if f.kind == .template { badge(L("env.badge.template")) } else if f.kind == .envrc { badge("direnv") }
                 if f.hardLinked { badge(L("env.badge.hardLink")) }
+                if ignored { badge(L("env.share.file.notHere")) } else if shared { badge(L("env.share.file.shared")) } else if canShareToo { badge(L("env.share.file.notShared")) }
                 Spacer()
                 Text(L("env.variables", ["count": f.keys])).foregroundColor(Theme.cDim)
                 Text(Self.ago(f.mtime)).foregroundColor(Theme.cDim2).frame(width: 74, alignment: .trailing)
@@ -480,6 +524,18 @@ struct EnvPanel: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(L(f.kind == .template ? "env.file.a11y.template" : "env.file.a11y", ["name": f.name, "count": f.keys]))
+        if ignored {
+            Button(L("env.share.file.syncAgain")) { sync.syncHereAgain(folder: model.root, rel: f.rel) }
+                .buttonStyle(BandButton(active: true)).padding(.horizontal, 10)
+        }
+        if canShareToo {
+            Button(L("env.share.file.shareToo")) { sync.shareFile(folder: model.root, rel: f.rel) }
+                .buttonStyle(BandButton(active: true)).padding(.horizontal, 10)
+        }
+        }
+        .contextMenu {
+            if shared, sync.canUnshareFile(folder: model.root, rel: f.rel) { Button(L("env.share.file.unshare")) { sync.unshareFile(folder: model.root, rel: f.rel) } }
+        }
     }
 
     private func badge(_ s: String) -> some View {
@@ -511,11 +567,25 @@ struct EnvPanel: View {
             }
             if model.locked { lockedBanner }
             if let n = model.notice, case .changedOnDisk = n { changedBanner }
+            if let rel = model.openRel {
+                let held = sync.hasHeld(folder: model.root, rel: rel)
+                if held > 0 { infoBand(L("env.share.held", ["count": held]), symbol: "clock") }
+                if sync.isLocked(folder: model.root, rel: rel) { infoBand(L("env.share.err.fileLocked", ["file": (rel as NSString).lastPathComponent]), symbol: "lock.fill") }
+                // A dangerous name a friend set that is not in the file yet has no row: its band stands here.
+                let inFile = Set(model.lines.filter { $0.kind == .pair }.map(\.key))
+                ForEach(sync.heldDangers(folder: model.root, rel: rel, inFile: inFile), id: \.name) { d in
+                    if let info = sync.row(folder: model.root, rel: rel, name: d.name) { conflictBand(name: d.name, info) }
+                }
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(model.lines.filter { visible($0) }) { l in
-                            row(l, duplicate: dup.contains(l.key)).id(l.id)
+                            VStack(spacing: 0) {
+                                row(l, duplicate: dup.contains(l.key))
+                                if l.kind == .pair, let info = rowInfo(l), info.conflict { conflictBand(name: l.key, info) }
+                            }
+                            .id(l.id)
                         }
                         Button(action: {
                             let id = model.addVariable()
@@ -526,6 +596,7 @@ struct EnvPanel: View {
                         .buttonStyle(StripButton())
                         .disabled(model.locked)
                         .padding(.horizontal, 14).padding(.vertical, 10)
+                        deletedList
                     }
                     .padding(.vertical, 6)
                 }
@@ -599,6 +670,7 @@ struct EnvPanel: View {
     private func pairRow(_ l: EnvFiles.Line, duplicate: Bool) -> some View {
         let reveal = !hud.streamer && (model.revealAll || model.revealed.contains(l.id) || focus == .value(l.id))
         let invalid = !l.key.isEmpty && !EnvFiles.validKey(l.key)
+        let info = rowInfo(l)
         return HStack(alignment: .top, spacing: 8) {
             Button(action: { model.change(l.id) { $0.enabled.toggle() } }) {
                 Image(systemName: l.enabled ? "checkmark.circle.fill" : "circle")
@@ -612,7 +684,11 @@ struct EnvPanel: View {
                 .textFieldStyle(.plain).disableAutocorrection(true)
                 .focused($focus, equals: .key(l.id)).disabled(model.locked)
                 .foregroundColor(invalid ? Theme.cRed : Theme.cHi).fontWeight(.semibold)
-                .frame(width: 230, alignment: .leading)
+                .frame(width: info?.local == true ? 208 : 230, alignment: .leading)
+            if info?.local == true {
+                Image(systemName: "lock.fill").font(.system(size: 9)).foregroundColor(Theme.cDim).frame(width: 16, height: 22)
+                    .help(L("env.share.row.onlyMe.help")).accessibilityLabel(L("env.share.row.onlyMe"))
+            }
             Text("=").foregroundColor(Theme.cDim2).frame(height: 22)
             valueField(l, reveal: reveal)
             HStack(spacing: 2) {
@@ -638,6 +714,13 @@ struct EnvPanel: View {
                     Divider()
                     Button(L("env.menu.copyAll")) { model.copyAll() }
                     Button(L("env.menu.copyPair")) { model.copyAll() }
+                    if let info, let rel = model.openRel {
+                        Divider()
+                        Button(info.local ? L("env.share.row.shareAgain") : L("env.share.row.onlyMe")) {
+                            sync.setLocal(folder: model.root, rel: rel, name: l.key, local: !info.local)
+                        }
+                        if info.undo { Button(L("env.share.row.restore")) { sync.restore(folder: model.root, rel: rel, name: l.key, base: info.version) } }
+                    }
                     Divider()
                     Button(L("env.menu.delete"), role: .destructive) { model.delete(l.id) }.disabled(hud.streamer || model.locked)
                 } label: {
@@ -688,6 +771,89 @@ struct EnvPanel: View {
 
     // MARK: the bottom line
 
+    /// The bottom line when nothing was just saved or copied: what a friend changed (with Undo for 8 s), how the share is doing, or the hint.
+    @ViewBuilder
+    private var statusTail: some View {
+        if let rel = model.openRel, let line = sync.statusLine(folder: model.root, rel: rel) {
+            HStack(spacing: 8) {
+                Text(line).foregroundColor(Theme.cCyan)
+                Button(L("env.share.undo")) { sync.undoApplied() }.buttonStyle(StripButton(active: true))
+            }
+        } else if model.openRel != nil, sync.link(for: model.root) != nil {
+            Text(L(!sync.online ? "env.share.offline" : sync.syncing ? "env.share.syncing" : "env.share.synced")).foregroundColor(sync.online ? Theme.cDim2 : Theme.cAmber)
+        } else {
+            Text(L("env.status.hint")).foregroundColor(Theme.cDim2)
+        }
+    }
+
+    private func rowInfo(_ l: EnvFiles.Line) -> EnvRowInfo? {
+        guard let rel = model.openRel, l.kind == .pair, !l.key.isEmpty else { return nil }
+        return sync.row(folder: model.root, rel: rel, name: l.key)
+    }
+
+    private func infoBand(_ text: String, symbol: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).foregroundColor(Theme.cAmber)
+            Text(text).foregroundColor(Theme.cText).lineLimit(2)
+            Spacer()
+        }
+        .font(.mono(10.5))
+        .padding(.horizontal, 14).frame(minHeight: 28)
+        .background(Theme.cAmber.opacity(0.14))
+    }
+
+    /// A name a friend changed too (Theirs / Mine), or one that can make programs run code (Apply / Don't apply).
+    private func conflictBand(name: String, _ info: EnvRowInfo) -> some View {
+        let rel = model.openRel ?? ""
+        let words = info.unwritable ? L("env.share.unwritable", ["by": info.by, "key": name])
+            : info.danger ? L("env.share.danger", ["name": info.by, "key": name])
+            : L(info.conflictDeleted ? "env.share.conflict.deleted" : "env.share.conflict", ["name": info.by])
+        return HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundColor(Theme.cAmber)
+            Text(words).foregroundColor(Theme.cText).lineLimit(2)
+            Spacer()
+            if info.unwritable {
+                Button(L("env.share.danger.skip")) { sync.skipDanger(folder: model.root, rel: rel, name: name) }.buttonStyle(BandButton(active: true))
+            } else if info.danger {
+                Button(L("env.share.danger.skip")) { sync.skipDanger(folder: model.root, rel: rel, name: name) }.buttonStyle(BandButton())
+                Button(L("env.share.danger.apply")) { sync.resolve(folder: model.root, rel: rel, name: name, theirs: true) }.buttonStyle(BandButton(active: true))
+            } else {
+                Button(L("env.share.conflict.theirs")) { sync.resolve(folder: model.root, rel: rel, name: name, theirs: true) }.buttonStyle(BandButton())
+                Button(L("env.share.conflict.mine")) { sync.resolve(folder: model.root, rel: rel, name: name, theirs: false) }.buttonStyle(BandButton(active: true))
+            }
+        }
+        .font(.mono(10.5))
+        .padding(.horizontal, 14).padding(.vertical, 4)
+        .background(Theme.cAmber.opacity(0.14))
+    }
+
+    /// Under "Add variable": what was deleted in the last 14 days, with Restore.
+    @ViewBuilder
+    private var deletedList: some View {
+        if let rel = model.openRel {
+            let list = sync.deleted(folder: model.root, rel: rel)
+            if !list.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(L("env.share.deleted.summary", ["count": list.count])).foregroundColor(Theme.cDim)
+                        Button(showDeleted ? L("common.close") : L("env.share.deleted.show")) { showDeleted.toggle() }.buttonStyle(StripButton())
+                    }
+                    if showDeleted {
+                        ForEach(list) { d in
+                            HStack(spacing: 8) {
+                                Text(d.name).foregroundColor(Theme.cText).fontWeight(.semibold)
+                                Text(d.by + (d.at.map { " · " + Self.ago($0.timeIntervalSince1970) } ?? "")).foregroundColor(Theme.cDim2)
+                                Spacer()
+                                Button(L("env.share.deleted.restore")) { sync.restore(folder: model.root, rel: rel, name: d.name, base: d.version) }.buttonStyle(StripButton())
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 14).padding(.bottom, 10)
+            }
+        }
+    }
+
     private var status: some View {
         HStack(spacing: 10) {
             let n = model.lines.filter { $0.kind == .pair && $0.enabled }.count
@@ -698,7 +864,7 @@ struct EnvPanel: View {
             case .copiedAll(let n)?: Label(L("env.status.copied", ["count": n]), systemImage: "checkmark").foregroundColor(Theme.cGreen)
             case .reloaded?: Label(L("env.status.reloaded"), systemImage: "arrow.clockwise").foregroundColor(Theme.cCyan)
             case .error(let m)?: Label(m, systemImage: "exclamationmark.circle").foregroundColor(Theme.cRed)
-            default: Text(L("env.status.hint")).foregroundColor(Theme.cDim2)
+            default: statusTail
             }
         }
         .font(.mono(10))
