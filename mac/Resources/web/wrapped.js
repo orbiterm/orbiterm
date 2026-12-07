@@ -930,10 +930,14 @@ window.Wrapped = (() => {
   // the app the picture goes through the same bridge as the share card (Cloud.swift on the Mac, src/sharecard.js on
   // Windows: `shareImage`, to Downloads or the clipboard); in a plain browser, a download link and the Clipboard API.
   function drawShare(c, i) { const p = CARDS[i].poster; if (p) renderPoster(c, p); else renderCard(c, i, CARDS[i].dur); }
-  const bridge = () => window.webkit?.messageHandlers?.cloud || null;
+  // Played live in the API's sandboxed frame (play.js), the story has neither the app's handlers (they answer only the app's
+  // own page) nor downloads or the clipboard: play.js's `OrbitedHost` hands the picture to the app's page instead (rShare).
+  const bridge = () => window.OrbitedHost || window.webkit?.messageHandlers?.cloud || null;
+  const framed = (() => { try { return window.top !== window; } catch { return true; } })();
   const png64 = (url) => url.slice(url.indexOf(',') + 1);
   let shUrl = '', shIdx = 0;
-  const shName = () => `orbiterm-orbited-${String((live && live.season) || 'season').replace(/[^A-Za-z0-9]/g, '') || 'season'}-${shIdx + 1}.png`;
+  const fileName = (season, n) => `orbiterm-orbited-${String(season || 'season').replace(/[^A-Za-z0-9]/g, '') || 'season'}-${n}.png`;
+  const shName = () => fileName(live && live.season, shIdx + 1);
   function openShare(i) {
     hold.sheet = true; shIdx = i; shNote.textContent = '';
     const c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -950,6 +954,8 @@ window.Wrapped = (() => {
       shNote.textContent = r && r.ok ? 'İndirilenler klasörüne kaydedildi' : 'Kaydedilemedi, tekrar dene';
       return;
     }
+    // A frame with nobody to hand it to (an app from before OrbitedHost): its download goes nowhere, so it doesn't say saved.
+    if (framed) { shNote.textContent = 'Kaydedilemedi'; return; }
     const a = document.createElement('a'); a.href = shUrl; a.download = shName(); a.click(); shNote.textContent = 'İndirilenler klasörüne kaydedildi';
   }
   async function shCopy() {
@@ -1337,7 +1343,8 @@ window.Wrapped = (() => {
     f.setAttribute('allow', 'autoplay');
     f.setAttribute('referrerpolicy', 'no-referrer');
     f.title = 'Orbited';
-    rSend = () => { try { f.contentWindow.postMessage({ orbited: 1, type: 'data', season, data }, '*'); } catch {} };
+    // `share`: this page hands the story's Save / Copy on (rShare), so play.js may give it an OrbitedHost.
+    rSend = () => { try { f.contentWindow.postMessage({ orbited: 1, type: 'data', season, data, share: 1 }, '*'); } catch {} };
     f.addEventListener('load', rSend);
     f.src = live.story;
     rroot.appendChild(f);
@@ -1355,7 +1362,24 @@ window.Wrapped = (() => {
     else if (m.type === 'watched') { if (live && live.video && !live.srcVersion) live.srcVersion = Number(live.video.version) || 0; markWatched(); }
     else if (m.type === 'close') closeRemote();
     else if (m.type === 'failed') remoteFailed();
+    else if (m.type === 'share') rShare(m);
   });
+  // The story's share sheet, Save and Copy: the frame sends the PNG it drew and this page puts it through the same bridge
+  // as the bundled story's (shareImage: Downloads or the clipboard). Only a PNG (the bridge checks its bytes), the file
+  // named here (the card's number is all the frame's name gives), one at a time; the answer goes back to that frame.
+  let rSharing = false;
+  async function rShare(m) {
+    const frame = rFrame;
+    const reply = (ok) => { try { frame.contentWindow.postMessage({ orbited: 1, type: 'shared', id: m.id, ok }, '*'); } catch {} };
+    const h = window.webkit?.messageHandlers?.cloud;
+    const n = /^orbiterm-orbited-[A-Za-z0-9]{1,32}-([1-9][0-9]?)\.png$/.exec(typeof m.name === 'string' ? m.name : '');
+    if (rSharing || !h || (m.action !== 'save' && m.action !== 'copy') || typeof m.png !== 'string' || !n) return reply(false);
+    rSharing = true;
+    try {
+      const r = await h.postMessage({ type: 'shareImage', action: m.action, png: m.png, name: fileName(live && live.season, n[1]) }).catch(() => null);
+      reply(!!(r && r.ok));
+    } finally { rSharing = false; }
+  }
   addEventListener('keydown', (e) => { if (rOpen && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeRemote(); } }, true);
   function dropRemote() { rOpen = false; rReady = false; clearTimeout(rT); rroot?.remove(); rroot = null; rFrame = null; rSend = null; }
   function closeRemote() {

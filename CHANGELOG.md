@@ -5,6 +5,9 @@ Each version's lines are its release notes: the app lists them on its "what's ne
 
 ## Next
 
+- Windows: closing a terminal with its × no longer leaves Orbiterm out of sight: when nothing else of Orbiterm is on screen, the dashboard comes back
+- Orbited: Save and Copy on the share sheet work again (Save said saved, but nothing was downloaded)
+
 ## 0.30.0
 
 - Orbiterm in Turkish: pick English or Türkçe in Settings; your language, look and dashboard layout follow your account to every computer
