@@ -351,14 +351,6 @@ window.Social = (() => {
         if (N && !N.list.some((n) => n.id === ev.notification.id)) {
           N.list.unshift(ev.notification);
           N.unread++;
-        } else if (N && ev.notification.kind === 'profile_comment') {
-          // "3 new comments": the one notice you haven't read grows (its text and count change) instead of a second one.
-          const i = N.list.findIndex((n) => n.id === ev.notification.id);
-          if (i >= 0) {
-            const was = N.list[i];
-            N.list[i] = { ...was, ...ev.notification };
-            if (was.read && !ev.notification.read) N.unread++;
-          }
         }
         break;
       case 'notification_gone':

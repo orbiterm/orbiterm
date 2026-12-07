@@ -73,5 +73,10 @@
   "page.nav": "Comment pages",
   "page.prev": "Previous page",
   "page.next": "Next page",
-  "page.to": "Page {n}"
+  "page.to": "Page {n}",
+  "delete.ask": "Delete this comment?",
+  "delete.cancel": "Cancel",
+  "delete.yes": "Delete",
+  "why.selfOffNote": "Comments are off, so nobody else sees them.",
+  "why.selfOffLink": "Change who can comment"
 }

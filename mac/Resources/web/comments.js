@@ -198,8 +198,54 @@ window.Comments = (() => {
     wrap.querySelector('[data-cm-x]').focus();
   }
 
+  // ---------- deleting: ask first (the same scrim as the link filter; Esc and Cancel close it, Cancel has the focus) ----------
+  let askOff = null;
+  function closeAsk() {
+    document.querySelector('.cm-scrim.cm-del')?.remove();
+    if (askOff) askOff();
+    askOff = null;
+  }
+  /** Resolves true when "Delete" is pressed, false for Cancel, Esc or a click outside. */
+  function confirmDelete() {
+    closeAsk();
+    return new Promise((resolve) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'cm-scrim cm-del';
+      wrap.style.zIndex = '96';
+      wrap.innerHTML =
+        '<div class="mn-ask cm-ask" role="alertdialog" aria-modal="true" aria-labelledby="cm-del-t">' +
+        `<b id="cm-del-t">${esc(t('comments.delete.ask'))}</b>` +
+        `<div class="mn-ask-btns"><button type="button" class="mn-btn" data-cm-no>${esc(t('comments.delete.cancel'))}</button>` +
+        `<button type="button" class="mn-btn danger" data-cm-yes>${esc(t('comments.delete.yes'))}</button></div></div>`;
+      const done = (v) => {
+        closeAsk();
+        resolve(v);
+      };
+      wrap.addEventListener('click', (e) => {
+        if (e.target === wrap || e.target.closest('[data-cm-no]')) done(false);
+        else if (e.target.closest('[data-cm-yes]')) done(true);
+      });
+      const onKey = (e) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        done(false);
+      };
+      document.addEventListener('keydown', onKey, true);
+      askOff = () => document.removeEventListener('keydown', onKey, true);
+      document.body.appendChild(wrap);
+      wrap.querySelector('[data-cm-no]').focus();
+    });
+  }
+
   // Every link and spoiler in a comment, wherever it's drawn.
   document.addEventListener('click', (e) => {
+    if (e.target.closest?.('[data-cm-setting]')) {
+      e.preventDefault();
+      window.Cloud?.openSettings?.('privacy');
+      setTimeout(() => document.querySelector('.st-cmt-who')?.closest('.hk-row')?.scrollIntoView?.({ block: 'center' }), 60);
+      return;
+    }
     const sp = e.target.closest?.('.cm-spoiler');
     if (sp && !sp.classList.contains('on')) {
       e.preventDefault();
@@ -257,6 +303,10 @@ window.Comments = (() => {
       paintSettings();
       paintAll();
       say(t('settings.toast.cmtFailed'));
+    } else if (name === 'who') {
+      // The profile's own answer (canPost, why) follows the new setting.
+      const id = selfId();
+      if (id && S.has(id)) fetchHead(id);
     }
   }
 
@@ -456,8 +506,8 @@ window.Comments = (() => {
   function composeHTML() {
     return '<div class="cm-box">' +
       `<textarea class="cm-text" rows="2" spellcheck="true" placeholder="${esc(t('comments.placeholder'))}" aria-label="${esc(t('comments.placeholder'))}"></textarea>` +
-      `<div class="cm-bar"><button type="button" class="cm-emoji-btn" aria-label="${esc(t('comments.emoji'))}" title="${esc(t('comments.emoji'))}" aria-expanded="false">${ICON.smile}</button>` +
-      '<span class="cm-err" role="alert"></span><span class="cm-count" aria-hidden="true"></span>' +
+      '<div class="cm-bar"><span class="cm-err" role="alert"></span><span class="cm-count" aria-hidden="true"></span>' +
+      `<button type="button" class="cm-emoji-btn" aria-label="${esc(t('comments.emoji'))}" title="${esc(t('comments.emoji'))}" aria-expanded="false">${ICON.smile}</button>` +
       `<button type="button" class="cm-post bd-primary" disabled>${esc(t('comments.post'))}</button></div>` +
       '<div class="mb-emoji" hidden></div></div>';
   }
@@ -499,7 +549,8 @@ window.Comments = (() => {
 
     // The box, or why there is none. It is built again only when that changes, so what you are typing stays.
     const comp = sec.querySelector('.cm-compose');
-    const key = st.status !== 'ok' ? 'none' : st.canPost ? 'form' : `why:${st.why || ''}`;
+    const selfOff = ctx.isSelf && st.status === 'ok' && (st.why === 'self_off' || (prefs.loaded && prefs.who === 'off'));
+    const key = st.status !== 'ok' ? 'none' : selfOff ? 'selfoff' : st.canPost ? 'form' : `why:${st.why || ''}`;
     if (m.key !== key) {
       closeEmoji(m);
       m.key = key;
@@ -509,6 +560,8 @@ window.Comments = (() => {
         ta.value = st.draft;
         wire(m, comp);
         sync(m);
+      } else if (key === 'selfoff') {
+        comp.innerHTML = `<p class="cm-why" role="note">${esc(t('comments.why.selfOffNote'))} <button type="button" class="cm-why-link" data-cm-setting>${esc(t('comments.why.selfOffLink'))}</button></p>`;
       } else if (key.startsWith('why:')) comp.innerHTML = `<p class="cm-why" role="note">${esc(whyText(st, ctx))}</p>`;
       else comp.innerHTML = '';
     } else if (key.startsWith('why:')) {
@@ -665,6 +718,36 @@ window.Comments = (() => {
     }
     return emojiLoading;
   }
+  // Steam's CEmoticonPopup/PositionEmoticonHover: the box sits right beside the emoji button, on its left when there is room (else
+  // its right), its top level with the button's; if that runs past the window's bottom it is lifted. Fixed to the window, always
+  // fully inside it. Measured again on scroll and resize while it is open.
+  function placeEmoji(m) {
+    const box = m.host.querySelector('.mb-emoji');
+    const anchor = m.host.querySelector('.cm-emoji-btn');
+    if (!box || box.hidden || !anchor) return;
+    const pad = 8;
+    const gap = 6;
+    const r = anchor.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    const vh = document.documentElement.clientHeight;
+    const w = Math.min(360, vw - 2 * pad);
+    const h = Math.max(120, Math.min(300, vh - 2 * pad));
+    const room = (side) => (side === 'left' ? r.left - gap - pad : vw - r.right - gap - pad);
+    const side = room('left') >= w || room('left') >= room('right') ? 'left' : 'right';
+    let left = side === 'left' ? r.left - gap - w : r.right + gap;
+    left = Math.max(pad, Math.min(left, vw - pad - w));
+    let top = Math.min(r.top, vh - pad - h);
+    top = Math.max(pad, top);
+    box.style.cssText = `position:fixed;right:auto;bottom:auto;left:${left}px;top:${top}px;width:${w}px;height:${h}px;`;
+    // a transformed ancestor would make "fixed" relative to itself: correct by what was measured
+    const b = box.getBoundingClientRect();
+    if (Math.abs(b.left - left) > 1 || Math.abs(b.top - top) > 1) box.style.cssText += `margin:${top - b.top}px 0 0 ${left - b.left}px;`;
+  }
+  const replaceEmoji = () => {
+    for (const x of mounts) if (x.host.isConnected) placeEmoji(x);
+  };
+  window.addEventListener('resize', replaceEmoji);
+  window.addEventListener('scroll', replaceEmoji, true);
   async function openEmoji(m) {
     const box = m.host.querySelector('.mb-emoji');
     if (!box || !(await emojiReady())) return;
@@ -678,6 +761,7 @@ window.Comments = (() => {
       (rec.length ? `<div class="mb-e-h">${esc(t('comments.emoji.recent'))}</div><div class="mb-e-cells">${rec.map((e) => `<button type="button" class="mb-e" data-cm-e="${esc(e)}">${e}</button>`).join('')}</div>` : '') +
       groups.map((g, i) => `<div class="mb-e-h">${esc(g)}</div><div class="mb-e-cells">${cells(all.filter((x) => x[0] === i))}</div>`).join('') + '</div>';
     box.hidden = false;
+    placeEmoji(m);
     m.host.querySelector('.cm-emoji-btn')?.setAttribute('aria-expanded', 'true');
     const find = box.querySelector('.mb-e-find');
     find.focus();
@@ -694,6 +778,7 @@ window.Comments = (() => {
     if (!box || box.hidden) return false;
     box.hidden = true;
     box.innerHTML = '';
+    box.style.cssText = '';
     m.host.querySelector('.cm-emoji-btn')?.setAttribute('aria-expanded', 'false');
     return true;
   }
@@ -798,6 +883,7 @@ window.Comments = (() => {
   }
   async function remove(m, c) {
     const st = state(m.id);
+    if (!(await confirmDelete())) return;
     const r = await call('DELETE', `v1/social/profile/${encodeURIComponent(m.id)}/comments/${encodeURIComponent(c.id)}`);
     if (r && r.error && r.error !== 'not_found') return say(errMsg(r));
     drop(st, c.id);

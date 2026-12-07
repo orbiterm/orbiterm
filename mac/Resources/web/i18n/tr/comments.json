@@ -73,5 +73,10 @@
   "page.nav": "Yorum sayfaları",
   "page.prev": "Önceki sayfa",
   "page.next": "Sonraki sayfa",
-  "page.to": "{n}. sayfa"
+  "page.to": "{n}. sayfa",
+  "delete.ask": "Bu yorumu silmek istediğine emin misin?",
+  "delete.cancel": "İptal",
+  "delete.yes": "Sil",
+  "why.selfOffNote": "Yorumlar kapalı, o yüzden senden başkası görmez.",
+  "why.selfOffLink": "Kimin yorum yazabileceğini değiştir"
 }
