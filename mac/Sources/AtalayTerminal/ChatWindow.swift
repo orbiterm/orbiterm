@@ -2452,7 +2452,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         alert.addButton(withTitle: L("chat.dontSave"))
         alert.addButton(withTitle: L("common.cancel"))
         switch alert.runModal() {
-        case .alertFirstButtonReturn: return m.save()
+        case .alertFirstButtonReturn: return m.saveFlushed()
         case .alertSecondButtonReturn: return true
         default: return false
         }
@@ -2493,7 +2493,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         alert.addButton(withTitle: L("common.cancel"))
         alert.beginSheetModal(for: w) { r in
             MainActor.assumeIsolated {
-                if r == .alertFirstButtonReturn { if m.save() { then() } } else if r == .alertSecondButtonReturn { then() }
+                if r == .alertFirstButtonReturn { if m.saveFlushed() { then() } } else if r == .alertSecondButtonReturn { then() }
             }
         }
     }

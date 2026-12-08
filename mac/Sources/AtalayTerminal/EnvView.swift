@@ -30,6 +30,21 @@ final class EnvModel: ObservableObject {
     @Published var hasList = false
     /// The file is hard-linked (shared with another name): shown and copied, not changed.
     @Published var locked = false
+    /// The text view: the file as .env text, edited as it is; back in the rows (or at a save) it is parsed again.
+    @Published var textMode = false
+    @Published var draft = ""
+    private var draftBase = ""
+    /// Each physical line of `draftBase` and its own line end, so a line nobody touched keeps it.
+    private var baseLines: [String] = []
+    private var baseEols: [String] = []
+    /// The file has a lone CR (a line end by itself, inside a value): the text view would break a line there, so it only shows.
+    @Published var textLoneCR = false
+    /// The names the draft holds (for the share bands in the text view), kept a moment behind the typing.
+    @Published var textKeys: [String] = []
+    private var keysWork: DispatchWorkItem?
+    /// Set by the text view: the editor's live text (asked before a save, a switch, a copy), and a way to put the cursor on a line.
+    var flushLive: ((@escaping (String?) -> Void) -> Void)?
+    var revealLine: ((Int) -> Void)?
     private var crlf = false, finalNewline = true, bom = false
     private var base: Double = 0
     private var loadToken = 0
@@ -49,7 +64,6 @@ final class EnvModel: ObservableObject {
     /// The shared env wrote this file (a friend's change): shown again, unless something here isn't saved.
     func syncWritten(root shareRoot: String, path: String) {
         guard !dirty, let rel = openRel, let l = EnvSync.shared.link(for: root), l.root == shareRoot, EnvSync.shared.sharePath(l, rel) == path else { return }
-        base = EnvFiles.modified(rel, in: root) ?? base
         reload()
     }
 
@@ -122,6 +136,12 @@ final class EnvModel: ObservableObject {
         phase = .scanning
         fetch(f.rel, then: { [weak self] c, lines in self?.load(c, lines, rel: f.rel) }, failed: { [weak self] e in
             guard let self else { return }
+            // A file that wouldn't open leaves no text view behind for the next one.
+            self.textMode = false
+            self.draft = ""
+            self.draftBase = ""
+            self.textLoneCR = false
+            self.textKeys = []
             self.openRel = nil
             self.phase = self.hasList ? .picker : .empty
             self.say(.error(Self.words(e)))
@@ -141,6 +161,7 @@ final class EnvModel: ObservableObject {
         revealAll = false
         filter = ""
         notice = nil
+        if textMode { fillDraft() }
         phase = .editor
         onTitle()
         EnvSync.shared.editorSettled(folder: root)
@@ -154,6 +175,11 @@ final class EnvModel: ObservableObject {
     }
 
     func forgetFile() {
+        textMode = false
+        draft = ""
+        draftBase = ""
+        textLoneCR = false
+        textKeys = []
         openRel = nil
         lines = []
         dirty = false
@@ -189,6 +215,158 @@ final class EnvModel: ObservableObject {
     /// The text as it would be saved now.
     var text: String { EnvFiles.text(of: cleaned, crlf: crlf, finalNewline: finalNewline) }
 
+    // MARK: the text view
+
+    /// Runs `then` with the editor's live text taken in first: what was typed a moment ago may not have been told yet.
+    private func withLive(_ then: @escaping () -> Void) {
+        guard textMode, let flush = flushLive else { then(); return }
+        flush { [weak self] t in
+            MainActor.assumeIsolated {
+                if let self, let t { self.typed(t) }
+                then()
+            }
+        }
+    }
+
+    /// Into the text view, or back to the rows with what was typed parsed into them (refused over 1 MB).
+    func showText(_ on: Bool) {
+        guard on != textMode else { return }
+        if on {
+            guard !Streamer.on else { return }
+            fillDraft()
+            textMode = true
+        } else {
+            withLive { [weak self] in
+                guard let self, self.textMode, self.applyDraft() else { return }
+                self.textMode = false
+            }
+        }
+    }
+
+    /// What the editor holds now (it tells at every change).
+    func typed(_ s: String) {
+        guard textMode, openRel != nil, !locked, !textLoneCR, s != draft else { return }
+        draft = s
+        dirty = true
+        if notice == .saved { notice = nil }
+        scheduleKeys()
+    }
+
+    /// The editor refused a text put in (it had been typed in meanwhile): the disk or a friend changed the file, so a save must ask first.
+    func remoteRefused() {
+        base = 0
+        notice = .changedOnDisk
+    }
+
+    /// Saves with the editor's live text taken in first, and answers whether it saved: for the window's questions, which need the
+    /// answer at once (the run loop turns for a moment, at most a second, while the editor answers).
+    func saveFlushed() -> Bool {
+        if textMode, let flush = flushLive {
+            var answered = false
+            flush { [weak self] t in
+                MainActor.assumeIsolated { if let self, let t { self.typed(t) }; answered = true }
+            }
+            let end = Date().addingTimeInterval(1)
+            while !answered, Date() < end { RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+        }
+        return save()
+    }
+
+    /// Saves what the editor holds now (the buttons and ⌘S; the window's own questions use `save`).
+    func saveLive(force: Bool = false) {
+        withLive { [weak self] in self?.save(force: force) }
+    }
+
+    // The text view holds \n only; each line's own end is put back when it is parsed.
+    private func fillDraft() {
+        let ls = cleaned
+        draft = text.replacingOccurrences(of: "\r\n", with: "\n")
+        draftBase = draft
+        textLoneCR = text.range(of: "\r(?!\n)", options: .regularExpression) != nil
+        baseLines = draft.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        baseEols = eols(of: ls)
+        updateKeys()
+    }
+
+    /// What was typed becomes the lines (the same parser the rows use), each written back as typed: comments, quotes,
+    /// `export`, multi-line values. A line nobody touched keeps its own line end; a new or changed one takes the file's.
+    /// Nothing typed: the lines stay as they are.
+    private func applyDraft(force: Bool = false) -> Bool {
+        guard textMode || force, draft != draftBase else { return true }
+        let now = draft.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let old = baseLines
+        let known = baseEols.count == max(0, old.count - 1) || baseEols.count == old.count
+        var pre = 0
+        while pre < old.count, pre < now.count, old[pre] == now[pre] { pre += 1 }
+        var suf = 0
+        while suf < old.count - pre, suf < now.count - pre, old[old.count - 1 - suf] == now[now.count - 1 - suf] { suf += 1 }
+        let main = crlf ? "\r\n" : "\n"
+        var t = ""
+        for (i, line) in now.enumerated() {
+            if i == now.count - 1 { t += line; break }
+            var eol = main
+            if known {
+                if i < pre, i < baseEols.count { eol = baseEols[i] }
+                else if i >= now.count - suf { let j = old.count - (now.count - i); if baseEols.indices.contains(j) { eol = baseEols[j] } }
+            }
+            t += line + eol
+        }
+        guard t.utf8.count + (bom ? 3 : 0) <= EnvFiles.maxSize else { say(.error(L("env.err.tooBig"))); return false }
+        lines = EnvFiles.parse(t)
+        finalNewline = t.isEmpty || t.utf8.last == 0x0A
+        draftBase = draft
+        baseLines = now
+        baseEols = eols(of: cleaned)
+        dirty = true
+        return true
+    }
+
+    /// The line end of each physical line these lines are written as (a multi-line value takes its first line's).
+    private func eols(of ls: [EnvFiles.Line]) -> [String] {
+        var out: [String] = []
+        for l in ls {
+            // The last line of a file with no final newline has no line end of its own: the file's main one.
+            let eol = l.eol.isEmpty || (!finalNewline && l.id == ls.last?.id) ? (crlf ? "\r\n" : "\n") : l.eol
+            out += Array(repeating: eol, count: EnvFiles.serialize(l).filter { $0 == "\n" }.count + 1)
+        }
+        return out
+    }
+
+    /// The names in the draft, a moment after the last key (the share bands look at them).
+    private func scheduleKeys() {
+        keysWork?.cancel()
+        guard EnvSync.shared.link(for: root) != nil else { return }
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.updateKeys() } }
+        keysWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func updateKeys() {
+        guard textMode, EnvSync.shared.link(for: root) != nil else { if !textKeys.isEmpty { textKeys = [] }; return }
+        var seen = Set<String>(), out: [String] = []
+        for l in EnvFiles.parse(draft.replacingOccurrences(of: "\r\n", with: "\n")) where l.kind == .pair && !l.key.isEmpty {
+            if seen.insert(l.key).inserted { out.append(l.key) }
+        }
+        textKeys = out
+    }
+
+    /// A line that is written like NAME=value but whose NAME can't be one (`1KEY=x`, `=secret`): the first, with its line number.
+    private func badAssignment(_ ls: [EnvFiles.Line]) -> String? {
+        var n = 1
+        for l in ls {
+            defer { n += l.raw.filter { $0 == "\n" }.count + 1 }
+            guard l.kind == .other else { continue }
+            let t = l.raw.trimmingCharacters(in: .whitespaces)
+            guard !t.hasPrefix("#"), let eq = t.firstIndex(of: "=") else { continue }
+            var name = t[t.startIndex..<eq].trimmingCharacters(in: .whitespaces)
+            if name.hasPrefix("export ") { name = String(name.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
+            if name.contains(where: { $0 == " " || $0 == "\t" }) || EnvFiles.validKey(name) { continue }
+            revealLine?(n)
+            return L("env.err.line", ["line": n, "message": name.isEmpty ? L("env.err.noName") : L("env.err.badName", ["key": name])])
+        }
+        return nil
+    }
+
     private var cleaned: [EnvFiles.Line] {
         lines.filter { !($0.kind == .pair && $0.key.isEmpty && $0.value.isEmpty && $0.raw.isEmpty) }
     }
@@ -203,6 +381,8 @@ final class EnvModel: ObservableObject {
     func save(force: Bool = false) -> Bool {
         guard let rel = openRel else { return false }
         if locked { say(.error(L("env.err.hardLinked"))); return false }
+        guard applyDraft() else { return false }
+        if textMode, let message = badAssignment(lines) { say(.error(message)); return false }
         if let bad = cleaned.first(where: { $0.kind == .pair && !EnvFiles.validKey($0.key) }) {
             say(.error(bad.key.isEmpty ? L("env.err.noName") : L("env.err.badName", ["key": bad.key])))
             return false
@@ -224,9 +404,11 @@ final class EnvModel: ObservableObject {
     }
 
     /// Reads the file again, whatever the buffer holds.
-    func reload() {
+    func reload(force: Bool = false) {
         guard let rel = openRel else { return }
         fetch(rel, then: { [weak self] c, lines in
+            // Something was typed while the file was being read: it isn't thrown away; the user picks (unless they asked to load).
+            if let self, self.dirty, !force { self.notice = .changedOnDisk; return }
             self?.load(c, lines, rel: rel)
             self?.say(.reloaded)
         }, failed: { [weak self] _ in self?.say(.error(L("env.err.unreadable"))) })
@@ -287,6 +469,11 @@ final class EnvModel: ObservableObject {
     /// The whole file as it would be saved, values and all (even masked on screen), for a teammate. Copies in streamer and
     /// party mode too; the screen shows only how many variables went.
     func copyAll() {
+        withLive { [weak self] in self?.copyAllNow() }
+    }
+
+    private func copyAllNow() {
+        guard applyDraft() else { return }
         let n = lines.filter { $0.kind == .pair && $0.enabled }.count
         copy(text, id: nil)
         say(.copiedAll(n))
@@ -294,6 +481,19 @@ final class EnvModel: ObservableObject {
 
     /// Masks again: the view was left, or hidden.
     func mask() {
+        // The text view shows every value: masking goes back to the rows, what was typed kept (a text over 1 MB can't be
+        // parsed: it stays, with its error, and the view hides itself in streamer mode). What was typed a moment ago and
+        // not told yet is taken in when the editor answers.
+        if textMode {
+            let flush = flushLive
+            if applyDraft() { textMode = false }
+            flush? { [weak self] t in
+                MainActor.assumeIsolated {
+                    guard let self, let t else { return }
+                    if self.textMode { self.typed(t) } else if t != self.draft { self.draft = t; _ = self.applyDraft(force: true) }
+                }
+            }
+        }
         revealed = []
         revealAll = false
     }
@@ -366,7 +566,8 @@ struct EnvPanel: View {
                     .help(L("env.hidden.help"))
             }
             if model.phase == .editor {
-                if !hud.streamer {
+                viewSwitch
+                if !hud.streamer && !model.textMode {
                     Button(action: { model.revealAll.toggle(); if !model.revealAll { model.revealed = [] } }) {
                         Label(model.revealAll ? L("env.hideAll") : L("env.showAll"), systemImage: model.revealAll ? "eye.slash" : "eye")
                     }
@@ -379,7 +580,7 @@ struct EnvPanel: View {
                     .help(L("env.copyAll.help"))
                     .accessibilityLabel(L("env.copyAll"))
                 shareButton
-                Button(action: { model.save() }) {
+                Button(action: { model.saveLive() }) {
                     Label(L("common.save"), systemImage: "square.and.arrow.down")
                 }
                 .buttonStyle(StripButton(active: model.dirty))
@@ -393,6 +594,36 @@ struct EnvPanel: View {
         .padding(.horizontal, 10)
         .frame(height: 32)
         .font(.mono(10.5))
+    }
+
+    /// Rows | Text: two views of the same file, one choice at a time (a segmented control). Text is never offered in streamer
+    /// and party mode: it shows every value.
+    private var viewSwitch: some View {
+        HStack(spacing: 1) {
+            segment(L("env.rows"), symbol: "list.bullet", on: !model.textMode, help: L("env.rows.help"), disabled: false) { model.showText(false) }
+            segment(L("env.text"), symbol: "doc.plaintext", on: model.textMode, help: hud.streamer ? L("env.text.hidden") : L("env.text.help"), disabled: hud.streamer && !model.textMode) { model.showText(true) }
+        }
+        .padding(1)
+        .background(Color.white.opacity(0.07))
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(L("env.view.a11y"))
+    }
+
+    private func segment(_ title: String, symbol: String, on: Bool, help: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .padding(.horizontal, 8)
+                .frame(height: 20)
+                .foregroundColor(on ? Theme.cInk : (disabled ? Theme.cDim2 : Theme.cText))
+                .background(on ? Theme.cAmber : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(help)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     /// Share (person.badge.plus), with the pictures of who it is shared with once it is. Guests are told to sign in (EnvSync.openShare).
@@ -555,7 +786,7 @@ struct EnvPanel: View {
 
     private var editor: some View {
         let dup = model.duplicates
-        let big = model.lines.filter { $0.kind == .pair }.count > 15
+        let big = !model.textMode && model.lines.filter { $0.kind == .pair }.count > 15
         return VStack(spacing: 0) {
             if big {
                 HStack(spacing: 8) {
@@ -577,7 +808,7 @@ struct EnvPanel: View {
                     if let info = sync.row(folder: model.root, rel: rel, name: d.name) { conflictBand(name: d.name, info) }
                 }
             }
-            ScrollViewReader { proxy in
+            if model.textMode { textView } else { ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(model.lines.filter { visible($0) }) { l in
@@ -600,7 +831,34 @@ struct EnvPanel: View {
                     }
                     .padding(.vertical, 6)
                 }
+            } }
+        }
+    }
+
+    /// Text mode: VS Code's own editor (Monaco), edge to edge like a file in VS Code, in its Dark Modern colours. Never in
+    /// streamer and party mode.
+    @ViewBuilder
+    private var textView: some View {
+        if hud.streamer {
+            centered(L("env.text.hidden"), symbol: "eye.slash")
+        } else {
+            VStack(spacing: 0) {
+                if model.textLoneCR { infoBand(L("env.text.loneCR"), symbol: "exclamationmark.triangle.fill") }
+                textBands
+                EnvTextEditor(model: model, editable: !model.locked && !model.textLoneCR, label: L("env.text.a11y"))
             }
+        }
+    }
+
+    /// The share bands of the rows, for the names the text holds now: a name a friend changed too (Theirs / Mine), one that can make
+    /// programs run code, one that can't be written; and the names that stay only here.
+    @ViewBuilder
+    private var textBands: some View {
+        if let rel = model.openRel, sync.link(for: model.root) != nil {
+            let infos = model.textKeys.compactMap { k in sync.row(folder: model.root, rel: rel, name: k).map { (k, $0) } }
+            ForEach(infos.filter { $0.1.conflict }, id: \.0) { k, info in conflictBand(name: k, info) }
+            let mine = infos.filter { $0.1.local }.map(\.0)
+            if !mine.isEmpty { infoBand(L("env.text.onlyMe", ["names": mine.joined(separator: ", ")]), symbol: "lock.fill") }
         }
     }
 
@@ -625,8 +883,8 @@ struct EnvPanel: View {
             Image(systemName: "exclamationmark.triangle.fill").foregroundColor(Theme.cAmber)
             Text(L("env.changed.banner")).foregroundColor(Theme.cText)
             Spacer()
-            Button(L("env.loadDisk")) { model.reload() }.buttonStyle(StripButton())
-            Button(L("env.keepMine")) { model.save(force: true) }.buttonStyle(StripButton(active: true))
+            Button(L("env.loadDisk")) { model.reload(force: true) }.buttonStyle(StripButton())
+            Button(L("env.keepMine")) { model.saveLive(force: true) }.buttonStyle(StripButton(active: true))
         }
         .font(.mono(10.5))
         .padding(.horizontal, 14).frame(height: 34)
@@ -856,8 +1114,12 @@ struct EnvPanel: View {
 
     private var status: some View {
         HStack(spacing: 10) {
-            let n = model.lines.filter { $0.kind == .pair && $0.enabled }.count
-            Text(L("env.variables", ["count": n])).foregroundColor(Theme.cDim)
+            if model.textMode {
+                Text(L("env.text.status")).foregroundColor(Theme.cDim)
+            } else {
+                let n = model.lines.filter { $0.kind == .pair && $0.enabled }.count
+                Text(L("env.variables", ["count": n])).foregroundColor(Theme.cDim)
+            }
             Spacer()
             switch model.notice {
             case .saved?: Label(L("env.status.saved"), systemImage: "checkmark").foregroundColor(Theme.cGreen)
@@ -898,18 +1160,23 @@ final class EnvHostingView: NSHostingView<EnvPanel> {
     override var acceptsFirstResponder: Bool { true }
 
     private var editingText: Bool { (window?.firstResponder as? NSText).map { $0.isDescendant(of: self) } ?? false }
+    /// The text view's editor has the keyboard: it keeps Esc (closing Find, ending a multi-cursor); what it doesn't use comes back to leave the field.
+    private var inEditor: Bool { (window?.firstResponder as? EnvEditorWebView).map { $0.isDescendant(of: self) } ?? false }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard let model, window?.isKeyWindow == true else { return false }
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if event.keyCode == 53, mods.isEmpty {
+            if inEditor { return false }
             if editingText { window?.makeFirstResponder(self) } else { model.onLeave() }
             return true
         }
         if mods == .command, event.charactersIgnoringModifiers == "s", model.phase == .editor {
-            model.save()
+            model.saveLive()
             return true
         }
+        // The editor has the keyboard: every other key equivalent goes to it (⌘D, ⌘F, ⌘K, ⌥⌘↑, ⌘Z…), not to the app's menu.
+        if inEditor, let web = window?.firstResponder as? EnvEditorWebView { return web.performKeyEquivalent(with: event) }
         guard !editingText, window?.firstResponder === self, model.phase == .picker, mods.isEmpty else { return false }
         switch event.keyCode {
         case 125: model.moveSelection(1)
