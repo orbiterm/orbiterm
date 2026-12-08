@@ -1494,6 +1494,12 @@ final class EnvSync: ObservableObject {
                           unwritable: conflict && s?.bad == true)
     }
 
+    /// The last 4 characters of the value a friend set (what the conflict band shows); nil when there is none or the streamer hides values.
+    func theirTail(folder: String, rel: String, name: String) -> String? {
+        guard !Streamer.on, let l = link(for: folder), let v = remote[l.share.id]?[sharePath(l, rel)]?[name], !v.deleted, let val = v.value, !val.isEmpty else { return nil }
+        return String(val.suffix(4))
+    }
+
     /// Dangerous names a friend set that are held and not in the file yet (so no row shows them): name and who.
     func heldDangers(folder: String, rel: String, inFile names: Set<String>) -> [(name: String, by: String)] {
         guard let l = link(for: folder) else { return [] }
