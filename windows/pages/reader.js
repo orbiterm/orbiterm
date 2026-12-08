@@ -802,7 +802,7 @@
       case 'Escape': return close();
       case 'ArrowLeft': return back();
       case 'ArrowRight': return forward();
-      // ↑ and ↓ change the pace (= and - too); the word's size is the top bar's (Kerem, Dec 8: not SwiftRead's font keys).
+      // ↑ and ↓ change the pace, = and - the word's size (Kerem, Dec 8: SwiftRead's legacy keys swapped).
       case 'ArrowUp': return bump(25);
       case 'ArrowDown': return bump(-25);
       default:
@@ -813,8 +813,8 @@
       case 'j': return back();
       case 'l': return forward();
       case ';': return restart();
-      case '=': return bump(25);
-      case '-': return bump(-25);
+      case '=': return bumpFont(5, m.shownFont);
+      case '-': return bumpFont(-5, m.shownFont);
       case '[': return bumpChunk(-1);
       case ']': return bumpChunk(1);
       case '0': case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9': return seekDigit(Number(key));
