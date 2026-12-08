@@ -103,7 +103,9 @@ window.Roadmap = (() => {
     ab.classList.toggle('rm-fresh', !!n && String(R.round.n) !== stored('roadmap.seen', ''));
   }
 
+  // A missing date is no date: new Date(null) would be 1 Jan 1970.
   const day = (iso) => {
+    if (!iso) return '';
     const d = new Date(iso);
     return Number.isNaN(+d) ? '' : I18N.fmtDate(d, { weekday: 'short', day: 'numeric', month: 'short' });
   };
@@ -332,6 +334,7 @@ window.Roadmap = (() => {
     return day(iso);
   };
   const full = (iso) => {
+    if (!iso) return '';
     const d = new Date(iso);
     return Number.isNaN(+d) ? '' : I18N.fmtDate(d, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   };
@@ -423,7 +426,7 @@ window.Roadmap = (() => {
     if (typeof p !== 'number' || !Number.isFinite(p)) return '';
     const v = Math.round(Math.min(100, Math.max(0, p)));
     const l = esc(T('build.card.progress', { pct: v }));
-    return `<span class="bld-bar" role="progressbar" aria-valuenow="${v}" aria-valuemin="0" aria-valuemax="100" aria-label="${l}" title="${l}"><i style="--p:${v}%"></i></span>`;
+    return `<span class="bld-bar" role="progressbar" aria-valuenow="${v}" aria-valuemin="0" aria-valuemax="100" aria-label="${l}" title="${l}"><i style="--p:${v}%"></i><span class="bld-sr">${l}</span></span>`;
   }
 
   // One card: the title, a line of facts, and the person slot every card has.
@@ -492,7 +495,7 @@ window.Roadmap = (() => {
       : B.me?.request != null
         ? `<span class="bld-limit">${esc(T('build.limit.request', { id: B.me.request }))}</span>`
         : esc(T('build.open.line'));
-    const building = [...B.building].sort((a, b) => !!b.mine - !!a.mine || !!a.team - !!b.team);
+    const building = [...B.building].sort((a, b) => !!b.mine - !!a.mine);
     // Testing cards come inside review[] (older apps and the site show them there), marked testing: true.
     const review = B.review.filter((i) => !i.testing);
     const testing = B.review.filter((i) => i.testing);
@@ -599,13 +602,14 @@ window.Roadmap = (() => {
         foot: hasPr(it) ? `<a class="bld-btn big" href="${prLink(it)}" target="_blank" rel="noopener noreferrer">${ICON.gh}${esc(T('build.seePr'))}</a>` : '',
       };
     }
-    const at = kind === 'build' ? 1 : 2;
-    const note = [day(it.grantedAt), kind === 'build' ? T('build.note.prBy', { date: day(it.dueAt) }) : day(it.prAt || it.reviewAt), it.pr ? T('build.note.pr', { pr: it.pr }) : '', ''];
+    const st = kind === 'review' && it.testing ? 'testing' : kind;
+    const at = st === 'build' ? 1 : st === 'testing' ? 3 : 2;
+    const note = [day(it.grantedAt), kind === 'build' ? T('build.note.prBy', { date: day(it.dueAt) }) : day(it.prAt || it.reviewAt), it.pr ? T('build.note.pr', { pr: it.pr }) : '', day(it.testingAt), ''];
     const merged = it.by?.merges;
     const inner =
       `<div class="bld-person">${av(nm, 36)}<div><b>${esc(it.by ? handle(it.by) : T('build.someone'))}</b><small>${esc(merged ? T('build.person.merged', { count: merged }) : T('build.person.first'))}</small></div></div>` +
       ups +
-      `<h4>${esc(T('build.progress'))}</h4><ol class="bld-group">${[T('build.step.picked'), stw('build'), stw('review'), stw('shipped')]
+      `<h4>${esc(T('build.progress'))}</h4><ol class="bld-group">${[T('build.step.picked'), stw('build'), stw('review'), stw('testing'), stw('shipped')]
         .map((w, k) => `<li class="step ${k < at ? 'done' : k === at ? 'now' : ''}"><i>${k < at ? ICON.check : ''}</i>${w}<small>${k <= at ? esc(note[k]) : ''}</small></li>`)
         .join('')}</ol>` +
       `<h4>${esc(T('build.sheet.details'))}</h4><dl class="bld-group"><div><dt>${esc(T('build.sheet.size'))}</dt><dd>${esc(size(it.size))}</dd></div><div><dt>${esc(T('build.sheet.wanted'))}</dt><dd>${esc(T('build.sheet.people', { count: it.votes }))}</dd></div></dl>`;
