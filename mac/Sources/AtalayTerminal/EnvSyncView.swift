@@ -17,8 +17,8 @@ private func openWindow(_ w: NSWindow) {
 }
 
 @MainActor
-private func makeWindow<V: View>(_ title: String, width: CGFloat, height: CGFloat, _ view: V) -> NSWindow {
-    let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+private func makeWindow<V: View>(_ title: String, width: CGFloat, height: CGFloat, resizable: Bool = false, _ view: V) -> NSWindow {
+    let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: resizable ? [.titled, .closable, .resizable] : [.titled, .closable], backing: .buffered, defer: false)
     w.title = title
     w.isReleasedWhenClosed = false
     w.appearance = NSAppearance(named: .darkAqua)
@@ -93,6 +93,7 @@ final class ShareSheetModel: ObservableObject {
     @Published var busy = false
     @Published var error: String?
     @Published var adding = false
+    @Published var done = false
     var root = ""
     var remotes: [String] = []
     @Published var title = ""
@@ -130,7 +131,10 @@ final class ShareSheetModel: ObservableObject {
         return sync.friends.filter { q.isEmpty || $0.name.lowercased().contains(q) }
     }
 
-    var canGo: Bool { !busy && !chosen.isEmpty && files.contains { $0.ticked } }
+    /// Sharing is running or just finished: nothing in the sheet may change.
+    var locked: Bool { busy || done }
+
+    var canGo: Bool { !busy && !done && !chosen.isEmpty && files.contains { $0.ticked } }
 
     func go() {
         busy = true
@@ -146,10 +150,231 @@ final class ShareSheetModel: ObservableObject {
         Task {
             let e = await sync.create(title: title, remotes: remotes, members: Array(chosen), root: root, files: out)
             busy = false
-            if let e { error = e } else { close() }
+            if let e { error = e; return }
+            done = true
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            // The people window of the new share takes the sheet's place (it closes the sheet).
+            if let l = sync.link(for: folder) { EnvShareWindow.show(manage: l.share, folder: folder) } else { close() }
         }
     }
 }
+
+// MARK: - Small building blocks of the share windows
+
+/// Chips and tags that wrap onto the next line.
+private struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let w = proposal.width ?? 400
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, maxX: CGFloat = 0
+        for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            if x > 0 && x + sz.width > w { y += rowH + spacing; x = 0; rowH = 0 }
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+            maxX = max(maxX, x - spacing)
+        }
+        return CGSize(width: maxX, height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
+        for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + sz.width > bounds.maxX { y += rowH + spacing; x = bounds.minX; rowH = 0 }
+            s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sz))
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+        }
+    }
+}
+
+private struct FadeMetrics: PreferenceKey {
+    static var defaultValue = CGPoint.zero
+    static func reduce(value: inout CGPoint, nextValue: () -> CGPoint) { value = nextValue() }
+}
+
+/// A bordered scrolling box. A fade at its bottom edge says "more below". `grow`: takes all the room it is given (at least `minHeight`);
+/// otherwise it is as tall as its content, up to `maxHeight`.
+private struct FadeScroll<C: View>: View {
+    var grow = false
+    var minHeight: CGFloat = 0
+    var maxHeight: CGFloat = 200
+    @ViewBuilder var content: C
+    @State private var m = CGPoint.zero
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollView {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(GeometryReader { g in
+                        Color.clear.preference(key: FadeMetrics.self, value: CGPoint(x: g.frame(in: .named("fade")).minY, y: g.size.height))
+                    })
+            }
+            .coordinateSpace(name: "fade")
+            .onPreferenceChange(FadeMetrics.self) { m = $0 }
+            .overlay(alignment: .bottom) {
+                if m.y + m.x - geo.size.height > 4 {
+                    LinearGradient(colors: [Theme.cBg.opacity(0), Theme.cBg.opacity(0.95)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 28).allowsHitTesting(false)
+                }
+            }
+        }
+        .frame(minHeight: grow ? minHeight : nil, maxHeight: grow ? .infinity : nil)
+        .frame(height: grow ? nil : min(max(m.y, 1), maxHeight))
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.cPanel.opacity(0.35)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.cLine, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// A picked person: picture, name and a × that takes them off again.
+private struct PersonChip: View {
+    let person: EnvPerson
+    let enabled: Bool
+    let remove: () -> Void
+    var body: some View {
+        HStack(spacing: 5) {
+            Face(name: person.name, avatar: person.avatar, size: 18)
+            Text(person.name).font(.system(size: 12)).foregroundColor(Theme.cHi).lineLimit(1)
+            Button(action: remove) { Image(systemName: "xmark.circle.fill").foregroundColor(Theme.cDim) }
+                .buttonStyle(.plain).disabled(!enabled)
+                .help(L("env.share.picker.remove", ["name": person.name]))
+        }
+        .padding(.leading, 4).padding(.trailing, 6).padding(.vertical, 3)
+        .background(Capsule().fill(Theme.cAccent.opacity(0.18)))
+        .overlay(Capsule().stroke(Theme.cLine, lineWidth: 1))
+    }
+}
+
+/// A small text tag (role, state). Words, never colour alone.
+private struct Tag: View {
+    let text: String
+    var body: some View {
+        Text(text.prefix(1).uppercased() + text.dropFirst()).font(.system(size: 11, weight: .medium)).foregroundColor(Theme.cText)
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(Capsule().fill(Theme.cDim.opacity(0.14)))
+            .overlay(Capsule().stroke(Theme.cLine, lineWidth: 1))
+    }
+}
+
+private struct FriendRow: View {
+    let person: EnvPerson
+    let picked: Bool
+    let enabled: Bool
+    let tap: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: tap) {
+            HStack(spacing: 10) {
+                Face(name: person.name, avatar: person.avatar, size: 28)
+                Text(person.name).foregroundColor(Theme.cHi).lineLimit(1)
+                if let t = person.tag { Text("#" + String(format: "%04d", t)).foregroundColor(Theme.cDim2).font(.system(size: 11)) }
+                Spacer()
+                if picked { Text(L("env.share.picker.added")).font(.system(size: 11)).foregroundColor(Theme.cDim) }
+                Image(systemName: picked ? "checkmark.circle.fill" : "circle").font(.system(size: 17))
+                    .foregroundColor(picked ? Theme.cAccent : Theme.cDim2)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 44)
+            .background(picked ? Theme.cAccent.opacity(0.14) : (hover && enabled ? Theme.cHi.opacity(0.07) : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .onHover { hover = $0 }
+    }
+}
+
+/// Choosing friends: the picked ones as chips on top (so the choice shows even when the list scrolls), a search, a count and a
+/// bordered list of 44 pt rows.
+private struct FriendPicker: View {
+    @Binding var query: String
+    /// The friends that match the search.
+    let people: [EnvPerson]
+    /// Every friend that may be picked (the chips come from here).
+    let pool: [EnvPerson]
+    @Binding var chosen: Set<String>
+    let multi: Bool
+    let empty: Bool
+    var enabled = true
+    var grow = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if empty {
+                Text(L("env.share.sheet.noFriends")).font(.system(size: 12)).foregroundColor(Theme.cDim)
+            } else {
+                recipients
+                TextField(L("env.share.sheet.search"), text: $query).textFieldStyle(.roundedBorder).disabled(!enabled)
+                Text(countText).font(.system(size: 11)).foregroundColor(Theme.cDim)
+                if people.isEmpty {
+                    Text(L("env.share.picker.none", ["query": query])).font(.system(size: 12)).foregroundColor(Theme.cDim).padding(.vertical, 6)
+                    if grow { Spacer(minLength: 0) }
+                } else {
+                    FadeScroll(grow: grow, minHeight: 44 * 5, maxHeight: 44 * 5) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(people, id: \.id) { p in
+                                FriendRow(person: p, picked: chosen.contains(p.id), enabled: enabled) { toggle(p.id) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var countText: String { L("env.share.picker.count", ["count": pool.count]) }
+
+    private func toggle(_ id: String) {
+        if chosen.contains(id) { chosen.remove(id) } else { if !multi { chosen = [] }; chosen.insert(id) }
+    }
+
+    private var recipients: some View {
+        let picked = pool.filter { chosen.contains($0.id) }
+        return HStack(alignment: .top, spacing: 8) {
+            Text(L("env.share.picker.to")).font(.system(size: 12)).foregroundColor(Theme.cDim).padding(.top, 4)
+            if picked.isEmpty {
+                Text(L("env.share.picker.hint")).font(.system(size: 12)).foregroundColor(Theme.cDim2).padding(.top, 4)
+            } else {
+                FlowLayout(spacing: 6) {
+                    ForEach(picked, id: \.id) { p in PersonChip(person: p, enabled: enabled) { chosen.remove(p.id) } }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.cLine, lineWidth: 1))
+    }
+}
+
+/// A primary button that shows its work: a spinner and a present-tense word while it runs, a check when done.
+private struct ProgressButton: View {
+    let title: String
+    let busyTitle: String
+    let doneTitle: String
+    let busy: Bool
+    let done: Bool
+    let enabled: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if busy { ProgressView().controlSize(.small) }
+                if done { Image(systemName: "checkmark") }
+                Text(done ? doneTitle : (busy ? busyTitle : title))
+            }
+            .frame(minWidth: 130)
+        }
+        .keyboardShortcut(.defaultAction)
+        .disabled(!enabled || busy || done)
+    }
+}
+
+// MARK: - Share sheet view
 
 private struct ShareSheetView: View {
     @ObservedObject var model: ShareSheetModel
@@ -161,19 +386,28 @@ private struct ShareSheetView: View {
                 Text(L("env.share.sheet.title")).font(.system(size: 16, weight: .semibold)).foregroundColor(Theme.cHi)
                 Text(L("env.share.sheet.project", ["title": sync.shown(model.title)])).font(.system(size: 12)).foregroundColor(Theme.cDim)
             }
-            Section_(title: L("env.share.sheet.friends"), content: AnyView(FriendPicker(query: $model.query, people: model.friends, chosen: $model.chosen, multi: true, empty: sync.friends.isEmpty)))
+            Section_(title: L("env.share.sheet.friends"), content: AnyView(
+                FriendPicker(query: $model.query, people: model.friends, pool: sync.friends, chosen: $model.chosen, multi: true, empty: sync.friends.isEmpty, enabled: !model.locked)
+            ))
+            .frame(maxHeight: .infinity, alignment: .top)
             Section_(title: L("env.share.sheet.files"), content: AnyView(filesList))
-            Text(L("env.share.sheet.note")).font(.system(size: 11)).foregroundColor(Theme.cDim)
-            Text(L("env.share.sheet.stored")).font(.system(size: 11)).foregroundColor(Theme.cDim)
-            if let e = model.error { Text(e).font(.system(size: 11)).foregroundColor(Theme.cRed) }
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "info.circle").font(.system(size: 12)).foregroundColor(Theme.cDim)
+                Text(L("env.share.sheet.info")).font(.system(size: 11)).foregroundColor(Theme.cDim).fixedSize(horizontal: false, vertical: true)
+            }
+            .help(L("env.share.sheet.note") + "\n" + L("env.share.sheet.stored"))
+            if let e = model.error {
+                Text(e).font(.system(size: 12)).foregroundColor(Theme.cRed).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
-                Button(L("common.cancel")) { model.close() }.keyboardShortcut(.cancelAction)
-                Button(goTitle) { model.go() }.keyboardShortcut(.defaultAction).disabled(!model.canGo)
+                Button(L("common.cancel")) { model.close() }.keyboardShortcut(.cancelAction).disabled(model.locked)
+                ProgressButton(title: model.error == nil ? goTitle : L("env.share.sheet.retry"), busyTitle: L("env.share.sheet.sharing"),
+                               doneTitle: L("env.share.sheet.shared"), busy: model.busy, done: model.done, enabled: model.canGo) { model.go() }
             }
         }
         .padding(20)
-        .frame(width: 480)
+        .frame(minWidth: 500, maxWidth: .infinity, minHeight: 640, maxHeight: .infinity)
         .background(Theme.cBg)
     }
 
@@ -190,12 +424,12 @@ private struct ShareSheetView: View {
         } else if model.files.isEmpty {
             Text(L("env.share.sheet.noFiles")).font(.system(size: 12)).foregroundColor(Theme.cDim)
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
+            FadeScroll(grow: false, maxHeight: 5 * 34) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach($model.files) { $f in
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
-                                Toggle(isOn: $f.ticked) { Text(f.path).font(.mono(11.5)).foregroundColor(Theme.cHi) }.toggleStyle(.checkbox)
+                                Toggle(isOn: $f.ticked) { Text(f.path).font(.mono(11.5)).foregroundColor(Theme.cHi) }.toggleStyle(.checkbox).disabled(model.locked)
                                 Spacer()
                                 Button(action: { f.open.toggle() }) {
                                     Text(L("env.variables", ["count": f.vars.count])).font(.system(size: 11)).foregroundColor(Theme.cAccent)
@@ -208,54 +442,15 @@ private struct ShareSheetView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(L("env.share.sheet.names")).font(.system(size: 11)).foregroundColor(Theme.cDim)
                                     ForEach($f.vars) { $v in
-                                        Toggle(isOn: $v.ticked) { Text(v.name).font(.mono(11)).foregroundColor(Theme.cText) }.toggleStyle(.checkbox)
+                                        Toggle(isOn: $v.ticked) { Text(v.name).font(.mono(11)).foregroundColor(Theme.cText) }.toggleStyle(.checkbox).disabled(model.locked)
                                     }
                                 }
                                 .padding(.leading, 22)
                             }
                         }
+                        .padding(.horizontal, 10).padding(.vertical, 8)
                     }
                 }
-            }
-            .frame(maxHeight: 190)
-        }
-    }
-}
-
-private struct FriendPicker: View {
-    @Binding var query: String
-    let people: [EnvPerson]
-    @Binding var chosen: Set<String>
-    let multi: Bool
-    let empty: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if empty {
-                Text(L("env.share.sheet.noFriends")).font(.system(size: 12)).foregroundColor(Theme.cDim)
-            } else {
-                TextField(L("env.share.sheet.search"), text: $query).textFieldStyle(.roundedBorder)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(people, id: \.id) { p in
-                            Button(action: {
-                                if chosen.contains(p.id) { chosen.remove(p.id) } else { if !multi { chosen = [] }; chosen.insert(p.id) }
-                            }) {
-                                HStack(spacing: 8) {
-                                    Face(name: p.name, avatar: p.avatar)
-                                    Text(p.name).foregroundColor(Theme.cHi)
-                                    if let t = p.tag { Text("#" + String(format: "%04d", t)).foregroundColor(Theme.cDim2).font(.system(size: 11)) }
-                                    Spacer()
-                                    Image(systemName: chosen.contains(p.id) ? "checkmark.circle.fill" : "circle").foregroundColor(chosen.contains(p.id) ? Theme.cGreen : Theme.cDim2)
-                                }
-                                .padding(.vertical, 3).padding(.horizontal, 6)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .frame(maxHeight: 130)
             }
         }
     }
@@ -271,6 +466,10 @@ final class ManageModel: ObservableObject {
     @Published var adding = false
     @Published var error: String?
     @Published var busy = false
+    @Published var invited = false
+    @Published var rowBusy = Set<String>()
+    @Published var rowError: [String: String] = [:]
+    @Published var onlyMeOpen = false
     var close: () -> Void = {}
     init(id: String) { self.id = id }
 }
@@ -283,28 +482,30 @@ private struct ManageView: View {
         if let s = sync.share(model.id) {
             let owner = sync.isOwner(s)
             let manager = sync.canManage(s)
+            let waiting = s.members.filter { $0.invited == true && $0.owner != true && $0.id != s.owner.id }
+            let inside = s.members.filter { $0.invited != true && $0.owner != true && $0.id != s.owner.id }
             VStack(alignment: .leading, spacing: 14) {
-                Text(L("env.share.manage.title")).font(.system(size: 16, weight: .semibold)).foregroundColor(Theme.cHi)
-                VStack(alignment: .leading, spacing: 4) {
-                    person(s.owner.name, s.owner.avatar, tag: L("env.share.manage.owner"), id: s.owner.id, s: s)
-                    ForEach(s.members.filter { $0.owner != true && $0.id != s.owner.id }, id: \.id) { m in
-                        let tag = m.invited == true ? L("env.share.manage.invited") : (m.admin == true ? L("env.share.manage.admin") : nil)
-                        person(m.name, m.avatar, tag: tag, id: m.id, s: s, member: m)
-                    }
-                }
-                if manager {
-                    if model.adding {
-                        FriendPicker(query: $model.query, people: addable(s), chosen: $model.pick, multi: false, empty: addable(s).isEmpty && model.query.isEmpty)
-                        HStack {
-                            Button(L("common.cancel")) { model.adding = false; model.pick = [] }
-                            Button(L("env.share.manage.add")) { add(s) }.disabled(model.pick.isEmpty || model.busy)
+                header(s)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Section_(title: L("env.share.manage.people"), content: AnyView(VStack(alignment: .leading, spacing: 2) {
+                            person(s.owner.name, s.owner.avatar, role: L("env.share.manage.owner"), id: s.owner.id, s: s)
+                            ForEach(inside, id: \.id) { m in
+                                person(m.name, m.avatar, role: m.admin == true ? L("env.share.manage.admin") : L("env.share.manage.member"), id: m.id, s: s, member: m)
+                            }
+                        }))
+                        if !waiting.isEmpty {
+                            Section_(title: L("env.share.manage.waiting"), content: AnyView(VStack(alignment: .leading, spacing: 2) {
+                                ForEach(waiting, id: \.id) { m in person(m.name, m.avatar, role: L("env.share.manage.invited"), id: m.id, s: s, member: m) }
+                            }))
                         }
-                    } else {
-                        Button(L("env.share.manage.add")) { model.adding = true }
+                        if manager { addArea(s) }
+                        onlyMe(s)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.trailing, 4)
                 }
-                onlyMe(s)
-                if let e = model.error { Text(e).font(.system(size: 11)).foregroundColor(Theme.cRed) }
+                if let e = model.error { Text(e).font(.system(size: 12)).foregroundColor(Theme.cRed) }
                 HStack {
                     Button(L("env.share.manage.history")) { EnvHistoryWindow.show(shareId: s.id) }
                     Spacer()
@@ -317,11 +518,57 @@ private struct ManageView: View {
                 }
             }
             .padding(20)
-            .frame(width: 440)
+            .frame(minWidth: 480, maxWidth: .infinity, minHeight: 560, maxHeight: .infinity)
             .background(Theme.cBg)
         } else {
-            Color.clear.frame(width: 440, height: 120).onAppear { model.close() }
+            Color.clear.frame(width: 480, height: 120).onAppear { model.close() }
         }
+    }
+
+    private func header(_ s: EnvShare) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(sync.shown(s.title)).font(.system(size: 16, weight: .semibold)).foregroundColor(Theme.cHi).lineLimit(1)
+            if !s.paths.isEmpty {
+                FlowLayout(spacing: 6) {
+                    ForEach(s.paths, id: \.self) { p in
+                        Text(sync.shown(p)).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.cText)
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(Theme.cDim.opacity(0.14)))
+                    }
+                }
+            }
+            HStack(spacing: 6) {
+                if sync.online && sync.syncing { ProgressView().controlSize(.mini) }
+                else { Image(systemName: sync.online ? "checkmark.circle" : "wifi.slash").font(.system(size: 11)) }
+                Text(L(!sync.online ? "env.share.offline" : sync.syncing ? "env.share.syncing" : "env.share.synced"))
+            }
+            .font(.system(size: 11)).foregroundColor(sync.online ? Theme.cDim : Theme.cAmber)
+        }
+    }
+
+    @ViewBuilder
+    private func addArea(_ s: EnvShare) -> some View {
+        if model.adding {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(L("env.share.manage.add")).font(.system(size: 11, weight: .semibold)).foregroundColor(Theme.cDim)
+                FriendPicker(query: $model.query, people: addable(s), pool: addable(s, filtered: false), chosen: $model.pick, multi: true,
+                             empty: addable(s, filtered: false).isEmpty, enabled: !model.busy && !model.invited, grow: false)
+                if let e = model.error { Text(e).font(.system(size: 12)).foregroundColor(Theme.cRed) }
+                HStack {
+                    Spacer()
+                    Button(L("common.cancel")) { model.adding = false; model.pick = []; model.error = nil }.disabled(model.busy || model.invited)
+                    ProgressButton(title: inviteTitle, busyTitle: L("env.share.manage.inviting"), doneTitle: L("env.share.manage.invitedDone"),
+                                   busy: model.busy, done: model.invited, enabled: !model.pick.isEmpty) { add(s) }
+                }
+            }
+        } else {
+            Button(action: { model.adding = true; model.error = nil }) { Label(L("env.share.manage.add"), systemImage: "person.badge.plus") }
+        }
+    }
+
+    private var inviteTitle: String {
+        let n = model.pick.count
+        return n > 1 ? L("env.share.manage.invite_other", ["count": n]) : L("env.share.manage.invite_one")
     }
 
     /// Names kept only on this computer, per file: never sent, never changed by a friend. One can be added from the file's own names.
@@ -329,10 +576,9 @@ private struct ManageView: View {
     private func onlyMe(_ s: EnvShare) -> some View {
         let files = sync.onlyMeFiles(shareId: s.id)
         if !files.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(L("env.share.manage.onlyMe.title")).font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.cHi)
-                Text(L("env.share.manage.onlyMe.hint")).font(.system(size: 11)).foregroundColor(Theme.cDim).fixedSize(horizontal: false, vertical: true)
-                ScrollView {
+            DisclosureGroup(isExpanded: $model.onlyMeOpen) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("env.share.manage.onlyMe.hint")).font(.system(size: 11)).foregroundColor(Theme.cDim).fixedSize(horizontal: false, vertical: true)
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(files) { f in
                             VStack(alignment: .leading, spacing: 3) {
@@ -360,19 +606,21 @@ private struct ManageView: View {
                         }
                     }
                 }
-                .frame(maxHeight: 150)
+                .padding(.top, 6)
+            } label: {
+                Text(L("env.share.manage.onlyMe.title")).font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.cHi)
             }
         }
     }
 
-    private func addable(_ s: EnvShare) -> [EnvPerson] {
+    private func addable(_ s: EnvShare, filtered: Bool = true) -> [EnvPerson] {
         let inside = Set(s.members.map(\.id) + [s.owner.id])
-        let q = model.query.trimmingCharacters(in: .whitespaces).lowercased()
+        let q = filtered ? model.query.trimmingCharacters(in: .whitespaces).lowercased() : ""
         return sync.friends.filter { !inside.contains($0.id) && (q.isEmpty || $0.name.lowercased().contains(q)) }
     }
 
     /// One person. The actions sit at the end of their own row, and only the ones this account may do on them.
-    private func person(_ name: String, _ avatar: String?, tag: String?, id: String, s: EnvShare, member: EnvMember? = nil) -> some View {
+    private func person(_ name: String, _ avatar: String?, role: String, id: String, s: EnvShare, member: EnvMember? = nil) -> some View {
         let me = sync.accountId
         let isOwnerRow = id == s.owner.id
         let pending = member?.invited == true
@@ -385,47 +633,80 @@ private struct ManageView: View {
         let canDemote = !isOwnerRow && theirAdmin && (iOwn || mine)
         let canCancel = iAdmin && pending
         let canRemove = !pending && !isOwnerRow && !mine && (iOwn || (iAdmin && !theirAdmin))
-        return HStack(spacing: 8) {
-            Face(name: name, avatar: avatar)
-            Text(name).foregroundColor(Theme.cHi)
-            if let tag { Text(tag).font(.system(size: 11)).foregroundColor(Theme.cDim) }
-            Spacer()
-            if canPromote || canDemote || canCancel || canRemove {
-                Menu {
-                    if canPromote { Button(L("env.share.manage.makeAdmin")) { setAdmin(id, true, name) } }
-                    if canDemote { Button(L(mine ? "env.share.manage.stopAdmin" : "env.share.manage.removeAdmin")) { setAdmin(id, false, name) } }
-                    if canCancel { Button(L("env.share.manage.cancelInvite")) { cancel(id, name) } }
-                    if canRemove { Button(L("env.share.manage.remove")) { remove(id, name) } }
-                } label: {
-                    Image(systemName: "ellipsis.circle").foregroundColor(Theme.cDim)
+        let busy = model.rowBusy.contains(id)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 10) {
+                Face(name: name, avatar: avatar, size: 32)
+                Text(name).foregroundColor(Theme.cHi).lineLimit(1)
+                Tag(text: role)
+                Spacer()
+                if busy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    if canCancel { Button(L("env.share.manage.takeBack")) { cancel(id, name) }.buttonStyle(.link) }
+                    if canPromote || canDemote || canRemove {
+                        Menu {
+                            if canPromote { Button(L("env.share.manage.makeAdmin")) { setAdmin(id, true, name) } }
+                            if canDemote { Button(L(mine ? "env.share.manage.stopAdmin" : "env.share.manage.removeAdmin")) { setAdmin(id, false, name) } }
+                            if canRemove { Button(L("env.share.manage.remove")) { remove(id, name) } }
+                        } label: {
+                            Image(systemName: "ellipsis.circle").font(.system(size: 16)).foregroundColor(Theme.cDim)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help(L("env.share.manage.actions", ["name": name]))
+                    }
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help(L("env.share.manage.actions", ["name": name]))
+            }
+            .frame(minHeight: 44)
+            if let e = model.rowError[id] {
+                Text(e).font(.system(size: 11)).foregroundColor(Theme.cRed).padding(.leading, 42).padding(.bottom, 4)
             }
         }
     }
 
-    private func add(_ s: EnvShare) {
-        guard let f = model.pick.first else { return }
-        model.busy = true
+    /// One row action: a spinner on its row while it runs, an inline message under it if it fails.
+    private func run(_ row: String, _ op: @escaping () async -> String?) {
+        model.rowBusy.insert(row)
+        model.rowError[row] = nil
         Task {
-            let e = await sync.addMember(s.id, friend: f)
+            let e = await op()
+            model.rowBusy.remove(row)
+            model.rowError[row] = e
+        }
+    }
+
+    private func add(_ s: EnvShare) {
+        let ids = Array(model.pick)
+        guard !ids.isEmpty else { return }
+        model.busy = true
+        model.error = nil
+        Task {
+            for f in ids {
+                if let e = await sync.addMember(s.id, friend: f) { model.error = e; break }
+                model.pick.remove(f)
+            }
             model.busy = false
-            model.error = e
-            if e == nil { model.adding = false; model.pick = [] }
+            if model.error == nil {
+                model.invited = true
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                model.invited = false
+                model.adding = false
+                model.pick = []
+                model.query = ""
+            }
         }
     }
 
     private func remove(_ member: String, _ name: String) {
         guard confirm(L("env.share.remove.title", ["name": name]), L("env.share.keepNote"), L("env.share.manage.remove")) else { return }
-        Task { model.error = await sync.removeMember(model.id, member: member) }
+        run(member) { await self.sync.removeMember(self.model.id, member: member) }
     }
 
     private func cancel(_ member: String, _ name: String) {
         guard confirm(L("env.share.cancelInvite.title", ["name": name]), L("env.share.cancelInvite.text"), L("env.share.manage.cancelInvite")) else { return }
-        Task { model.error = await sync.removeMember(model.id, member: member) }
+        run(member) { await self.sync.removeMember(self.model.id, member: member) }
     }
 
     private func setAdmin(_ member: String, _ on: Bool, _ name: String) {
@@ -434,7 +715,7 @@ private struct ManageView: View {
             guard confirm(L(mine ? "env.share.stopAdmin.title" : "env.share.removeAdmin.title", ["name": name]), L(mine ? "env.share.stopAdmin.text" : "env.share.removeAdmin.text"),
                           L(mine ? "env.share.manage.stopAdmin" : "env.share.manage.removeAdmin")) else { return }
         }
-        Task { model.error = await sync.setAdmin(model.id, member: member, admin: on) }
+        run(member) { await self.sync.setAdmin(self.model.id, member: member, admin: on) }
     }
 
     private func stop(_ s: EnvShare) {
@@ -741,11 +1022,11 @@ enum EnvShareWindow {
         let w: NSWindow
         if let manage {
             let m = ManageModel(id: manage.id)
-            w = makeWindow(L("env.share.manage.title"), width: 440, height: 460, ManageView(model: m))
+            w = makeWindow(L("env.share.manage.title"), width: 520, height: 620, resizable: true, ManageView(model: m))
             m.close = { [weak w] in w?.close() }
         } else {
             let m = ShareSheetModel(folder: folder)
-            w = makeWindow(L("env.share.sheet.title"), width: 480, height: 520, ShareSheetView(model: m))
+            w = makeWindow(L("env.share.sheet.title"), width: 540, height: 720, resizable: true, ShareSheetView(model: m))
             m.close = { [weak w] in w?.close() }
             m.load()
         }
