@@ -835,7 +835,7 @@ struct EnvPanel: View {
         }
     }
 
-    /// Text mode: VS Code's own editor (Monaco), edge to edge like a file in VS Code, in its Dark Modern colours. Never in
+    /// Text mode: VS Code's own editor (Monaco), edge to edge like a file in VS Code, in the app's theme colours. Never in
     /// streamer and party mode.
     @ViewBuilder
     private var textView: some View {

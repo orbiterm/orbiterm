@@ -3,7 +3,7 @@ import SwiftUI
 import WebKit
 
 // The env view's text mode: VS Code's own editor engine (Monaco, Resources/web/editor) in a web view, on the page
-// Resources/web/env-editor.html: Dark Modern's colours, VS Code's dotenv colouring, its keys (⌘F, ⌘D, ⌥↑/↓, ⌘/ …).
+// Resources/web/env-editor.html: the app's theme colours, VS Code's dotenv colouring, its keys (⌘F, ⌘D, ⌥↑/↓, ⌘/ …).
 // The page is local and closed: its content policy allows no request out and no navigation leaves it, it has no
 // persistent storage, and what the file holds goes only through this bridge (set text, changes, read-only, focus), never
 // into a log. Autocomplete, auto-closing quotes and every other thing that could change a value are off in the page.
@@ -29,14 +29,19 @@ struct EnvTextEditor: NSViewRepresentable {
         // Nothing is kept: no cookies, caches or local storage from this page.
         config.websiteDataStore = .nonPersistent()
         let ucc = WKUserContentController()
+        // The terminals' font and size, as every page that shows code has them.
+        ucc.addUserScript(WKUserScript(source: RadarView.terminalLook, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         ucc.add(WeakMessageHandler(c), name: "envEditor")
         config.userContentController = ucc
         let web = EnvEditorWebView(frame: .zero, configuration: config)
         web.lockInspector()
         web.navigationDelegate = c
-        // The editor's own colour behind the page while it loads (no white flash).
+        // The page is see-through: the env view's own colour (the terminals') shows, and nothing flashes white while it loads.
         web.setValue(false, forKey: "drawsBackground")
-        if #available(macOS 12.0, *) { web.underPageBackgroundColor = NSColor(srgbRed: 0x12 / 255, green: 0x13 / 255, blue: 0x14 / 255, alpha: 1) }
+        if #available(macOS 12.0, *) { web.underPageBackgroundColor = Theme.terminalBg }
+        // The app's theme goes in as the CSS variables every page has, before it loads, and again at every switch in Settings
+        // (ThemeStore's __theme, which fires `themechange` in the page: the editor's colours follow without reopening).
+        ThemeStore.shared.attach(web)
         c.web = web
         let dir = RadarView.webDirectory()
         // The pages' hash list is read once per run (it hashes every page file), not at each opening of the text view.
