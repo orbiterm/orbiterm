@@ -191,6 +191,9 @@ final class EnvSync: ObservableObject {
 
     private(set) var accountId: String?
     private(set) var friends: [EnvPerson] = []
+    /// This account's own photo (the API's `v1/social/profile/me`), for its face before it is in any share.
+    private(set) var myAvatar: String?
+    private var myAvatarFor: String?
     private var store = EnvStore()
     private var storeLoaded = ""
     /// The server's variables, by share, path, name. Only in memory; complete once a pull from 0 came.
@@ -302,7 +305,23 @@ final class EnvSync: ObservableObject {
             accountId = me
             loadStore(me)
         }
+        if myAvatarFor != me {
+            myAvatarFor = me
+            myAvatar = nil
+            Task { await loadMyAvatar(me) }
+        }
         return true
+    }
+
+    /// Once per account; a failed fetch is tried again on the next identify.
+    private func loadMyAvatar(_ me: String) async {
+        guard let d = await Cloud.shared.social("GET", "v1/social/profile/me", body: nil) as? [String: Any], d["error"] == nil else {
+            if myAvatarFor == me { myAvatarFor = nil }
+            return
+        }
+        guard accountId == me else { return }
+        myAvatar = (d["avatar"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        bump()
     }
 
     private func setOnline(_ v: Bool) {

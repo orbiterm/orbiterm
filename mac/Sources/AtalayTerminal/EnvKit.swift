@@ -1847,7 +1847,8 @@ struct EnvSegmented<Value: Hashable>: View {
         }
         .padding(EnvKit.rem(0.1875))
         .background(Capsule().fill(p.glass))
-        .overlay(Capsule().strokeBorder(p.hair, lineWidth: 1))
+        // The rim is drawing only: hit-tested, it took clicks along the control's middle line (Geçmiş did not open).
+        .overlay(Capsule().strokeBorder(p.hair, lineWidth: 1).allowsHitTesting(false))
         .overlay(Capsule().strokeBorder(LinearGradient(stops: [.init(color: p.hi.opacity(0.12), location: 0), .init(color: p.hi.opacity(0), location: 0.25)],
                                                        startPoint: .top, endPoint: .bottom), lineWidth: 1).allowsHitTesting(false))
         .shadow(color: .black.opacity(0.22), radius: EnvKit.rem(0.5), y: EnvKit.rem(0.25))
@@ -2008,6 +2009,7 @@ struct EnvFriendTile: View {
             .envSurface(p.winTop)
         }
         .buttonStyle(EnvPressScale())
+        .help(person.name)
         .disabled(already)
         .opacity(already ? 0.5 : 1)
         .onHover { hover = $0 }

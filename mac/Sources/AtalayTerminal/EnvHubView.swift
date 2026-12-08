@@ -17,11 +17,11 @@ func envSelf() -> EnvPerson? {
     let sync = EnvSync.shared
     guard let me = sync.accountId else { return nil }
     for s in sync.shares {
-        if s.owner.id == me { return s.owner }
-        if let m = s.members.first(where: { $0.id == me }) { return m.person }
+        if s.owner.id == me, s.owner.avatar != nil || sync.myAvatar == nil { return s.owner }
+        if let m = s.members.first(where: { $0.id == me }), m.person.avatar != nil || sync.myAvatar == nil { return m.person }
     }
     let c = Cloud.shared.state
-    return EnvPerson(id: me, name: c.hackerName ?? "?", tag: c.tag, avatar: nil)
+    return EnvPerson(id: me, name: c.hackerName ?? "?", tag: c.tag, avatar: sync.myAvatar)
 }
 
 /// A folder as the screens show it: ~/…, or the made-up one in streamer mode.

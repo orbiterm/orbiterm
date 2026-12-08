@@ -312,7 +312,7 @@ struct ShareSheetView: View {
 
     private func foot(_ sharing: Bool) -> some View {
         let n = model.chosen.count
-        let go = n == 1 ? L("env.share.sheet.go_one", ["name": model.picked.first?.name ?? ""]) : L("env.share.sheet.go_other", ["count": max(n, 2)])
+        let go = n == 0 ? L("env.share.sheet.go_none") : n == 1 ? L("env.share.sheet.go_one", ["name": model.picked.first?.name ?? ""]) : L("env.share.sheet.go_other", ["count": n])
         let state: EnvProgress = sharing ? .busy : model.stage == .failed ? .failure : .idle
         return HStack(spacing: EnvKit.rem(1)) {
             if sharing {

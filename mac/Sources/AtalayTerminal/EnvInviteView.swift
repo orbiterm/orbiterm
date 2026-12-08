@@ -102,7 +102,7 @@ private struct EnvPairPicker: View {
         }
         .padding(EnvKit.rem(0.125))
         .background(Capsule().fill(p.deep.opacity(0.45)))
-        .overlay(Capsule().strokeBorder(p.hair2, lineWidth: 1))
+        .overlay(Capsule().strokeBorder(p.hair2, lineWidth: 1).allowsHitTesting(false))
         .fixedSize()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(name)

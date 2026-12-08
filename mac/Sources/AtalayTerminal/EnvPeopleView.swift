@@ -317,7 +317,7 @@ struct ManageView: View {
                 } else if shown.isEmpty {
                     Text(L("env.share.picker.none", ["query": model.query])).font(.env(EnvKit.rem(0.8125))).foregroundColor(p.txt2)
                 } else {
-                    EnvFriendGrid(people: shown, checked: model.pick) { person in
+                    EnvFriendGrid(people: shown, checked: model.pick, columns: 3) { person in
                         if model.pick.contains(person.id) { model.pick.remove(person.id) } else { model.pick.insert(person.id) }
                     }
                     .disabled(working)
