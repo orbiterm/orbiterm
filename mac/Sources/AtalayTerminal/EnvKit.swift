@@ -1032,7 +1032,9 @@ struct EnvSectionHeader<Trailing: View>: View {
             if hot {
                 Circle().fill(p.accent).frame(width: EnvKit.rem(0.375), height: EnvKit.rem(0.375)).shadow(color: p.accent.opacity(0.9), radius: EnvKit.rem(0.25))
             }
+            // First pick of the row's width: the rule and the trailing view take what is left (else a long title is cut).
             Text(EnvKit.upper(title)).font(.env(size, .bold)).tracking(0.1 * size).foregroundColor(hot ? p.accentSoft : p.txt3).lineLimit(1)
+                .layoutPriority(1)
             if let count {
                 Text("\(count)").font(.env(size, .medium)).tracking(0.02 * size).monospacedDigit().foregroundColor(p.dim)
             }
@@ -1105,12 +1107,13 @@ struct EnvCardList<Data: RandomAccessCollection, ID: Hashable, Row: View>: View 
 
 private struct EnvFadeMetrics: PreferenceKey {
     static var defaultValue = CGSize.zero // width: the content's bottom in the scroll view, height: the content's height
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) { value = nextValue() }
+    // The scroll view's own parts send the empty default after the content: keep the content's (the tallest) value.
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) { let n = nextValue(); if n.height > value.height { value = n } }
 }
 
 private struct EnvViewportHeight: PreferenceKey {
     static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 /// A vertical scroll view whose bottom edge fades while there is more below ("more below", without a scroller). `maxHeight`:
@@ -2040,47 +2043,7 @@ struct EnvFriendGrid: View {
 }
 
 
-// MARK: - Before the redesign
-
-// The building blocks the screens used before the redesign (araştırma/ortak-env/mock). Each screen drops them as it moves to the kit
-// above; once none uses them, they go.
-
-@MainActor
-func confirm(_ title: String, _ text: String, _ button: String) -> Bool {
-    let a = NSAlert()
-    a.messageText = title
-    a.informativeText = text
-    a.addButton(withTitle: button)
-    a.addButton(withTitle: L("common.cancel"))
-    return a.runModal() == .alertFirstButtonReturn
-}
-
-struct Face: View {
-    let name: String
-    let avatar: String?
-    var size: CGFloat = 22
-    var body: some View {
-        ZStack {
-            Circle().fill(Theme.cAccent.opacity(0.28))
-            Text(String(name.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased()).font(.system(size: size * 0.5, weight: .semibold)).foregroundColor(Theme.cHi)
-            if let avatar, let url = URL(string: avatar) {
-                AsyncImage(url: url) { img in img.resizable().scaledToFill() } placeholder: { Color.clear }.clipShape(Circle())
-            }
-        }
-        .frame(width: size, height: size)
-    }
-}
-
-struct Section_: View {
-    let title: String
-    let content: AnyView
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.system(size: 11, weight: .semibold)).foregroundColor(Theme.cDim)
-            content
-        }
-    }
-}
+// MARK: - Wrapping
 
 /// Chips and tags that wrap onto the next line.
 struct FlowLayout: Layout {
@@ -2108,28 +2071,5 @@ struct FlowLayout: Layout {
             x += sz.width + spacing
             rowH = max(rowH, sz.height)
         }
-    }
-}
-
-/// A primary button that shows its work: a spinner and a present-tense word while it runs, a check when done.
-struct ProgressButton: View {
-    let title: String
-    let busyTitle: String
-    let doneTitle: String
-    let busy: Bool
-    let done: Bool
-    let enabled: Bool
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if busy { ProgressView().controlSize(.small) }
-                if done { Image(systemName: "checkmark") }
-                Text(done ? doneTitle : (busy ? busyTitle : title))
-            }
-            .frame(minWidth: 130)
-        }
-        .keyboardShortcut(.defaultAction)
-        .disabled(!enabled || busy || done)
     }
 }

@@ -4,8 +4,9 @@ import SwiftUI
 
 // "Ortak env'ler", the hub (araştırma/ortak-env/mock, screen 6): one window, the shares on the left in three groups (waiting for
 // you, shared by you, shared with you), the chosen one on the right: its orbit, its facts and Kişiler · Geçmiş (ManageView,
-// EnvPeopleView.swift, and the history view, EnvHistoryView.swift). An invite shows what it brings and Aç / Reddet; with no share
-// and no invite, the empty window says where sharing starts. EnvHubFeed keeps the dashboard's sidebar row ("Ortak env'ler · 3",
+// EnvPeopleView.swift, and the history view, EnvHistoryView.swift). An invite shows what it brings and Aç / Reddet (EnvInvitePane),
+// Aç goes on to where its files go (LinkView, EnvInviteView.swift), and once added the share's people show under EnvAcceptedBand;
+// with no share and no invite, the empty window says where sharing starts. EnvHubFeed keeps the dashboard's sidebar row ("Ortak env'ler · 3",
 // chats.js) current with names and counts only. EnvHubWindow (EnvSyncView.swift) opens it.
 
 // MARK: - Small helpers the env screens share
@@ -64,10 +65,45 @@ final class EnvHubModel: ObservableObject {
 
     @Published var selected: String?
     @Published var tab: Tab = .people
-    /// Invites whose Aç or Reddet was pressed: their buttons rest until the list changes.
+    /// Invites whose Reddet was pressed: their buttons rest until the list changes.
     @Published var answering = Set<String>()
+    /// An invite's Aç: its folder step ("Dosyalar nereye gitsin?") in the detail pane, until it is added or put off.
+    @Published var linking: LinkModel?
+    /// Invites added here while the window is open: their People show "Ortak env şuraya eklendi" on top.
+    @Published var added: [String: LinkModel.Outcome] = [:]
     private var people: [String: ManageModel] = [:]
     private(set) var history: HistoryModel?
+
+    /// A row chosen: an open folder step or an "added" band of another share goes.
+    func select(_ id: String) {
+        guard selected != id else { return }
+        selected = id
+        if linking?.share.id != id { linking = nil }
+        added = added.filter { $0.key == id }
+    }
+
+    /// An invite's Aç: where its files would go on this Mac. Nothing is accepted before "Projeme ekle" there.
+    func open(_ share: EnvShare) {
+        select(share.id)
+        let m = LinkModel(invite: share)
+        let id = share.id
+        m.close = { [weak self] in self?.linking = nil }
+        m.onDone = { [weak self] outcome in
+            guard let self else { return }
+            self.added[id] = outcome
+            self.tab = .people
+            self.linking = nil
+        }
+        m.onOpenEnv = { root in MainWindowController.shared?.openEnv(folder: root) }
+        EnvMotion.run(EnvMotion.pane) { linking = m }
+    }
+
+    /// An invite's Reddet.
+    func decline(_ share: EnvShare) {
+        select(share.id)
+        answering.insert(share.id)
+        EnvSync.shared.invite(share.id, "decline")
+    }
 
     /// The Kişiler pane's state for a share, kept while the window lives.
     func manage(_ id: String) -> ManageModel {
@@ -93,11 +129,10 @@ final class EnvHubModel: ObservableObject {
         return h
     }
 
-    /// Streamer mode turned on or off: shown values hide at once, names redraw.
+    /// Streamer mode turned on or off: names and folders redraw (the history's values hide by `HistoryModel.streamerChanged`).
     func streamerChanged(_ on: Bool) {
-        if on { history?.revealed = [] }
-        history?.objectWillChange.send()
         objectWillChange.send()
+        for m in people.values { m.objectWillChange.send() }
     }
 }
 
@@ -166,13 +201,7 @@ struct EnvHubView: View {
                         .background(p.side)
                         .overlay(alignment: .trailing) { Rectangle().fill(p.hair).frame(width: 1) }
                     Group {
-                        if let s = current {
-                            if s.pending == true {
-                                EnvInvitePane(model: model, share: s).id("invite-" + s.id).transition(.envRise)
-                            } else {
-                                EnvShareDetail(model: model, share: s).id(s.id).transition(.envRise)
-                            }
-                        }
+                        if let s = current { detail(s) }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .envAnimation(EnvMotion.pane, value: current?.id)
@@ -191,6 +220,28 @@ struct EnvHubView: View {
             .accessibilityHidden(true)
         }
         .onChange(of: sync.rev) { _ in model.answering = [] }
+    }
+
+    /// The right side: an invite's folder step once Aç was pressed, the invite itself, or the share. The top 3.25 rem is the bar.
+    @ViewBuilder
+    private func detail(_ s: EnvShare) -> some View {
+        if let link = model.linking, link.share.id == s.id {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: EnvKit.rem(3.25))
+                LinkView(model: link)
+            }
+            .id("link-" + s.id)
+            .transition(.envRise)
+        } else if s.pending == true {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: EnvKit.rem(3.25))
+                EnvInvitePane(share: s, declining: model.answering.contains(s.id), onOpen: { model.open(s) }, onDecline: { model.decline(s) })
+            }
+            .id("invite-" + s.id)
+            .transition(.envRise)
+        } else {
+            EnvShareDetail(model: model, share: s).id(s.id).transition(.envRise)
+        }
     }
 }
 
@@ -233,12 +284,7 @@ private struct EnvHubList: View {
     @ViewBuilder
     private func group(_ title: String, _ list: [EnvShare], hot: Bool) -> some View {
         if !list.isEmpty {
-            // The kit's `rule: true` shares the row evenly and cuts a long title ("SENİN PAYLAŞTIKLARIN"): the title keeps its width
-            // here and the rule takes what is left.
-            HStack(spacing: EnvKit.rem(0.5)) {
-                EnvSectionHeader(title, count: list.count, hot: hot).fixedSize()
-                Rectangle().fill(p.hair).frame(height: 1).frame(maxWidth: .infinity)
-            }
+            EnvSectionHeader(title, count: list.count, hot: hot, rule: true)
                 .padding(.top, EnvKit.rem(1.125))
                 .padding(.horizontal, EnvKit.rem(0.625))
                 .padding(.bottom, EnvKit.rem(0.5))
@@ -271,13 +317,13 @@ private struct EnvHubRow: View {
         .overlay(shape.strokeBorder(selected ? p.selRing : .clear, lineWidth: 1))
         .shadow(color: selected ? p.accent.opacity(0.1) : .clear, radius: EnvKit.rem(0.75))
         .contentShape(shape)
-        .onTapGesture { model.selected = share.id }
+        .onTapGesture { model.select(share.id) }
         .onHover { hover = $0 }
         .envAnimation(EnvMotion.hover, value: hover)
         .envSurface(selected ? envMix(p.winTop, p.accent, 0.3) : envMix(p.winTop, p.bg, 0.4))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction { model.selected = share.id }
+        .accessibilityAction { model.select(share.id) }
     }
 
     private var title: String { sync.shown(share.title) }
@@ -358,8 +404,8 @@ private struct EnvHubRow: View {
             .lineLimit(1)
             .padding(.top, EnvKit.rem(0.4375))
             HStack(spacing: EnvKit.rem(0.375)) {
-                EnvButton(L("env.hub.invite.open"), kind: .primary, size: .xs) { answer("open") }
-                EnvButton(L("env.hub.invite.decline"), size: .xs) { answer("decline") }
+                EnvButton(L("env.hub.invite.open"), kind: .primary, size: .xs) { model.open(share) }
+                EnvButton(L("env.hub.invite.decline"), size: .xs) { model.decline(share) }
             }
             .disabled(busy)
             .padding(.top, EnvKit.rem(0.625))
@@ -367,12 +413,6 @@ private struct EnvHubRow: View {
     }
 
     private var dot: some View { Text("·").foregroundColor(p.faint).accessibilityHidden(true) }
-
-    private func answer(_ act: String) {
-        model.selected = share.id
-        model.answering.insert(share.id)
-        sync.invite(share.id, act)
-    }
 }
 
 // MARK: - A share's detail
@@ -398,11 +438,8 @@ private struct EnvShareDetail: View {
             .frame(height: EnvKit.rem(3.25))
             VStack(alignment: .leading, spacing: 0) {
                 head(facts)
-                EnvSegmented(selection: $model.tab, items: [
-                    .init(.people, L("env.hub.tab.people"), count: inside),
-                    .init(.history, L("env.hub.tab.history")),
-                ])
-                .padding(.bottom, EnvKit.rem(1.25))
+                tabs
+                    .padding(.bottom, EnvKit.rem(1.25))
             }
             .frame(maxWidth: EnvKit.rem(42), alignment: .leading)
             .padding(.horizontal, EnvKit.rem(2.5))
@@ -410,7 +447,16 @@ private struct EnvShareDetail: View {
             if model.tab == .people {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: false) {
-                        ManageView(model: people, scrollTo: { id in withAnimation(EnvMotion.reduced ? nil : EnvMotion.confirm) { proxy.scrollTo(id, anchor: .bottom) } })
+                        VStack(alignment: .leading, spacing: 0) {
+                            // Just added from an invite: where it went, on top of its people. Inside the scroll view, so its
+                            // wrapping text never sets the window's height.
+                            if let o = model.added[share.id] {
+                                EnvAcceptedBand(outcome: o) { MainWindowController.shared?.openEnv(folder: o.root) }
+                                    .padding(.bottom, EnvKit.rem(1.5))
+                                    .transition(.envRise)
+                            }
+                            ManageView(model: people, scrollTo: { id in withAnimation(EnvMotion.reduced ? nil : EnvMotion.confirm) { proxy.scrollTo(id, anchor: .bottom) } })
+                        }
                             .frame(maxWidth: EnvKit.rem(42))
                             .padding(.horizontal, EnvKit.rem(2.5))
                             .padding(.bottom, EnvKit.rem(3))
@@ -418,9 +464,28 @@ private struct EnvShareDetail: View {
                     }
                 }
             } else {
-                HistoryView(model: model.historyModel(share.id))
-                    .frame(maxWidth: EnvKit.rem(47), maxHeight: .infinity, alignment: .top)
-                    .frame(maxWidth: .infinity)
+                // The history has no scroll view of its own: it scrolls here, under the fixed head and tabs.
+                ScrollView(.vertical, showsIndicators: false) {
+                    HistoryView(model: model.historyModel(share.id), filterInline: false)
+                        .frame(maxWidth: EnvKit.rem(42))
+                        .padding(.horizontal, EnvKit.rem(2.5))
+                        .padding(.bottom, EnvKit.rem(3))
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
+    }
+
+    /// Kişiler · Geçmiş, and the history's filter (Hepsi · Değişkenler · Kişiler) at the right while Geçmiş is open.
+    private var tabs: some View {
+        HStack(spacing: EnvKit.rem(0.75)) {
+            EnvSegmented(selection: $model.tab, items: [
+                .init(.people, L("env.hub.tab.people"), count: inside),
+                .init(.history, L("env.hub.tab.history")),
+            ])
+            Spacer(minLength: 0)
+            if model.tab == .history {
+                HistoryFilterPicker(model: model.historyModel(share.id))
             }
         }
     }
@@ -511,128 +576,6 @@ private struct EnvShareDetail: View {
         panel.prompt = L("env.share.accept.choose").replacingOccurrences(of: "…", with: "")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         sync.openLinkWindow(share, root: EnvSync.rootOf(url.path))
-    }
-}
-
-// MARK: - An invite
-
-private struct EnvInvitePane: View {
-    @ObservedObject var model: EnvHubModel
-    let share: EnvShare
-    @ObservedObject private var sync = EnvSync.shared
-    @Environment(\.envPalette) private var p
-
-    var body: some View {
-        let from = share.invitedBy ?? share.owner
-        let title = sync.shown(share.title)
-        let people = ([share.owner] + share.members.filter { $0.invited != true && $0.id != share.owner.id }.map(\.person)).filter { $0.id != sync.accountId }
-        let busy = model.answering.contains(share.id)
-        VStack(spacing: 0) {
-            Color.clear.frame(height: EnvKit.rem(3.25))
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    hero(from, title)
-                        .padding(.bottom, EnvKit.rem(1.75))
-                    envStress(L("env.hub.invitePane.title", ["name": from.name, "title": title]), from.name, color: p.accentPale, weight: .bold, size: EnvKit.rem(1.625))
-                        .font(.env(EnvKit.rem(1.625), .bold))
-                        .tracking(-0.02 * EnvKit.rem(1.625))
-                        .foregroundColor(p.hi)
-                        .lineSpacing(EnvKit.rem(0.2))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(L("env.hub.invitePane.text", ["files": L("env.share.files", ["count": share.files.count]), "vars": L("env.variables", ["count": share.vars])]))
-                        .font(.env(EnvKit.rem(0.9375)))
-                        .foregroundColor(p.txt2)
-                        .lineSpacing(EnvKit.rem(0.9375) * 0.4)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, EnvKit.rem(0.75))
-                    FlowLayout(spacing: EnvKit.rem(0.375)) {
-                        ForEach(share.paths, id: \.self) { path in
-                            EnvChip(text: sync.shown(path), icon: "doc", dashed: false)
-                        }
-                        if !people.isEmpty {
-                            HStack(spacing: EnvKit.rem(0.375)) {
-                                EnvFaceStack(people: people, max: 3, size: EnvKit.rem(1.125))
-                                Text(people.map(\.name).joined(separator: ", ")).font(.env(EnvKit.rem(0.75), .semibold)).foregroundColor(p.txt2).lineLimit(1)
-                            }
-                            .padding(.horizontal, EnvKit.rem(0.5))
-                            .frame(height: EnvKit.rem(1.625))
-                            .background(RoundedRectangle(cornerRadius: EnvKit.rem(0.4375)).fill(p.deep.opacity(0.3)))
-                            .overlay(RoundedRectangle(cornerRadius: EnvKit.rem(0.4375)).strokeBorder(p.faint, lineWidth: 1))
-                            .envSurface(envMix(p.winTop, p.deep, 0.3))
-                        }
-                    }
-                    .padding(.top, EnvKit.rem(1))
-                    HStack(spacing: EnvKit.rem(0.625)) {
-                        EnvButton(L("env.hub.invite.open"), kind: .primary, size: .lg, kbd: "↩") { answer("open") }
-                            .keyboardShortcut(.defaultAction)
-                        EnvButton(L("env.hub.invite.decline"), size: .lg) { answer("decline") }
-                    }
-                    .disabled(busy)
-                    .padding(.top, EnvKit.rem(1.75))
-                    HStack(alignment: .firstTextBaseline, spacing: EnvKit.rem(0.5)) {
-                        Image(systemName: "lock").font(.system(size: EnvKit.rem(0.75)))
-                        Text(L("env.hub.invitePane.safe")).font(.env(EnvKit.rem(0.75))).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .foregroundColor(p.txt3)
-                    .padding(.top, EnvKit.rem(1.5))
-                }
-                .frame(maxWidth: EnvKit.rem(35), alignment: .leading)
-                .padding(.horizontal, EnvKit.rem(2.5))
-                .padding(.top, EnvKit.rem(1))
-                .padding(.bottom, EnvKit.rem(3))
-                .frame(maxWidth: .infinity)
-            }
-        }
-    }
-
-    /// The hand-over: their face, a dashed arc, the project's waiting tile, on a warm well.
-    private func hero(_ from: EnvPerson, _ title: String) -> some View {
-        let s = EnvKit.rem(4.5)
-        let shape = RoundedRectangle(cornerRadius: EnvKit.rem(1.25), style: .continuous)
-        return HStack(spacing: -EnvKit.rem(0.25)) {
-            EnvAvatar(from, size: s)
-            EnvHandArc()
-                .stroke(p.accentSoft, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round, dash: [3, 4]))
-                .frame(width: EnvKit.rem(4.5), height: EnvKit.rem(2.5))
-                .overlay(EnvHandArrow().stroke(p.accentSoft, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)))
-            EnvProjectTile(letter: EnvProjectTile.letter(for: title), variant: EnvProjectTile.variant(for: share.id), size: s, mode: .waiting)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: EnvKit.rem(12.5))
-        .background(shape.fill(p.deep.opacity(0.45)))
-        .background(shape.fill(EllipticalGradient(colors: [p.accent.opacity(0.2), p.accent.opacity(0)], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.7)))
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(p.accent.opacity(0.28), lineWidth: 1))
-        .accessibilityHidden(true)
-    }
-
-    private func answer(_ act: String) {
-        model.answering.insert(share.id)
-        sync.invite(share.id, act)
-    }
-}
-
-/// The invite's arc (the mock's 72×40 path "M4 30 C 20 4, 52 4, 68 30").
-private struct EnvHandArc: Shape {
-    func path(in r: CGRect) -> Path {
-        let x = { (v: CGFloat) in r.minX + v / 72 * r.width }, y = { (v: CGFloat) in r.minY + v / 40 * r.height }
-        var p = Path()
-        p.move(to: CGPoint(x: x(4), y: y(30)))
-        p.addCurve(to: CGPoint(x: x(68), y: y(30)), control1: CGPoint(x: x(20), y: y(4)), control2: CGPoint(x: x(52), y: y(4)))
-        return p
-    }
-}
-
-/// Its arrow head ("M62 24l6 6-8 2").
-private struct EnvHandArrow: Shape {
-    func path(in r: CGRect) -> Path {
-        let x = { (v: CGFloat) in r.minX + v / 72 * r.width }, y = { (v: CGFloat) in r.minY + v / 40 * r.height }
-        var p = Path()
-        p.move(to: CGPoint(x: x(62), y: y(24)))
-        p.addLine(to: CGPoint(x: x(68), y: y(30)))
-        p.addLine(to: CGPoint(x: x(60), y: y(32)))
-        return p
     }
 }
 

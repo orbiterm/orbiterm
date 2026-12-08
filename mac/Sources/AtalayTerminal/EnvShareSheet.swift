@@ -365,7 +365,7 @@ struct ShareSheetView: View {
                     if model.receipt.mine > 0 { EnvReceiptPill(icon: "lock", text: L("env.share.sheet.file.onlyMe", ["count": model.receipt.mine])) }
                 }
                 .padding(.top, EnvKit.rem(1.25))
-                ShareInvitedScroll(maxHeight: EnvKit.rem(9.5)) {
+                EnvFadeScroll(maxHeight: EnvKit.rem(9.5)) {
                     EnvCardList(model.sent, id: \.id) { person in
                         HStack(spacing: EnvKit.rem(0.75)) {
                             EnvAvatar(person, size: EnvKit.rem(1.75))
@@ -532,33 +532,4 @@ private struct EnvSheetBeam: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
-}
-
-/// The invited list on the done screen: as tall as its rows up to `maxHeight`, then it scrolls and its bottom edge fades. The kit's
-/// `EnvFadeScroll(maxHeight:)` measures its content with a preference whose `reduce` keeps the last value, and a scroll view's other
-/// parts send the empty default after the content, so it stays 1 pt tall; this one keeps the largest value.
-private struct ShareInvitedScroll<Content: View>: View {
-    var maxHeight: CGFloat
-    @ViewBuilder var content: Content
-    @State private var height: CGFloat = 0
-
-    var body: some View {
-        let more = height > maxHeight + 1
-        ScrollView(.vertical, showsIndicators: false) {
-            content
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(GeometryReader { g in Color.clear.preference(key: ShareInvitedHeight.self, value: g.size.height) })
-        }
-        .onPreferenceChange(ShareInvitedHeight.self) { height = $0 }
-        .frame(height: min(max(height, 1), maxHeight))
-        .mask(VStack(spacing: 0) {
-            Color.black
-            LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: more ? EnvKit.rem(1.75) : 0)
-        })
-    }
-}
-
-private struct ShareInvitedHeight: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

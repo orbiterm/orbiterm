@@ -175,7 +175,8 @@ struct EnvInvitePane: View {
     var body: some View {
         let from = share.invitedBy ?? share.owner
         let title = sync.shown(share.title)
-        let others = share.members.filter { $0.invited != true && $0.id != sync.accountId }.map(\.person)
+        // Everyone in it but me, the owner first (the owner isn't among `members`).
+        let others = ([share.owner] + share.members.filter { $0.invited != true && $0.id != share.owner.id }.map(\.person)).filter { $0.id != sync.accountId }
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 ZStack {
