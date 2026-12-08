@@ -311,6 +311,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             radar.push("runaways", runaways.json)
             // The chats list's panel draws once the page's script is up (this is its "ready").
             chatsReady()
+            // The sidebar's "Ortak env'ler" row (chats.js), drawn from names and counts only.
+            EnvHubFeed.shared.push(force: true)
             Cleanup.shared.viewChanged(open: false)
             Cleanup.shared.pushPrefs()
             MemoryWatch.shared.pushMemory(force: true)
@@ -319,6 +321,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // A shared env's invite (inbox.js, the bell): Open accepts it and asks where the files go; decline says no (EnvSync.invite).
         case "envInvite":
             if let id = msg["id"] as? String, let act = msg["act"] as? String, ["open", "decline"].contains(act) { EnvSync.shared.invite(id, act) }
+        // The sidebar's "Ortak env'ler" row, and an invite's "Aç" that opens the hub on it (EnvHubView.swift).
+        case "envHub": EnvHubWindow.show(invite: msg["invite"] as? String)
         case "cleanupOpen": showCleanup()
         case "cleanupView": Cleanup.shared.viewChanged(open: msg["open"] as? Bool == true)
         case "cleanupList": Cleanup.shared.pushList(force: true)
@@ -1149,6 +1153,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         rejoinRiders()
         MessagePanel.pinAll()
         NoteWindow.pinAll()
+    }
+
+    /// The shared env hub's "Env'i aç": the env view of `folder`, in a window that is in it already, else in a new terminal there.
+    func openEnv(folder: String) {
+        if let c = chats.values.first(where: { $0.isShown && EnvSync.rootOf($0.currentFolder) == folder }) {
+            c.show()
+            if !c.envShown { c.toggleEnv() }
+            return
+        }
+        let before = Set(chats.keys)
+        newTerminal(in: folder)
+        guard let c = chats.values.first(where: { !before.contains($0.id) }) else { return }
+        DispatchQueue.main.async { if !c.envShown { c.toggleEnv() } }
     }
 
     /// A terminal in `cwd`, not a chat: a new conversation starts with `claude`, an earlier one in that folder
