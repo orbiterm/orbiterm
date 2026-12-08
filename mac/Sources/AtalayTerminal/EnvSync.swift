@@ -1914,7 +1914,7 @@ final class EnvSync: ObservableObject {
         guard Self.isUUID(id), act == "open" || act == "decline" else { return }
         Task {
             if accountId == nil { _ = await identify() }
-            guard let me = accountId else { return }
+            guard accountId != nil else { return }
             if !isWaitingInvite(id) { await loadShares() }
             guard isWaitingInvite(id), let s = share(id) else { return }
             if act == "decline" { _ = await declineInvite(id); return }
