@@ -1885,8 +1885,9 @@ final class EnvSync: ObservableObject {
         s.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", options: .regularExpression) != nil
     }
 
-    /// The invite's buttons (the pages post `envInvite`): Open accepts and shows where the files go, decline says no. The id comes
-    /// from a page, so it must be a UUID of an invite this account really has waiting.
+    /// The invite's buttons (the pages post `envInvite`): Open shows where the files would go (the invite is accepted only by
+    /// "Projeme ekle" there, `acceptInvite`), decline says no. The id comes from a page, so it must be a UUID of an invite this
+    /// account really has waiting.
     func invite(_ rawId: String, _ act: String) {
         let id = rawId.lowercased()
         guard Self.isUUID(id), act == "open" || act == "decline" else { return }
@@ -1894,31 +1895,44 @@ final class EnvSync: ObservableObject {
             if accountId == nil { _ = await identify() }
             guard let me = accountId else { return }
             if !isWaitingInvite(id) { await loadShares() }
-            guard isWaitingInvite(id) else { return }
+            guard isWaitingInvite(id), let s = share(id) else { return }
             if act == "decline" {
                 let r = await call("DELETE", "v1/env/shares/\(id)/members/\(me)")
                 if r.error == nil { shares.removeAll { $0.id == id }; bump() }
                 return
             }
-            // Accepted here: this computer holds a state for the share from now on (before the call, so the live event that follows
-            // it can't link a folder on its own), and only the link window or an offer ever ties a folder to it.
+            EnvInviteWindow.show(invite: s)
+        }
+    }
+
+    /// "Projeme ekle" on an invite: accepted here, then the whole share pulled once (in memory) for the window's preview. This
+    /// computer holds a state for the share from the accept on (made before the call, so the live event that follows it can't link
+    /// a folder on its own), and only the link window or an offer ever ties a folder to it. Asked again after a failed pull, an
+    /// invite already accepted only pulls.
+    func acceptInvite(_ rawId: String) async -> (share: EnvShare?, snapshot: [String: [String: EnvRemote]]?, error: String?) {
+        let id = rawId.lowercased()
+        guard Self.isUUID(id) else { return (nil, nil, L("env.share.err.failed")) }
+        if accountId == nil { _ = await identify() }
+        if share(id) == nil { await loadShares() }
+        if isWaitingInvite(id) {
             let fresh = store.shares[id] == nil
             if fresh { store.shares[id] = EnvShareState(later: true); persist() }
             let a = await call("POST", "v1/env/shares/\(id)/accept", [:])
             if let e = a.error {
                 if fresh { store.shares[id] = nil; persist() }
-                return alert(message(e))
+                return (nil, nil, message(e))
             }
-            guard let s = a.json["share"].flatMap({ Self.decode(EnvShare.self, $0) }) else { return alert(L("env.share.err.failed")) }
+            guard let s = a.json["share"].flatMap({ Self.decode(EnvShare.self, $0) }) else { return (nil, nil, L("env.share.err.failed")) }
             upsert(s)
-            let c = await call("GET", "v1/env/shares/\(id)/changes?since=0")
-            if let e = c.error { return alert(message(e)) }
-            var snapshot: [String: [String: EnvRemote]] = [:]
-            for v in (c.json["vars"] as? [[String: Any]] ?? []).compactMap(Self.parseRemote) { snapshot[v.path, default: [:]][v.name] = v.r }
-            remote[id] = snapshot
-            complete.insert(id)
-            EnvLinkWindow.show(share: s, snapshot: snapshot, seq: (c.json["seq"] as? NSNumber)?.intValue ?? s.seq, preselect: nil, invite: true)
         }
+        guard let s = share(id) else { return (nil, nil, L("env.share.err.failed")) }
+        let c = await call("GET", "v1/env/shares/\(id)/changes?since=0")
+        if let e = c.error { return (s, nil, message(e)) }
+        var snapshot: [String: [String: EnvRemote]] = [:]
+        for v in (c.json["vars"] as? [[String: Any]] ?? []).compactMap(Self.parseRemote) { snapshot[v.path, default: [:]][v.name] = v.r }
+        remote[id] = snapshot
+        complete.insert(id)
+        return (s, snapshot, nil)
     }
 
     /// "Add here" on the offer band: the link window with that folder selected.
@@ -1930,7 +1944,7 @@ final class EnvSync: ObservableObject {
             for v in (c.json["vars"] as? [[String: Any]] ?? []).compactMap(Self.parseRemote) { snapshot[v.path, default: [:]][v.name] = v.r }
             remote[s.id] = snapshot
             complete.insert(s.id)
-            EnvLinkWindow.show(share: s, snapshot: snapshot, seq: (c.json["seq"] as? NSNumber)?.intValue ?? s.seq, preselect: root)
+            EnvInviteWindow.show(share: s, snapshot: snapshot, seq: (c.json["seq"] as? NSNumber)?.intValue ?? s.seq, preselect: root)
         }
     }
 
