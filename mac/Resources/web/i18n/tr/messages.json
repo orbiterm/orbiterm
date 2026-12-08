@@ -224,5 +224,7 @@
   "danger.details": "Ayrıntılar",
   "envInvite.tag": "ORTAK ENV",
   "envInvite.text": "<em>{name}</em>, {title} projesinin env'ini paylaşmak istiyor",
+  "envInvite.counts": "{files} · {vars}",
+  "envInvite.decline": "Reddet",
   "envInvite.open": "Aç"
 }

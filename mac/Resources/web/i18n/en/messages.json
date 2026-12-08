@@ -224,5 +224,7 @@
   "danger.details": "Details",
   "envInvite.tag": "SHARED ENV",
   "envInvite.text": "<em>{name}</em> wants to share the env of {title}",
+  "envInvite.counts": "{files} · {vars}",
+  "envInvite.decline": "Decline",
   "envInvite.open": "Open"
 }
