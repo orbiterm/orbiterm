@@ -101,7 +101,8 @@ button.cm-pg:hover:not(:disabled) { border-color: rgba(var(--accent-rgb), 0.45);
 .cm-allwrap.busy .cm-list { opacity: 0.55; }
 
 /* the report's reasons */
-.cm-menu { width: 200px; }
+/* Over the View all sheet (.cm-allwrap, 90), whose comments open it too; under the delete question (96). */
+.cm-menu { width: 200px; z-index: 95; }
 .cm-menu-h { padding: 4px 9px 6px; color: var(--dim); font: 11px/14px var(--font-sans); }
 
 /* leaving the app: Steam's link filter */

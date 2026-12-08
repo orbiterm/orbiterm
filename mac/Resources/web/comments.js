@@ -720,7 +720,7 @@ window.Comments = (() => {
   }
   // Steam's CEmoticonPopup/PositionEmoticonHover: the box sits right beside the emoji button, on its left when there is room (else
   // its right), its top level with the button's; if that runs past the window's bottom it is lifted. Fixed to the window, always
-  // fully inside it. Measured again on scroll and resize while it is open.
+  // fully inside it, and inside what the profile's scroller shows of it (shownArea). Measured again on scroll and resize while it is open.
   function placeEmoji(m) {
     const box = m.host.querySelector('.mb-emoji');
     const anchor = m.host.querySelector('.cm-emoji-btn');
@@ -728,20 +728,39 @@ window.Comments = (() => {
     const pad = 8;
     const gap = 6;
     const r = anchor.getBoundingClientRect();
-    const vw = document.documentElement.clientWidth;
-    const vh = document.documentElement.clientHeight;
+    const a = shownArea(box);
+    const vw = a.right - a.left;
+    const vh = a.bottom - a.top;
     const w = Math.min(360, vw - 2 * pad);
     const h = Math.max(120, Math.min(300, vh - 2 * pad));
-    const room = (side) => (side === 'left' ? r.left - gap - pad : vw - r.right - gap - pad);
+    const room = (side) => (side === 'left' ? r.left - gap - pad - a.left : a.right - r.right - gap - pad);
     const side = room('left') >= w || room('left') >= room('right') ? 'left' : 'right';
     let left = side === 'left' ? r.left - gap - w : r.right + gap;
-    left = Math.max(pad, Math.min(left, vw - pad - w));
-    let top = Math.min(r.top, vh - pad - h);
-    top = Math.max(pad, top);
+    left = Math.max(a.left + pad, Math.min(left, a.right - pad - w));
+    let top = Math.min(r.top, a.bottom - pad - h);
+    top = Math.max(a.top + pad, top);
     box.style.cssText = `position:fixed;right:auto;bottom:auto;left:${left}px;top:${top}px;width:${w}px;height:${h}px;`;
     // a transformed ancestor would make "fixed" relative to itself: correct by what was measured
     const b = box.getBoundingClientRect();
     if (Math.abs(b.left - left) > 1 || Math.abs(b.top - top) > 1) box.style.cssText += `margin:${top - b.top}px 0 0 ${left - b.left}px;`;
+  }
+  // The part of the window the box can be seen in. A transformed ancestor (the profile's entrance animation, .pv-in, keeps its
+  // transform) makes "fixed" relative to itself, and then the profile's scroller around it cuts the box off at its own edges
+  // (the bottom bar's height on Windows): every ancestor that clips, from that one up, narrows the window's rectangle.
+  function shownArea(box) {
+    const a = { left: 0, top: 0, right: document.documentElement.clientWidth, bottom: document.documentElement.clientHeight };
+    let held = false;
+    for (let e = box.parentElement; e && e !== document.documentElement; e = e.parentElement) {
+      const s = getComputedStyle(e);
+      if (!held) held = s.transform !== 'none' || s.filter !== 'none' || s.perspective !== 'none' || /paint|layout|strict|content/.test(s.contain) || /transform|filter/.test(s.willChange);
+      if (!held || (s.overflowX === 'visible' && s.overflowY === 'visible')) continue;
+      const c = e.getBoundingClientRect();
+      a.left = Math.max(a.left, c.left);
+      a.top = Math.max(a.top, c.top);
+      a.right = Math.min(a.right, c.right);
+      a.bottom = Math.min(a.bottom, c.bottom);
+    }
+    return a;
   }
   const replaceEmoji = () => {
     for (const x of mounts) if (x.host.isConnected) placeEmoji(x);
