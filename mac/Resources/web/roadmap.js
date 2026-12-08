@@ -308,6 +308,7 @@ window.Roadmap = (() => {
     open: '<svg class="bld-st" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.6 2"/></svg>',
     build: '<svg class="bld-st" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 3.5a4.5 4.5 0 0 1 0 9z" fill="currentColor"/></svg>',
     review: '<svg class="bld-st" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 3.5a4.5 4.5 0 1 1-4.5 4.5H8z" fill="currentColor"/></svg>',
+    testing: '<svg class="bld-st" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 3.5a4.5 4.5 0 1 1-4.5 4.5A4.5 4.5 0 0 1 8 3.5z" fill="currentColor"/></svg>',
     shipped: '<svg class="bld-st" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M5 8.3 7.1 10.4 11 5.9" fill="none" style="stroke: rgb(var(--panel-rgb))" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   };
   // Health of a task, as Linear's project updates: a shape and a word each, so the colour never carries it alone.
@@ -416,6 +417,15 @@ window.Roadmap = (() => {
     return `<span class="bld-up${warn ? ' warn' : ''}" data-h="${k}">${warn ? `${HP[k].icon}${esc(hpw(k))} · ` : `${esc(T('build.card.updated'))} `}${esc(ago(u.at))}</span>`;
   }
 
+  // How far along, when the team has said so (older APIs send no progressPct: no bar).
+  function barHTML(it) {
+    const p = it.progressPct;
+    if (typeof p !== 'number' || !Number.isFinite(p)) return '';
+    const v = Math.round(Math.min(100, Math.max(0, p)));
+    const l = esc(T('build.card.progress', { pct: v }));
+    return `<span class="bld-bar" role="progressbar" aria-valuenow="${v}" aria-valuemin="0" aria-valuemax="100" aria-label="${l}" title="${l}"><i style="--p:${v}%"></i></span>`;
+  }
+
   // One card: the title, a line of facts, and the person slot every card has.
   function cardHTML(it, kind) {
     const you = !!it.mine;
@@ -432,8 +442,8 @@ window.Roadmap = (() => {
     } else if (kind === 'build') {
       m = esc(it.team ? T('build.card.team') : it.day > 0 ? T('build.card.day', { day: it.day, days: it.days }) : T('build.card.pickedToday'));
       who = you ? `${av('you')}<b>${esc(T('build.you'))}</b>` : `${av(whoName(it))}<b>${esc(whoName(it))}</b>`;
-    } else if (kind === 'review') {
-      m = esc(it.pr ? T('build.card.pr', { pr: it.pr }) : T('build.card.reviewNoPr'));
+    } else if (kind === 'review' || kind === 'testing') {
+      m = esc(kind === 'testing' ? T('build.card.testing') : it.pr ? T('build.card.pr', { pr: it.pr }) : T('build.card.reviewNoPr'));
       who = you ? `${av('you')}<b>${esc(T('build.you'))}</b>` : `${av(whoName(it))}<b>${esc(whoName(it))}</b>`;
     } else {
       m = esc(it.version ? T('build.card.shippedIn', { version: it.version }) : T('build.card.merged'));
@@ -441,7 +451,7 @@ window.Roadmap = (() => {
     }
     return (
       `<button type="button" class="bld-card${you ? ' you' : ''}${kind === 'open' && it.locked ? ' locked' : ''}" data-sel="${it.id}">` +
-      `<span class="bld-t">${esc(it.title)}</span><span class="bld-m">${m}</span>${kind === 'build' || kind === 'review' ? upLine(it) : ''}<span class="bld-who">${who}</span></button>`
+      `<span class="bld-t">${esc(it.title)}</span><span class="bld-m">${m}</span>${kind === 'build' || kind === 'review' || kind === 'testing' ? barHTML(it) + upLine(it) : ''}<span class="bld-who">${who}</span></button>`
     );
   }
 
@@ -483,6 +493,9 @@ window.Roadmap = (() => {
         ? `<span class="bld-limit">${esc(T('build.limit.request', { id: B.me.request }))}</span>`
         : esc(T('build.open.line'));
     const building = [...B.building].sort((a, b) => !!b.mine - !!a.mine || !!a.team - !!b.team);
+    // Testing cards come inside review[] (older apps and the site show them there), marked testing: true.
+    const review = B.review.filter((i) => !i.testing);
+    const testing = B.review.filter((i) => i.testing);
     const total = B.shippedTotal ?? B.shipped.length;
     const made = R ? madeHTML() : '';
     return (
@@ -494,7 +507,8 @@ window.Roadmap = (() => {
       voteColHTML() +
       columnHTML('open', openLine, B.open, B.open.length, `<div class="bld-empty">${esc(T('build.open.empty.title'))}<small>${esc(T('build.open.empty.sub'))}</small><button class="bld-btn" type="button" data-jump="vote">${esc(T('build.open.empty.btn'))}</button></div>`) +
       columnHTML('build', esc(T('build.col.build')), building, B.building.length, `<div class="bld-empty">${esc(T('build.build.empty'))}</div>`) +
-      columnHTML('review', esc(T('build.col.review')), B.review, B.review.length) +
+      columnHTML('review', esc(T('build.col.review')), review, review.length) +
+      columnHTML('testing', esc(T('build.col.testing')), testing, testing.length, `<div class="bld-empty">${esc(T('build.testing.empty'))}</div>`) +
       columnHTML('shipped', esc(T('build.col.shipped')), B.shipped, total, '', total > B.shipped.length ? `<a class="bld-btn plain more" href="${REPO}/pulls?q=is%3Apr+is%3Amerged" target="_blank" rel="noopener noreferrer">${esc(T('build.showAll', { count: total }))}</a>` : '') +
       `</div>${made ? `<div class="vb-made">${made}</div>` : ''}</div>`
     );
@@ -572,7 +586,7 @@ window.Roadmap = (() => {
     const nm = whoName(it);
     if (it.team) {
       return {
-        inner: `<div class="bld-person">${av('Atalay', 36)}<div><b>Atalay</b><small>${esc(T('build.team.sub'))}</small></div></div>`,
+        inner: `<div class="bld-person">${av('Atalay', 36)}<div><b>Atalay</b><small>${esc(T('build.team.sub'))}</small></div></div>${ups}`,
         foot: `<button class="bld-btn big" type="button" data-act="follow"${working ? ' disabled' : ''}>${ICON.bell}${esc(T(it.following ? 'build.following' : 'build.follow'))}</button><p class="bld-hint">${esc(T('build.hint.ships'))}</p>`,
       };
     }
@@ -658,7 +672,7 @@ window.Roadmap = (() => {
       : '';
     return (
       `<li class="bld-upd" data-uid="${id}"><div class="bld-upd-h"><span class="bld-hp" data-h="${k}">${HP[k].icon}${esc(hpw(k))}</span>` +
-      `<b>${esc(u.by ? handle(u.by) : T('build.someone'))}</b><time title="${esc(full(u.at))}" datetime="${esc(u.at)}">${esc(ago(u.at))}</time>${del}</div>` +
+      `<b>${esc(u.by ? handle(u.by) : T(u.by === null ? 'build.ups.team' : 'build.someone'))}</b><time title="${esc(full(u.at))}" datetime="${esc(u.at)}">${esc(ago(u.at))}</time>${del}</div>` +
       `<p>${esc(u.body)}</p></li>`
     );
   }
@@ -800,7 +814,8 @@ window.Roadmap = (() => {
     const it = find(sel);
     if (!it) return '';
     const kind = kindOf(it);
-    const stwEl = `<span class="bld-stw" data-s="${kind}">${ST[kind]}${esc(stw(kind))}</span>`;
+    const st = kind === 'review' && it.testing ? 'testing' : kind;
+    const stwEl = `<span class="bld-stw" data-s="${st}">${ST[st]}${esc(stw(st))}</span>`;
     const code = kind === 'shipped' ? '' : `<span class="bld-code">TASK-${it.id}</span><span>·</span>`;
     const top = `${code}${stwEl}${it.mine ? `<span>· ${esc(T('build.sheet.yours'))}</span>` : ''}`;
     const ups = kind === 'build' || kind === 'review' ? updatesHTML(it) : '';
