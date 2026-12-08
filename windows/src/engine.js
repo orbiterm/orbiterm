@@ -4038,7 +4038,18 @@ class RadarEngine {
       const summaryOpen = /_(RUNNING|BUSY|CANCELING)$/.test(row.status || '');
       const stepsActive = !!(steps && steps.active);
       let open = summaryOpen || stepsActive || !!O.transcriptOpen || !!(O.runningBgTasks && O.runningBgTasks.size);
-      const turn = this.agyTurns.get(O.id);
+      let turn = this.agyTurns.get(O.id);
+      // Antigravity 1.5.26 logs nothing when a turn ends (no doRefreshQuota): the turn its log began is over once its
+      // summary went back to IDLE after the message was sent, and the transcript has that message and nothing open after
+      // it. An IDLE written before the send (its CLI ignores that one too) or a transcript without the message yet ends
+      // nothing.
+      if (turn && turn.working === true && /_IDLE$/.test(row.status || '') && !open && (O.turnStart || 0) >= turn.since - 2000) {
+        const idleAt = parseISO(row.last_modified_time);
+        if (idleAt > turn.since) {
+          turn = { working: false, since: idleAt, conversation: turn.conversation };
+          this.agyTurns.set(O.id, turn);
+        }
+      }
       if (turn && turn.working === true) open = true;
       else if (turn && turn.working === false && Date.now() - turn.since >= 700) {
         // Its CLI is back at its prompt (a declined tool's ERROR or a background step's RUNNING in the transcript say

@@ -549,6 +549,8 @@
   }
 
   const SLIDER_KNOB = 12;
+  // The bottom bar's height (reader.css's .rd-bar.bottom, at the reader's bottom): the slider and the buttons sit inside it.
+  const BOTTOM_BAR = 110;
   function bottomGeometry(w, h) {
     const side = Math.min(70, w * 0.1);
     const tw = Math.max(1, w - side * 2);
@@ -557,9 +559,11 @@
   function bottomHTML(w, h) {
     const m = R.m;
     const g = bottomGeometry(w, h);
-    return `<div class="rd-slider" data-slider style="left:${g.left}px;top:${g.sliderY - 12}px;width:${g.tw + SLIDER_KNOB}px">` +
+    // In the bar's own coordinates: its top is the reader's h - BOTTOM_BAR.
+    const y = g.sliderY - (h - BOTTOM_BAR);
+    return `<div class="rd-slider" data-slider style="left:${g.left}px;top:${y - 12}px;width:${g.tw + SLIDER_KNOB}px">` +
       `<div class="track" style="left:${SLIDER_KNOB / 2}px;width:${g.tw}px"></div><div class="fill" style="left:${SLIDER_KNOB / 2}px"></div><div class="knob"></div></div>` +
-      `<div class="rd-btns" style="left:${g.left}px;top:${g.sliderY + 36 - 16}px;width:${g.tw + SLIDER_KNOB}px">` +
+      `<div class="rd-btns" style="left:${g.left}px;top:${y + 36 - 16}px;width:${g.tw + SLIDER_KNOB}px">` +
       `${ib('big', 'play', m.playing ? ICON.pause : ICON.play, tr('chat.reader.play'))}${ib('big', 'back', ICON.back, tr('chat.reader.back'))}` +
       `${ib('big', 'forward', ICON.forward, tr('chat.reader.forward'))}${ib('big', 'restart', ICON.restart, tr('chat.reader.restart'))}</div>`;
   }
@@ -644,7 +648,7 @@
     const showTop = h >= 160, showBottom = h >= 220;
     // The reading area sits between the bars, reserved while they are hidden, so the word never jumps.
     const areaTop = showTop ? 64 : 8;
-    const areaBottom = showBottom ? h - 110 : h - 8;
+    const areaBottom = showBottom ? h - BOTTOM_BAR : h - 8;
     const cy = (areaTop + areaBottom) / 2;
     const u = current();
     let wordHTML = '';
