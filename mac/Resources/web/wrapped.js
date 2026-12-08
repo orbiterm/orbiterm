@@ -27,20 +27,138 @@ window.Wrapped = (() => {
   const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
   const mix = (a, b, p) => { const A = hex(a), B = hex(b); return `rgb(${A.map((v, i) => Math.round(v + (B[i] - v) * clamp(p))).join(',')})`; };
 
-  // ---------- Turkish formatting ----------
-  const nf = new Intl.NumberFormat('tr-TR');
-  const fmt1 = (x) => x.toLocaleString('tr-TR', { maximumFractionDigits: 1 });
+  // ---------- words and formatting: Turkish (the original) or English ----------
+  // The language: the renderer's config (__ORBITED.lang), else the recap's own (data.lang: an admin's promo override, or the
+  // file a local render was given); Turkish otherwise, and for anything unknown. setLang() picks it when the story is built.
+  const langOf = (d) => ((window.__ORBITED?.lang ?? d?.lang ?? 'tr') === 'en' ? 'en' : 'tr');
+  let X; // the words of the language in use (STR below)
+  let nf = new Intl.NumberFormat('tr-TR');
+  const fmt1 = (x) => x.toLocaleString(X.locale, { maximumFractionDigits: 1 });
   const MON = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
   const MON_LOC = ["'ta", "'ta", "'ta", "'da", "'ta", "'da", "'da", "'ta", "'de", "'de", "'da", "'ta"];
   const MON_FROM = ["'TAN", "'TAN", "'TAN", "'DAN", "'TAN", "'DAN", "'DAN", "'TAN", "'DEN", "'DEN", "'DAN", "'TAN"];
   const MON_S = ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara'];
+  const MON_EN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const HOUR_LOC = ["'da", "'de", "'de", "'te", "'te", "'te", "'da", "'de", "'de", "'da", "'da", "'de", "'de", "'te", "'te", "'te", "'da", "'de", "'de", "'da", "'de", "'de", "'de", "'te"];
   const dOf = (iso) => new Date(iso.slice(0, 10) + 'T00:00:00Z');
-  const dateTr = (iso) => `${dOf(iso).getUTCDate()} ${MON[dOf(iso).getUTCMonth()]}`;
-  const dateLoc = (iso) => dateTr(iso) + MON_LOC[dOf(iso).getUTCMonth()];
-  const dateShort = (iso) => `${dOf(iso).getUTCDate()} ${MON_S[dOf(iso).getUTCMonth()]}`;
-  const big = (n) => (n >= 1e9 ? { div: 1e9, unit: 'milyar' } : n >= 1e6 ? { div: 1e6, unit: 'milyon' } : n >= 1e4 ? { div: 1e3, unit: 'bin' } : { div: 1, unit: '' });
+  const dateStr = (iso) => (X.id === 'en' ? `${MON_EN[dOf(iso).getUTCMonth()]} ${dOf(iso).getUTCDate()}` : `${dOf(iso).getUTCDate()} ${MON[dOf(iso).getUTCMonth()]}`);
+  const dateLoc = (iso) => dateStr(iso) + MON_LOC[dOf(iso).getUTCMonth()];
+  const dateShort = (iso) => (X.id === 'en' ? `${MON_EN[dOf(iso).getUTCMonth()].slice(0, 3)} ${dOf(iso).getUTCDate()}` : `${dOf(iso).getUTCDate()} ${MON_S[dOf(iso).getUTCMonth()]}`);
+  const big = (n) => (n >= 1e9 ? { div: 1e9, unit: X.units[0] } : n >= 1e6 ? { div: 1e6, unit: X.units[1] } : n >= 1e4 ? { div: 1e3, unit: X.units[2] } : { div: 1, unit: '' });
   const bigStr = (n) => { const b = big(n); return `${fmt1(n / b.div)}${b.unit ? ' ' + b.unit : ''}`; };
+  const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const pctEn = (x) => `${Math.round(x * 100)}%`;
+  // English for what the API bakes in Turkish: the persona by its id (persona.value: the number its line is about), the
+  // traits by persona.traitIds, the badges by id (unknown ones keep the name they came with).
+  const PERSONA_EN = {
+    marathon: ['Marathoner', "Once you sit down, you don't get up.", (v) => `${v.toFixed(1)} hours on average, every active day.`],
+    night: ['Night Owl', 'You commit while everyone sleeps.', (v) => `22:00 to 04:00: ${pctEn(v)} of your hours.`],
+    morning: ['Early Bird', 'Coffee, terminal, flow.', (v) => `05:00 to 11:00: ${pctEn(v)} of your hours.`],
+    sunset: ['Sunset Coder', 'The real shift starts at sundown.', (v) => `After 18:00: ${pctEn(v)} of your hours.`],
+    steady: ['Daytime Ninja', 'Steady, quiet, unstoppable.', (v) => `Your busiest hour: ${String(v).padStart(2, '0')}:00.`],
+  };
+  const TRAIT_EN = { opus_loyal: 'Opus Loyalist', fire_master: 'Fire Master', social_butterfly: 'Social Butterfly', polyglot: 'Polyglot', night_shift: 'Night Shift', weekend_warrior: 'Weekend Warrior' };
+  const BADGE_EN = {
+    mac: 'macOS', windows: 'Windows', both: 'Two Worlds', week: 'Week of Work', streak: 'Steady', fire: 'On Fire', hours: 'Hundreds',
+    claude: 'Claude', codex: 'Codex', gemini: 'Gemini', antigravity: 'Antigravity', cursor: 'Cursor', polyglot: 'Polyglot', squad: 'Squad',
+    voice: 'Your Say', shark: 'Merge Shark', reaper: 'Glitch Reaper', idea: 'Idea Maker', tenure: 'Veteran', founder: 'Founder',
+    night: 'Night Owl', comeback: 'Comeback',
+  };
+  const STR = {
+    tr: {
+      id: 'tr', locale: 'tr-TR', units: ['milyar', 'milyon', 'bin'], week: ['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz'],
+      season: 'ORBITED 2026 · SEZON 1', first: 'Senin ilk sezonun.', joined: (iso) => `${dateLoc(iso)} geldin.`,
+      everyDay: 'Sezonun her gününde buradaydın.', days: (n) => `Sezonda ${n} gün buradaydın.`,
+      hoursOn: "Bu sezon Orbiterm'de", hours: 'saat',
+      hoursComment: (h) => (h < 5 ? 'Isınıyorsun.' : h < 20 ? 'Güzel başlangıç.' : h < 50 ? 'Bravo.' : h < 100 ? 'Ciddi iş bu.' : h < 200 ? 'Vay vay vay.' : 'Ehh… bu nasıl?'),
+      nonstop: (x) => `Kesintisiz ${x} gün eder.`, movies: (n) => `${n} film izleyebilirdin.`,
+      place: (people, rank) => (rank === 1 ? `${people} KİŞİ ARASINDA 1. ZİRVE SENİN.` : `${people} KİŞİ ARASINDA ${rank}.`),
+      share: (x) => `Topluluk saatlerinden payın: %${x}`,
+      fireTitle: 'Alevli günlerin', fireSub: '5 SAATİ GEÇTİĞİN GÜNLER', dayUnit: () => 'gün',
+      longestDay: (date, h) => `En uzun günün: ${date} · ${h} saat`, streak: (n) => `En uzun serin: ${n} gün üst üste`,
+      quiz: 'Sence bu sezon en çok hangi modelle çalıştın?', quizPick: 'BİRİNE TIKLA · 1–4', answer: 'Cevap:',
+      rightAll: 'Doğru. Başka modele neredeyse hiç şans tanımadın.', rightRunner: (m) => `Doğru. Ama ${m} de boş durmadı.`, rightClose: 'Doğru. Ama yarış kıl payıydı.',
+      wrong: (m) => `Hayır, ${m} değil.`, gotIt: 'Bildin!', pct: (x) => `%${x}`,
+      effort: (e) => `En sevdiğin ayar: ${e} effort.`, byTokens: 'TOKEN PAYINA GÖRE',
+      modelsFor: 'Modeller senin için', thought: 'token düşündü.',
+      burned: (x) => `Toplamda ${x} token yaktın.`, novels: (n) => `Bu kadar metin ${n} roman eder.`,
+      tokPlace: (people, rank) => `TOKENDE ${people} KİŞİ ARASINDA ${rank}.`,
+      rankTitle: 'Sıralama yolculuğun', rankSub: 'HAFTALIK XP SIRALAMASI',
+      weeksFirst: (n) => `${n} hafta zirvedeydin.`, weeksTop10: (n) => `${n} hafta ilk 10'daydın.`, best: (p) => `En iyi sıran: #${p}.`,
+      worst: (p) => `En kötü haftan bile #${p}.`, toTop10: (n) => `İlk 10'a ${n} basamak kaldı.`,
+      warTitle: 'Uzay savaşların', since: (iso) => `${dateStr(iso).toLocaleUpperCase('tr-TR')}${MON_FROM[dOf(iso).getUTCMonth()]} BERİ`,
+      fired: () => 'saldırı yaptın', hit: () => 'kez vuruldun', topTarget: 'EN ÇOK VURDUĞUN', nemesis: 'BAŞ DÜŞMANIN',
+      orbSpent: (n) => `Savaşa ${n} ORB harcadın.`,
+      peak: (hh, h) => `En çok saat ${hh}:00${HOUR_LOC[h]} çalışıyorsun.`, peakSub: 'SON HAFTALARINA GÖRE', personaTitle: 'Senin çalışma kişiliğin',
+      persona: (D) => D.persona, traits: (D) => D.persona.traits,
+      started: 'Academy Student olarak başladın.', levelCaps: (l) => `SEVİYE ${l}`, now: (r) => `Şimdi ${r}.`, level: (l) => `Seviye ${l}.`,
+      badges: (n) => `${n} rozet topladın.`, noBadge: 'İlk rozetin seni bekliyor.', badge: (b) => b.name, rankLevel: (r, l) => `${r} · Seviye ${l}`,
+      statHours: 'AKTİF SAAT', statModel: 'FAVORİ MODEL', statDays: 'AKTİF GÜN', statPlace: 'EN İYİ SIRA', statStreak: 'EN UZUN SERİ', statFire: 'ALEVLİ GÜN',
+      streakDays: (n) => `${n} gün`, tokens: (x) => `${x} token`, badgeCount: (n) => `${n} rozet`, friends: (n) => `${n} arkadaş`,
+      pHead: 'İLK SEZON', pFirst: 'İLK SEZONUM', pFirstUnit: (all) => (all ? 'gün, hiç ara vermeden' : "gün Orbiterm'de çalıştım"), pFirstSub: (iso) => `${dateLoc(iso)} başladım.`,
+      pSeason: 'BU SEZON', pHoursUnit: 'saat AI ile çalıştım', pPlace: (people, rank) => `${people} kişi arasında ${rank}. oldum.`,
+      pFire: 'ALEVLİ GÜNLERİM', pFireUnit: () => '5 saati geçtiğim gün', pLongest: (h) => `En uzun günüm: ${h} saat`,
+      pModel: 'EN ÇOK ÇALIŞTIĞIM MODEL', pModelUnit: (x) => `token payı %${x}`, pEffort: (e) => `${e} effort`,
+      pThought: 'MODELLER BENİM İÇİN', pThoughtUnit: (u) => `${u} token düşündü`, pTotal: (x) => `Toplamda ${x} token`,
+      pRank: 'SIRALAMA', pWeeksFirst: (n) => `${n} hafta zirvedeydim`, pWeeksTop10: (n) => `${n} hafta ilk 10'daydım`, pBestWeek: 'en iyi haftalık sıram',
+      pWar: 'UZAY SAVAŞLARIM', pFired: () => 'saldırı yaptım', pWarSub: (hit, orb) => `${hit} kez vuruldum · ${orb} ORB yaktım`, pTopTarget: 'EN ÇOK VURDUĞUM', pNemesis: 'BAŞ DÜŞMANIM',
+      pPersona: 'ÇALIŞMA KİŞİLİĞİM', pMyRank: 'RÜTBEM', pLevelBadges: (l, n) => `Seviye ${l} · ${n} rozet`, pStartedAs: 'Academy Student olarak başladım.', pJustStarted: 'Yolun daha başındayım.',
+      uiClose: 'Kapat', uiCloseEsc: 'Kapat · Esc', uiPause: 'Durdur (Space)', uiSound: 'Ses (M)', uiShare: 'Paylaş', uiSaveImage: 'Görseli kaydet', uiAgain: 'Baştan izle',
+      uiSheet: 'Story olarak paylaş · 1080×1920', uiSave: 'Kaydet', uiCopy: 'Kopyala', uiGo: "Orbited'ını aç",
+      uiKeys: 'Tıkla: ileri · sol kenar: geri · basılı tut: durdur · ← → · Space · M · Esc: kapat',
+      uiSaved: 'İndirilenler klasörüne kaydedildi', uiSaveFailed: 'Kaydedilemedi, tekrar dene', uiCopied: 'Panoya kopyalandı', uiCopyFailed: 'Kopyalanamadı, Kaydet’i kullan',
+      uiSub: (a, b, y) => `İlk sezon · ${a} – ${b} ${y}`, uiSeason: (s) => `Sezon ${s}`,
+    },
+    en: {
+      id: 'en', locale: 'en-US', units: ['billion', 'million', 'thousand'], week: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+      season: 'ORBITED 2026 · SEASON 1', first: 'Your first season.', joined: (iso) => `You joined on ${dateStr(iso)}.`,
+      everyDay: 'You were here every day of the season.', days: (n) => `You were here on ${plural(n, 'day')} this season.`,
+      hoursOn: 'This season on Orbiterm', hours: 'hours',
+      hoursComment: (h) => (h < 5 ? 'Warming up.' : h < 20 ? 'Nice start.' : h < 50 ? 'Bravo.' : h < 100 ? 'Serious work.' : h < 200 ? 'Whoa, whoa, whoa.' : 'Wait… how?'),
+      nonstop: (x) => `That's ${x} days nonstop.`, movies: (n) => `You could have watched ${n} movies.`,
+      place: (people, rank) => (rank === 1 ? `#1 OF ${people}. THE TOP IS YOURS.` : `#${rank} OF ${people} PEOPLE.`),
+      share: (x) => `Your share of the community's hours: ${x}%`,
+      fireTitle: 'Your fire days', fireSub: 'DAYS OVER 5 HOURS', dayUnit: (n) => (n === 1 ? 'day' : 'days'),
+      longestDay: (date, h) => `Longest day: ${date} · ${h} hours`, streak: (n) => `Longest streak: ${plural(n, 'day')} in a row`,
+      quiz: 'Which model do you think you used most this season?', quizPick: 'PICK ONE · 1–4', answer: 'Answer:',
+      rightAll: 'Right. Other models barely got a chance.', rightRunner: (m) => `Right. But ${m} kept busy too.`, rightClose: 'Right. But it was a close race.',
+      wrong: (m) => `No, not ${m}.`, gotIt: 'You got it!', pct: (x) => `${x}%`,
+      effort: (e) => `Your favorite setting: ${e} effort.`, byTokens: 'BY SHARE OF TOKENS',
+      modelsFor: 'The models thought', thought: 'tokens for you.',
+      burned: (x) => `You burned ${x} tokens in total.`, novels: (n) => `That much text makes ${n} novels.`,
+      tokPlace: (people, rank) => `TOKENS: #${rank} OF ${people} PEOPLE.`,
+      rankTitle: 'Your leaderboard journey', rankSub: 'WEEKLY XP LEADERBOARD',
+      weeksFirst: (n) => `${plural(n, 'week')} at the top.`, weeksTop10: (n) => `${plural(n, 'week')} in the top 10.`, best: (p) => `Your best place: #${p}.`,
+      worst: (p) => `Even your worst week was #${p}.`, toTop10: (n) => `${plural(n, 'place')} from the top 10.`,
+      warTitle: 'Your space battles', since: (iso) => `SINCE ${dateStr(iso).toLocaleUpperCase('en-US')}`,
+      fired: (n) => (n === 1 ? 'attack fired' : 'attacks fired'), hit: (n) => (n === 1 ? 'time hit' : 'times hit'), topTarget: 'YOUR TOP TARGET', nemesis: 'YOUR NEMESIS',
+      orbSpent: (n) => `You spent ${n} ORB on the war.`,
+      peak: (hh) => `You work most at ${hh}:00.`, peakSub: 'FROM YOUR RECENT WEEKS', personaTitle: 'Your work persona',
+      // persona.value missing (a recap from before it was added): no number line; traitIds missing: no traits
+      persona: (D) => { const p = D.persona, e = PERSONA_EN[p.id], v = p.value; return e ? { name: e[0], line: e[1], detail: typeof v === 'number' && Number.isFinite(v) ? e[2](v) : '' } : p; },
+      traits: (D) => (Array.isArray(D.persona.traitIds) ? D.persona.traitIds : []).map((id) => (id === 'friends' ? plural(D.friends, 'friend') : TRAIT_EN[id])).filter(Boolean),
+      started: 'You started as an Academy Student.', levelCaps: (l) => `LEVEL ${l}`, now: (r) => `Now ${r}.`, level: (l) => `Level ${l}.`,
+      badges: (n) => `You collected ${plural(n, 'badge')}.`, noBadge: 'Your first badge is waiting.',
+      badge: (b) => BADGE_EN[b.id] ?? (String(b.id).startsWith('season-') ? 'Season Medal' : b.name), rankLevel: (r, l) => `${r} · Level ${l}`,
+      statHours: 'ACTIVE HOURS', statModel: 'FAVORITE MODEL', statDays: 'ACTIVE DAYS', statPlace: 'BEST PLACE', statStreak: 'LONGEST STREAK', statFire: 'FIRE DAYS',
+      streakDays: (n) => plural(n, 'day'), tokens: (x) => `${x} tokens`, badgeCount: (n) => plural(n, 'badge'), friends: (n) => plural(n, 'friend'),
+      pHead: 'FIRST SEASON', pFirst: 'MY FIRST SEASON', pFirstUnit: (all, n) => (all ? 'days without a break' : `${n === 1 ? 'day' : 'days'} working on Orbiterm`), pFirstSub: (iso) => `Started on ${dateStr(iso)}.`,
+      pSeason: 'THIS SEASON', pHoursUnit: 'hours working with AI', pPlace: (people, rank) => `#${rank} of ${people} people.`,
+      pFire: 'MY FIRE DAYS', pFireUnit: (n) => `${n === 1 ? 'day' : 'days'} over 5 hours`, pLongest: (h) => `Longest day: ${h} hours`,
+      pModel: 'MY MOST-USED MODEL', pModelUnit: (x) => `${x}% of my tokens`, pEffort: (e) => `${e} effort`,
+      pThought: 'THE MODELS THOUGHT', pThoughtUnit: (u) => `${u ? `${u} ` : ''}tokens for me`, pTotal: (x) => `${x} tokens in total`,
+      pRank: 'LEADERBOARD', pWeeksFirst: (n) => `${plural(n, 'week')} at the top`, pWeeksTop10: (n) => `${plural(n, 'week')} in the top 10`, pBestWeek: 'my best weekly place',
+      pWar: 'MY SPACE BATTLES', pFired: (n) => (n === 1 ? 'attack fired' : 'attacks fired'), pWarSub: (hit, orb) => `Hit ${plural(hit, 'time')} · ${orb} ORB burned`, pTopTarget: 'MY TOP TARGET', pNemesis: 'MY NEMESIS',
+      pPersona: 'MY WORK PERSONA', pMyRank: 'MY RANK', pLevelBadges: (l, n) => `Level ${l} · ${plural(n, 'badge')}`, pStartedAs: 'Started as an Academy Student.', pJustStarted: 'Just getting started.',
+      uiClose: 'Close', uiCloseEsc: 'Close · Esc', uiPause: 'Pause (Space)', uiSound: 'Sound (M)', uiShare: 'Share', uiSaveImage: 'Save image', uiAgain: 'Watch again',
+      uiSheet: 'Share as a story · 1080×1920', uiSave: 'Save', uiCopy: 'Copy', uiGo: 'Open your Orbited',
+      uiKeys: 'Click: next · left edge: back · hold: pause · ← → · Space · M · Esc: close',
+      uiSaved: 'Saved to Downloads', uiSaveFailed: 'Could not save, try again', uiCopied: 'Copied to the clipboard', uiCopyFailed: 'Could not copy, use Save',
+      uiSub: (a, b, y) => `First season · ${a} – ${b}, ${y}`, uiSeason: (s) => `Season ${s}`,
+    },
+  };
+  X = STR.tr;
+  function setLang(d) { X = STR[langOf(d)]; nf = new Intl.NumberFormat(X.locale); }
 
   // ---------- drawing ----------
   function setFont(ctx, size, weight = 700, mono = false, spacing) {
@@ -244,11 +362,13 @@ window.Wrapped = (() => {
   const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
 
   function buildCards(D) {
+    setLang(D);
     // Real accounts can lack parts of the recap (no token usage, no weekly place, no attacks): the server sends null or 0
     // there. Those cards are left out (see the end); the defaults only keep the shared code below from tripping on them.
     const has = { model: !!D.topModel, tokens: D.tokens > 0, place: D.weeks.length > 0 && D.bestPlace != null, attacks: D.attacks.fired + D.attacks.received > 0 };
     D = { ...D, topModel: D.topModel ?? { id: '', name: '', share: 0 }, topEffort: D.topEffort ?? '', bestPlace: D.bestPlace ?? 0 };
-    const hoursComment = D.hours < 5 ? 'Isınıyorsun.' : D.hours < 20 ? 'Güzel başlangıç.' : D.hours < 50 ? 'Bravo.' : D.hours < 100 ? 'Ciddi iş bu.' : D.hours < 200 ? 'Vay vay vay.' : 'Ehh… bu nasıl?';
+    const hoursComment = X.hoursComment(D.hours);
+    const P = X.persona(D), traits = X.traits(D);
     const ticks = (from, to, n) => Array.from({ length: n }, (_, i) => [from + (to - from) * Math.pow(i / n, 1.8), 'tick']);
     // quiz options: the four models you used most, in an order that does not give the answer away
     const r = rng(D.tag);
@@ -298,8 +418,8 @@ window.Wrapped = (() => {
           for (let i = 0; i < 5; i++) { ctx.fillStyle = `rgba(90,26,8,${0.1 + (i % 2) * 0.06})`; ctx.fillRect(0, py - pr + 120 + i * 150 + Math.sin(t + i) * 10, W, 40 + i * 6); }
           ctx.restore();
           ring(0, Math.PI);
-          txt(ctx, 'ORBITED 2026 · SEZON 1', 84, 300, { size: 28, mono: true, color: C.amber, alpha: seg(t, 0.3, 1) });
-          kin(ctx, 'Senin ilk sezonun.', 80, 520, t, 1.0, { size: 200, weight: 850, maxW: 920, lh: 0.98 });
+          txt(ctx, X.season, 84, 300, { size: 28, mono: true, color: C.amber, alpha: seg(t, 0.3, 1) });
+          kin(ctx, X.first, 80, 520, t, 1.0, { size: 200, weight: 850, maxW: 920, lh: 0.98 });
           const pp = seg(t, 2.6, 3.2, ease.outBack);
           if (pp > 0) {
             const nm = D.name, tg = ` #${D.tag}`;
@@ -310,9 +430,9 @@ window.Wrapped = (() => {
             txt(ctx, tg, -w / 2 + 40 + w1, 18, { size: 52, weight: 500, color: '#6b5f55' });
             ctx.restore();
           }
-          kin(ctx, `${dateLoc(D.joined)} geldin.`, 80, 1110, t, 3.4, { size: 56, weight: 600 });
+          kin(ctx, X.joined(D.joined), 80, 1110, t, 3.4, { size: 56, weight: 600 });
           const all = D.activeDays === D.days.length;
-          kin(ctx, all ? 'Sezonun her gününde buradaydın.' : `Sezonda ${D.activeDays} gün buradaydın.`, 80, 1180, t, 3.8, { size: 56, weight: 600, color: all ? C.amber : C.cream });
+          kin(ctx, all ? X.everyDay : X.days(D.activeDays), 80, 1180, t, 3.8, { size: 56, weight: 600, color: all ? C.amber : C.cream });
         },
       },
       // 2. Active hours
@@ -327,20 +447,20 @@ window.Wrapped = (() => {
           }
           ctx.save(); ctx.translate(540, 1000); ctx.rotate(t * 0.6); ctx.strokeStyle = 'rgba(12,10,18,0.16)'; ctx.lineWidth = 14; ctx.lineCap = 'round';
           ctx.beginPath(); ctx.arc(0, 0, 470, 0, Math.PI * 0.35); ctx.stroke(); ctx.restore();
-          kin(ctx, "Bu sezon Orbiterm'de", 540, 380, t, 0.2, { size: 70, weight: 650, color: C.ink, align: 'center' });
+          kin(ctx, X.hoursOn, 540, 380, t, 0.2, { size: 70, weight: 650, color: C.ink, align: 'center' });
           const p = seg(t, 0.8, 3.2, ease.outExpo);
           const sc = 0.85 + 0.15 * seg(t, 0.8, 1.3, ease.outBack);
           ctx.save(); ctx.translate(540, 1040); ctx.scale(sc, sc);
           txt(ctx, nf.format(Math.round(D.hours * p)), 0, 0, { size: 430, weight: 900, color: C.ink, align: 'center', alpha: seg(t, 0.8, 1) });
           ctx.restore();
-          txt(ctx, 'saat', 540, 1170, { size: 110, weight: 800, color: C.ink, align: 'center', alpha: seg(t, 1.2, 1.8) });
+          txt(ctx, X.hours, 540, 1170, { size: 110, weight: 800, color: C.ink, align: 'center', alpha: seg(t, 1.2, 1.8) });
           const cp = seg(t, 3.5, 4.1, ease.outBack);
           if (cp > 0) { ctx.save(); ctx.translate(540, 1335); ctx.rotate(-0.05); pill(ctx, hoursComment, 0, 0, { size: 76, weight: 900, bg: C.ink, color: C.cream, scale: cp }); ctx.restore(); }
-          kin(ctx, `Kesintisiz ${fmt1(D.hours / 24)} gün eder.`, 540, 1540, t, 4.6, { size: 54, weight: 650, color: C.ink, align: 'center' });
-          kin(ctx, `${nf.format(Math.round(D.hours / 2))} film izleyebilirdin.`, 540, 1610, t, 4.9, { size: 54, weight: 650, color: C.ink, align: 'center' });
+          kin(ctx, X.nonstop(fmt1(D.hours / 24)), 540, 1540, t, 4.6, { size: 54, weight: 650, color: C.ink, align: 'center' });
+          kin(ctx, X.movies(nf.format(Math.round(D.hours / 2))), 540, 1610, t, 4.9, { size: 54, weight: 650, color: C.ink, align: 'center' });
           const c = D.community, ra = seg(t, 5.8, 6.4);
-          txt(ctx, c.rank === 1 ? `${c.people} KİŞİ ARASINDA 1. ZİRVE SENİN.` : `${c.people} KİŞİ ARASINDA ${c.rank}.`, 540, 1730, { size: 32, mono: true, color: C.ink, align: 'center', alpha: ra });
-          txt(ctx, `Topluluk saatlerinden payın: %${fmt1(c.share * 100)}`, 540, 1782, { size: 36, weight: 600, color: C.ink, align: 'center', alpha: seg(t, 6.1, 6.7) * 0.8 });
+          txt(ctx, X.place(c.people, c.rank), 540, 1730, { size: 32, mono: true, color: C.ink, align: 'center', alpha: ra });
+          txt(ctx, X.share(fmt1(c.share * 100)), 540, 1782, { size: 36, weight: 600, color: C.ink, align: 'center', alpha: seg(t, 6.1, 6.7) * 0.8 });
           footer(ctx, C.ink);
         },
       },
@@ -351,13 +471,13 @@ window.Wrapped = (() => {
           ctx.fillStyle = C.coal; ctx.fillRect(0, 0, W, H);
           const g = ctx.createRadialGradient(540, 1950, 100, 540, 1950, 1100 + S.level * 200);
           g.addColorStop(0, 'rgba(255,90,31,0.35)'); g.addColorStop(1, 'rgba(255,90,31,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-          kin(ctx, 'Alevli günlerin', 80, 290, t, 0.2, { size: 120, weight: 850 });
-          txt(ctx, '5 SAATİ GEÇTİĞİN GÜNLER', 84, 360, { size: 28, mono: true, color: C.amber, alpha: seg(t, 0.6, 1.2) });
+          kin(ctx, X.fireTitle, 80, 290, t, 0.2, { size: 120, weight: 850 });
+          txt(ctx, X.fireSub, 84, 360, { size: 28, mono: true, color: C.amber, alpha: seg(t, 0.6, 1.2) });
           const fs = nf.format(Math.round(D.fireDays * seg(t, 0.9, 2.4, ease.outExpo)));
           txt(ctx, fs, 72, 640, { size: 250, weight: 900, color: C.amber, alpha: seg(t, 0.9, 1.1) });
-          txt(ctx, 'gün', 72 + measure(ctx, nf.format(D.fireDays), 250, 900) + 30, 640, { size: 90, weight: 800, alpha: seg(t, 1.4, 2) });
+          txt(ctx, X.dayUnit(D.fireDays), 72 + measure(ctx, nf.format(D.fireDays), 250, 900) + 30, 640, { size: 90, weight: 800, alpha: seg(t, 1.4, 2) });
           const cell = 112, gap = 14, gx = (W - (7 * cell + 6 * gap)) / 2, gy = 800;
-          ['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz'].forEach((d, i) => txt(ctx, d, gx + i * (cell + gap) + cell / 2, gy - 22, { size: 24, mono: true, align: 'center', alpha: 0.45 * seg(t, 1, 1.5) }));
+          X.week.forEach((d, i) => txt(ctx, d, gx + i * (cell + gap) + cell / 2, gy - 22, { size: 24, mono: true, align: 'center', alpha: 0.45 * seg(t, 1, 1.5) }));
           D.days.forEach((day, i) => {
             const a = 1.2 + i * 0.035, ap = seg(t, a, a + 0.4, ease.outBack);
             if (ap <= 0) return;
@@ -370,8 +490,8 @@ window.Wrapped = (() => {
             if (h >= 5) flame(ctx, x + cell / 2, y + cell / 2 + 14, 30 * ap, t * 9 + i);
             txt(ctx, String(+day.slice(8)), x + 12, y + 30, { size: 20, mono: true, color: h >= 5 ? C.coal : C.cream, alpha: 0.5 * ap, spacing: 0 });
           });
-          kin(ctx, `En uzun günün: ${dateTr(D.bestDay.day)} · ${fmt1(D.bestDay.hours)} saat`, 80, 1660, t, 4.6, { size: 50, weight: 700 });
-          kin(ctx, `En uzun serin: ${D.streak} gün üst üste`, 80, 1735, t, 5.0, { size: 50, weight: 700, color: C.amber });
+          kin(ctx, X.longestDay(dateStr(D.bestDay.day), fmt1(D.bestDay.hours)), 80, 1660, t, 4.6, { size: 50, weight: 700 });
+          kin(ctx, X.streak(D.streak), 80, 1735, t, 5.0, { size: 50, weight: 700, color: C.amber });
           footer(ctx, C.cream);
         },
       },
@@ -395,7 +515,7 @@ window.Wrapped = (() => {
           const out = seg(t, QW + 1.7, QW + 2.3, ease.inOut3);
           if (out < 1) {
             ctx.save(); ctx.globalAlpha = 1 - out;
-            kin(ctx, 'Sence bu sezon en çok hangi modelle çalıştın?', 80, 320, t, 0.2, { size: 90, weight: 850 });
+            kin(ctx, X.quiz, 80, 320, t, 0.2, { size: 90, weight: 850 });
             const y0 = 820, rh = 150, gp = 26;
             S.quizRects = [];
             opts.forEach((name, i) => {
@@ -418,27 +538,27 @@ window.Wrapped = (() => {
               ctx.restore();
               S.quizRects[i] = [x, y, 920, rh];
             });
-            if (!q) txt(ctx, 'BİRİNE TIKLA · 1–4', 540, 1700, { size: 28, mono: true, align: 'center', alpha: (0.45 + 0.3 * Math.sin(amb * 4)) * seg(t, 2.4, 3) });
+            if (!q) txt(ctx, X.quizPick, 540, 1700, { size: 28, mono: true, align: 'center', alpha: (0.45 + 0.3 * Math.sin(amb * 4)) * seg(t, 2.4, 3) });
             ctx.restore();
           }
           if (t >= QW + 2.2) {
             // the answer line says something about your own numbers, not just "right" or "wrong"
             const sh = D.topModel.share, runner = D.models[1];
-            const line = !q || q.timeout ? 'Cevap:'
-              : q.correct ? (sh >= 0.9 ? 'Doğru. Başka modele neredeyse hiç şans tanımadın.' : sh >= 0.6 && runner ? `Doğru. Ama ${runner.name} de boş durmadı.` : 'Doğru. Ama yarış kıl payıydı.')
-              : `Hayır, ${opts[q.choice]} değil.`;
+            const line = !q || q.timeout ? X.answer
+              : q.correct ? (sh >= 0.9 ? X.rightAll : sh >= 0.6 && runner ? X.rightRunner(runner.name) : X.rightClose)
+              : X.wrong(opts[q.choice]);
             const lh = kin(ctx, line, 80, 560, t, QW + 2.2, { size: 58, weight: 700 });
             const rv = seg(t, QW + 2.4, QW + 3.1, ease.out3);
             txt(ctx, D.topModel.name, 80, 560 + lh + 170 + (1 - rv) * 50, { size: fit(ctx, D.topModel.name, 920, 180, 900), weight: 900, alpha: rv });
             D.models.slice(0, 3).forEach((m, i) => {
               const y = 1040 + i * 150, a = QW + 3.0 + i * 0.25, bp = seg(t, a, a + 1.2, ease.out3);
               txt(ctx, m.name, 80, y, { size: 46, weight: 750, alpha: seg(t, a, a + 0.4) });
-              txt(ctx, `%${Math.round(m.share * 100)}`, 1000, y, { size: 40, mono: true, align: 'right', alpha: seg(t, a + 0.6, a + 1) });
+              txt(ctx, X.pct(Math.round(m.share * 100)), 1000, y, { size: 40, mono: true, align: 'right', alpha: seg(t, a + 0.6, a + 1) });
               ctx.fillStyle = 'rgba(255,244,230,0.18)'; rrect(ctx, 80, y + 26, 920, 26, 13); ctx.fill();
               if (bp > 0) { ctx.fillStyle = i === 0 ? C.cream : 'rgba(255,244,230,0.6)'; rrect(ctx, 80, y + 26, Math.max(26, 920 * m.share * bp), 26, 13); ctx.fill(); }
             });
-            kin(ctx, `En sevdiğin ayar: ${D.topEffort} effort.`, 80, 1560, t, QW + 4.2, { size: 50, weight: 650 });
-            txt(ctx, 'TOKEN PAYINA GÖRE', 84, 1630, { size: 26, mono: true, alpha: 0.5 * seg(t, QW + 4.5, QW + 5) });
+            kin(ctx, X.effort(D.topEffort), 80, 1560, t, QW + 4.2, { size: 50, weight: 650 });
+            txt(ctx, X.byTokens, 84, 1630, { size: 26, mono: true, alpha: 0.5 * seg(t, QW + 4.5, QW + 5) });
           }
           footer(ctx, C.cream);
         },
@@ -455,15 +575,15 @@ window.Wrapped = (() => {
           const pile = 220 * seg(t, 0.5, 7, ease.out3);
           const pg = ctx.createLinearGradient(0, H - pile - 60, 0, H); pg.addColorStop(0, 'rgba(255,154,31,0)'); pg.addColorStop(1, 'rgba(255,154,31,0.35)');
           ctx.fillStyle = pg; ctx.fillRect(0, H - pile - 60, W, pile + 60);
-          kin(ctx, 'Modeller senin için', 80, 350, t, 0.2, { size: 84, weight: 750, color: C.ink });
+          kin(ctx, X.modelsFor, 80, 350, t, 0.2, { size: 84, weight: 750, color: C.ink });
           const b = big(D.reasoning), p = seg(t, 0.8, 3.0, ease.outExpo);
           txt(ctx, fmt1((D.reasoning * p) / b.div), 72, 680, { size: 300, weight: 900, color: C.violet, alpha: seg(t, 0.8, 1) });
           txt(ctx, b.unit, 80, 820, { size: 120, weight: 850, color: C.ink, alpha: seg(t, 1.2, 1.8) });
-          kin(ctx, 'token düşündü.', 80, 950, t, 2.2, { size: 110, weight: 850, color: C.ink });
-          const th = kin(ctx, `Toplamda ${bigStr(D.tokens)} token yaktın.`, 80, 1200, t, 4.0, { size: 58, weight: 700, color: C.ink });
-          kin(ctx, `Bu kadar metin ${nf.format(Math.round(D.tokens / 120000))} roman eder.`, 80, 1200 + th + 14, t, 4.5, { size: 58, weight: 700, color: C.ink });
+          kin(ctx, X.thought, 80, 950, t, 2.2, { size: 110, weight: 850, color: C.ink });
+          const th = kin(ctx, X.burned(bigStr(D.tokens)), 80, 1200, t, 4.0, { size: 58, weight: 700, color: C.ink });
+          kin(ctx, X.novels(nf.format(Math.round(D.tokens / 120000))), 80, 1200 + th + 14, t, 4.5, { size: 58, weight: 700, color: C.ink });
           const c = D.community;
-          pill(ctx, `TOKENDE ${c.tokPeople} KİŞİ ARASINDA ${c.tokRank}.`, 540, 1460, { size: 32, mono: true, bg: C.ink, color: C.cream, h: 92, scale: seg(t, 5.6, 6.1, ease.outBack) });
+          pill(ctx, X.tokPlace(c.tokPeople, c.tokRank), 540, 1460, { size: 32, mono: true, bg: C.ink, color: C.cream, h: 92, scale: seg(t, 5.6, 6.1, ease.outBack) });
           footer(ctx, C.ink);
         },
       },
@@ -472,8 +592,8 @@ window.Wrapped = (() => {
         dur: 9, layers: { pad: 1, kick: 1, bass: 1, hat: 1, arp: 1 }, cues: [...places.map((_, i) => [1.2 + (3.2 * i) / Math.max(1, places.length - 1), 'blip']), [5.0, 'hit']],
         render(ctx, t) {
           ctx.fillStyle = C.night; ctx.fillRect(0, 0, W, H);
-          kin(ctx, 'Sıralama yolculuğun', 80, 290, t, 0.2, { size: 104, weight: 850, maxW: 920 });
-          txt(ctx, 'HAFTALIK XP SIRALAMASI', 84, 500, { size: 28, mono: true, color: C.ice, alpha: seg(t, 0.8, 1.3) });
+          kin(ctx, X.rankTitle, 80, 290, t, 0.2, { size: 104, weight: 850, maxW: 920 });
+          txt(ctx, X.rankSub, 84, 500, { size: 28, mono: true, color: C.ice, alpha: seg(t, 0.8, 1.3) });
           const x0 = 170, x1 = 930, y0 = 720, y1 = 1300, n = places.length;
           const maxP = Math.max(5, Math.max(...places) + 2);
           const yOf = (p) => y0 + ((p - 1) / (maxP - 1)) * (y1 - y0);
@@ -499,8 +619,8 @@ window.Wrapped = (() => {
           });
           if (t > 1.2) { ctx.fillStyle = `rgba(255,244,230,${0.25 + S.level * 0.5})`; ctx.beginPath(); ctx.arc(hx, hy, 34 + S.level * 20, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = C.cream; ctx.beginPath(); ctx.arc(hx, hy, 20, 0, Math.PI * 2); ctx.fill(); }
           const best = D.bestPlace;
-          const head = D.weeksFirst > 0 ? `${D.weeksFirst} hafta zirvedeydin.` : D.weeksTop10 > 0 ? `${D.weeksTop10} hafta ilk 10'daydın.` : `En iyi sıran: #${best}.`;
-          const sub = D.weeksFirst > 0 ? `En kötü haftan bile #${worst}.` : D.weeksTop10 > 0 ? `En iyi sıran: #${best}.` : `İlk 10'a ${best - 10} basamak kaldı.`;
+          const head = D.weeksFirst > 0 ? X.weeksFirst(D.weeksFirst) : D.weeksTop10 > 0 ? X.weeksTop10(D.weeksTop10) : X.best(best);
+          const sub = D.weeksFirst > 0 ? X.worst(worst) : D.weeksTop10 > 0 ? X.best(best) : X.toTop10(best - 10);
           const hh = kin(ctx, head, 80, 1560, t, 5.0, { size: 96, weight: 850, color: D.weeksFirst > 0 ? C.gold : C.cream });
           kin(ctx, sub, 80, 1560 + hh + 4, t, 5.5, { size: 54, weight: 650, color: C.ice });
           footer(ctx, C.ice);
@@ -516,13 +636,13 @@ window.Wrapped = (() => {
             let x = ((s.r / 1150) * (W + 40) - t * (40 + s.z * 220)) % (W + 40); if (x < 0) x += W + 40;
             ctx.fillStyle = `rgba(255,244,230,${0.2 + 0.6 * s.z})`; ctx.fillRect(x - 20, (s.a / (Math.PI * 2)) * H, 2 + s.z * 10 * (1 + S.level), 2 + s.z * 2);
           }
-          kin(ctx, 'Uzay savaşların', 80, 290, t, 0.2, { size: 100, weight: 850 });
-          txt(ctx, `${dateTr(A.since).toLocaleUpperCase('tr-TR')}${MON_FROM[dOf(A.since).getUTCMonth()]} BERİ`, 84, 360, { size: 28, mono: true, color: C.rose, alpha: seg(t, 0.6, 1.2) });
+          kin(ctx, X.warTitle, 80, 290, t, 0.2, { size: 100, weight: 850 });
+          txt(ctx, X.since(A.since), 84, 360, { size: 28, mono: true, color: C.rose, alpha: seg(t, 0.6, 1.2) });
           const p = seg(t, 0.9, 2.8, ease.outExpo);
           txt(ctx, nf.format(Math.round(A.fired * p)), 80, 640, { size: 230, weight: 900, color: C.rose, alpha: seg(t, 0.9, 1.1) });
-          txt(ctx, 'saldırı yaptın', 86, 710, { size: 44, weight: 700, alpha: seg(t, 1.3, 1.8) });
+          txt(ctx, X.fired(A.fired), 86, 710, { size: 44, weight: 700, alpha: seg(t, 1.3, 1.8) });
           txt(ctx, nf.format(Math.round(A.received * p)), 1000, 640, { size: 230, weight: 900, color: C.ice, align: 'right', alpha: seg(t, 0.9, 1.1) });
-          txt(ctx, 'kez vuruldun', 994, 710, { size: 44, weight: 700, align: 'right', alpha: seg(t, 1.3, 1.8) });
+          txt(ctx, X.hit(A.received), 994, 710, { size: 44, weight: 700, align: 'right', alpha: seg(t, 1.3, 1.8) });
           // the scene: your ship fires at a friend's planet
           const sy = 1010 + Math.sin(t * 2) * 16, la = seg(t, 1.2, 1.8);
           ctx.save(); ctx.strokeStyle = C.ice; ctx.lineWidth = 5; ctx.globalAlpha = la;
@@ -541,9 +661,9 @@ window.Wrapped = (() => {
             txt(ctx, label, 84, y, { size: 30, mono: true, color, alpha: seg(t, a0, a0 + 0.4) });
             pill(ctx, `${who.name} ×${who.n}`, 80 + (measure(ctx, `${who.name} ×${who.n}`, 56, 850) + 72) / 2, y + 80, { size: 56, weight: 850, bg: color, color: C.space, h: 112, padX: 36, scale: seg(t, a0 + 0.2, a0 + 0.7, ease.outBack) });
           };
-          row('EN ÇOK VURDUĞUN', A.topTarget, 1260, 4.6, C.rose);
-          row('BAŞ DÜŞMANIN', A.nemesis, 1480, 5.2, C.ice);
-          kin(ctx, `Savaşa ${nf.format(Math.round(A.orbSpent))} ORB harcadın.`, 80, 1740, t, 6.0, { size: 50, weight: 700 });
+          row(X.topTarget, A.topTarget, 1260, 4.6, C.rose);
+          row(X.nemesis, A.nemesis, 1480, 5.2, C.ice);
+          kin(ctx, X.orbSpent(nf.format(Math.round(A.orbSpent))), 80, 1740, t, 6.0, { size: 50, weight: 700 });
           footer(ctx, C.cream);
         },
       },
@@ -557,8 +677,8 @@ window.Wrapped = (() => {
             ctx.fillStyle = C.ink; ctx.fillRect(0, 0, W, H);
             ctx.globalAlpha = A;
             const pk = D.peakHour, hh = String(pk).padStart(2, '0');
-            kin(ctx, `En çok saat ${hh}:00${HOUR_LOC[pk]} çalışıyorsun.`, 80, 320, t, 0.2, { size: 90, weight: 850 });
-            txt(ctx, 'SON HAFTALARINA GÖRE', 84, 520, { size: 26, mono: true, color: C.amber, alpha: A * seg(t, 1, 1.5) });
+            kin(ctx, X.peak(hh, pk), 80, 320, t, 0.2, { size: 90, weight: 850 });
+            txt(ctx, X.peakSub, 84, 520, { size: 26, mono: true, color: C.amber, alpha: A * seg(t, 1, 1.5) });
             const cx = 540, cy = 1100, r0 = 200, rmax = 430, mx = Math.max(...D.hod) || 1;
             const col = (h) => (h < 6 ? '#6f7dff' : h < 12 ? C.gold : h < 18 ? C.amber : C.rose);
             ctx.lineCap = 'round';
@@ -579,7 +699,7 @@ window.Wrapped = (() => {
             ctx.strokeStyle = 'rgba(12,10,18,0.08)'; ctx.lineWidth = 3;
             for (let i = 0; i < 10; i++) { ctx.beginPath(); ctx.arc(540, 1040, 200 + i * 110 + ((t * 30) % 110) + S.level * 25, 0, Math.PI * 2); ctx.stroke(); }
             ctx.restore();
-            kin(ctx, 'Senin çalışma kişiliğin', 540, 300, t, 5.3, { size: 80, weight: 850, color: C.ink, align: 'center' });
+            kin(ctx, X.personaTitle, 540, 300, t, 5.3, { size: 80, weight: 850, color: C.ink, align: 'center' });
             const ap = seg(t, 5.2, 5.9, ease.outBack), fp = seg(t, 6.0, 6.9, ease.inOut3), sx = Math.cos(fp * Math.PI);
             const cw = 660, ch = 920, ccy = 1030 + Math.sin(t * 1.4) * 8;
             if (ap > 0) {
@@ -594,16 +714,16 @@ window.Wrapped = (() => {
               } else {
                 ctx.fillStyle = C.cream; rrect(ctx, -cw / 2, -ch / 2, cw, ch, 44); ctx.fill(); ctx.shadowColor = 'transparent';
                 personaIcon(ctx, D.persona.id, 0, -230, t, personaBg);
-                const nl = wrapLines(ctx, D.persona.name, 560, 92, 900);
+                const nl = wrapLines(ctx, P.name, 560, 92, 900);
                 nl.forEach((l, i) => txt(ctx, l, 0, 40 + i * 92, { size: 92, weight: 900, color: C.ink, align: 'center' }));
                 const ly = 40 + nl.length * 92 + 20;
-                wrapLines(ctx, D.persona.line, 540, 42, 650).forEach((l, i) => txt(ctx, l, 0, ly + i * 52, { size: 42, weight: 650, color: C.ink, align: 'center', alpha: 0.85 }));
-                wrapLines(ctx, D.persona.detail, 540, 26, 600, true).forEach((l, i) => txt(ctx, l, 0, ch / 2 - 110 + i * 38, { size: 24, mono: true, color: C.ink, align: 'center', alpha: 0.6 }));
+                wrapLines(ctx, P.line, 540, 42, 650).forEach((l, i) => txt(ctx, l, 0, ly + i * 52, { size: 42, weight: 650, color: C.ink, align: 'center', alpha: 0.85 }));
+                wrapLines(ctx, P.detail, 540, 26, 600, true).forEach((l, i) => txt(ctx, l, 0, ch / 2 - 110 + i * 38, { size: 24, mono: true, color: C.ink, align: 'center', alpha: 0.6 }));
               }
               ctx.restore();
             }
             let row = [], rows = [[]], rw = 0;
-            for (const tr of D.persona.traits) { const w = measure(ctx, tr, 40, 750) + 72 + 20; if (rw + w > 960 && rows[rows.length - 1].length) { rows.push([]); rw = 0; } rows[rows.length - 1].push([tr, w]); rw += w; }
+            for (const tr of traits) { const w = measure(ctx, tr, 40, 750) + 72 + 20; if (rw + w > 960 && rows[rows.length - 1].length) { rows.push([]); rw = 0; } rows[rows.length - 1].push([tr, w]); rw += w; }
             let ti = 0;
             rows.forEach((r, ri) => {
               const total = r.reduce((a, [, w]) => a + w, 0) - 20; let x = 540 - total / 2;
@@ -618,7 +738,7 @@ window.Wrapped = (() => {
         dur: 9.5, layers: { pad: 1, kick: 1, bass: 1, hat: 1, arp: 1 }, cues: [[3.4, 'hit'], ...ticks(5.0, 5.0 + D.badges.length * 0.06, Math.min(12, D.badges.length))],
         render(ctx, t) {
           ctx.fillStyle = C.lime; ctx.fillRect(0, 0, W, H);
-          kin(ctx, 'Academy Student olarak başladın.', 80, 250, t, 0.2, { size: 76, weight: 850, color: C.ink });
+          kin(ctx, X.started, 80, 250, t, 0.2, { size: 76, weight: 850, color: C.ink });
           const cur = Math.max(0, RANKS.indexOf(D.rank)), climb = seg(t, 1.0, 3.4, ease.inOut3) * cur;
           const yOf = (i) => 1120 - i * 96, lx = 150;
           ctx.lineCap = 'round';
@@ -632,15 +752,15 @@ window.Wrapped = (() => {
               const sp = seg(t, 3.4, 3.9, ease.outBack), w = measure(ctx, name, 64, 900) + 80;
               ctx.save(); ctx.translate(210 + w / 2, yOf(i) - 20); ctx.scale(sp, sp); ctx.fillStyle = C.ink; rrect(ctx, -w / 2, -50, w, 100, 50); ctx.fill(); ctx.restore();
               txt(ctx, name, 250, yOf(i) + 2, { size: 64, weight: 900, color: C.lime, alpha: sp });
-              txt(ctx, `SEVİYE ${D.level}`, 210 + w + 30, yOf(i) - 8, { size: 30, mono: true, color: C.ink, alpha: seg(t, 3.7, 4.1) });
+              txt(ctx, X.levelCaps(D.level), 210 + w + 30, yOf(i) - 8, { size: 30, mono: true, color: C.ink, alpha: seg(t, 3.7, 4.1) });
             } else txt(ctx, name, 210, yOf(i) + 14, { size: 46, weight: 750, color: C.ink, alpha: reached ? 1 : 0.3 });
           });
           ctx.fillStyle = C.ink; ctx.beginPath(); ctx.arc(lx, yOf(climb), 26 + S.level * 10, 0, Math.PI * 2); ctx.fill();
-          kin(ctx, D.rank !== 'Academy Student' ? `Şimdi ${D.rank}.` : `Seviye ${D.level}.`, 80, 1290, t, 3.6, { size: 120, weight: 900, color: C.ink });
-          kin(ctx, D.badges.length ? `${D.badges.length} rozet topladın.` : 'İlk rozetin seni bekliyor.', 80, 1400, t, 4.6, { size: 54, weight: 750, color: C.ink });
+          kin(ctx, D.rank !== 'Academy Student' ? X.now(D.rank) : X.level(D.level), 80, 1290, t, 3.6, { size: 120, weight: 900, color: C.ink });
+          kin(ctx, D.badges.length ? X.badges(D.badges.length) : X.noBadge, 80, 1400, t, 4.6, { size: 54, weight: 750, color: C.ink });
           let x = 80, y = 1470;
           D.badges.forEach((b, i) => {
-            const label = b.name + (b.tier > 1 ? ' ' + ROMAN[b.tier] : ''), w = measure(ctx, label, 28, 700) + 48;
+            const label = X.badge(b) + (b.tier > 1 ? ' ' + ROMAN[b.tier] : ''), w = measure(ctx, label, 28, 700) + 48;
             if (x + w > 1000) { x = 80; y += 72; }
             const sp = seg(t, 5.0 + i * 0.06, 5.4 + i * 0.06, ease.outBack);
             pill(ctx, label, x + w / 2, y, { size: 28, weight: 700, bg: C.ink, color: C.lime, h: 58, padX: 24, scale: sp });
@@ -661,12 +781,12 @@ window.Wrapped = (() => {
           ctx.strokeStyle = 'rgba(12,10,18,0.25)'; ctx.lineWidth = 8; ctx.beginPath(); ctx.ellipse(980, 640, 520, 110, -0.2, 0, Math.PI * 2); ctx.stroke();
           ctx.restore();
           const a0 = seg(t, 0.3, 0.8);
-          txt(ctx, 'ORBITED 2026 · SEZON 1', 84, 170, { size: 28, mono: true, color: C.ink, alpha: a0 });
+          txt(ctx, X.season, 84, 170, { size: 28, mono: true, color: C.ink, alpha: a0 });
           txt(ctx, D.name, 80, 320, { size: fit(ctx, D.name, 920, 124, 900), weight: 900, color: C.ink, alpha: a0 });
           txt(ctx, `#${D.tag}`, 84, 385, { size: 38, mono: true, color: C.ink, alpha: a0 * 0.6 });
-          pill(ctx, D.persona.name, 80 + (measure(ctx, D.persona.name, 46, 850) + 72) / 2, 500, { size: 46, weight: 850, bg: C.ink, color: C.amber, h: 96, padX: 36, scale: seg(t, 0.5, 1, ease.outBack) });
-          txt(ctx, `${D.rank} · Seviye ${D.level}`, 80, 690, { size: 54, weight: 800, color: C.ink, alpha: seg(t, 0.6, 1.1) });
-          const stats = [['AKTİF SAAT', nf.format(Math.round(D.hours))], has.model ? ['FAVORİ MODEL', D.topModel.name] : ['AKTİF GÜN', nf.format(D.activeDays)], has.place ? ['EN İYİ SIRA', `#${D.bestPlace}`] : ['EN UZUN SERİ', `${D.streak} gün`], ['ALEVLİ GÜN', nf.format(D.fireDays)]];
+          pill(ctx, P.name, 80 + (measure(ctx, P.name, 46, 850) + 72) / 2, 500, { size: 46, weight: 850, bg: C.ink, color: C.amber, h: 96, padX: 36, scale: seg(t, 0.5, 1, ease.outBack) });
+          txt(ctx, X.rankLevel(D.rank, D.level), 80, 690, { size: 54, weight: 800, color: C.ink, alpha: seg(t, 0.6, 1.1) });
+          const stats = [[X.statHours, nf.format(Math.round(D.hours))], has.model ? [X.statModel, D.topModel.name] : [X.statDays, nf.format(D.activeDays)], has.place ? [X.statPlace, `#${D.bestPlace}`] : [X.statStreak, X.streakDays(D.streak)], [X.statFire, nf.format(D.fireDays)]];
           stats.forEach(([label, value], i) => {
             const x = 80 + (i % 2) * 480, y = 960 + Math.floor(i / 2) * 300, a = seg(t, 0.7 + i * 0.15, 1.2 + i * 0.15);
             txt(ctx, label, x + 4, y, { size: 28, mono: true, color: C.amber, alpha: a });
@@ -674,7 +794,7 @@ window.Wrapped = (() => {
           });
           const a2 = seg(t, 1.5, 2);
           ctx.fillStyle = `rgba(255,244,230,${0.15 * a2})`; ctx.fillRect(80, 1560, 920, 3);
-          txt(ctx, [has.tokens && `${bigStr(D.tokens)} token`, `${D.badges.length} rozet`, `${D.friends} arkadaş`].filter(Boolean).join(' · '), 80, 1650, { size: 44, weight: 650, alpha: a2 * 0.85 });
+          txt(ctx, [has.tokens && X.tokens(bigStr(D.tokens)), X.badgeCount(D.badges.length), X.friends(D.friends)].filter(Boolean).join(' · '), 80, 1650, { size: 44, weight: 650, alpha: a2 * 0.85 });
           txt(ctx, 'orbiterm.dev', 80, 1730, { size: 32, mono: true, color: C.amber, alpha: a2 });
         },
       },
@@ -684,19 +804,19 @@ window.Wrapped = (() => {
     // nothing inside Instagram's top 250 px and bottom 340 px. Friends' names stay out of them.
     const A = D.attacks, all = D.activeDays === D.days.length, b = big(D.reasoning);
     const posters = [
-      { bg: C.ink, fg: C.cream, accent: C.amber, deco: 'planet', kicker: 'İLK SEZONUM', big: String(D.activeDays), unit: all ? 'gün, hiç ara vermeden' : "gün Orbiterm'de çalıştım", sub: `${dateLoc(D.joined)} başladım.` },
-      { bg: C.amber, fg: C.ink, accent: C.ink, deco: 'rings', kicker: 'BU SEZON', big: nf.format(Math.round(D.hours)), unit: 'saat AI ile çalıştım', sub: `${D.community.people} kişi arasında ${D.community.rank}. oldum.` },
-      { bg: C.coal, fg: C.cream, accent: C.amber, deco: 'flames', kicker: 'ALEVLİ GÜNLERİM', big: nf.format(D.fireDays), unit: '5 saati geçtiğim gün', sub: `En uzun günüm: ${fmt1(D.bestDay.hours)} saat` },
-      { bg: C.violet, fg: C.cream, accent: C.gold, deco: 'bars', kicker: 'EN ÇOK ÇALIŞTIĞIM MODEL', big: D.topModel.name, bigSize: 230, unit: `token payı %${Math.round(D.topModel.share * 100)}`, sub: D.topEffort ? `${D.topEffort} effort` : '' },
-      { bg: C.cream, fg: C.ink, accent: C.violet, deco: 'glyphs', kicker: 'MODELLER BENİM İÇİN', big: fmt1(D.reasoning / b.div), unit: `${b.unit} token düşündü`, sub: `Toplamda ${bigStr(D.tokens)} token` },
-      { bg: C.night, fg: C.cream, accent: C.gold, deco: 'line', kicker: 'SIRALAMA', big: `#${D.bestPlace}`, unit: D.weeksFirst > 0 ? `${D.weeksFirst} hafta zirvedeydim` : D.weeksTop10 > 0 ? `${D.weeksTop10} hafta ilk 10'daydım` : 'en iyi haftalık sıram', sub: '' },
+      { bg: C.ink, fg: C.cream, accent: C.amber, deco: 'planet', kicker: X.pFirst, big: String(D.activeDays), unit: X.pFirstUnit(all, D.activeDays), sub: X.pFirstSub(D.joined) },
+      { bg: C.amber, fg: C.ink, accent: C.ink, deco: 'rings', kicker: X.pSeason, big: nf.format(Math.round(D.hours)), unit: X.pHoursUnit, sub: X.pPlace(D.community.people, D.community.rank) },
+      { bg: C.coal, fg: C.cream, accent: C.amber, deco: 'flames', kicker: X.pFire, big: nf.format(D.fireDays), unit: X.pFireUnit(D.fireDays), sub: X.pLongest(fmt1(D.bestDay.hours)) },
+      { bg: C.violet, fg: C.cream, accent: C.gold, deco: 'bars', kicker: X.pModel, big: D.topModel.name, bigSize: 230, unit: X.pModelUnit(Math.round(D.topModel.share * 100)), sub: D.topEffort ? X.pEffort(D.topEffort) : '' },
+      { bg: C.cream, fg: C.ink, accent: C.violet, deco: 'glyphs', kicker: X.pThought, big: fmt1(D.reasoning / b.div), unit: X.pThoughtUnit(b.unit), sub: X.pTotal(bigStr(D.tokens)) },
+      { bg: C.night, fg: C.cream, accent: C.gold, deco: 'line', kicker: X.pRank, big: `#${D.bestPlace}`, unit: D.weeksFirst > 0 ? X.pWeeksFirst(D.weeksFirst) : D.weeksTop10 > 0 ? X.pWeeksTop10(D.weeksTop10) : X.pBestWeek, sub: '' },
       {
-        bg: C.space, fg: C.cream, accent: C.rose, deco: 'ship', kickerY: 670, bigSize: 250, kicker: 'UZAY SAVAŞLARIM', big: nf.format(A.fired), unit: 'saldırı yaptım',
-        sub: `${A.received} kez vuruldum · ${nf.format(Math.round(A.orbSpent))} ORB yaktım`,
-        rows: [['EN ÇOK VURDUĞUM', A.topTarget, C.rose], ['BAŞ DÜŞMANIM', A.nemesis, C.ice]].filter((r) => r[1]),
+        bg: C.space, fg: C.cream, accent: C.rose, deco: 'ship', kickerY: 670, bigSize: 250, kicker: X.pWar, big: nf.format(A.fired), unit: X.pFired(A.fired),
+        sub: X.pWarSub(A.received, nf.format(Math.round(A.orbSpent))),
+        rows: [[X.pTopTarget, A.topTarget, C.rose], [X.pNemesis, A.nemesis, C.ice]].filter((r) => r[1]),
       },
-      { bg: personaBg, fg: C.ink, accent: C.ink, deco: 'icon', kicker: 'ÇALIŞMA KİŞİLİĞİM', big: D.persona.name, bigSize: 170, unit: D.persona.line, sub: D.persona.detail },
-      { bg: C.lime, fg: C.ink, accent: C.ink, deco: 'ladder', kicker: 'RÜTBEM', big: D.rank, bigSize: 260, unit: `Seviye ${D.level} · ${D.badges.length} rozet`, sub: D.rank !== 'Academy Student' ? 'Academy Student olarak başladım.' : 'Yolun daha başındayım.' },
+      { bg: personaBg, fg: C.ink, accent: C.ink, deco: 'icon', kicker: X.pPersona, big: P.name, bigSize: 170, unit: P.line, sub: P.detail },
+      { bg: C.lime, fg: C.ink, accent: C.ink, deco: 'ladder', kicker: X.pMyRank, big: D.rank, bigSize: 260, unit: X.pLevelBadges(D.level, D.badges.length), sub: D.rank !== 'Academy Student' ? X.pStartedAs : X.pJustStarted },
       null, // the summary card is already a share card
     ];
     cards.forEach((c, i) => (c.poster = posters[i]));
@@ -709,7 +829,7 @@ window.Wrapped = (() => {
     ctx.fillStyle = p.bg; ctx.fillRect(0, 0, W, H);
     posterDeco(ctx, p);
     txt(ctx, 'ORBITERM · ORBITED 2026', 540, 300, { size: 30, mono: true, color: p.accent, align: 'center' });
-    txt(ctx, 'İLK SEZON', 540, 350, { size: 24, mono: true, color: p.fg, align: 'center', alpha: 0.55 });
+    txt(ctx, X.pHead, 540, 350, { size: 24, mono: true, color: p.fg, align: 'center', alpha: 0.55 });
     const ky = p.kickerY ?? 730;
     txt(ctx, p.kicker, 540, ky, { size: 34, mono: true, color: p.accent, align: 'center' });
     // one line if it still reads big when shrunk to fit, else up to two lines
@@ -947,23 +1067,23 @@ window.Wrapped = (() => {
     const h = bridge();
     if (h) {
       const r = await h.postMessage({ type: 'shareImage', action: 'save', png: png64(shUrl), name: shName() }).catch(() => null);
-      shNote.textContent = r && r.ok ? 'İndirilenler klasörüne kaydedildi' : 'Kaydedilemedi, tekrar dene';
+      shNote.textContent = r && r.ok ? X.uiSaved : X.uiSaveFailed;
       return;
     }
-    const a = document.createElement('a'); a.href = shUrl; a.download = shName(); a.click(); shNote.textContent = 'İndirilenler klasörüne kaydedildi';
+    const a = document.createElement('a'); a.href = shUrl; a.download = shName(); a.click(); shNote.textContent = X.uiSaved;
   }
   async function shCopy() {
     if (!shUrl) return;
     const h = bridge();
     if (h) {
       const r = await h.postMessage({ type: 'shareImage', action: 'copy', png: png64(shUrl), name: shName() }).catch(() => null);
-      if (r && r.ok) { shNote.textContent = 'Panoya kopyalandı'; return; }
-      if (r) { shNote.textContent = 'Kopyalanamadı, Kaydet’i kullan'; return; }
+      if (r && r.ok) { shNote.textContent = X.uiCopied; return; }
+      if (r) { shNote.textContent = X.uiCopyFailed; return; }
     }
     try {
       const blob = await (await fetch(shUrl)).blob();
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); shNote.textContent = 'Panoya kopyalandı';
-    } catch { shNote.textContent = 'Kopyalanamadı, Kaydet’i kullan'; }
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); shNote.textContent = X.uiCopied;
+    } catch { shNote.textContent = X.uiCopyFailed; }
   }
 
   // ---------- the overlay ----------
@@ -974,26 +1094,28 @@ window.Wrapped = (() => {
     close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   };
   function build() {
-    if (root) return;
+    if (root && root.dataset.lang === X.id) return;
+    root?.remove(); // built in the other language: once more in this one
     root = document.createElement('div');
     root.className = 'wr-root';
+    root.dataset.lang = X.id;
     root.hidden = true;
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-modal', 'true');
     root.setAttribute('aria-label', 'Orbited');
     root.innerHTML =
-      `<button type="button" class="wr-x" data-wr="close" title="Kapat · Esc" aria-label="Kapat">${SVG.close}</button>` +
+      `<button type="button" class="wr-x" data-wr="close" title="${X.uiCloseEsc}" aria-label="${X.uiClose}">${SVG.close}</button>` +
       '<div class="wr-stage">' +
       '<canvas class="wr-cv" width="1080" height="1920"></canvas>' +
       '<div class="wr-bars"></div>' +
-      `<div class="wr-tools"><button type="button" class="wr-ib" data-wr="pause" title="Durdur (Space)">${SVG.pause}</button><button type="button" class="wr-ib" data-wr="mute" title="Ses (M)">${SVG.mute}</button></div>` +
-      `<button type="button" class="wr-share" data-wr="share">${SVG.share}Paylaş</button>` +
-      '<div class="wr-endbtns" data-wr="endbtns"><button type="button" class="wr-save" data-wr="save">Görseli kaydet</button><button type="button" class="wr-again" data-wr="again">Baştan izle</button></div>' +
-      '<div class="wr-sheet"><div class="wr-ttl">Story olarak paylaş · 1080×1920</div><img class="wr-shimg" alt="">' +
-      '<div class="wr-btns"><button type="button" class="wr-shsave" data-wr="shSave">Kaydet</button><button type="button" data-wr="shCopy">Kopyala</button><button type="button" data-wr="shClose">Kapat</button></div>' +
+      `<div class="wr-tools"><button type="button" class="wr-ib" data-wr="pause" title="${X.uiPause}">${SVG.pause}</button><button type="button" class="wr-ib" data-wr="mute" title="${X.uiSound}">${SVG.mute}</button></div>` +
+      `<button type="button" class="wr-share" data-wr="share">${SVG.share}${X.uiShare}</button>` +
+      `<div class="wr-endbtns" data-wr="endbtns"><button type="button" class="wr-save" data-wr="save">${X.uiSaveImage}</button><button type="button" class="wr-again" data-wr="again">${X.uiAgain}</button></div>` +
+      `<div class="wr-sheet"><div class="wr-ttl">${X.uiSheet}</div><img class="wr-shimg" alt="">` +
+      `<div class="wr-btns"><button type="button" class="wr-shsave" data-wr="shSave">${X.uiSave}</button><button type="button" data-wr="shCopy">${X.uiCopy}</button><button type="button" data-wr="shClose">${X.uiClose}</button></div>` +
       '<div class="wr-shnote" aria-live="polite"></div></div>' +
-      '<div class="wr-start"><h1>Orbited<br><span data-wr="year"></span></h1><p data-wr="sub"></p><button type="button" class="wr-go" data-wr="go">Orbited\'ını aç</button>' +
-      '<div class="wr-keys">Tıkla: ileri · sol kenar: geri · basılı tut: durdur · ← → · Space · M · Esc: kapat</div></div>' +
+      `<div class="wr-start"><h1>Orbited<br><span data-wr="year"></span></h1><p data-wr="sub"></p><button type="button" class="wr-go" data-wr="go">${X.uiGo}</button>` +
+      `<div class="wr-keys">${X.uiKeys}</div></div>` +
       '</div>';
     document.body.appendChild(root);
     root.querySelectorAll('[data-wr]').forEach((el) => (E[el.dataset.wr] = el));
@@ -1038,13 +1160,14 @@ window.Wrapped = (() => {
   /** Opens the in-app story (start screen first: the music needs a click). The fallback when the API sends no video. */
   function openStory() {
     if (!live || !live.data || isOpen || vOpen) return;
+    setLang(live.data);
     build();
     D = live.data; CARDS = buildCards(D);
     Music.preload(); // decoded while the start screen waits for the click
     barsEl.innerHTML = CARDS.map(() => '<div class="wr-bar"><i></i></div>').join('');
     const s = D.season;
     E.year.textContent = live.season || (s && s.end ? s.end.slice(0, 4) : '');
-    E.sub.textContent = s && s.start && s.end ? `İlk sezon · ${dateTr(s.start)} – ${dateTr(s.end)} ${s.end.slice(0, 4)}` : `Sezon ${live.season || ''}`.trim();
+    E.sub.textContent = s && s.start && s.end ? X.uiSub(dateStr(s.start), dateStr(s.end), s.end.slice(0, 4)) : X.uiSeason(live.season || '').trim();
     idx = 0; t = 6; prev = null; S.quiz = null; S.waitIdle = 0; playing = false; drawFailed = false;
     hold.user = false; hold.press = false; closeShare();
     E.pause.style.opacity = 1; E.mute.style.opacity = Music.muted() ? 0.45 : 1;
@@ -1218,7 +1341,7 @@ window.Wrapped = (() => {
     q.state = 'picked'; q.pick = i;
     const right = i === q.correct;
     VE.opts.querySelectorAll('.wv-opt').forEach((b, j) => { b.disabled = true; if (j === i) b.classList.add(right ? 'right' : 'wrong'); });
-    VE.qline.textContent = right ? 'Bildin!' : `Hayır, ${q.opts[i]} değil.`;
+    VE.qline.textContent = right ? X.gotIt : X.wrong(q.opts[i]);
     if (!vMuted) { try { Music.fxNow(right ? 'good' : 'bad'); } catch {} }
     clearTimeout(vQuizT);
     vQuizT = setTimeout(() => {
