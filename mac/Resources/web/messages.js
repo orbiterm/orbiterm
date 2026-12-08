@@ -183,8 +183,8 @@ window.Messages = (() => {
       // A friend wants to share a project's env files with you: Open (the app accepts and asks where the files go) or decline.
       const n = p.share;
       body =
-        head(t('messages.envInvite.tag'), n.owner, p.at) +
-        `<div class="mb-text">${I18N.html('messages.envInvite.text', { name: Social.handle(n.owner), title: n.title })}</div>` +
+        head(t('messages.envInvite.tag'), n.invitedBy || n.owner, p.at) +
+        `<div class="mb-text">${I18N.html('messages.envInvite.text', { name: Social.handle(n.invitedBy || n.owner), title: n.title })}</div>` +
         `<div class="mb-actions"><button class="go" data-act="envOpen">${esc(t('messages.envInvite.open'))}</button><button data-act="envDecline">${esc(t('messages.decline'))}</button></div>`;
     } else if (p.kind === 'nudge') {
       return nudgeHTML(p);

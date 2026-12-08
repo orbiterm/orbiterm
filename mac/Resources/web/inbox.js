@@ -317,8 +317,8 @@ window.Inbox = (() => {
       case 'friend': return friendTitle(it);
       case 'stack': return stackTitle(it);
       case 'goal': return t('inbox.goal.title');
-      case 'noteInvite': return t('inbox.noteInvite.title', { name: who(it.inv.owner).name, title: it.inv.title || t('inbox.noteInvite.fallback') });
-      case 'envInvite': return t('inbox.envInvite.title', { name: who(it.inv.owner).name, title: it.inv.title });
+      case 'noteInvite': return t('inbox.noteInvite.title', { name: who(it.inv.invitedBy || it.inv.owner).name, title: it.inv.title || t('inbox.noteInvite.fallback') });
+      case 'envInvite': return t('inbox.envInvite.title', { name: who(it.inv.invitedBy || it.inv.owner).name, title: it.inv.title });
     }
     return '';
   }
@@ -355,7 +355,7 @@ window.Inbox = (() => {
       case 'week': return `<span class="nf-ic nf-ic-week${it.w.place <= 3 ? ` m${it.w.place}` : ''}" aria-hidden="true">#${it.w.place}</span>`;
       case 'goal': return '<span class="nf-ic nf-ic-goal" aria-hidden="true">🏆</span>';
       case 'noteInvite': return `<span class="nf-ic" aria-hidden="true">${av(who(it.inv.owner), '✎')}</span>`;
-      case 'envInvite': return `<span class="nf-ic" aria-hidden="true">${av(who(it.inv.owner), '⚿')}</span>`;
+      case 'envInvite': return `<span class="nf-ic" aria-hidden="true">${av(who(it.inv.invitedBy || it.inv.owner), '⚿')}</span>`;
       case 'stack': {
         const ppl = [];
         for (const k of it.kids) if (!ppl.some((p) => p.id === k.line.who?.id)) ppl.push(who(k.line.who));
@@ -566,7 +566,7 @@ window.Inbox = (() => {
   function envInviteSheet(it) {
     const n = it.inv, files = (n.files || []).length;
     return eyebrow(it, t('inbox.envInvite.eyebrow')) + `<h2 class="nf-note-title nf-top">${esc(n.title)}</h2>` +
-      `<p class="nf-note-body">${esc(t('inbox.envInvite.wants', { name: who(n.owner).name, title: n.title, files: t('env.share.files', { count: files }), vars: t('env.variables', { count: n.vars || 0 }) }))}</p>` +
+      `<p class="nf-note-body">${esc(t('inbox.envInvite.wants', { name: who(n.invitedBy || n.owner).name, title: n.title, files: t('env.share.files', { count: files }), vars: t('env.variables', { count: n.vars || 0 }) }))}</p>` +
       `<p class="nf-note-body">${esc(t('inbox.envInvite.stored'))}</p>` +
       `<div class="nf-actions">${guest() ? button('glass', 'envSignIn', t('inbox.envInvite.signIn'), ` data-env="${esc(n.id)}"`) : button('glass', 'envOpen', t('inbox.envInvite.open'), ` data-env="${esc(n.id)}"`)}${button('glass', 'envDecline', t('inbox.envInvite.decline'), ` data-env="${esc(n.id)}"`)}</div>`;
   }

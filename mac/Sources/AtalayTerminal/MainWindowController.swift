@@ -359,6 +359,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case "streamer":
             let on = msg["on"] as? Bool == true
             Streamer.on = on
+            EnvHistoryWindow.streamerChanged(on)
             sidebar.streamer = on
             for c in chats.values { c.setStreamer(on) }
             NoteWindow.setStreamer(on)

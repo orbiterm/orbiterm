@@ -42,6 +42,24 @@ struct EnvMember: Codable, Equatable {
     var owner: Bool?
     var invited: Bool?
     var avatar: String?
+    /// Optional: an API without admins leaves it out (then nobody but the owner manages).
+    var admin: Bool?
+}
+
+/// One line of a share's history (GET v1/env/shares/:id/log). Values arrive decrypted and live in memory only, for the history window.
+struct EnvLogEntry: Decodable, Identifiable, Equatable {
+    var id: String
+    var at: String
+    var kind: String
+    var actor: EnvPerson?
+    var target: EnvPerson?
+    var path: String?
+    var name: String?
+    var old: String?
+    var new: String?
+    var oldEnabled: Bool?
+    var newEnabled: Bool?
+    var count: Int?
 }
 
 /// The API's ShareView: counts and names of files only, never a value or a variable's name.
@@ -56,6 +74,8 @@ struct EnvShare: Codable, Equatable, Identifiable {
     var seq: Int
     var updatedAt: String?
     var pending: Bool?
+    /// Who sent the invite (pending shares only; optional: older APIs leave it out).
+    var invitedBy: EnvPerson?
 
     var paths: [String] { files.map(\.path) }
 }
@@ -991,7 +1011,7 @@ final class EnvSync: ObservableObject {
     private static let knownErrors: Set<String> = [
         "offline", "not_friends", "too_many_members", "too_many_files", "too_many_vars", "too_big", "too_many_shares", "file_exists",
         "already_member", "owner_cannot_leave", "not_owner", "not_shared_file", "bad_change", "self", "members_required", "rate_limited",
-        "bad_name", "bad_path", "duplicate",
+        "bad_name", "bad_path", "duplicate", "not_allowed", "not_member", "owner",
     ]
 
     /// An API error code as words (the code never reaches the screen).
@@ -1734,6 +1754,9 @@ final class EnvSync: ObservableObject {
     }
 
     func isOwner(_ s: EnvShare) -> Bool { s.owner.id == accountId }
+    func isAdmin(_ s: EnvShare, _ id: String) -> Bool { s.owner.id == id || s.members.contains { $0.id == id && $0.admin == true && $0.invited != true } }
+    /// Owner or admin: may invite and remove people.
+    func canManage(_ s: EnvShare) -> Bool { accountId.map { isAdmin(s, $0) } ?? false }
 
     /// May this account remove a file from the share: the owner, or whoever added the file (the API decides; this only offers it to them).
     func canUnshareFile(folder: String, rel: String) -> Bool {
@@ -1785,6 +1808,25 @@ final class EnvSync: ObservableObject {
         if let e = r.error { if mine { endingByMe.remove(id) }; return message(e) }
         if mine { endShare(id, text: nil) } else { await loadShares() }
         return nil
+    }
+
+    func setAdmin(_ id: String, member: String, admin: Bool) async -> String? {
+        let r = await call("POST", "v1/env/shares/\(id)/admins/\(member)", ["admin": admin])
+        if let e = r.error { return message(e) }
+        await loadShares()
+        return nil
+    }
+
+    /// A page of the share's history, newest first. `before`: the id of the oldest line already shown.
+    func log(_ id: String, before: String?, limit: Int = 40) async -> (entries: [EnvLogEntry], more: Bool, error: String?, gone: Bool) {
+        guard Self.isUUID(id) else { return ([], false, L("env.share.err.failed"), false) }
+        var path = "v1/env/shares/\(id)/log?limit=\(limit)"
+        if let b = before, !b.isEmpty, b.allSatisfy(\.isNumber) { path += "&before=\(b)" }
+        let r = await call("GET", path)
+        if let e = r.error { return ([], false, message(e), e == "not_found") }
+        let list = r.json["entries"] as? [Any] ?? []
+        let entries = list.compactMap { Self.decode(EnvLogEntry.self, $0) }
+        return (entries, r.json["more"] as? Bool ?? false, nil, false)
     }
 
     func stopSharing(_ id: String) async -> String? {
