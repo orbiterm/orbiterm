@@ -55,7 +55,7 @@ final class ManageModel: ObservableObject {
             for e in r.entries {
                 if e.kind == "invited", let t = e.target?.id, by[t] == nil, let d = envDate(e.at) {
                     by[t] = e.actor?.id == me ? L("env.people.invitedByYou", ["when": Self.when(d)])
-                        : L("env.people.invitedBy", ["name": e.actor?.name ?? L("env.share.history.deleted"), "when": Self.when(d)])
+                        : L("env.people.invitedBy", ["name": e.actor?.name ?? L("env.history.deleted"), "when": Self.when(d)])
                 }
                 guard let a = e.actor?.id, acts[a] == nil, let line = Self.line(e) else { continue }
                 acts[a] = line
@@ -69,7 +69,7 @@ final class ManageModel: ObservableObject {
     static func line(_ e: EnvLogEntry) -> String? {
         guard let d = envDate(e.at) else { return nil }
         let w = when(d)
-        let name = e.name ?? "", path = e.path.map { EnvSync.shared.shown($0) } ?? ""
+        let name = EnvAlias.name(e.name ?? ""), path = e.path.map { EnvSync.shared.shown($0) } ?? ""
         switch e.kind {
         case "created":
             let f = DateFormatter()
@@ -404,7 +404,7 @@ struct ManageView: View {
                 Spacer(minLength: 0)
                 if !f.others.isEmpty {
                     EnvButton(L("env.people.onlyMe.keep"), icon: "plus", size: .xs) {
-                        popUp(f.others.map { n in EnvAction(id: n, title: n) { sync.setLocal(shareId: s.id, path: f.path, name: n, local: true) } })
+                        popUp(f.others.map { n in EnvAction(id: n, title: EnvAlias.name(n)) { sync.setLocal(shareId: s.id, path: f.path, name: n, local: true) } })
                     }
                 }
             }
@@ -413,7 +413,7 @@ struct ManageView: View {
             } else {
                 FlowLayout(spacing: EnvKit.rem(0.375)) {
                     ForEach(f.mine, id: \.self) { n in
-                        EnvChip(text: n, onRemove: { sync.setLocal(shareId: s.id, path: f.path, name: n, local: false) }, removeHelp: L("env.share.manage.onlyMe.remove"))
+                        EnvChip(text: EnvAlias.name(n), onRemove: { sync.setLocal(shareId: s.id, path: f.path, name: n, local: false) }, removeHelp: L("env.share.manage.onlyMe.remove"))
                     }
                 }
             }

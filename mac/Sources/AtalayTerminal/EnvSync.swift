@@ -591,6 +591,21 @@ final class EnvSync: ObservableObject {
         }
     }
 
+    private nonisolated static let rootLock = NSLock()
+    private nonisolated(unsafe) static var rootCache: [String: (root: String, at: Date)] = [:]
+
+    /// `rootOf` with a one-minute memory per folder; for background queues (it runs `git`, so never on the main thread).
+    nonisolated static func cachedRootOf(_ folder: String) -> String {
+        rootLock.lock()
+        if let c = rootCache[folder], Date().timeIntervalSince(c.at) < 60 { rootLock.unlock(); return c.root }
+        rootLock.unlock()
+        let r = rootOf(folder)
+        rootLock.lock()
+        rootCache[folder] = (r, Date())
+        rootLock.unlock()
+        return r
+    }
+
     nonisolated static func rootOf(_ folder: String) -> String {
         let key = EnvFiles.real(folder)
         if let top = Git.read(key, ["rev-parse", "--show-toplevel"])?.trimmingCharacters(in: .whitespacesAndNewlines), !top.isEmpty {
@@ -1496,7 +1511,7 @@ final class EnvSync: ObservableObject {
 
     /// The last 4 characters of the value a friend set (what the conflict band shows); nil when there is none or the streamer hides values.
     func theirTail(folder: String, rel: String, name: String) -> String? {
-        guard !Streamer.on, let l = link(for: folder), let v = remote[l.share.id]?[sharePath(l, rel)]?[name], !v.deleted, let val = v.value, !val.isEmpty else { return nil }
+        guard !Streamer.on, let l = link(for: folder), let v = remote[l.share.id]?[sharePath(l, rel)]?[name], !v.deleted, let val = v.value, val.count >= 12 else { return nil }
         return String(val.suffix(4))
     }
 
@@ -1902,13 +1917,22 @@ final class EnvSync: ObservableObject {
             guard let me = accountId else { return }
             if !isWaitingInvite(id) { await loadShares() }
             guard isWaitingInvite(id), let s = share(id) else { return }
-            if act == "decline" {
-                let r = await call("DELETE", "v1/env/shares/\(id)/members/\(me)")
-                if r.error == nil { shares.removeAll { $0.id == id }; bump() }
-                return
-            }
+            if act == "decline" { _ = await declineInvite(id); return }
             EnvInviteWindow.show(invite: s)
         }
+    }
+
+    /// Says no to a waiting invite; the error text when it did not work, nil when it is gone.
+    func declineInvite(_ rawId: String) async -> String? {
+        let id = rawId.lowercased()
+        guard Self.isUUID(id) else { return L("env.share.err.failed") }
+        if accountId == nil { _ = await identify() }
+        guard let me = accountId else { return L("env.share.err.failed") }
+        let r = await call("DELETE", "v1/env/shares/\(id)/members/\(me)")
+        if let e = r.error { return e }
+        shares.removeAll { $0.id == id }
+        bump()
+        return nil
     }
 
     /// "Projeme ekle" on an invite: accepted here, then the whole share pulled once (in memory) for the window's preview. This

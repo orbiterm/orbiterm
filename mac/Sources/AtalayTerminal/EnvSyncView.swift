@@ -42,11 +42,17 @@ enum EnvHubWindow {
     static func streamerChanged(_ on: Bool) { model?.streamerChanged(on) }
 }
 
+extension Notification.Name {
+    /// Posted when streamer mode is switched: the env screens that show real paths and titles redraw at once.
+    static let envStreamerChanged = Notification.Name("envStreamerChanged")
+}
+
 @MainActor
 enum EnvHistoryWindow {
     /// Streamer mode turned on or off: the hub's shown values hide at once and names redraw; the sidebar row too.
     static func streamerChanged(_ on: Bool) {
         EnvHubWindow.streamerChanged(on)
+        NotificationCenter.default.post(name: .envStreamerChanged, object: nil)
         EnvHubFeed.shared.push(force: true)
     }
 

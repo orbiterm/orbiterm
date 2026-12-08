@@ -503,7 +503,7 @@ struct EnvPanel: View {
                     .help(L("env.strip.files.help"))
             }
             HStack(spacing: EnvKit.rem(0.5)) {
-                Text(L("editor.strip.env")).font(.env(EnvKit.rem(0.8125), .medium, mono: true)).foregroundColor(pal.txt3)
+                Text(L("env.editor.strip.env")).font(.env(EnvKit.rem(0.8125), .medium, mono: true)).foregroundColor(pal.txt3)
                 Text("·").foregroundColor(pal.txt3)
                 Text(titlePath).font(.env(EnvKit.rem(0.8125), .semibold, mono: true)).foregroundColor(pal.hi).lineLimit(1).truncationMode(.middle)
                 if model.dirty { Circle().fill(pal.amber).frame(width: EnvKit.rem(0.4375), height: EnvKit.rem(0.4375)).help(L("env.unsaved")) }
@@ -527,7 +527,7 @@ struct EnvPanel: View {
         return HStack(spacing: EnvKit.rem(0.375)) {
             Image(systemName: off ? "wifi.slash" : sync.syncing ? "arrow.triangle.2.circlepath" : "checkmark")
                 .font(.system(size: EnvKit.rem(0.75), weight: .semibold)).foregroundColor(off ? pal.amber : pal.accentSoft)
-            Text(L(off ? "editor.sync.offline" : sync.syncing ? "env.share.syncing" : "env.share.synced"))
+            Text(L(off ? "env.editor.sync.offline" : sync.syncing ? "env.share.syncing" : "env.share.synced"))
         }
         .font(.env(EnvKit.rem(0.75))).foregroundColor(off ? pal.amber : pal.txt3).lineLimit(1).fixedSize()
     }
@@ -787,7 +787,7 @@ struct EnvPanel: View {
             if !people.isEmpty { EnvFaceStack(people: people, max: 2, size: EnvKit.rem(1.25)) }
             Text(L("env.share.held", ["count": count]))
         }, actions: {
-            EnvButton(L("band.held.save"), size: .sm, kbd: "⌘S") { model.saveLive() }
+            EnvButton(L("env.band.held.save"), size: .sm, kbd: "⌘S") { model.saveLive() }
         })
         .padding(.horizontal, EnvKit.rem(0.75)).padding(.top, EnvKit.rem(0.375))
     }

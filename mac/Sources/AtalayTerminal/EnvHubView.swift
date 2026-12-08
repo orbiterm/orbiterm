@@ -67,6 +67,8 @@ final class EnvHubModel: ObservableObject {
     @Published var tab: Tab = .people
     /// Invites whose Reddet was pressed: their buttons rest until the list changes.
     @Published var answering = Set<String>()
+    /// Why a Reddet did not work, per invite (shown under the invite until it is tried again).
+    @Published var answerError: [String: String] = [:]
     /// An invite's Aç: its folder step ("Dosyalar nereye gitsin?") in the detail pane, until it is added or put off.
     @Published var linking: LinkModel?
     /// Invites added here while the window is open: their People show "Ortak env şuraya eklendi" on top.
@@ -87,12 +89,12 @@ final class EnvHubModel: ObservableObject {
         select(share.id)
         let m = LinkModel(invite: share)
         let id = share.id
-        m.close = { [weak self] in self?.linking = nil }
-        m.onDone = { [weak self] outcome in
+        m.close = { [weak self, weak m] in if let self, self.linking === m { self.linking = nil } }
+        m.onDone = { [weak self, weak m] outcome in
             guard let self else { return }
             self.added[id] = outcome
             self.tab = .people
-            self.linking = nil
+            if self.linking === m { self.linking = nil }
         }
         m.onOpenEnv = { root in MainWindowController.shared?.openEnv(folder: root) }
         EnvMotion.run(EnvMotion.pane) { linking = m }
@@ -102,7 +104,13 @@ final class EnvHubModel: ObservableObject {
     func decline(_ share: EnvShare) {
         select(share.id)
         answering.insert(share.id)
-        EnvSync.shared.invite(share.id, "decline")
+        answerError[share.id] = nil
+        let id = share.id
+        Task {
+            let e = await EnvSync.shared.declineInvite(id)
+            answering.remove(id)
+            if let e { answerError[id] = e }
+        }
     }
 
     /// The Kişiler pane's state for a share, kept while the window lives.
@@ -133,6 +141,7 @@ final class EnvHubModel: ObservableObject {
     func streamerChanged(_ on: Bool) {
         objectWillChange.send()
         for m in people.values { m.objectWillChange.send() }
+        linking?.objectWillChange.send()
     }
 }
 
@@ -236,6 +245,10 @@ struct EnvHubView: View {
             VStack(spacing: 0) {
                 Color.clear.frame(height: EnvKit.rem(3.25))
                 EnvInvitePane(share: s, declining: model.answering.contains(s.id), onOpen: { model.open(s) }, onDecline: { model.decline(s) })
+                if let e = model.answerError[s.id] {
+                    Text(e).font(.env(EnvKit.rem(0.75))).foregroundColor(p.red).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, EnvKit.rem(2.5)).padding(.top, EnvKit.rem(0.5))
+                }
             }
             .id("invite-" + s.id)
             .transition(.envRise)
@@ -532,7 +545,7 @@ private struct EnvShareDetail: View {
                         HStack(spacing: EnvKit.rem(0.5)) {
                             Image(systemName: "personalhotspot.slash").font(.system(size: EnvKit.rem(0.75)))
                             Text(L("env.hub.row.notLinked")).font(.env(EnvKit.rem(0.8125))).lineLimit(1)
-                            EnvButton(L("env.share.accept.choose"), size: .xs) { chooseFolder() }.padding(.leading, EnvKit.rem(0.375))
+                            EnvButton(L("env.invite.folder.choose"), size: .xs) { chooseFolder() }.padding(.leading, EnvKit.rem(0.375))
                         }
                         .foregroundColor(p.txt3)
                     }
@@ -573,7 +586,7 @@ private struct EnvShareDetail: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.prompt = L("env.share.accept.choose").replacingOccurrences(of: "…", with: "")
+        panel.prompt = L("env.invite.folder.choose").replacingOccurrences(of: "…", with: "")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         sync.openLinkWindow(share, root: EnvSync.rootOf(url.path))
     }
@@ -639,16 +652,19 @@ private struct EnvHubEmpty: View {
     private func load() {
         guard let main = MainWindowController.shared else { return }
         main.engine.recentFolders(24) { list in
-            var seen = Set<String>(), out: [String] = []
-            for f in list.map(\.path) {
-                var dir: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: f, isDirectory: &dir), dir.boolValue, f != NSHomeDirectory() else { continue }
-                let root = EnvSync.rootOf(f)
-                guard seen.insert(root).inserted else { continue }
-                out.append(root)
-                if out.count == 4 { break }
+            let paths = list.map(\.path)
+            DispatchQueue.global(qos: .userInitiated).async {
+                var seen = Set<String>(), out: [String] = []
+                for f in paths {
+                    var dir: ObjCBool = false
+                    guard FileManager.default.fileExists(atPath: f, isDirectory: &dir), dir.boolValue, f != NSHomeDirectory() else { continue }
+                    let root = EnvSync.cachedRootOf(f)
+                    guard seen.insert(root).inserted else { continue }
+                    out.append(root)
+                    if out.count == 4 { break }
+                }
+                DispatchQueue.main.async { recent = out }
             }
-            DispatchQueue.main.async { recent = out }
         }
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 // The Share sheet (araştırma/ortak-env/mock, screen 1): which friends get which env files of a project. Friends as a grid of
@@ -49,7 +50,14 @@ final class ShareSheetModel: ObservableObject {
     var remotes: [String] = []
     var close: () -> Void = {}
 
-    init(folder: String) { self.folder = folder }
+    private var streamerSub: AnyCancellable?
+
+    init(folder: String) {
+        self.folder = folder
+        streamerSub = NotificationCenter.default.publisher(for: .envStreamerChanged).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.objectWillChange.send() }
+        }
+    }
 
     func load() {
         let folder = folder

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 // An invite to a shared env and where its files go on this Mac (araştırma/ortak-env/mock, screen 4). Three parts the hub shows in
@@ -328,6 +329,9 @@ final class LinkModel: ObservableObject {
     private(set) var share: EnvShare
     /// The share's variables (one pull); nil for an invite until "Projeme ekle" accepts it.
     private(set) var snapshot: [String: [String: EnvRemote]]?
+    /// True once this account is a member (accepted here or elsewhere), even if the pull after accepting failed.
+    private(set) var joined = false
+    private var streamerSub: AnyCancellable?
     let sync = EnvSync.shared
     @Published var candidates: [(known: EnvSync.Known, same: Bool)] = []
     @Published var root: String?
@@ -359,16 +363,27 @@ final class LinkModel: ObservableObject {
     init(share: EnvShare, snapshot: [String: [String: EnvRemote]], preselect: String?, invite: Bool) {
         self.share = share
         self.snapshot = snapshot
+        self.joined = true
         self.preselect = preselect
         self.invite = invite
+        watchStreamer()
     }
 
     /// A waiting invite: nothing accepted, nothing pulled.
     init(invite share: EnvShare) {
         self.share = share
         self.snapshot = nil
+        self.joined = share.pending != true
         self.preselect = nil
         self.invite = true
+        watchStreamer()
+    }
+
+    /// Streamer mode switched on: redraw so real paths and titles hide at once.
+    private func watchStreamer() {
+        streamerSub = NotificationCenter.default.publisher(for: .envStreamerChanged).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.objectWillChange.send() }
+        }
     }
 
     var accepted: Bool { snapshot != nil }
@@ -468,7 +483,7 @@ final class LinkModel: ObservableObject {
         phase = .adding
         Task {
             let r = await sync.acceptInvite(share.id)
-            if let s = r.share { share = s }
+            if let s = r.share { share = s; joined = true }
             guard let snap = r.snapshot else {
                 phase = .choosing
                 error = r.error ?? L("env.share.err.failed")
@@ -504,7 +519,7 @@ final class LinkModel: ObservableObject {
     /// "İstemiyorum", once sure: a waiting invite is declined; an accepted one is left (for every computer of this account).
     func leave() {
         guard canLeave, !leaveBusy else { return }
-        if !accepted {
+        if !joined {
             sync.invite(share.id, "decline")
             close()
             return
@@ -877,10 +892,10 @@ struct LinkView: View {
             VStack(alignment: .leading, spacing: EnvKit.rem(0.625)) {
                 if model.canLeave {
                     let from = model.share.invitedBy ?? model.share.owner
-                    EnvInlineConfirm(isPresented: $model.leaving, icon: model.accepted ? "rectangle.portrait.and.arrow.right" : "xmark",
-                                     title: model.accepted ? L("env.invite.leave.title", ["title": sync.shown(model.share.title)]) : L("env.invite.decline.title"),
-                                     message: model.accepted ? L("env.invite.leave.text") : L("env.invite.decline.text", ["name": from.name]),
-                                     confirmTitle: L(model.accepted ? "env.invite.leave.go" : "env.invite.decline.go"),
+                    EnvInlineConfirm(isPresented: $model.leaving, icon: model.joined ? "rectangle.portrait.and.arrow.right" : "xmark",
+                                     title: model.joined ? L("env.invite.leave.title", ["title": sync.shown(model.share.title)]) : L("env.invite.decline.title"),
+                                     message: model.joined ? L("env.invite.leave.text") : L("env.invite.decline.text", ["name": from.name]),
+                                     confirmTitle: L(model.joined ? "env.invite.leave.go" : "env.invite.decline.go"),
                                      busyTitle: L("env.invite.leave.busy"), busy: model.leaveBusy, error: model.leaveError) { model.leave() }
                         .clipShape(RoundedRectangle(cornerRadius: EnvKit.rem(0.75), style: .continuous))
                 }

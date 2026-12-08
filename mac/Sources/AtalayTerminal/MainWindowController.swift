@@ -1158,15 +1158,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// The shared env hub's "Env'i aç": the env view of `folder`, in a window that is in it already, else in a new terminal there.
     func openEnv(folder: String) {
-        if let c = chats.values.first(where: { $0.isShown && EnvSync.rootOf($0.currentFolder) == folder }) {
-            c.show()
-            if !c.envShown { c.toggleEnv() }
-            return
+        let shown = chats.values.filter(\.isShown).map { ($0, $0.currentFolder) }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let hit = shown.first { EnvSync.cachedRootOf($0.1) == folder }?.0
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let c = hit {
+                    c.show()
+                    if !c.envShown { c.toggleEnv() }
+                    return
+                }
+                let before = Set(self.chats.keys)
+                self.newTerminal(in: folder)
+                guard let c = self.chats.values.first(where: { !before.contains($0.id) }) else { return }
+                DispatchQueue.main.async { if !c.envShown { c.toggleEnv() } }
+            }
         }
-        let before = Set(chats.keys)
-        newTerminal(in: folder)
-        guard let c = chats.values.first(where: { !before.contains($0.id) }) else { return }
-        DispatchQueue.main.async { if !c.envShown { c.toggleEnv() } }
     }
 
     /// A terminal in `cwd`, not a chat: a new conversation starts with `claude`, an earlier one in that folder

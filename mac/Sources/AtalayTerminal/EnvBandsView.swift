@@ -84,12 +84,12 @@ struct EnvPeekChip: View {
     let tail: String
     @Environment(\.envPalette) private var p
     var body: some View {
-        Text(L("band.theirs.peek", ["tail": tail]))
+        Text(L("env.band.theirs.peek", ["tail": tail]))
             .font(.env(EnvKit.rem(0.75), .medium, mono: true)).tracking(EnvKit.rem(0.075)).foregroundColor(p.txt3)
             .padding(.horizontal, EnvKit.rem(0.5)).padding(.vertical, EnvKit.rem(0.125))
             .background(RoundedRectangle(cornerRadius: EnvKit.rem(0.375)).fill(p.deep.opacity(0.5)))
             .fixedSize()
-            .help(L("band.theirs.peek.help"))
+            .help(L("env.band.theirs.peek.help"))
     }
 }
 
