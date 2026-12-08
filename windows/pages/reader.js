@@ -802,8 +802,9 @@
       case 'Escape': return close();
       case 'ArrowLeft': return back();
       case 'ArrowRight': return forward();
-      case 'ArrowUp': return bumpFont(5, m.shownFont);
-      case 'ArrowDown': return bumpFont(-5, m.shownFont);
+      // ↑ and ↓ change the pace (= and - too); the word's size is the top bar's (Kerem, Dec 8: not SwiftRead's font keys).
+      case 'ArrowUp': return bump(25);
+      case 'ArrowDown': return bump(-25);
       default:
     }
     const key = (e.key || '').toLowerCase();
