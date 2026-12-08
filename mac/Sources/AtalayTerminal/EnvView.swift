@@ -25,7 +25,6 @@ final class EnvModel: ObservableObject {
     @Published var revealed = Set<UUID>()
     @Published var revealAll = false
     @Published var copied: UUID?
-    @Published var filter = ""
     /// More than one file was found: the editor has a way back to the list.
     @Published var hasList = false
     /// The file is hard-linked (shared with another name): shown and copied, not changed.
@@ -41,6 +40,9 @@ final class EnvModel: ObservableObject {
     @Published var textLoneCR = false
     /// The names the draft holds (for the share bands in the text view), kept a moment behind the typing.
     @Published var textKeys: [String] = []
+    /// The editor's cursor (the footer's "Ln 3, Col 7").
+    @Published var cursorLine = 1
+    @Published var cursorCol = 1
     private var keysWork: DispatchWorkItem?
     /// Set by the text view: the editor's live text (asked before a save, a switch, a copy), and a way to put the cursor on a line.
     var flushLive: ((@escaping (String?) -> Void) -> Void)?
@@ -159,9 +161,10 @@ final class EnvModel: ObservableObject {
         dirty = false
         revealed = []
         revealAll = false
-        filter = ""
         notice = nil
-        if textMode { fillDraft() }
+        // The file opens straight in the editor, as in VS Code.
+        textMode = true
+        fillDraft()
         phase = .editor
         onTitle()
         EnvSync.shared.editorSettled(folder: root)
@@ -189,29 +192,6 @@ final class EnvModel: ObservableObject {
         EnvSync.shared.editorSettled(folder: root)
     }
 
-    // MARK: editing
-
-    func change(_ id: UUID, _ edit: (inout EnvFiles.Line) -> Void) {
-        guard let i = lines.firstIndex(where: { $0.id == id }) else { return }
-        edit(&lines[i])
-        lines[i].changed = true
-        dirty = true
-        if notice == .saved { notice = nil }
-    }
-
-    func addVariable() -> UUID {
-        var l = EnvFiles.Line(kind: .pair, raw: "")
-        l.changed = true
-        lines.append(l)
-        dirty = true
-        return l.id
-    }
-
-    func delete(_ id: UUID) {
-        lines.removeAll { $0.id == id }
-        dirty = true
-    }
-
     /// The text as it would be saved now.
     var text: String { EnvFiles.text(of: cleaned, crlf: crlf, finalNewline: finalNewline) }
 
@@ -228,24 +208,12 @@ final class EnvModel: ObservableObject {
         }
     }
 
-    /// Into the text view, or back to the rows with what was typed parsed into them (refused over 1 MB).
-    func showText(_ on: Bool) {
-        guard on != textMode else { return }
-        if on {
-            guard !Streamer.on else { return }
-            fillDraft()
-            textMode = true
-        } else {
-            withLive { [weak self] in
-                guard let self, self.textMode, self.applyDraft() else { return }
-                self.textMode = false
-            }
-        }
-    }
-
     /// What the editor holds now (it tells at every change).
     func typed(_ s: String) {
-        guard textMode, openRel != nil, !locked, !textLoneCR, s != draft else { return }
+        // Never the masked display text of streamer mode: that is only drawn, it is not the file.
+        guard textMode, openRel != nil, !locked, !textLoneCR, !Streamer.on, s != draft else { return }
+        // Belt and braces: a text that is the masked display, or has a value that is only the mask, is never the file.
+        if s == maskedDisplay || EnvFiles.parse(s.replacingOccurrences(of: "\r\n", with: "\n")).contains(where: { $0.kind == .pair && $0.value == "•••••••••" }) { return }
         draft = s
         dirty = true
         if notice == .saved { notice = nil }
@@ -371,12 +339,6 @@ final class EnvModel: ObservableObject {
         lines.filter { !($0.kind == .pair && $0.key.isEmpty && $0.value.isEmpty && $0.raw.isEmpty) }
     }
 
-    var duplicates: Set<String> {
-        var seen = Set<String>(), dup = Set<String>()
-        for l in lines where l.kind == .pair && l.enabled && !l.key.isEmpty { if !seen.insert(l.key).inserted { dup.insert(l.key) } }
-        return dup
-    }
-
     @discardableResult
     func save(force: Bool = false) -> Bool {
         guard let rel = openRel else { return false }
@@ -466,36 +428,32 @@ final class EnvModel: ObservableObject {
         }
     }
 
-    /// The whole file as it would be saved, values and all (even masked on screen), for a teammate. Copies in streamer and
-    /// party mode too; the screen shows only how many variables went.
-    func copyAll() {
-        withLive { [weak self] in self?.copyAllNow() }
-    }
-
-    private func copyAllNow() {
-        guard applyDraft() else { return }
-        let n = lines.filter { $0.kind == .pair && $0.enabled }.count
-        copy(text, id: nil)
-        say(.copiedAll(n))
-    }
-
-    /// Masks again: the view was left, or hidden.
+    /// Masks again: the view was left, or hidden (the sync sheet's own names; the editor shows what VS Code would).
     func mask() {
-        // The text view shows every value: masking goes back to the rows, what was typed kept (a text over 1 MB can't be
-        // parsed: it stays, with its error, and the view hides itself in streamer mode). What was typed a moment ago and
-        // not told yet is taken in when the editor answers.
-        if textMode {
-            let flush = flushLive
-            if applyDraft() { textMode = false }
-            flush? { [weak self] t in
-                MainActor.assumeIsolated {
-                    guard let self, let t else { return }
-                    if self.textMode { self.typed(t) } else if t != self.draft { self.draft = t; _ = self.applyDraft(force: true) }
-                }
-            }
-        }
         revealed = []
         revealAll = false
+    }
+
+    // MARK: streamer mode
+
+    /// Streamer and party mode: the file as it is drawn, every value hidden (names and comments stay). Only for the editor to
+    /// show: it is never the draft, never saved, never synced. Kept for the draft it was made from.
+    private var maskedMemo: (String, String)?
+    var maskedDisplay: String {
+        if let m = maskedMemo, m.0 == draft { return m.1 }
+        let dots = "•••••••••"
+        // Only names, `=`, `export` and blank lines show; a value, a comment, a trailing comment and any other line are dots.
+        let out = EnvFiles.parse(draft.replacingOccurrences(of: "\r\n", with: "\n")).map { l -> String in
+            switch l.kind {
+            case .blank: return l.raw
+            case .pair:
+                let body = (l.export ? "export " : "") + l.key + l.sep + dots
+                return l.enabled ? body : "# " + body
+            case .comment, .other: return dots
+            }
+        }.joined(separator: "\n") + (draft.hasSuffix("\n") ? "\n" : "")
+        maskedMemo = (draft, out)
+        return out
     }
 }
 
@@ -506,10 +464,7 @@ struct EnvPanel: View {
     @ObservedObject var hud: ChatHUD
     @ObservedObject var theme = ThemeStore.shared
     @ObservedObject var sync = EnvSync.shared
-    @FocusState private var focus: Field?
-    @State private var previous: Field?
     @State private var showDeleted = false
-    private enum Field: Hashable { case key(UUID), value(UUID), raw(UUID) }
 
     var body: some View {
         let hex = ThemeStore.shared.hex("--amber")
@@ -531,14 +486,6 @@ struct EnvPanel: View {
         .font(.mono(11.5))
         .onReceive(Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()) { _ in
             if hud.visible { model.poll() }
-        }
-        .onChange(of: focus) { new in
-            // A value shown only because it was being typed in is masked again when the cursor leaves.
-            if previous != new, !model.revealAll {
-                if case .value(let id)? = previous { model.revealed.remove(id) }
-                if case .raw(let id)? = previous { model.revealed.remove(id) }
-            }
-            previous = new
         }
     }
 
@@ -566,27 +513,7 @@ struct EnvPanel: View {
                     .help(L("env.hidden.help"))
             }
             if model.phase == .editor {
-                viewSwitch
-                if !hud.streamer && !model.textMode {
-                    Button(action: { model.revealAll.toggle(); if !model.revealAll { model.revealed = [] } }) {
-                        Label(model.revealAll ? L("env.hideAll") : L("env.showAll"), systemImage: model.revealAll ? "eye.slash" : "eye")
-                    }
-                    .buttonStyle(StripButton(active: model.revealAll))
-                    .help(model.revealAll ? L("env.hideAll.help") : L("env.showAll.help"))
-                    .accessibilityLabel(model.revealAll ? L("env.hideAll.a11y") : L("env.showAll.a11y"))
-                }
-                Button(action: { model.copyAll() }) { Label(L("env.copyAll"), systemImage: "doc.on.doc") }
-                    .buttonStyle(StripButton())
-                    .help(L("env.copyAll.help"))
-                    .accessibilityLabel(L("env.copyAll"))
                 shareButton
-                Button(action: { model.saveLive() }) {
-                    Label(L("common.save"), systemImage: "square.and.arrow.down")
-                }
-                .buttonStyle(StripButton(active: model.dirty))
-                .disabled(!model.dirty || model.locked)
-                .help(L("env.save.help.mac"))
-                .accessibilityLabel(L("common.save"))
             } else if model.phase == .picker {
                 shareButton
             }
@@ -594,36 +521,6 @@ struct EnvPanel: View {
         .padding(.horizontal, 10)
         .frame(height: 32)
         .font(.mono(10.5))
-    }
-
-    /// Rows | Text: two views of the same file, one choice at a time (a segmented control). Text is never offered in streamer
-    /// and party mode: it shows every value.
-    private var viewSwitch: some View {
-        HStack(spacing: 1) {
-            segment(L("env.rows"), symbol: "list.bullet", on: !model.textMode, help: L("env.rows.help"), disabled: false) { model.showText(false) }
-            segment(L("env.text"), symbol: "doc.plaintext", on: model.textMode, help: hud.streamer ? L("env.text.hidden") : L("env.text.help"), disabled: hud.streamer && !model.textMode) { model.showText(true) }
-        }
-        .padding(1)
-        .background(Color.white.opacity(0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 5))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(L("env.view.a11y"))
-    }
-
-    private func segment(_ title: String, symbol: String, on: Bool, help: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .padding(.horizontal, 8)
-                .frame(height: 20)
-                .foregroundColor(on ? Theme.cInk : (disabled ? Theme.cDim2 : Theme.cText))
-                .background(on ? Theme.cAmber : Color.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 4))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .help(help)
-        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     /// Share (person.badge.plus), with the pictures of who it is shared with once it is. Guests are told to sign in (EnvSync.openShare).
@@ -785,72 +682,32 @@ struct EnvPanel: View {
     // MARK: the editor
 
     private var editor: some View {
-        let dup = model.duplicates
-        let big = !model.textMode && model.lines.filter { $0.kind == .pair }.count > 15
-        return VStack(spacing: 0) {
-            if big {
-                HStack(spacing: 8) {
-                    Image(systemName: "line.3.horizontal.decrease").foregroundColor(Theme.cDim)
-                    TextField(L("env.filterName"), text: $model.filter).textFieldStyle(.plain).foregroundColor(Theme.cHi)
-                }
-                .padding(.horizontal, 14).frame(height: 28)
-                Divider().overlay(Theme.cLineSoft)
-            }
+        VStack(spacing: 0) {
             if model.locked { lockedBanner }
             if let n = model.notice, case .changedOnDisk = n { changedBanner }
             if let rel = model.openRel {
                 let held = sync.hasHeld(folder: model.root, rel: rel)
                 if held > 0 { infoBand(L("env.share.held", ["count": held]), symbol: "clock") }
                 if sync.isLocked(folder: model.root, rel: rel) { infoBand(L("env.share.err.fileLocked", ["file": (rel as NSString).lastPathComponent]), symbol: "lock.fill") }
-                // A dangerous name a friend set that is not in the file yet has no row: its band stands here.
+                // A dangerous name a friend set that is not in the file yet is not in the text: its band stands here.
                 let inFile = Set(model.lines.filter { $0.kind == .pair }.map(\.key))
                 ForEach(sync.heldDangers(folder: model.root, rel: rel, inFile: inFile), id: \.name) { d in
                     if let info = sync.row(folder: model.root, rel: rel, name: d.name) { conflictBand(name: d.name, info) }
                 }
             }
-            if model.textMode { textView } else { ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(model.lines.filter { visible($0) }) { l in
-                            VStack(spacing: 0) {
-                                row(l, duplicate: dup.contains(l.key))
-                                if l.kind == .pair, let info = rowInfo(l), info.conflict { conflictBand(name: l.key, info) }
-                            }
-                            .id(l.id)
-                        }
-                        Button(action: {
-                            let id = model.addVariable()
-                            DispatchQueue.main.async { focus = .key(id); proxy.scrollTo(id) }
-                        }) {
-                            Label(L("env.addVariable"), systemImage: "plus")
-                        }
-                        .buttonStyle(StripButton())
-                        .disabled(model.locked)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        deletedList
-                    }
-                    .padding(.vertical, 6)
-                }
-            } }
+            if model.textLoneCR { infoBand(L("env.text.loneCR"), symbol: "exclamationmark.triangle.fill") }
+            textBands
+            deletedList
+            // The file as a .env file open in VS Code: only the editor (Monaco, in the app's theme), values visible. In streamer
+            // and party mode the same editor shows a masked copy, read only (never the draft).
+            EnvTextEditor(model: model, masked: hud.streamer || Streamer.on, editable: !model.locked && !model.textLoneCR,
+                          label: L("env.text.a11y"))
+                // Each mode has its own page: the masked text never sits in the real page's undo history (⌘Z could bring it back).
+                .id(hud.streamer || Streamer.on)
         }
     }
 
-    /// Text mode: VS Code's own editor (Monaco), edge to edge like a file in VS Code, in the app's theme colours. Never in
-    /// streamer and party mode.
-    @ViewBuilder
-    private var textView: some View {
-        if hud.streamer {
-            centered(L("env.text.hidden"), symbol: "eye.slash")
-        } else {
-            VStack(spacing: 0) {
-                if model.textLoneCR { infoBand(L("env.text.loneCR"), symbol: "exclamationmark.triangle.fill") }
-                textBands
-                EnvTextEditor(model: model, editable: !model.locked && !model.textLoneCR, label: L("env.text.a11y"))
-            }
-        }
-    }
-
-    /// The share bands of the rows, for the names the text holds now: a name a friend changed too (Theirs / Mine), one that can make
+    /// The share bands for the names the text holds now: a name a friend changed too (Theirs / Mine), one that can make
     /// programs run code, one that can't be written; and the names that stay only here.
     @ViewBuilder
     private var textBands: some View {
@@ -860,11 +717,6 @@ struct EnvPanel: View {
             let mine = infos.filter { $0.1.local }.map(\.0)
             if !mine.isEmpty { infoBand(L("env.text.onlyMe", ["names": mine.joined(separator: ", ")]), symbol: "lock.fill") }
         }
-    }
-
-    private func visible(_ l: EnvFiles.Line) -> Bool {
-        let q = model.filter.trimmingCharacters(in: .whitespaces).lowercased()
-        return q.isEmpty || (l.kind == .pair && l.key.lowercased().contains(q))
     }
 
     private var lockedBanner: some View {
@@ -891,142 +743,6 @@ struct EnvPanel: View {
         .background(Theme.cAmber.opacity(0.14))
     }
 
-    @ViewBuilder
-    private func row(_ l: EnvFiles.Line, duplicate: Bool) -> some View {
-        switch l.kind {
-        case .blank:
-            Color.clear.frame(height: 8)
-        case .comment, .other:
-            // A comment or a line that isn't NAME=value can hold a secret too: masked like a value, a click opens it.
-            // Plain words (a heading, a `use nix` line) show as they are; one with NAME= or NAME: in it may hold a value and is masked.
-            let open = !hud.streamer && (!EnvFiles.looksSecret(l.raw) || model.revealAll || model.revealed.contains(l.id) || focus == .raw(l.id))
-            Group {
-                if open {
-                    TextField("", text: Binding(get: { l.raw }, set: { v in model.change(l.id) { $0.raw = v } }))
-                        .textFieldStyle(.plain).disableAutocorrection(true).focused($focus, equals: .raw(l.id)).disabled(model.locked)
-                } else {
-                    Button(action: {
-                        guard !hud.streamer else { return }
-                        model.revealed.insert(l.id)
-                        DispatchQueue.main.async { focus = .raw(l.id) }
-                    }) {
-                        Text(l.kind == .comment ? "# ••••••••" : "••••••••••")
-                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(l.kind == .comment ? L("env.hiddenComment") : L("env.hiddenLine"))
-                    .help(hud.streamer ? L("env.hiddenStreamer") : L("env.clickShowEdit"))
-                }
-            }
-            .foregroundColor(l.kind == .comment ? Theme.cDim : Theme.cText.opacity(0.8))
-            .padding(.horizontal, 14).padding(.vertical, 3)
-        case .pair:
-            pairRow(l, duplicate: duplicate)
-        }
-    }
-
-    private func pairRow(_ l: EnvFiles.Line, duplicate: Bool) -> some View {
-        let reveal = !hud.streamer && (model.revealAll || model.revealed.contains(l.id) || focus == .value(l.id))
-        let invalid = !l.key.isEmpty && !EnvFiles.validKey(l.key)
-        let info = rowInfo(l)
-        return HStack(alignment: .top, spacing: 8) {
-            Button(action: { model.change(l.id) { $0.enabled.toggle() } }) {
-                Image(systemName: l.enabled ? "checkmark.circle.fill" : "circle")
-                    .foregroundColor(l.enabled ? Theme.cGreen : Theme.cDim2)
-                    .frame(width: 20, height: 22)
-            }
-            .buttonStyle(.plain)
-            .help(l.enabled ? L("env.on.help") : L("env.off.help"))
-            .disabled(hud.streamer || model.locked)
-            TextField(L("env.name.placeholder"), text: Binding(get: { l.key }, set: { v in model.change(l.id) { $0.key = v } }))
-                .textFieldStyle(.plain).disableAutocorrection(true)
-                .focused($focus, equals: .key(l.id)).disabled(model.locked)
-                .foregroundColor(invalid ? Theme.cRed : Theme.cHi).fontWeight(.semibold)
-                .frame(width: info?.local == true ? 208 : 230, alignment: .leading)
-            if info?.local == true {
-                Image(systemName: "lock.fill").font(.system(size: 9)).foregroundColor(Theme.cDim).frame(width: 16, height: 22)
-                    .help(L("env.share.row.onlyMe.help")).accessibilityLabel(L("env.share.row.onlyMe"))
-            }
-            Text("=").foregroundColor(Theme.cDim2).frame(height: 22)
-            valueField(l, reveal: reveal)
-            HStack(spacing: 2) {
-                if duplicate { Image(systemName: "exclamationmark.triangle").foregroundColor(Theme.cAmber).help(L("env.duplicate")).frame(width: 20, height: 22) }
-                Button(action: { model.copy(l.value, id: l.id) }) {
-                    Image(systemName: model.copied == l.id ? "checkmark" : "doc.on.doc")
-                        .foregroundColor(model.copied == l.id ? Theme.cGreen : Theme.cDim).frame(width: 24, height: 22)
-                }
-                .buttonStyle(.plain).help(L("env.copyValue.help")).accessibilityLabel(L("env.copyValue.a11y", ["key": l.key]))
-                if !hud.streamer {
-                    Button(action: {
-                        if model.revealed.contains(l.id) { model.revealed.remove(l.id) } else { model.revealed.insert(l.id) }
-                    }) {
-                        Image(systemName: reveal ? "eye.slash" : "eye").foregroundColor(Theme.cDim).frame(width: 24, height: 22)
-                    }
-                    .buttonStyle(.plain).help(reveal ? L("env.hideValue.help") : L("env.showValue.help"))
-                    .accessibilityLabel(reveal ? L("env.hideValue.a11y", ["key": l.key]) : L("env.showValue.a11y", ["key": l.key]))
-                }
-                Menu {
-                    Button(L("env.menu.copyValue")) { model.copy(l.value, id: l.id) }
-                    Button(L("env.menu.copyLine")) { model.copy(l.key + "=" + l.value, id: l.id) }
-                    Button(L("env.menu.copyName")) { model.copy(l.key, id: nil) }
-                    Divider()
-                    Button(L("env.menu.copyAll")) { model.copyAll() }
-                    Button(L("env.menu.copyPair")) { model.copyAll() }
-                    if let info, let rel = model.openRel {
-                        Divider()
-                        Button(info.local ? L("env.share.row.shareAgain") : L("env.share.row.onlyMe")) {
-                            sync.setLocal(folder: model.root, rel: rel, name: l.key, local: !info.local)
-                        }
-                        if info.undo { Button(L("env.share.row.restore")) { sync.restore(folder: model.root, rel: rel, name: l.key, base: info.version) } }
-                    }
-                    Divider()
-                    Button(L("env.menu.delete"), role: .destructive) { model.delete(l.id) }.disabled(hud.streamer || model.locked)
-                } label: {
-                    Image(systemName: "ellipsis").foregroundColor(Theme.cDim)
-                        .frame(width: 24, height: 22, alignment: .center).contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .frame(width: 24, height: 22, alignment: .center)
-                .help(L("env.more.help")).accessibilityLabel(L("env.more.a11y", ["key": l.key]))
-            }
-        }
-        .opacity(l.enabled ? 1 : 0.55)
-        .padding(.horizontal, 14).padding(.vertical, 2)
-        .contextMenu {
-            Button(L("env.menu.copyValue")) { model.copy(l.value, id: l.id) }
-            Button(L("env.menu.copyLine")) { model.copy(l.key + "=" + l.value, id: l.id) }
-            Button(L("env.menu.copyName")) { model.copy(l.key, id: nil) }
-            Button(L("env.menu.copyAll")) { model.copyAll() }
-        }
-    }
-
-    @ViewBuilder
-    private func valueField(_ l: EnvFiles.Line, reveal: Bool) -> some View {
-        if reveal {
-            TextField(L("env.value.placeholder"), text: Binding(get: { l.value }, set: { v in model.change(l.id) { $0.value = v } }), axis: .vertical)
-                .textFieldStyle(.plain).disableAutocorrection(true).lineLimit(1...8)
-                .focused($focus, equals: .value(l.id)).disabled(model.locked)
-                .foregroundColor(Theme.cText)
-                .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
-        } else {
-            // Masked: the same dots for every value, so not even its length shows. A click opens it for typing.
-            Button(action: {
-                guard !hud.streamer else { return }
-                model.revealed.insert(l.id)
-                DispatchQueue.main.async { focus = .value(l.id) }
-            }) {
-                Text(l.value.isEmpty ? L("env.empty.value") : "••••••••••")
-                    .foregroundColor(l.value.isEmpty ? Theme.cDim2 : Theme.cDim)
-                    .italic(l.value.isEmpty)
-                    .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L("env.hiddenValue.a11y", ["key": l.key]))
-            .help(hud.streamer ? L("env.hiddenStreamer") : L("env.clickShowEdit"))
-        }
-    }
-
     // MARK: the bottom line
 
     /// The bottom line when nothing was just saved or copied: what a friend changed (with Undo for 8 s), how the share is doing, or the hint.
@@ -1042,11 +758,6 @@ struct EnvPanel: View {
         } else {
             Text(L("env.status.hint")).foregroundColor(Theme.cDim2)
         }
-    }
-
-    private func rowInfo(_ l: EnvFiles.Line) -> EnvRowInfo? {
-        guard let rel = model.openRel, l.kind == .pair, !l.key.isEmpty else { return nil }
-        return sync.row(folder: model.root, rel: rel, name: l.key)
     }
 
     private func infoBand(_ text: String, symbol: String) -> some View {
@@ -1114,16 +825,11 @@ struct EnvPanel: View {
 
     private var status: some View {
         HStack(spacing: 10) {
-            if model.textMode {
-                Text(L("env.text.status")).foregroundColor(Theme.cDim)
-            } else {
-                let n = model.lines.filter { $0.kind == .pair && $0.enabled }.count
-                Text(L("env.variables", ["count": n])).foregroundColor(Theme.cDim)
-            }
+            // Like VS Code's status bar: where the cursor is.
+            Text(L("env.status.cursor", ["line": model.cursorLine, "col": model.cursorCol])).foregroundColor(Theme.cDim)
             Spacer()
             switch model.notice {
             case .saved?: Label(L("env.status.saved"), systemImage: "checkmark").foregroundColor(Theme.cGreen)
-            case .copiedAll(let n)?: Label(L("env.status.copied", ["count": n]), systemImage: "checkmark").foregroundColor(Theme.cGreen)
             case .reloaded?: Label(L("env.status.reloaded"), systemImage: "arrow.clockwise").foregroundColor(Theme.cCyan)
             case .error(let m)?: Label(m, systemImage: "exclamationmark.circle").foregroundColor(Theme.cRed)
             default: statusTail

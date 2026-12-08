@@ -1599,6 +1599,47 @@ final class EnvSync: ObservableObject {
         if !local { sync(c.id) }
     }
 
+    /// The files of a share on this computer, with the names kept only here and the others the share knows (for the manage window).
+    struct OnlyMeFile: Identifiable {
+        var id: String { path }
+        var path: String
+        var mine: [String]
+        var others: [String]
+    }
+
+    func onlyMeFiles(shareId id: String) -> [OnlyMeFile] {
+        guard let st = store.shares[id], let s = share(id) else { return [] }
+        return s.paths.compactMap { path in
+            guard let states = st.links.compactMap({ $0.files[path] }).first else { return nil }
+            let known = Set(states.keys).union((remote[id]?[path] ?? [:]).filter { !$0.value.deleted }.keys)
+            let mine = states.filter { $0.value.local }.keys.sorted()
+            return OnlyMeFile(path: path, mine: mine, others: known.subtracting(mine).sorted())
+        }
+    }
+
+    /// "Only me" / "Share again" for a name of a file of the share, from the manage window.
+    func setLocal(shareId id: String, path: String, name: String, local: Bool) {
+        guard let root = store.shares[id]?.links.first(where: { $0.files[path] != nil })?.root else { return }
+        mutate(id, root) { files in
+            var s = files[path]?[name] ?? EnvVarState(v: 0, h: "", e: true, local: false, conflict: nil)
+            s.local = local
+            files[path, default: [:]][name] = s
+        }
+        bump()
+        if !local { sync(id) }
+    }
+
+    /// The version a variable can still be brought back from (the API says so for 14 days), nil when it can't.
+    func restorableVersion(shareId id: String, path: String, name: String) -> Int? {
+        guard store.shares[id]?.links.contains(where: { $0.files[path] != nil }) == true, let r = remote[id]?[path]?[name], r.undo else { return nil }
+        return r.version
+    }
+
+    func restore(shareId id: String, path: String, name: String, base: Int) {
+        guard let root = store.shares[id]?.links.first(where: { $0.files[path] != nil })?.root else { return }
+        enqueue(id) { [weak self] in await self?.restoreNow(id, root: root, path: path, name: name, base: base) }
+    }
+
     /// Conflict band: Theirs writes the server's value (or deletes), Mine pushes the local one. `apply` false: "Don't apply" on a
     /// danger band, the name stays on this computer.
     func resolve(folder: String, rel: String, name: String, theirs: Bool, apply: Bool = true) {

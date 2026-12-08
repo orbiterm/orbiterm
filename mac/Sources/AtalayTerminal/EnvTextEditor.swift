@@ -15,6 +15,8 @@ final class EnvEditorWebView: WKWebView {
 
 struct EnvTextEditor: NSViewRepresentable {
     let model: EnvModel
+    /// Streamer mode: the editor shows the model's masked display text instead of the file, and takes nothing from it.
+    var masked: Bool
     var editable: Bool
     var label: String
 
@@ -42,6 +44,8 @@ struct EnvTextEditor: NSViewRepresentable {
         // The app's theme goes in as the CSS variables every page has, before it loads, and again at every switch in Settings
         // (ThemeStore's __theme, which fires `themechange` in the page: the editor's colours follow without reopening).
         ThemeStore.shared.attach(web)
+        // Nothing paints until the page has had its first text: no flash of the wrong mode.
+        web.alphaValue = 0
         c.web = web
         let dir = RadarView.webDirectory()
         // The pages' hash list is read once per run (it hashes every page file), not at each opening of the text view.
@@ -83,13 +87,15 @@ struct EnvTextEditor: NSViewRepresentable {
         /// Puts into the page what differs from what it holds.
         func push() {
             guard ready, let web else { return }
-            if held != parent.model.draft {
-                held = parent.model.draft
-                web.callAsyncJavaScript("EnvEditor.setText(t, v)", arguments: ["t": parent.model.draft, "v": version.map { $0 as Any } ?? NSNull()], in: nil, in: .page, completionHandler: nil)
+            let shown = parent.masked ? parent.model.maskedDisplay : parent.model.draft
+            if held != shown {
+                held = shown
+                web.callAsyncJavaScript("EnvEditor.setText(t, v)", arguments: ["t": shown, "v": version.map { $0 as Any } ?? NSNull()], in: nil, in: .page, completionHandler: nil)
             }
-            if sentEditable != parent.editable {
-                sentEditable = parent.editable
-                web.callAsyncJavaScript("EnvEditor.setReadOnly(r)", arguments: ["r": !parent.editable], in: nil, in: .page, completionHandler: nil)
+            let editable = parent.editable && !parent.masked
+            if sentEditable != editable {
+                sentEditable = editable
+                web.callAsyncJavaScript("EnvEditor.setReadOnly(r)", arguments: ["r": !editable], in: nil, in: .page, completionHandler: nil)
             }
             if sentLabel != parent.label {
                 sentLabel = parent.label
@@ -105,7 +111,8 @@ struct EnvTextEditor: NSViewRepresentable {
                 version = nil
                 held = nil
                 parent.model.flushLive = { [weak self] done in
-                    guard let web = self?.web else { done(nil); return }
+                    // What the editor holds in streamer mode is only the masked display: never taken as the file.
+                    guard let web = self?.web, self?.parent.masked == false, !Streamer.on else { done(nil); return }
                     web.callAsyncJavaScript("return EnvEditor.flush()", arguments: [:], in: nil, in: .page) { r in
                         if case .success(let v) = r { done(v as? String) } else { done(nil) }
                     }
@@ -122,21 +129,26 @@ struct EnvTextEditor: NSViewRepresentable {
             case "change":
                 if let v = body["version"] as? Int { version = v }
                 // The echo of a text this side put in: only the version is taken from it.
-                if body["ack"] as? Bool == true { if let t = body["text"] as? String { held = t }; return }
+                if body["ack"] as? Bool == true { if let t = body["text"] as? String { held = t }; web?.alphaValue = 1; return }
                 guard let t = body["text"] as? String, t != held else { return }
+                // Streamer mode: what the page holds is the masked display, never the file.
+                if parent.masked || Streamer.on { held = t; return }
                 // This side put in a text (a friend's or the disk's) the page hasn't had yet, and the typing was on the old
                 // one: the typing is kept, and a save must not silently replace that text.
                 let unseen = held != parent.model.draft
                 held = t
                 parent.model.typed(t)
                 if unseen { parent.model.remoteRefused() }
+            case "cursor":
+                if let l = body["line"] as? Int, let c = body["col"] as? Int { parent.model.cursorLine = l; parent.model.cursorCol = c }
             case "stale":
                 // The page had moved on when a text was put in (a friend's or the disk's): that text isn't shown, and a save
                 // must not silently replace it.
-                parent.model.remoteRefused()
+                if !parent.masked && !Streamer.on { parent.model.remoteRefused() }
             case "copy":
                 // Through the model, which marks it as a secret for clipboard managers.
-                if let t = body["text"] as? String { parent.model.copy(t, id: nil) }
+                // Streamer mode copies nothing: what the page holds is only dots.
+                if !parent.masked && !Streamer.on, let t = body["text"] as? String { parent.model.copy(t, id: nil) }
             case "escape":
                 // Esc that the editor had no use for: the keyboard goes back to the env view (a second Esc leaves it).
                 var v: NSView? = web?.superview
@@ -153,6 +165,7 @@ struct EnvTextEditor: NSViewRepresentable {
         /// The page's process died: load it again; it reports ready and gets the text again.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             ready = false
+            webView.alphaValue = 0
             let dir = RadarView.webDirectory()
             webView.loadFileURL(dir.appendingPathComponent("env-editor.html"), allowingReadAccessTo: dir)
         }

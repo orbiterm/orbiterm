@@ -303,6 +303,7 @@ private struct ManageView: View {
                         Button(L("env.share.manage.add")) { model.adding = true }
                     }
                 }
+                onlyMe(s)
                 if let e = model.error { Text(e).font(.system(size: 11)).foregroundColor(Theme.cRed) }
                 HStack {
                     Button(L("env.share.manage.history")) { EnvHistoryWindow.show(shareId: s.id) }
@@ -320,6 +321,47 @@ private struct ManageView: View {
             .background(Theme.cBg)
         } else {
             Color.clear.frame(width: 440, height: 120).onAppear { model.close() }
+        }
+    }
+
+    /// Names kept only on this computer, per file: never sent, never changed by a friend. One can be added from the file's own names.
+    @ViewBuilder
+    private func onlyMe(_ s: EnvShare) -> some View {
+        let files = sync.onlyMeFiles(shareId: s.id)
+        if !files.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L("env.share.manage.onlyMe.title")).font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.cHi)
+                Text(L("env.share.manage.onlyMe.hint")).font(.system(size: 11)).foregroundColor(Theme.cDim).fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(files) { f in
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text(sync.shown(f.path)).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.cText)
+                                    Spacer()
+                                    if !f.others.isEmpty {
+                                        Menu(L("env.share.manage.onlyMe.add")) {
+                                            ForEach(f.others, id: \.self) { n in Button(n) { sync.setLocal(shareId: s.id, path: f.path, name: n, local: true) } }
+                                        }
+                                        .menuStyle(.borderlessButton).fixedSize()
+                                    }
+                                }
+                                ForEach(f.mine, id: \.self) { n in
+                                    HStack {
+                                        Image(systemName: "lock.fill").font(.system(size: 9)).foregroundColor(Theme.cDim)
+                                        Text(n).font(.system(size: 11, design: .monospaced)).foregroundColor(Theme.cText)
+                                        Spacer()
+                                        Button(L("env.share.manage.onlyMe.remove")) { sync.setLocal(shareId: s.id, path: f.path, name: n, local: false) }
+                                            .buttonStyle(.plain).font(.system(size: 11)).foregroundColor(Theme.cAccent)
+                                    }
+                                    .padding(.leading, 12)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 150)
+            }
         }
     }
 
@@ -605,6 +647,17 @@ private struct HistoryView: View {
                 .disabled(Streamer.on)
                 .help(Streamer.on ? L("env.share.history.streamer") : L(shown ? "env.share.history.hide" : "env.share.history.show"))
             }
+            // Only the newest change of a variable can be brought back, and only while the API still allows it (14 days).
+            if !Streamer.on, e.kind == "var_changed" || e.kind == "var_deleted", let p = e.path, let n = e.name,
+               model.entries.first(where: { ($0.kind == "var_changed" || $0.kind == "var_deleted") && $0.path == p && $0.name == n })?.id == e.id,
+               let base = sync.restorableVersion(shareId: model.id, path: p, name: n) {
+                Button(L("env.share.history.restore")) {
+                    if confirm(L("env.share.history.restore.title", ["name": n]), L("env.share.history.restore.text"), L("env.share.history.restore")) {
+                        sync.restore(shareId: model.id, path: p, name: n, base: base)
+                    }
+                }
+                .buttonStyle(.plain).font(.system(size: 11)).foregroundColor(Theme.cAccent)
+            }
             Text(d.map { clock($0, seconds: false, date: false) } ?? "").font(.system(size: 11)).foregroundColor(Theme.cDim)
                 .help(d.map { clock($0, seconds: true, date: true) } ?? "")
         }
@@ -688,7 +741,7 @@ enum EnvShareWindow {
         let w: NSWindow
         if let manage {
             let m = ManageModel(id: manage.id)
-            w = makeWindow(L("env.share.manage.title"), width: 440, height: 300, ManageView(model: m))
+            w = makeWindow(L("env.share.manage.title"), width: 440, height: 460, ManageView(model: m))
             m.close = { [weak w] in w?.close() }
         } else {
             let m = ShareSheetModel(folder: folder)

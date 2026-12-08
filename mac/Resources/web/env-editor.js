@@ -255,6 +255,10 @@
   });
 
   // Every change is told at once, with the editor's version number: a text the app puts in knows which version it was meant for.
+  // Where the cursor is (the footer's Ln, Col).
+  editor.onDidChangeCursorPosition((e) => post({ type: 'cursor', line: e.position.lineNumber, col: e.position.column }));
+  post({ type: 'cursor', line: 1, col: 1 });
+
   // The terminals' font picked in Settings (fonts.js tells the pages it reaches).
   addEventListener('terminallook', (e) => editor.updateOptions({ fontFamily: e.detail.fontFamily }));
 
