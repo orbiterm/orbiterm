@@ -17,7 +17,7 @@
   // hold "-" starts after a character it can't hold (not \b, which comes again after every "-").
   const KEYS = [
     /-----BEGIN [A-Z ]{0,64}(?:PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]*?(?:-----END [A-Z ]{0,64}-----|$)/g,
-    /(\b[a-zA-Z][a-zA-Z0-9+.-]{0,30}:\/\/[^\s:/@?#]{1,256}:)([^\s@/?#]{1,256})@/g,
+    /(\b[a-zA-Z][a-zA-Z0-9+.-]{0,30}:\/\/[^\s:/@?#]{1,256}:)([^\s@/?#]{1,4096})@/g,
     // Only a value that looks made, not a word: long, or with a digit, a sign inside it or a capital past its first letter.
     /(\b[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+)((?=[A-Za-z0-9._~+/=-]{20}|[A-Za-z]*(?:[0-9]|[._~+/=-][A-Za-z0-9._~+/=-])|[A-Za-z]*[a-z][A-Za-z]*[A-Z]|[A-Za-z]+[A-Z][A-Za-z]*[a-z])[A-Za-z0-9._~+/=-]{8,})/g,
     /sk-ant-[A-Za-z0-9_-]{10,}/g,

@@ -40,6 +40,8 @@ const cases = [
   ['password: "hunter2\nnext line', ['hunter2']],
   // An address with a port, a query or a fragment has no password in it; one with user:pass@ has.
   ['https://user:hunter2@example.com/x', ['hunter2']],
+  // A long token as the password (an RDS IAM token is ~850 characters) is still one.
+  ['postgres://u:' + 'T'.repeat(900) + '@host/db', ['T'.repeat(900)]],
   ['https://example.com:8080?email=a@b.com', []],
   ['http://localhost:3000#u@d', []],
   // "Bearer" before a word is prose; before something made, a token.

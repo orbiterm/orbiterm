@@ -694,7 +694,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   function copyText(text, a, z) {
     let out = '';
     let at = a;
-    for (const k of scan(text)) {
+    for (const k of linksIn(text)) {
       if (k.e <= a || k.s >= z) continue;
       if (k.s >= a && k.e <= z) {
         out += text.slice(at, k.s) + text.slice(k.s, k.e);
@@ -2391,7 +2391,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const text = b.text.slice(c.start, c.end);
     if (!link && (c.collapsed || /[\[\]\n]/.test(text) || scan(b.text).some((k) => k.s < c.end && k.e > c.start))) return null;
     if (link && !link.md && c.collapsed) return null;
-    const el = link ? t.querySelector(`.lk:nth-of-type(1)`) && [...t.querySelectorAll('.lk')].find((x) => x.dataset.href === link.href && x.textContent.includes(b.text.slice(link.md ? link.ts : link.s, link.md ? link.te : link.e))) : null;
+    const el = link ? [...t.querySelectorAll('.lk')].find((x) => x.dataset.href === link.href && x.textContent.includes(b.text.slice(link.md ? link.ts : link.s, link.md ? link.te : link.e))) : null;
     const rect = (el || r).getBoundingClientRect();
     return { id: b.id, start: c.start, end: c.end, link, rect };
   };
