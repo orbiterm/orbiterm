@@ -34,13 +34,38 @@ const cases = [
   ['Passport: TR123', []],
   ['commit 3f2a9c1d8e7b6a5f4c3d2e1f0a9b8c7d6e5f4a3b', []],
   ['', []],
+  // A quote in the value, an escaped one in a quoted value, a quote never closed: all of it, to the line's end.
+  ["password: it'sMyP@ss", ["it'sMyP@ss"]],
+  ['password: "abc\\"def" ok', ['abc\\"def']],
+  ['password: "hunter2\nnext line', ['hunter2']],
+  // An address with a port, a query or a fragment has no password in it; one with user:pass@ has.
+  ['https://user:hunter2@example.com/x', ['hunter2']],
+  ['https://example.com:8080?email=a@b.com', []],
+  ['http://localhost:3000#u@d', []],
+  // "Bearer" before a word is prose; before something made, a token.
+  ['Bearer authorization header', []],
+  ['the bearer receives it', []],
+  ['send it as Bearer Authorization.', []],
+  ['Bearer abcdEFGHijkl', ['abcdEFGHijkl']],
+  ['bearer abcdefghijklmnopqrstuvwxyz', ['abcdefghijklmnopqrstuvwxyz']],
+  ['jwt:eyJhbGciOiJI.eyJzdWIiOiIx.sig-abcd', ['eyJhbGciOiJI.eyJzdWIiOiIx.sig-abcd']],
 ];
 for (const [text, want] of cases) assert.deepStrictEqual(found(text), want, JSON.stringify(text));
 assert.strictEqual(secretsIn.veil('wifi şifre: Kedi123!'), 'wifi şifre: ••••••••');
+assert.strictEqual(secretsIn.veil('a pass=x b pwd=y'), 'a pass=•••••••• b pwd=••••••••');
 // Long runs the patterns could try again from each character: linear, not seconds.
-for (const long of ['a-'.repeat(25000), 'a.'.repeat(25000), 'a'.repeat(50000), 'password-'.repeat(6000)]) {
+// And crafted ones (a friend's shared note), one per pattern that could run long: a JWT start after every "-", a key header,
+// an address's password, a Bearer word, a quoted value full of escapes; veil over many secrets.
+const crafted = [
+  'eyJ-'.repeat(12500) + '.a',
+  '-----BEGIN ' + 'A '.repeat(25000),
+  'a://b:' + 'x'.repeat(50000),
+  'bearer ' + 'a'.repeat(50000),
+  'password: "' + '\\"'.repeat(25000),
+];
+for (const long of ['a-'.repeat(25000), 'a.'.repeat(25000), 'a'.repeat(50000), 'password-'.repeat(6000), ...crafted, 'pass=x '.repeat(20000)]) {
   const t0 = process.hrtime.bigint();
-  secretsIn(long);
+  secretsIn.veil(long);
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   assert(ms < 50, `${long.slice(0, 12)}… took ${ms.toFixed(1)} ms`);
 }

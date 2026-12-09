@@ -545,11 +545,14 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     }
     return out.sort((a, b) => a.s - b.s);
   }
-  // The links, then the secrets outside them (a code block has no links, but may hold a password).
+  // The links drawn as links: not one with a secret in it (user:pass@, ?api_key=, a key in the path or in its words), which
+  // stays plain text with the secret as dots.
+  const linksIn = (text, sec = secretsIn(text)) => scan(text).filter((k) => !sec.some((x) => k.s < x.e && k.e > x.s));
+  // The secrets and the links outside them (a code block has no links, but may hold a password).
   const pieces = (text, type) => {
-    const lk = type === 'code' ? [] : scan(text);
-    const sec = secretsIn(text).filter((x) => !lk.some((k) => k.s < x.e && k.e > x.s)).map((x) => ({ ...x, sec: true }));
-    return lk.concat(sec).sort((a, b) => a.s - b.s);
+    const sec = secretsIn(text);
+    const lk = type === 'code' ? [] : linksIn(text, sec);
+    return lk.concat(sec.map((x) => ({ ...x, sec: true }))).sort((a, b) => a.s - b.s);
   };
   // How a block is cut into pieces, as lengths: what the links call for (sigOf) and what is drawn (domSig). Typing next to a
   // link's end lands in its span; the two then differ and the block is drawn again.
@@ -599,13 +602,13 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       } else if (k.md) {
         const w = span('lk lk-m', '');
         w.dataset.href = k.href;
-        w.title = k.href;
+        w.title = veil(k.href);
         w.append(span('lk-h', '['), span('lk-t', text.slice(k.ts, k.te)), span('lk-h', text.slice(k.te, k.e)));
         frag.appendChild(w);
       } else {
         const w = span('lk lk-u', text.slice(k.s, k.e));
         w.dataset.href = k.href;
-        w.title = k.href;
+        w.title = veil(k.href);
         frag.appendChild(w);
       }
       at = k.e;
@@ -639,7 +642,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       const at = Math.min(c.start, b.text.length);
       // The cursor inside a named link (its address being typed, say) keeps it open, so the cursor stays where it was
       // rather than going to the end of the words.
-      const k = b.type === 'code' ? -1 : scan(b.text).filter((x) => x.md).findIndex((x) => at > x.s && at < x.e);
+      const k = b.type === 'code' ? -1 : linksIn(b.text).filter((x) => x.md).findIndex((x) => at > x.s && at < x.e);
       if (k >= 0) t.querySelectorAll('.lk-m')[k]?.classList.add('open');
       place(t, at);
     }
@@ -1945,6 +1948,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     if (!part) return;
     part = null;
     setEditable(true);
+    hideSecrets();
   }
   // The selection across blocks, as the block and place in its text where it starts (a) and ends (z).
   function takePart() {
@@ -2064,7 +2068,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const up = e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'PageUp';
     const c = up ? part.a : part.z;
     endPart();
-    if (e.key !== 'Escape') place(textEl(c.id), c.at);
+    if (e.key === 'Escape') getSelection().removeAllRanges(); // as Esc in one block lets go of it
+    else place(textEl(c.id), c.at);
   });
 
   // The keys while blocks are selected. Anything not taken lets go of them and goes back to writing: up and left at
@@ -2302,14 +2307,17 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const w = n && (n.nodeType === 1 ? n : n.parentElement)?.closest('.np-ed .lk-m');
     for (const o of ed.querySelectorAll('.lk-m.open')) if (o !== w) o.classList.remove('open');
     if (w) w.classList.add('open');
-    // A secret shows while the cursor or the selection is in it: clicked, reached with the arrows, typed in.
-    const r = s.rangeCount ? s.getRangeAt(0) : null;
+    // A secret shows while the cursor or the selection is in it: clicked, reached with the arrows, typed in. Only while
+    // writing: a selection left in a note that isn't being written in keeps them dots.
+    const r = s.rangeCount && (ed.contains(document.activeElement) || !!part) ? s.getRangeAt(0) : null;
     for (const o of ed.querySelectorAll('.sec')) o.classList.toggle('here', !!r && r.intersectsNode(o));
     lkWatch();
   });
   // ...and goes back to dots when the writing stops with the selection still in it: Esc, a click on a button, another
   // window, the app hidden. selectionchange fires for none of these.
-  const hideSecrets = (root) => root.querySelectorAll('.sec.here').forEach((o) => o.classList.remove('here'));
+  function hideSecrets(root = ed) {
+    root.querySelectorAll('.sec.here').forEach((o) => o.classList.remove('here'));
+  }
   ed.addEventListener('focusout', (e) => e.target.querySelectorAll && hideSecrets(e.target));
   addEventListener('blur', () => hideSecrets(ed));
   document.addEventListener('visibilitychange', () => document.hidden && hideSecrets(ed));
@@ -2379,7 +2387,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const b = t && t === textOf2(r.endContainer) && blockOf(t);
     const c = b && b.type !== 'code' && caretIn(t);
     if (!c) return null;
-    const link = scan(b.text).find((k) => (c.collapsed ? c.start >= k.s && c.start <= k.e : c.start >= (k.md ? k.ts : k.s) && c.end <= (k.md ? k.te : k.e)));
+    const link = linksIn(b.text).find((k) => (c.collapsed ? c.start >= k.s && c.start <= k.e : c.start >= (k.md ? k.ts : k.s) && c.end <= (k.md ? k.te : k.e)));
     const text = b.text.slice(c.start, c.end);
     if (!link && (c.collapsed || /[\[\]\n]/.test(text) || scan(b.text).some((k) => k.s < c.end && k.e > c.start))) return null;
     if (link && !link.md && c.collapsed) return null;
@@ -2411,7 +2419,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     lkAt = h;
     let html;
     if (h.link && h.link.md) {
-      html = `<a class="lk-go" title="${esc(h.link.href)}">${esc(lkShort(h.link.href))}</a><button type="button" data-a="edit">${esc(tr('common.edit'))}</button><button type="button" data-a="open">${esc(tr('common.open'))}</button><button type="button" data-a="unlink">${esc(tr('notes.link.unlink'))}</button>`;
+      html = `<a class="lk-go" title="${esc(veil(h.link.href))}">${esc(lkShort(veil(h.link.href)))}</a><button type="button" data-a="edit">${esc(tr('common.edit'))}</button><button type="button" data-a="open">${esc(tr('common.open'))}</button><button type="button" data-a="unlink">${esc(tr('notes.link.unlink'))}</button>`;
     } else if (!h.link) {
       html = `<button type="button" data-a="edit">${esc(tr('notes.link.link'))} <kbd>${MAC ? '\u2318K' : 'Ctrl+K'}</kbd></button>`;
     } else return lkClose();
