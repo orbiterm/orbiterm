@@ -1426,6 +1426,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   const askFirstError = (errors) => errors && errors.length && tellUser(fileSay(errors[0]));
   // "/file": the app's own file picker (the page never sees a path).
   async function pickFiles(b) {
+    await capsReady;
     if (!canFiles) return tellUser(tr('notes.file.notHereYet'));
     const r = await askApp('attPick');
     if (!r) return;
@@ -1434,6 +1435,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   }
   // Files dropped or pasted: read here (a File can't be given to the app by path) and handed over one at a time.
   async function addFileObjects(list, afterId) {
+    await capsReady;
     if (!canFiles) return tellUser(tr('notes.file.notHereYet'));
     const added = [];
     const errors = [];
@@ -4814,13 +4816,12 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   // The documents of the shared notes, read from the app before the notes are bound (a note is bound at once, and is not
   // made again from its blocks: that would give it new places the others don't have).
   async function prefetchY(list) {
-    const shared = list.filter((n) => n && n.shared && NS.validId(n.id));
     // Local notes alone don't wait for the app's sync answer to show.
-    if (!shared.length) return;
+    if (!list.some((n) => n && n.shared)) return;
     await capsReady;
     if (!canShare) return;
     await Promise.all(
-      shared.map((n) =>
+      list.filter((n) => n && n.shared && NS.validId(n.id)).map((n) =>
         askApp('loadY', { id: n.id }).then((r) => {
           if (r && typeof r.b64 === 'string') ydocs.set(n.id, NS.unb64(r.b64));
           ydocFresh.add(n.id);
@@ -5476,7 +5477,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   function paintShare() {
     const n = cur;
     // A note out in its window is shared from there (the window holds its document and its line).
-    const on = SHARE_UI && canShare && !!n && (WINDOW || !out.has(n.id));
+    const on = SHARE_UI && ready && canShare && !!n && (WINDOW || !out.has(n.id));
     const sh = on && n.shared;
     host.classList.toggle('sh-on', !!sh);
     shBtn.hidden = shSep.hidden = !on;
@@ -5900,7 +5901,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   let sheetEl = null;
   let sheetMode = null; // { chosen: Set, query, risky, friends, busy, error, confirm, signed }
   function openSheet() {
-    if (!cur || !canShare || sheetEl || (!WINDOW && out.has(cur.id))) return;
+    if (!ready || !cur || !canShare || sheetEl || (!WINDOW && out.has(cur.id))) return;
     sheetEl = document.createElement('div');
     avFailed.clear();
     sheetEl.className = 'sh-sheet';
@@ -6318,8 +6319,11 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   function viewToNote(v) {
     return { v: VERSION, id: v.id, name: nextName(), created: Date.now(), at: Date.now(), blocks: [], ...sharedKeep({ ...v, mine: false, me: myId() }) };
   }
-  function addShared(v) {
-    if (WINDOW || !canShare || !v || !UUID.test(String(v.id)) || v.pending) return;
+  async function addShared(v) {
+    if (WINDOW || !v || !UUID.test(String(v.id)) || v.pending) return;
+    // Local notes are usable before the app's sync answer and the stored list: an invite waits for both.
+    await Promise.all([isLoaded, capsReady]);
+    if (!canShare) return;
     const had = notes.find((n) => n.id === v.id || (n.shared && n.shared.id === v.id));
     if (had) return setMeta(had, { members: v.members, ai: v.ai });
     const n = keepNote(viewToNote(v));
