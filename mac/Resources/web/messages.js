@@ -1907,7 +1907,7 @@ window.Messages = (() => {
     const others = (Social.state()?.friends || []).filter((x) => !tabs.includes(x.id) && Social.unreadOf(x));
     const sw = others.length
       ? `<span class="mb-switch-t">${esc(t('messages.switch.label'))}</span>` +
-        others.map((x) => `<button data-act="switch" data-id="${esc(x.id)}">${Social.dot(x.presence)}${esc(x.nick || x.name)} <i class="cnt hot">${Social.unreadOf(x)}</i></button>`).join('')
+        others.map((x) => `<button data-act="switch" data-id="${esc(x.id)}">${Social.dot(x.presence, x.afk)}${esc(x.nick || x.name)} <i class="cnt hot">${Social.unreadOf(x)}</i></button>`).join('')
       : '';
     const switcher = q('.mb-switch');
     if (switcher.__html !== sw) switcher.innerHTML = switcher.__html = sw;
@@ -1960,7 +1960,7 @@ window.Messages = (() => {
       .map((id) => {
         const p = person(id);
         const f = Social.friend(id);
-        return `<button data-act="tabpick" data-tab="${esc(id)}">${Social.dot(p.presence)} ${esc(p.short)}${f && Social.unreadOf(f) ? ` <i class="cnt hot">${Social.unreadOf(f)}</i>` : ''}</button>`;
+        return `<button data-act="tabpick" data-tab="${esc(id)}">${Social.dot(p.presence, p.afk)} ${esc(p.short)}${f && Social.unreadOf(f) ? ` <i class="cnt hot">${Social.unreadOf(f)}</i>` : ''}</button>`;
       })
       .join('');
     placeMenu(menu, btn.getBoundingClientRect().left, btn.getBoundingClientRect().bottom + 2);
