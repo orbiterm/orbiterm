@@ -249,10 +249,12 @@ function createNotesAI({ settings, dialog, parent, notesStore, noteWindows, term
 
   // One of the tool's own commands, run directly (no shell for an .exe). npm's tools are .cmd files, which Node won't start
   // without a shell (CVE-2024-27980): those go through cmd.exe with every word in double quotes, and a word cmd.exe would
-  // still read something into (" % ! or a line break) isn't run at all. True when it exited with 0.
+  // still read something into (" % ! or a line break) isn't run at all. True when it exited with 0. Programs are looked
+  // up on the PATH only (the app's own command, not the user's terminal): an npm .cmd's cmd.exe would look for node in
+  // the current folder first.
   function runTool(program, args) {
     return new Promise((resolve) => {
-      const opts = { cwd: HOME, env: childEnvironment(), windowsHide: true, timeout: 60_000, maxBuffer: 1 << 20 };
+      const opts = { cwd: HOME, env: { ...childEnvironment(), NoDefaultCurrentDirectoryInExePath: '1' }, windowsHide: true, timeout: 60_000, maxBuffer: 1 << 20 };
       let file = program;
       let argv = args;
       if (/\.(cmd|bat)$/i.test(program)) {

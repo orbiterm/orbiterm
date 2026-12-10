@@ -15,6 +15,7 @@ const os = require('os');
 const path = require('path');
 const { t } = require('./i18n');
 const { aiTool } = require('./runaways');
+const { isUnc } = require('./files');
 
 const GiB = 2 ** 30, MiB = 2 ** 20, H = 3600e3;
 const SHELL_NAMES = /^(pwsh|powershell|cmd|bash|sh|zsh|fish|nu)$/i;
@@ -239,7 +240,8 @@ function worktreeOf(cwd) {
         const m = /gitdir:\s*(.+)/.exec(fs.readFileSync(git, 'utf8'));
         const gitdir = m ? m[1].trim() : '';
         const w = gitdir.replace(/\\/g, '/').toLowerCase().indexOf('/.git/worktrees/');
-        if (w < 0) return { main: dir, linked: false, branch: '' };
+        // One on another PC (\\host\share) isn't followed.
+        if (w < 0 || isUnc(gitdir)) return { main: dir, linked: false, branch: '' };
         const head = /ref:\s*refs\/heads\/(.+)/.exec(fs.readFileSync(path.join(gitdir, 'HEAD'), 'utf8'));
         return { main: path.normalize(gitdir.slice(0, w)), linked: true, branch: head ? head[1].trim() : baseOf(dir) };
       } catch {
@@ -863,4 +865,4 @@ function createCleanup({ runaways, engine, terminals, chatWindow, endTerminal, i
   };
 }
 
-module.exports = { createCleanup, describe, isInteractiveShell, isAIProcess, memState, decideStrip, dismissedStill, words, burning, stamp, setAccountDirs };
+module.exports = { createCleanup, describe, isInteractiveShell, isAIProcess, memState, decideStrip, dismissedStill, words, burning, stamp, setAccountDirs, worktreeOf };

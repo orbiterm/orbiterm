@@ -495,13 +495,14 @@ enum TerminalFactory {
         let shell = userShell()
         Sessions.closeOnExec()
         tv.startProcess(executable: shell, args: shellArgs(shell, cwd: cwd, claudeArgs: claudeArgs, account: account),
-                        environment: childEnvironment(account: account), execName: nil, currentDirectory: cwd)
+                        environment: childEnvironment(account: account) + ["ORBITERM_CWD=" + cwd], execName: nil, currentDirectory: cwd)
     }
 
     /// The user's login shell, started in `cwd` (startProcess's `currentDirectory`: a folder's name never goes into the
     /// command, which the user's shell reads with its own quoting rules). With `claudeArgs` it runs Claude first and stays
     /// when Claude exits; without, or when `cwd` is no longer a folder, it is a plain terminal (where Claude can be started
-    /// or resumed by hand), never Claude in some other folder.
+    /// or resumed by hand), never Claude in some other folder. Claude's command enters `cwd` again, from ORBITERM_CWD (the
+    /// callers put it in the environment): the rc files run first and may `cd` elsewhere, and SwiftTerm ignores a failed chdir.
     nonisolated static func shellArgs(_ shell: String, cwd: String, claudeArgs: [String]?, account: String? = nil) -> [String] {
         var isDir: ObjCBool = false
         guard let claudeArgs, FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else { return ["-il"] }
@@ -511,7 +512,7 @@ enum TerminalFactory {
         let other = ["agy", "codex", "cursor-agent"].contains(claudeArgs.first)
         let prefix = !other ? ClaudeAccounts.account(account)?.envDir.map { ["env", "-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR=" + $0] } ?? [] : []
         let cmd = (other ? claudeArgs : prefix + ["claude"] + claudeArgs).map(shellQuote).joined(separator: " ")
-        return ["-ilc", "\(cmd); exec \(shellQuote(shell)) -il"]
+        return ["-ilc", "cd -- \"$ORBITERM_CWD\" && \(cmd); exec \(shellQuote(shell)) -il"]
     }
 
     /// The theme's colours (ThemeStore): when a terminal is made, and again when the theme changes.
@@ -639,7 +640,7 @@ enum TerminalFactory {
         for key in env.keys where key.hasPrefix("ITERM_") || key.hasPrefix("CLAUDECODE") || key.hasPrefix("CLAUDE_CODE_")
             || key.hasPrefix("CODEX_")
             || ["TERM_SESSION_ID", "LC_TERMINAL", "LC_TERMINAL_VERSION", "TERM_PROGRAM_VERSION", "OLDPWD",
-                "NO_COLOR", "LC_ALL", "LC_CTYPE", "GIT_PAGER", "GH_PAGER", "ORBITERM_SESSION"].contains(key) {
+                "NO_COLOR", "LC_ALL", "LC_CTYPE", "GIT_PAGER", "GH_PAGER", "ORBITERM_SESSION", "ORBITERM_CWD"].contains(key) {
             env.removeValue(forKey: key)
         }
         // Claude's full-screen renderer keeps the whole conversation scrollable inside Claude (the wheel goes there,

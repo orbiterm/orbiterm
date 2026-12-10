@@ -307,8 +307,11 @@ function createClaudeAccounts({ dataDir, claudeDir, limitsFile, names, installSt
   }
 
   // ----- Claude Code's own commands, run with the account's folder -----
+  // The app's own commands, not the user's terminals: through npm's claude.cmd, cmd.exe would look for node in the
+  // current folder before the PATH.
   const commandEnv = (dir) => {
     const env = childEnvironment(undefined, dir || null);
+    env.NoDefaultCurrentDirectoryInExePath = '1';
     return env;
   };
 

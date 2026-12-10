@@ -144,7 +144,8 @@ enum Git {
     /// Runs git in `dir`; nil if it couldn't start. A run longer than `timeout` is stopped.
     /// Never the folder's own fsmonitor: a repo's config can name any command as core.fsmonitor, and every status would
     /// run it, so a folder from a zip or a download would run it as soon as a terminal is in it.
-    static func exec(_ dir: String, _ args: [String], timeout: Double, locks: Bool, input: Data? = nil, ceiling: String? = nil) -> (status: Int32, out: Data, err: Data)? {
+    static func exec(_ dir: String, _ args: [String], timeout: Double, locks: Bool, input: Data? = nil, ceiling: String? = nil,
+                     locale: String? = nil) -> (status: Int32, out: Data, err: Data)? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = ["-C", dir, "-c", "core.fsmonitor=false"] + args
@@ -154,6 +155,8 @@ enum Git {
         if !locks { env["GIT_OPTIONAL_LOCKS"] = "0" }
         // Git doesn't climb into this folder or above it looking for a repo (a dotfiles repo in the home folder is no project).
         if let ceiling { env["GIT_CEILING_DIRECTORIES"] = ceiling }
+        // One run's locale, whatever the app's (LC_ALL wins over LANG and LC_MESSAGES).
+        if let locale { env["LC_ALL"] = locale }
         p.environment = env
         let stdin = Pipe()
         p.standardInput = input == nil ? FileHandle.nullDevice : stdin
@@ -186,21 +189,25 @@ enum Git {
     /// background status and diffs would run a filter's clean on every changed file, unasked. Each such driver of the
     /// repo's own config gets an empty clean, smudge and process, so its files are compared as they are; the user's
     /// global and system drivers (Git LFS) stay, as do changes (stage, commit), which the user asked for. Reads show no
-    /// signatures either (gpg.program is the repo's to name), and a diff or blame is shown without textconv
-    /// (--no-textconv: a diff driver's textconv is a command too). Nil when a driver can't be switched off (overrides):
-    /// no read runs in that repo.
+    /// signatures either (gpg.program is the repo's to name), run no hook (a diff that refreshes the index writes it, which
+    /// runs post-index-change), and a diff or blame is shown without textconv (--no-textconv: a diff driver's textconv is
+    /// a command too). Status and work tree diffs leave submodules' work trees alone (--ignore-submodules=dirty at each):
+    /// git would look inside one with its own config, filters and all. Nil when a driver can't be switched off
+    /// (overrides) or the config can't be read (a broken one, a git without --show-scope): no read runs in that repo.
     static func readGuards(_ dir: String) -> [String]? {
         let now = nowMs()
         lock.lock()
         let hit = guards[dir]
         lock.unlock()
         if let hit, now - hit.at < 10_000 { return hit.args }
-        var found: [String]? = []
-        if let r = exec(dir, ["config", "--show-scope", "--includes", "--name-only", "--get-regexp", "^filter\\..+\\.(clean|smudge|process)$"],
-                        timeout: 6, locks: false), r.status == 0 {
-            found = overrides(r.out, value: "")
+        // Every key under filter.: one named "" counts too (`* filter=` in .gitattributes). Exit 1: there is none.
+        // In the C locale: in a UTF-8 one, --get-regexp skips a name that isn't UTF-8, and that driver would run.
+        var found: [String]?
+        if let r = exec(dir, ["config", "--show-scope", "--includes", "--name-only", "--get-regexp", "^filter\\."], timeout: 6, locks: false, locale: "C"),
+           r.status == 0 || r.status == 1 {
+            found = overrides(r.out, [".clean", ".smudge", ".process"], value: "")
         }
-        let args = found.map { ["-c", "log.showSignature=false"] + $0 }
+        let args = found.map { ["-c", "log.showSignature=false", "-c", "core.hooksPath=/dev/null"] + $0 }
         lock.lock()
         if guards.count > 500 { guards.removeAll() }
         guards[dir] = (args, now)
@@ -208,15 +215,19 @@ enum Git {
         return args
     }
 
-    /// The `-c` settings that give `value` to each key of the repo's own config (local, worktree) in what `git config
-    /// --show-scope --name-only --get-regexp` printed (`out`). Nil when a key's name holds "=": git splits a `-c` at its
-    /// first "=", so that key would keep its own value.
-    static func overrides(_ out: Data, value: String) -> [String]? {
+    /// The `-c` settings that give `value` to each key of the repo's own config (local, worktree) that ends in one of `ends`,
+    /// in what `git config --show-scope --name-only --get-regexp` printed (`out`). Nil when such a key holds anything but
+    /// printable ASCII, or "=": git splits a `-c` at its first "=", bytes that aren't UTF-8 can't be handed back, and
+    /// Process hands git other characters decomposed (é as e and an accent), so the key would keep its own value.
+    static func overrides(_ out: Data, _ ends: [String], value: String) -> [String]? {
         var args: [String] = []
         for line in String(decoding: out, as: UTF8.self).split(separator: "\n") {
+            // At the first tab only: a subsection may hold one.
             let f = line.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\t", maxSplits: 1).map(String.init)
-            guard f.count == 2, f[0] == "local" || f[0] == "worktree" else { continue }
-            if f[1].contains("=") { return nil }
+            // By scalars: a character can join the dot before the name into one (U+0600 does), hiding the ending.
+            guard f.count == 2, f[0] == "local" || f[0] == "worktree",
+                  ends.contains(where: { f[1].unicodeScalars.reversed().starts(with: $0.unicodeScalars.reversed()) }) else { continue }
+            if !f[1].unicodeScalars.allSatisfy({ (0x20..<0x7f).contains($0.value) && $0 != "=" }) { return nil }
             args += ["-c", f[1] + "=" + value]
         }
         return args
@@ -345,10 +356,10 @@ enum Git {
     }
 
     private static func state(_ root: String, _ members: [GitSession], _ written: [String: [String]]) -> [String: Any]? {
-        guard let status = read(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]) else { return nil }
+        guard let status = read(root, ["status", "--ignore-submodules=dirty", "--porcelain=v1", "-z", "--untracked-files=all"]) else { return nil }
         let branch = read(root, ["rev-parse", "--abbrev-ref", "HEAD"])?.trimmingCharacters(in: .whitespacesAndNewlines)
         let track = (read(root, ["rev-list", "--left-right", "--count", "HEAD...@{u}"]) ?? "").split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
-        let work = numstat(read(root, ["diff", "--numstat"])), index = numstat(read(root, ["diff", "--cached", "--numstat"]))
+        let work = numstat(read(root, ["diff", "--ignore-submodules=dirty", "--numstat"])), index = numstat(read(root, ["diff", "--cached", "--numstat"]))
         var files: [[String: Any]] = []
         let entries = status.components(separatedBy: "\0")
         var i = 0
@@ -453,7 +464,7 @@ enum Git {
             let shown = read(root, ["show", "--first-parent", "-m", "--no-color", "--no-ext-diff", "--no-textconv", "-U1000000", "--pretty=format:", commit, "--", file], max: 32 << 20)
             return shown.map { $0.isEmpty ? ["abs": abs, "note": L("gitNative.note.noDifferences")] : ["diff": $0, "abs": abs] } ?? ["abs": abs, "note": L("gitNative.note.noDifferences")]
         }
-        let out = read(root, ["diff"] + (staged ? ["--cached"] : []) + ["--no-color", "--no-ext-diff", "--no-textconv", "-U1000000", "--", file], max: 32 << 20)
+        let out = read(root, ["diff", "--ignore-submodules=dirty"] + (staged ? ["--cached"] : []) + ["--no-color", "--no-ext-diff", "--no-textconv", "-U1000000", "--", file], max: 32 << 20)
         if let out, !out.isEmpty { return ["diff": out, "abs": abs] }
         // Untracked: the whole file is new.
         guard let size = (try? FileManager.default.attributesOfItem(atPath: abs))?[.size] as? Int else {
@@ -568,7 +579,7 @@ enum Git {
         case "discard":
             if paths.isEmpty { return ["error": L("gitNative.err.nothingDiscard")] }
             // Tracked files go back to their last commit; new (untracked) ones are thrown away.
-            let status = read(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--"] + paths) ?? ""
+            let status = read(root, ["status", "--ignore-submodules=dirty", "--porcelain=v1", "-z", "--untracked-files=all", "--"] + paths) ?? ""
             let untracked = Set(status.components(separatedBy: "\0").filter { $0.hasPrefix("?? ") }.map { String($0.dropFirst(3)) })
             let tracked = paths.filter { !untracked.contains($0) }
             r = tracked.isEmpty ? ["ok": true] : change(root, ["restore", "--"] + tracked)
@@ -659,7 +670,7 @@ extension Git {
 
         // Changes that stay in the main folder: the worktree starts from the last commit.
         var dirty = 0
-        let entries = (read(top, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]) ?? "").components(separatedBy: "\0")
+        let entries = (read(top, ["status", "--ignore-submodules=dirty", "--porcelain=v1", "-z", "--untracked-files=normal"]) ?? "").components(separatedBy: "\0")
         var i = 0
         while i < entries.count {
             let e = entries[i]

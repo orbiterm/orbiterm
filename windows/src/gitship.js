@@ -14,7 +14,8 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { gitExecutable, readGuards } = require('./git');
+const { gitExecutable, readGuards, driverKeys, NO_HOOKS } = require('./git');
+const { isUnc } = require('./files');
 const { t } = require('./i18n');
 
 const WIN = process.platform === 'win32';
@@ -209,6 +210,8 @@ function info(cwd) {
 }
 
 function look(cwd) {
+  // One on another PC (\\host\share) isn't looked at.
+  if (isUnc(cwd)) return null;
   let dir = real(cwd);
   for (;;) {
     if (!dir || same(dir, HOME)) return null;
@@ -224,7 +227,8 @@ function look(cwd) {
         const m = /gitdir:\s*(.+)/.exec(fs.readFileSync(git, 'utf8'));
         gitdir = m ? m[1].trim() : '';
       } catch {}
-      if (!gitdir) return null;
+      // One on another PC (\\host\share) isn't followed: reading its HEAD would hand that host the user's NTLM hash.
+      if (!gitdir || isUnc(gitdir)) return null;
       if (!path.isAbsolute(gitdir)) gitdir = path.resolve(dir, gitdir);
       gitdir = path.normalize(gitdir);
       if (submoduleGitdir(gitdir)) return { main: dir, top: dir, branch: headBranch(path.join(gitdir, 'HEAD')), linked: false };
@@ -235,6 +239,8 @@ function look(cwd) {
       // A worktree of a bare repo: its folder is in `commondir` (relative to the worktree's own git folder).
       try {
         const c = fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim();
+        // Nor is one whose folder is on another PC.
+        if (isUnc(c)) return null;
         let main = path.resolve(gitdir, c);
         if (/[\\/]\.git$/i.test(main)) main = path.dirname(main);
         return { main, top: dir, branch, linked: true };
@@ -289,8 +295,8 @@ function ghPath() {
  * git by itself in the worktree (gh pr create counts its uncommitted files with git status, and reads the remotes and
  * the branch's settings), so that git gets the guards exec() and git.js's reads give theirs: never the folder's own
  * fsmonitor, long paths on, no signature check (log.showSignature: gpg.program is the repo's to name), and `guards`, the
- * `-c` pairs of readGuards (the repo's own filter drivers emptied). They go as GIT_CONFIG_COUNT entries, git's way of
- * passing settings to a git it doesn't start, after any the user's environment has. The Mac's ghEnv has none yet.
+ * `-c` pairs of readGuards (the repo's own filter drivers emptied, no hooks). They go as GIT_CONFIG_COUNT entries, git's
+ * way of passing settings to a git it doesn't start, after any the user's environment has. The Mac's ghEnv has none yet.
  */
 function ghEnv(host, guards = []) {
   const env = { ...gitEnv(true), GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1' };
@@ -583,7 +589,7 @@ async function worktreeStatus(top, known = null, strict = false) {
   // One status for the branch, the upstream and every changed file. One that fails or times out (a huge worktree) is
   // unknown, never "clean": the last known state stays. So is one that can't be guarded (readGuards).
   const guards = await readGuards(dir);
-  const st = guards && (await exec(dir, [...guards, 'status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { timeout: 30_000 }));
+  const st = guards && (await exec(dir, [...guards, 'status', '--ignore-submodules=dirty', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { timeout: 30_000 }));
   if (!st || st.status !== 0) return strict ? null : known;
   const raw = st.out.toString('utf8').split('\0');
   const untracked = [];
@@ -647,7 +653,7 @@ async function worktreeStatus(top, known = null, strict = false) {
   // +added −removed since the base: tracked files (committed or not) by numstat, new files by their lines (Source
   // Control's way); a new file's lines are counted once per change of its time and size.
   let files = 0;
-  for (const l of lines(await read(dir, ['diff', '--numstat', '--no-ext-diff', '--no-textconv', s.mergeBase || 'HEAD']))) {
+  for (const l of lines(await read(dir, ['diff', '--ignore-submodules=dirty', '--numstat', '--no-ext-diff', '--no-textconv', s.mergeBase || 'HEAD']))) {
     const c = l.split('\t');
     if (c.length < 3) continue;
     files++;
@@ -710,6 +716,8 @@ async function worktreeStatus(top, known = null, strict = false) {
 async function revalidate(s) {
   const p = s.pr;
   if (!p || (p.state !== 'MERGED' && p.state !== 'STALE') || s.gone || s.detached) return s;
+  // Not where reads can't be guarded (git.js readGuards): the last known answer stays.
+  if (!(await readGuards(s.top))) return s;
   const r = p.headSha ? await exec(s.top, ['merge-base', '--is-ancestor', 'HEAD', p.headSha]) : null;
   s.pr = { ...p, state: r && r.status === 0 ? 'MERGED' : 'STALE' };
   return s;
@@ -834,7 +842,7 @@ const BIG_FILE = 50 << 20;
 
 /** What isn't committed yet, as `add -A` would take it: path, size, and whether it looks like a secret or is too big. */
 async function leftovers(dir) {
-  const raw = String((await read(dir, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])) || '').split('\0');
+  const raw = String((await read(dir, ['status', '--ignore-submodules=dirty', '--porcelain=v1', '-z', '--untracked-files=all'])) || '').split('\0');
   const out = [];
   for (let i = 0; i < raw.length; ) {
     const e = raw[i++];
@@ -876,27 +884,18 @@ async function createPage(s) {
 /**
  * `merge-tree` would run the merge drivers the repo's own config names (a repo from a zip can name any command): each is
  * replaced by `false` for the check. Never `true`: that means "resolved", and a conflict would look clean. The Mac's
- * mergeDriverGuards. Git reads a `-c` key up to its first "=", so a driver whose name holds one can't be replaced: null.
+ * mergeDriverGuards. Null when they can't be listed or replaced (git.js driverKeys).
  */
 async function mergeDriverGuards(dir) {
-  const args = [];
-  const r = await exec(dir, ['config', '--show-scope', '--includes', '--name-only', '--get-regexp', '^merge\\..+\\.driver$'], { timeout: 6000 });
-  if (r && r.status === 0) {
-    for (const l of r.out.toString('utf8').split('\n')) {
-      const f = l.trim().split('\t');
-      if (f.length === 2 && (f[0] === 'local' || f[0] === 'worktree')) {
-        if (f[1].includes('=')) return null;
-        args.push('-c', `${f[1]}=false`);
-      }
-    }
-  }
-  return args;
+  const keys = await driverKeys(dir, 'merge', ['driver']);
+  return keys && keys.flatMap((k) => ['-c', `${k}=false`]);
 }
 
-// `git merge-tree` with those guards; null (not run, as when git doesn't start) when there are none to give.
+// `git merge-tree` with those guards and the reads' (with merge.renormalize it runs the repo's filters too); null (not
+// run, as when git doesn't start) when either can't be given.
 async function mergeTree(dir, args) {
-  const guards = await mergeDriverGuards(dir);
-  return guards && exec(dir, [...guards, 'merge-tree', ...args], { timeout: 30_000 });
+  const [reads, drivers] = await Promise.all([readGuards(dir), mergeDriverGuards(dir)]);
+  return reads && drivers && exec(dir, [...reads, ...drivers, 'merge-tree', ...args], { timeout: 30_000 });
 }
 
 // The files `merge-tree --name-only` says conflict (after the tree's line, until the empty line).
@@ -926,7 +925,7 @@ async function mergeCheck(s) {
     const changed = new Set(lines(await read(bf, ['diff', '--name-only', `${s.baseRev}...${s.branch}`])));
     o.changed = changed.size;
     const theirs = [];
-    const entries = String((await read(bf, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])) || '').split('\0');
+    const entries = String((await read(bf, ['status', '--ignore-submodules=dirty', '--porcelain=v1', '-z', '--untracked-files=all'])) || '').split('\0');
     for (let i = 0; i < entries.length; ) {
       const e = entries[i++];
       if (e.length < 4) continue;
@@ -1177,10 +1176,6 @@ async function deleteCheck(top, { deleteBranch, force, expect, known }) {
   return null;
 }
 
-// The no-hooks folder for the two git runs of a delete (worktree remove, branch -D): one only this user can write to and
-// that never holds anything, so the repo's reference-transaction hook (or any) isn't run. The Mac passes /dev/null.
-const NO_HOOKS = path.join(os.tmpdir(), 'orbiterm-no-hooks-here');
-
 /** The git side, with the one thing it needs from Electron: `trash`, shell.trashItem. */
 function createGitShip({ trash }) {
   /**
@@ -1193,6 +1188,8 @@ function createGitShip({ trash }) {
     if (stop) return stop;
     const s = await worktreeStatus(top, known, true);
     if (!s) return failure(t('gitship.err.deleteRead.title'), t('gitship.err.deleteRead.text'), { kind: 'nothing' });
+    // The two git runs of a delete (worktree remove, branch -D) run no hook either (git.js NO_HOOKS): not the repo's
+    // reference-transaction hook, nor any.
     const safe = ['-c', `core.hooksPath=${NO_HOOKS}`];
     let sha = '';
     if (!s.detached) sha = text(await read(s.main, ['rev-parse', '--short', `refs/heads/${s.branch}`]));

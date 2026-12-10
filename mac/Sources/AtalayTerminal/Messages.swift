@@ -496,7 +496,8 @@ final class MessagePanel: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     }
 
     func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+        // The panel's own page, in its main frame: nothing loaded into a frame of it reaches the app.
+        guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         let number = { (key: String) in (body[key] as? NSNumber)?.doubleValue ?? 0 }
         switch type {
         case "ready":

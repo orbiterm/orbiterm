@@ -18,7 +18,8 @@ const keyOf = (p) => path.resolve(p).toLowerCase();
 
 // \\host\share\… (or //host/share/…): on Windows merely looking one up is an SMB request, which hands the host the
 // user's NTLM hash; a path a terminal printed or a page sent never gets that far.
-const isUnc = (p) => typeof p === 'string' && /^[\\/]{2}/.test(p);
+// \??\… too: Windows hands that form on as it is, \??\UNC\host\share\… included.
+const isUnc = (p) => typeof p === 'string' && /^([\\/]{2}|[\\/]\?\?[\\/])/.test(p);
 
 // A file's text when it's one the editor shows: UTF-8 (its BOM kept aside), no NUL byte in its first 8 KB (not a
 // binary file), at most 10 MB.
@@ -162,7 +163,11 @@ const RUNS = new Set(['exe', 'com', 'scr', 'pif', 'msi', 'msp', 'msix', 'appx', 
   // Scripts too: one that isn't valid UTF-8 text isn't shown in the editor, so it would come here and run.
   'bat', 'cmd', 'ps1', 'psm1', 'psd1', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'msc', 'chm', 'py', 'rb', 'sh',
   // Python's other kinds, which its launcher runs as well: windowed scripts, zipped apps, compiled files.
-  'pyw', 'pyz', 'pyzw', 'pyc', 'pyo']);
+  'pyw', 'pyz', 'pyzw', 'pyc', 'pyo',
+  // And what installs software, runs code or connects to another PC: app bundles and installers, update and
+  // troubleshooting packages, Office add-ins, Ruby's windowed scripts, Remote Desktop files, search connectors, themes.
+  'msixbundle', 'appinstaller', 'msu', 'diagcab', 'vsto', 'xll', 'rbw', 'rdp', 'searchconnector-ms', 'theme', 'themepack',
+  'deskthemepack']);
 
 // A file the editor shows as Markdown, with its preview (web/tm/languages.js's text.html.markdown).
 const MARKDOWN = new Set(['md', 'mkd', 'mkdn', 'mdwn', 'mdown', 'markdown', 'markdn', 'mdtxt', 'mdtext', 'copilotmd', 'litcoffee', 'ron', 'ronn', 'workbook']);

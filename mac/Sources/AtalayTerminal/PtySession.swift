@@ -119,7 +119,7 @@ final class PtySession: NSObject, LocalProcessTerminalViewDelegate {
             let shell = TerminalFactory.userShell()
             Sessions.closeOnExec()
             terminal.startProcess(executable: shell, args: TerminalFactory.shellArgs(shell, cwd: r.cwd, claudeArgs: r.args, account: r.account),
-                                  environment: TerminalFactory.childEnvironment(account: r.account) + ["ORBITERM_SESSION=" + name],
+                                  environment: TerminalFactory.childEnvironment(account: r.account) + ["ORBITERM_SESSION=" + name, "ORBITERM_CWD=" + r.cwd],
                                   execName: nil, currentDirectory: r.cwd)
             Sessions.closeOnExec()
             let pid = terminal.process.shellPid
@@ -199,7 +199,7 @@ enum Sessions {
         let shell = TerminalFactory.userShell()
         closeOnExec()
         tv.startProcess(executable: shell, args: TerminalFactory.shellArgs(shell, cwd: cwd, claudeArgs: claudeArgs, account: account),
-                        environment: TerminalFactory.childEnvironment(account: account) + ["ORBITERM_SESSION=" + name], execName: nil, currentDirectory: cwd)
+                        environment: TerminalFactory.childEnvironment(account: account) + ["ORBITERM_SESSION=" + name, "ORBITERM_CWD=" + cwd], execName: nil, currentDirectory: cwd)
         // The new pty's own master too, before the next process starts.
         closeOnExec()
         live[name] = session

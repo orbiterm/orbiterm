@@ -1,8 +1,9 @@
 'use strict';
-// files.js, the file side of Source Control's editor: a program (Python's other kinds too) opened from the page is only
-// shown in its folder; a Markdown link or Source Control's Open File reaches only a file in its scope, text or not; a
-// picture is read only when it was opened here or sits beside the Markdown file showing it; a network path is never
-// looked at. Real files in a temp folder; Electron's shell is a stand-in.
+// files.js, the file side of Source Control's editor: a program (Python's other kinds too, and what installs software or
+// connects to another PC) opened from the page is only shown in its folder; a Markdown link or Source Control's Open
+// File reaches only a file in its scope, text or not; a picture is read only when it was opened here or sits beside the
+// Markdown file showing it; a network path is never looked at. Real files in a temp folder; Electron's shell is a
+// stand-in.
 //   node tests/files-scope.selfcheck.js
 const fs = require('fs');
 const os = require('os');
@@ -63,7 +64,8 @@ const files = createFiles({
 
 (async () => {
   // ---- what runs is shown in its folder, never started ----
-  for (const ext of ['py', 'pyw', 'pyz', 'pyzw', 'pyc', 'pyo']) {
+  for (const ext of ['py', 'pyw', 'pyz', 'pyzw', 'pyc', 'pyo', 'msixbundle', 'appinstaller', 'msu', 'diagcab', 'vsto', 'xll', 'rbw', 'rdp',
+    'searchconnector-ms', 'theme', 'themepack', 'deskthemepack']) {
     reset();
     files.openOutside(put(path.join(outside, `tool.${ext}`), Buffer.from([0, 1])));
     check(shown.length === 1 && ran.length === 0, `.${ext}: shown in its folder, not run`);

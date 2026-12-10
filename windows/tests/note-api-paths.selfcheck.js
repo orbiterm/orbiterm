@@ -1,8 +1,8 @@
 'use strict';
 // notewindow.js mayCall: the API paths a note window's page may ask for. Every call a note window makes (web/notes.js's
 // netApi in a note window) passes; a path that would read differently once a URL parser or the API has it (a "." or
-// ".." segment, encoded dots or separators, a backslash, an empty segment, one that doesn't decode, another host) is
-// refused, whatever allowed path it starts with.
+// ".." segment, encoded dots or separators, an encoded "%" that a second decoding makes one, a backslash, an empty
+// segment, one that doesn't decode, another host) is refused, whatever allowed path it starts with.
 //   node tests/note-api-paths.selfcheck.js
 const { mayCall } = require('../src/notewindow');
 
@@ -45,6 +45,11 @@ const refused = [
   ['GET', 'v1/notes/x%2Fy'],
   ['GET', 'v1/notes/x%5cy'],
   ['GET', 'v1/notes/x%5Cy'],
+  ['GET', 'v1/notes/%252e%252e'],
+  ['GET', 'v1/notes/%252E%252E/account/signout'],
+  ['GET', 'v1/notes/x%252fy'],
+  ['GET', 'v1/notes/x%255Cy'],
+  ['GET', 'v1/notes/x%25y'],
   ['GET', 'v1/notes\\..\\account\\signout'],
   ['GET', 'v1/notes/x\\y'],
   ['GET', 'v1/notes/x?y\\z'],

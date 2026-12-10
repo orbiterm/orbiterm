@@ -408,8 +408,9 @@ final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// A bridge that answers the dashboard itself only. WebKit gives every frame of the page the same handlers, a frame inside
-/// it from elsewhere (Orbited's story) too: its messages get an error and never reach the bridge.
+/// A bridge that answers its page itself only (the dashboard, a note window, the overlay). WebKit gives every frame of the
+/// page the same handlers, a frame inside it from elsewhere (Orbited's story) too: its messages get an error and never reach
+/// the bridge.
 final class MainFrameOnly: NSObject, WKScriptMessageHandlerWithReply {
     private let target: WKScriptMessageHandlerWithReply
     init(_ target: WKScriptMessageHandlerWithReply) { self.target = target }

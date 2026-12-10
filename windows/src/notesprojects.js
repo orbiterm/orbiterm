@@ -8,6 +8,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { isUnc } = require('./files');
 
 const WIN = process.platform === 'win32';
 const HOME = path.resolve(os.homedir());
@@ -63,22 +64,23 @@ function projectName(dir) {
   return up || n;
 }
 
-// The repo a `.git` file points to: "gitdir: <path>", relative to the folder it is in when not absolute.
+// The repo a `.git` file points to: "gitdir: <path>", relative to the folder it is in when not absolute. None on another
+// PC (\\host\share): that is never read.
 function gitdirOf(file, dir) {
   try {
     const m = /gitdir:\s*(.+)/.exec(fs.readFileSync(file, 'utf8'));
-    return m ? path.resolve(dir, m[1].trim()) : null;
+    return m && !isUnc(m[1].trim()) ? path.resolve(dir, m[1].trim()) : null;
   } catch {
     return null;
   }
 }
 
 // A worktree's git folder names its repo's common folder in `commondir` ("../.." from .git/worktrees/<name>); a submodule's
-// has none (its git folder is its own).
+// has none (its git folder is its own). One on another PC (\\host\share) is none to go by: null.
 function commonOf(gitdir) {
   try {
     const rel = fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim();
-    if (rel) return path.resolve(gitdir, rel);
+    if (rel) return isUnc(rel) ? null : path.resolve(gitdir, rel);
   } catch {}
   return gitdir;
 }

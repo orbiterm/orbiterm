@@ -96,15 +96,15 @@ function gitEnvironment(locks) {
 }
 
 // Runs git in `dir`: { status, out, err } (out and err as bytes), or null if it couldn't start. A run longer than
-// `timeout` ms is stopped, as is one printing more than `max` bytes; either ends with status -1.
+// `timeout` ms is stopped, as is one printing more than `max` bytes; either ends with status -1. `env`: more for this run.
 // Never the folder's own fsmonitor: a repo's config can name any command as core.fsmonitor, and every status would
 // run it, so a folder from a zip or a download would run it as soon as a terminal is in it.
-function exec(dir, args, { timeout, locks, max = Infinity }) {
+function exec(dir, args, { timeout, locks, max = Infinity, env = null }) {
   return new Promise((resolve) => {
     let p;
     try {
       p = spawn(gitExecutable(), ['-C', dir, '-c', 'core.fsmonitor=false', ...args], {
-        env: gitEnvironment(locks),
+        env: env ? { ...gitEnvironment(locks), ...env } : gitEnvironment(locks),
         stdio: ['ignore', 'pipe', 'pipe'],
         // A console program started from a window app gets a console window of its own, unless it's hidden.
         windowsHide: true,
@@ -161,27 +161,93 @@ function exec(dir, args, { timeout, locks, max = Infinity }) {
 // Folder -> the settings its reads run with (readGuards), asked again after ten seconds.
 const guards = new Map();
 
+// The hooks folder reads run with: one only this user can write to and that never holds anything, so no hook of the
+// repo's runs. The Mac passes /dev/null.
+const NO_HOOKS = path.join(os.tmpdir(), 'orbiterm-no-hooks-here');
+
+// The start of a small file git reads as it finds a repo (a `.git` file, a `commondir`, a worktree's `gitdir`): at most
+// 4 KB, as text, or '' when there's none.
+async function gitFile(file) {
+  const h = await fsp.open(file, 'r').catch(() => null);
+  if (!h) return '';
+  try {
+    const { buffer, bytesRead } = await h.read(Buffer.alloc(4096), 0, 4096, 0);
+    return buffer.toString('utf8', 0, bytesRead).trim();
+  } catch {
+    return '';
+  } finally {
+    await h.close().catch(() => {});
+  }
+}
+
+// Whether git folder `g` names a folder on another PC: its common folder (`commondir`), or a worktree its repo lists
+// (`git worktree list` checks that each one's folder is there).
+async function listsShare(g) {
+  const c = await gitFile(path.join(g, 'commondir'));
+  if (isUnc(c)) return true;
+  const common = c ? path.resolve(g, c) : g;
+  for (const id of await fsp.readdir(path.join(common, 'worktrees')).catch(() => [])) {
+    if (isUnc(await gitFile(path.join(common, 'worktrees', id, 'gitdir')))) return true;
+  }
+  return false;
+}
+
+// Whether git, finding the repo `dir` is in, would open a folder on another PC (\\host\share: merely looking one up
+// hands its host the user's NTLM hash). Looked for as git looks, from `dir` up to the drive's root: a `.git` file ends
+// the search (git takes it or stops), with its gitdir; a `.git` folder doesn't (git passes over one that isn't a repo),
+// nor does a folder shaped as a repo (its `commondir`). A `.git` that is a link isn't followed.
+async function reachesShare(dir) {
+  if (isUnc(dir)) return true;
+  for (let at = path.resolve(dir); ; at = path.dirname(at)) {
+    const git = path.join(at, '.git');
+    const st = await fsp.lstat(git).catch(() => null);
+    if (st && st.isFile()) {
+      const m = /gitdir:\s*(.+)/.exec(await gitFile(git));
+      const gitdir = m ? path.resolve(at, m[1].trim()) : '';
+      return !!m && (isUnc(m[1].trim()) || isUnc(gitdir) || (await listsShare(gitdir)));
+    }
+    if (st && !st.isDirectory()) return true;
+    if ((st && (await listsShare(git))) || isUnc(await gitFile(path.join(at, 'commondir')))) return true;
+    if (path.dirname(at) === at) return false;
+  }
+}
+
+// The keys of `section` in the repo's own config (or a file it includes) that end in one of `names` (a filter's clean,
+// a merge driver's driver), for `-c <key>=…` to switch off. Null, and then nothing is run, when that can't be done:
+// git, finding the repo, would open a folder on another PC (reachesShare), git couldn't list them (1 is only "none";
+// a broken config, a git older than 2.26 or a timeout isn't), or a key can't be written as a `-c` pair (git splits one
+// at its first "=", a name that isn't UTF-8 comes back here as another, U+FFFD, and a control character has no place
+// in one). Listed in the C locale: in a UTF-8 one git's pattern passes over a name that isn't UTF-8.
+async function driverKeys(dir, section, names) {
+  if (await reachesShare(dir)) return null;
+  const r = await exec(dir, ['config', '--show-scope', '--includes', '--name-only', '--get-regexp', `^${section}\\.`], { timeout: 6000, locks: false, env: { LC_ALL: 'C' } });
+  if (!r || (r.status !== 0 && r.status !== 1)) return null;
+  const keys = [];
+  for (const line of r.status === 0 ? r.out.toString('utf8').split('\n') : []) {
+    // "<scope>\t<key>", split at the first tab only: a subsection can hold one.
+    const tab = line.indexOf('\t');
+    const key = line.slice(tab + 1).trim();
+    if (tab < 0 || !['local', 'worktree'].includes(line.slice(0, tab)) || !names.some((n) => key.endsWith(`.${n}`))) continue;
+    if (/[=\uFFFD\p{Cc}]/u.test(key)) return null;
+    keys.push(key);
+  }
+  return keys;
+}
+
 // Reads run none of the commands a repo's own config (or a file it includes) names for a filter driver: the
 // background status and diffs would run a filter's clean on every changed file, unasked. Each such driver of the
 // repo's own config gets an empty clean, smudge and process, so its files are compared as they are; the user's
 // global and system drivers (Git LFS) stay, as do changes (stage, commit), which the user asked for. Reads show no
 // signatures either (gpg.program is the repo's to name), and a diff or blame is shown without textconv (--no-textconv:
-// a diff driver's textconv is a command too). Git reads a `-c` key up to its first "=", so a driver whose name holds
-// one can't be emptied that way: such a folder gets null, and no reads at all.
+// a diff driver's textconv is a command too). No hook runs (a diff that refreshes the index runs post-index-change),
+// and a status or a diff of the working tree doesn't look inside a submodule (--ignore-submodules=dirty: its own
+// drivers would run). A folder whose drivers can't be switched off, or whose repo names a folder on another PC
+// (driverKeys), gets null, and no reads at all.
 async function readGuards(dir) {
   const hit = guards.get(dir);
   if (hit && Date.now() - hit.at < 10_000) return hit.args;
-  let args = ['-c', 'log.showSignature=false'];
-  const r = await exec(dir, ['config', '--show-scope', '--includes', '--name-only', '--get-regexp', '^filter\\..+\\.(clean|smudge|process)$'], { timeout: 6000, locks: false });
-  for (const line of r && r.status === 0 ? r.out.toString('utf8').split('\n') : []) {
-    const [scope, key] = line.trim().split('\t');
-    if (!key || (scope !== 'local' && scope !== 'worktree')) continue;
-    if (key.includes('=')) {
-      args = null;
-      break;
-    }
-    args.push('-c', `${key}=`);
-  }
+  const keys = await driverKeys(dir, 'filter', ['clean', 'smudge', 'process']);
+  const args = keys && ['-c', 'log.showSignature=false', '-c', `core.hooksPath=${NO_HOOKS}`, ...keys.flatMap((k) => ['-c', `${k}=`])];
   if (guards.size > 500) guards.clear();
   guards.set(dir, { args, at: Date.now() });
   return args;
@@ -337,10 +403,10 @@ async function newLines(root, abs) {
 
 async function state(root, members, editorsOf) {
   const [status, head, track, workOut, indexOut] = await Promise.all([
-    read(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']),
+    read(root, ['status', '--ignore-submodules=dirty', '--porcelain=v1', '-z', '--untracked-files=all']),
     read(root, ['rev-parse', '--abbrev-ref', 'HEAD']),
     read(root, ['rev-list', '--left-right', '--count', 'HEAD...@{u}']),
-    read(root, ['diff', '--numstat']),
+    read(root, ['diff', '--ignore-submodules=dirty', '--numstat']),
     read(root, ['diff', '--cached', '--numstat']),
   ]);
   if (status == null) return null;
@@ -448,7 +514,7 @@ async function diff(root, file, staged, commit) {
     const shown = await read(root, ['show', '--first-parent', '-m', '--no-color', '--no-ext-diff', '--no-textconv', '-U1000000', '--pretty=format:', commit, '--', file], 32 << 20);
     return shown ? { diff: shown, abs } : { abs, note: t('gitNative.note.noDifferences') };
   }
-  const out = await read(root, ['diff', ...(staged ? ['--cached'] : []), '--no-color', '--no-ext-diff', '--no-textconv', '-U1000000', '--', file], 32 << 20);
+  const out = await read(root, ['diff', ...(staged ? ['--cached'] : ['--ignore-submodules=dirty']), '--no-color', '--no-ext-diff', '--no-textconv', '-U1000000', '--', file], 32 << 20);
   if (out) return { diff: out, abs };
   // Untracked: the whole file is new.
   const st = await fsp.lstat(abs).catch(() => null);
@@ -684,7 +750,7 @@ function createGit({ folders = () => [], written = null, confirm = async () => -
         // Tracked files go back to their last commit; new (untracked) ones are thrown away.
         const untracked = new Set();
         for (const part of batches(root, paths)) {
-          const status = (await read(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', ...part])) ?? '';
+          const status = (await read(root, ['status', '--ignore-submodules=dirty', '--porcelain=v1', '-z', '--untracked-files=all', '--', ...part])) ?? '';
           for (const e of status.split('\0')) if (e.startsWith('?? ')) untracked.add(e.slice(3));
         }
         const tracked = paths.filter((p) => !untracked.has(p));
@@ -749,5 +815,6 @@ function createGit({ folders = () => [], written = null, confirm = async () => -
   return { handle, listed };
 }
 
-// The worktree's next step (gitship.js) runs git the same way: the same git, and the same guards on its reads.
-module.exports = { createGit, gitExecutable, readGuards };
+// The worktree's next step (gitship.js) runs git the same way: the same git, the same guards on its reads, and their
+// parts for its merge check and its delete (driverKeys, NO_HOOKS).
+module.exports = { createGit, gitExecutable, readGuards, driverKeys, NO_HOOKS };

@@ -176,7 +176,7 @@ final class OverlayController: NSObject, WKScriptMessageHandlerWithReply, WKNavi
         webView.lockInspector()
         super.init()
         ThemeStore.shared.attach(webView)
-        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "overlay")
+        config.userContentController.addScriptMessageHandler(MainFrameOnly(self), contentWorld: .page, name: "overlay")
         webView.navigationDelegate = self
         panel.isOpaque = false
         panel.backgroundColor = .clear

@@ -1,9 +1,10 @@
 import Foundation
 
 // The git side of "Create PR / Merge / Delete worktree" (WorktreeShip.swift, web/worktree.js sheets). Same care as the
-// reads and the name sheet in Git.swift: `readGuards` and no fsmonitor on every read, `GIT_OPTIONAL_LOCKS=0` for reads,
-// `LC_MESSAGES=C` for git's own sentences, `--` before every path, argv arrays (no shell), and never `--force`: no force
-// push, no `worktree remove --force`, no `branch -D` of anything but the branch the user asked to delete.
+// reads and the name sheet in Git.swift: `readGuards` and no fsmonitor on every read, `--ignore-submodules=dirty` on every
+// status and work tree diff, `GIT_OPTIONAL_LOCKS=0` for reads, `LC_MESSAGES=C` for git's own sentences, `--` before every
+// path, argv arrays (no shell), and never `--force`: no force push, no `worktree remove --force`, no `branch -D` of anything
+// but the branch the user asked to delete.
 
 struct GitRemote: Equatable {
     var name = "", url = "", host = "", kind = "none", owner = "", repo = ""
@@ -360,7 +361,7 @@ extension Git {
         // One status for the branch, the upstream and every changed file.
         // A status that fails or times out (a huge worktree) is unknown, never "clean": the last known state stays.
         guard let guards = readGuards(dir),
-              let st = exec(dir, guards + ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], timeout: 30, locks: false),
+              let st = exec(dir, guards + ["status", "--ignore-submodules=dirty", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], timeout: 30, locks: false),
               st.status == 0 else { return strict ? nil : known }
         let raw = String(decoding: st.out, as: UTF8.self).components(separatedBy: "\0")
         var head = "", ab: (a: Int, b: Int)?
@@ -427,7 +428,7 @@ extension Git {
         // a new file's lines are counted once per change of its time and size.
         let against = s.mergeBase.isEmpty ? "HEAD" : s.mergeBase
         var files = 0
-        for line in lines(read(dir, ["diff", "--numstat", "--no-ext-diff", "--no-textconv", against])) {
+        for line in lines(read(dir, ["diff", "--ignore-submodules=dirty", "--numstat", "--no-ext-diff", "--no-textconv", against])) {
             let c = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
             guard c.count == 3 else { continue }
             files += 1
@@ -612,7 +613,7 @@ extension Git {
 
     /// What isn't committed yet, as `add -A` would take it: path, size, and whether it looks like a secret or is too big to push.
     static func leftovers(_ dir: String) -> [[String: Any]] {
-        let raw = (read(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]) ?? "").components(separatedBy: "\0")
+        let raw = (read(dir, ["status", "--ignore-submodules=dirty", "--porcelain=v1", "-z", "--untracked-files=all"]) ?? "").components(separatedBy: "\0")
         var out: [[String: Any]] = []
         var i = 0
         while i < raw.count {
@@ -649,11 +650,13 @@ extension Git {
 
     /// `merge-tree` would run the merge drivers the repo's own config names (a repo that came in a zip can name any command): each
     /// is replaced by `false` for the check. Never `true`: that means "resolved", and the check would call a conflict clean. The user's own global drivers stay.
-    /// Nil when a driver can't be replaced (overrides): no `merge-tree` runs, and nothing is called clean.
+    /// Nil when a driver can't be replaced (overrides) or the config can't be read (as for readGuards): no `merge-tree` runs, and
+    /// nothing is called clean. Listed in the C locale, as readGuards lists filters. Every `merge-tree` runs with readGuards too:
+    /// with merge.renormalize it would run the repo's filters.
     static func mergeDriverGuards(_ dir: String) -> [String]? {
-        guard let r = exec(dir, ["config", "--show-scope", "--includes", "--name-only", "--get-regexp", "^merge\\..+\\.driver$"], timeout: 6, locks: false),
-              r.status == 0 else { return [] }
-        return overrides(r.out, value: "false")
+        guard let r = exec(dir, ["config", "--show-scope", "--includes", "--name-only", "--get-regexp", "^merge\\."], timeout: 6, locks: false, locale: "C"),
+              r.status == 0 || r.status == 1 else { return nil }
+        return overrides(r.out, [".driver"], value: "false")
     }
 
     /// The conflict check of a local merge: what the merge would conflict on, what's in the way in the base's folder (spec 7.2).
@@ -661,8 +664,8 @@ extension Git {
         var o: [String: Any] = ["conflicts": [String](), "blocked": [String](), "inMiddle": false]
         guard !s.baseRev.isEmpty, !s.detached, s.branch != s.base else { o["problem"] = "nobase"; return o }
         // Commits only: what isn't committed yet is committed first, then this runs again.
-        if let guards = mergeDriverGuards(s.top),
-           let r = exec(s.top, guards + ["merge-tree", "--write-tree", "--name-only", "--no-messages", s.baseRev, s.branch], timeout: 30, locks: false) {
+        if let guards = readGuards(s.top), let drivers = mergeDriverGuards(s.top),
+           let r = exec(s.top, guards + drivers + ["merge-tree", "--write-tree", "--name-only", "--no-messages", s.baseRev, s.branch], timeout: 30, locks: false) {
             if r.status == 1 {
                 var files: [String] = []
                 for line in String(decoding: r.out, as: UTF8.self).components(separatedBy: "\n").dropFirst() {
@@ -680,7 +683,7 @@ extension Git {
             let changed = Set(lines(read(bf, ["diff", "--name-only", "\(s.baseRev)...\(s.branch)"])))
             o["changed"] = changed.count
             var theirs: [String] = []
-            let entries = (read(bf, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]) ?? "").components(separatedBy: "\0")
+            let entries = (read(bf, ["status", "--ignore-submodules=dirty", "--porcelain=v1", "-z", "--untracked-files=all"]) ?? "").components(separatedBy: "\0")
             var i = 0
             while i < entries.count {
                 let e = entries[i]
@@ -713,8 +716,8 @@ extension Git {
         }
         if pr.mergeable == "CONFLICTING", !pr.baseRef.isEmpty {
             // No fetch here (opening a sheet doesn't use the network): the remote-tracking branch as it is.
-            if let guards = mergeDriverGuards(s.top),
-               let r = exec(s.top, guards + ["merge-tree", "--write-tree", "--name-only", "--no-messages", "\(remote.name)/\(pr.baseRef)", s.branch], timeout: 30, locks: false), r.status == 1 {
+            if let guards = readGuards(s.top), let drivers = mergeDriverGuards(s.top),
+               let r = exec(s.top, guards + drivers + ["merge-tree", "--write-tree", "--name-only", "--no-messages", "\(remote.name)/\(pr.baseRef)", s.branch], timeout: 30, locks: false), r.status == 1 {
                 var files: [String] = []
                 for line in String(decoding: r.out, as: UTF8.self).components(separatedBy: "\n").dropFirst() {
                     if line.isEmpty { break }
@@ -755,7 +758,7 @@ extension Git {
     /// Commits what's left (hooks run: the user's commit, as Source Control's), with `message`. Nil: done; else the failure.
     private static func commitAll(_ s: WorktreeStatus, _ message: String, in dir: String) -> [String: Any]? {
         guard let add = exec(dir, ["add", "-A"], timeout: 60, locks: true), add.status == 0 else {
-            return failure(L("gitship.err.commit.title"), L("gitship.err.nothingSent"), git: said(exec(dir, ["status", "--short"], timeout: 5, locks: false)), kind: "commit")
+            return failure(L("gitship.err.commit.title"), L("gitship.err.nothingSent"), git: said(exec(dir, ["status", "--ignore-submodules=dirty", "--short"], timeout: 5, locks: false)), kind: "commit")
         }
         let r = exec(dir, ["commit", "-m", message], timeout: 120, locks: true)
         guard let r, r.status == 0 else {
@@ -873,13 +876,13 @@ extension Git {
             let ancestor = exec(s.top, ["merge-base", "--is-ancestor", baseSha, branchSha], timeout: 10, locks: false)
             var target = branchSha
             if ancestor?.status != 0 {
-                guard let guards = mergeDriverGuards(s.top),
-                      let t = exec(s.top, guards + ["merge-tree", "--write-tree", "--no-messages", baseSha, branchSha], timeout: 30, locks: false), t.status == 0 else {
+                guard let guards = readGuards(s.top), let drivers = mergeDriverGuards(s.top),
+                      let t = exec(s.top, guards + drivers + ["merge-tree", "--write-tree", "--no-messages", baseSha, branchSha], timeout: 30, locks: false), t.status == 0 else {
                     return failure(L("gitship.err.baseMoved.title", ["base": s.base]), L("gitship.err.nothingChanged"), committed: committed)
                 }
                 let tree = text(String(decoding: t.out, as: UTF8.self).components(separatedBy: "\n").first)
                 guard let c = exec(s.top, ["commit-tree", tree, "-p", baseSha, "-p", branchSha, "-m", "Merge branch '\(branch)' into \(s.base)"], timeout: 30, locks: true), c.status == 0 else {
-                    return failure(L("gitship.err.mergeCommit"), L("gitship.err.nothingChanged"), git: said(exec(s.top, ["status", "--short"], timeout: 5, locks: false)), committed: committed)
+                    return failure(L("gitship.err.mergeCommit"), L("gitship.err.nothingChanged"), git: said(exec(s.top, ["status", "--ignore-submodules=dirty", "--short"], timeout: 5, locks: false)), committed: committed)
                 }
                 target = text(String(decoding: c.out, as: UTF8.self))
             }
@@ -969,7 +972,14 @@ extension Git {
             guard let o = exec(top, guards + args, timeout: 60, locks: false), o.status == 0 else { return nil }
             return String(decoding: o.out, as: UTF8.self).split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
         }
-        guard let tracked = list(["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", s.mergeBase]),
+        // A checked-out submodule's own changes aren't read (its config could name any filter): a worktree with one isn't proven.
+        guard let index = list(["ls-files", "-z", "--stage"]) else { r.unknown = true; r.text = L("gitship.proof.cantTell", ["base": base]); return r }
+        for entry in index where entry.hasPrefix("160000 ") {
+            var st = stat()
+            let f = entry.split(separator: "\t", maxSplits: 1).map(String.init)
+            if f.count == 2, lstat(top + "/" + f[1] + "/.git", &st) == 0 { r.unknown = true; r.text = L("gitship.proof.cantTell", ["base": base]); return r }
+        }
+        guard let tracked = list(["diff", "--ignore-submodules=dirty", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", s.mergeBase]),
               let others = list(["ls-files", "-z", "--others", "--exclude-standard"]) else { r.unknown = true; r.text = L("gitship.proof.cantTell", ["base": base]); return r }
         var paths: [String] = []
         var seen = Set<String>()

@@ -64,7 +64,7 @@ final class NoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
         // The dashboard's theme and text size.
         ThemeStore.shared.attach(webView, zooms: true)
         // Its only handler: never `notes` (the dashboard writes them) nor `cloud`.
-        ucc.addScriptMessageHandler(NoteWindowBridge(self), contentWorld: .page, name: "noteWindow")
+        ucc.addScriptMessageHandler(MainFrameOnly(NoteWindowBridge(self)), contentWorld: .page, name: "noteWindow")
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = self
         webView.autoresizingMask = [.width, .height]

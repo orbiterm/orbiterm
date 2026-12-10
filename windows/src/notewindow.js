@@ -22,10 +22,11 @@ const AI_MODES = ['off', 'read', 'write'];
 // What a note window's page may ask the API for (the Mac's NoteWindow.mayCall): the friends (to pick who to share with), the
 // shared notes, and the sign-in a shared note asks for (reading the account; starting GitHub; sending and checking an
 // e-mailed code), nothing else of v1/account or v1/auth. cloud.js's allow-list is checked on top of this. The path is
-// checked as the API will read it: no encoded dot, slash or backslash, no backslash, no empty segment, nothing that
-// doesn't decode, and a URL parser (which walks "." and ".." segments) must leave it as it is.
+// checked as the API will read it: no encoded dot, slash or backslash, nor an encoded "%" (a second decoding makes one
+// of them), no backslash, no empty segment, nothing that doesn't decode, and a URL parser (which walks "." and ".."
+// segments) must leave it as it is.
 function mayCall(p, method) {
-  if (/[#;\\]|%(2e|2f|5c)/i.test(p) || p.includes('..')) return false;
+  if (/[#;\\]|%(2e|2f|5c|25)/i.test(p) || p.includes('..')) return false;
   const route = p.split('?')[0];
   try {
     decodeURIComponent(route);

@@ -221,6 +221,8 @@ function createOverlay({ dataDir, claudeDir, live, accounts }) {
   // (its name too, unless it was given another than the folder's). Not found (deleted, moved elsewhere, a drive that is
   // out): the slot stays as it was, shown as missing, until the folder is back or the user changes or removes it.
   async function check(x) {
+    // One on another PC (\\host\share) is never looked at: shown as missing.
+    if (isUnc(x.dir)) return { entry: x, missing: true };
     const id = await folderId(x.dir);
     if (id) return id.ino === '0' || (x.ino === id.ino && x.dev === id.dev) ? { entry: x } : { entry: { ...x, ...id }, changed: true };
     const dir = x.ino && x.ino !== '0' ? await findFolder(path.dirname(x.dir), x.ino, x.dev) : '';
