@@ -12,6 +12,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { Readable } = require('stream');
+const { fileURLToPath } = require('url');
 const i18n = require('./i18n');
 const { cleanName } = require('./attachments');
 
@@ -515,33 +516,84 @@ function createFeedbackFiles({ cloud, request, dialog, parent, nativeImage, clip
     return { file };
   }
 
-  /** Ctrl+V in the dashboard's page (`input`, Electron's before-input-event): files copied in Explorer, or a picture (a
-   *  screenshot taken with Win+Shift+S, a picture copied from a page), are read here, in the key press (a page can never read
-   *  the clipboard by itself), and taken as dropped. false (the page pastes as always) for words, rich text with words in it
-   *  (copied from a document), or nothing to take. */
-  function pasteKey(input) {
+  // What is on the clipboard for a paste in the feedback window: { text: true } (words: the page pastes them), { files }
+  // (copied in Explorer, all of them), { image } (a nativeImage: a Win+Shift+S screenshot, a picture copied from a page) or
+  // {} (nothing to take). Electron 45's clipboard is the web's (read → [ClipboardItem], each Blob by getType; no
+  // availableFormats, readBuffer or readImage): files copied in Explorer come as text/uri-list, a picture as image/png.
+  async function clipboardPaste() {
+    const items = await clipboard.read();
+    const item = Array.isArray(items) ? items[0] : null;
+    const types = item && Array.isArray(item.types) ? item.types : [];
+    if (types.includes('text/plain')) {
+      const words = await (await item.getType('text/plain')).text();
+      if (String(words || '').trim()) return { text: true };
+    }
+    if (types.includes('text/uri-list')) {
+      const list = (await (await item.getType('text/uri-list')).text()).split(/\r?\n/);
+      const files = [];
+      for (const line of list) {
+        const u = line.trim();
+        if (!/^file:/i.test(u)) continue;
+        try {
+          const p = fileURLToPath(u);
+          if (path.isAbsolute(p)) files.push(p);
+        } catch {}
+      }
+      if (files.length) return { files };
+    }
+    if (types.includes('image/png')) {
+      const bytes = Buffer.from(await (await item.getType('image/png')).arrayBuffer());
+      const img = bytes.length ? nativeImage.createFromBuffer(bytes) : null;
+      if (img && !img.isEmpty()) return { image: img };
+    }
+    return {};
+  }
+
+  /** Ctrl+V in the dashboard's page (`input`, Electron's before-input-event; `page`, its webContents) while the feedback
+   *  window is open: files copied in Explorer (all of them), or a picture (a screenshot taken with Win+Shift+S, a picture
+   *  copied from a page), are taken as dropped. Electron 45 reads the clipboard only asynchronously and the key must be
+   *  kept from the page in this call, so the key is kept (true) and, once the clipboard is read, words (and anything
+   *  else not taken) are pasted into the page as always (page.paste()). false: not this key, or the window doesn't take
+   *  files now (the page pastes as always). */
+  let pasting = false;
+  function pasteKey(input, page) {
     if (!input || input.type !== 'keyDown' || !input.control || input.alt || input.shift || input.meta) return false;
     if (input.code !== 'KeyV' && String(input.key || '').toLowerCase() !== 'v') return false;
-    if (!zone || taking || sending || !clipboard) return false;
-    // A file copied in Explorer (its path as "FileNameW"; the first of several).
-    let file = '';
-    try {
-      const b = clipboard.readBuffer('FileNameW');
-      if (b && b.length) file = b.toString('utf16le').replace(/\0[\s\S]*$/, '');
-    } catch {}
-    if (file && path.isAbsolute(file)) return begin((have) => take([file], have));
-    const formats = clipboard.availableFormats() || [];
-    if (formats.some((f) => f === 'text/html' || f === 'text/rtf') && String(clipboard.readText() || '').trim()) return false;
-    const img = clipboard.readImage();
-    if (!img || img.isEmpty()) return false;
-    const d = new Date();
-    const time = [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join('.');
-    const base = i18n.t('cloud.feedback.pastedName', { time });
-    return begin(async (have) => {
-      const r = await pasted(img, base);
-      if (r.error) return { files: [], errors: [r.error] };
-      return take([r.file], have, new Set([r.file]));
+    if (!zone || taking || sending || !clipboard || typeof clipboard.read !== 'function') return false;
+    if (pasting) return true;
+    pasting = true;
+    const asText = () => {
+      try {
+        if (page && !page.isDestroyed()) page.paste();
+      } catch {}
+    };
+    (async () => {
+      let got = {};
+      try {
+        got = await clipboardPaste();
+      } catch {}
+      if (got.files) {
+        if (!begin((have) => take(got.files, have))) asText();
+        return;
+      }
+      if (got.image) {
+        const d = new Date();
+        const time = [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join('.');
+        const base = i18n.t('cloud.feedback.pastedName', { time });
+        const img = got.image;
+        const ok = begin(async (have) => {
+          const r = await pasted(img, base);
+          if (r.error) return { files: [], errors: [r.error] };
+          return take([r.file], have, new Set([r.file]));
+        });
+        if (!ok) asText();
+        return;
+      }
+      asText();
+    })().finally(() => {
+      pasting = false;
     });
+    return true;
   }
 
   // ---------- the big view: a held file's bytes, by its ref (orbiterm-fbk://file/<ref>, with Range) ----------

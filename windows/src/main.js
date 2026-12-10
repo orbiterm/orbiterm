@@ -1587,7 +1587,7 @@ function createDashboard() {
     v.webContents.on('before-input-event', (e, input) => {
       if (v === dashView && shortcuts.recordInput(input)) return e.preventDefault();
       // Ctrl+V with files or a picture on the clipboard while the feedback window is open: its attachments (feedbackfiles.js).
-      if (v === dashView && feedbackFiles.pasteKey(input)) return e.preventDefault();
+      if (v === dashView && feedbackFiles.pasteKey(input, v.webContents)) return e.preventDefault();
       const chatsKeys = shortcuts.combo('chatsList');
       if (input.type === 'keyDown' && chatsKeys && shortcuts.comboOf(input) === chatsKeys) {
         e.preventDefault();
