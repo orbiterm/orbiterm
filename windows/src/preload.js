@@ -29,6 +29,9 @@ if (handlers.claudeAccounts) {
       }),
   };
 }
+// The env view's editor (web/env-editor.js) is loaded into the terminal's own page (pages/env.js): its "envEditor" line is a
+// message to the page itself (pages/env.js listens for it); nothing of the file's text goes to the app this way.
+if (full) handlers.envEditor = { postMessage: (body) => window.postMessage({ __envEditor: body }, '*') };
 contextBridge.exposeInMainWorld('webkit', { messageHandlers: handlers });
 // The pages name the computer and the command key by it ("this PC", Ctrl+).
 contextBridge.exposeInMainWorld('__platform', process.platform);

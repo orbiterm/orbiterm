@@ -283,6 +283,24 @@ async function read(rel, root) {
   return { linesJSON: json, crlf, bom: r.bom, mtime: r.mtime, hardLinked: info.nlink > 1, finalNewline: !r.text || r.text.endsWith('\n') };
 }
 
+/**
+ * A file's text for the env view's editor (Monaco, which parses nothing itself): { text, bom, mtime, hardLinked, crlf },
+ * `crlf` as the first line's own end (the Mac's EnvModel.load). The text is the file as it is, line ends and all.
+ */
+async function readText(rel, root) {
+  const info = check(rel, root);
+  if (!info || !folderStill(info.real)) throw new EnvError('notAllowed');
+  const r = readFile(info.real);
+  const { crlf } = await inWorker({ op: 'crlf', text: r.text }, PARSE_MS);
+  return { text: r.text, bom: r.bom, mtime: r.mtime, hardLinked: info.nlink > 1, crlf };
+}
+
+/** A text typed in the editor, as its lines (JSON, parsed on the worker as a file is). */
+async function parseText(text) {
+  const { json } = await inWorker({ op: 'parse', text }, PARSE_MS);
+  return JSON.parse(json);
+}
+
 /** When the file last changed; null when it is gone or not allowed any more. */
 function modified(rel, root) {
   const info = check(rel, root);
@@ -840,12 +858,18 @@ function inWorker(job, ms) {
     w.postMessage({ id, job });
   });
 }
-/** A job, on the worker: 'lines' parses a text for the editor (the lines as JSON); 'count' counts each file's
+/** A job, on the worker: 'lines' parses a text for the editor (the lines as JSON), 'parse' the same without the secret marks,
+ *  'crlf' says how the first line ends; 'count' counts each file's
  *  switched-on variables, for 3 seconds at most (the rest stay null). */
 function work(job) {
   if (job.op === 'lines') {
     const { lines, crlf } = linesOf(job.text);
     return { json: JSON.stringify(lines), crlf };
+  }
+  if (job.op === 'parse') return { json: JSON.stringify(parse(job.text)) };
+  if (job.op === 'crlf') {
+    const first = parse(job.text)[0];
+    return { crlf: !!first && first.eol === '\r\n' };
   }
   if (job.op === 'count') {
     const until = Date.now() + COUNT_MS;
@@ -871,6 +895,6 @@ if (!isMainThread && workerData === WORKER) {
 }
 
 module.exports = {
-  discover, check, read, write, modified, parse, serialize, textOf, looksSecret, linesOf, kindOf, isKey, EnvError, MAX_SIZE,
+  discover, check, read, readText, parseText, write, modified, parse, serialize, textOf, looksSecret, linesOf, kindOf, isKey, EnvError, MAX_SIZE,
   real, readRaw, inode, signature, create, canShare, validKey, canonical, setValue, newLine,
 };

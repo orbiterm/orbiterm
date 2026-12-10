@@ -147,6 +147,7 @@ const tr = require('./i18n').t;
 const tabdrag = require('./tabdrag');
 const { createLoopBreaker } = require('./windowloop');
 const { createEnvBridge } = require('./envbridge');
+const envview = require('./envview');
 const { createEnvNative } = require('./envnative');
 const envSync = require('./envsync');
 const { createGitShip } = require('./gitship');
@@ -4111,6 +4112,9 @@ createEnvBridge({
   // The view opened or closed, or holds changes not saved: the window's bar over a split shows it on its env button.
   onState: ([, c]) => c.frame && c.frame.views.size > 1 && pushBar(c.frame),
   native: envNative,
+  // The editor's page (web/env-editor.js, Monaco) is loaded from the web folder; the Share button (envview.js).
+  web: WEB,
+  onShare: (root) => envview.openShare(root),
 });
 // The shared env (envsync.js, the Mac's EnvSync.swift): the engine that keeps a project's env files the same for the friends it is
 // shared with. Its calls to the API go through cloud.js envCall; its pages (the hub, the share sheet, the env view) read its snapshot
@@ -4131,6 +4135,8 @@ envSync.init({
 envSync.registerIpc(ipcMain, {
   allow: (e) => !!e.senderFrame && e.senderFrame === e.sender.mainFrame && ownPage(e.senderFrame.url) && !mascot.has(e.sender) && !noteWindows.has(e.sender) && !feedPanel.has(e.sender),
 });
+// openEnv(folder), the Mac's MainWindowController.openEnv: the shared env's windows open a project's env screen through it.
+envview.init({ chats, termCwd, showChat, openChatWindow, send, dialog, tr });
 
 // ---------- env changes not saved ----------
 // A terminal whose env view holds changes not saved asks first (Save, Don't Save, Cancel, in its window) before anything
