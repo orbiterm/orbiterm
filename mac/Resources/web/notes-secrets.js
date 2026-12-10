@@ -123,6 +123,31 @@
     const k = secretsIn.runAt(b.text, b, c.start);
     return k && !k.shown ? b.text.slice(k.s, k.e) : null;
   };
+  // What an AI's note tools read (notes.js agentRead, agentList): every masked run, found or hidden by hand, as the app's
+  // mask ‹•••›. First a block's text with each masked letter a stand-in of the same length (newlines kept), so a place in
+  // the note's Markdown made of these is the same place in the real one; forAi then makes each row of stand-ins one mask.
+  const HOLE = '';
+  secretsIn.MASK = '‹•••›';
+  secretsIn.holes = (text, b) => {
+    let out = '';
+    let at = 0;
+    for (const k of secretsIn.masks(text, b)) {
+      out += text.slice(at, k.s) + text.slice(k.s, k.e).replace(/[^\n]/g, HOLE);
+      at = k.e;
+    }
+    return out + text.slice(at);
+  };
+  secretsIn.forAi = (holed) => holed.replace(/+/g, secretsIn.MASK);
+  // Whether an AI's edit of `old` in the note's Markdown (`md`; `holed` the same with stand-ins) touches a line that holds a
+  // masked run: refused, as most found secrets hang on the words before them ("wifi pass: x"), so editing those away would
+  // show the value at the next read. `old` is there once (the page has checked).
+  secretsIn.editHitsMask = (md, holed, old) => {
+    const at = md.indexOf(old);
+    if (at === -1) return false;
+    const from = at > 0 ? md.lastIndexOf('\n', at - 1) + 1 : 0;
+    const nl = md.indexOf('\n', at + old.length);
+    return holed.slice(from, nl === -1 ? md.length : nl).includes(HOLE);
+  };
   if (typeof module === 'object' && module.exports) module.exports = secretsIn;
   else window.notesSecrets = secretsIn;
 })();

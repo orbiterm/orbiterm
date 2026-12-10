@@ -499,7 +499,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
   const SEC_TIP = tr('notes.secret.tip');
   const SEC_TIP_HID = tr('notes.secret.tipHidden');
   // What a block shows as dots, found and hidden by hand (b.hide, `man`), and the value a cursor is in (notes-secrets.js).
-  const SX = window.notesSecrets || { masks: () => [], veilOf: (s) => s, runAt: () => null, allMasked: () => false, copyAt: () => null };
+  const SX = window.notesSecrets || { masks: () => [], veilOf: (s) => s, runAt: () => null, allMasked: () => false, copyAt: () => null, holes: (s) => s, forAi: (s) => s, editHitsMask: () => false };
   const masks = SX.masks;
   const veilOf = SX.veilOf;
   const unlink = (s) => s.replace(LK_MD, '$1');
@@ -6781,6 +6781,11 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     return true;
   }
   const AI_MAX = 20000;
+  // The note's Markdown with what the note shows as dots (found secrets and text hidden by hand) as same-length stand-ins,
+  // and as an AI reads it (each masked run ‹•••›): the app masks again what it finds (NotesTools redactMore), but only the
+  // page knows what was hidden by hand.
+  const holedText = (list) => toText(list.map((b) => (TYPES[b.type] && typeof b.text === 'string' ? { ...b, text: SX.holes(b.text, b) } : b)));
+  const aiText = (list) => SX.forAi(holedText(list));
 
   // Every note, where it is, never its text (agentRead has that): `pinnedToDashboard` is the note the dashboard's panel shows,
   // `inWindow` one out in a window of its own; NotesTools adds what only the app knows (windows' pin, whether the session lives).
@@ -6789,6 +6794,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     // A note hidden from AI isn't here at all (the app filters again from its own copy).
     return notes.map((n, i) => (aiOff(n) ? null : { n, i })).filter(Boolean).map(({ n, i }) => {
       const md = toText(blocksOf(n));
+      const shown = aiText(blocksOf(n));
       return {
         id: n.id,
         title: nameOf(n),
@@ -6798,7 +6804,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         version: hashOf(md),
         chars: md.length,
         // Cut at a space: the app masks secrets in it after this, and a secret cut in two might not be seen as one.
-        preview: md.length > 160 ? md.slice(0, 160).replace(/\S*$/, '') : md,
+        preview: shown.length > 160 ? shown.slice(0, 160).replace(/\S*$/, '') : shown,
         pinnedToDashboard: n.id === pinned,
         ...(n.shared ? { shared: true, members: n.shared.members.map((m) => m.name) } : {}),
         inWindow: out.has(n.id),
@@ -6815,7 +6821,7 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
     const n = notes.find((x) => x.id === id);
     if (!n || aiOff(n)) return { error: 'not_found' };
     const md = toText(blocksOf(n));
-    return { id: n.id, title: nameOf(n), version: hashOf(md), changed: n.at || null, chars: md.length, markdown: md };
+    return { id: n.id, title: nameOf(n), version: hashOf(md), changed: n.at || null, chars: md.length, markdown: aiText(blocksOf(n)) };
   }
 
   // The blocks of a note made `next` as one step, by the fewest changes to its document (a block the same stays, one that
@@ -7020,6 +7026,9 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
       const count = md.split(old).length - 1;
       if (!count) return { error: 'text_not_found', version, message: 'That text is not in the note (it may have changed). Read the note again.' };
       if (count > 1) return { error: 'ambiguous', version, message: `That text is in the note ${count} times. Give a longer piece that is there once.` };
+      if (SX.editHitsMask(md, holedText(have), old)) {
+        return { error: 'masked', version, message: "That part of the note is on a line with a masked secret (‹•••›): it can't be edited from here. The user can change it in Orbiterm." };
+      }
       // In one block's own text: that block alone changes. Else the Markdown is changed and read back into blocks.
       const hit = base.filter((b) => TYPES[b.type] && b.text.includes(old));
       if (hit.length === 1 && hit[0].text.split(old).length === 2 && (!neu.includes('\n') || hit[0].type === 'code' || hit[0].type === 'p')) {
@@ -7027,6 +7036,8 @@ const PIN = '<i class="np-glyph" aria-hidden="true"></i>';
         next = base;
       } else next = plain(fromText(md.replace(old, () => neu)));
     } else {
+      // A whole rewrite would drop what the AI only saw as ‹•••› (a found secret, or text hidden by hand).
+      if (holedText(have) !== md) return bad('This note holds masked secrets: rewriting it whole would destroy them. Use note_edit or note_append.');
       if (md.trim() && !req.version) return bad('version is required to rewrite a note: read it first and pass its version.');
       if (req.version && req.version !== version) return { error: 'changed', version, message: 'The note changed since you read it. Read it again.' };
       next = plain(fromText(String(req.text ?? '')));

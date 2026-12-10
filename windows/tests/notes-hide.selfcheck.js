@@ -235,4 +235,54 @@ ok('the page: capsule 1.5 s, the keys, the menu (source)', () => {
   assert(/querySelectorAll\('\.sec:not\(\.man\)'\)\)\s*o\.classList\.toggle\('here'/.test(src));
 });
 
+// ---------- what an AI's note tools read: found and hand-hidden runs as ‹•••›, places kept ----------
+// The page's Markdown (notes.js toText) for plain and quote blocks, enough to check places line up.
+const md = (list) => list.map((b) => (b.type === 'quote' ? b.text.split('\n').map((l) => `> ${l}`).join('\n') : b.text)).join('\n');
+const holed = (list) => md(list.map((b) => ({ ...b, text: S.holes(b.text, b) })));
+ok('AI reads hand-hidden and found secrets as the mask', () => {
+  const m = new NS.NoteModel([
+    { id: 'a', type: 'p', text: 'wifi Kedi123 here' },
+    { id: 'b', type: 'p', text: 'db password: hunter2' },
+    { id: 'c', type: 'quote', text: 'pin 4711\nline two' },
+    { id: 'd', type: 'p', text: 'nothing to hide' },
+  ]);
+  m.setHidden('a', 5, 12, true);
+  m.setHidden('c', 4, 13, true); // "4711\nline": across the quote's line break
+  const list = m.list();
+  const real = md(list);
+  const h = holed(list);
+  assert.strictEqual(h.length, real.length, 'stand-ins keep every place');
+  assert.strictEqual(h.split('\n').length, real.split('\n').length, 'and every line');
+  const ai = S.forAi(h);
+  for (const v of ['Kedi123', 'hunter2', '4711', 'line two']) assert(!ai.includes(v), v);
+  assert.strictEqual(ai, 'wifi ‹•••› here\ndb password: ‹•••›\n> pin ‹•••›\n> ‹•••› two\nnothing to hide');
+  // A password shown by hand is plain for the people in the note, and the app's own mask (redactMore) still covers it for an AI.
+  m.setHidden('b', 13, 20, false);
+  assert(S.forAi(holed(m.list())).includes('hunter2'));
+});
+ok('AI edits next to a masked run are refused, elsewhere allowed; a whole rewrite is refused', () => {
+  const m = new NS.NoteModel([
+    { id: 'a', type: 'p', text: 'wifi Kedi123 here' },
+    { id: 'b', type: 'p', text: 'nothing to hide' },
+  ]);
+  m.setHidden('a', 5, 12, true);
+  const real = md(m.list());
+  const h = holed(m.list());
+  assert.strictEqual(S.editHitsMask(real, h, 'wifi'), true);
+  assert.strictEqual(S.editHitsMask(real, h, 'here\nnothing'), true);
+  assert.strictEqual(S.editHitsMask(real, h, 'nothing'), false);
+  assert.strictEqual(S.editHitsMask(real, h, 'not in it'), false);
+  // notes.js refuses note_write when the stand-ins differ from the real text.
+  assert.notStrictEqual(h, real);
+  const plain = new NS.NoteModel([{ id: 'b', type: 'p', text: 'nothing to hide' }]);
+  assert.strictEqual(holed(plain.list()), md(plain.list()));
+});
+ok('the page reads notes for AI through the mask (source)', () => {
+  const src = fs.readFileSync(path.join(WEB, 'notes.js'), 'utf8');
+  assert(/markdown: aiText\(blocksOf\(n\)\)/.test(src), 'agentRead');
+  assert(/preview: shown\.length > 160/.test(src), 'agentList');
+  assert(/SX\.editHitsMask\(md, holedText\(have\), old\)/.test(src), 'note_edit');
+  assert(/if \(holedText\(have\) !== md\) return bad\(/.test(src), 'note_write');
+});
+
 console.log(`notes-hide: ${n} checks ok`);
