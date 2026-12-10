@@ -21,12 +21,20 @@ for (const name of full
 }
 // Settings › Claude shows the app's own words when a request is refused ("A chat is running with this account. End it
 // first."), as the Mac's reply does, without Electron's "Error invoking remote method 'atl:post': Error: " before them.
+// main.js's atl:post answers a thrown error with `{ error }` instead of rejecting: that answer is a refusal too, so the page
+// shows its message rather than taking it for the accounts (no answer of claudeaccounts.js carries `error` itself).
 if (handlers.claudeAccounts) {
   handlers.claudeAccounts = {
     postMessage: (body) =>
-      ipcRenderer.invoke('atl:post', 'claudeAccounts', body).catch((e) => {
-        throw new Error(String((e && e.message) || e).replace(/^Error invoking remote method '[^']*': (?:Error: )?/, ''));
-      }),
+      ipcRenderer.invoke('atl:post', 'claudeAccounts', body).then(
+        (r) => {
+          if (r && typeof r === 'object' && typeof r.error === 'string') throw new Error(r.error);
+          return r;
+        },
+        (e) => {
+          throw new Error(String((e && e.message) || e).replace(/^Error invoking remote method '[^']*': (?:Error: )?/, ''));
+        },
+      ),
   };
 }
 contextBridge.exposeInMainWorld('webkit', { messageHandlers: handlers });
