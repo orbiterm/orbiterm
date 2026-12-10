@@ -218,6 +218,18 @@ class EnvError extends Error {
 // back with `bom`) is kept as the file has it.
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
+// The id each file had right after this app wrote it (an atomic write makes a new file each time): EnvSync tells its own
+// save from a replacement by it.
+const wrote = new Map();
+function markWrote(realPath) {
+  try {
+    const st = fs.statSync(realPath, { bigint: true });
+    if (wrote.size > 500) wrote.clear();
+    if (st.ino) wrote.set(realPath, String(st.ino));
+  } catch {}
+  return mtimeOf(realPath);
+}
+
 /** Reads at most 1 MB and a byte of a regular file; text only (no NUL in its first 8 KB, valid UTF-8). */
 function readFile(realPath) {
   let fd;
@@ -227,9 +239,9 @@ function readFile(realPath) {
     throw new EnvError('failed');
   }
   try {
-    const st = fs.fstatSync(fd);
+    const st = fs.fstatSync(fd, { bigint: true });
     if (!st.isFile()) throw new EnvError('notAllowed');
-    if (st.size > MAX_SIZE) throw new EnvError('tooBig');
+    if (st.size > BigInt(MAX_SIZE)) throw new EnvError('tooBig');
     const buf = Buffer.alloc(MAX_SIZE + 1);
     let n = 0;
     for (;;) {
@@ -247,7 +259,9 @@ function readFile(realPath) {
     } catch {
       throw new EnvError('notText');
     }
-    return { text, bom, mtime: st.mtimeMs };
+    // `ino`: the file's id ('' when the system gives none); `ours`: it is the very file this app last wrote.
+    const ino = st.ino ? String(st.ino) : '';
+    return { text, bom, mtime: Number(st.mtimeNs) / 1e6, ino, ours: !!ino && wrote.get(realPath) === ino };
   } catch (e) {
     throw e instanceof EnvError ? e : new EnvError('failed');
   } finally {
@@ -317,7 +331,7 @@ async function write(text, bom, rel, root, base, native) {
   };
   still();
   const how = native ? await native.save(info.real, tmp, data, still) : null;
-  if (how === 'ok') return mtimeOf(info.real);
+  if (how === 'ok') return markWrote(info.real);
   if (how) {
     try { fs.unlinkSync(tmp); } catch {}
     throw new EnvError(['busy', 'denied'].includes(how) ? how : 'failed');
@@ -347,7 +361,7 @@ async function write(text, bom, rel, root, base, native) {
   } finally {
     if (!done) try { fs.unlinkSync(tmp); } catch {}
   }
-  return mtimeOf(info.real);
+  return markWrote(info.real);
 }
 function mtimeOf(p) {
   try {
@@ -623,6 +637,154 @@ function textOf(lines, crlf, finalNewline) {
   return out;
 }
 
+// ---------- what EnvSync (envsync.js, the Mac's EnvSync.swift) needs besides the editor's calls ----------
+/** The file as it is, for syncing: { text, bom, mtime, ino, ours }; throws an EnvError (notAllowed: not there, or not a file this
+ *  app may touch). Sync, like the Mac's. */
+function readRaw(rel, root) {
+  const info = check(rel, root);
+  if (!info || !folderStill(info.real)) throw new EnvError('notAllowed');
+  return readFile(info.real);
+}
+
+/** The file's id; null when it is gone or not allowed any more. */
+function inode(rel, root) {
+  const info = check(rel, root);
+  if (!info) return null;
+  try {
+    const st = fs.statSync(info.real, { bigint: true });
+    return st.ino ? String(st.ino) : '';
+  } catch {
+    return null;
+  }
+}
+
+/** What tells a file changed: "<mtime ns>-<size>-<id>"; null when it is gone or not allowed. */
+function signature(rel, root) {
+  const info = check(rel, root);
+  if (!info) return null;
+  try {
+    const st = fs.statSync(info.real, { bigint: true });
+    return `${st.mtimeNs}-${st.size}-${st.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+/** A new, empty env file for sharing: the same name and place checks as `check`; the parent folder must exist already and be
+ *  no link (a missing folder is never made). `wx`: an existing name is not touched. */
+function create(rel, root) {
+  if (typeof rel !== 'string' || !rel || rel.length > 1024 || /[\\:*?"<>|\0]/.test(rel) || rel.startsWith('/')) throw new EnvError('notAllowed');
+  const parts = rel.split('/');
+  if (parts.some((p) => !p || p === '.' || p === '..' || /[. ]$/.test(p)) || kindOf(parts[parts.length - 1]) !== 'env') throw new EnvError('notAllowed');
+  const realRoot = real(root);
+  if (isShallow(realRoot) && parts.length > 1) throw new EnvError('notAllowed');
+  if (parts.length - 1 > MAX_DEPTH || parts.slice(0, -1).some(hiddenOrSkipped)) throw new EnvError('notAllowed');
+  const parent = parts.length === 1 ? realRoot : path.join(realRoot, ...parts.slice(0, -1));
+  let st;
+  try {
+    st = fs.lstatSync(parent);
+  } catch {
+    throw new EnvError('failed');
+  }
+  if (!st.isDirectory() || real(parent) !== parent) throw new EnvError('failed');
+  try {
+    fs.closeSync(fs.openSync(path.join(parent, parts[parts.length - 1]), 'wx', 0o600));
+  } catch {
+    throw new EnvError('failed');
+  }
+}
+
+/** Whether the API takes this path in a share (at most 5 parts, no hidden or skipped folder, an env name that is no template;
+ *  `.envrc` is not shared). */
+function canShare(rel) {
+  if (typeof rel !== 'string' || rel.length > 255) return false;
+  const parts = rel.split('/');
+  if (parts.length < 1 || parts.length > 5 || parts.some((p) => !p || p === '.' || p === '..' || [...p].length > 100 || p.includes('\\'))) return false;
+  if (kindOf(parts[parts.length - 1]) !== 'env') return false;
+  return !parts.slice(0, -1).some(hiddenOrSkipped);
+}
+
+/** A name as env files spell one (ASCII only). */
+const validKey = (s) => typeof s === 'string' && isKey(s);
+
+/** A line's value as a program reads it, for syncing: inside double quotes a `\"` is a `"` and a `\\` is a `\`; every other text
+ *  is as written (`value` is the raw text between the quotes, kept so a line that isn't changed is written back as it was). */
+function canonical(l) {
+  if (l.quote !== '"' || !String(l.value).includes('\\')) return l.value;
+  let out = '';
+  let escaped = false;
+  for (const c of l.value) {
+    if (escaped) {
+      if (c !== '"' && c !== '\\') out += '\\';
+      out += c;
+      escaped = false;
+    } else if (c === '\\') escaped = true;
+    else out += c;
+  }
+  if (escaped) out += '\\';
+  return out;
+}
+
+/** A value that can't stand bare after the `=`. */
+const needsQuotes = (v) => /[ \t#'"\n\r]/.test(v) || v.startsWith('`') || /^[ \t]/.test(v) || /[ \t]$/.test(v);
+/** `"` always gets a backslash; a `\` only when it comes before `"`, `\` or the end (any other `\x` already reads as written). */
+function escapeAll(s) {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"') out += '\\"';
+    else if (c === '\\') out += i + 1 === s.length || s[i + 1] === '"' || s[i + 1] === '\\' ? '\\\\' : c;
+    else out += c;
+  }
+  return out;
+}
+/** Whether a line written in style `q` (null: bare) is read back as exactly `v`, by this parser and by dotenv. */
+function holds(q, v) {
+  if (v.includes('\r')) return false;
+  const nl = v.includes('\n');
+  const dq = v.includes('"');
+  const sq = v.includes("'");
+  if (q === null) return !nl && !needsQuotes(v);
+  // A `\` right before the closing quote reads as an escaped quote to dotenv's pattern.
+  if (q === "'") return !sq && !v.endsWith('\\');
+  if (q === '"') {
+    if (dq || escapeAll(v) !== v) return false;
+    // A real line break and a `\n` sequence both read as a line break: no telling them apart.
+    return !(nl && (v.includes('\\n') || v.includes('\\r')));
+  }
+  return false;
+}
+
+/**
+ * Sets a line to a canonical value, in a style that holds it exactly as a program reads it (dotenv: single quotes are literal;
+ * double quotes expand `\n` and `\r` but never unescape `\"` or `\\`). The line's own style is kept when it holds the value; else
+ * plain, then single quotes, then double quotes. Real line breaks go only inside quotes; a bare CR never goes in. False, and the
+ * line left as it was, when no style holds the value: the caller raises a band instead of writing something else.
+ */
+function setValue(l, v, enabled) {
+  const nl = v.includes('\n');
+  // A switched-off value is written after `# `, which covers its first line only.
+  if (!enabled && (nl || v.includes('\r'))) return false;
+  const dq = v.includes('"');
+  const escSeq = v.includes('\\n') || v.includes('\\r');
+  const cands = [l.quote || null, null];
+  if (nl) cands.push("'", '"');
+  else if (escSeq && !dq) cands.push('"', "'");
+  else if (v.includes('\\') || dq) cands.push("'", '"');
+  else cands.push('"', "'");
+  const at = cands.findIndex((c) => holds(c, v));
+  if (at < 0) return false;
+  const q = cands[at];
+  l.quote = q;
+  l.value = q === '"' ? escapeAll(v) : v;
+  l.enabled = enabled;
+  l.changed = true;
+  return true;
+}
+
+/** A variable line made here (no raw text: written as `KEY=value`). */
+const newLine = (key) => ({ kind: 'pair', raw: '', key, value: '', enabled: true, export: false, quote: null, sep: '=', trailing: '', eol: '', changed: false });
+
 // ---------- the worker ----------
 // One worker thread, started at the first file and ended after 30 s with nothing to do; its code is this file's own text
 // run as a script (a path inside the app's asar archive can't start a worker). A job that takes too long ends it: the
@@ -708,4 +870,7 @@ if (!isMainThread && workerData === WORKER) {
   });
 }
 
-module.exports = { discover, check, read, write, modified, parse, serialize, textOf, looksSecret, linesOf, kindOf, isKey, EnvError, MAX_SIZE };
+module.exports = {
+  discover, check, read, write, modified, parse, serialize, textOf, looksSecret, linesOf, kindOf, isKey, EnvError, MAX_SIZE,
+  real, readRaw, inode, signature, create, canShare, validKey, canonical, setValue, newLine,
+};
