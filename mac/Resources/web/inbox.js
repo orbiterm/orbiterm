@@ -603,7 +603,7 @@ window.Inbox = (() => {
       `<div class="nf-env-meta">${ENV_ICON.share}<b>${esc(t('inbox.envInvite.eyebrow'))}</b>${it.at ? `<time datetime="${new Date(it.at).toISOString()}">${fullTime(it.at)}</time>` : ''}</div>` +
       `<div class="nf-env-hero" aria-hidden="true">${envFace(p, from, 4.25)}<svg class="nf-env-arc" viewBox="0 0 72 40"><path class="dash" d="M4 30 C 20 4, 52 4, 68 30"/><path d="M62 24l6 6-8 2"/></svg>${envTile(n, 4.25, true)}</div>` +
       `<h2 class="nf-env-title">${I18N.html('inbox.envInvite.heading', { name: p.name, title: n.title })}</h2>` +
-      `<p class="nf-env-text">${esc(t(two ? 'inbox.envInvite.text.two' : 'inbox.envInvite.text.many', counts))}</p>` +
+      `<p class="nf-env-text">${esc(t((two ? 'inbox.envInvite.text.two' : 'inbox.envInvite.text.many') + (window.__platform === 'win32' ? '.win' : ''), counts))}</p>` +
       (files.length ? `<div class="nf-env-files">${files.map((f) => `<span class="nf-env-chip">${ENV_ICON.doc}${esc(f)}</span>`).join('')}</div>` : '') +
       `<div class="nf-actions nf-env-btns">${guest() ? button('primary', 'envSignIn', t('inbox.envInvite.signIn'), data) : button('primary', 'envOpen', t('inbox.envInvite.open'), data)}${button('glass', 'envDecline', t('inbox.envInvite.decline'), data)}</div>` +
       `<p class="nf-env-safe">${ENV_ICON.lock}<span>${esc(t('inbox.envInvite.stored'))}</span></p></div>`;

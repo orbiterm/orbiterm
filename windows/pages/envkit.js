@@ -6,7 +6,12 @@
 // - Names and folders go through the streamer aliases (`EV.shown`, `EV.name`, `EV.path`, `EV.folder`) while streamer mode is on.
 // - Nothing is written with innerHTML unescaped: every dynamic text goes through `EV.esc`.
 (() => {
-  const T = (k, p) => (window.t ? window.t(k, p) : k);
+  // A key's Windows wording (`<key>.w`: "this PC", File Explorer) wins over the Mac's when the dictionary has one.
+  const T = (k, p) => {
+    if (!window.t) return k;
+    const w = window.t(k + '.w', p);
+    return w !== k + '.w' ? w : window.t(k, p);
+  };
   const E = (k, p) => T('env.' + k, p);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const ic = (n, c = '') => `<svg class="ic ${c}" aria-hidden="true"><use href="#i-${n}"/></svg>`;

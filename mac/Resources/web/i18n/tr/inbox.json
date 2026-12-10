@@ -156,6 +156,8 @@
   "envInvite.heading": "<em>{name}</em>, {title} projesinin env dosyalarını seninle paylaşmak istiyor",
   "envInvite.text.two": "{files}, {vars}. Her değişiklik ikinize de gelir. Açınca dosyaların bu Mac'te nereye gideceğini seçersin.",
   "envInvite.text.many": "{files}, {vars}. Her değişiklik hepinize gelir. Açınca dosyaların bu Mac'te nereye gideceğini seçersin.",
+  "envInvite.text.two.win": "{files}, {vars}. Her değişiklik ikinize de gelir. Açınca dosyaların bu bilgisayarda nereye gideceğini seçersin.",
+  "envInvite.text.many.win": "{files}, {vars}. Her değişiklik hepinize gelir. Açınca dosyaların bu bilgisayarda nereye gideceğini seçersin.",
   "envInvite.stored": "Değerler Orbiterm sunucusunda şifreli tutulur; diğer bilgisayarların da alır.",
   "envInvite.open": "Aç",
   "envInvite.decline": "Reddet",
