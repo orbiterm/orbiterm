@@ -543,11 +543,17 @@ enum FeedbackFiles {
 
     /// Calls `window.__radar.<fn>(json)` on the dashboard page.
     private static func push(_ fn: String, _ value: Any) {
+        // JSONSerialization raises an Objective-C exception (which `try?` doesn't catch) for anything but a valid array or
+        // dictionary: `true` (fbkTaking) did, cancelling every drop and ⌘V with `taking` left on, Add and Send locked for good.
         let json: String
-        if value is NSNull {
+        switch value {
+        case is NSNull:
             json = "null"
-        } else {
-            guard let d = try? JSONSerialization.data(withJSONObject: value), let s = String(data: d, encoding: .utf8) else { return }
+        case let b as Bool:
+            json = b ? "true" : "false"
+        default:
+            guard JSONSerialization.isValidJSONObject(value), let d = try? JSONSerialization.data(withJSONObject: value),
+                  let s = String(data: d, encoding: .utf8) else { return }
             json = s
         }
         MainWindowController.shared?.radar.push(fn, json)
