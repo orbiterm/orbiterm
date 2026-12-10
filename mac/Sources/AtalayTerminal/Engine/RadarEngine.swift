@@ -92,7 +92,7 @@ final class RadarEngine {
     /// step it asks about, the tool, since when), and its turn as the log tells it (working, or idle since when) with the
     /// conversation it sent the user's message to.
     private var agyConfirms: [String: (log: String, offset: UInt64, pending: (step: Int, tool: String, since: Double)?)] = [:]
-    private var agyTurns: [String: (working: Bool?, since: Double, conversation: String?)] = [:]
+    private var agyTurns: [String: (working: Bool?, since: Double, conversation: String?, wake: Bool)] = [:]
     /// Spend by day and project past today (the spend panel's history); read on the engine's queue only.
     private lazy var ledger = Ledger()
 
@@ -2105,10 +2105,12 @@ final class RadarEngine {
         // Antigravity 1.5.26 logs nothing when a turn ends (no doRefreshQuota): the turn its log began is over once its
         // summary went back to IDLE after the message was sent, and the transcript has that message and nothing open after
         // it. An IDLE written before the send (its CLI ignores that one too) or a transcript without the message yet ends
-        // nothing. As on Windows (engine.js readAntigravity).
-        if let logged = agyTurns[O.id], logged.working == true, status.hasSuffix("_IDLE"), !open, O.turnStart >= logged.since - 2000 {
+        // nothing. A turn it woke up for by itself (`[Sonar]`, a background task done) has no message of the user's: there
+        // the transcript's SYSTEM_MESSAGE the wake-up brings stands for it. As on Windows (engine.js readAntigravity).
+        if let logged = agyTurns[O.id], logged.working == true, status.hasSuffix("_IDLE"), !open,
+           (logged.wake ? O.wakeAt : O.turnStart) >= logged.since - 2000 {
             let idleAt = parseISO(modified)
-            if idleAt > logged.since { agyTurns[O.id] = (false, idleAt, logged.conversation) }
+            if idleAt > logged.since { agyTurns[O.id] = (false, idleAt, logged.conversation, false) }
         }
         if let logged = agyTurns[O.id], let working = logged.working {
             if working {
@@ -2278,7 +2280,7 @@ final class RadarEngine {
                 }
             }) else { return }
             agyConfirms[O.id] = (dir + "/" + name, 0, nil)
-            agyTurns[O.id] = (nil, 0, nil)
+            agyTurns[O.id] = (nil, 0, nil, false)
         }
         guard var c = agyConfirms[O.id], let st = fileStat(c.log), st.size > c.offset, let fh = FileHandle(forReadingAtPath: c.log) else { return }
         defer { try? fh.close() }
@@ -2287,15 +2289,15 @@ final class RadarEngine {
         let data = fh.readDataToEndOfFile()
         guard let lastBreak = data.lastIndex(of: 0x0A) else { return }
         c.offset = from + UInt64(lastBreak - data.startIndex + 1)
-        var turn = agyTurns[O.id] ?? (nil, 0, nil)
+        var turn = agyTurns[O.id] ?? (nil, 0, nil, false)
         let was = c.pending.map { "\($0.step):\($0.tool)" }, wasTurn = turn.working
         for raw in data[data.startIndex...lastBreak].split(separator: 0x0A) {
             let line = String(decoding: raw, as: UTF8.self)
             let at = Self.glogTime(line) ?? nowMs()
             if let r = line.range(of: "Sending user message to conversation ") {
-                turn = (true, at, String(line[r.upperBound...].prefix { !$0.isWhitespace && $0 != "(" }))
+                turn = (true, at, String(line[r.upperBound...].prefix { !$0.isWhitespace && $0 != "(" }), false)
             } else if line.contains("[Sonar] Resolved active tags"), turn.working != true {
-                turn = (true, at, turn.conversation)
+                turn = (true, at, turn.conversation, true)
             } else if let r = line.range(of: "Surfacing tool confirmation: \"") {
                 let rest = line[r.upperBound...]
                 let tool = rest.prefix { $0 != "\"" }
@@ -2310,7 +2312,7 @@ final class RadarEngine {
                 c.pending = nil
             } else if turn.working == true, (line.contains("] doRefreshQuota:") && !line.contains("force=true") && !line.contains("not logged in"))
                         || line.contains("Cancelling in-progress response") || line.contains("] Cancelling conversation ") {
-                turn = (false, at, turn.conversation)
+                turn = (false, at, turn.conversation, false)
                 c.pending = nil
             }
         }
@@ -2386,6 +2388,7 @@ final class RadarEngine {
             O.plan = nil
             O.transcriptOpen = false
             O.userStepIdx = 0
+            O.wakeAt = 0
             O.runningBgTasks.removeAll()
         }
         guard let st = fileStat(path), st.size > O.logOffset, let fh = FileHandle(forReadingAtPath: path) else { return }
@@ -2427,6 +2430,8 @@ final class RadarEngine {
                 if kind == "SYSTEM_MESSAGE", let text = j["content"] as? String {
                     if let r = text.range(of: #"task-\d+"#, options: .regularExpression) { O.runningBgTasks.remove(String(text[r])) }
                     O.transcriptOpen = true
+                    // What a turn it wakes up for by itself begins with (readAgyConfirmations).
+                    O.wakeAt = ts
                 } else {
                     if step == "RUNNING", let text = j["content"] as? String,
                        let r = text.range(of: #"task-\d+"#, options: .regularExpression) {

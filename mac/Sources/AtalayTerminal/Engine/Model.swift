@@ -99,6 +99,8 @@ final class OtherAI: Track {
     var convId: String?
     var plan: AgyPlan?, stepsKnown = false
     var transcriptOpen = false, userStepIdx = 0
+    /// When the transcript last had a SYSTEM_MESSAGE: what a turn Antigravity wakes up for by itself (`[Sonar]`) begins with.
+    var wakeAt = 0.0
     var runningBgTasks = Set<String>()
     /// When a command it started (not a helper it keeps from its start, such as an MCP server) last used the CPU: a
     /// background task still at work though it writes nothing (RadarEngine.agyPendingWork).
