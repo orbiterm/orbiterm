@@ -498,17 +498,20 @@ enum TerminalFactory {
                         environment: childEnvironment(account: account), execName: nil, currentDirectory: cwd)
     }
 
-    /// The user's login shell in `cwd`. With `claudeArgs` it runs Claude first and stays when Claude exits;
-    /// without, it is a plain terminal (where Claude can be started or resumed by hand).
+    /// The user's login shell, started in `cwd` (startProcess's `currentDirectory`: a folder's name never goes into the
+    /// command, which the user's shell reads with its own quoting rules). With `claudeArgs` it runs Claude first and stays
+    /// when Claude exits; without, or when `cwd` is no longer a folder, it is a plain terminal (where Claude can be started
+    /// or resumed by hand), never Claude in some other folder.
     nonisolated static func shellArgs(_ shell: String, cwd: String, claudeArgs: [String]?, account: String? = nil) -> [String] {
-        guard let claudeArgs else { return ["-il"] }
+        var isDir: ObjCBool = false
+        guard let claudeArgs, FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else { return ["-il"] }
         // Antigravity's, Codex's and Cursor's own command lines (a saved conversation opened from the chats list), else Claude's.
         // A Claude of another account: its folder is set on the command itself (the shell's rc files run after our
         // environment and may set their own), and a key in the environment that would override the account's sign-in is dropped.
         let other = ["agy", "codex", "cursor-agent"].contains(claudeArgs.first)
         let prefix = !other ? ClaudeAccounts.account(account)?.envDir.map { ["env", "-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR=" + $0] } ?? [] : []
         let cmd = (other ? claudeArgs : prefix + ["claude"] + claudeArgs).map(shellQuote).joined(separator: " ")
-        return ["-ilc", "cd -- \(shellQuote(cwd)) && \(cmd); exec \(shellQuote(shell)) -il"]
+        return ["-ilc", "\(cmd); exec \(shellQuote(shell)) -il"]
     }
 
     /// The theme's colours (ThemeStore): when a terminal is made, and again when the theme changes.

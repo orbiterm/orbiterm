@@ -160,7 +160,9 @@ function linkTarget(q, cwd, home) {
 const RUNS = new Set(['exe', 'com', 'scr', 'pif', 'msi', 'msp', 'msix', 'appx', 'appxbundle', 'lnk', 'url', 'cpl', 'hta',
   'jar', 'reg', 'application', 'gadget', 'scf', 'inf', 'sys', 'dll', 'ocx', 'appref-ms', 'settingcontent-ms', 'library-ms',
   // Scripts too: one that isn't valid UTF-8 text isn't shown in the editor, so it would come here and run.
-  'bat', 'cmd', 'ps1', 'psm1', 'psd1', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'msc', 'chm', 'py', 'rb', 'sh']);
+  'bat', 'cmd', 'ps1', 'psm1', 'psd1', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'msc', 'chm', 'py', 'rb', 'sh',
+  // Python's other kinds, which its launcher runs as well: windowed scripts, zipped apps, compiled files.
+  'pyw', 'pyz', 'pyzw', 'pyc', 'pyo']);
 
 // A file the editor shows as Markdown, with its preview (web/tm/languages.js's text.html.markdown).
 const MARKDOWN = new Set(['md', 'mkd', 'mkdn', 'mdwn', 'mdown', 'markdown', 'markdn', 'mdtxt', 'mdtext', 'copilotmd', 'litcoffee', 'ron', 'ronn', 'workbook']);
@@ -235,6 +237,11 @@ function createFiles({ shell, saveDialog, appName = () => '', onOpen = () => {},
     writable.add(keyOf(p));
   };
   const mine = (p) => !!p && allowed.has(keyOf(p));
+  // Whether a link in `from`, a Markdown file the page may read, may reach `p` (a file it links to, a picture it shows).
+  const besideMarkdown = (p, from) => {
+    const md = typeof from === 'string' && from && !isUnc(from) ? path.resolve(from) : '';
+    return !!md && mine(md) && isMarkdown(md) && linkable(p, md, home);
+  };
 
   // Not a file the editor shows: in its app, or (a program) shown in its folder.
   function openOutside(p) {
@@ -278,7 +285,8 @@ function createFiles({ shell, saveDialog, appName = () => '', onOpen = () => {},
         return out;
       }
       case 'image': {
-        const url = p ? image(p) : null;
+        // Only a picture opened here, or one beside the Markdown file showing it (`from`).
+        const url = p && (mine(p) || besideMarkdown(p, b.from)) ? image(p) : null;
         return url ? { url } : { error: 'no picture' };
       }
       case 'external':
@@ -297,17 +305,16 @@ function createFiles({ shell, saveDialog, appName = () => '', onOpen = () => {},
       }
       case 'openPath': {
         // A link in a Markdown preview or Source Control's Open File, clicked: a text file in the editor, anything else in
-        // its app. Only right after a click Windows delivered here. A text file from a link: only from a Markdown file the
-        // page may already read (`from`), and only inside its repository (or its folder). From Open File (no `from`): only
-        // inside a repository Source Control lists. Either way read only until a save is agreed to.
+        // its app. Only right after a click Windows delivered here. From a link: only from a Markdown file the page may
+        // already read (`from`), and only inside its repository (or its folder). From Open File (no `from`): only inside a
+        // repository Source Control lists. A text file is read only until a save is agreed to.
         if (!p || !userActed(1000, true)) return { error: 'not clicked' };
+        let origin = i18n.t('chat.file.origin.git');
+        if (typeof b.from === 'string' && b.from) {
+          if (!besideMarkdown(p, b.from)) return { error: 'not beside the Markdown file' };
+          origin = i18n.t('chat.file.origin.markdown');
+        } else if (!inside(p, repositories())) return { error: 'not in a repository Source Control lists' };
         if (canOpen(p)) {
-          let origin = i18n.t('chat.file.origin.git');
-          if (typeof b.from === 'string' && b.from) {
-            const from = isUnc(b.from) ? '' : path.resolve(b.from);
-            if (!from || !mine(from) || !isMarkdown(from) || !linkable(p, from, home)) return { error: 'not beside the Markdown file' };
-            origin = i18n.t('chat.file.origin.markdown');
-          } else if (!inside(p, repositories())) return { error: 'not in a repository Source Control lists' };
           if (!writable.has(keyOf(p))) askedFrom.set(keyOf(p), origin);
           allowed.add(keyOf(p));
           onOpen(p, Number.isInteger(b.line) ? b.line : null, typeof b.cwd === 'string' && b.cwd ? b.cwd : path.dirname(p));
@@ -345,4 +352,4 @@ function fileFromURL(url) {
   return p && !isUnc(p) && fs.existsSync(p) ? path.resolve(p) : null;
 }
 
-module.exports = { createFiles, canOpen, linkTarget, fileFromURL, linkable, inside, isMarkdown, LARGEST };
+module.exports = { createFiles, canOpen, linkTarget, fileFromURL, linkable, inside, isMarkdown, isUnc, LARGEST };

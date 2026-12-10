@@ -150,9 +150,11 @@ async function pushEnv(dir) {
   return text(await read(dir, ['config', '--get', 'core.sshCommand'])) ? null : { GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' };
 }
 
-// A read (the Mac's Git.read): with the repo's own filter drivers turned off (git.js readGuards). Its output, or null.
+// A read (the Mac's Git.read): with the repo's own filter drivers turned off (git.js readGuards). Its output, or null
+// (also when they can't be).
 async function read(dir, args, timeout = 10_000) {
-  const r = await exec(dir, [...(await readGuards(dir)), ...args], { timeout });
+  const guards = await readGuards(dir);
+  const r = guards && (await exec(dir, [...guards, ...args], { timeout }));
   return r && r.status === 0 ? r.out.toString('utf8') : null;
 }
 
@@ -311,8 +313,11 @@ function ghEnv(host, guards = []) {
   env.GIT_CONFIG_COUNT = String(n);
   return env;
 }
-// gh in a worktree: with that folder's read guards as well.
-const ghEnvIn = async (dir, host) => ghEnv(host, await readGuards(dir));
+// gh in a worktree: with that folder's read guards as well. Never without them: null (gh not run) when there are none.
+async function ghIn(gh, dir, host, args, opts) {
+  const guards = await readGuards(dir);
+  return guards ? run(gh, args, { ...opts, cwd: dir, env: ghEnv(host, guards) }) : null;
+}
 
 /** Whether gh is signed in on `host` and as whom; kept five minutes. The Mac's ghAuth. */
 async function ghAuth(gh, host, force = false) {
@@ -576,8 +581,9 @@ async function worktreeStatus(top, known = null, strict = false) {
   const dir = wi.top;
 
   // One status for the branch, the upstream and every changed file. One that fails or times out (a huge worktree) is
-  // unknown, never "clean": the last known state stays.
-  const st = await exec(dir, [...(await readGuards(dir)), 'status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { timeout: 30_000 });
+  // unknown, never "clean": the last known state stays. So is one that can't be guarded (readGuards).
+  const guards = await readGuards(dir);
+  const st = guards && (await exec(dir, [...guards, 'status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { timeout: 30_000 }));
   if (!st || st.status !== 0) return strict ? null : known;
   const raw = st.out.toString('utf8').split('\0');
   const untracked = [];
@@ -721,7 +727,7 @@ async function prStatus(s) {
   const repo = `${s.remote.owner}/${s.remote.repo}`;
   const fields = 'number,url,title,state,isDraft,mergeable,mergeStateStatus,reviewDecision,latestReviews,statusCheckRollup,headRefOid,baseRefName';
   const head = s.pushRemote ? `${s.pushRemote.owner}:${s.branch}` : s.branch;
-  const r = await run(gh, ['pr', 'view', head, '--repo', repo, '--json', fields], { cwd: s.top, env: await ghEnvIn(s.top, s.remote.host), timeout: 30_000 });
+  const r = await ghIn(gh, s.top, s.remote.host, ['pr', 'view', head, '--repo', repo, '--json', fields], { timeout: 30_000 });
   if (!r) return { pr: null, ok: false };
   if (r.status !== 0) return { pr: null, ok: r.err.toString('utf8').includes('no pull requests found') };
   let obj;
@@ -870,7 +876,7 @@ async function createPage(s) {
 /**
  * `merge-tree` would run the merge drivers the repo's own config names (a repo from a zip can name any command): each is
  * replaced by `false` for the check. Never `true`: that means "resolved", and a conflict would look clean. The Mac's
- * mergeDriverGuards.
+ * mergeDriverGuards. Git reads a `-c` key up to its first "=", so a driver whose name holds one can't be replaced: null.
  */
 async function mergeDriverGuards(dir) {
   const args = [];
@@ -878,10 +884,19 @@ async function mergeDriverGuards(dir) {
   if (r && r.status === 0) {
     for (const l of r.out.toString('utf8').split('\n')) {
       const f = l.trim().split('\t');
-      if (f.length === 2 && (f[0] === 'local' || f[0] === 'worktree')) args.push('-c', `${f[1]}=false`);
+      if (f.length === 2 && (f[0] === 'local' || f[0] === 'worktree')) {
+        if (f[1].includes('=')) return null;
+        args.push('-c', `${f[1]}=false`);
+      }
     }
   }
   return args;
+}
+
+// `git merge-tree` with those guards; null (not run, as when git doesn't start) when there are none to give.
+async function mergeTree(dir, args) {
+  const guards = await mergeDriverGuards(dir);
+  return guards && exec(dir, [...guards, 'merge-tree', ...args], { timeout: 30_000 });
 }
 
 // The files `merge-tree --name-only` says conflict (after the tree's line, until the empty line).
@@ -902,7 +917,7 @@ async function mergeCheck(s) {
     return o;
   }
   // Commits only: what isn't committed yet is committed first, then this runs again.
-  const r = await exec(s.top, [...(await mergeDriverGuards(s.top)), 'merge-tree', '--write-tree', '--name-only', '--no-messages', s.baseRev, s.branch], { timeout: 30_000 });
+  const r = await mergeTree(s.top, ['--write-tree', '--name-only', '--no-messages', s.baseRev, s.branch]);
   if (!r) o.problem = t('gitNative.git.didntStart');
   else if (r.status === 1) o.conflicts = conflictFiles(r);
   else if (r.status !== 0) o.problem = said(r);
@@ -933,7 +948,7 @@ async function prMergePage(s) {
   const gh = ghPath();
   if (!s.remote || !gh || !s.pr) return o;
   const repo = `${s.remote.owner}/${s.remote.repo}`;
-  const r = await run(gh, ['repo', 'view', repo, '--json', 'mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed'], { cwd: s.top, env: await ghEnvIn(s.top, s.remote.host), timeout: 20_000 });
+  const r = await ghIn(gh, s.top, s.remote.host, ['repo', 'view', repo, '--json', 'mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed'], { timeout: 20_000 });
   if (r && r.status === 0) {
     try {
       const obj = JSON.parse(r.out.toString('utf8'));
@@ -943,7 +958,7 @@ async function prMergePage(s) {
     } catch {}
   }
   if (s.pr.mergeable === 'CONFLICTING' && s.pr.base) {
-    const mt = await exec(s.top, [...(await mergeDriverGuards(s.top)), 'merge-tree', '--write-tree', '--name-only', '--no-messages', `${s.remote.name}/${s.pr.base}`, s.branch], { timeout: 30_000 });
+    const mt = await mergeTree(s.top, ['--write-tree', '--name-only', '--no-messages', `${s.remote.name}/${s.pr.base}`, s.branch]);
     if (mt && mt.status === 1) o.conflicts = conflictFiles(mt);
   }
   return o;
@@ -1039,8 +1054,8 @@ async function createPR(top, title0, body, into0, step = () => {}) {
   if (s.ghSignedIn && gh) {
     // Windows line ends from the page's text box are plain ones for GitHub.
     const data = Buffer.from(String(body || '').replace(/\r\n/g, '\n'), 'utf8');
-    const r = await run(gh, ['pr', 'create', '--repo', repo, '--base', into, '--head', headRef, '--title', title, '--body-file', '-'],
-      { cwd: s.top, env: await ghEnvIn(s.top, remote.host), timeout: 60_000, input: data });
+    const r = await ghIn(gh, s.top, remote.host, ['pr', 'create', '--repo', repo, '--base', into, '--head', headRef, '--title', title, '--body-file', '-'],
+      { timeout: 60_000, input: data });
     const out = r ? `${r.out.toString('utf8')}\n${r.err.toString('utf8')}` : '';
     const url = out.split(/[\s]+/).filter((w) => w.startsWith('https://') && w.includes('/pull/')).pop();
     if (url && r && (r.status === 0 || out.includes('already exists'))) return { ok: true, url, number: Number(url.split('/').pop()) || 0, pushed: true };
@@ -1099,7 +1114,7 @@ async function mergeLocal(top, message, step = () => {}) {
     const anc = await exec(s.top, ['merge-base', '--is-ancestor', baseSha, branchSha]);
     let target = branchSha;
     if (!anc || anc.status !== 0) {
-      const mt = await exec(s.top, [...(await mergeDriverGuards(s.top)), 'merge-tree', '--write-tree', '--no-messages', baseSha, branchSha], { timeout: 30_000 });
+      const mt = await mergeTree(s.top, ['--write-tree', '--no-messages', baseSha, branchSha]);
       if (!mt || mt.status !== 0) return failure(t('gitship.err.baseMoved.title', { base: s.base }), t('gitship.err.nothingChanged'), { committed });
       const tree = text(mt.out.toString('utf8').split('\n')[0]);
       const c = await exec(s.top, ['commit-tree', tree, '-p', baseSha, '-p', branchSha, '-m', `Merge branch '${branch}' into ${s.base}`], { timeout: 30_000, locks: true });
@@ -1133,7 +1148,7 @@ async function mergePR(top, number, sha, method) {
   const flag = method === 'squash' ? '--squash' : method === 'rebase' ? '--rebase' : '--merge';
   const args = ['pr', 'merge', String(Math.trunc(Number(number) || 0)), '--repo', repo, flag];
   if (sha) args.push('--match-head-commit', sha);
-  const r = await run(gh, args, { cwd: s.top, env: await ghEnvIn(s.top, s.remote.host), timeout: 60_000 });
+  const r = await ghIn(gh, s.top, s.remote.host, args, { timeout: 60_000 });
   const out = r ? `${r.out.toString('utf8')}\n${r.err.toString('utf8')}` : '';
   if (!r || r.status !== 0) {
     if (/head branch was modified|match-head-commit/i.test(out)) return failure(t('gitship.err.changedSince.title', { branch: s.branch }), t('gitship.err.lookAgainMerge'), { git: said(r), kind: 'gh' });

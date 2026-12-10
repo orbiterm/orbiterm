@@ -72,6 +72,8 @@ function childEnvironment(extraPath, accountDir) {
     }
     if (/^(CLAUDECODE|CLAUDE_CODE_|WT_|CODEX_)/i.test(k)) continue;
     if (/^(CLAUDE_PID|TERM_SESSION_ID|TERM_PROGRAM_VERSION|NO_COLOR|LC_ALL|LC_CTYPE|GIT_PAGER|GH_PAGER)$/i.test(k)) continue;
+    // The app's own program lookup (main.js), not the user's: their shells find programs the way they always did.
+    if (/^ORBITERM_SET_NO_CWD_LOOKUP$/i.test(k) || (/^NoDefaultCurrentDirectoryInExePath$/i.test(k) && process.env.ORBITERM_SET_NO_CWD_LOOKUP)) continue;
     env[k] = v;
   }
   // The app's rtk (savers.js), last, so one of the user's own comes first. Windows spells the variable "Path" and

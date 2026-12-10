@@ -1153,7 +1153,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// A new chat in `cwd` with the AI the new-worktree sheet picked: Claude, Codex, Antigravity, Cursor, or none (a plain terminal).
-    /// Each starts in the folder the same way (`cd`, then its command), as a chat opened from the list does.
+    /// Each starts in the folder the same way (the shell starts there, then its command), as a chat opened from the list does.
     func newChat(in cwd: String, ai: String, account: String? = nil) {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDir), isDir.boolValue else {

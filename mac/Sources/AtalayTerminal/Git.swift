@@ -112,8 +112,8 @@ enum Git {
     private static var roots: [String: (root: String?, at: Double)] = [:]
     /// The page asks every few seconds; the repos are looked at again after two.
     private static var cache: (at: Double, repos: [[String: Any]]) = (0, [])
-    /// Folder -> the settings its reads run with (readGuards), asked again after ten seconds.
-    private static var guards: [String: (args: [String], at: Double)] = [:]
+    /// Folder -> the settings its reads run with (readGuards; nil: none run), asked again after ten seconds.
+    private static var guards: [String: (args: [String]?, at: Double)] = [:]
 
     /// The repos Source Control last listed: the ones its Open File may open a file in (FileEditor.swift).
     static func listedRoots() -> [String] {
@@ -187,21 +187,20 @@ enum Git {
     /// repo's own config gets an empty clean, smudge and process, so its files are compared as they are; the user's
     /// global and system drivers (Git LFS) stay, as do changes (stage, commit), which the user asked for. Reads show no
     /// signatures either (gpg.program is the repo's to name), and a diff or blame is shown without textconv
-    /// (--no-textconv: a diff driver's textconv is a command too).
-    static func readGuards(_ dir: String) -> [String] {
+    /// (--no-textconv: a diff driver's textconv is a command too). Nil when a driver can't be switched off (overrides):
+    /// no read runs in that repo.
+    static func readGuards(_ dir: String) -> [String]? {
         let now = nowMs()
         lock.lock()
         let hit = guards[dir]
         lock.unlock()
         if let hit, now - hit.at < 10_000 { return hit.args }
-        var args = ["-c", "log.showSignature=false"]
+        var found: [String]? = []
         if let r = exec(dir, ["config", "--show-scope", "--includes", "--name-only", "--get-regexp", "^filter\\..+\\.(clean|smudge|process)$"],
                         timeout: 6, locks: false), r.status == 0 {
-            for line in String(decoding: r.out, as: UTF8.self).split(separator: "\n") {
-                let f = line.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\t", maxSplits: 1).map(String.init)
-                if f.count == 2, f[0] == "local" || f[0] == "worktree" { args += ["-c", f[1] + "="] }
-            }
+            found = overrides(r.out, value: "")
         }
+        let args = found.map { ["-c", "log.showSignature=false"] + $0 }
         lock.lock()
         if guards.count > 500 { guards.removeAll() }
         guards[dir] = (args, now)
@@ -209,9 +208,24 @@ enum Git {
         return args
     }
 
+    /// The `-c` settings that give `value` to each key of the repo's own config (local, worktree) in what `git config
+    /// --show-scope --name-only --get-regexp` printed (`out`). Nil when a key's name holds "=": git splits a `-c` at its
+    /// first "=", so that key would keep its own value.
+    static func overrides(_ out: Data, value: String) -> [String]? {
+        var args: [String] = []
+        for line in String(decoding: out, as: UTF8.self).split(separator: "\n") {
+            let f = line.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\t", maxSplits: 1).map(String.init)
+            guard f.count == 2, f[0] == "local" || f[0] == "worktree" else { continue }
+            if f[1].contains("=") { return nil }
+            args += ["-c", f[1] + "=" + value]
+        }
+        return args
+    }
+
     /// What git printed, or nil when it failed (or printed more than `max`).
     static func read(_ dir: String, _ args: [String], max: Int = 8 << 20, ceiling: String? = nil) -> String? {
-        guard let r = exec(dir, readGuards(dir) + args, timeout: 6, locks: false, ceiling: ceiling), r.status == 0, r.out.count <= max else { return nil }
+        guard let guards = readGuards(dir),
+              let r = exec(dir, guards + args, timeout: 6, locks: false, ceiling: ceiling), r.status == 0, r.out.count <= max else { return nil }
         return String(decoding: r.out, as: UTF8.self)
     }
 
@@ -446,7 +460,9 @@ enum Git {
             return ["abs": abs, "note": out == nil ? L("gitNative.note.noDiff") : L("gitNative.note.deleted")]
         }
         if size > 2 << 20 { return ["abs": abs, "note": L("gitNative.note.tooLarge")] }
-        guard let data = FileManager.default.contents(atPath: abs) else { return ["abs": abs, "note": L("gitNative.note.noDiff")] }
+        // Only a file in the repo as the disk has it (realpath): a link, or a linked folder on the way, may lead out of it.
+        guard Worktrees.real(abs).hasPrefix(Worktrees.real(root) + "/"),
+              let data = FileManager.default.contents(atPath: abs) else { return ["abs": abs, "note": L("gitNative.note.noDiff")] }
         if data.contains(0) { return ["abs": abs, "note": L("gitNative.note.binary")] }
         var lines = String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
         if lines.last == "" { lines.removeLast() }
@@ -667,14 +683,15 @@ extension Git {
         var st = stat()
         let includeFile = lstat(top + "/.worktreeinclude", &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG
         let patterns = includeFile ? ["--exclude-from=.worktreeinclude"] : ["--exclude=.env*"]
-        guard let listed = exec(top, readGuards(top) + ["ls-files", "--others", "--ignored", "--directory", "-z"] + patterns, timeout: 20, locks: false),
+        guard let guards = readGuards(top),
+              let listed = exec(top, guards + ["ls-files", "--others", "--ignored", "--directory", "-z"] + patterns, timeout: 20, locks: false),
               listed.status == 0, listed.out.count <= 8 << 20 else { return ([], includeFile) }
         let found = String(decoding: listed.out, as: UTF8.self).components(separatedBy: "\0").filter { !$0.isEmpty }
         if found.isEmpty { return ([], includeFile) }
         var input = Data()
         for f in found { input.append(contentsOf: Array(f.utf8) + [0]) }
         // Exit 1 is "none of them is ignored".
-        guard let kept = exec(top, readGuards(top) + ["check-ignore", "--stdin", "-z"], timeout: 20, locks: false, input: input),
+        guard let kept = exec(top, guards + ["check-ignore", "--stdin", "-z"], timeout: 20, locks: false, input: input),
               kept.status == 0 else { return ([], includeFile) }
         let ignored = Set(String(decoding: kept.out, as: UTF8.self).components(separatedBy: "\0").filter { !$0.isEmpty })
         // Only plain files and directories (a link isn't copied, so it isn't offered).

@@ -1,4 +1,8 @@
 'use strict';
+// A program started by name is looked up on the PATH, never in the current folder first (here and in what this starts).
+// The user's terminals keep their own setting (terminals.js childEnvironment).
+if (process.env.NoDefaultCurrentDirectoryInExePath === undefined) process.env.ORBITERM_SET_NO_CWD_LOOKUP = '1';
+process.env.NoDefaultCurrentDirectoryInExePath = '1';
 // Orbiterm for Windows: the Mac app's dashboard (app/Resources/web, unchanged) in Electron. This file is the
 // Mac app's MainWindowController and AppDelegate: the windows, the line between the pages and the parts that feed them
 // (engine.js, cloud.js, git.js, themes.js, terminals.js), the keys and the updates.

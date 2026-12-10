@@ -28,6 +28,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { t } = require('./i18n');
+const { isUnc } = require('./files');
 
 const WIN = process.platform === 'win32';
 const PARALLEL = Math.max(1, typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length);
@@ -165,24 +166,31 @@ const guards = new Map();
 // repo's own config gets an empty clean, smudge and process, so its files are compared as they are; the user's
 // global and system drivers (Git LFS) stay, as do changes (stage, commit), which the user asked for. Reads show no
 // signatures either (gpg.program is the repo's to name), and a diff or blame is shown without textconv (--no-textconv:
-// a diff driver's textconv is a command too).
+// a diff driver's textconv is a command too). Git reads a `-c` key up to its first "=", so a driver whose name holds
+// one can't be emptied that way: such a folder gets null, and no reads at all.
 async function readGuards(dir) {
   const hit = guards.get(dir);
   if (hit && Date.now() - hit.at < 10_000) return hit.args;
-  const args = ['-c', 'log.showSignature=false'];
+  let args = ['-c', 'log.showSignature=false'];
   const r = await exec(dir, ['config', '--show-scope', '--includes', '--name-only', '--get-regexp', '^filter\\..+\\.(clean|smudge|process)$'], { timeout: 6000, locks: false });
   for (const line of r && r.status === 0 ? r.out.toString('utf8').split('\n') : []) {
     const [scope, key] = line.trim().split('\t');
-    if (key && (scope === 'local' || scope === 'worktree')) args.push('-c', `${key}=`);
+    if (!key || (scope !== 'local' && scope !== 'worktree')) continue;
+    if (key.includes('=')) {
+      args = null;
+      break;
+    }
+    args.push('-c', `${key}=`);
   }
   if (guards.size > 500) guards.clear();
   guards.set(dir, { args, at: Date.now() });
   return args;
 }
 
-// What git printed, or null when it failed (or printed more than `max`).
+// What git printed, or null when it failed (or printed more than `max`, or the folder's reads can't be guarded).
 async function read(dir, args, max = 8 << 20) {
-  const r = await exec(dir, [...(await readGuards(dir)), ...args], { timeout: 6000, locks: false, max });
+  const guarded = await readGuards(dir);
+  const r = guarded && (await exec(dir, [...guarded, ...args], { timeout: 6000, locks: false, max }));
   return r && r.status === 0 ? r.out.toString('utf8') : null;
 }
 
@@ -276,13 +284,14 @@ async function mapLimit(items, limit, fn) {
 // Folder -> the repo it's in, asked again after a minute.
 const roots = new Map();
 
-// The repo a folder is in (as git writes it: forward slashes, and on Windows the drive and the case on disk).
+// The repo a folder is in (as git writes it: forward slashes, and on Windows the drive and the case on disk). None for a
+// folder on another PC (\\host\share): never looked at.
 function repoRoot(dir) {
   const now = Date.now();
   const hit = roots.get(dir);
   if (hit && now - hit.at < 60000) return hit.root;
   const root = (async () => {
-    const st = await fsp.stat(dir).catch(() => null);
+    const st = isUnc(dir) ? null : await fsp.stat(dir).catch(() => null);
     if (!st || !st.isDirectory()) return null;
     const out = await read(dir, ['rev-parse', '--show-toplevel']);
     const r = out == null ? '' : out.trim();
@@ -304,11 +313,19 @@ function numstat(out) {
   return m;
 }
 
-// A new file's lines: null unless it's a regular file under 1 MB.
-async function newLines(abs) {
+// Whether `abs`, as the file it really is (links and junctions followed), is inside the repo at `root`: a link in the
+// repo to a file outside it isn't read. Windows' names don't care about case.
+async function inRepo(root, abs) {
+  const [file, top] = await Promise.all([fsp.realpath(abs).catch(() => null), fsp.realpath(root).catch(() => null)]);
+  const fold = (s) => (WIN ? s.toLowerCase() : s);
+  return !!file && !!top && fold(file).startsWith(fold(top.endsWith(path.sep) ? top : top + path.sep));
+}
+
+// A new file's lines: null unless it's a regular file under 1 MB, inside the repo.
+async function newLines(root, abs) {
   try {
     const st = await fsp.lstat(abs);
-    if (!st.isFile() || st.size >= 1 << 20) return null;
+    if (!st.isFile() || st.size >= 1 << 20 || !(await inRepo(root, abs))) return null;
     const data = await fsp.readFile(abs);
     let n = 0;
     for (let i = data.indexOf(10); i !== -1; i = data.indexOf(10, i + 1)) n++;
@@ -343,7 +360,7 @@ async function state(root, members, editorsOf) {
     const editors = (editorsOf.size && editorsOf.get(fileKey(abs))) || [];
     if (x === '?') {
       // A new file: all its lines are added.
-      files.push({ path: file, status: 'U', staged: false, add: await newLines(abs), del: 0, editors });
+      files.push({ path: file, status: 'U', staged: false, add: await newLines(root, abs), del: 0, editors });
       continue;
     }
     for (const [code, staged, n] of [[x, true, index.get(file)], [y, false, work.get(file)]]) {
@@ -436,6 +453,7 @@ async function diff(root, file, staged, commit) {
   // Untracked: the whole file is new.
   const st = await fsp.lstat(abs).catch(() => null);
   if (!st) return { abs, note: out == null ? 'no diff' : 'deleted' };
+  if (!(await inRepo(root, abs))) return { abs, note: t('gitNative.note.noDiff') };
   // A link is shown as what it points to, so that's what has to be small enough.
   const target = st.isSymbolicLink() ? await fsp.stat(abs).catch(() => null) : st;
   if (!target) return { abs, note: t('gitNative.note.noDiff') };

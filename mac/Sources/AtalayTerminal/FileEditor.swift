@@ -82,6 +82,8 @@ final class FilesBridge: NSObject, WKScriptMessageHandlerWithReply {
             for p in body["paths"] as? [String] ?? [] where allowed.contains(p) { out[p] = Self.mtime(p) ?? NSNull() }
             return out
         case "image":
+            let from = (body["from"] as? String).map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+            guard Self.showable(path, from: from, allowed: allowed) else { return ["error": "no picture"] }
             return Self.image(at: path).map { ["url": $0] } ?? ["error": "no picture"]
         case "external":
             if mine, userActed(within: 1, press: true) { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
@@ -256,6 +258,14 @@ final class FilesBridge: NSObject, WKScriptMessageHandlerWithReply {
         defer { try? handle.close() }
         try handle.write(contentsOf: data)
         try handle.truncate(atOffset: UInt64(data.count))
+    }
+
+    /// Whether the page may see the picture at `path`: a file it may read (`allowed`), or one beside a Markdown file it may
+    /// read (`from`), where a link in that file's preview could open a file too (linkable).
+    nonisolated static func showable(_ path: String, from: String?, allowed: Set<String>) -> Bool {
+        if allowed.contains(path) { return true }
+        guard let from else { return false }
+        return allowed.contains(from) && isMarkdown(from) && linkable(path, from: from)
     }
 
     /// A picture a Markdown file shows, as a data: address (the page reads no file outside the app's own).

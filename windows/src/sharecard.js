@@ -5,6 +5,7 @@
 // image can't be exported). The dashboard's page only (main.js checks the sender).
 const fs = require('fs');
 const path = require('path');
+const { isUnc } = require('./files');
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 const IMAGE_CAP = 3_000_000;
@@ -94,9 +95,9 @@ function createShareCard({ net, clipboard, ClipboardItem, nativeImage, shell, do
     return { ok: false };
   }
 
-  /** Shows a file the card was saved as, in Explorer: only an existing file inside Downloads. */
+  /** Shows a file the card was saved as, in Explorer: only an existing file inside Downloads, never one on another PC. */
   function reveal(file) {
-    if (typeof file !== 'string' || !file) return false;
+    if (typeof file !== 'string' || !file || isUnc(file)) return false;
     try {
       const dir = fs.realpathSync.native(downloadsDir());
       const real = fs.realpathSync.native(path.resolve(file));

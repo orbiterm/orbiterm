@@ -612,7 +612,7 @@ window.FileEditor = (() => {
       img.removeAttribute('src');
       const rel = decodeURI(src.replace(/^file:\/\//i, ''));
       const path = WIN ? (absolute(rel) ? fromLink(rel) : resolve(folder(t.path), rel)) : src.startsWith('/') ? decodeURI(src) : resolve(folder(t.path), rel);
-      files('image', { path }).then((r) => r.url && (img.src = r.url));
+      files('image', { path, from: t.path }).then((r) => r.url && (img.src = r.url));
     }
     for (const code of previewEl.querySelectorAll('pre > code')) {
       const lang = (/language-([\w#+.-]+)/.exec(code.className) || [])[1];

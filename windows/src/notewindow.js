@@ -19,6 +19,25 @@ const FLUSH = 'return window.Notes && Notes.flush ? await Notes.flush() : true';
 const AI_KEY = 'notesAI';
 const AI_MODES = ['off', 'read', 'write'];
 
+// What a note window's page may ask the API for (the Mac's NoteWindow.mayCall): the friends (to pick who to share with), the
+// shared notes, and the sign-in a shared note asks for (reading the account; starting GitHub; sending and checking an
+// e-mailed code), nothing else of v1/account or v1/auth. cloud.js's allow-list is checked on top of this. The path is
+// checked as the API will read it: no encoded dot, slash or backslash, no backslash, no empty segment, nothing that
+// doesn't decode, and a URL parser (which walks "." and ".." segments) must leave it as it is.
+function mayCall(p, method) {
+  if (/[#;\\]|%(2e|2f|5c)/i.test(p) || p.includes('..')) return false;
+  const route = p.split('?')[0];
+  try {
+    decodeURIComponent(route);
+    if (new URL(p, 'https://api.invalid/').pathname !== `/${route}` || route.split('/').includes('')) return false;
+  } catch {
+    return false;
+  }
+  if (p === 'v1/account') return method === 'GET';
+  if (p.startsWith('v1/auth')) return method === 'POST' && ['v1/auth/github', 'v1/auth/email', 'v1/auth/email/verify'].includes(p);
+  return p === 'v1/social' || p === 'v1/notes' || p.startsWith('v1/notes/');
+}
+
 function createNoteWindows({ BrowserWindow, screen, dialog, WEB, settings, webPrefs, bootFor, checkPages, ownerView, getDash, pin, pinSoon, uiScale, streamerOn, quitting, bg, opacity, editMenu, notesSync, social, openSignIn }) {
   const open = new Map(); // note id -> its window's record
   let restored = false;
@@ -571,16 +590,6 @@ function createNoteWindows({ BrowserWindow, screen, dialog, WEB, settings, webPr
     } catch {}
   }
 
-  // What a note window's page may ask the API for (the Mac's NoteWindow.mayCall): the friends (to pick who to share with), the
-  // shared notes, and the sign-in a shared note asks for (reading the account; starting GitHub; sending and checking an
-  // e-mailed code), nothing else of v1/account or v1/auth. cloud.js's allow-list is checked on top of this.
-  function mayCall(p, method) {
-    if (/[#;]/.test(p) || p.includes('..')) return false;
-    if (p === 'v1/account') return method === 'GET';
-    if (p.startsWith('v1/auth')) return method === 'POST' && ['v1/auth/github', 'v1/auth/email', 'v1/auth/email/verify'].includes(p);
-    return p === 'v1/social' || p === 'v1/notes' || p.startsWith('v1/notes/');
-  }
-
   // The note, from the dashboard's page: `{ json }`, `{ gone }` (deleted: the window closes) or `{ wait }` (loading).
   async function load(n) {
     const js = 'const N = window.Notes; if (!N || !N.windowNote) return { wait: true }; const json = await N.windowNote(id); return json ? { json } : { gone: true };';
@@ -626,4 +635,4 @@ function createNoteWindows({ BrowserWindow, screen, dialog, WEB, settings, webPr
   };
 }
 
-module.exports = { createNoteWindows };
+module.exports = { createNoteWindows, mayCall };

@@ -8,9 +8,11 @@ const fsp = fs.promises;
 const path = require('path');
 const os = require('os');
 const { execFile } = require('child_process');
+const { isUnc } = require('./files');
 
 const HOME = os.homedir();
-const expand = (p) => (p === '~' ? HOME : /^~[\\/]/.test(p) ? path.join(HOME, p.slice(2)) : p);
+// A network path (\\host\share) is never looked at: '' (no folder).
+const expand = (p) => (isUnc(p) ? '' : p === '~' ? HOME : /^~[\\/]/.test(p) ? path.join(HOME, p.slice(2)) : p);
 const tildify = (p) => (p && p.toLowerCase().startsWith(HOME.toLowerCase()) ? '~' + p.slice(HOME.length) : p || '');
 const encodeCwd = (cwd) => String(cwd || '').replace(/[^A-Za-z0-9]/g, '-');
 
@@ -46,11 +48,12 @@ async function findFolder(parent, ino, dev) {
 
 // Windows hides its own folders with an attribute (AppData, ProgramData, the old profile's links like "Documents and
 // Settings") where a Mac starts their names with a dot; Node can't read it, `dir /a:h` can. Lower-case names, for a
-// case-blind file system. Run in the folder itself, so no path goes through cmd's parsing.
+// case-blind file system. Run in the folder itself, so no path goes through cmd's parsing; cmd.exe by its full path, so a
+// cmd.exe in that folder is never the one started.
 function hiddenNames(dir) {
   if (process.platform !== 'win32') return Promise.resolve(new Set());
   return new Promise((resolve) => {
-    execFile('cmd.exe', ['/d', '/u', '/c', 'dir /a:h /b'], { cwd: dir, encoding: 'utf16le', windowsHide: true, timeout: 3000 }, (err, out) =>
+    execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe'), ['/d', '/u', '/c', 'dir /a:h /b'], { cwd: dir, encoding: 'utf16le', windowsHide: true, timeout: 3000 }, (err, out) =>
       resolve(new Set(String(out || '').split(/\r?\n/).map((s) => s.trim().toLowerCase()).filter(Boolean))),
     );
   });
@@ -103,6 +106,8 @@ async function readTree(cwd) {
     if (!m) return null;
     // Git writes it with "/" on Windows too, and relative to the folder for `git worktree add --relative-paths`.
     const gitdir = path.resolve(dir, m[1].trim());
+    // One on another PC (\\host\share) isn't followed.
+    if (isUnc(m[1].trim()) || isUnc(gitdir)) return null;
     const branch = await headBranch(gitdir);
     // A submodule's: a repo of its own.
     if (isSubmoduleGitdir(gitdir)) return { top: dir, branch, linked: false };
@@ -118,6 +123,8 @@ const trees = new Map();
 // The folder's tree, or undefined when the disk didn't answer within 1.5 s (a drive that's gone, a sleeping disk): the
 // picker isn't kept waiting, and the answer is kept once it comes, for the next time it asks.
 async function treeOf(cwd) {
+  // A folder on another PC (a chat's, \\host\share) is never looked at.
+  if (isUnc(cwd)) return null;
   const key = cwd.toLowerCase();
   const hit = trees.get(key);
   if (hit && Date.now() - hit.at < 30_000) return hit.info;
@@ -241,10 +248,11 @@ function createOverlay({ dataDir, claudeDir, live, accounts }) {
         next.push(null);
         continue;
       }
-      const dir = path.resolve(expand(String(it.dir)));
-      const id = await folderId(dir);
-      // A slot whose folder is missing goes back as it was saved, its identity kept to find the folder again: only a
-      // folder being set must be one.
+      const asked = expand(String(it.dir));
+      const dir = path.resolve(asked || String(it.dir));
+      const id = asked ? await folderId(dir) : null;
+      // A slot whose folder is missing (or on another PC, never looked at) goes back as it was saved, its identity kept to
+      // find the folder again: only a folder being set must be one.
       const kept = id ? null : before.find((x) => x && same(x.dir, dir));
       if (!id && !kept) throw new Error(`not a folder: ${it.dir}`);
       next.push(kept || { name: String(it.name || path.basename(dir) || dir).slice(0, 40), dir, ...(id.ino !== '0' ? id : {}) });
@@ -256,7 +264,9 @@ function createOverlay({ dataDir, claudeDir, live, accounts }) {
   // The folder a click on the Ring or around the picker opens: the path the page has, or, for a slot whose folder was
   // renamed since the page read it, where the slot follows it now (its file updated). '' when it can't be found.
   async function locate(raw) {
-    const dir = path.resolve(expand(String(raw || '')));
+    const asked = expand(String(raw || ''));
+    if (!asked) return '';
+    const dir = path.resolve(asked);
     if (await folderId(dir)) return dir;
     for (const s of Object.values(SETS)) {
       const slot = await serial(s, async () => {
@@ -269,9 +279,10 @@ function createOverlay({ dataDir, claudeDir, live, accounts }) {
   }
 
   // A folder's subfolders, with whether each is a git repo and whether Claude ran there. One that isn't on this PC (the
-  // picker starts in ~/Documents/Repos, the Mac author's folder) opens at the nearest folder above it that is.
+  // picker starts in ~/Documents/Repos, the Mac author's folder) opens at the nearest folder above it that is; a network
+  // path, at home.
   async function listDir(raw) {
-    let dir = path.resolve(expand(raw || '~'));
+    let dir = path.resolve(expand(raw || '~') || HOME);
     while (!(await isDir(dir)) && path.dirname(dir) !== dir) dir = path.dirname(dir);
     const root = path.parse(dir).root === dir;
     let ents;

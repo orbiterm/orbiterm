@@ -122,16 +122,17 @@ final class RadarView: NSObject, WKScriptMessageHandler, WKNavigationDelegate, W
         webView.lockInspector()
         super.init()
         ThemeStore.shared.attach(webView, zooms: true)
+        // Every bridge here hears the dashboard itself only (MainFrameOnly, and the check in userContentController below).
         ucc.add(WeakMessageHandler(self), name: "radar")
-        ucc.addScriptMessageHandler(CloudBridge(), contentWorld: .page, name: "cloud")
-        ucc.addScriptMessageHandler(McpPageBridge(), contentWorld: .page, name: "mcp")
-        ucc.addScriptMessageHandler(ThemeBridge(), contentWorld: .page, name: "theme")
-        ucc.addScriptMessageHandler(KeysBridge(), contentWorld: .page, name: "keys")
-        ucc.addScriptMessageHandler(SaversBridge(), contentWorld: .page, name: "savers")
-        ucc.addScriptMessageHandler(NotesBridge(), contentWorld: .page, name: "notes")
-        ucc.addScriptMessageHandler(NotesAIBridge(), contentWorld: .page, name: "notesai")
-        ucc.addScriptMessageHandler(AttackBridge(), contentWorld: .page, name: "attack")
-        ucc.addScriptMessageHandler(ClaudeAccountsBridge(), contentWorld: .page, name: "claudeAccounts")
+        ucc.addScriptMessageHandler(MainFrameOnly(CloudBridge()), contentWorld: .page, name: "cloud")
+        ucc.addScriptMessageHandler(MainFrameOnly(McpPageBridge()), contentWorld: .page, name: "mcp")
+        ucc.addScriptMessageHandler(MainFrameOnly(ThemeBridge()), contentWorld: .page, name: "theme")
+        ucc.addScriptMessageHandler(MainFrameOnly(KeysBridge()), contentWorld: .page, name: "keys")
+        ucc.addScriptMessageHandler(MainFrameOnly(SaversBridge()), contentWorld: .page, name: "savers")
+        ucc.addScriptMessageHandler(MainFrameOnly(NotesBridge()), contentWorld: .page, name: "notes")
+        ucc.addScriptMessageHandler(MainFrameOnly(NotesAIBridge()), contentWorld: .page, name: "notesai")
+        ucc.addScriptMessageHandler(MainFrameOnly(AttackBridge()), contentWorld: .page, name: "attack")
+        ucc.addScriptMessageHandler(MainFrameOnly(ClaudeAccountsBridge()), contentWorld: .page, name: "claudeAccounts")
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -166,33 +167,33 @@ final class RadarView: NSObject, WKScriptMessageHandler, WKNavigationDelegate, W
 
     /// The chats list is a panel of this page (web/chats.js): its requests go to Sidebar.swift's ChatsBridge.
     func handleChats(_ bridge: ChatsBridge) {
-        webView.configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "chats")
+        webView.configuration.userContentController.addScriptMessageHandler(MainFrameOnly(bridge), contentWorld: .page, name: "chats")
     }
 
     /// Settings' archived chats (web/cloud.js) go to the chats list (Sidebar.swift).
     func handleArchive(_ bridge: ArchiveBridge) {
-        webView.configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "archive")
+        webView.configuration.userContentController.addScriptMessageHandler(MainFrameOnly(bridge), contentWorld: .page, name: "archive")
     }
 
     /// Settings' deleted chats (web/cloud.js) go to the chats list too (Sidebar.swift's trash).
     func handleTrash(_ bridge: TrashBridge) {
-        webView.configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "trash")
+        webView.configuration.userContentController.addScriptMessageHandler(MainFrameOnly(bridge), contentWorld: .page, name: "trash")
     }
 
     /// Source Control's requests (web/git.js) go to Git.swift.
     func handleGit(_ bridge: GitBridge) {
-        webView.configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "git")
+        webView.configuration.userContentController.addScriptMessageHandler(MainFrameOnly(bridge), contentWorld: .page, name: "git")
     }
 
     /// The spend panel's history (web/app.js) comes from the engine's ledger (Ledger.swift).
     func handleSpend(_ bridge: SpendBridge) {
-        webView.configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "spend")
+        webView.configuration.userContentController.addScriptMessageHandler(MainFrameOnly(bridge), contentWorld: .page, name: "spend")
     }
 
     /// Source Control's files (web/file-editor.js) are read and written by FileEditor.swift.
     func handleFiles(_ bridge: FilesBridge) {
         bridge.web = webView
-        webView.configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "files")
+        webView.configuration.userContentController.addScriptMessageHandler(MainFrameOnly(bridge), contentWorld: .page, name: "files")
     }
 
     /// A file in Source Control's editor, in a tab of its own (or the one it has), at `line`; `cwd`: the folder its path
@@ -239,7 +240,7 @@ final class RadarView: NSObject, WKScriptMessageHandler, WKNavigationDelegate, W
     }
 
     func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
-        if let body = message.body as? [String: Any] { onMessage?(body) }
+        if message.frameInfo.isMainFrame, let body = message.body as? [String: Any] { onMessage?(body) }
     }
 
     /// ⌘R: loads the dashboard page again, from its files (not the cache). Only the page restarts; chats run in their own windows
@@ -386,7 +387,8 @@ final class RadarView: NSObject, WKScriptMessageHandler, WKNavigationDelegate, W
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         if action.request.url?.isFileURL == true {
-            decisionHandler(.allow)
+            // Only the dashboard's own files (Resources/web), in any frame.
+            decisionHandler(PagePolicy.decide(action))
         } else if action.targetFrame?.isMainFrame == false, let url = action.request.url, Self.isOrbitedStory(url) {
             // Orbited's live story (wrapped.js openRemote): a sandboxed frame from our API, never the page itself.
             decisionHandler(.allow)
@@ -403,6 +405,21 @@ final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
     init(_ target: WKScriptMessageHandler) { self.target = target }
     func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
         target?.userContentController(ucc, didReceive: message)
+    }
+}
+
+/// A bridge that answers the dashboard itself only. WebKit gives every frame of the page the same handlers, a frame inside
+/// it from elsewhere (Orbited's story) too: its messages get an error and never reach the bridge.
+final class MainFrameOnly: NSObject, WKScriptMessageHandlerWithReply {
+    private let target: WKScriptMessageHandlerWithReply
+    init(_ target: WKScriptMessageHandlerWithReply) { self.target = target }
+
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        guard MainActor.assumeIsolated({ message.frameInfo.isMainFrame }) else {
+            return MainActor.assumeIsolated { replyHandler(nil, "not the dashboard") }
+        }
+        target.userContentController(ucc, didReceive: message, replyHandler: replyHandler)
     }
 }
 

@@ -22,6 +22,7 @@ const { createCodexHooks, codexSession } = require('./codexhooks');
 const { createCursorHooks } = require('./cursorhooks');
 const { readCursorUsage } = require('./cursorusage');
 const { isCodexLogIn } = require('./chattrash');
+const { isUnc } = require('./files');
 
 const HOME = os.homedir();
 const WIN = process.platform === 'win32';
@@ -1867,11 +1868,11 @@ class RadarEngine {
   }
 
   // For Source Control: the folders today's sessions work in, then the folders of the files they wrote today (Claude
-  // often works in a parent folder and edits the repos under it).
+  // often works in a parent folder and edits the repos under it). None on another PC (\\host\share): never looked at.
   gitSources() {
     const out = new Set();
-    for (const S of this.sessions.values()) if (S.cwd && (S.live || S.lastTs >= this.day0)) out.add(S.cwd);
-    for (const F of this.G.files.values()) if (F.w > 0 && path.isAbsolute(F.p)) out.add(path.dirname(F.p));
+    for (const S of this.sessions.values()) if (S.cwd && !isUnc(S.cwd) && (S.live || S.lastTs >= this.day0)) out.add(S.cwd);
+    for (const F of this.G.files.values()) if (F.w > 0 && path.isAbsolute(F.p) && !isUnc(F.p)) out.add(path.dirname(F.p));
     return [...out];
   }
 
@@ -1891,7 +1892,7 @@ class RadarEngine {
   written() {
     const out = {};
     for (const F of this.G.files.values()) {
-      if (F.w > 0 && path.isAbsolute(F.p)) out[F.p] = [...new Set([...F.editors.values()].map((e) => e.s))];
+      if (F.w > 0 && path.isAbsolute(F.p) && !isUnc(F.p)) out[F.p] = [...new Set([...F.editors.values()].map((e) => e.s))];
     }
     return out;
   }

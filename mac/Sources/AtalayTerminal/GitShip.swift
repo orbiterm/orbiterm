@@ -359,7 +359,8 @@ extension Git {
 
         // One status for the branch, the upstream and every changed file.
         // A status that fails or times out (a huge worktree) is unknown, never "clean": the last known state stays.
-        guard let st = exec(dir, readGuards(dir) + ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], timeout: 30, locks: false),
+        guard let guards = readGuards(dir),
+              let st = exec(dir, guards + ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], timeout: 30, locks: false),
               st.status == 0 else { return strict ? nil : known }
         let raw = String(decoding: st.out, as: UTF8.self).components(separatedBy: "\0")
         var head = "", ab: (a: Int, b: Int)?
@@ -648,15 +649,11 @@ extension Git {
 
     /// `merge-tree` would run the merge drivers the repo's own config names (a repo that came in a zip can name any command): each
     /// is replaced by `false` for the check. Never `true`: that means "resolved", and the check would call a conflict clean. The user's own global drivers stay.
-    static func mergeDriverGuards(_ dir: String) -> [String] {
-        var args: [String] = []
-        if let r = exec(dir, ["config", "--show-scope", "--includes", "--name-only", "--get-regexp", "^merge\\..+\\.driver$"], timeout: 6, locks: false), r.status == 0 {
-            for line in String(decoding: r.out, as: UTF8.self).split(separator: "\n") {
-                let f = line.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\t", maxSplits: 1).map(String.init)
-                if f.count == 2, f[0] == "local" || f[0] == "worktree" { args += ["-c", f[1] + "=false"] }
-            }
-        }
-        return args
+    /// Nil when a driver can't be replaced (overrides): no `merge-tree` runs, and nothing is called clean.
+    static func mergeDriverGuards(_ dir: String) -> [String]? {
+        guard let r = exec(dir, ["config", "--show-scope", "--includes", "--name-only", "--get-regexp", "^merge\\..+\\.driver$"], timeout: 6, locks: false),
+              r.status == 0 else { return [] }
+        return overrides(r.out, value: "false")
     }
 
     /// The conflict check of a local merge: what the merge would conflict on, what's in the way in the base's folder (spec 7.2).
@@ -664,7 +661,8 @@ extension Git {
         var o: [String: Any] = ["conflicts": [String](), "blocked": [String](), "inMiddle": false]
         guard !s.baseRev.isEmpty, !s.detached, s.branch != s.base else { o["problem"] = "nobase"; return o }
         // Commits only: what isn't committed yet is committed first, then this runs again.
-        if let r = exec(s.top, mergeDriverGuards(s.top) + ["merge-tree", "--write-tree", "--name-only", "--no-messages", s.baseRev, s.branch], timeout: 30, locks: false) {
+        if let guards = mergeDriverGuards(s.top),
+           let r = exec(s.top, guards + ["merge-tree", "--write-tree", "--name-only", "--no-messages", s.baseRev, s.branch], timeout: 30, locks: false) {
             if r.status == 1 {
                 var files: [String] = []
                 for line in String(decoding: r.out, as: UTF8.self).components(separatedBy: "\n").dropFirst() {
@@ -715,7 +713,8 @@ extension Git {
         }
         if pr.mergeable == "CONFLICTING", !pr.baseRef.isEmpty {
             // No fetch here (opening a sheet doesn't use the network): the remote-tracking branch as it is.
-            if let r = exec(s.top, mergeDriverGuards(s.top) + ["merge-tree", "--write-tree", "--name-only", "--no-messages", "\(remote.name)/\(pr.baseRef)", s.branch], timeout: 30, locks: false), r.status == 1 {
+            if let guards = mergeDriverGuards(s.top),
+               let r = exec(s.top, guards + ["merge-tree", "--write-tree", "--name-only", "--no-messages", "\(remote.name)/\(pr.baseRef)", s.branch], timeout: 30, locks: false), r.status == 1 {
                 var files: [String] = []
                 for line in String(decoding: r.out, as: UTF8.self).components(separatedBy: "\n").dropFirst() {
                     if line.isEmpty { break }
@@ -874,7 +873,8 @@ extension Git {
             let ancestor = exec(s.top, ["merge-base", "--is-ancestor", baseSha, branchSha], timeout: 10, locks: false)
             var target = branchSha
             if ancestor?.status != 0 {
-                guard let t = exec(s.top, mergeDriverGuards(s.top) + ["merge-tree", "--write-tree", "--no-messages", baseSha, branchSha], timeout: 30, locks: false), t.status == 0 else {
+                guard let guards = mergeDriverGuards(s.top),
+                      let t = exec(s.top, guards + ["merge-tree", "--write-tree", "--no-messages", baseSha, branchSha], timeout: 30, locks: false), t.status == 0 else {
                     return failure(L("gitship.err.baseMoved.title", ["base": s.base]), L("gitship.err.nothingChanged"), committed: committed)
                 }
                 let tree = text(String(decoding: t.out, as: UTF8.self).components(separatedBy: "\n").first)
@@ -964,7 +964,7 @@ extension Git {
         revalidate(&s)
         let base = s.base.isEmpty ? "main" : s.base
         if s.baseRev.isEmpty || s.mergeBase.isEmpty { r.unknown = true; r.text = L("gitship.proof.cantTell", ["base": base]); return r }
-        let guards = readGuards(top)
+        guard let guards = readGuards(top) else { r.unknown = true; r.text = L("gitship.proof.cantTell", ["base": base]); return r }
         func list(_ args: [String]) -> [String]? {
             guard let o = exec(top, guards + args, timeout: 60, locks: false), o.status == 0 else { return nil }
             return String(decoding: o.out, as: UTF8.self).split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
