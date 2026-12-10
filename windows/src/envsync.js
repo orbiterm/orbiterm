@@ -128,6 +128,8 @@ const DANGEROUS = new Set([
   'GIT_SSH_COMMAND', 'GIT_ASKPASS', 'SSH_ASKPASS', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS',
   'BROWSER', 'EDITOR', 'VISUAL', 'PAGER', 'GIT_PAGER', 'GIT_EXTERNAL_DIFF', 'ELECTRON_RUN_AS_NODE', 'NODE_EXTRA_CA_CERTS',
   'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'CURL_CA_BUNDLE', 'REQUESTS_CA_BUNDLE',
+  // Windows' own (the Mac's SHELL and PATH here): the shell Node and most tools start, what counts as a program, PowerShell's modules.
+  'COMSPEC', 'PATHEXT', 'PSMODULEPATH',
 ]);
 const DANGEROUS_PREFIXES = ['NPM_CONFIG_', 'DYLD_', 'LD_', 'GIT_', 'PYTHON', 'PERL', 'RUBY', 'NODE_'];
 
@@ -761,12 +763,21 @@ function createEnvSync() {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const part = path.join(dir, `.${path.basename(file)}.${process.pid}.part`);
       fs.writeFileSync(part, data, { mode: 0o600 });
-      try {
-        fs.renameSync(part, file);
-      } catch {
+      for (let i = 0; ; i++) {
         try {
-          fs.unlinkSync(part);
-        } catch {}
+          fs.renameSync(part, file);
+          break;
+        } catch (err) {
+          // Another program (an antivirus, the indexer) holding the file a moment: tried again, as notesstore.js does.
+          if (i < 4 && err && ['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+            continue;
+          }
+          try {
+            fs.unlinkSync(part);
+          } catch {}
+          break;
+        }
       }
     } catch {
       // the state is rebuilt by the next pull
@@ -945,6 +956,8 @@ function createEnvSync() {
   }
 
   function dismissOffer(id, root) {
+    // A page's call: a share id and a folder, or nothing (no stray state under another key).
+    if (!isUUID(id) || typeof root !== 'string' || !root) return;
     // Through the share's queue: a pass that is writing files holds the state while it does.
     enqueue(id, async () => {
       const st = store.shares[id] ?? (store.shares[id] = emptyState());
@@ -1879,8 +1892,11 @@ function createEnvSync() {
     if (streamer.on) return null;
     const l = linkFor(folder);
     const v = l && remoteOf(l.share.id, sharePath(l, rel), name);
-    if (!v || v.deleted || v.value == null || [...v.value].length < 12) return null;
-    return [...v.value].slice(-4).join('');
+    if (!v || v.deleted || v.value == null) return null;
+    // Characters as the Mac counts them (Swift's Character: a letter and its combining marks are one), not code points.
+    const chars = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(v.value)].map((g) => g.segment);
+    if (chars.length < 12) return null;
+    return chars.slice(-4).join('');
   }
 
   /** Dangerous names a friend set that are held and not in the file yet (so no row shows them): [{ name, by }]. */

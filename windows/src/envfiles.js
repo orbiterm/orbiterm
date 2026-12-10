@@ -316,7 +316,28 @@ function modified(rel, root) {
  * it points at. A read-only or hard-linked file is refused, and so is one the account's permissions don't let it change
  * (denied, told apart from a file another program holds: busy). Resolves to the new mtime.
  */
+// The saves of each file, one at a time: the date check and the replace of one save can't run between those of another (the
+// helper's save is awaited, so an editor's save and a sync's write of the same file could both pass the check, and the later
+// one would win without a word). The Mac's writes all run on its main thread.
+const writing = new Map();
 async function write(text, bom, rel, root, base, native) {
+  const info = check(rel, root);
+  if (!info) throw new EnvError('notAllowed');
+  const key = process.platform === 'win32' ? info.real.toLowerCase() : info.real;
+  const prev = writing.get(key) || Promise.resolve();
+  let release;
+  const mine = new Promise((r) => (release = r));
+  const turn = prev.then(() => mine);
+  writing.set(key, turn);
+  await prev;
+  try {
+    return await writeNow(text, bom, rel, root, base, native);
+  } finally {
+    release();
+    if (writing.get(key) === turn) writing.delete(key);
+  }
+}
+async function writeNow(text, bom, rel, root, base, native) {
   const info = check(rel, root);
   if (!info) throw new EnvError('notAllowed');
   const data = Buffer.concat([bom ? Buffer.from([0xef, 0xbb, 0xbf]) : Buffer.alloc(0), Buffer.from(String(text), 'utf8')]);
