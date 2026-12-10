@@ -183,7 +183,7 @@ final class SpeedReaderModel: ObservableObject {
     /// Gives the reader the keyboard again (a click on a button took it).
     var reclaim: (() -> Void)?
     var isVisible: (() -> Bool)?
-    /// The size shown now (set by the view), what the up and down keys step from while the size is automatic.
+    /// The size shown now (set by the view), what the = and - keys step from while the size is automatic.
     private(set) var shownFont = 60
     func noteFont(_ v: Int) { shownFont = v }
 
@@ -971,7 +971,8 @@ final class SpeedReaderHostingView: NSHostingView<SpeedReaderView> {
         MainActor.assumeIsolated { model.scroll(steps) }
     }
 
-    /// SwiftRead's legacy keys (settings_store.js:128-144), playing or paused; anything else closes the reader.
+    /// SwiftRead's legacy keys (settings_store.js:128-144), playing or paused, with the pace and size keys swapped (Kerem,
+    /// Dec 8, as on Windows): up and down change the pace by 25, = and - the word's size by 5; anything else closes the reader.
     private func handle(_ event: NSEvent) -> Bool {
         guard let model, !closing else { return true }
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
@@ -981,16 +982,16 @@ final class SpeedReaderHostingView: NSHostingView<SpeedReaderView> {
             case 53: model.requestClose()
             case 123: model.back()
             case 124: model.forward()
-            case 126: model.bumpFont(5, from: model.shownFont)
-            case 125: model.bumpFont(-5, from: model.shownFont)
+            case 126: model.bump(25)
+            case 125: model.bump(-25)
             default:
                 switch key {
                 case "q": model.requestClose()
                 case "j": model.back()
                 case "l": model.forward()
                 case ";": model.restart()
-                case "=": model.bump(25)
-                case "-": model.bump(-25)
+                case "=": model.bumpFont(5, from: model.shownFont)
+                case "-": model.bumpFont(-5, from: model.shownFont)
                 case "[": model.bumpChunk(-1)
                 case "]": model.bumpChunk(1)
                 case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9": model.seek(digit: Int(key) ?? 0)
