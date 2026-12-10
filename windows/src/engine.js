@@ -4042,8 +4042,10 @@ class RadarEngine {
       // Antigravity 1.5.26 logs nothing when a turn ends (no doRefreshQuota): the turn its log began is over once its
       // summary went back to IDLE after the message was sent, and the transcript has that message and nothing open after
       // it. An IDLE written before the send (its CLI ignores that one too) or a transcript without the message yet ends
-      // nothing.
-      if (turn && turn.working === true && /_IDLE$/.test(row.status || '') && !open && (O.turnStart || 0) >= turn.since - 2000) {
+      // nothing. A turn it woke up for by itself (`[Sonar]`, a background task done) has no message of the user's: there
+      // the transcript's SYSTEM_MESSAGE the wake-up brings stands for it.
+      const began = turn && turn.wake ? O.wakeAt : O.turnStart;
+      if (turn && turn.working === true && /_IDLE$/.test(row.status || '') && !open && (began || 0) >= turn.since - 2000) {
         const idleAt = parseISO(row.last_modified_time);
         if (idleAt > turn.since) {
           turn = { working: false, since: idleAt, conversation: turn.conversation };
@@ -4206,7 +4208,7 @@ class RadarEngine {
       if ((m = /Sending user message to conversation ([^\s(]+)/.exec(line))) {
         turn = { working: true, since: at, conversation: m[1] };
       } else if (line.includes('[Sonar] Resolved active tags') && turn.working !== true) {
-        turn = { working: true, since: at, conversation: turn.conversation };
+        turn = { working: true, since: at, conversation: turn.conversation, wake: true };
       } else if ((m = /Surfacing tool confirmation: "([^"]*)"(?:.*? at step (\d+))?/.exec(line))) {
         c.pending = { step: m[2] != null ? Number(m[2]) : -1, tool: m[1], since: at };
       } else if ((m = /Surfacing ask_question at step (\d+)/.exec(line))) {
@@ -4244,6 +4246,7 @@ class RadarEngine {
       O.plan = null;
       O.transcriptOpen = false;
       O.userStepIdx = 0;
+      O.wakeAt = 0;
       O.runningBgTasks = new Set();
     }
     O.runningBgTasks = O.runningBgTasks || new Set();
@@ -4279,6 +4282,8 @@ class RadarEngine {
           const m = /task-\d+/.exec(j.content);
           if (m) O.runningBgTasks.delete(m[0]);
           O.transcriptOpen = true;
+          // What a turn it wakes up for by itself begins with (readAntigravity).
+          O.wakeAt = ts;
         } else {
           if (step === 'RUNNING' && typeof j.content === 'string') {
             const m = /task-\d+/.exec(j.content);
