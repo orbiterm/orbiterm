@@ -4137,6 +4137,8 @@ envSync.registerIpc(ipcMain, {
 });
 // openEnv(folder), the Mac's MainWindowController.openEnv: the shared env's windows open a project's env screen through it.
 envview.init({ chats, termCwd, showChat, openChatWindow, send, dialog, tr });
+// The shared env's own windows (hub, share sheet, invite): the empty hub offers the folders worked in last.
+require('./envwindows').init({ recentFolders: (limit) => historyFolders.slice(0, limit) });
 
 // ---------- env changes not saved ----------
 // A terminal whose env view holds changes not saved asks first (Save, Don't Save, Cancel, in its window) before anything

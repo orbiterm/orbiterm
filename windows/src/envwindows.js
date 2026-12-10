@@ -169,8 +169,8 @@ function showHistory(shareId) {
   return showHub({ select: shareId, tab: 'history' });
 }
 
-function showShare({ root, title } = {}) {
-  const folder = str(root, 4096);
+function showShare({ folder: given, root, title } = {}) {
+  const folder = str(root || given, 4096);
   if (!folder) return null;
   // A folder in a share already manages it in the hub (EnvShareWindow.show(manage:)).
   try {
@@ -276,7 +276,7 @@ class ShareSession {
     const E = engine();
     let e;
     try {
-      e = await E.create({ title: path.basename(this.root), remotes: this.remotes, members, root: this.root, files: out });
+      e = await E.create(path.basename(this.root), this.remotes, members, this.root, out);
     } catch {
       e = tr('share.err.failed');
     }

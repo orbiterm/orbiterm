@@ -112,9 +112,21 @@
   // Changes not saved: the dot on the button, and the app told (main.js asks this page before the terminal ends or the
   // app quits, the Mac's confirmEnv).
   let toldDirty = false;
+  // The engine learns what this view holds (its folder, the file open, changes not saved), as the Mac's EnvModel registers
+  // itself: without it a friend's change to a file being edited would not be held back.
+  const EDKEY = `v${Math.random().toString(36).slice(2, 12)}`;
+  let toldEditor = '';
+  function tellEditor() {
+    if (!S || !S.root) return;
+    const sig = `${S.root}\u0001${S.rel || ''}\u0001${S.dirty ? 1 : 0}`;
+    if (sig === toldEditor) return;
+    toldEditor = sig;
+    E('setEditor', EDKEY, S.root, S.rel || null, !!S.dirty);
+  }
   function tellDirty() {
     btn.classList.toggle('dirty', !!(S && S.dirty));
     tipBtn();
+    tellEditor();
     const on = !!(S && S.dirty && !S.locked);
     if (on === toldDirty) return;
     toldDirty = on;
@@ -343,6 +355,8 @@
       subscribed = true;
       try {
         orb.onChange(() => S && changedSoon());
+        // A sync wrote a file: the open one is read again at once (the mtime poll stays as the fallback).
+        if (orb.onWritten) orb.onWritten(() => S && poll());
       } catch {
         subscribed = false;
       }
@@ -369,6 +383,7 @@
     S.root = (r && r.root) || '';
     S.selection = 0;
     // The engine learns the view opened (what a friend changed is seen; the server's copy is looked at again).
+    tellEditor();
     E('viewOpened', S.root);
     // Streamer mode switched while the list was on its way: its names are asked for again.
     if (streamer !== was) shownNames();
@@ -470,6 +485,8 @@
     if (!(await settle())) return;
     const root = S.root;
     S = null;
+    toldEditor = '';
+    E('dropEditor', EDKEY);
     clearTimeout(noticeTimer);
     clearTimeout(keysTimer);
     stopPolling();

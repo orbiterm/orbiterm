@@ -73,16 +73,7 @@ function openEnv(folder) {
 async function openShare(folder) {
   if (!deps || typeof folder !== 'string' || !folder) return;
   const sync = lazy('./envsync');
-  if (sync) {
-    if ((sync.signedIn == null || !sync.accountId) && typeof sync.identify === 'function') await sync.identify().catch(() => {});
-    if (sync.signedIn !== true) {
-      deps.dialog.showMessageBox({ type: 'info', message: deps.tr('env.share.signIn'), buttons: [deps.tr('common.ok')] }).catch(() => {});
-      return;
-    }
-    if (typeof sync.prepare === 'function') sync.prepare(folder);
-  }
-  const windows = lazy('./envwindows');
-  if (windows && typeof windows.showShare === 'function') windows.showShare({ root: folder, title: path.basename(rootOf(folder)) });
+  if (sync && typeof sync.openShare === 'function') await sync.openShare(folder);
 }
 
 module.exports = { init, openEnv, openShare };

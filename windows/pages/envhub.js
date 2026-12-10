@@ -77,9 +77,10 @@
   function statusOf(s) {
     const root = rootOf(s.id);
     if (!root) return ['off', E('hub.status.off')];
-    const conflicts = Number(s.conflicts || (S.snap.conflicts && S.snap.conflicts[s.id]) || 0);
+    const fact = (S.snap.facts && S.snap.facts[s.id]) || {};
+    const conflicts = Number(fact.conflicts || 0);
     if (conflicts) return ['warn', nWord('hub.status.conflicts_' + (conflicts === 1 ? 'one' : 'other'), conflicts).replace('{count}', conflicts)];
-    if (s.failed || (S.snap.errorText && !S.snap.online)) return [S.snap.online === false ? 'bad' : 'warn', S.snap.online === false ? E('hub.status.offline') : E('hub.status.error')];
+    if (fact.error || (S.snap.errorText && !S.snap.online)) return [S.snap.online === false ? 'bad' : 'warn', S.snap.online === false ? E('hub.status.offline') : E('hub.status.error')];
     if (S.snap.online === false) return ['bad', E('hub.status.offline')];
     if (S.snap.syncing) return ['syncing', E('share.syncing')];
     return ['ok', E('hub.status.ok')];
