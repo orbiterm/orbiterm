@@ -1017,7 +1017,7 @@ final class CloudBridge: NSObject, WKScriptMessageHandlerWithReply {
                     replyHandler(nil, "unknown op")
                 }
             // Photos and videos sent with feedback (FeedbackFiles.swift): the dashboard's feedback window only.
-            case "fbkPick", "fbkSend", "fbkDrop":
+            case "fbkPick", "fbkReset", "fbkZone", "fbkSend", "fbkDrop":
                 guard fromDashboard else { return replyHandler(nil, "not this page") }
                 replyHandler(await FeedbackFiles.handle(body), nil)
             case "revealFile":

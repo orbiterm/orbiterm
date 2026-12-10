@@ -23,6 +23,47 @@ final class DashboardWebView: WKWebView {
         }
         super.performTextFinderAction(sender)
     }
+
+    // Files dragged over the dashboard while the feedback window is open go to it (FeedbackFiles: checked as picked, the page
+    // shows its drop overlay from `fbkOver`); any other drag is the page's as always (notes, the profile picture).
+    private var feedbackDrag: [URL]?
+    private var feedbackDropped = false
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        feedbackDrag = FeedbackFiles.dragged(sender)
+        guard let urls = feedbackDrag else { return super.draggingEntered(sender) }
+        FeedbackFiles.over(urls)
+        return FeedbackFiles.addable(urls) > 0 ? .copy : []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let urls = feedbackDrag else { return super.draggingUpdated(sender) }
+        return FeedbackFiles.zone != nil && FeedbackFiles.addable(urls) > 0 ? .copy : []
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        guard feedbackDrag != nil else { return super.draggingExited(sender) }
+        feedbackDrag = nil
+        FeedbackFiles.over(nil)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = feedbackDrag else { return super.prepareForDragOperation(sender) }
+        return FeedbackFiles.zone != nil && FeedbackFiles.addable(urls) > 0
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = feedbackDrag else { return super.performDragOperation(sender) }
+        feedbackDrag = nil
+        feedbackDropped = true
+        FeedbackFiles.dropped(urls)
+        return true
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        guard feedbackDropped else { return super.concludeDragOperation(sender) }
+        feedbackDropped = false
+    }
 }
 
 /// Whether a friend's spaceship (web/attack.js) would really be seen on the orbit map. macOS calls a window visible
@@ -111,6 +152,8 @@ final class RadarView: NSObject, WKScriptMessageHandler, WKNavigationDelegate, W
         config.lockInspector()
         // Orbited's pre-rendered video, played from the downloaded file (OrbitedVideo.swift); set before the web view exists.
         config.setURLSchemeHandler(OrbitedSchemeHandler(), forURLScheme: "orbited")
+        // A file the feedback window holds, for its big view (FeedbackFiles.swift): by ref only, never a path.
+        config.setURLSchemeHandler(FeedbackSchemeHandler(), forURLScheme: "orbiterm-fbk")
         let ucc = WKUserContentController()
         ucc.addUserScript(WKUserScript(source: Self.terminalLook, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // A note opened out of the dashboard goes in an app window of its own (NoteWindow), above the terminals.

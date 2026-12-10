@@ -193,6 +193,8 @@ if (!app.requestSingleInstanceLock({ argv: process.argv.slice(1), cwd: process.c
 protocol.registerSchemesAsPrivileged([
   { scheme: 'viktoria', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
   { scheme: 'orbited', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+  // orbiterm-fbk:// (a photo or video picked for feedback, shown large in the feedback window, with Range: feedbackfiles.js).
+  { scheme: 'orbiterm-fbk', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
 ]);
 // Sounds (the turn-finished chime when sound is on, the notices' pings) play without a click on the page first, as on the Mac.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -691,7 +693,26 @@ const notesSync = createNotesSync({
 });
 // Photos and videos sent with feedback (feedbackfiles.js; the Mac's FeedbackFiles.swift): picked, checked and uploaded here, the
 // dashboard's feedback window only sees what each file is.
-const feedbackFiles = createFeedbackFiles({ cloud, fetch: (url, init) => net.fetch(url, init), dialog, parent: () => dash });
+// What it shows of each file (a small picture, the drop overlay, each upload's progress) goes to the dashboard's page as
+// window.__radar.<fn>(value), as the Mac's radar.push.
+const feedbackFiles = createFeedbackFiles({
+  cloud, request: (o) => net.request(o), dialog, parent: () => dash, nativeImage, clipboard,
+  push: (fn, value) => toDash(`${fn}(${JSON.stringify(value === undefined ? null : value)})`),
+});
+// Pasted pictures (written in the temp folder) go with the app.
+app.on('will-quit', () => feedbackFiles.cleanUp());
+// Files dragged over the dashboard while the feedback window is open (preload.js, the dashboard's page only): their types
+// first, for the overlay and whether they're taken (answered at once, the drag's cursor depends on it), then the paths of
+// the dropped ones, which never reach the page.
+ipcMain.on('atl:fbkDrag', (e, mimes) => {
+  e.returnValue = e.sender === pageOf(dashView) ? feedbackFiles.drag(mimes) : null;
+});
+ipcMain.on('atl:fbkDragEnd', (e) => {
+  if (e.sender === pageOf(dashView)) feedbackFiles.dragEnd();
+});
+ipcMain.on('atl:fbkDropped', (e, paths) => {
+  if (e.sender === pageOf(dashView)) feedbackFiles.dropped(paths);
+});
 // The folder each of the app's terminals is in: the AI's own when one runs there (the engine reads it from its records), else
 // the folder the terminal opened in (Windows doesn't tell another process's current folder, the Mac's Proc.cwd). For the
 // notes' projects (notesprojects.js): the board's "move to project" and the AI tools' project filter.
@@ -1565,6 +1586,8 @@ function createDashboard() {
     // it stays the shell's). While Settings › Shortcuts records new keys, every key goes to it, not the page or the menu.
     v.webContents.on('before-input-event', (e, input) => {
       if (v === dashView && shortcuts.recordInput(input)) return e.preventDefault();
+      // Ctrl+V with files or a picture on the clipboard while the feedback window is open: its attachments (feedbackfiles.js).
+      if (v === dashView && feedbackFiles.pasteKey(input)) return e.preventDefault();
       const chatsKeys = shortcuts.combo('chatsList');
       if (input.type === 'keyDown' && chatsKeys && shortcuts.comboOf(input) === chatsKeys) {
         e.preventDefault();
@@ -6224,6 +6247,7 @@ app.whenReady().then(() => {
   if (PROBE && app.dock) app.dock.hide();
   orbited.attach(session.defaultSession);
   orbited.init();
+  feedbackFiles.attach(session.defaultSession);
   mascotAsset.init(); // the pak from an earlier run is hashed (off the main thread) before she may come up
   // Help › About Orbiterm: the name and the version (a staging build's says so, as the dashboard does).
   app.setAboutPanelOptions({ applicationName: 'Orbiterm', applicationVersion: cloudVersion() });
