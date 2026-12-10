@@ -1,12 +1,14 @@
 'use strict';
 // feedbackfiles.js's checks: the allowed types by extension and first bytes, the size per kind, and the count (4 files, 1 video),
-// then a send against a stand-in API and storage.
+// the same picture refused twice (by its bytes, under any name), then a send against a stand-in API and storage (the PUT
+// through a stand-in for Electron's net.request, as main.js hands it).
 //   node tests/feedbackfiles.selfcheck.js
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const Module = require('module');
+const { EventEmitter } = require('events');
 
 // i18n reads the app's catalogs; a stand-in is enough here.
 const realLoad = Module._load;
@@ -68,8 +70,10 @@ assert.strictEqual(fits(['image', 'image', 'image', 'video'], 'image'), false);
     return p;
   };
   const picks = [write('one.png', png, 2000), write('clip.mp4', mp4, 3000), write('two.mov', mp4, 100), write('fake.jpg', png, 100), write('note.txt', Buffer.from('hi'), 2)];
+  let chosen = picks; // what the stand-in picker answers next
   const calls = [];
   const puts = [];
+  const pushed = [];
   const cloud = {
     appCall: async (method, p, body) => {
       calls.push([method, p, body]);
@@ -77,41 +81,71 @@ assert.strictEqual(fits(['image', 'image', 'image', 'video'], 'image'), false);
       return { id: 'x', done: true };
     },
   };
-  const fetcher = async (url, init) => {
-    puts.push([url, init.headers, init.body.length]);
-    return { status: url.endsWith('/1') ? 500 : 200 };
+  // Electron's net.request as feedbackfiles.js uses it: setHeader, end(body), then 'response' and its 'end'. The second
+  // file's storage refuses it.
+  const request = (opts) => {
+    const req = new EventEmitter();
+    const headers = {};
+    req.setHeader = (k, v) => {
+      headers[k] = v;
+    };
+    req.getUploadProgress = () => ({ active: false });
+    req.abort = () => req.emit('abort');
+    req.end = (data) => {
+      puts.push([opts.url, headers, data.length, opts.method, opts.redirect]);
+      setImmediate(() => {
+        const res = new EventEmitter();
+        res.statusCode = opts.url.endsWith('/1') ? 500 : 200;
+        req.emit('response', res);
+        res.emit('end');
+      });
+    };
+    return req;
   };
-  const ff = createFeedbackFiles({ cloud, fetch: fetcher, dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: picks }) } });
+  const dialog = { showOpenDialog: async () => ({ canceled: false, filePaths: chosen }) };
+  const ff = createFeedbackFiles({ cloud, request, dialog, push: (fn, v) => pushed.push([fn, v]) });
 
   const r = await ff.handle({ type: 'fbkPick', have: [] });
   assert.deepStrictEqual(r.files.map((f) => [f.name, f.kind, f.size]), [['one.png', 'image', 2000], ['clip.mp4', 'video', 3000]]);
   assert.deepStrictEqual(r.errors.map((e) => [e.name, e.error]), [['two.mov', 'too_many_files'], ['fake.jpg', 'bad_type'], ['note.txt', 'bad_type']]);
   assert.ok(r.files.every((f) => !('path' in f) && /^[0-9a-f-]{36}$/.test(f.ref)), 'no path goes to the page');
 
-  // A second pick counts what's already there (a video is in).
-  const again = await ff.handle({ type: 'fbkPick', have: r.files.map((f) => f.ref) });
-  assert.deepStrictEqual(again.files.map((f) => f.name), ['one.png']);
+  // A second pick of the same files counts what's already there: the picture that's in is refused as the same file, the
+  // video as one too many.
+  const have = r.files.map((f) => f.ref);
+  const again = await ff.handle({ type: 'fbkPick', have });
+  assert.deepStrictEqual(again.files, []);
+  assert.deepStrictEqual(again.errors.map((e) => [e.name, e.error]), [['one.png', 'same_file'], ['clip.mp4', 'too_many_files'], ['two.mov', 'too_many_files'], ['fake.jpg', 'bad_type'], ['note.txt', 'bad_type']]);
+  assert.deepStrictEqual(again.errors[0], { error: 'same_file', name: 'one.png', same: have[0], sameName: 'one.png' });
+
+  // The same bytes under another name are the same file too; a different picture goes in.
+  chosen = [write('one 2.png', fs.readFileSync(picks[0]), 2000), write('three.png', Buffer.concat([png, Buffer.from([1])]), 2000)];
+  const renamed = await ff.handle({ type: 'fbkPick', have });
+  assert.deepStrictEqual(renamed.errors, [{ error: 'same_file', name: 'one 2.png', same: have[0], sameName: 'one.png' }]);
+  assert.deepStrictEqual(renamed.files.map((f) => f.name), ['three.png']);
 
   // Unknown refs aren't sent.
   assert.strictEqual((await ff.handle({ type: 'fbkSend', body: 'hi', refs: ['nope'] })).error, 'read');
 
   // A drop forgets the ref.
-  await ff.handle({ type: 'fbkDrop', refs: [again.files[0].ref] });
-  assert.strictEqual((await ff.handle({ type: 'fbkSend', body: 'hi', refs: [again.files[0].ref] })).error, 'read');
+  await ff.handle({ type: 'fbkDrop', refs: [renamed.files[0].ref] });
+  assert.strictEqual((await ff.handle({ type: 'fbkSend', body: 'hi', refs: [renamed.files[0].ref] })).error, 'read');
 
   const sent = await ff.handle({ type: 'fbkSend', body: 'it broke', refs: r.files.map((f) => f.ref) });
   assert.deepStrictEqual(sent, { ok: true, failed: 1 });
   const [first] = calls;
   assert.deepStrictEqual([first[0], first[1], first[2].body], ['POST', 'v1/feedback', 'it broke']);
   assert.deepStrictEqual(first[2].files.map((f) => [f.name, f.size, f.mime, f.sha256.length]), [['one.png', 2000, 'image/png', 64], ['clip.mp4', 3000, 'video/mp4', 64]]);
-  assert.deepStrictEqual(puts.map((p) => [p[0], p[2]]), [['https://storage.example/0', 2000], ['https://storage.example/1', 3000]]);
-  assert.ok(!('Content-Length' in puts[0][1]), "the body's own length is sent");
+  // Straight to the storage: one PUT per file at the address the API signed, no redirect followed, its headers but the length.
+  assert.deepStrictEqual(puts.map((p) => [p[0], p[2], p[3], p[4]]), [['https://storage.example/0', 2000, 'PUT', 'error'], ['https://storage.example/1', 3000, 'PUT', 'error']]);
+  assert.deepStrictEqual(puts[0][1], { 'content-type': 'image/png' }, "the body's own length is sent");
+  assert.deepStrictEqual(pushed.filter(([fn, v]) => fn === 'fbkProgress' && 'done' in v).map(([, v]) => [v.ref, v.done]), [[r.files[0].ref, true], [r.files[1].ref, false]]);
   assert.deepStrictEqual(calls.slice(1).map((c) => c[1]), ['v1/feedback/files/00000000-0000-4000-8000-000000000000/done']);
   // Sent: the refs are gone.
   assert.strictEqual((await ff.handle({ type: 'fbkSend', body: 'x', refs: [r.files[0].ref] })).error, 'read');
 
   // The API's refusal comes back as it is, and the refs stay for another try.
-  const ff2 = createFeedbackFiles({ cloud: { appCall: async () => ({ error: 'too_big', kind: 'video', limit: 50 * MB }) }, fetch: fetcher, dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [picks[1]] }) } });
+  const ff2 = createFeedbackFiles({ cloud: { appCall: async () => ({ error: 'too_big', kind: 'video', limit: 50 * MB }) }, request, dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [picks[1]] }) } });
   const p2 = await ff2.handle({ type: 'fbkPick', have: [] });
   assert.deepStrictEqual(await ff2.handle({ type: 'fbkSend', body: 'x', refs: [p2.files[0].ref] }), { error: 'too_big', kind: 'video', limit: 50 * MB });
   assert.strictEqual((await ff2.handle({ type: 'fbkDrop', refs: [p2.files[0].ref] })).ok, true);
@@ -120,7 +154,7 @@ assert.strictEqual(fits(['image', 'image', 'image', 'video'], 'image'), false);
   fs.mkdirSync(path.join(dir, 'folder.png'));
   const grows = write('grows.png', png, 500);
   const goes = write('goes.jpg', jpg, 500);
-  const ff3 = createFeedbackFiles({ cloud, fetch: fetcher, dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [path.join(dir, 'folder.png'), grows, goes] }) } });
+  const ff3 = createFeedbackFiles({ cloud, request, dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [path.join(dir, 'folder.png'), grows, goes] }) } });
   const p3 = await ff3.handle({ type: 'fbkPick', have: [] });
   assert.deepStrictEqual(p3.errors.map((e) => [e.name, e.error]), [['folder.png', 'read']]);
   assert.deepStrictEqual(p3.files.map((f) => f.name), ['grows.png', 'goes.jpg']);
