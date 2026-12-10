@@ -51,6 +51,13 @@ if (full) {
       ipcRenderer.invoke('envsync:snapshot').catch(() => {});
       return () => ipcRenderer.removeListener('envsync:changed', f);
     },
+    // The shared env's own windows (envwindows.js): an operation by name, and what the main process pushes to them.
+    win: (op, ...args) => ipcRenderer.invoke('envwin:call', op, ...args),
+    onWin: (cb) => {
+      const f = (_e, ...a) => cb(...a);
+      ipcRenderer.on('envwin:push', f);
+      return () => ipcRenderer.removeListener('envwin:push', f);
+    },
     // A sync wrote a file ({ root, path }: the share's root and the file's path below it): an open view of it reads it again.
     onWritten: (cb) => {
       const f = (_e, w) => cb(w);

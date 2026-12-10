@@ -981,8 +981,8 @@ function createEnvSync() {
       auto: i.auto !== false,
       // A first link of a root (the files may be created, names only here stay here); false for one name's "Theirs".
       link: i.link !== false,
-      mine: new Set(Array.isArray(i.mine) ? i.mine : []),
-      danger: new Set(Array.isArray(i.danger) ? i.danger : []),
+      mine: new Set(i.mine && typeof i.mine[Symbol.iterator] === 'function' ? i.mine : []),
+      danger: new Set(i.danger && typeof i.danger[Symbol.iterator] === 'function' ? i.danger : []),
     };
   }
 
@@ -1867,6 +1867,13 @@ function createEnvSync() {
     };
   }
 
+  /** `row` for several names of one file at once: { name: rowInfo } (the env view asks for every row of a redraw). */
+  function rowsFor(folder, rel, names) {
+    const out = {};
+    for (const n of Array.isArray(names) ? names.slice(0, 5000) : []) if (typeof n === 'string') out[n] = row(folder, rel, n);
+    return out;
+  }
+
   /** The last 4 characters of the value a friend set (what the conflict band shows); null when there is none or the streamer hides values. */
   function theirTail(folder, rel, name) {
     if (streamer.on) return null;
@@ -2386,7 +2393,7 @@ function createEnvSync() {
       await declineInvite(id);
       return;
     }
-    windows().showInvite({ invite: s });
+    windows().showInvite({ shareId: s.id, invite: s, share: s });
   }
 
   /** Says no to a waiting invite; the error text when it did not work, null when it is gone. */
@@ -2461,7 +2468,7 @@ function createEnvSync() {
     const snap = snapshotOf(c.json);
     remote.set(sh.id, snapRemote(snap));
     complete.add(sh.id);
-    windows().showInvite({ share: sh, snapshot: snap, seq: num(c.json.seq) ?? sh.seq, preselect: root });
+    windows().showInvite({ shareId: sh.id, share: sh, snapshot: snap, seq: num(c.json.seq) ?? sh.seq, preselect: root });
   }
 
   /** The Share button: the sheet, or the manage view, or "sign in". */
@@ -2648,7 +2655,7 @@ function createEnvSync() {
     'snapshot', 'accepted', 'share', 'linkFor', 'offer', 'dismissOffer', 'linkedRoots', 'knownRoots', 'matches', 'shareRoot', 'prepare', 'cachedRootOf',
     'isOwner', 'isAdmin', 'canManage', 'canUnshareFile', 'shown', 'fake', 'remoteSnapshot', 'localState', 'hashOf', 'onlyMeFiles',
     // the env view
-    'setEditor', 'dropEditor', 'editorSettled', 'hasHeld', 'isLocked', 'viewOpened', 'hasUnseen', 'isIgnored', 'syncHereAgain', 'isShared', 'row',
+    'setEditor', 'dropEditor', 'editorSettled', 'hasHeld', 'isLocked', 'viewOpened', 'hasUnseen', 'isIgnored', 'syncHereAgain', 'isShared', 'row', 'rowsFor',
     'theirTail', 'heldDangers', 'missingFiles', 'deleted', 'statusLine', 'undoApplied', 'setLocal', 'setLocalShare', 'restorableVersion', 'restore',
     'restoreShare', 'resolve', 'skipDanger', 'shareFile', 'unshareFile', 'stopSyncingHere', 'clearEnded', 'clearLinkedNote',
     // sharing, managing, invites
@@ -2708,7 +2715,7 @@ function createEnvSync() {
     isOwner, isAdmin, canManage, canUnshareFile, shown, fake: (kind, text) => streamer.fake(String(kind), String(text)), remoteSnapshot, localState, hashOf, onlyMeFiles,
     real,
     // the env view
-    setEditor, dropEditor, editorSettled, hasHeld, isLocked, viewOpened, hasUnseen, isIgnored, syncHereAgain, isShared, row, theirTail, heldDangers,
+    setEditor, dropEditor, editorSettled, hasHeld, isLocked, viewOpened, hasUnseen, isIgnored, syncHereAgain, isShared, row, rowsFor, theirTail, heldDangers,
     missingFiles, deleted, statusLine, undoApplied, setLocal, setLocalShare, restorableVersion, restore, restoreShare, resolve, skipDanger, shareFile,
     unshareFile, stopSyncingHere, clearEnded, clearLinkedNote, sharePath,
     // sharing, managing, invites
