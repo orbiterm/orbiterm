@@ -177,7 +177,7 @@ function createEnvBridge({ ipcMain, chatOf, clipboard, streamer, tildify, home, 
         let lines;
         try {
           text = await applied(orig, draft, q.crlf === true);
-          if (bytes(text) + (q.bom === true ? 3 : 0) > MAX) throw tooBig();
+          if (bytes(text) + envFiles.bomBytes(envFiles.cleanBom(q.bom)) > MAX) throw tooBig();
           lines = await envFiles.parseText(text);
         } catch (err) {
           return fail(err);
@@ -190,7 +190,7 @@ function createEnvBridge({ ipcMain, chatOf, clipboard, streamer, tildify, home, 
         const bad = lines.find((l) => l.kind === 'pair' && !envFiles.isKey(l.key));
         if (bad) return { error: 'badKey', words: bad.key ? t('env.err.badName.w', { key: bad.key.slice(0, 80) }) : t('env.err.noName') };
         try {
-          return { mtime: await envFiles.write(text, q.bom === true, relOf(q.rel), root, typeof q.base === 'number' ? q.base : null, native), text };
+          return { mtime: await envFiles.write(text, envFiles.cleanBom(q.bom), relOf(q.rel), root, typeof q.base === 'number' ? q.base : null, native), text };
         } catch (err) {
           return fail(err);
         }

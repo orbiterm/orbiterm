@@ -9,6 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 
 const MAX_SIZE = 1 << 20;
@@ -217,6 +218,7 @@ class EnvError extends Error {
 // ignoreBOM: the decoder leaves a byte order mark in the text, so a second one (the first is taken off below and written
 // back with `bom`) is kept as the file has it.
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const decoder16 = new TextDecoder('utf-16le', { fatal: true, ignoreBOM: true });
 
 // The id each file had right after this app wrote it (an atomic write makes a new file each time): EnvSync tells its own
 // save from a replacement by it.
@@ -230,7 +232,49 @@ function markWrote(realPath) {
   return mtimeOf(realPath);
 }
 
-/** Reads at most 1 MB and a byte of a regular file; text only (no NUL in its first 8 KB, valid UTF-8). */
+/**
+ * A file's bytes as text: UTF-8 (a byte order mark noted as `bom: true`) or UTF-16 with a byte order mark (what PowerShell 5.1's
+ * `>` writes; `bom` is then 'u16le' or 'u16be', so the file is written back the way it came). Anything else must have no NUL
+ * in its first 8 KB and be valid UTF-8, or it is not text (notText).
+ */
+function decodeBytes(data) {
+  const le = data.length >= 2 && data[0] === 0xff && data[1] === 0xfe;
+  const be = data.length >= 2 && data[0] === 0xfe && data[1] === 0xff;
+  if (le || be) {
+    // UTF-32 LE starts with the same two bytes and then two NULs: not text for this app.
+    if (le && data.length >= 4 && data[2] === 0 && data[3] === 0) throw new EnvError('notText');
+    const body = data.subarray(2);
+    if (body.length % 2) throw new EnvError('notText');
+    let text;
+    try {
+      text = decoder16.decode(be ? Buffer.from(body).swap16() : body);
+    } catch {
+      throw new EnvError('notText');
+    }
+    return { text, bom: le ? 'u16le' : 'u16be' };
+  }
+  if (data.subarray(0, 8192).includes(0)) throw new EnvError('notText');
+  const bom = data.length >= 3 && data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf;
+  try {
+    return { text: decoder.decode(bom ? data.subarray(3) : data), bom };
+  } catch {
+    throw new EnvError('notText');
+  }
+}
+/** `bom` as the callers pass it (true, 'u16le', 'u16be'; anything else is no mark) and the text as the file's bytes. */
+function encodeText(text, bom) {
+  const s = String(text);
+  if (bom === 'u16le') return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(s, 'utf16le')]);
+  if (bom === 'u16be') return Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(s, 'utf16le').swap16()]);
+  return Buffer.concat([bom === true ? Buffer.from([0xef, 0xbb, 0xbf]) : Buffer.alloc(0), Buffer.from(s, 'utf8')]);
+}
+/** The bytes the byte order mark takes (for a size check made before the text is encoded). */
+const bomBytes = (bom) => (bom === true ? 3 : bom === 'u16le' || bom === 'u16be' ? 2 : 0);
+const BOMS = new Set([true, 'u16le', 'u16be']);
+/** A `bom` from the page, as one of the accepted values or false. */
+const cleanBom = (b) => (BOMS.has(b) ? b : false);
+
+/** Reads at most 1 MB and a byte of a regular file; text only (see decodeBytes). */
 function readFile(realPath) {
   let fd;
   try {
@@ -251,14 +295,7 @@ function readFile(realPath) {
       if (n > MAX_SIZE) throw new EnvError('tooBig');
     }
     const data = buf.subarray(0, n);
-    if (data.subarray(0, 8192).includes(0)) throw new EnvError('notText');
-    const bom = data.length >= 3 && data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf;
-    let text;
-    try {
-      text = decoder.decode(bom ? data.subarray(3) : data);
-    } catch {
-      throw new EnvError('notText');
-    }
+    const { text, bom } = decodeBytes(data);
     // `ino`: the file's id ('' when the system gives none); `ours`: it is the very file this app last wrote.
     const ino = st.ino ? String(st.ino) : '';
     return { text, bom, mtime: Number(st.mtimeNs) / 1e6, ino, ours: !!ino && wrote.get(realPath) === ino };
@@ -340,7 +377,7 @@ async function write(text, bom, rel, root, base, native) {
 async function writeNow(text, bom, rel, root, base, native) {
   const info = check(rel, root);
   if (!info) throw new EnvError('notAllowed');
-  const data = Buffer.concat([bom ? Buffer.from([0xef, 0xbb, 0xbf]) : Buffer.alloc(0), Buffer.from(String(text), 'utf8')]);
+  const data = encodeText(text, bom);
   if (data.length > MAX_SIZE) throw new EnvError('tooBig');
   let now;
   try {
@@ -392,6 +429,8 @@ async function writeNow(text, bom, rel, root, base, native) {
     still();
     fs.renameSync(tmp, info.real);
     done = true;
+    // The copy had the folder's access list: a file this app made keeps its owner-only one.
+    if (owned.has(info.real.toLowerCase())) ownerOnly(info.real);
   } catch (e) {
     if (e instanceof EnvError) throw e;
     // The permissions were tried above: a rename refused now is a program holding the file open (Windows refuses to
@@ -726,10 +765,49 @@ function create(rel, root) {
     throw new EnvError('failed');
   }
   if (!st.isDirectory() || real(parent) !== parent) throw new EnvError('failed');
+  const file = path.join(parent, parts[parts.length - 1]);
   try {
-    fs.closeSync(fs.openSync(path.join(parent, parts[parts.length - 1]), 'wx', 0o600));
+    fs.closeSync(fs.openSync(file, 'wx', 0o600));
   } catch {
     throw new EnvError('failed');
+  }
+  // Only a file made just now (`wx`): an existing file's access list is never touched.
+  if (process.platform === 'win32') {
+    if (owned.size > 500) owned.clear();
+    owned.add(file.toLowerCase());
+    ownerOnly(file);
+  }
+}
+
+// ---------- owner-only files (Windows' 0600) ----------
+// A mode is ignored on Windows, so a new file takes its folder's access list. The Mac's 0600 (root can still read) is here: no
+// inherited entries, full control for the account, SYSTEM and Administrators only. Well-known SIDs, so any Windows language
+// works. Best effort: a failure never fails the write and never says a path or a value.
+const owned = new Set(); // files this app made (lower case), to harden again when the fallback save renames a copy over one
+let userSid;
+function sysExe(name) {
+  return path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', name);
+}
+function currentSid() {
+  if (userSid !== undefined) return userSid;
+  userSid = null;
+  try {
+    const out = execFileSync(sysExe('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const m = /"(S-1-5-[0-9-]+)"/.exec(out);
+    if (m) userSid = m[1];
+  } catch {}
+  return userSid;
+}
+/** Returns true when the access list was set; false otherwise (the file keeps the folder's). No-op off Windows. */
+function ownerOnly(file) {
+  if (process.platform !== 'win32') return false;
+  const sid = currentSid();
+  if (!sid) return false;
+  try {
+    execFileSync(sysExe('icacls.exe'), [file, '/inheritance:r', '/grant:r', `*${sid}:F`, '*S-1-5-18:F', '*S-1-5-32-544:F'], { windowsHide: true, timeout: 10_000, stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -916,6 +994,6 @@ if (!isMainThread && workerData === WORKER) {
 }
 
 module.exports = {
-  discover, check, read, readText, parseText, write, modified, parse, serialize, textOf, looksSecret, linesOf, kindOf, isKey, EnvError, MAX_SIZE,
+  discover, check, read, readText, parseText, write, modified, parse, serialize, textOf, looksSecret, linesOf, kindOf, isKey, EnvError, MAX_SIZE, bomBytes, cleanBom,
   real, readRaw, inode, signature, create, canShare, validKey, canonical, setValue, newLine,
 };
