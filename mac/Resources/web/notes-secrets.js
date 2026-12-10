@@ -69,6 +69,60 @@
     }
     return out + text.slice(at);
   };
+  // What a block of a note shows as dots: the secrets found in its text, but not those shown by hand (b.show), and what was
+  // hidden by hand (b.hide; `man`: dots with the cursor in it too, until someone shows it). Both are kept in the note (the
+  // notes' Yjs model, mac/notesync/model.js), so a shared note looks the same for everyone. Runs { s, e, sec, man? } in order.
+  secretsIn.masks = (text, b) => {
+    const hide = (b && b.hide) || [];
+    const show = (b && b.show) || [];
+    if (!hide.length && !show.length) return secretsIn(text).map((x) => ({ ...x, sec: true }));
+    const f = new Uint8Array(text.length); // 1: found, 2: hidden by hand
+    for (const x of secretsIn(text)) f.fill(1, x.s, x.e);
+    for (const [a, z] of show) f.fill(0, a, z);
+    for (const [a, z] of hide) f.fill(2, a, z);
+    const out = [];
+    for (let i = 0; i < f.length; ) {
+      let j = i + 1;
+      while (j < f.length && f[j] === f[i]) j++;
+      if (f[i]) out.push(f[i] === 2 ? { s: i, e: j, sec: true, man: true } : { s: i, e: j, sec: true });
+      i = j;
+    }
+    return out;
+  };
+  // A block's text where it is only read (a name, a card, the share sheet): its masked runs as one row of dots each, two
+  // side by side as one.
+  secretsIn.veilOf = (text, b) => {
+    let out = '';
+    let at = 0;
+    for (const k of secretsIn.masks(text, b)) {
+      out += text.slice(at, k.s) + (k.s === at && at ? '' : '••••••••');
+      at = k.e;
+    }
+    return out + text.slice(at);
+  };
+  // The masked run the cursor at `at` is in (or at the edge of), else a run shown by hand there ({ s, e, shown: true }), else null.
+  secretsIn.runAt = (text, b, at) => {
+    const m = secretsIn.masks(text, b);
+    const k = m.find((x) => at > x.s && at < x.e) || m.find((x) => at >= x.s && at <= x.e);
+    if (k) return k;
+    const sh = ((b && b.show) || []).find(([s, e]) => at >= s && at <= e);
+    return sh ? { s: sh[0], e: sh[1], shown: true } : null;
+  };
+  // Whether every letter of these ([{ b, a, z }], a block's text from a to z) is dots now: ⌘⇧H and the menu then show them.
+  secretsIn.allMasked = (spans) =>
+    spans.length > 0 &&
+    spans.every(({ b, a, z }) => {
+      const m = secretsIn.masks(b.text, b);
+      for (let i = a; i < z; i++) if (!m.some((x) => i >= x.s && i < x.e)) return false;
+      return true;
+    });
+  // ⌘C (Ctrl+C) with nothing selected (`c`: { start, end, collapsed }): the whole masked value the cursor is in, never shown;
+  // null when the page's own copy goes on (something selected, the cursor outside a value).
+  secretsIn.copyAt = (b, c) => {
+    if (!b || !c || !c.collapsed) return null;
+    const k = secretsIn.runAt(b.text, b, c.start);
+    return k && !k.shown ? b.text.slice(k.s, k.e) : null;
+  };
   if (typeof module === 'object' && module.exports) module.exports = secretsIn;
   else window.notesSecrets = secretsIn;
 })();
