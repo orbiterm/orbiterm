@@ -11,7 +11,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unc-paths-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'unc-paths-')));
 const home = path.join(tmp, 'home');
 fs.mkdirSync(home);
 os.homedir = () => home;
@@ -215,7 +215,8 @@ fs.writeFileSync(file, '');
   const g7 = path.dirname(path.dirname(path.dirname(put(path.join(tmp, 'g7', '.git', 'worktrees', 'x', 'gitdir'), `${SHARE}\\x\\.git\n`))));
   const g8 = path.join(tmp, 'g8');
   fs.mkdirSync(g8);
-  fs.symlinkSync(`${SHARE_FWD}/.git`, path.join(g8, '.git'));
+  // A folder link: without the type, Node on Windows would look the share up to tell.
+  fs.symlinkSync(`${SHARE_FWD}/.git`, path.join(g8, '.git'), 'dir');
   const g9 = put(path.join(tmp, 'g9', '.git'), `gitdir: ${SHARE_NT}\\.git\n`);
   const why = {
     [g1]: "a .git file above it whose gitdir is on a share (\\\\)", [g2]: 'a .git file whose gitdir is on a share (//)',

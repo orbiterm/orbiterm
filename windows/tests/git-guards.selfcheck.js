@@ -4,8 +4,8 @@
 // switched off that way, nor can any when git can't list them (a broken config): that repo gets no reads, no gh and no
 // merge-tree check at all. Drivers with ordinary names get the same pairs as before, one with an empty name too. Reads
 // run none of the repo's hooks and don't look inside a submodule, and merge-tree has the reads' guards as well (with
-// merge.renormalize it runs filters). Real git in temp repos (no global or system config); gh is a stand-in script on
-// PATH; a driver or hook that runs leaves a file behind.
+// merge.renormalize it runs filters). Real git in temp repos (no global or system config); gh is a stand-in on PATH (a
+// Node script started in its place, so Windows runs it too); a driver or hook that runs leaves a file behind.
 //   node tests/git-guards.selfcheck.js
 const Module = require('module');
 const cp = require('child_process');
@@ -13,21 +13,23 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'git-guards-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'git-guards-')));
 fs.writeFileSync(path.join(tmp, 'gitconfig'), '');
 process.env.GIT_CONFIG_GLOBAL = path.join(tmp, 'gitconfig');
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 const bin = path.join(tmp, 'bin');
 fs.mkdirSync(bin);
-fs.writeFileSync(path.join(bin, 'gh'), [
-  '#!/bin/sh',
-  'case "$1 $2" in',
-  '  "pr view") echo \'{"number":7,"url":"https://example.test/o/r/pull/7","title":"t","state":"OPEN"}\' ;;',
-  '  "repo view") echo \'{"mergeCommitAllowed":false,"squashMergeAllowed":true,"rebaseMergeAllowed":true}\' ;;',
-  'esac',
-  'exit 0',
+// gh where gitship looks for it (gh.exe on Windows); what runs in its place is gh.js, with Node.
+const GH = path.join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh');
+fs.writeFileSync(GH, '');
+const ghScript = path.join(tmp, 'gh.js');
+fs.writeFileSync(ghScript, [
+  'const said = process.argv.slice(2, 4).join(" ");',
+  'if (said === "pr view") console.log(\'{"number":7,"url":"https://example.test/o/r/pull/7","title":"t","state":"OPEN"}\');',
+  'if (said === "repo view") console.log(\'{"mergeCommitAllowed":false,"squashMergeAllowed":true,"rebaseMergeAllowed":true}\');',
   '',
-].join('\n'), { mode: 0o755 });
+].join('\n'));
+const isGh = (c) => c.exe === GH;
 process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
 
 // Every program git.js and gitship.js start is noted: what, with which arguments and environment.
@@ -36,7 +38,8 @@ const realLoad = Module._load;
 Module._load = function (request, ...rest) {
   const m = realLoad.call(this, request, ...rest);
   if (request !== 'child_process' && request !== 'node:child_process') return m;
-  return { ...m, spawn: (exe, args, opts) => (started.push({ exe, args, opts }), m.spawn(exe, args, opts)) };
+  const run = (exe, args, opts) => (exe === GH ? m.spawn(process.execPath, [ghScript, ...args], opts) : m.spawn(exe, args, opts));
+  return { ...m, spawn: (exe, args, opts) => (started.push({ exe, args, opts }), run(exe, args, opts)) };
 };
 const { readGuards, createGit, NO_HOOKS } = require('../src/git');
 const { createGitShip, ghEnv } = require('../src/gitship');
@@ -203,10 +206,10 @@ const BASE = ['-c', 'log.showSignature=false', '-c', `core.hooksPath=${NO_HOOKS}
   at = started.length;
   let pr = await ship.prStatus(prOf(eqFilter));
   check(pr.pr === null && pr.ok === false, 'gh pr view where the reads can\'t be guarded: not told (its failure answer)');
-  check(ranIn(eqFilter, at).every((c) => !/gh$/.test(c.exe)), '...and gh never ran there');
+  check(ranIn(eqFilter, at).every((c) => !isGh(c)), '...and gh never ran there');
   at = started.length;
   pr = await ship.prStatus(prOf(plain));
-  const ghRun = ranIn(plain, at).find((c) => /gh$/.test(c.exe));
+  const ghRun = ranIn(plain, at).find(isGh);
   check(pr.ok === true && pr.pr && pr.pr.number === 7, 'gh pr view with ordinary drivers is asked');
   const pairs = ghRun ? Array.from({ length: Number(ghRun.opts.env.GIT_CONFIG_COUNT) }, (_, i) => `${ghRun.opts.env[`GIT_CONFIG_KEY_${i}`]}=${ghRun.opts.env[`GIT_CONFIG_VALUE_${i}`]}`) : [];
   check(JSON.stringify(pairs) === JSON.stringify(['core.fsmonitor=false', 'core.longpaths=true', 'log.showSignature=false', `core.hooksPath=${NO_HOOKS}`, 'filter.tidy.clean=', 'filter.tidy.smudge=']),
@@ -242,7 +245,7 @@ const BASE = ['-c', 'log.showSignature=false', '-c', `core.hooksPath=${NO_HOOKS}
 
   at = started.length;
   let page = await ship.prMergePage(mergeOf(eqFilter));
-  check(page.method === 'merge' && !ranIn(eqFilter, at).some((c) => /gh$/.test(c.exe)), 'merge-PR sheet where the reads can\'t be guarded: gh not run, the usual way kept');
+  check(page.method === 'merge' && !ranIn(eqFilter, at).some(isGh), 'merge-PR sheet where the reads can\'t be guarded: gh not run, the usual way kept');
   at = started.length;
   page = await ship.prMergePage(mergeOf(eqMerge));
   check(page.method === 'squash' && page.conflicts === undefined && !ranIn(eqMerge, at).some((c) => c.args.includes('merge-tree')),
@@ -251,7 +254,7 @@ const BASE = ['-c', 'log.showSignature=false', '-c', `core.hooksPath=${NO_HOOKS}
   check(JSON.stringify(page.conflicts) === '["a.txt"]', 'merge-PR sheet with ordinary drivers lists the conflict');
 
   // ---- every status, and every diff of the working tree, that ran: never inside a submodule ----
-  const looks = started.filter((c) => !/gh$/.test(c.exe)).map(gitWords)
+  const looks = started.filter((c) => !isGh(c)).map(gitWords)
     .filter((w) => w[0] === 'status' || (w[0] === 'diff' && !w.includes('--cached') && !w.some((a) => a.includes('...'))));
   const inside = looks.filter((w) => w[1] !== '--ignore-submodules=dirty');
   check(looks.length > 0 && !inside.length, `every status and diff of the working tree skips submodules' files (${inside.length ? JSON.stringify(inside) : `${looks.length} runs`})`);

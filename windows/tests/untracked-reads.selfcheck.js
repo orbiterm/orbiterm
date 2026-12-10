@@ -3,27 +3,33 @@
 // (links followed) is inside the repository: a link in the repo to a file outside it, or a path through a linked folder
 // (Git for Windows lists the files inside a junction), is never read. A plain new file, and a link to another file in
 // the repo, are shown as before. Real git in a temp repo (no global or system config); its status is wrapped to also
-// list a file through a linked folder, as it would be on Windows.
+// list a file through a linked folder, as it would be on Windows. The wrapper is a Node script, so it runs on Windows
+// too (which starts no shell script).
 //   node tests/untracked-reads.selfcheck.js
+const Module = require('module');
 const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'untracked-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'untracked-')));
 fs.writeFileSync(path.join(tmp, 'gitconfig'), '');
 process.env.GIT_CONFIG_GLOBAL = path.join(tmp, 'gitconfig');
 process.env.GIT_CONFIG_NOSYSTEM = '1';
-const wrapper = path.join(tmp, 'git-wrapper');
+const wrapper = path.join(tmp, 'git-wrapper.js');
 fs.writeFileSync(wrapper, [
-  '#!/bin/sh',
-  'for a in "$@"; do',
-  '  if [ "$a" = "status" ]; then git "$@"; s=$?; printf \'?? linked/outside.txt\\0\'; exit $s; fi',
-  'done',
-  'exec git "$@"',
+  "const r = require('child_process').spawnSync(process.argv[2], process.argv.slice(3), { stdio: 'inherit' });",
+  "if (process.argv.slice(3).includes('status')) require('fs').writeSync(1, '?? linked/outside.txt\\0');",
+  'process.exit(r.status === null ? 1 : r.status);',
   '',
-].join('\n'), { mode: 0o755 });
-process.env.ATALAY_GIT = wrapper;
+].join('\n'));
+// Each git git.js starts runs through the wrapper: node <wrapper> <git> <args>.
+const realLoad = Module._load;
+Module._load = function (request, ...rest) {
+  const m = realLoad.call(this, request, ...rest);
+  if (request !== 'child_process' && request !== 'node:child_process') return m;
+  return { ...m, spawn: (exe, args, opts) => m.spawn(process.execPath, [wrapper, exe, ...args], opts) };
+};
 const { createGit } = require('../src/git');
 const i18n = require('../src/i18n');
 i18n.init({ settings: { get: () => 'en' }, web: path.join(__dirname, '..', '..', 'mac', 'Resources', 'web') });
