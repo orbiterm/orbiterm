@@ -1,35 +1,49 @@
 'use strict';
 
-// What's new, and tips (the Mac app; on Windows this is off and nothing here shows).
-//  · What's new: every Mac release's notes, from the API (GET v1/releases, newest first). They show after an update (the
-//    corner's "updated" note, messages.js), in the notifications, in Settings and under Help → What's New (cloud.js):
-//    only this platform's lines, the changes you voted for on the Roadmap first and marked, the first few as the
-//    highlights and the rest behind "all changes".
-//  · Tips: Help → Tips lists the features few people find (cloud.js). The dashboard also shows one of them, at most one a
-//    day, beside its control, and only to someone who never used that feature; × puts it away for good. No tour.
+// What's new, and tips.
+//  · What's new, on the Mac and on Windows: every release's notes, from the API (GET v1/releases, newest first; Windows
+//    ships the same versions with the same notes). They show after an update (the corner's "updated" note, messages.js),
+//    in the notifications, in Settings and under Help → What's New (cloud.js): only this platform's lines, the changes you
+//    voted for on the Roadmap first and marked, the first few as the highlights and the rest behind "all changes".
+//    Windows has no build numbers: there a release is found and counted as yours by its version.
+//  · Tips (the Mac only: they name its keys and trackpad): Help → Tips lists the features few people find (cloud.js). The
+//    dashboard also shows one of them, at most one a day, beside its control, and only to someone who never used that
+//    feature; × puts it away for good. No tour.
 window.WhatsNew = (() => {
-  const ON = window.__platform !== 'win32';
+  const MAC = window.__platform !== 'win32';
   const api = (path) =>
     window.webkit.messageHandlers.cloud.postMessage({ type: 'social', method: 'GET', path }).catch(() => ({ error: 'offline' }));
   const TOP = 3; // the highlights: the corner's note and the window show these first
 
   // ---------- a release's lines ----------
-  // A line for the other platform goes: "Windows: …", or one marked "(Windows only)" or "(Windows)". A line marked for
-  // this one loses the mark ("(Mac)" says nothing on a Mac).
-  const OTHER = /^\s*windows\s*:|\(\s*(yalnızca\s+|sadece\s+)?windows(\s+only)?\s*\)/i;
-  const OWN = /\s*\(\s*(yalnızca\s+|sadece\s+)?mac(os)?(\s+only)?\s*\)/gi;
+  // A line for the other platform goes: "Windows: …", or one marked "(Windows only)" or "(Windows)" (on Windows: "Mac: …",
+  // "(Mac only)", "(macOS)"). A line marked for this one loses the mark ("(Mac)" says nothing on a Mac). On Windows the
+  // Mac's keys read as its own: "Cmd+R (Ctrl+R on Windows)" is "Ctrl+R", any other "Cmd+" is "Ctrl+".
+  const mark = (os) => new RegExp(`\\(\\s*(yalnızca\\s+|sadece\\s+)?${os}(\\s+only)?\\s*\\)`, 'i');
+  const OTHER_OS = MAC ? 'windows' : 'mac(?:os)?';
+  const OTHER = new RegExp(`^\\s*${OTHER_OS}\\s*:|${mark(OTHER_OS).source}`, 'i');
+  const OWN = new RegExp(`\\s*${mark(MAC ? 'mac(?:os)?' : 'windows').source}`, 'gi');
+  const keysOf = (l) => (MAC ? l : l.replace(/\bCmd\+\S+\s*\(\s*(Ctrl\+\S+)\s+on\s+Windows\s*\)/gi, '$1').replace(/\bCmd\+/g, 'Ctrl+'));
   const lines = (notes) =>
     String(notes || '')
       .split(/\n+/)
       .map((l) => l.replace(/^\s*[-•*]\s*/, '').trim())
       .filter((l) => l && !OTHER.test(l))
-      .map((l) => l.replace(OWN, '').trim());
+      .map((l) => keysOf(l.replace(OWN, '').trim()));
   // One short line, for the corner and the notifications: no credits, up to its first full stop or semicolon (the
   // corner cuts what's still too long).
   const short = (l) => String(l).replace(/\.?\s*\b(Thanks to|Teşekkürler)\b.*$/i, '').split(/[.;]\s/)[0].trim();
 
   // "0.21.0", "0.21", "v0.21.0-staging" are one version.
   const norm = (v) => String(v || '').trim().replace(/^v/i, '').replace(/-.*$/, '').replace(/(\.0)+$/, '');
+  // Versions compared by their numbers: below 0 when `a` is older.
+  const cmp = (a, b) => {
+    const x = norm(a).split('.').map(Number), y = norm(b).split('.').map(Number);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0);
+    return 0;
+  };
+  // A release you have: by its build on the Mac, by its version on Windows (no builds there); anything without either.
+  const have = (r, version, build) => (build ? r.build <= build : !version || cmp(r.version, version) <= 0);
   // Words to match a Roadmap feature with a line's topic ("Codex: …" for "Codex optimization").
   const words = (s) => String(s || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3).map((w) => w.replace(/s$/, ''));
   const topic = (l) => (/^([^:]{1,40}):\s/.exec(l) || [])[1] || '';
@@ -53,7 +67,6 @@ window.WhatsNew = (() => {
   let list = null;
   let loading = null;
   const releases = (again) => {
-    if (!ON) return Promise.resolve(null);
     if (list && !again) return Promise.resolve(list);
     loading =
       loading ||
@@ -64,15 +77,15 @@ window.WhatsNew = (() => {
       });
     return loading;
   };
-  // A version's release: by its build, else by its number, else (a staging build: its own version isn't out) the newest
-  // one before it.
+  // A version's release: by its build, else by its number, else (a staging build, or a Windows-only fix: its own version
+  // isn't out) the newest one before it.
   const exact = (rs, version, build) => {
     const v = norm(version);
     return (rs || []).find((r) => build && r.build === build) || (rs || []).find((r) => norm(r.version) === v) || null;
   };
   function find(rs, version, build) {
     if (!rs || !rs.length) return null;
-    return exact(rs, version, build) || (build ? rs.find((r) => r.build < build) : null) || null;
+    return exact(rs, version, build) || (build ? rs.find((r) => r.build < build) : version ? rs.find((r) => cmp(r.version, version) < 0) : null) || null;
   }
   // The same, for a build older than the newest few: asked for by itself (GET v1/releases?build=), then kept in the list,
   // so the notifications show it too. Only a reply for that very build counts (an API without ?build= sends the newest).
@@ -136,7 +149,7 @@ window.WhatsNew = (() => {
   const tips = (keyOf) => TIPS.map((x) => ({ id: x.id, title: tipTitle(x), text: tipText(x, keyOf) })).filter((x) => x.text !== null);
 
   // The dashboard's tip of the day. What it keeps, on this computer: the features used, the tips put away, and today's.
-  const DASH = ON && !!document.getElementById('app');
+  const DASH = MAC && !!document.getElementById('app');
   const KEY = 'whatsnew.tips';
   let T = { used: [], gone: [], day: '', id: '' };
   try {
@@ -261,5 +274,6 @@ window.WhatsNew = (() => {
     if (s && s.wheel) used('wheel');
   };
 
-  return { on: ON, TOP, lines, short, arrange, releases, find, release, voted, keys, tips, state };
+  // `on`: what's new is there (the pages ask before using it); on both platforms now.
+  return { on: true, TOP, lines, short, arrange, releases, find, have, release, voted, keys, tips, state };
 })();

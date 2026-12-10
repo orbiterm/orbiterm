@@ -254,18 +254,10 @@
 .vb-code { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; color: var(--txt3); font-size: 12px; text-decoration: none; }
 .vb-code .bld-i { width: 14px; height: 14px; }
 .vb-code:hover { color: var(--hi); text-decoration: underline; text-decoration-color: var(--txt3); text-underline-offset: 3px; }
-.vb-code:focus-visible, .bld-udel:focus-visible, .bld-segb:focus-visible, .bld-ta:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vb-code:focus-visible, .bld-udel:focus-visible, .bld-ta:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* task updates: health is a shape and a word (never colour alone); only the accent and the text roles */
-.bld-hi { width: 14px; height: 14px; flex: none; }
 .bld-up { display: flex; align-items: center; gap: 5px; color: var(--txt3); font: 11.5px var(--font); }
-.bld-up.warn { color: var(--accent-soft); }
-.bld-up .bld-hi { width: 12px; height: 12px; }
-.bld-hp, .bld-segb { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
-[data-h=on_track] { --hc: var(--txt2); }
-[data-h=at_risk] { --hc: var(--accent-soft); }
-[data-h=off_track] { --hc: var(--accent); }
-.bld-hp { color: var(--hc, var(--txt2)); font-size: 12px; }
 .bld-ups { margin: 0; padding: 0; list-style: none; border-radius: 10px; background: var(--bld-card); box-shadow: inset 0 0 0 1px var(--line-soft); }
 .bld-upd { margin: 0 0 0 12px; padding: 10px 12px 11px 0; }
 .bld-upd + .bld-upd { border-top: 1px solid var(--line-soft); }
@@ -284,15 +276,9 @@
 .bld-ta::placeholder { color: var(--txt3); }
 .bld-ta:focus { outline: none; border-color: var(--accent); }
 .bld-ta:read-only { color: var(--txt2); }
-.bld-seg { display: flex; gap: 2px; margin-top: 10px; padding: 2px; border-radius: 9px; background: var(--bld-well); }
-.bld-segb { flex: 1 1 0; justify-content: center; min-width: 0; min-height: 32px; padding: 0 8px; border: 0; border-radius: 7px; background: none; color: var(--txt2); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
-.bld-segb:hover { color: var(--hi); }
-.bld-segb[aria-checked=true] { background: var(--bld-fill-hi); box-shadow: inset 0 0 0 1px var(--hc, var(--txt2)); color: var(--hi); }
-.bld-segb[aria-checked=true] .bld-hi { color: var(--hc, var(--txt2)); }
 .bld-comp-row { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 10px; }
 .bld-count { margin-right: auto; color: var(--txt3); font: 12px var(--font); font-variant-numeric: tabular-nums; }
 .bld-count.full { color: var(--accent); }
-@media (max-width: 520px) { .bld-segb { flex-direction: column; gap: 3px; padding: 5px 4px; font-size: 11px; line-height: 1.2; text-align: center; } }
 
 /* the reward: when your task is merged, the one loud moment */
 .bld-reward { position: relative; isolation: isolate; overflow: hidden; width: min(416px, 100%); padding: 28px 28px 24px; border-radius: 18px; background: rgb(var(--panel-rgb)); box-shadow: 0 0 0 1.5px var(--accent), 0 30px 80px -20px rgba(0, 0, 0, 0.9); text-align: center; animation: bld-rise 0.5s var(--bld-ease) both; }

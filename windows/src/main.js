@@ -4627,8 +4627,8 @@ ipcMain.on('atl:wheel', (e) => {
 });
 
 // ---------- what's new and the tips ----------
-// What's new is off on Windows (whatsnew.js), so the page never asks; kept as on the Mac for when it's turned on. Windows
-// has no build number (cloud.js), so `whatsNewUnread` would hold the app's version.
+// As on the Mac (whatsnew.js; the tips are the Mac's only). Windows has no build number (cloud.js): `whatsNewUnread` holds
+// the app's version.
 function pushWhatsNew() {
   const state = { unread: settings.get('whatsNewUnread') === app.getVersion(), wheel: settings.get('tipUsedWheel') === true };
   toDash(`whatsNew(${JSON.stringify({ state })})`);
@@ -6129,6 +6129,8 @@ function buildMenu() {
             run(dashView, `window.__radar && __radar.openShortcuts && __radar.openShortcuts(${toggle})`);
           },
         },
+        // What's new in the version you're on (whatsnew.js), as the Mac's Help › What's New.
+        { label: tr('menu.whatsNew'), click: () => openWhatsNew('notes') },
         // The Mac's About Orbiterm (its app menu's), where Windows apps keep it: the name and the version (whenReady sets
         // them).
         { type: 'separator' },
@@ -6255,8 +6257,15 @@ app.whenReady().then(() => {
     setTimeout(warmChat, 3000);
     // The PowerShell font scan (3-5 s) runs in the background, so Settings > Terminals opens with its list ready.
     setTimeout(() => termFont.warm(), 20_000);
-    // No "updated" note in the corner, unlike the Mac: what's new is off on Windows (whatsnew.js), so its "see what's new"
-    // would lead nowhere.
+    // The app updated itself since it last ran (a newer version than last time): the note in the corner with what's new in
+    // it, once, and its notes unread in the notifications until opened (pushWhatsNew). The Mac's AppDelegate does it by
+    // build; Windows has versions only. A first run (nothing kept yet) says nothing.
+    const ver = app.getVersion(), last = settings.get('lastRunVersion');
+    if (typeof last === 'string' && newerVersion(ver, last)) {
+      settings.set('whatsNewUnread', ver);
+      toNotices(`updated(${JSON.stringify(cloudVersion())}, 0)`);
+    }
+    if (last !== ver) settings.set('lastRunVersion', ver);
   }
   // The orbit's cinematic camera waits for minutes without input; the terminals ride the orbit as cars.
   setInterval(() => {

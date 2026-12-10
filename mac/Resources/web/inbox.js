@@ -171,7 +171,7 @@ window.Inbox = (() => {
     const rels = (window.WhatsNew?.on && C.releases()) || [];
     const cur = rels.length ? C.current(rels) : null;
     for (const r of rels) {
-      if (S.build && r.build > S.build) continue;
+      if (!WhatsNew.have(r, S.version, S.build)) continue;
       const isCur = r === cur;
       out.push({ id: `r:${r.version}`, kind: 'release', f: 'news', at: +new Date(r.publishedAt), unread: isCur && (C.wnUnread() || relFresh), rel: r, current: isCur });
     }
@@ -915,7 +915,7 @@ window.Inbox = (() => {
   function loadVotes() {
     if (!window.WhatsNew?.on) return;
     const S = C.S() || {};
-    const mine = (C.releases() || []).filter((r) => !S.build || r.build <= S.build).slice(0, 3);
+    const mine = (C.releases() || []).filter((r) => WhatsNew.have(r, S.version, S.build)).slice(0, 3);
     for (const r of mine) {
       const v = votes.get(r.version);
       if (v && (v.busy || Date.now() - v.at < 5 * 60e3)) continue;

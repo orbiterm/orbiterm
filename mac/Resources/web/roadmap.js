@@ -313,16 +313,6 @@ window.Roadmap = (() => {
     testing: '<svg class="bld-st" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 3.5a4.5 4.5 0 1 1-4.5 4.5A4.5 4.5 0 0 1 8 3.5z" fill="currentColor"/></svg>',
     shipped: '<svg class="bld-st" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M5 8.3 7.1 10.4 11 5.9" fill="none" style="stroke: rgb(var(--panel-rgb))" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   };
-  // Health of a task, as Linear's project updates: a shape and a word each, so the colour never carries it alone.
-  const HP = {
-    on_track: { icon: '<svg class="bld-hi" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.2 8.4 7.2 10.4 10.9 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>' },
-    at_risk: { icon: '<svg class="bld-hi" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.3v3.2M8 11.2v.01" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>' },
-    off_track: { icon: '<svg class="bld-hi" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="3" fill="currentColor"/><path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8" fill="none" style="stroke: rgb(var(--panel-rgb))" stroke-width="1.6" stroke-linecap="round"/></svg>' },
-  };
-  // Only the three known statuses ever reach the page (as a word, an icon, an attribute).
-  const hk = (k) => (Object.keys(HP).includes(k) ? k : 'on_track');
-  const hp = (k) => HP[hk(k)];
-  const hpw = (k) => T(`build.hp.${hk(k)}`);
   const ago = (iso) => {
     const t = new Date(iso);
     const m = Math.round((Date.now() - +t) / 60000);
@@ -411,13 +401,11 @@ window.Roadmap = (() => {
     paintLayer();
   }
 
-  // One quiet line on a card: when it was last updated, or the word if it's slower than planned or stuck.
+  // One quiet line on a card: when it was last updated. No health word or icon (ORBTM-19): the text and the time only.
   function upLine(it) {
     const u = it.lastUpdate;
     if (!u) return '';
-    const k = hk(u.status);
-    const warn = k !== 'on_track';
-    return `<span class="bld-up${warn ? ' warn' : ''}" data-h="${k}">${warn ? `${HP[k].icon}${esc(hpw(k))} · ` : `${esc(T('build.card.updated'))} `}${esc(ago(u.at))}</span>`;
+    return `<span class="bld-up">${esc(T('build.card.updated'))} ${esc(ago(u.at))}</span>`;
   }
 
   // One card: the title, a line of facts, and the person slot every card has.
@@ -615,7 +603,6 @@ window.Roadmap = (() => {
   // The sheet's HTML holds only the frame of this (the composer, an empty list): the list and the draft are put in after
   // it's drawn, so a redraw of the sheet never costs a half-typed update.
   const MAX = 1000;
-  const SEG = ['on_track', 'at_risk', 'off_track'];
   const draftKey = (id) => `build.draft.${id}`;
   function draftOf(id) {
     if (!drafts[id]) {
@@ -623,13 +610,13 @@ window.Roadmap = (() => {
       try {
         d = JSON.parse(stored(draftKey(id), 'null'));
       } catch {}
-      drafts[id] = { text: typeof d?.text === 'string' ? d.text.slice(0, MAX) : '', status: hk(d?.status) };
+      drafts[id] = { text: typeof d?.text === 'string' ? d.text.slice(0, MAX) : '' };
     }
     return drafts[id];
   }
   function saveDraft(id) {
     const d = drafts[id];
-    if (d && (d.text || d.status !== 'on_track')) return store(draftKey(id), JSON.stringify(d));
+    if (d && d.text) return store(draftKey(id), JSON.stringify(d));
     try {
       localStorage.removeItem(draftKey(id));
     } catch {}
@@ -637,12 +624,10 @@ window.Roadmap = (() => {
 
   function updatesHTML(it) {
     const mine = !!it.mine;
-    const seg = SEG.map((k) => `<button type="button" class="bld-segb" role="radio" aria-checked="false" data-ust="${k}" data-h="${k}">${hp(k).icon}${esc(hpw(k))}</button>`).join('');
     return (
       `<h4 id="bld-ups-h">${esc(T('build.ups.title'))}</h4>` +
       (mine
         ? `<div class="bld-compose"><textarea class="bld-ta" maxlength="${MAX}" rows="3" placeholder="${esc(T('build.ups.placeholder'))}" aria-label="${esc(T('build.ups.aria'))}" aria-describedby="bld-count"></textarea>` +
-          `<div class="bld-seg" role="radiogroup" aria-label="${esc(T('build.ups.how'))}">${seg}</div>` +
           `<div class="bld-comp-row"><span class="bld-count" id="bld-count"></span><button class="bld-btn primary" type="button" data-act="post-update">${esc(T('build.ups.post'))}</button></div></div>`
         : '') +
       // The list isn't live (a poll draws it again, and it would be read out in full each time): what happens is said
@@ -661,12 +646,11 @@ window.Roadmap = (() => {
 
   function upItem(u) {
     const id = Number(u.id);
-    const k = hk(u.status);
     const del = u.mine
       ? `<button type="button" class="bld-udel${sureDel === id ? ' sure' : ''}" data-act="del-update" data-uid="${id}"${deleting === id ? ' aria-disabled="true"' : ''}>${esc(deleting === id ? T('build.ups.deleting') : sureDel === id ? T('build.ups.sureDelete') : T('common.delete'))}</button>`
       : '';
     return (
-      `<li class="bld-upd" data-uid="${id}"><div class="bld-upd-h"><span class="bld-hp" data-h="${k}">${HP[k].icon}${esc(hpw(k))}</span>` +
+      `<li class="bld-upd" data-uid="${id}"><div class="bld-upd-h">` +
       `<b>${esc(u.by ? handle(u.by) : T(u.by === null ? 'build.ups.team' : 'build.someone'))}</b><time title="${esc(full(u.at))}" datetime="${esc(u.at)}">${esc(ago(u.at))}</time>${del}</div>` +
       `<p>${esc(u.body)}</p></li>`
     );
@@ -702,7 +686,7 @@ window.Roadmap = (() => {
     paintUpdates();
   }
 
-  // The composer's draft goes back in after a draw: the text, the status, the counter and, if it had the cursor, the cursor.
+  // The composer's draft goes back in after a draw: the text, the counter and, if it had the cursor, the cursor.
   function paintComposer(focus, caret) {
     const c = el?.querySelector('.bld-compose');
     if (!c) return;
@@ -711,11 +695,6 @@ window.Roadmap = (() => {
     if (ta.value !== d.text) ta.value = d.text;
     // While it posts the text can't change: what was sent is what gets cleared.
     ta.readOnly = posting;
-    c.querySelectorAll('[data-ust]').forEach((b) => {
-      const on = b.dataset.ust === d.status;
-      b.setAttribute('aria-checked', String(on));
-      b.tabIndex = on ? 0 : -1;
-    });
     const n = d.text.length;
     c.querySelector('.bld-count').textContent = n >= MAX - 100 ? `${n}/${MAX}` : '';
     c.querySelector('.bld-count').classList.toggle('full', n >= MAX);
@@ -743,7 +722,7 @@ window.Roadmap = (() => {
     if (!text) return;
     posting = true;
     paintComposer(false);
-    const r = await api('POST', `v1/build/${id}/updates`, { status: d.status, body: text });
+    const r = await api('POST', `v1/build/${id}/updates`, { body: text });
     posting = false;
     if (!r || r.error || !r.update) {
       const msg = upErr(r, 'build.toast.postFail');
@@ -751,11 +730,11 @@ window.Roadmap = (() => {
       if (sel === id) announce(msg);
       return paintComposer(false);
     }
-    drafts[id] = { text: '', status: 'on_track' };
+    drafts[id] = { text: '' };
     saveDraft(id);
     const it = find(id);
     if (it) {
-      it.lastUpdate = { status: r.update.status, body: r.update.body, at: r.update.at };
+      it.lastUpdate = { body: r.update.body, at: r.update.at };
       it.updates = (it.updates || 0) + 1;
     }
     if (UP.id === id && UP.list) UP = { id, list: [r.update, ...UP.list.filter((x) => x.id !== r.update.id)], state: 'ok' };
@@ -888,7 +867,7 @@ window.Roadmap = (() => {
   // The same control in the sheet drawn again: by what it does (its data-*), the close button by its class.
   function focusSel(n) {
     if (n.classList.contains('bld-x')) return '.bld-x';
-    const q = ['act', 'ust', 'tick', 'uid', 'sel', 'text']
+    const q = ['act', 'tick', 'uid', 'sel', 'text']
       .filter((k) => n.dataset?.[k] != null)
       .map((k) => `[data-${k}="${CSS.escape(n.dataset[k])}"]`)
       .join('');
@@ -1004,12 +983,6 @@ window.Roadmap = (() => {
     if (a?.act === 'post-update') return postUpdate();
     if (a?.act === 'del-update') return deleteUpdate(Number(e.target.closest('[data-uid]').dataset.uid));
     if (a?.act === 'ups-retry') return loadUpdates(sel);
-    const st = e.target.closest('[data-ust]');
-    if (st) {
-      draftOf(sel).status = hk(st.dataset.ust);
-      saveDraft(sel);
-      return paintComposer(false);
-    }
     if (a?.act === 'connect') return connectGithub();
     if (a?.act === 'copy') return copy(e.target.closest('[data-text]').dataset.text);
     const c = e.target.closest('[data-close]');
@@ -1019,7 +992,7 @@ window.Roadmap = (() => {
   }
 
   // "Done when" ticks are the person's own notes to themselves, kept here.
-  // The composer: the draft is kept as it's typed; Cmd/Ctrl+Enter posts; the arrows move through the three statuses.
+  // The composer: the draft is kept as it's typed; Cmd/Ctrl+Enter posts.
   function onInput(e) {
     if (!e.target.classList?.contains('bld-ta') || !sel) return;
     const d = draftOf(sel);
@@ -1036,15 +1009,6 @@ window.Roadmap = (() => {
       e.preventDefault();
       e.stopPropagation();
       return postUpdate();
-    }
-    const b = e.target.closest?.('[data-ust]');
-    if (b && ['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
-      e.preventDefault();
-      const i = SEG.indexOf(b.dataset.ust) + (e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : SEG.length - 1);
-      draftOf(sel).status = SEG[i % SEG.length];
-      saveDraft(sel);
-      paintComposer(false);
-      el.querySelector(`[data-ust="${draftOf(sel).status}"]`)?.focus();
     }
   }
 
