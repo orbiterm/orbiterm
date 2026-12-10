@@ -30,11 +30,12 @@ const same = (a, b) => {
   return !!a && !!b && norm(a) === norm(b);
 };
 
-/** The share root of a folder (the git top level) when the engine knows it, else the folder itself. */
-function rootOf(folder) {
+/** The share root of a folder (the git top level, the engine's one-minute cache: it runs git), else the folder itself. */
+async function rootOf(folder) {
+  if (typeof folder !== 'string' || !folder) return null;
   const sync = lazy('./envsync');
   try {
-    const r = sync && typeof sync.cachedRootOf === 'function' ? sync.cachedRootOf(folder) : null;
+    const r = sync && typeof sync.cachedRootOf === 'function' ? await sync.cachedRootOf(folder) : null;
     if (typeof r === 'string' && r) return r;
   } catch {}
   return folder;
@@ -44,11 +45,14 @@ function rootOf(folder) {
  * The env screen of the project at `folder`: the terminal whose folder belongs to it comes to the front with its env view
  * open; none, a new terminal in the folder opens it.
  */
-function openEnv(folder) {
+async function openEnv(folder) {
   if (!deps || typeof folder !== 'string' || !folder) return false;
   const { chats, termCwd, showChat, openChatWindow, send } = deps;
-  const target = rootOf(folder);
-  const hit = [...chats.entries()].find(([id, c]) => c.win && !c.win.isDestroyed() && same(rootOf(termCwd(id, c)), target));
+  const target = await rootOf(folder);
+  // A terminal whose folder's share root is this one (the Mac's EnvSync.cachedRootOf(folder) == folder): one in a subfolder too.
+  const shownNow = [...chats.entries()].filter(([, c]) => c.win && !c.win.isDestroyed());
+  const roots = await Promise.all(shownNow.map(([id, c]) => rootOf(termCwd(id, c))));
+  const hit = shownNow.find(([id, c], i) => chats.get(id) === c && c.win && !c.win.isDestroyed() && same(roots[i], target));
   if (hit) {
     const [id, c] = hit;
     showChat(id);

@@ -94,7 +94,7 @@
       return `<div class="ev-li unread" role="option" tabindex="0" aria-selected="${on}" aria-current="${on}" data-act="sel" data-id="${esc(s.id)}">
         <span style="position:relative;display:block;width:2.5rem;height:2.5rem">${tile(projTitle(s), s.id, 2.5, 'wait')}<span style="position:absolute;right:-.375rem;bottom:-.375rem;display:block">${av(by, 1.375)}</span></span>
         <div style="min-width:0"><div class="top"><span class="nm">${esc(projTitle(s))}</span></div><div class="where">${esc(E('hub.row.wants', { name: by ? by.name : '' }))}</div>
-        <div class="meta"><span>${esc(fileWord(files(s).length))}</span><span class="sep">·</span><span>${esc(nWord('share.sheet.going_' + (varCount(s) === 1 ? 'one' : 'other'), varCount(s)).replace(/ will go$/, ''))}</span>${s.updatedAt ? `<span class="sep">·</span><span>${esc(EV.ago(EV.parseDate(s.updatedAt) || new Date()))}</span>` : ''}</div>
+        <div class="meta"><span>${esc(fileWord(files(s).length))}</span><span class="sep">·</span><span>${esc(T('env.variables', { count: varCount(s) }))}</span>${s.updatedAt ? `<span class="sep">·</span><span>${esc(EV.ago(EV.parseDate(s.updatedAt) || new Date()))}</span>` : ''}</div>
         <div class="inv">${btn(E('hub.invite.open'), { size: 'xs', kind: 'pri', act: 'openInvite', data: { id: s.id } })}${btn(E('hub.invite.decline'), { size: 'xs', act: 'declineAsk', data: { id: s.id } })}</div></div></div>`;
     }
     const root = rootOf(s.id);
@@ -130,7 +130,7 @@
     return `<header class="ev-head">${orbit({ title: projTitle(s), id: s.id, people, pending: wait, w: 11, ember: root ? (S.snap.syncing ? 'fast' : true) : false })}
       <div style="min-width:0"><div class="ttl"><h2 class="t-xl" style="margin:0">${esc(projTitle(s))}</h2></div>
       <div class="path">${root ? `${ic('folder')}<span class="ev-path">${esc(EV.folder(root))}</span>` : `<span style="display:flex;align-items:center;gap:.5rem;color:var(--txt3);font-size:.8125rem">${ic('link-off')}${esc(E('hub.row.notLinked'))}</span>${btn(E('invite.folder.choose'), { size: 'xs', act: 'chooseFolder', data: { id: s.id }, disabled: S.folderBusy }).replace('<button', '<button style="margin-left:.375rem"')}`}</div>
-      <div class="facts"><span>${EV.stress(fileWord(files(s).length), String(files(s).length))}</span><i class="dot"></i><span>${EV.stress(nWord('share.sheet.going_' + (varCount(s) === 1 ? 'one' : 'other'), varCount(s)).replace(/ will go$/, ' '), String(varCount(s)))}</span><i class="dot"></i><span>${EV.stress(E('hub.facts.you', { role: EV.roleTitle(myRole(s)) }), EV.roleTitle(myRole(s)))}</span>${root ? `<i class="dot"></i>${statusPill(st[0], st[1])}` : ''}</div></div></header>`;
+      <div class="facts"><span>${EV.stress(fileWord(files(s).length), String(files(s).length))}</span><i class="dot"></i><span>${EV.stress(T('env.variables', { count: varCount(s) }), String(varCount(s)))}</span><i class="dot"></i><span>${EV.stress(E('hub.facts.you', { role: EV.roleTitle(myRole(s)) }), EV.roleTitle(myRole(s)))}</span>${root ? `<i class="dot"></i>${statusPill(st[0], st[1])}` : ''}</div></div></header>`;
   }
   function tabsHTML(s) {
     const n = memberList(s).length;
@@ -265,11 +265,14 @@
     h.loading = true;
     render();
     const before = more && h.entries && h.entries.length ? h.entries[h.entries.length - 1].id : null;
-    const r = await EV.engine('log', s.id, before, 50);
+    // The engine's own answer (not EV.engine, which folds every error into one): a share that is gone says so (history.gone).
+    let v = null;
+    try {
+      v = await window.orbEnv.call('log', s.id, before, 50);
+    } catch {}
     h.loading = false;
     h.at = Date.now();
-    const v = r.value;
-    if (r.error || !v || v.error) { h.failed = true; h.wait = Math.min((h.wait || 1500) * 2, 30000); }
+    if (!v || typeof v !== 'object' || Array.isArray(v) || (v.error && !v.gone)) { h.failed = true; h.wait = Math.min((h.wait || 1500) * 2, 30000); }
     else {
       h.failed = false; h.wait = 1500; h.gone = !!v.gone; h.more = !!v.more;
       h.entries = more && h.entries ? h.entries.concat(v.entries || []) : v.entries || [];
@@ -347,7 +350,7 @@
     return `<div class="ev-det-bar"></div><div class="ev-det-scroll"><div class="ev-det-in ev-pane-in" style="max-width:40rem;padding-top:1rem">
       <div class="nf-env" style="padding:0;max-width:none"><div class="hero" style="margin-top:0">${hand(by, projTitle(s), s.id, 4.5)}</div>
         <h2>${splice(E('invite.card.title', { name: '{n}', title: '{t}' }), { '{n}': `<em>${esc(by.name)}</em>`, '{t}': `<em>${esc(projTitle(s))}</em>` })}</h2>
-        <p>${esc(E(two ? 'invite.card.text.two' : 'invite.card.text.many', { files: fileWord(fl.length), vars: nWord('share.sheet.going_' + (varCount(s) === 1 ? 'one' : 'other'), varCount(s)).replace(/ will go$/, '') }))}</p>
+        <p>${esc(E(two ? 'invite.card.text.two' : 'invite.card.text.many', { files: fileWord(fl.length), vars: T('env.variables', { count: varCount(s) }) }))}</p>
         <div class="files">${fl.map((f) => `<span class="ev-chip">${ic('doc')}${esc(EV.aliasPath(f.path))}</span>`).join('')}<span class="ev-chip" style="border-style:solid">${faces([by, ...others], 3, 1.125)}&nbsp;${esc(EV.list(names.slice(0, 2)))}</span></div>
         <div class="btns">${btn(E('invite.card.open'), { size: 'lg', kind: 'pri', act: 'openInvite', data: { id: s.id }, kbd: '↩' })}${btn(E('invite.card.decline'), { size: 'lg', act: 'declineAsk', data: { id: s.id }, disabled: S.inviteBusy })}</div>
         ${dc ? confirm({ open: true, icon: 'person-x', title: E('invite.decline.title'), text: E('invite.decline.text', { name: by.name }), ok: E('invite.decline.go'), act: 'declineGo', data: { id: s.id }, busy: S.inviteBusy, busyText: E('invite.card.declining'), error: S.inviteErr ? errText(S.inviteErr) : '' }) : ''}
@@ -465,8 +468,7 @@
     a.busy = true; a.error = ''; render();
     let bad = null;
     for (const id of [...a.picked]) {
-      const f = (S.snap.friends || []).find((x) => x.id === id);
-      const r = await EV.engine('addMember', a.share, f || id);
+      const r = await EV.engine('addMember', a.share, id);
       bad = fail(r);
       if (bad) break;
     }

@@ -78,9 +78,10 @@ function effective(lines) {
     if (l.enabled) on.set(l.key, l);
     else off.set(l.key, l);
   }
+  // The canonical value (what a program reads, and what the engine sends and hashes), not the raw text between the quotes.
   const out = new Map();
-  for (const [k, l] of off) out.set(k, { value: l.value, enabled: false });
-  for (const [k, l] of on) out.set(k, { value: l.value, enabled: true });
+  for (const [k, l] of off) out.set(k, { value: envFiles.canonical(l), enabled: false });
+  for (const [k, l] of on) out.set(k, { value: envFiles.canonical(l), enabled: true });
   return out;
 }
 /** The variables of a file under a root: Map name -> { value, enabled }, or null when it isn't there (or can't be read). */
@@ -204,8 +205,15 @@ function showInvite(opts = {}) {
     }
   }
   const sid = `w${++inviteSeq}`;
+  // The share itself, as the Mac's EnvInviteWindow.show(invite:) is handed it: `joined` is read off it (an invite accepted elsewhere).
+  let share = opts.share || null;
+  if (!share) {
+    try {
+      share = engine().share(shareId);
+    } catch {}
+  }
   const s = new LinkSession({
-    key: sid, shareId, share: opts.share, snapshot: opts.snapshot, preselect: typeof opts.preselect === 'string' ? opts.preselect : null, invite: !!opts.invite,
+    key: sid, shareId, share, snapshot: opts.snapshot, preselect: typeof opts.preselect === 'string' ? opts.preselect : null, invite: !!opts.invite,
   });
   linkSessions.set(sid, s);
   const win = open({
@@ -606,10 +614,14 @@ const OPS = {
   async recent() {
     const folders = deps.recentFolders ? ((await wait(deps.recentFolders(24))) || []) : await knownFolders();
     const home = os.homedir();
+    const E = engine();
     const out = [];
     for (const f of folders) {
-      if (typeof f !== 'string' || f === home || !isDir(f) || out.includes(f)) continue;
-      out.push(f);
+      if (typeof f !== 'string' || f === home || !isDir(f)) continue;
+      // One per project: its share root (the Mac's EnvSync.cachedRootOf), which is also what "open env" checks it against.
+      const root = (await wait(E.cachedRootOf ? E.cachedRootOf(f) : f)) || f;
+      if (out.includes(root)) continue;
+      out.push(root);
       if (out.length === 4) break;
     }
     return out;
@@ -620,9 +632,10 @@ const OPS = {
     const f = str(folder, 4096);
     if (!f || !(await knownFolders()).includes(f)) return { error: 'unknown' };
     try {
-      require('./envview').openEnv(f);
-    } catch (err) {
-      return { error: String((err && err.message) || err) };
+      await require('./envview').openEnv(f);
+    } catch {
+      // never an error's text: it could name a path
+      return { error: tr('share.err.failed') };
     }
     return { ok: true };
   },

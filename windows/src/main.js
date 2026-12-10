@@ -4132,8 +4132,18 @@ envSync.init({
   pushDash: (js) => toDash(js),
   alert: (text) => dialog.showMessageBox({ type: 'info', message: String(text), buttons: [tr('common.ok')] }).catch(() => {}),
 });
+// Only the pages that draw it: a terminal's page (its env view) and the shared env's own windows. Not the dashboard, the notices or
+// the chat panels, which show what other people wrote.
+const ENV_PAGES = new Set(['terminal.html', 'envhub.html', 'envshare.html', 'envinvite.html'].map((f) => path.join(__dirname, '..', 'pages', f).toLowerCase()));
+const envPage = (url) => {
+  try {
+    return ENV_PAGES.has(fileURLToPath(url).toLowerCase());
+  } catch {
+    return false;
+  }
+};
 envSync.registerIpc(ipcMain, {
-  allow: (e) => !!e.senderFrame && e.senderFrame === e.sender.mainFrame && ownPage(e.senderFrame.url) && !mascot.has(e.sender) && !noteWindows.has(e.sender) && !feedPanel.has(e.sender),
+  allow: (e) => !!e.senderFrame && e.senderFrame === e.sender.mainFrame && ownPage(e.senderFrame.url) && envPage(e.senderFrame.url) && !mascot.has(e.sender) && !noteWindows.has(e.sender) && !feedPanel.has(e.sender),
 });
 // openEnv(folder), the Mac's MainWindowController.openEnv: the shared env's windows open a project's env screen through it.
 envview.init({ chats, termCwd, showChat, openChatWindow, send, dialog, tr });

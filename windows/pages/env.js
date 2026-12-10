@@ -671,7 +671,7 @@
       const s = await orb.snapshot();
       if (s && typeof s === 'object') snap = s;
     } catch {}
-    const [link, offer, shareRoot, missing] = await Promise.all([E('link', root), E('offer', root), E('shareRoot', root), E('missingFiles', root)]);
+    const [link, offer, shareRoot, missing] = await Promise.all([E('linkFor', root), E('offer', root), E('shareRoot', root), E('missingFiles', root)]);
     const next = { link, offer, shareRoot, missing: Array.isArray(missing) ? missing : [], rows: {}, tails: {}, dangers: [], deleted: [], held: 0, locked: false, status: null, files: {} };
     const jobs = [];
     if (rel && link) {
@@ -685,6 +685,9 @@
     }
     if (S.phase === 'picker' && link) jobs.push(fileStates(root, link, next));
     await Promise.all(jobs);
+    // A held dangerous name not in the text has no row yet (the rows above are the text's names): its band needs one (the Mac's sync.row).
+    const extra = next.dangers.map((d) => d && d.name).filter((n) => typeof n === 'string' && !next.rows[n]);
+    if (rel && link && extra.length) Object.assign(next.rows, await rowsOf(root, rel, extra));
     // The tails of what a friend changed too (the last 4 characters of their value, the engine says none under streamer mode).
     await Promise.all(Object.entries(next.rows).filter(([, i]) => i.conflict && !i.danger && !i.unwritable).map(([name]) => E('theirTail', root, rel, name).then((t) => (next.tails[name] = typeof t === 'string' ? t : null))));
     if (!S || mine !== shareToken) return;

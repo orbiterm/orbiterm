@@ -337,9 +337,10 @@
     const mark = (n) => { btns.forEach((b, i) => b.classList.toggle('hov', i === n)); cur = n; };
     const onKey = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); if (anchor && anchor.focus) anchor.focus(); }
-      else if (e.key === 'ArrowDown') { e.preventDefault(); mark((cur + 1) % btns.length); }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); mark((cur - 1 + btns.length) % btns.length); }
-      else if (e.key === 'Enter' && cur >= 0) { e.preventDefault(); btns[cur].click(); }
+      // The menu's keys are its own: the page under it (the hub's list) doesn't move or act on them too.
+      else if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); mark((cur + 1) % btns.length); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); mark((cur - 1 + btns.length) % btns.length); }
+      else if (e.key === 'Enter' && cur >= 0) { e.preventDefault(); e.stopPropagation(); btns[cur].click(); }
     };
     const onDown = (e) => { if (!el.contains(e.target)) closeMenu(); };
     document.addEventListener('keydown', onKey, true);

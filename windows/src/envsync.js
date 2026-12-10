@@ -2649,18 +2649,19 @@ function createEnvSync() {
 
   // ----- IPC (the pages' line to the engine) -----
 
-  /** The methods a page may call over `envsync:call` (what the Mac's views call on EnvSync). Nothing else is reachable. */
+  /** The methods a page may call over `envsync:call` (what the Mac's views call on EnvSync). Nothing else is reachable: none that
+   *  hands back a value (remoteSnapshot, acceptInvite's pull, localState, hashOf), ties a folder to a share or makes one (link,
+   *  create: the windows' own sessions do that, envwindows.js), or opens a terminal in a folder a page names. */
   const CALLABLE = new Set([
     // state and lookups
-    'snapshot', 'accepted', 'share', 'linkFor', 'offer', 'dismissOffer', 'linkedRoots', 'knownRoots', 'matches', 'shareRoot', 'prepare', 'cachedRootOf',
-    'isOwner', 'isAdmin', 'canManage', 'canUnshareFile', 'shown', 'fake', 'remoteSnapshot', 'localState', 'hashOf', 'onlyMeFiles',
+    'snapshot', 'accepted', 'share', 'linkFor', 'offer', 'dismissOffer', 'linkedRoots', 'shareRoot',
+    'isOwner', 'isAdmin', 'canManage', 'canUnshareFile', 'shown', 'fake', 'onlyMeFiles',
     // the env view
     'setEditor', 'dropEditor', 'editorSettled', 'hasHeld', 'isLocked', 'viewOpened', 'hasUnseen', 'isIgnored', 'syncHereAgain', 'isShared', 'row', 'rowsFor',
     'theirTail', 'heldDangers', 'missingFiles', 'deleted', 'statusLine', 'undoApplied', 'setLocal', 'setLocalShare', 'restorableVersion', 'restore',
     'restoreShare', 'resolve', 'skipDanger', 'shareFile', 'unshareFile', 'stopSyncingHere', 'clearEnded', 'clearLinkedNote',
     // sharing, managing, invites
-    'link', 'create', 'addMember', 'removeMember', 'setAdmin', 'log', 'stopSharing', 'invite', 'declineInvite', 'acceptInvite', 'openLinkWindow',
-    'openShare', 'openEnv', 'refreshAll', 'kick',
+    'addMember', 'removeMember', 'setAdmin', 'log', 'stopSharing', 'declineInvite', 'openLinkWindow', 'refreshAll', 'kick',
   ]);
 
   function registerIpc(ipcMain, { allow = () => true } = {}) {
@@ -2685,9 +2686,34 @@ function createEnvSync() {
       subscribe(e.sender);
       return snapshot();
     });
+    // The env views a page told of (setEditor) go with the page (the Mac's EnvModels are weak): a page closed or crashed with
+    // changes not saved would otherwise hold a friend's changes to that file back until the app quits.
+    const pageEditors = new Map(); // webContents -> Set of editor keys
+    const ownEditor = (wc, key) => {
+      if (typeof key !== 'string') return;
+      let keys = pageEditors.get(wc);
+      if (!keys) {
+        pageEditors.set(wc, (keys = new Set()));
+        const gone = () => {
+          const mine = pageEditors.get(wc);
+          pageEditors.delete(wc);
+          const folders = [];
+          for (const k of mine || []) {
+            const m = editors.get(k);
+            if (m) folders.push(m.folder);
+            editors.delete(k);
+          }
+          for (const f of folders) editorSettled(f);
+        };
+        wc.once('destroyed', gone);
+        wc.once('render-process-gone', gone);
+      }
+      keys.add(key);
+    };
     ipcMain.handle('envsync:call', async (e, method, args) => {
       if (!allow(e)) throw new Error('refused');
       if (typeof method !== 'string' || !CALLABLE.has(method)) return { error: 'unknown' };
+      if (method === 'setEditor' && Array.isArray(args)) ownEditor(e.sender, args[0]);
       try {
         const v = await api[method](...(Array.isArray(args) ? args : []));
         return v === undefined ? null : v;

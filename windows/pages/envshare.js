@@ -37,7 +37,7 @@
     return `<div class="ev-file ${f.on ? '' : 'off'} ${f.open ? 'open' : ''}">
       <div class="row" role="checkbox" aria-checked="${f.on}" data-act="file" data-i="${i}" tabindex="0"><span class="ev-cb">${ic('check')}</span>
         <div style="min-width:0">${pathHTML(f.path)}${f.prod ? `<div class="hint">${ic('warn')}${esc(E('share.sheet.file.prodHint'))}</div>` : ''}</div>
-        <div class="r">${mine ? `<span class="lock">${ic('lock')}${esc(T('env.share.sheet.file.onlyMe_' + (mine === 1 ? 'one' : 'other'), { count: mine }))}</span>` : ''}<button type="button" class="cnt" data-act="names" data-i="${i}" aria-expanded="${f.open}">${esc(T('env.share.sheet.going_' + (f.vars.length === 1 ? 'one' : 'other'), { count: f.vars.length }).replace(/ will go$/, ''))} ${ic('chev-d')}</button></div></div>
+        <div class="r">${mine ? `<span class="lock">${ic('lock')}${esc(T('env.share.sheet.file.onlyMe_' + (mine === 1 ? 'one' : 'other'), { count: mine }))}</span>` : ''}<button type="button" class="cnt" data-act="names" data-i="${i}" aria-expanded="${f.open}">${esc(T('env.variables', { count: f.vars.length }))} ${ic('chev-d')}</button></div></div>
       <div class="ev-names"><div><div class="in"><div class="t-s">${esc(E('share.sheet.namesHint'))}</div><div class="chips">${f.vars.map((v) => {
         const off = !v.ok || f.off.has(v.name);
         return `<button type="button" class="ev-nc" aria-pressed="${!off}" data-act="nc" data-i="${i}" data-n="${esc(v.name)}"${v.ok ? '' : ' disabled'} title="${esc(E(off ? 'kit.name.onlyMe' : 'kit.name.shared'))}">${ic('lock')}${esc(EV.aliasName(v.name))}</button>`;
@@ -51,7 +51,7 @@
     return `<div class="ev-sheetwin"><div class="ev-done">${orbit({ title: EV.projectName(S.root), id: S.root, people: S.invited, w: 19, lit: true, land: true, stamp: true })}
       <h2 class="t-xl ev-in-1" style="margin:0">${esc(E('share.sheet.shared'))}</h2>
       <p class="ev-in-2">${esc(T('env.share.sheet.done.text_' + (names.length === 1 ? 'one' : 'other'), { names: EV.list(names) }))}</p>
-      <div class="rcpt ev-in-2">${pill('', 'doc', fileWord(selected().length))}${pill('', 'key', T('env.share.sheet.going_' + (nV === 1 ? 'one' : 'other'), { count: nV }).replace(/ will go$/, ''))}${mineAll ? pill('', 'lock', T('env.share.sheet.file.onlyMe_' + (mineAll === 1 ? 'one' : 'other'), { count: mineAll })) : ''}</div>
+      <div class="rcpt ev-in-2">${pill('', 'doc', fileWord(selected().length))}${pill('', 'key', T('env.variables', { count: nV }))}${mineAll ? pill('', 'lock', T('env.share.sheet.file.onlyMe_' + (mineAll === 1 ? 'one' : 'other'), { count: mineAll })) : ''}</div>
       <div class="wholist ev-in-3"><div class="ev-group">${S.invited.map((p) => `<div class="ev-row" style="min-height:3rem">${av(p, 1.75)}<div><div class="who"><span class="nm">${esc(p.name)}</span><span class="tg">${esc(EV.tag(p.tag))}</span></div></div><div class="acts">${pill('wait', 'clock', E('kit.role.invited'))}</div></div>`).join('')}</div></div></div>
       <div class="ev-sh-foot"><div class="info">${ic('check')}<span>${esc(E('share.sheet.done.note'))}</span></div><div class="btns">${btn(E('share.sheet.done.people'), { act: 'people' })}${btn(E('share.sheet.done.ok'), { kind: 'pri', size: 'lg', act: 'close', kbd: '↩' })}</div></div></div>`;
   }

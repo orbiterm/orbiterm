@@ -12,7 +12,7 @@
   let busyAdd = false;
 
   const fileWord = (n) => T('env.share.files', { count: n });
-  const varsWord = (n) => T('env.share.sheet.going_' + (n === 1 ? 'one' : 'other'), { count: n }).replace(/ will go$/, '');
+  const varsWord = (n) => T('env.variables', { count: n });
   const ownerOf = (s) => (s && s.owner) || { id: '?', name: '?' };
   const kv = (p, n) => `${p}\u0001${n}`;
 
@@ -32,7 +32,7 @@
         return `<div class="ev-pair" role="radiogroup" aria-label="${esc(EV.aliasName(n))}"><button type="button" role="radio" aria-checked="${!k}" class="${k ? '' : 'pri'}" data-act="keep" data-p="${esc(p.path)}" data-n="${esc(n)}" data-v="0">${esc(E('invite.preview.theirs'))}</button><button type="button" role="radio" aria-checked="${k}" class="${k ? 'pri' : ''}" data-act="keep" data-p="${esc(p.path)}" data-n="${esc(n)}" data-v="1">${esc(E('invite.preview.keepMine'))}</button></div>`;
       };
       const diff = L.asking || L.previews.some((x) => x.different.length) ? p.different.map((n) => `<div class="line">${varTag(n)}${pair(n)}</div>`).join('') : '';
-      const dang = p.danger.map((n) => {
+      const dang = p.noFolder ? '' : p.danger.map((n) => {
         const on = L.danger.includes(kv(p.path, n));
         return `<div class="danger"><span class="ico">${ic('danger')}</span><span>${splice(E('invite.preview.danger', { key: '{k}' }), { '{k}': varTag(n, true) })}</span><label role="checkbox" tabindex="0" aria-checked="${on}" data-act="danger" data-p="${esc(p.path)}" data-n="${esc(n)}"><span class="ev-cb">${ic('check')}</span>${esc(E('invite.preview.dangerAdd'))}</label></div>`;
       }).join('');
@@ -80,7 +80,7 @@
     document.title = E('invite.window.title');
     if (L.phase === 'done' && L.outcome) { app.innerHTML = doneHTML(); return; }
     const s = L.share;
-    const by = ownerOf(s);
+    const by = s.invitedBy || ownerOf(s);
     const adding = L.phase === 'adding' || busyAdd;
     const canAdd = !!L.root && !L.linkedElsewhere && !adding && L.previews.length > 0;
     const leaveLabel = L.canLeave ? E('invite.leave') : E('invite.notHere');
@@ -92,9 +92,9 @@
       ${L.asking ? `<p class="ev-ask">${ic('warn')}${esc(E('invite.ask'))}</p>` : ''}
       ${L.error ? `<p class="ev-link-err">${ic('warn')}${esc(L.error)}</p>` : ''}
       <div class="ev-foot">${btn(leaveLabel, { kind: 'ghost red', act: L.canLeave ? 'leaveAsk' : 'notHere', title: L.canLeave ? '' : E('invite.notHere.help'), disabled: adding })}<span class="sp"></span>
-        ${btn(E('invite.later'), { act: 'close', title: E(L.invite ? 'invite.later.help.waiting' : 'invite.later.help'), disabled: adding })}
+        ${btn(E('invite.later'), { act: 'close', title: E(L.accepted ? 'invite.later.help' : 'invite.later.help.waiting'), disabled: adding })}
         ${adding ? `<button type="button" class="ev-btn lg pri" disabled>${spin()}${esc(E('invite.adding'))}</button>` : `<button type="button" class="ev-btn lg pri" data-act="add" ${canAdd ? '' : 'aria-disabled="true"'}>${ic('check')}${esc(E('invite.add'))}</button>`}
-        ${leaveAsk ? confirm({ open: true, icon: 'door', title: E('invite.leave.title', { title: EV.shown(s.title) }), text: E('invite.leave.text'), ok: E('invite.leave.go'), act: 'leaveGo', error: L.leaveError || '', busy: L.leaveBusy, busyText: E('invite.leave.busy') }) : ''}</div></div>`;
+        ${leaveAsk ? confirm({ open: true, icon: L.joined ? 'door' : 'xmark', title: L.joined ? E('invite.leave.title', { title: EV.shown(s.title) }) : E('invite.decline.title'), text: L.joined ? E('invite.leave.text') : E('invite.decline.text', { name: by.name }), ok: E(L.joined ? 'invite.leave.go' : 'invite.decline.go'), act: 'leaveGo', error: L.leaveError || '', busy: L.leaveBusy, busyText: E('invite.leave.busy') }) : ''}</div></div>`;
   }
 
   async function sync(r) {
@@ -122,8 +122,8 @@
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { if (leaveAsk) { leaveAsk = false; render(); } else EV.call('close'); return; }
+    if ((e.key === ' ' || e.key === 'Enter') && e.target.getAttribute && e.target.getAttribute('data-act') === 'danger') { e.preventDefault(); e.target.click(); return; }
     if (e.key === 'Enter' && e.target.tagName !== 'BUTTON' && L && L.phase === 'choosing') { e.preventDefault(); const b = $('[data-act="add"]'); if (b) b.click(); }
-    if ((e.key === ' ' || e.key === 'Enter') && e.target.getAttribute && e.target.getAttribute('data-act') === 'danger') { e.preventDefault(); e.target.click(); }
   });
   window.addEventListener('beforeunload', () => { EV.call('link.end', key); });
   window.orbEnv.onWin && window.orbEnv.onWin((m) => {
