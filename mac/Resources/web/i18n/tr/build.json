@@ -50,7 +50,6 @@
   "card.pr": "Pull request #{pr}",
   "card.reviewNoPr": "İncelemeye alındı",
   "card.testing": "Sürümden önce deneniyor",
-  "card.progress": "%{pct} tamamlandı",
   "card.shippedIn": "{version} sürümünde yayınlandı",
   "card.merged": "Merge edildi · sonraki güncellemeyle çıkacak",
   "mine.yes": "Atalay onayladı. Görev senin, hadi başla.",

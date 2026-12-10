@@ -50,7 +50,6 @@
   "card.pr": "Pull request #{pr}",
   "card.reviewNoPr": "Moved to review",
   "card.testing": "Testing before release",
-  "card.progress": "{pct}% done",
   "card.shippedIn": "Shipped in {version}",
   "card.merged": "Merged · ships in next update",
   "mine.yes": "Atalay said yes. It's yours, go build it.",

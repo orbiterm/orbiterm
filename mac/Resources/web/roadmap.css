@@ -260,8 +260,6 @@
 .bld-hi { width: 14px; height: 14px; flex: none; }
 .bld-up { display: flex; align-items: center; gap: 5px; color: var(--txt3); font: 11.5px var(--font); }
 .bld-up.warn { color: var(--accent-soft); }
-.bld-bar { display: block; height: 3px; overflow: hidden; border-radius: 2px; background: rgba(var(--glow), 0.12); }
-.bld-bar i { display: block; width: var(--p); height: 100%; border-radius: inherit; background: var(--c); }
 .bld-up .bld-hi { width: 12px; height: 12px; }
 .bld-hp, .bld-segb { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
 [data-h=on_track] { --hc: var(--txt2); }

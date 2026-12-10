@@ -420,15 +420,6 @@ window.Roadmap = (() => {
     return `<span class="bld-up${warn ? ' warn' : ''}" data-h="${k}">${warn ? `${HP[k].icon}${esc(hpw(k))} · ` : `${esc(T('build.card.updated'))} `}${esc(ago(u.at))}</span>`;
   }
 
-  // How far along, when the team has said so (older APIs send no progressPct: no bar).
-  function barHTML(it) {
-    const p = it.progressPct;
-    if (typeof p !== 'number' || !Number.isFinite(p)) return '';
-    const v = Math.round(Math.min(100, Math.max(0, p)));
-    const l = esc(T('build.card.progress', { pct: v }));
-    return `<span class="bld-bar" role="progressbar" aria-valuenow="${v}" aria-valuemin="0" aria-valuemax="100" aria-label="${l}" title="${l}"><i style="--p:${v}%"></i><span class="bld-sr">${l}</span></span>`;
-  }
-
   // One card: the title, a line of facts, and the person slot every card has.
   function cardHTML(it, kind) {
     const you = !!it.mine;
@@ -454,7 +445,7 @@ window.Roadmap = (() => {
     }
     return (
       `<button type="button" class="bld-card${you ? ' you' : ''}${kind === 'open' && it.locked ? ' locked' : ''}" data-sel="${it.id}">` +
-      `<span class="bld-t">${esc(it.title)}</span><span class="bld-m">${m}</span>${kind === 'build' || kind === 'review' || kind === 'testing' ? barHTML(it) + upLine(it) : ''}<span class="bld-who">${who}</span></button>`
+      `<span class="bld-t">${esc(it.title)}</span><span class="bld-m">${m}</span>${kind === 'build' || kind === 'review' || kind === 'testing' ? upLine(it) : ''}<span class="bld-who">${who}</span></button>`
     );
   }
 
