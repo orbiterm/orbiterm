@@ -295,11 +295,26 @@ enum FeedbackFiles {
             begin { await take(urls, have: $0) }
             return true
         }
+        return takePicture(pb)
+    }
+
+    /// The pasteboard's picture types, as they're kept: PNG and JPEG as they are (a photo stays small), TIFF made PNG here.
+    nonisolated private static let pictureTypes: [(NSPasteboard.PasteboardType, String)] =
+        [(.png, "png"), (NSPasteboard.PasteboardType("public.jpeg"), "jpg"), (.tiff, "tiff")]
+
+    /// Whether `pb` holds a picture to take (not words: rich text with words in it, copied from a document, is the page's).
+    private static func hasPicture(_ pb: NSPasteboard) -> Bool {
+        let types = pb.types ?? []
         if types.contains(where: { [.rtf, .rtfd, .html].contains($0) }),
            !(pb.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
-        // The picture as the app copied it: PNG or JPEG as they are (a photo stays small), else TIFF, made PNG here.
-        let jpeg = NSPasteboard.PasteboardType("public.jpeg")
-        guard let (raw, type) = [(NSPasteboard.PasteboardType.png, "png"), (jpeg, "jpg"), (.tiff, "tiff")].lazy
+        return pictureTypes.contains { types.contains($0.0) }
+    }
+
+    /// The picture on `pb` (pasted, or dropped from a page) written to a file of its own and taken as dropped; false: none.
+    private static func takePicture(_ pb: NSPasteboard) -> Bool {
+        guard hasPicture(pb) else { return false }
+        let types = pb.types ?? []
+        guard let (raw, type) = pictureTypes.lazy
             .compactMap({ t, e in types.contains(t) ? pb.data(forType: t).map { ($0, e) } : nil }).first else { return false }
         let clock = DateFormatter()
         clock.dateFormat = "HH.mm.ss"
@@ -383,20 +398,48 @@ enum FeedbackFiles {
 
     // MARK: dropping files on the dashboard while the feedback window is open (DashboardWebView)
 
-    /// The files being dragged, when the feedback window takes them; nil: the drag is the page's as always.
-    static func dragged(_ info: NSDraggingInfo) -> [URL]? {
-        guard zone != nil else { return nil }
-        let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        return urls.isEmpty ? nil : urls
+    /// What a drag over the dashboard brings while the feedback window is open: files on disk (Finder), files the other app
+    /// writes once they're dropped (file promises: Photos, Mail, a screenshot's thumbnail, a picture from a page), or a
+    /// picture's bytes on the drag's pasteboard. Any of these is the feedback window's: handed to WebKit, a file the page
+    /// doesn't take would be opened in place of the dashboard (RadarView allows file: navigations).
+    struct Drag {
+        let urls: [URL]
+        let promises: [NSFilePromiseReceiver]
+        let picture: Bool
+        /// The extension of each file it brings, by name or by promised type ("" when unknown), for the count.
+        var exts: [String] {
+            if !urls.isEmpty { return urls.map { Attachments.ext($0.lastPathComponent) } }
+            if !promises.isEmpty {
+                return promises.flatMap { p in
+                    (p.fileTypes.isEmpty ? [""] : p.fileTypes).map { UTType($0)?.preferredFilenameExtension?.lowercased() ?? "" }
+                }
+            }
+            return picture ? ["png"] : []
+        }
     }
 
-    /// How many of `urls` would be added (by their names' types, nothing read) beside the files the window has.
-    static func addable(_ urls: [URL]) -> Int {
+    /// The types the dashboard has to be registered for, for drags of promised files and pictures to reach it at all.
+    static let dragTypes: [NSPasteboard.PasteboardType] =
+        [.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) } + pictureTypes.map { $0.0 }
+
+    /// The drag, when the feedback window takes it; nil: the drag is the page's as always.
+    static func dragged(_ info: NSDraggingInfo) -> Drag? {
+        guard zone != nil else { return nil }
+        let pb = info.draggingPasteboard
+        let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if !urls.isEmpty { return Drag(urls: urls, promises: [], picture: false) }
+        let promises = pb.readObjects(forClasses: [NSFilePromiseReceiver.self], options: nil) as? [NSFilePromiseReceiver] ?? []
+        if !promises.isEmpty { return Drag(urls: [], promises: promises, picture: false) }
+        return hasPicture(pb) ? Drag(urls: [], promises: [], picture: true) : nil
+    }
+
+    /// How many of the drag's files would be added (by their types, nothing read) beside the files the window has.
+    static func addable(_ d: Drag) -> Int {
         guard !taking, !sending else { return 0 }
         var kinds = (zone ?? []).compactMap { refs[$0]?.kind }
         var n = 0
-        for u in urls.prefix(20) {
-            guard let mime = types[Attachments.ext(u.lastPathComponent)], fits(kinds, kindOf(mime)) else { continue }
+        for e in d.exts.prefix(20) {
+            guard let mime = types[e], fits(kinds, kindOf(mime)) else { continue }
             kinds.append(kindOf(mime))
             n += 1
         }
@@ -404,16 +447,83 @@ enum FeedbackFiles {
     }
 
     /// The page's drop overlay: `{ n, room, video }` (files the drop adds, room left, whether a video still fits), or null.
-    static func over(_ urls: [URL]?) {
-        guard let urls else { return push("fbkOver", NSNull()) }
+    static func over(_ d: Drag?) {
+        guard let d else { return push("fbkOver", NSNull()) }
         let kinds = (zone ?? []).compactMap { refs[$0]?.kind }
-        push("fbkOver", ["n": addable(urls), "room": max(0, maxFiles - kinds.count), "video": !kinds.contains("video")])
+        push("fbkOver", ["n": addable(d), "room": max(0, maxFiles - kinds.count), "video": !kinds.contains("video")])
     }
 
-    /// Dropped: looked at as picked, and handed to the page (`fbkAdded`, the shape of a pick's answer).
-    static func dropped(_ urls: [URL]) {
+    /// Dropped: looked at as picked, and handed to the page (`fbkAdded`, the shape of a pick's answer). Promised files are
+    /// written first, each in a folder of its own here (let go with its ref, as a pasted picture is).
+    static func dropped(_ d: Drag, from pb: NSPasteboard) {
         push("fbkOver", NSNull())
-        begin { await take(urls, have: $0) }
+        if !d.urls.isEmpty {
+            begin { await take(d.urls, have: $0) }
+        } else if !d.promises.isEmpty {
+            let promises = d.promises
+            begin { have in
+                let files = await receive(promises)
+                return await take(files, have: have, temp: Set(files))
+            }
+        } else if d.picture {
+            _ = takePicture(pb)
+        }
+    }
+
+    /// The files of dropped promises, each moved to a folder of its own under the paste folder (removeTemp deletes a file's
+    /// folder). What hasn't come 30 s after the drop is left out, so a drop never keeps the window busy.
+    private static func receive(_ promises: [NSFilePromiseReceiver]) async -> [URL] {
+        let queue = OperationQueue()
+        let until = DispatchTime.now() + 30
+        var out: [URL] = []
+        for p in promises.prefix(20) {
+            let dir = pasteDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            guard (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else { continue }
+            let got = await withCheckedContinuation { (c: CheckedContinuation<[URL], Never>) in
+                let box = PromiseBox(want: max(1, p.fileTypes.count), c)
+                p.receivePromisedFiles(atDestination: dir, options: [:], operationQueue: queue) { url, error in
+                    box.add(error == nil ? url : nil)
+                }
+                DispatchQueue.global().asyncAfter(deadline: until) { box.finish() }
+            }
+            for u in got {
+                let own = pasteDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                let to = own.appendingPathComponent(Attachments.cleanName(u.lastPathComponent))
+                do {
+                    try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+                    try FileManager.default.moveItem(at: u, to: to)
+                    out.append(to)
+                } catch {
+                    try? FileManager.default.removeItem(at: own)
+                }
+            }
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return out
+    }
+
+    /// One promise's files as they come, given once: when all came, or at the time limit with those that did.
+    private final class PromiseBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var urls: [URL] = []
+        private var left: Int
+        private var c: CheckedContinuation<[URL], Never>?
+        init(want: Int, _ c: CheckedContinuation<[URL], Never>) { left = want; self.c = c }
+        func add(_ u: URL?) {
+            lock.lock()
+            if let u { urls.append(u) }
+            left -= 1
+            let done = left <= 0
+            lock.unlock()
+            if done { finish() }
+        }
+        func finish() {
+            lock.lock()
+            let c = self.c, u = urls
+            self.c = nil
+            lock.unlock()
+            c?.resume(returning: u)
+        }
     }
 
     /// Files the app took by itself (dropped, pasted): the page is told it's busy (`fbkTaking`: Send and Add wait, no other drop),
@@ -426,7 +536,8 @@ enum FeedbackFiles {
             let r = await work(have)
             held(r)
             taking = false
-            push("fbkAdded", r)
+            // Always an answer the page can read: without one its fbkTaking stays on, and Add and Send with it.
+            push("fbkAdded", JSONSerialization.isValidJSONObject(r) ? r : ["files": [], "errors": [["error": "read"]]])
         }
     }
 

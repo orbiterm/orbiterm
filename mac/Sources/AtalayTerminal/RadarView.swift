@@ -25,20 +25,33 @@ final class DashboardWebView: WKWebView {
     }
 
     // Files dragged over the dashboard while the feedback window is open go to it (FeedbackFiles: checked as picked, the page
-    // shows its drop overlay from `fbkOver`); any other drag is the page's as always (notes, the profile picture).
-    private var feedbackDrag: [URL]?
+    // shows its drop overlay from `fbkOver`): files from Finder, files promised by another app (Photos, Mail, a screenshot's
+    // thumbnail, a page's picture) and a picture's bytes. WebKit never gets those: it would open the file in place of the
+    // dashboard. Any other drag is the page's as always (notes, the profile picture).
+    private var feedbackDrag: FeedbackFiles.Drag?
     private var feedbackDropped = false
+    /// This drag session went to the feedback window at its last entry (so its end isn't WebKit's either).
+    private var feedbackOwns = false
+
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        super.init(frame: frame, configuration: configuration)
+        // WebKit's own types may leave out promised files; a drag of them would never reach the overrides below.
+        registerForDraggedTypes(Array(Set(registeredDraggedTypes).union(FeedbackFiles.dragTypes)))
+    }
+
+    required init?(coder: NSCoder) { super.init(coder: coder) }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         feedbackDrag = FeedbackFiles.dragged(sender)
-        guard let urls = feedbackDrag else { return super.draggingEntered(sender) }
-        FeedbackFiles.over(urls)
-        return FeedbackFiles.addable(urls) > 0 ? .copy : []
+        feedbackOwns = feedbackDrag != nil
+        guard let d = feedbackDrag else { return super.draggingEntered(sender) }
+        FeedbackFiles.over(d)
+        return FeedbackFiles.addable(d) > 0 ? .copy : []
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard let urls = feedbackDrag else { return super.draggingUpdated(sender) }
-        return FeedbackFiles.zone != nil && FeedbackFiles.addable(urls) > 0 ? .copy : []
+        guard let d = feedbackDrag else { return super.draggingUpdated(sender) }
+        return FeedbackFiles.zone != nil && FeedbackFiles.addable(d) > 0 ? .copy : []
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
@@ -48,21 +61,32 @@ final class DashboardWebView: WKWebView {
     }
 
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        guard let urls = feedbackDrag else { return super.prepareForDragOperation(sender) }
-        return FeedbackFiles.zone != nil && FeedbackFiles.addable(urls) > 0
+        guard let d = feedbackDrag else { return super.prepareForDragOperation(sender) }
+        return FeedbackFiles.zone != nil && FeedbackFiles.addable(d) > 0
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        guard let urls = feedbackDrag else { return super.performDragOperation(sender) }
+        guard let d = feedbackDrag else { return super.performDragOperation(sender) }
         feedbackDrag = nil
         feedbackDropped = true
-        FeedbackFiles.dropped(urls)
+        FeedbackFiles.dropped(d, from: sender.draggingPasteboard)
         return true
     }
 
     override func concludeDragOperation(_ sender: NSDraggingInfo?) {
         guard feedbackDropped else { return super.concludeDragOperation(sender) }
         feedbackDropped = false
+    }
+
+    // A drag the feedback window held that ended without a drop (refused by prepare, or cancelled): AppKit sends no
+    // draggingExited then, so the overlay and the held drag are let go here.
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        guard feedbackOwns else { return super.draggingEnded(sender) }
+        feedbackOwns = false
+        feedbackDropped = false
+        guard feedbackDrag != nil else { return }
+        feedbackDrag = nil
+        FeedbackFiles.over(nil)
     }
 }
 
