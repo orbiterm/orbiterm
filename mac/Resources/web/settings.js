@@ -184,11 +184,13 @@ window.Settings = (() => {
         row(T('settings.tkd'), T('settings.tkd.hint'), sw('tkd', t('settings.tkd.tip'), true), 'st-sub') +
         row(T('settings.bdg'), T('settings.bdg.hint'), sw('bdg', t('settings.bdg.tip'), true), 'st-sub')) +
       '<p class="st-note wp-note"></p>' +
-      // Comments on your profile (comments.js): who can write, the notice, the bad-word mask, and who you blocked.
+      // Comments on your profile (comments.js): who sees them (a switch: everyone, or only you), under it who can write (it
+      // goes while the switch is off: nobody else writes then), the notice, the bad-word mask, and who you blocked.
       (window.Comments
         ? group(T('settings.g.comments'),
+            row(T('settings.cmv'), T('settings.cmv.hint'), sw('cm-visible', t('settings.cmv.tip'), true)) +
             row(T('settings.cmt'), T('settings.cmt.hint'),
-              `<span class="lb-seg ui-seg st-cmt-who" role="group" aria-label="${esc(t('settings.cmt.tip'))}"><button type="button" data-v="everyone" aria-pressed="false">${T('settings.cmt.everyone')}</button><button type="button" data-v="friends" aria-pressed="false">${T('settings.cmt.friends')}</button><button type="button" data-v="off" aria-pressed="false">${T('settings.cmt.off')}</button></span>`) +
+              `<span class="lb-seg ui-seg st-cmt-who" role="group" aria-label="${esc(t('settings.cmt.tip'))}"><button type="button" data-v="everyone" aria-pressed="false">${T('settings.cmt.everyone')}</button><button type="button" data-v="friends" aria-pressed="false">${T('settings.cmt.friends')}</button><button type="button" data-v="off" aria-pressed="false">${T('settings.cmt.off')}</button></span>`, 'st-sub st-cmt-sub') +
             row(T('settings.cmtn'), T('settings.cmtn.hint'), sw('cm-notify', t('settings.cmtn.tip'), true)) +
             row(T('settings.cmf'), T('settings.cmf.hint'), sw('cm-filter', t('settings.cmf.tip'), true)) +
             row(T('settings.cmb'), T('settings.cmb.hint'), '', 'st-cmb') + '<div class="cm-blocks"></div>')

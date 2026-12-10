@@ -121,9 +121,17 @@ button.cm-pg:hover:not(:disabled) { border-color: rgba(var(--accent-rgb), 0.45);
 .cm-bname b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-bname i { color: var(--txt3); font: normal 11px/1 var(--font); }
 
-/* the bell: a comment on your profile */
-.nf-ic-cm { border-radius: 50%; background: rgba(var(--accent-rgb), 0.14); box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.45); color: var(--accent); }
-.nf-ic-cm svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+/* the bell: a comment on your profile, as Steam's comment notification: the writer's picture with the bubble on its corner,
+   their words in quotes, "+N" for the others still unread */
+.nf-cmb { display: grid; place-items: center; color: var(--accent); }
+.nf-cmb svg { width: 0.8125rem; height: 0.8125rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.nf-prev q, .nf-cm-q q { quotes: "\201C" "\201D"; }
+.nf-chip.nf-plus { background: rgba(var(--accent-rgb), 0.14); box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.45); color: var(--accent); font-variant-numeric: tabular-nums; }
+.nf-moment.nf-cm { grid-template-columns: 3rem minmax(0, 1fr); align-items: start; }
+.nf-moment.nf-cm.unread { box-shadow: var(--nf-edge), inset 0 0 0 1px rgba(var(--accent-rgb), 0.42); }
+.nf-moment .nf-cm-q { margin-top: 0.25rem; color: var(--txt2); overflow-wrap: anywhere; }
+/* what a [spoiler] covers never rides in a notification: a covered chip stands for it */
+.cm-spm { display: inline-block; width: 3.2em; height: 0.82em; margin: 0 1px; border-radius: 2px; background: var(--txt3); vertical-align: -0.06em; }
 
 @media (prefers-reduced-motion: reduce) {
   .cm-scrim, .cm-allwrap, .cm-acts, .cm-spoiler .cm-sp-in, .cm-box { animation: none; transition: none; }

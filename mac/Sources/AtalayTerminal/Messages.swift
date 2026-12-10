@@ -45,6 +45,8 @@ final class MessagePanel: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     static var onOpenFriend: ((String) -> Void)?
     /// A notification from the developer was clicked.
     static var onOpenNotifications: (() -> Void)?
+    /// The notice of a comment on your profile was clicked (the main window shows your profile at its comments).
+    static var onOpenComments: (() -> Void)?
     /// The danger alarm (a runaway process): Details, and END IT (its pid and start, as the page had them).
     static var onOpenDanger: (() -> Void)?
     static var onEndRunaway: ((Int32, Double) -> Void)?
@@ -572,6 +574,8 @@ final class MessagePanel: NSObject, WKScriptMessageHandler, WKNavigationDelegate
             Self.onOpenShared?(id)
         case "openNotifications":
             Self.onOpenNotifications?()
+        case "openComments":
+            Self.onOpenComments?()
         case "openDanger":
             Self.onOpenDanger?()
         case "endRunaway":

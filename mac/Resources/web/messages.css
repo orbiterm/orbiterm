@@ -786,3 +786,23 @@ body.danger-on #msgbox { display: none; }
   .fc-ndg.new:not(.mine:not(.atk)) .fc-ndg-i { animation: ndg-ring 0.9s ease-out; }
   .mb.peek.nudge.in .nd-pic, .fc-tab.ndg.jolt .fc-tav { border-radius: 4px; animation: ndg-ring 0.9s ease-out; }
 }
+
+/* ---------- a comment on your profile (comments.js; Steam's comment notification in the app's own look) ----------
+   The message pop-up's frame: "COMMENT" (+N when more are unread) and "Your profile" on the strip, the writer's picture with
+   the bubble on its corner, "X commented on your profile", their words in quotes (two lines at most). The whole card is
+   the button: a click opens your profile at its comments. */
+.mb.peek.cmt { cursor: pointer; }
+.mb.peek.cmt:hover { filter: brightness(1.12); }
+.mb.peek.cmt .mb-tag { gap: 6px; }
+.mb.peek.cmt .mb-tag svg { flex: none; width: 13px; height: 13px; overflow: visible; }
+.mb-plus { margin-left: 1px; padding: 0 5px; border-radius: 8px; background: rgba(0, 0, 0, 0.28); color: #fff; font-size: 0.95em; font-weight: 700; letter-spacing: 0; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.mb.peek.cmt .mb-who { color: var(--txt2); font-weight: 400; }
+.mb.peek.cmt .mb-time { font-variant-numeric: tabular-nums; }
+.mb.peek.cmt .nd-one { align-items: start; padding-bottom: 13px; }
+.mb.peek.cmt .nd-mark { color: var(--accent); box-shadow: 0 0 0 2px rgb(var(--surface-rgb)), inset 0 0 0 1px rgba(var(--glow), 0.55); }
+.mb.peek.cmt .nd-mark svg { width: 13px; height: 13px; }
+.cm-quote { display: -webkit-box; margin-top: 3px; overflow: hidden; color: var(--txt2); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.cm-quote q { quotes: "\201C" "\201D"; }
+/* what a [spoiler] covers never rides in a notice: a covered chip stands for it */
+.cm-spm { display: inline-block; width: 3.2em; height: 0.82em; margin: 0 1px; border-radius: 2px; background: var(--txt3); vertical-align: -0.06em; }
+.mb.peek.cmt:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }

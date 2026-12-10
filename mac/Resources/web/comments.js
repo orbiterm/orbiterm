@@ -3,13 +3,15 @@
 // Comments on a profile ("profil imzalama", araştırma/profil-imza/sozlesme.md): Steam's profile comments. The newest six under
 // the profile in real pages of six (< 1 2 3 … last >), "View all" for a list of fifty a page, a box to write in (x/1000, emoji), "Delete" on yours and on any on your own
 // profile (no question, as Steam), "Hide and report" on the others. Written to the API's contract:
-//   GET    v1/social/profile/<id>/comments?page=<1..>&limit=<1..50> → { comments, more, total, setting, canPost, why? }
+//   GET    v1/social/profile/<id>/comments?page=<1..>&limit=<1..50> → { comments, more, total, setting, canPost, why?, hidden,
+//          visible? (yours), needHours?, activeSeconds? }   (hidden: the owner shows the comments to nobody)
 //   POST   v1/social/profile/<id>/comments { body, uuid } → 201 { comment }   (errors: empty, too_long, comments_off, friends_only,
-//          blocked, links_need_account, comments_banned {until}, too_frequent {retryAfter}, duplicate, not_found)
+//          blocked, links_need_account, comments_banned {until}, min_hours {needHours, activeSeconds}, too_frequent {retryAfter},
+//          duplicate, not_found)
 //   DELETE v1/social/profile/<id>/comments/<cid>        POST …/<cid>/report { reason }
 //   GET v1/social/blocks, POST/DELETE v1/social/blocks/<id>     (Block: they can't comment on you, message you or ask you to be friends)
-// and three synced settings (`GET/PUT v1/settings`): profile.comments (everyone | friends | off), notify.profileComments,
-// content.filterProfanity. The text is stored raw. It is drawn here: BBCode with strict escaping (only the tags in render()),
+// and four synced settings (`GET/PUT v1/settings`): profile.comments (who can write: everyone | friends | off),
+// profile.commentsVisible (who can see them: everyone | nobody), notify.profileComments, content.filterProfanity. The text is stored raw. It is drawn here: BBCode with strict escaping (only the tags in render()),
 // http(s) links made clickable and a warning before one leaves the app, and the bad-word mask (profanity.js).
 // Same on Mac and Windows: only the shared Social bridge (`Social.call`); the app's navigation policy opens a link in the browser.
 window.Comments = (() => {
@@ -100,7 +102,8 @@ window.Comments = (() => {
       }
       cur().html += h;
     };
-    const low = raw.toLowerCase();
+    // Only A-Z: toLowerCase() makes some letters longer (İ), and every index after one would be off.
+    const low = raw.replace(/[A-Z]/g, (c) => c.toLowerCase());
     let pos = 0;
     let m;
     TAG_RE.lastIndex = 0;
@@ -243,7 +246,7 @@ window.Comments = (() => {
     if (e.target.closest?.('[data-cm-setting]')) {
       e.preventDefault();
       window.Cloud?.openSettings?.('privacy');
-      setTimeout(() => document.querySelector('.st-cmt-who')?.closest('.hk-row')?.scrollIntoView?.({ block: 'center' }), 60);
+      setTimeout(() => (document.querySelector('.hk-sw.cm-visible') || document.querySelector('.st-cmt-who'))?.closest('.hk-row')?.scrollIntoView?.({ block: 'center' }), 60);
       return;
     }
     const sp = e.target.closest?.('.cm-spoiler');
@@ -267,13 +270,15 @@ window.Comments = (() => {
     }
   });
 
-  // ---------- the three settings ----------
-  const prefs = { who: 'everyone', notify: true, filter: true, loaded: false };
+  // ---------- the four settings ----------
+  // who: who can write · visible: whether anyone but you sees the comments (off: nobody else writes either).
+  const prefs = { who: 'everyone', visible: true, notify: true, filter: true, loaded: false };
   let prefsP = null;
   const WHO = ['everyone', 'friends', 'off'];
   function applySet(set) {
     if (!set || typeof set !== 'object') return;
     if (WHO.includes(set['profile.comments'])) prefs.who = set['profile.comments'];
+    if ('profile.commentsVisible' in set) prefs.visible = set['profile.commentsVisible'] !== 'nobody';
     if ('notify.profileComments' in set) prefs.notify = set['notify.profileComments'] !== false;
     if ('content.filterProfanity' in set) prefs.filter = set['content.filterProfanity'] !== false;
   }
@@ -290,23 +295,26 @@ window.Comments = (() => {
     });
     return prefsP;
   }
-  const KEYS = { who: 'profile.comments', notify: 'notify.profileComments', filter: 'content.filterProfanity' };
+  const KEYS = { who: 'profile.comments', visible: 'profile.commentsVisible', notify: 'notify.profileComments', filter: 'content.filterProfanity' };
   async function setPref(name, value) {
     const prev = prefs[name];
     if (prev === value) return;
     prefs[name] = value;
     paintSettings();
     paintAll();
-    const r = await call('PUT', 'v1/settings', { set: { [KEYS[name]]: value } });
+    const r = await call('PUT', 'v1/settings', { set: { [KEYS[name]]: name === 'visible' ? (value ? 'everyone' : 'nobody') : value } });
     if (!r || r.error) {
       if (prefs[name] === value) prefs[name] = prev;
       paintSettings();
       paintAll();
       say(t('settings.toast.cmtFailed'));
-    } else if (name === 'who') {
+    } else if (name === 'who' || name === 'visible') {
       // The profile's own answer (canPost, why) follows the new setting.
       const id = selfId();
       if (id && S.has(id)) fetchHead(id);
+    } else if (name === 'filter') {
+      // The notifications' words come masked, or not, by this switch (the API): asked again.
+      window.Social?.loadNotes?.();
     }
   }
 
@@ -347,7 +355,7 @@ window.Comments = (() => {
   const state = (id) => {
     let st = S.get(id);
     if (!st) {
-      st = { id, list: [], total: 0, more: false, setting: null, canPost: false, why: null, status: 'none', at: 0, page: 1, all: { open: false, page: 1, list: [], total: 0, fetching: false, err: false }, draft: '', uuid: null, busy: false, fetching: false, err: '' };
+      st = { id, list: [], total: 0, more: false, setting: null, canPost: false, why: null, status: 'none', at: 0, page: 1, all: { open: false, page: 1, list: [], total: 0, fetching: false, err: false }, draft: '', uuid: null, busy: false, fetching: false, err: '', hidden: null, needHours: 0, activeSeconds: 0 };
       S.set(id, st);
     }
     return st;
@@ -413,6 +421,10 @@ window.Comments = (() => {
     st.setting = r.setting ?? st.setting;
     st.canPost = !!r.canPost;
     st.why = r.why || null;
+    // The owner shows the comments to nobody (an API from before the setting says nothing: "off" hid them then).
+    st.hidden = typeof r.hidden === 'boolean' ? r.hidden : null;
+    st.needHours = Number(r.needHours) || 0;
+    st.activeSeconds = Number(r.activeSeconds) || 0;
     st.status = 'ok';
   }
 
@@ -492,6 +504,10 @@ window.Comments = (() => {
     for (const m of mounts) if (m.host.isConnected && (!id || m.id === id)) paint(m);
   };
 
+  // Not enough active hours yet to write on other people's profiles (the API's rule, its number set on the server): how
+  // many it takes, and how much you have.
+  const minHoursText = (need, have) =>
+    t('comments.why.minHours', { count: Number(need) || 0, n: num(need), have: window.Xp ? Xp.dur(Math.max(0, Number(have) || 0)) : `${Math.floor((Number(have) || 0) / 60)}m` });
   const whyText = (st, ctx) => {
     const name = ctx.name || '';
     switch (st.why) {
@@ -499,6 +515,7 @@ window.Comments = (() => {
       case 'off': return t('comments.why.off', { name });
       case 'friends_only': return t('comments.why.friends', { name });
       case 'comments_banned': return t('comments.why.banned');
+      case 'min_hours': return minHoursText(st.needHours, st.activeSeconds);
       default: return t('comments.why.blocked');
     }
   };
@@ -537,8 +554,9 @@ window.Comments = (() => {
     const sec = m.host.querySelector('.pv-cm');
     if (!sec) return;
     const ctx = m.ctx || {};
-    // Nothing to show: not drawn yet, a profile you can't see, or comments turned off by someone else.
-    const off = !ctx.isSelf && (st.setting === 'off' || st.why === 'off');
+    // Nothing to show: not drawn yet, a profile you can't see, or its owner shows the comments to nobody. (Closed to new
+    // comments is not hidden: the old ones stay, with a line saying nobody can write.)
+    const off = !ctx.isSelf && (st.hidden === null ? st.setting === 'off' || st.why === 'off' : st.hidden);
     const show = (st.status === 'ok' && !off) || st.status === 'error';
     sec.hidden = !show;
     if (!show) return;
@@ -550,7 +568,9 @@ window.Comments = (() => {
     // The box, or why there is none. It is built again only when that changes, so what you are typing stays.
     const comp = sec.querySelector('.cm-compose');
     const selfOff = ctx.isSelf && st.status === 'ok' && (st.why === 'self_off' || (prefs.loaded && prefs.who === 'off'));
-    const key = st.status !== 'ok' ? 'none' : selfOff ? 'selfoff' : st.canPost ? 'form' : `why:${st.why || ''}`;
+    // Yours, shown to nobody: said so, with the way to the setting (nobody would read what you write here).
+    const selfHidden = ctx.isSelf && st.status === 'ok' && prefs.loaded && !prefs.visible;
+    const key = st.status !== 'ok' ? 'none' : selfHidden ? 'selfhidden' : selfOff ? 'selfoff' : st.canPost ? 'form' : `why:${st.why || ''}:${st.why === 'min_hours' ? `${st.needHours}:${Math.floor(st.activeSeconds / 60)}` : ''}`;
     if (m.key !== key) {
       closeEmoji(m);
       m.key = key;
@@ -560,6 +580,8 @@ window.Comments = (() => {
         ta.value = st.draft;
         wire(m, comp);
         sync(m);
+      } else if (key === 'selfhidden') {
+        comp.innerHTML = `<p class="cm-why" role="note">${esc(t('comments.why.selfHiddenNote'))} <button type="button" class="cm-why-link" data-cm-setting>${esc(t('comments.why.selfHiddenLink'))}</button></p>`;
       } else if (key === 'selfoff') {
         comp.innerHTML = `<p class="cm-why" role="note">${esc(t('comments.why.selfOffNote'))} <button type="button" class="cm-why-link" data-cm-setting>${esc(t('comments.why.selfOffLink'))}</button></p>`;
       } else if (key.startsWith('why:')) comp.innerHTML = `<p class="cm-why" role="note">${esc(whyText(st, ctx))}</p>`;
@@ -640,6 +662,7 @@ window.Comments = (() => {
         const until = r.until && Date.parse(r.until);
         return until && until - Date.now() < 5 * 365 * 864e5 ? t('comments.err.banned', { date: I18N.fmtDate(new Date(until), { dateStyle: 'medium' }) }) : t('comments.err.bannedForever');
       }
+      case 'min_hours': return minHoursText(r.needHours, r.activeSeconds);
       case 'comments_off': return t('comments.err.off');
       case 'friends_only': return t('comments.err.friends');
       case 'blocked': return t('comments.err.blocked');
@@ -664,7 +687,7 @@ window.Comments = (() => {
     if (!r || r.error || !r.comment) {
       // Refused for what it says: the next try is a new one. Not reached at all: the same uuid, so a resend gives back the first.
       if (r && r.error && r.error !== 'offline') st.uuid = null;
-      if (r && (r.error === 'comments_off' || r.error === 'friends_only' || r.error === 'blocked' || r.error === 'comments_banned' || r.error === 'not_found')) {
+      if (r && (r.error === 'comments_off' || r.error === 'friends_only' || r.error === 'blocked' || r.error === 'comments_banned' || r.error === 'min_hours' || r.error === 'not_found')) {
         st.at = 0;
         fetchHead(m.id);
       }
@@ -1033,7 +1056,7 @@ window.Comments = (() => {
     }
   });
 
-  // ---------- Settings > Privacy: who can write, the two switches, the people you blocked ----------
+  // ---------- Settings > Privacy: who sees them, who can write, the two switches, the people you blocked ----------
   const sw = (el, on) => {
     if (!el) return;
     el.classList.toggle('on', on);
@@ -1049,6 +1072,8 @@ window.Comments = (() => {
         b.setAttribute('aria-pressed', String(on));
       }
     }
+    // Off: only you see the comments, and "who can comment" under it goes (settings.css): nobody else can write then.
+    sw(root.querySelector('.hk-sw.cm-visible'), prefs.visible);
     sw(root.querySelector('.hk-sw.cm-notify'), prefs.notify);
     sw(root.querySelector('.hk-sw.cm-filter'), prefs.filter);
     const box = root.querySelector('.cm-blocks');
@@ -1071,6 +1096,8 @@ window.Comments = (() => {
       const b = e.target.closest('button[data-v]');
       if (b && WHO.includes(b.dataset.v)) setPref('who', b.dataset.v);
     };
+    const v = page.querySelector('.hk-sw.cm-visible');
+    if (v) v.onclick = () => setPref('visible', !prefs.visible);
     const n = page.querySelector('.hk-sw.cm-notify');
     if (n) n.onclick = () => setPref('notify', !prefs.notify);
     const f = page.querySelector('.hk-sw.cm-filter');
@@ -1098,6 +1125,10 @@ window.Comments = (() => {
     if (id) state(id).at = 0;
     window.Profile?.openPerson?.('me');
     if (id) paintAll(id);
+    // Opened from their notification: the comments' notifications are read (as Steam's is once it opens the comments).
+    const N = window.Social?.notes?.();
+    const unread = N ? N.list.filter((n) => n.kind === 'profile_comment' && !n.read).map((n) => n.id) : [];
+    if (unread.length) window.Social.readNotes(unread.slice(0, 200));
   }
 
   // ---------- live: a comment on your profile, or one gone ----------

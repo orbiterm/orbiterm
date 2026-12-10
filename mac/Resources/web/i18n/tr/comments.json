@@ -30,10 +30,14 @@
   "toast.deleted": "Yorum silindi",
   "toast.reported": "Gizlendi ve şikâyet edildi. Bir admin bakacak.",
   "why.off": "{name} yorumları kapattı.",
-  "why.selfOff": "Yorumlar kapalı, o yüzden kimse görmüyor. Ayarlar › Gizlilik'ten açabilirsin.",
+  "why.selfOff": "Yorumlar kapalı, buraya kimse yazamıyor. Ayarlar › Gizlilik'ten değiştirebilirsin.",
   "why.friends": "Sadece {name} kişisinin arkadaşları yorum yazabilir.",
   "why.blocked": "Bu profile yorum yazamazsın.",
   "why.banned": "Şu an yorum yazamazsın.",
+  "why.minHours_one": "Yorum yazabilmen için Orbiterm'de {n} saat aktif olman gerekiyor. Şimdiye kadar: {have}.",
+  "why.minHours_other": "Yorum yazabilmen için Orbiterm'de {n} saat aktif olman gerekiyor. Şimdiye kadar: {have}.",
+  "why.selfHiddenNote": "Bu yorumları sadece sen görüyorsun.",
+  "why.selfHiddenLink": "Kimlerin göreceğini değiştir",
   "err.empty": "Önce bir şey yaz",
   "err.tooLong": "Çok uzun · en çok {max} karakter",
   "err.tooFrequent": "Çok sık yorum yazıyorsun · {time} sonra tekrar dene",
@@ -77,6 +81,6 @@
   "delete.ask": "Bu yorumu silmek istediğine emin misin?",
   "delete.cancel": "İptal",
   "delete.yes": "Sil",
-  "why.selfOffNote": "Yorumlar kapalı, o yüzden senden başkası görmez.",
+  "why.selfOffNote": "Yorumlar kapalı, buraya kimse yazamıyor.",
   "why.selfOffLink": "Kimin yorum yazabileceğini değiştir"
 }

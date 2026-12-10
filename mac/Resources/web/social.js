@@ -435,12 +435,19 @@ window.Social = (() => {
     notes: () => N,
     loadNotes,
     unreadNotes: () => (N ? N.unread : 0),
-    // All of yours read (the notifications view is open).
-    readNotes: () =>
-      api('POST', 'v1/notifications/read', {}).then((r) => {
+    // All of yours read (the notifications view is open), or only the ones given by id (the comments' ones, once your
+    // profile is open at its comments).
+    readNotes: (ids) =>
+      api('POST', 'v1/notifications/read', ids ? { ids } : {}).then((r) => {
         if (!r.error && N) {
-          N.list.forEach((n) => (n.read = true));
-          N.unread = 0;
+          const only = ids && new Set(ids);
+          let n = 0;
+          N.list.forEach((x) => {
+            if (x.read || (only && !only.has(x.id))) return;
+            x.read = true;
+            n++;
+          });
+          N.unread = only ? Math.max(0, N.unread - n) : 0;
           emit({ type: 'notes' });
         }
         return r;

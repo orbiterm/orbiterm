@@ -5127,6 +5127,12 @@ function handleMessages(win, body) {
       showDashboard();
       toDash('openProfile()');
       return true;
+    // A profile comment's notice (or its line under the bell) was clicked: the dashboard in front, on your profile's
+    // comments (the Mac's MessagePanel.onOpenComments).
+    case 'openComments':
+      showDashboard();
+      toDash('openComments()');
+      return true;
     // A shared note's invite was accepted in a notice: the dashboard in front, and that note opened in its window once it is
     // in (the Mac's MessagePanel.onOpenShared).
     case 'openShared':

@@ -9,6 +9,9 @@
 // Center's. Opening the view reads everything (YouTube's bell): the dots stay while it's open. No sound, no dismiss, no
 // "mark all read": news to read, not a to-do list. The design: ~/Desktop/orbiterm-zil-tasarim/spec.md. Its look:
 // notifications.css.
+// A comment on your profile is Steam's comment notification (araştırma/profil-imza/steam-bildirim.md): the writer's picture,
+// "X commented on your profile", their words in quotes; all of them one row (the newest, "+N" for the others still unread),
+// and a click on it opens your profile at its comments.
 // What has no history on the server is kept here, newest 20 each: your level-ups (nf.levels) and the friend requests
 // accepted (nf.friends); and the friends' moments the feed told of (nf.feed), as the server keeps only today's flames
 // and a week of badges.
@@ -141,6 +144,30 @@ window.Inbox = (() => {
     `<span class="nf-av" style="--rc:${p.rc}">${p.avatar ? `<img alt="" src="${esc(p.avatar)}">` : esc(p.name.trim().charAt(0).toUpperCase() || '?')}</span>` +
     (sub ? `<span class="nf-sub">${sub}</span>` : '');
 
+  // ---------- a comment on your profile ----------
+  // Who wrote it: a friend as the app knows them, anyone else by the name and picture the notification carries.
+  function cmWho(n) {
+    const p = (n && n.params) || {};
+    const by = p.by && typeof p.by === 'object' ? p.by : { name: p.name };
+    const w = who(by);
+    if (!w.avatar && by.avatar) w.avatar = by.avatar;
+    return w;
+  }
+  // Its words as the notification carries them: every [spoiler] already covered by the API (a mark stands for it, drawn as a
+  // covered chip), and the bad words masked while your filter is on (the API masks them too; this follows the switch at once).
+  const SPOILER_RE = /\u2588{3,}/g;
+  function cmText(n) {
+    const p = (n && n.params) || {};
+    const s = typeof p.text === 'string' ? p.text : String((n && n.body) || '');
+    return window.Comments?.prefs().filter !== false && window.Profanity ? Profanity.mask(s) : s;
+  }
+  const cmPlain = (n) => cmText(n).replace(SPOILER_RE, t('messages.comment.spoiler'));
+  const cmQuote = (n) => {
+    const s = cmText(n);
+    return s ? `<q>${esc(s).replace(SPOILER_RE, `<i class="cm-spm" role="img" aria-label="${esc(t('messages.comment.spoiler'))}"></i>`)}</q>` : '';
+  };
+  const cmMore = (it) => (it.more > 0 ? t('messages.comment.more', { count: it.more, n: it.more }) : '');
+
   // ---------- the items ----------
   let C = null; // cloud.js's side: S, wnUnread, releases, richText, …
   let host = null, view = null, liveEl = null;
@@ -167,7 +194,20 @@ window.Inbox = (() => {
     // News: the developer's notes, and every release you have.
     const N = window.Social ? Social.notes() : null;
     const fresh = C.fresh();
-    if (N) for (const n of N.list) out.push({ id: `n:${n.id}`, kind: n.kind === 'profile_comment' ? 'comment' : 'dev', f: 'news', at: +new Date(n.at), unread: fresh.has(n.id) || !n.read, note: n });
+    // Comments on your profile are one row, as Steam rolls a thread's notifications up: the newest, and how many more are unread.
+    const cms = [];
+    if (N) {
+      for (const n of N.list) {
+        const it = { id: `n:${n.id}`, kind: 'dev', f: 'news', at: +new Date(n.at), unread: fresh.has(n.id) || !n.read, note: n };
+        if (n.kind === 'profile_comment') cms.push(it);
+        else out.push(it);
+      }
+    }
+    if (cms.length) {
+      cms.sort((a, b) => b.at - a.at);
+      const news = cms.filter((k) => k.unread).length;
+      out.push({ id: 'cm', kind: 'comment', f: 'friends', at: cms[0].at, unread: news > 0, note: cms[0].note, all: cms, more: Math.max(0, news - 1) });
+    }
     const rels = (window.WhatsNew?.on && C.releases()) || [];
     const cur = rels.length ? C.current(rels) : null;
     for (const r of rels) {
@@ -306,7 +346,7 @@ window.Inbox = (() => {
       case 'release': return t('inbox.release.here', { version: it.rel.version });
       case 'update': return t('inbox.release.ready', { version: it.rel.version });
       case 'dev': return it.note.title || t('inbox.dev.from');
-      case 'comment': return it.note.title || t('comments.inbox.eyebrow');
+      case 'comment': return t('messages.comment.line', { name: cmWho(it.note).name });
       case 'badge': {
         const tn = tierName(it.b);
         return t('inbox.badge.earned', { badge: `${badgeName(it.b)}${tn ? ` · ${tn}` : ''}` });
@@ -328,7 +368,10 @@ window.Inbox = (() => {
       }
       case 'update': return t('inbox.release.restart');
       case 'dev': return String(it.note.body || '').split(/\n\s*\n/)[0];
-      case 'comment': return String(it.note.body || '').split(/\n\s*\n/)[0];
+      case 'comment': {
+        const said = cmPlain(it.note);
+        return said ? `\u201c${said}\u201d` : '';
+      }
       case 'badge': return it.b.rare != null ? t(rare(it.b.rare) ? 'inbox.badge.prev.rare' : 'inbox.badge.prev', { pct: pct(it.b.rare) }) : it.b.how || '';
       case 'level': {
         const nx = nextRank(it.lv.level);
@@ -348,7 +391,7 @@ window.Inbox = (() => {
     switch (it.kind) {
       case 'release': case 'update': return `<span class="nf-ic nf-ic-ver" aria-hidden="true">${esc(shortVer(it.rel.version))}</span>`;
       case 'dev': return '<span class="nf-ic nf-ic-dev" aria-hidden="true"><img src="logo.png" alt=""></span>';
-      case 'comment': return `<span class="nf-ic nf-ic-cm" aria-hidden="true">${window.Comments ? Comments.ICON.bubble : ''}</span>`;
+      case 'comment': return `<span class="nf-ic" aria-hidden="true">${av(cmWho(it.note), `<i class="nf-cmb">${window.Comments ? Comments.ICON.bubble : ''}</i>`)}</span>`;
       case 'badge': return `<span class="nf-ic nf-ic-badge" aria-hidden="true">${art(it.b.id, it.b.tier, 46)}</span>`;
       case 'level': return `<span class="nf-ic nf-ic-lvl" aria-hidden="true">${it.lv.level}</span>`;
       case 'week': return `<span class="nf-ic nf-ic-week${it.w.place <= 3 ? ` m${it.w.place}` : ''}" aria-hidden="true">#${it.w.place}</span>`;
@@ -371,11 +414,12 @@ window.Inbox = (() => {
   function rowHTML(it, { d = 0, enter = false, kid = false, extra = '' } = {}) {
     const title = titleOf(it), prev = prevOf(it);
     const voted = it.kind === 'release' && arranged(it.rel).top.some((l) => l.voted);
-    const label = `${it.unread ? `${t('inbox.unread')}. ` : ''}${title}. ${prev}${it.at ? `. ${fullTime(it.at)}` : ''}`;
+    const more = it.kind === 'comment' ? cmMore(it) : '';
+    const label = `${it.unread ? `${t('inbox.unread')}. ` : ''}${title}. ${prev}${more ? `. ${more}` : ''}${it.at ? `. ${fullTime(it.at)}` : ''}`;
     return `<button type="button" class="nf-row${it.unread ? ' unread' : ''}${enter ? ' enter' : ''}" data-id="${esc(it.id)}" style="--nf-k:${kOf(it)};--d:${d}" aria-current="false"${extra} aria-label="${esc(label)}">` +
       `<span class="nf-dot" aria-hidden="true"></span>${icon(it, kid)}<span class="nf-main"><span class="nf-head"><span class="nf-title">${esc(title)}</span>` +
-      `<time class="nf-time">${rowTime(it.at)}</time></span><span class="nf-prev">${esc(prev)}</span>` +
-      `${voted ? `<span class="nf-chip">${STAR}${esc(t('inbox.voted'))}</span>` : ''}</span></button>`;
+      `<time class="nf-time">${rowTime(it.at)}</time></span><span class="nf-prev">${it.kind === 'comment' ? cmQuote(it.note) : esc(prev)}</span>` +
+      `${voted ? `<span class="nf-chip">${STAR}${esc(t('inbox.voted'))}</span>` : ''}${more ? `<span class="nf-chip nf-plus" title="${esc(more)}">+${it.more}</span>` : ''}</span></button>`;
   }
   // A stack: closed, one card with two plates peeking under it; open, a header line and its rows (inert while closed).
   const stackHead = (it) =>
@@ -428,11 +472,19 @@ window.Inbox = (() => {
       `<div class="nf-actions">${button('glass', 'feedback', t('inbox.dev.feedback'))}</div>`;
   }
 
-  // Someone wrote on your profile (the API's `profile_comment`, its text already in your language): the notice, and the way to the comments.
+  // Someone wrote on your profile (the API's `profile_comment`): who, and their words in quotes, the newest first (the ones
+  // still unread lit), and the way to the comments. A click on the row goes there right away (onClick); this is what the
+  // keyboard and the first opening show.
   function commentSheet(it) {
-    const x = it.note;
+    const card = (k, i) => {
+      const p = cmWho(k.note), said = cmQuote(k.note);
+      return `<div class="nf-moment nf-cm${k.unread ? ' unread' : ''}" style="--d:${i};--m:${p.rc}">${av(p)}<div><p><b>${esc(p.name)}</b>${window.Social?.adminMark ? Social.adminMark(p, 'only') : ''}</p>` +
+        `${said ? `<p class="nf-cm-q">${said}</p>` : ''}<small><span class="nf-when">${esc(agoShort(k.at))}</span></small></div></div>`;
+    };
+    const more = cmMore(it);
     return eyebrow(it, t('comments.inbox.eyebrow')) +
-      `<h2 class="nf-note-title">${esc(x.title || '')}</h2>${x.body ? `<div class="nf-note-text">${esc(x.body).replace(/\n/g, '<br>')}</div>` : ''}` +
+      `<h2 class="nf-note-title nf-top">${esc(titleOf(it))}</h2>${more ? `<div class="nf-line"><span>${esc(more)}</span></div>` : ''}` +
+      `<div class="nf-moments">${(it.all || []).slice(0, 12).map(card).join('')}</div>` +
       `<div class="nf-actions">${button('glass', 'comments', t('comments.inbox.open'))}</div>`;
   }
 
@@ -877,6 +929,8 @@ window.Inbox = (() => {
       return g.querySelector('.nf-gh-t')?.focus({ preventScroll: true });
     }
     select(r.dataset.id, false);
+    // A comment's row opens your profile at its comments, as Steam's comment notification does (showMine reads them).
+    if (r.dataset.id === 'cm') return void window.Comments?.showMine();
     if (narrow()) reading(true);
   }
   // A stack opened or closed in place, so it moves (a redraw would show it already there).
@@ -1049,7 +1103,7 @@ window.Inbox = (() => {
     });
     window.Social?.on((ev) => {
       // cloud.js renders on a note itself, after this.
-      if (ev.type === 'notification' && ev.notification) live.add(`n:${ev.notification.id}`);
+      if (ev.type === 'notification' && ev.notification) live.add(ev.notification.kind === 'profile_comment' ? 'cm' : `n:${ev.notification.id}`);
       if (ev.type === 'badge') badgeLive = true;
       if (ev.type === 'feed' && ev.line && keepLines([ev.line])) {
         live.add(`f:${ev.line.id}`);

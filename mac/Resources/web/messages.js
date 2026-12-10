@@ -33,6 +33,13 @@ window.Messages = (() => {
   const EXPAND_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.75h3.75v3.75M13.25 2.75 9 7M6.5 13.25H2.75V9.5M2.75 13.25 7 9"/></svg>';
   const expandBtn = () => `<button class="mb-x mb-expand" data-act="open" aria-label="${esc(t('messages.openChat'))}" title="${esc(t('messages.openChat'))}">${EXPAND_SVG}</button>`;
   const reducedMotion = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  // A comment on your profile (comments.js): the speech bubble, and its words as the notice shows them. The API sends the
+  // text with every [spoiler] already covered by this mark and, when your bad-word filter is on, the bad words masked
+  // (the API's commentnotif.ts); here the mark is drawn as a covered chip.
+  const BUBBLE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h10a1.5 1.5 0 0 1 1.5 1.5v5.5A1.5 1.5 0 0 1 13 11.5H8.2L5 14v-2.5H3A1.5 1.5 0 0 1 1.5 10V4.5A1.5 1.5 0 0 1 3 3z"/></svg>';
+  const SPOILER_RE = /\u2588{3,}/g;
+  const quoteHTML = (text) => esc(text).replace(SPOILER_RE, `<i class="cm-spm" role="img" aria-label="${esc(t('messages.comment.spoiler'))}"></i>`);
+  const quoteText = (text) => String(text ?? '').replace(SPOILER_RE, t('messages.comment.spoiler'));
   const STRIP_MS = 6000; // a strip (the daily bonus, a friend online) goes sooner
   const NOTE_MS = 30_000; // a notification from the developer stays longer: it's rare, and it's for reading
   // A friend back after less than this offline isn't news: a dropped connection, a short sleep, the app restarting for
@@ -137,6 +144,23 @@ window.Messages = (() => {
     if (!['wait', 'clash', 'updated', 'restart', 'fired'].includes(p.kind)) peekTimer = setTimeout(autoHide, ['xp', 'online', 'rare'].includes(p.kind) ? STRIP_MS : p.kind === 'fire' ? FIRE_MS + 3000 : p.kind === 'note' ? NOTE_MS : PEEK_MS);
   }
 
+  // A comment on your profile: one card for all the unread ones, as Steam rolls them up: the newest, and "+N" for the
+  // others still unread (asked from the API now: the dashboard may have read some since this page loaded them).
+  async function commentCard(n) {
+    const p = n.params || {};
+    let more = 0;
+    try {
+      const r = await Social.loadNotes();
+      const list = (r && !r.error && r.notifications) || Social.notes()?.list || [];
+      more = list.filter((x) => x.kind === 'profile_comment' && !x.read && x.id !== n.id).length;
+    } catch {}
+    // Taken back meanwhile (the comment was deleted), or do-not-disturb went on.
+    const N = Social.notes();
+    if ((N && !N.list.some((x) => x.id === n.id)) || Social.dnd()) return;
+    for (let i = queue.length - 1; i >= 0; i--) if (queue[i].kind === 'comment') queue.splice(i, 1);
+    showPeek({ kind: 'comment', id: n.id, by: p.by || null, name: (p.by && p.by.name) || p.name || '', text: typeof p.text === 'string' ? p.text : n.body || '', at: n.at || Date.now(), more });
+  }
+
   // What comes after a notice: a required update's restart first, then a chat that needs you, then two chats writing
   // the same file, then the queue.
   const nextPeek = () =>
@@ -199,6 +223,25 @@ window.Messages = (() => {
         `<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}">×</button></div>` +
         `${news ? `<ul class="mb-news">${news}</ul>` : ''}` +
         `<div class="mb-foot"><small>${esc(t('messages.updated.foot'))}</small><span>${esc(t('messages.update.see'))}</span></div></div>`
+      );
+    } else if (p.kind === 'comment') {
+      // Someone wrote on your profile, as Steam's comment notification (araştırma/profil-imza/steam-bildirim.md): "COMMENT"
+      // (+N when more are unread), "Your profile", the writer's picture with the bubble on its corner, "X commented on your
+      // profile" and their words in quotes. A click opens your profile at its comments.
+      const name = p.name || t('messages.comment.someone');
+      const f = p.by && p.by.id ? Social.friend(p.by.id) : null;
+      const per = f ? person(p.by.id) : { name, short: name, avatar: (p.by && p.by.avatar) || null };
+      const line = t('messages.comment.line', { name: (f && f.nick) || name });
+      const more = p.more > 0 ? t('messages.comment.more', { count: p.more, n: p.more }) : '';
+      const said = quoteText(p.text);
+      return (
+        `<div class="mb peek cmt in" data-act="comments" role="group" title="${esc(t('messages.comment.title'))}" aria-label="${esc([line, said, more].filter(Boolean).join('. '))}"><div class="mb-border"></div>` +
+        `<div class="mb-head"><span class="mb-tag">${BUBBLE}${esc(t('messages.comment.tag'))}${p.more > 0 ? `<b class="mb-plus" title="${esc(more)}">+${p.more}</b>` : ''}</span>` +
+        `<span class="mb-who"><span>${esc(t('messages.comment.where'))}</span></span>` +
+        `<time class="mb-time" datetime="${esc(new Date(p.at).toISOString())}">${time(p.at)}</time>` +
+        `<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}" aria-label="${esc(t('messages.close'))}">\u00d7</button></div>` +
+        `<div class="nd-one"><span class="nd-pic">${pic(per, 'fc-pic')}<i class="nd-mark" aria-hidden="true">${BUBBLE}</i></span>` +
+        `<span><b class="nd-line">${esc(line)}</b>${p.text ? `<small class="cm-quote"><q>${quoteHTML(p.text)}</q></small>` : ''}</span></div></div>`
       );
     } else if (p.kind === 'note') {
       // A notification from the developer (the admin page): a click opens the notifications on the dashboard.
@@ -381,6 +424,11 @@ window.Messages = (() => {
       if (act === 'notes') {
         hidePeek();
         return post({ type: 'openNotifications' });
+      }
+      if (act === 'comments') {
+        hidePeek();
+        // The dashboard in front, on your profile at its comments (Swift; main.js on Windows).
+        return post({ type: 'openComments' });
       }
       if (act === 'open') {
         const id = peekFriend();
@@ -1384,7 +1432,15 @@ window.Messages = (() => {
         return;
       case 'notification':
         Sfx.play('request');
-        if (!Social.dnd()) showPeek({ kind: 'note', title: ev.notification.title, body: ev.notification.body });
+        if (Social.dnd()) return;
+        // A comment on your profile has its own card (not the developer's "NOTICE").
+        if (ev.notification.kind === 'profile_comment') return void commentCard(ev.notification);
+        showPeek({ kind: 'note', title: ev.notification.title, body: ev.notification.body });
+        return;
+      // The comment was deleted (or the notification taken back): its card goes with it.
+      case 'notification_gone':
+        for (let i = queue.length - 1; i >= 0; i--) if (queue[i].kind === 'comment' && queue[i].id === ev.id) queue.splice(i, 1);
+        if (peek && peek.kind === 'comment' && peek.id === ev.id) hidePeek();
         return;
       case 'request_gone':
         if (peek && peek.kind === 'request' && peek.request.id === ev.id) hidePeek();

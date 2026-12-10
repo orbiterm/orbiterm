@@ -241,6 +241,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             self?.showDashboard()
             self?.radar.push("openView", "\"notifications\"")
         }
+        // The notice of a comment on your profile was clicked: the dashboard in front, on your profile at its comments
+        // (as Steam's comment notification opens the comments).
+        MessagePanel.onOpenComments = { [weak self] in
+            self?.showDashboard()
+            self?.radar.push("openComments", "null")
+        }
         // The "same file" notice: the dashboard in front, on its panels (files.heat names the file).
         MessagePanel.onOpenClash = { [weak self] in
             self?.showDashboard()

@@ -30,10 +30,14 @@
   "toast.deleted": "Comment deleted",
   "toast.reported": "Hidden and reported. An admin will take a look.",
   "why.off": "{name} turned comments off.",
-  "why.selfOff": "Comments are off, so nobody else sees them. Turn them on in Settings › Privacy.",
+  "why.selfOff": "Comments are closed, so nobody can write here. Change it in Settings › Privacy.",
   "why.friends": "Only {name}'s friends can comment.",
   "why.blocked": "You can't comment on this profile.",
   "why.banned": "You can't comment right now.",
+  "why.minHours_one": "You can comment after {n} active hour in Orbiterm. You have {have} so far.",
+  "why.minHours_other": "You can comment after {n} active hours in Orbiterm. You have {have} so far.",
+  "why.selfHiddenNote": "Only you can see these comments.",
+  "why.selfHiddenLink": "Change who can see them",
   "err.empty": "Write something first",
   "err.tooLong": "That is too long · {max} characters at most",
   "err.tooFrequent": "You are posting too frequently · try again in {time}",
@@ -77,6 +81,6 @@
   "delete.ask": "Delete this comment?",
   "delete.cancel": "Cancel",
   "delete.yes": "Delete",
-  "why.selfOffNote": "Comments are off, so nobody else sees them.",
+  "why.selfOffNote": "Comments are closed, so nobody can write here.",
   "why.selfOffLink": "Change who can comment"
 }
