@@ -10,5 +10,7 @@
   "menu.right": "SAĞ SÜTUN",
   "menu.bottom": "ALT SIRA",
   "menu.reset": "düzeni sıfırla",
-  "menu.tip": "taşımak için şeridi sürükle · boyutlandırmak için çizgileri sürükle"
+  "menu.tip": "taşımak için şeridi sürükle · boyutlandırmak için çizgileri sürükle",
+  "menu.chats": "SOHBET PANELİ",
+  "dock.edge": "pencerenin kenarında"
 }

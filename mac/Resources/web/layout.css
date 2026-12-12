@@ -14,6 +14,17 @@
 @media (max-width: 1250px) {
   #app.lay-w { grid-template-columns: 48px var(--lay-sess, minmax(230px, 26%)) minmax(0, 1fr) var(--lay-right, minmax(240px, 24%)); }
 }
+/* the chats list docked at the window's edge: its column first, over #app's padding to x=0, the activity bar beside it
+   (as in the first versions, before the activity bar). Wide windows only, and not while a view (Source Control, the
+   cloud views) has the dashboard's place: the chats are hidden there and the page's own columns come back. */
+@media not all and (max-width: 920px) {
+  #app.chats-edge:not(.git-mode):not(.cloud-mode) { grid-template-columns: var(--lay-sess, minmax(17.5rem, 22%)) 48px minmax(0, 1fr) var(--lay-right, minmax(270px, 23%)); }
+  #app.chats-edge:not(.git-mode):not(.cloud-mode) #chats { grid-column: 1; margin-left: -8px; border-left-width: 0; }
+  #app.chats-edge:not(.git-mode):not(.cloud-mode) #activity { grid-column: 2; }
+  @media (max-width: 1250px) {
+    #app.chats-edge:not(.git-mode):not(.cloud-mode) { grid-template-columns: var(--lay-sess, minmax(230px, 26%)) 48px minmax(0, 1fr) var(--lay-right, minmax(240px, 24%)); }
+  }
+}
 /* every panel hidden from the column or the row: the map (and the column) take its room */
 #app.no-right #right, #app.no-bottom #bottom { display: none; }
 #app.no-right #mapwrap { grid-column: 3 / -1; }
@@ -46,6 +57,14 @@ body:has(#app.pl-cols) { cursor: col-resize; }
 .pl-ph { min-width: 60px; min-height: 60px; margin: 0 1px; border: 1px dashed var(--accent); background: rgba(var(--accent-rgb), 0.07); box-shadow: inset 0 0 22px rgba(var(--accent-rgb), 0.12); }
 .pl-ghost { position: fixed; left: 0; top: 0; z-index: 2000; pointer-events: none; border: 1px solid var(--accent); background: rgba(var(--panel-rgb), 0.85); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55), 0 0 24px rgba(var(--accent-rgb), 0.3); opacity: 0.92; }
 .pl-ghost .tag { display: inline-flex; height: 19px; }
+
+/* docking the chats list: its strip is the handle; the box shows where it will dock */
+#chats > header { -webkit-user-select: none; user-select: none; }
+@media not all and (max-width: 920px) {
+  #chats > header #chats-tag { cursor: grab; }
+}
+#app.pl-docking, #app.pl-docking * { cursor: grabbing !important; user-select: none; }
+.pl-dock { position: fixed; z-index: 1999; pointer-events: none; border: 1px dashed var(--accent); background: rgba(var(--accent-rgb), 0.12); box-shadow: inset 0 0 28px rgba(var(--accent-rgb), 0.18); transition: left 0.12s ease-out, width 0.12s ease-out; }
 
 /* the strip's hide button: there when the pointer is over the panel */
 .pl-btn { flex: none; width: 19px; height: 19px; margin: 0 1px 0 -4px; padding: 0; border: 0; background: none; color: var(--dim); font: 700 13px/19px var(--font); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
