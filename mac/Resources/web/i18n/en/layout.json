@@ -10,5 +10,7 @@
   "menu.right": "RIGHT COLUMN",
   "menu.bottom": "BOTTOM ROW",
   "menu.reset": "reset layout",
-  "menu.tip": "drag a strip to move · drag the lines to size"
+  "menu.tip": "drag a strip to move · drag the lines to size",
+  "menu.chats": "CHATS PANEL",
+  "dock.edge": "at the window's edge"
 }

@@ -829,6 +829,7 @@ window.Account = (() => {
       : { key: 'ring.win', id: 'ring', cat: 'keys', def: 'ctrl', show: (v) => t(`sync.ring.${v}`), set: (v) => (['ctrl', 'plain', 'off'].includes(v) ? keysCall({ type: 'ringMouse', mode: v }) : false) },
     { key: `escClose.${PLAT}`, id: 'escClose', cat: 'keys', def: false, set: (v) => keysCall({ type: 'escClose', on: v === true }) },
     { key: 'layout.dashboard', cat: 'layout', def: null, accountWins: true, show: (v) => t(v ? 'sync.layout.custom' : 'sync.layout.default'), set: (v) => window.PanelLayout?.import?.(isObj(v) ? v : null) },
+    { key: 'layout.chatsDock', cat: 'layout', def: 'home', show: (v) => t(v === 'edge' ? 'sync.layout.dock.edge' : 'sync.layout.dock.home'), set: (v) => window.PanelLayout?.setDock?.(v === 'edge' ? 'edge' : 'home', true) },
     {
       key: 'ui.sidebarHidden', cat: 'layout', def: false,
       set: (v) => {
@@ -930,6 +931,7 @@ window.Account = (() => {
       'ring.win': keys && typeof keys.ringMouse === 'string' ? keys.ringMouse : undefined,
       [`escClose.${PLAT}`]: keys && typeof keys.escClose === 'boolean' ? keys.escClose : undefined,
       'layout.dashboard': window.PanelLayout && window.PanelLayout.export ? window.PanelLayout.export() : undefined,
+      'layout.chatsDock': window.PanelLayout && window.PanelLayout.dock ? window.PanelLayout.dock() : undefined,
       'ui.sidebarHidden': window.__chats ? document.documentElement.classList.contains('chats-closed') : undefined,
       'view.git': viewGet('view.git'),
       'view.leaderboard': viewGet('view.leaderboard'),
