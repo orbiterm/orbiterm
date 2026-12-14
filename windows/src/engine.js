@@ -3943,7 +3943,9 @@ class RadarEngine {
   // hooks drop it once the tool ran, the turn stopped or was interrupted, or a new prompt came; before those, a command
   // it started after the request (allowed: a long one would keep the request on screen until it ends), a tool's output
   // in its log after it (allowed and done, or denied), or a new turn answer it too.
+  // With auto-review on, Codex's reviewer answers the request, not the user: no wait, no NEEDS YOU.
   codexWait(O) {
+    if (O.codexAutoReview) return null;
     const session = O.log ? codexSession(O.log) : null;
     const wait = session && this.codexWaits.get(session);
     if (!wait) return null;
@@ -4613,6 +4615,9 @@ class RadarEngine {
         if (typeof p.cwd === 'string' && p.cwd) O.codexCwd = p.cwd;
         // Older Codex logs give the model with every turn instead.
         if (j.type === 'turn_context' && typeof p.model === 'string' && p.model) O.model = p.model;
+        // Who answers its approval requests this turn: the user, or Codex's own reviewer (auto-review, once called
+        // guardian_subagent). Codex runs the PermissionRequest hook before either, so only the user's are waits.
+        if (j.type === 'turn_context') O.codexAutoReview = p.approvals_reviewer === 'auto_review' || p.approvals_reviewer === 'guardian_subagent';
       } else if (j.type === 'response_item' && typeof p.type === 'string') {
         const key = `codex:${p.call_id || at}`;
         if (p.type.endsWith('_call_output')) {
