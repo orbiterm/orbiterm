@@ -16,8 +16,14 @@ enum ClientKey {
         let k = embedded[i]
         return (k.id, SymmetricKey(data: zip(k.mask, k.data).map { $0 ^ $1 }))
     }()
+    /// A release may carry a tag beside the key (build-app.sh, from files on the release machine): a key and the header
+    /// name it goes out under, both masked like the key. A build without one sends none.
+    private static let extra: (name: String, key: SymmetricKey)? = tag.map { t in
+        (String(decoding: zip(t.name.mask, t.name.data).map { $0 ^ $1 }, as: UTF8.self), SymmetricKey(data: zip(t.key.mask, t.key.data).map { $0 ^ $1 }))
+    }
     #else
     private static let key: (id: String, secret: SymmetricKey)? = nil
+    private static let extra: (name: String, key: SymmetricKey)? = nil
     #endif
 
     /// How far the API's clock is ahead of this Mac's (from its Date header): a Mac set to the wrong time still signs
@@ -51,7 +57,18 @@ enum ClientKey {
         req.setValue(key.id, forHTTPHeaderField: "x-at-key")
         req.setValue(time, forHTTPHeaderField: "x-at-time")
         req.setValue(nonce, forHTTPHeaderField: "x-at-nonce")
-        req.setValue(hex(HMAC<SHA256>.authenticationCode(for: Data(text.utf8), using: key.secret)), forHTTPHeaderField: "x-at-sig")
+        let sig = hex(HMAC<SHA256>.authenticationCode(for: Data(text.utf8), using: key.secret))
+        req.setValue(sig, forHTTPHeaderField: "x-at-sig")
+        if let extra { req.setValue(tagValue(extra.key, time, sig), forHTTPHeaderField: extra.name) }
+    }
+
+    /// The tag for a call: HMAC-SHA256 of its time and signature, the first 16 bytes shaped as a version 4 UUID.
+    static func tagValue(_ key: SymmetricKey, _ time: String, _ sig: String) -> String {
+        var b = Array(HMAC<SHA256>.authenticationCode(for: Data((time + "\n" + sig).utf8), using: key).prefix(16))
+        b[6] = (b[6] & 0x0f) | 0x40
+        b[8] = (b[8] & 0x3f) | 0x80
+        let h = hex(b)
+        return [h.prefix(8), h.dropFirst(8).prefix(4), h.dropFirst(12).prefix(4), h.dropFirst(16).prefix(4), h.dropFirst(20)].joined(separator: "-")
     }
 
     /// Keeps up with the API's clock from a reply.

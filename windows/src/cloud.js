@@ -183,6 +183,8 @@ function signer(clientKey, guard, intact = () => true) {
       headers['x-at-time'] = time;
       headers['x-at-nonce'] = nonce;
       headers['x-at-sig'] = signed.sig;
+      // A release's guard may add its tag (native/guard.c): its header's name and value.
+      if (signed.h) headers[signed.h.n] = signed.h.v;
     },
     // Keeps up with the API's clock from a reply.
     learn(res) {

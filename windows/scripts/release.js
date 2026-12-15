@@ -172,6 +172,26 @@ async function freshKey(keyFile, token) {
   return id;
 }
 
+// The key's tag (scripts/tag.js), on a PC with tag-name beside the key file: a new one whenever the key is new (freshKey,
+// clientkey.js --save), the one before put aside by its key's id like the key itself. Registered with the API only once a
+// build carries it (below).
+function ensureTag(keyFile) {
+  const { tagFile, nameFile } = require('./tag.js');
+  const id = fs.readFileSync(keyFile, 'utf8').trim().split(':')[0];
+  if (!fs.existsSync(nameFile(keyFile))) return;
+  if (!/^[a-z0-9-]{1,64}$/.test(fs.readFileSync(nameFile(keyFile), 'utf8').trim())) throw new Error(`${nameFile(keyFile)} is malformed`);
+  const was = fs.existsSync(tagFile(keyFile)) ? fs.readFileSync(tagFile(keyFile), 'utf8').trim().split(':')[0] : null;
+  if (was === id) return;
+  // Moved, not copied: the file keeps its own access list (writePrivate's).
+  if (was && /^[a-z0-9]{4,32}$/.test(was)) {
+    const archive = path.join(path.dirname(keyFile), 'client-keys');
+    fs.mkdirSync(archive, { recursive: true });
+    fs.renameSync(tagFile(keyFile), path.join(archive, `${was}.tag`));
+  }
+  writePrivate(tagFile(keyFile), `${id}:${crypto.randomBytes(32).toString('hex')}\n`);
+  placePrivate(tagFile(keyFile));
+}
+
 (async () => {
   if (process.platform !== 'win32') fail('Windows builds are made on Windows');
   const keyFile = path.join(os.homedir(), '.atalay-terminal', 'client-key-windows');
@@ -186,6 +206,11 @@ async function freshKey(keyFile, token) {
     console.log(`release: key ${await freshKey(keyFile, admin)} made for this release, with 2 decoys`);
   }
   if (!fs.existsSync(keyFile)) fail(`no API key (${keyFile}): an unsigned build can't reach the API, so it isn't released`);
+  if (!dry && !only) ensureTag(keyFile);
+  // What the guard is built with (scripts/guard.js reads the same files with the same tagOf), read once here so what's
+  // registered below is that.
+  const [keyId, keySecret] = fs.readFileSync(keyFile, 'utf8').trim().split(':');
+  const keyTag = require('./tag.js').tagOf(keyFile, keyId);
 
   // rtk for the token saver (a pinned release, checked against its checksums): a release without it would leave its
   // switch off for everyone.
@@ -239,6 +264,22 @@ async function freshKey(keyFile, token) {
     if (!auth) console.log('  (no GitHub token found: a real release would stop here)');
     return;
   }
+
+  // The build's guard carries this key's tag: the API learns it now, before anyone has the build, and never another for
+  // this key. A failure here only warns: the build works as before. The answer is read to its end, and waited for at most
+  // 20 s (an unread body aborts node on Windows at exit, below). Registered only when the API says the key has it: an API
+  // that doesn't know the field drops it and still answers 200.
+  if (keyTag && admin) {
+    const r = await fetch(`${API}/v1/admin/client-keys/${keyId}`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ secret: keySecret, tag: keyTag.secret.toString('hex') }),
+      signal: AbortSignal.timeout(20_000),
+    }).then((res) => res.text().then((text) => ({ res, text }), () => ({ res, text: '' })), () => null);
+    const tagged = r && r.res.ok && (() => { try { return JSON.parse(r.text).tagged === true; } catch { return false; } })();
+    if (tagged) console.log(`release: key ${keyId}'s tag registered`);
+    else console.warn(`release: key ${keyId}'s tag couldn't be registered (${r ? r.res.status : 'no answer'}); the build works without it`);
+  } else if (keyTag) console.warn(`release: no admin token here, so key ${keyId}'s tag isn't registered; the build works without it`);
 
   const title = 'Orbiterm for Windows';
   // The page new users land on, so it walks them past the warnings an installer without a code signature still meets

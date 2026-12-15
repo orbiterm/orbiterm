@@ -172,6 +172,48 @@ static int host_ok(void) {
 // Which of the keys is the release's, read at run time so the compiler keeps every one of them.
 static volatile int slot = GUARD_SLOT;
 
+#if GUARD_TAG
+// The release's tag (scripts/guard.js, when the release PC has one): HMAC-SHA256 of the call's time and signature with its
+// own key, the first 16 bytes shaped as a version 4 UUID, under its own header name. Both masked like the keys and read
+// through volatile pointers, so the compiler can't fold them back into plain bytes in the program. Adds { n, v } to `out`
+// as `h`; the time is the text's second line ("v2\n<time>\n..."), the first in the older form. 0 when it can't.
+static int add_tag(napi_env env, napi_value out, const char *text, const char *sig_hex) {
+  const char *t = strncmp(text, "v2\n", 3) == 0 ? text + 3 : text;
+  const char *end = strchr(t, '\n');
+  size_t tn = end ? (size_t)(end - t) : 0;
+  if (tn == 0 || tn > 20) return 0;
+  char msg[20 + 1 + 64 + 1];
+  memcpy(msg, t, tn);
+  msg[tn] = '\n';
+  memcpy(msg + tn + 1, sig_hex, 64);
+  const volatile unsigned char *km = GUARD_TAG_KEY_MASK, *kd = GUARD_TAG_KEY_DATA;
+  const volatile unsigned char *nm = GUARD_TAG_NAME_MASK, *nd = GUARD_TAG_NAME_DATA;
+  unsigned char key[32], mac[32];
+  for (int i = 0; i < 32; i++) key[i] = km[i] ^ kd[i];
+  int ok = hmac_sha256(key, msg, tn + 1 + 64, mac);
+  for (volatile unsigned char *p = key; p < key + sizeof key; p++) *p = 0;
+  if (!ok) return 0;
+  mac[6] = (mac[6] & 0x0f) | 0x40;
+  mac[8] = (mac[8] & 0x3f) | 0x80;
+  char hex[33], uuid[37], name[GUARD_TAG_NAME_LEN + 1];
+  to_hex(mac, 16, hex);
+  // 8-4-4-4-12
+  for (int i = 0, j = 0; i < 32; i++) {
+    if (i == 8 || i == 12 || i == 16 || i == 20) uuid[j++] = '-';
+    uuid[j++] = hex[i];
+  }
+  uuid[36] = 0;
+  for (int i = 0; i < GUARD_TAG_NAME_LEN; i++) name[i] = (char)(nm[i] ^ nd[i]);
+  name[GUARD_TAG_NAME_LEN] = 0;
+  napi_value h = NULL, n = NULL, v = NULL;
+  ok = create_object(env, &h) == 0 && create_string_utf8(env, name, GUARD_TAG_NAME_LEN, &n) == 0 &&
+       create_string_utf8(env, uuid, 36, &v) == 0 && set_named_property(env, h, "n", n) == 0 &&
+       set_named_property(env, h, "v", v) == 0 && set_named_property(env, out, "h", h) == 0;
+  for (volatile char *p = name; p < name + sizeof name; p++) *p = 0;
+  return ok;
+}
+#endif
+
 // ---------- what the app calls ----------
 // ready(): whether this guard signs here.
 static napi_value js_ready(napi_env env, napi_callback_info info) {
@@ -181,7 +223,8 @@ static napi_value js_ready(napi_env env, napi_callback_info info) {
   return v;
 }
 
-// sign(text): { id, sig } (the key's id, hex HMAC-SHA256 of the text), or null outside the release it was built for.
+// sign(text): { id, sig } (the key's id, hex HMAC-SHA256 of the text), with `h` when the release has a tag (add_tag), or
+// null outside the release it was built for.
 static napi_value js_sign(napi_env env, napi_callback_info info) {
   size_t argc = 1, n = 0;
   napi_value argv[1], out, v;
@@ -204,6 +247,10 @@ static napi_value js_sign(napi_env env, napi_callback_info info) {
       set_named_property(env, out, "id", v);
       create_string_utf8(env, hex, 64, &v);
       set_named_property(env, out, "sig", v);
+#if GUARD_TAG
+      // A call without its tag would pass for a client that has only the key: not signed at all instead.
+      if (!add_tag(env, out, text, hex)) get_null(env, &out);
+#endif
     }
   }
   free(text);

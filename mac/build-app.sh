@@ -61,7 +61,7 @@ PY
 fi
 if [ -f "$KEYFILE" ]; then
   python3 - "$KEYFILE" "$GEN" <<'PY'
-import os, random, sys
+import os, random, re, sys
 # The key, and its decoys (scripts/client-key.sh) in a random order: `slot` says which one is the key.
 real = open(sys.argv[1]).read().strip()
 keys = [real]
@@ -69,18 +69,32 @@ if os.path.exists(sys.argv[1] + '.decoys'):
     keys += [l.strip() for l in open(sys.argv[1] + '.decoys') if l.strip()]
 random.SystemRandom().shuffle(keys)
 nums = lambda b: ', '.join(str(x) for x in b)
+masked = lambda b: (lambda m: f'mask: [UInt8]([{nums(m)}]), data: [UInt8]([{nums(bytes(a ^ c for a, c in zip(b, m)))}])')(os.urandom(len(b)))
 entries = ''
 for k in keys:
     kid, secret = k.split(':')
-    key = bytes.fromhex(secret)
-    mask = os.urandom(len(key))
-    data = bytes(a ^ b for a, b in zip(key, mask))
-    entries += f'        (id: "{kid}", mask: [UInt8]([{nums(mask)}]), data: [UInt8]([{nums(data)}])),\n'
-with open(sys.argv[2], 'w') as f:
+    entries += f'        (id: "{kid}", {masked(bytes.fromhex(secret))}),\n'
+# The tag (ClientKey.swift): <key file>.tag, "keyid:hexsecret" for this very key, and the name it goes out under, from
+# tag-name beside the key file. Both stay on the release machine; without them, or for another key, the build has none.
+tag = 'nil'
+tagfile, namefile = sys.argv[1] + '.tag', os.path.join(os.path.dirname(sys.argv[1]), 'tag-name')
+if os.path.exists(tagfile) and os.path.exists(namefile):
+    tid, tsecret = open(tagfile).read().strip().split(':')
+    name = open(namefile).read().strip()
+    # The forms the API and the header take; anything else stops the build.
+    if not (re.fullmatch(r'[0-9a-f]{64}', tsecret) and re.fullmatch(r'[a-z0-9-]{1,64}', name)):
+        sys.exit(f'{tagfile} or {namefile} is malformed')
+    if tid == real.split(':')[0]:
+        tag = f'(key: ({masked(bytes.fromhex(tsecret))}), name: ({masked(name.encode())}))'
+# Readable by this user only: the masks sit beside what they hide.
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.fchmod(fd, 0o600)
+with os.fdopen(fd, 'w') as f:
     f.write('// Written by build-app.sh; never committed (.gitignore). See ClientKey.swift.\n'
             'extension ClientKey {\n'
             '    static let embedded: [(id: String, mask: [UInt8], data: [UInt8])] = [\n' + entries + '    ]\n'
             f'    static let slot = {keys.index(real)}\n'
+            f'    static let tag: (key: (mask: [UInt8], data: [UInt8]), name: (mask: [UInt8], data: [UInt8]))? = {tag}\n'
             '}\n')
 PY
   python3 - "$WEBSRC" "$MANIFEST" <<'PY'

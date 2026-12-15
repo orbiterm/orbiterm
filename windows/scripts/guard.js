@@ -42,6 +42,13 @@ const decoys = fs.existsSync(decoysFile)
   ? fs.readFileSync(decoysFile, 'utf8').split('\n').filter((l) => l.trim()).map((l) => parse(l, decoysFile))
   : [];
 if (decoys.length < 2) console.warn(`guard: no decoys in ${decoysFile}, the key goes in alone`);
+// The key's tag, when the release PC has one for it (scripts/tag.js): masked like the keys, with the name it goes out under.
+let tag;
+try {
+  tag = require('./tag.js').tagOf(keyFile, key.id);
+} catch (e) {
+  fail(e.message);
+}
 
 const sha256 = (file) =>
   new Promise((resolve, reject) => {
@@ -121,6 +128,10 @@ async function tree(dir) {
   }
   const arr = (b) => `{${[...b].join(',')}}`;
   const masks = keys.map(() => crypto.randomBytes(32));
+  const masked = (name, b) => {
+    const m = crypto.randomBytes(b.length);
+    return `static const unsigned char ${name}_MASK[${b.length}] = ${arr(m)};\nstatic const unsigned char ${name}_DATA[${b.length}] = ${arr(b.map((x, i) => x ^ m[i]))};\n`;
+  };
   const header =
     '// Written by scripts/guard.js for one release; never committed.\n' +
     `#define GUARD_KEYS ${keys.length}\n` +
@@ -131,7 +142,9 @@ async function tree(dir) {
     `static const char GUARD_EXE[] = "${await sha256(exe)}";\n` +
     `static const char GUARD_ASAR[] = "${await sha256(asar)}";\n` +
     // JSON as a C string: its quotes and backslashes escaped (paths and hashes, nothing else).
-    `static const char GUARD_FILES[] = ${JSON.stringify(JSON.stringify(files))};\n`;
+    `static const char GUARD_FILES[] = ${JSON.stringify(JSON.stringify(files))};\n` +
+    `#define GUARD_TAG ${tag ? 1 : 0}\n` +
+    (tag ? masked('GUARD_TAG_KEY', tag.secret) + masked('GUARD_TAG_NAME', tag.name) + `#define GUARD_TAG_NAME_LEN ${tag.name.length}\n` : '');
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'orbiterm-guard-'));
   try {
     fs.writeFileSync(path.join(work, 'guard-build.h'), header, { mode: 0o600 });
@@ -144,5 +157,5 @@ async function tree(dir) {
   if (!fs.existsSync(out)) fail(`no ${out}`);
   // The linker's leftovers beside it (an import library, symbols) don't go out with the app.
   for (const ext of ['.lib', '.pdb']) fs.rmSync(out.replace(/\.node$/, ext), { force: true });
-  console.log(`guard: ${out} built for key ${key.id} (${decoys.length} decoys beside it)`);
+  console.log(`guard: ${out} built for key ${key.id} (${decoys.length} decoys beside it${tag ? ', and its tag' : ''})`);
 })().catch((e) => fail(e.message));

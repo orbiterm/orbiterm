@@ -32,12 +32,6 @@ if [ $PRODUCTION = 1 ]; then
   export ATALAY_CLIENT_KEY_LABEL="mac $VERSION"
 fi
 scripts/client-key.sh
-PLIST=Resources/Info.plist
-BUILD=$(( $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST") + 1 ))
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD" -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
-scripts/make-dmg.sh
-scripts/publish.sh "${2:-}"
-# The release is visible to installed apps: this build's key goes live, which starts the end of the Mac keys before it.
 # Admin token through a file descriptor, as in client-key.sh and publish.sh.
 API="${ATALAY_API_URL:-https://terminal-api.atalaykarahan.com}"
 TOKEN="${ATALAY_ADMIN_TOKEN:-}"
@@ -45,7 +39,31 @@ if [ -z "$TOKEN" ]; then
   if [ $PRODUCTION = 0 ]; then TOKEN="$(sed -n 's/^ADMIN_TOKEN=//p' ../../orbiterm-api/.env 2>/dev/null)"
   else TOKEN="$(cat ~/.atalay-terminal/admin-token 2>/dev/null || true)"; fi
 fi
-KEY_ID=$(cut -d: -f1 "${ATALAY_CLIENT_KEY_FILE:-$HOME/.atalay-terminal/client-key}")
+KEYFILE="${ATALAY_CLIENT_KEY_FILE:-$HOME/.atalay-terminal/client-key}"
+KEY_ID=$(cut -d: -f1 "$KEYFILE")
+PLIST=Resources/Info.plist
+BUILD=$(( $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST") + 1 ))
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD" -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
+scripts/make-dmg.sh
+# The build carries this key's tag (build-app.sh wrote it into ClientKey+Build.swift): the API learns its key now, before
+# anyone has the build. Only then, and never changed after (the API refuses another). A failure here only warns: the
+# build works as before. Registered only when the API says the key has it: one that doesn't know the field still says 200.
+GEN=Sources/AtalayTerminal/ClientKey+Build.swift
+if grep -q '^    static let tag: .* = (key: ' "$GEN" 2>/dev/null && grep -qF "(id: \"$KEY_ID\"," "$GEN" \
+  && [ "$(cut -d: -f1 "$KEYFILE.tag" 2>/dev/null)" = "$KEY_ID" ]; then
+  if python3 - "$KEYFILE" <<'PY' | curl -fsS -X PUT "$API/v1/admin/client-keys/$KEY_ID" -H @<(printf 'authorization: Bearer %s\n' "$TOKEN") -H 'content-type: application/json' --data-binary @- \
+    | python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("tagged") is True else 1)' 2>/dev/null
+import json, sys
+secret = open(sys.argv[1]).read().strip().split(':')[1]
+tag = open(sys.argv[1] + '.tag').read().strip().split(':')[1]
+print(json.dumps({"secret": secret, "tag": tag}))
+PY
+  then echo "client key $KEY_ID: its tag registered with $API"
+  else echo "warning: client key $KEY_ID's tag couldn't be registered with $API; the build works without it" >&2
+  fi
+fi
+scripts/publish.sh "${2:-}"
+# The release is visible to installed apps: this build's key goes live, which starts the end of the Mac keys before it.
 # The release is already out by now, so a failure here only warns: the keys before it go on working until this is done.
 if curl -fsS -X PUT "$API/v1/admin/client-keys/$KEY_ID/live" -H @<(printf 'authorization: Bearer %s\n' "$TOKEN") >/dev/null; then
   echo "client key $KEY_ID is live: the keys before it stop earning XP in 10 minutes and end in 24 hours"

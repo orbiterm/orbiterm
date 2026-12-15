@@ -35,6 +35,19 @@ if [ ! -f "$FILE" ]; then
   (umask 077 && printf 'k%s:%s\n' "$(openssl rand -hex 4)" "$(openssl rand -hex 32)" > "$FILE")
 fi
 ID=$(cut -d: -f1 "$FILE")
+# The Mac build's tag (build-app.sh, ClientKey.swift): <key file>.tag, "keyid:hexsecret" for this key, made only on a
+# machine that has tag-name beside the key file. One left from another key is put aside by its id, like the key itself
+# (rotate-key.sh). It's registered with the API once a build carries it (release.sh), not here.
+TAG="$FILE.tag"
+if [ "${ATALAY_CLIENT_KEY_PLATFORM:-mac}" = mac ] && [ -f "$(dirname "$FILE")/tag-name" ] && [ "$(cut -d: -f1 "$TAG" 2>/dev/null)" != "$ID" ]; then
+  if [ -f "$TAG" ]; then
+    OLD=$(head -n 1 "$TAG" | cut -d: -f1)
+    [[ "$OLD" =~ ^[a-z0-9]{4,32}$ ]] || { echo "$TAG is malformed; move it away and run again" >&2; exit 1; }
+    mkdir -p "$HOME/.atalay-terminal/client-keys" && chmod 700 "$HOME/.atalay-terminal/client-keys"
+    mv "$TAG" "$HOME/.atalay-terminal/client-keys/$OLD.tag"
+  fi
+  (umask 077 && printf '%s:%s\n' "$ID" "$(openssl rand -hex 32)" > "$TAG")
+fi
 
 # The key and the admin token go through stdin and a file descriptor, not the command line (others can read arguments).
 auth() { printf 'authorization: Bearer %s\n' "$TOKEN"; [ -z "$ACCESS" ] || printf 'x-orbiterm-access: %s\n' "$ACCESS"; }

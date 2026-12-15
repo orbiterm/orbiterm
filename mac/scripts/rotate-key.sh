@@ -15,4 +15,6 @@ mv "$FILE" "$ARCHIVE/$ID"
 touch "$ARCHIVE/$ID"
 # Its decoys stay registered; the next key gets new ones.
 rm -f "$FILE.decoys"
+# Its tag (client-key.sh) goes aside with it; the next key gets a new one.
+if [ -f "$FILE.tag" ]; then mv "$FILE.tag" "$ARCHIVE/$ID.tag" && touch "$ARCHIVE/$ID.tag"; fi
 echo "client key $ID put aside"
