@@ -843,6 +843,8 @@ window.Cloud = (() => {
     if (cuNow) cuNow.onclick = () => { close(); window.GitView?.view('cleanup'); };
     const pwr = q('.hk-sw.pwr-auto');
     if (pwr) pwr.onclick = () => window.webkit.messageHandlers.radar.postMessage({ type: 'powerSaveAuto', on: !window.__powerSave?.auto });
+    const hsEnd = q('.hk-sw.hs-end');
+    if (hsEnd) hsEnd.onclick = () => window.webkit.messageHandlers.radar.postMessage({ type: 'endSessionsOnQuit', on: !window.__hostSessions?.endOnQuit });
     const dcOn = q('.hk-sw.dc-on'), dcProj = q('.hk-sw.dc-proj'), dcAct = q('.hk-sw.dc-act');
     if (dcOn) dcOn.onclick = () => window.webkit.messageHandlers.radar.postMessage({ type: 'discordPresence', on: !window.__discord?.on });
     if (dcProj) dcProj.onclick = () => window.webkit.messageHandlers.radar.postMessage({ type: 'discordProject', on: !window.__discord?.project });
@@ -868,6 +870,7 @@ window.Cloud = (() => {
     renderInfo();
     renderActivity();
     renderPower();
+    renderHostSessions();
     renderCleanup();
     renderDiscord();
     renderSocial();
@@ -2529,6 +2532,15 @@ window.Cloud = (() => {
     if (!sw || !s) return;
     sw.classList.toggle('on', s.auto);
     sw.setAttribute('aria-checked', String(s.auto));
+  }
+
+  // Settings · SESSIONS: the Windows app's background sessions end when it closes (main.js endSessionsOnQuit).
+  function renderHostSessions() {
+    const sw = modal === 'menu' && q('.hk-sw.hs-end');
+    const s = window.__hostSessions;
+    if (!sw || !s) return;
+    sw.classList.toggle('on', s.endOnQuit);
+    sw.setAttribute('aria-checked', String(s.endOnQuit));
   }
 
   // Settings · DISCORD: your Discord profile shows what you're doing, as the app keeps it (DiscordPresence.swift, the
@@ -4507,5 +4519,5 @@ window.Cloud = (() => {
     // Opened for a purpose (the account menu's Settings…, a badge's sign in, the shortcut list's "Change shortcuts…"):
     // that category, Account unless another is named, whatever was open last time. The gear and the app menu open the last one.
     openMenu(pane);
-  }, openProfile, openPerson, openFriend, openUpdate, openFeedback, openSanctions, openWhatsNew, openTips, showView, current: () => shown, renderPower, renderCleanup, renderDiscord, close, copyHandle, statusMenu, keyFind, findFriends, paintMe: () => S && renderId(S) };
+  }, openProfile, openPerson, openFriend, openUpdate, openFeedback, openSanctions, openWhatsNew, openTips, showView, current: () => shown, renderPower, renderHostSessions, renderCleanup, renderDiscord, close, copyHandle, statusMenu, keyFind, findFriends, paintMe: () => S && renderId(S) };
 })();
