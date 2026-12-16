@@ -438,7 +438,9 @@ let memTrees = new Map();
 // The folders the AI chats ran in, newest first (what the shared env offers as places to add a project: envsync.js).
 let historyFolders = [];
 const engine = createEngine({
-  claudeDir: path.join(os.homedir(), '.claude'),
+  // Where Claude Code keeps its sessions (sessions/<pid>.json) and transcripts: CLAUDE_CONFIG_DIR when it's set, as for
+  // Claude itself and the other parts here (limits, accounts, savers); else no chat of such a PC was ever seen live.
+  claudeDir: process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'),
   limitsFile,
   limitsDir: path.dirname(limits.file),
   accounts,

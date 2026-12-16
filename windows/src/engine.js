@@ -1681,6 +1681,8 @@ class Session extends Track {
     this.name = ''; this.title = ''; this.lastPrompt = ''; this.cwd = ''; this.branch = ''; this.effort = '';
     this.live = false;
     this.reg = null;
+    // Its registry entry has no status (statusOf goes by the transcript instead).
+    this.statusless = false;
     this.waitingFor = null;
     this.statusSince = 0;
     this.pid = null;
@@ -3677,8 +3679,9 @@ class RadarEngine {
       S.endedAt = 0;
       S.pid = pid;
       if (typeof j.name === 'string') S.name = j.name;
-      // A file without a status says nothing about work: idle until Claude says busy (its transcript still shows real
-      // work as it comes).
+      // A file without a status (a Claude Code that doesn't write one) says nothing about work: its transcript does
+      // (statusOf), as for a chat the registry doesn't list.
+      S.statusless = str(j.status) === undefined;
       S.reg = str(j.status) ?? 'idle';
       S.waitingFor = str(j.waitingFor) ?? null;
       S.statusSince = typeof j.statusUpdatedAt === 'number' ? j.statusUpdatedAt : typeof j.updatedAt === 'number' ? j.updatedAt : S.statusSince;
@@ -5177,7 +5180,11 @@ class RadarEngine {
     if (S.live) {
       switch (S.reg) {
         // "shell": Claude's turn is over and only a background shell (a server, a watcher) is still running.
-        case 'idle': case 'shell': return 'idle';
+        case 'shell': return 'idle';
+        // Idle as its registry entry says, or as one without a status reads: then a transcript written in the last
+        // 90 s is a chat at work (as for a chat the registry doesn't list, below), else idle. Without it a Claude Code
+        // that writes no status was never seen at work: no badge time, no Tokens board (main.js noteToolsAtWork).
+        case 'idle': return S.statusless && now - S.lastTs < 90_000 ? 'busy' : 'idle';
         case 'waiting': return 'waiting';
         default: return 'busy';
       }
