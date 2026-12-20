@@ -512,8 +512,10 @@ const engine = createEngine({
     engine.namesChanged();
   },
   // Claude's own /rename, just written into a running chat: newer than a name typed in the list, which gives way to it.
+  // A name typed for its pane gives way too.
   onCustomTitle({ id, title }) {
-    if (!chatlist.renamedLive(id, title)) return;
+    const gave = chatlist.renamedLive(id, title);
+    if (!chatRenamed(id) && !gave) return;
     engine.namesChanged();
     pushChats(true);
     pushChatInfos();
@@ -1900,6 +1902,8 @@ function handleChats(msg) {
       break;
     case 'rename':
       chatlist.rename(String(msg.id || ''), String(msg.name ?? ''));
+      // A name typed for its pane gives way (the Mac's chatRenamed).
+      chatRenamed(String(msg.id || ''));
       engine.namesChanged();
       break;
     case 'folders':
@@ -3339,16 +3343,54 @@ function tabName(id) {
   const v = all && typeof all === 'object' ? all[id] : null;
   return typeof v === 'string' ? v : '';
 }
-/** A name typed for pane `id`: empty goes back to the one it's given (its AI's title, else its folder). */
+// The chat running in pane `id`, by the id the chats list names it under (as chatInfo finds it): its Claude session, else
+// another AI's saved conversation. '' for a plain terminal, or an AI whose conversation isn't known yet.
+function paneChatId(id, c = chats.get(id)) {
+  if (!c) return '';
+  const live = engine.live();
+  const s = live.find((x) => !x.ai && (x.tab === id || (c.sessionId && x.sessionId === c.sessionId)));
+  if (s) return String(s.sessionId || '');
+  const tool = live.find((x) => x.ai && x.tab === id);
+  return (tool && tool.convId) || '';
+}
+/** Drops the names typed for panes `ids`. True when one was there. */
+function dropTabNames(ids) {
+  const all = settings.get('tabNames');
+  if (!all || typeof all !== 'object' || !ids.some((id) => id in all)) return false;
+  const next = { ...all };
+  for (const id of ids) delete next[id];
+  settings.set('tabNames', next);
+  return true;
+}
+/** Chat `chat` got a name (the list's Rename, Claude's own /rename): the names typed for the panes running it give way, as
+ *  the Mac's clearTabNames(hosting:), and those panes show it at once. True when one gave way. */
+function chatRenamed(chat) {
+  const ids = chat ? [...chats.keys()].filter((id) => paneChatId(id) === chat) : [];
+  if (!dropTabNames(ids)) return false;
+  for (const id of ids) sendInfo(id, chats.get(id));
+  return true;
+}
+/** A name typed for pane `id`: empty goes back to the one it's given (its AI's title, else its folder). An AI's pane names
+ *  its chat (the list's Rename), so the list, the dashboard and every window take it; a plain terminal keeps it here. */
 function renamePane(id, name) {
   const t = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const c = chats.get(id);
+  const chat = paneChatId(id, c);
+  if (chat) {
+    // Enter on the name as shown changes nothing: the AI's own title isn't frozen into a typed one.
+    if (t && t === chatInfo(id, c).title) return;
+    chatlist.rename(chat, t);
+    if (!chatRenamed(chat)) sendInfo(id, c);
+    engine.namesChanged();
+    pushChats(true);
+    return;
+  }
   const all = settings.get('tabNames');
   const next = { ...(all && typeof all === 'object' ? all : {}) };
   if (t) next[id] = t;
   else if (id in next) delete next[id];
   else return;
   settings.set('tabNames', next);
-  const c = chats.get(id);
   if (c) sendInfo(id, c);
 }
 
@@ -4070,7 +4112,8 @@ function endTerminal(id) {
   if (c) {
     // Its tab or pane goes; its window with it when it was the last.
     dropPane(id);
-    renamePane(id, '');
+    // Only the name typed for the pane goes: its chat keeps the one given in the list.
+    dropTabNames([id]);
     chats.delete(id);
     acctWin.forget(id);
     pushWinOpen();

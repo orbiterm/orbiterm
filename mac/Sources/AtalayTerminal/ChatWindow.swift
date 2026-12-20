@@ -2798,12 +2798,21 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         guard let text, let key = tabKey(i) else { return }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let custom = manager?.tabName(for: key)
-        if t.isEmpty {
+        if let b = briefForTab(i) {
+            renameChat(b, to: t, shown: custom ?? autoTabTitle(i))
+        } else if t.isEmpty {
             manager?.setTabName(nil, for: key)
         } else if t != (custom ?? autoTabTitle(i)) {
             manager?.setTabName(t, for: key)
         }
         refreshPanes()
+    }
+
+    /// An AI's tab or pane names its chat (the chats list's Rename): the list, the dashboard and every window take it
+    /// (chatRenamed), and a name typed for the tab gives way. The name as shown changes nothing (the AI's title isn't frozen).
+    private func renameChat(_ b: SessionBrief, to t: String, shown: String) {
+        guard t.isEmpty || t != shown else { return }
+        manager?.sidebar.rename(b.convId ?? b.id, to: t)
     }
 
     /// The right-click menu of tab `i`'s chip.
@@ -2953,7 +2962,9 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         guard let text, let key = sessionName(of: tv) else { return }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let custom = manager?.tabName(for: key)
-        if t.isEmpty {
+        if let b = briefFor(tv) {
+            renameChat(b, to: t, shown: custom ?? autoPaneTitle(tv))
+        } else if t.isEmpty {
             manager?.setTabName(nil, for: key)
         } else if t != (custom ?? autoPaneTitle(tv)) {
             manager?.setTabName(t, for: key)
