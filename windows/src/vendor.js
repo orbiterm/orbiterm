@@ -5,7 +5,11 @@
 // for it. A tool run as a script (Node, Bun, Deno, Python: an npm install) can't be told apart this way and passes; Gemini
 // CLI has no signed program of its own, so it isn't checked; Cursor's CLI is known by its program's folder. A program is
 // read once, in the background (PowerShell's
-// Get-AuthenticodeSignature), and again only when its file changes; until then the tool counts.
+// Get-AuthenticodeSignature), and again only when its file changes; until then the tool counts. What can't be read at
+// all counts too, unverified (a line in the log says so once): a PC whose PowerShell can't run the lookup (Constrained
+// Language Mode under Smart App Control, WDAC or AppLocker, an antivirus) lost every tool's time and every token on the
+// Tokens board, while a program that is read and isn't its maker's still doesn't count. The API holds each tool's tokens
+// to its time anyway (usage.ts).
 const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -15,7 +19,7 @@ const MAKERS = { claude: 'Anthropic, PBC', codex: 'OpenAI OpCo, LLC', antigravit
 const INTERPRETER = /^(node|bun|deno|python[0-9.]*|pythonw)\.exe$/i;
 // A pid's program is looked up again after this long: Windows soon gives a dead process's pid to a new one.
 const PID_TTL = 5 * 60_000;
-// After PowerShell couldn't answer, the next try; after this many, a program that can't be read doesn't count.
+// After PowerShell couldn't answer, the next try; after this many it isn't asked again for that file, which counts.
 const RETRY = 30_000;
 const TRIES = 3;
 
@@ -23,6 +27,16 @@ const byPid = new Map(); // pid -> { file: path or null (no program found), at }
 const verdicts = new Map(); // maker|file|size|mtime -> signed by that maker
 const failed = new Map(); // verdict key -> { n: reads that failed, at }
 const pending = new Set(); // pids and verdict keys being read
+const warned = new Set(); // why a tool counted unverified, said once in the log
+
+// A tool counted without its program being checked (fail-open): the log says why, once for each reason and tool.
+function unverified(tool, why) {
+  const k = `${tool}|${why}`;
+  if (warned.has(k)) return true;
+  warned.add(k);
+  console.warn(`vendor: ${tool} counts unverified: ${why}`);
+  return true;
+}
 
 // Windows' own PowerShell, by its full path (not whichever powershell.exe comes first on the PATH).
 const POWERSHELL = path.join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -89,10 +103,11 @@ function check(maker, file, key) {
     pending.delete(key);
     const [status = '', subject = ''] = (out || '').split('\n');
     if (status.trim()) return verdicts.set(key, status.trim() === 'Valid' && organisation(subject) === maker);
-    // No answer (PowerShell failed, or the cmdlet did): asked again in a while; one that never reads doesn't count.
+    // No answer (PowerShell failed, or the cmdlet did): asked again in a while, and counted meanwhile.
     const n = (fail ? fail.n : 0) + 1;
     failed.set(key, { n, at: Date.now() });
-    if (n >= TRIES) verdicts.set(key, false);
+    // Never read: it counts (fail-open) and isn't asked again until the file changes.
+    if (n >= TRIES) verdicts.set(key, null);
   });
 }
 
@@ -106,7 +121,8 @@ function genuine(tool, pid) {
   const known = byPid.get(pid);
   if (!known || Date.now() - known.at > PID_TTL) lookUp(pid);
   if (!known) return true;
-  if (!known.file) return false;
+  // No program to be read for it (the lookup blocked, or it found none): counted, unverified.
+  if (!known.file) return unverified(tool, 'its program could not be read');
   // Cursor's CLI runs its own bundled Node (cursor-agent\versions\<version>\node.exe), signed by no one: its program's
   // folder is what it is, as the Mac's Vendor.swift has it.
   if (tool === 'cursor') return /[\\/]cursor-agent[\\/]/i.test(known.file);
@@ -115,10 +131,14 @@ function genuine(tool, pid) {
   try {
     st = fs.statSync(known.file);
   } catch {
-    return false;
+    // A program file that can't be looked at (WindowsApps, a folder this user can't list): counted, unverified.
+    return unverified(tool, 'its program file could not be read');
   }
   const key = `${maker}|${known.file.toLowerCase()}|${st.size}|${st.mtimeMs}`;
-  if (verdicts.has(key)) return verdicts.get(key);
+  if (verdicts.has(key)) {
+    const v = verdicts.get(key);
+    return v === null ? unverified(tool, 'its signature could not be read') : v;
+  }
   check(maker, known.file, key);
   return true;
 }
