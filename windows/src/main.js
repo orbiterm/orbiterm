@@ -505,7 +505,8 @@ const engine = createEngine({
   },
   // The saved conversations, for the chats list.
   onHistory(items) {
-    chatlist.setItems(items);
+    // Claude's own /renames found in the transcripts: the names typed for their panes give way, as to one just written.
+    for (const id of chatlist.setItems(items)) dropTabNames(panesOf(id));
     historyFolders = [...new Set(items.map((i) => i.cwd).filter(Boolean))];
     pushChats();
     // A name typed in the list may have given way to Claude's own /rename (chatlist.js).
@@ -515,7 +516,7 @@ const engine = createEngine({
   // A name typed for its pane gives way too.
   onCustomTitle({ id, title }) {
     const gave = chatlist.renamedLive(id, title);
-    if (!chatRenamed(id) && !gave) return;
+    if (!dropTabNames(panesOf(id)) && !gave) return;
     engine.namesChanged();
     pushChats(true);
     pushChatInfos();
@@ -540,7 +541,8 @@ const chatlist = createChatList({
   // A name typed in the list against Claude's own /rename: when that was made (engine.js), and the list and the windows
   // follow once the typed one gave way.
   renamedAt,
-  onNames: () => {
+  onNames: (id) => {
+    dropTabNames(panesOf(id));
     engine.namesChanged();
     pushChats(true);
     pushChatInfos();
@@ -1902,9 +1904,9 @@ function handleChats(msg) {
       break;
     case 'rename':
       chatlist.rename(String(msg.id || ''), String(msg.name ?? ''));
+      engine.namesChanged();
       // A name typed for its pane gives way (the Mac's chatRenamed).
       chatRenamed(String(msg.id || ''));
-      engine.namesChanged();
       break;
     case 'folders':
       for (const k of Array.isArray(msg.keys) ? msg.keys : []) chatlist.setFolder(String(k || ''), msg.on === true);
@@ -3348,7 +3350,8 @@ function tabName(id) {
 function paneChatId(id, c = chats.get(id)) {
   if (!c) return '';
   const live = engine.live();
-  const s = live.find((x) => !x.ai && (x.tab === id || (c.sessionId && x.sessionId === c.sessionId)));
+  // By its session only while no pane holds it: one left in a pane whose Claude ended isn't another pane's live chat.
+  const s = live.find((x) => !x.ai && (x.tab === id || (!x.tab && c.sessionId && x.sessionId === c.sessionId)));
   if (s) return String(s.sessionId || '');
   const tool = live.find((x) => x.ai && x.tab === id);
   return (tool && tool.convId) || '';
@@ -3362,26 +3365,30 @@ function dropTabNames(ids) {
   settings.set('tabNames', next);
   return true;
 }
-/** Chat `chat` got a name (the list's Rename, Claude's own /rename): the names typed for the panes running it give way, as
- *  the Mac's clearTabNames(hosting:), and those panes show it at once. True when one gave way. */
+/** The panes running chat `chat`. */
+const panesOf = (chat) => (chat ? [...chats.keys()].filter((id) => paneChatId(id) === chat) : []);
+/** Chat `chat` got a name (a tab's or the list's Rename): the names typed for the panes running it give way, as the Mac's
+ *  clearTabNames(hosting:), and all of them show it at once. True when one gave way. */
 function chatRenamed(chat) {
-  const ids = chat ? [...chats.keys()].filter((id) => paneChatId(id) === chat) : [];
-  if (!dropTabNames(ids)) return false;
+  const ids = panesOf(chat);
+  const dropped = dropTabNames(ids);
   for (const id of ids) sendInfo(id, chats.get(id));
-  return true;
+  return dropped;
 }
+/** The same name, as a tab's chip keeps one: spaces folded, at most 120 characters. */
+const paneNameOf = (name) => String(name || '').replace(/\s+/g, ' ').trim().slice(0, 120);
 /** A name typed for pane `id`: empty goes back to the one it's given (its AI's title, else its folder). An AI's pane names
  *  its chat (the list's Rename), so the list, the dashboard and every window take it; a plain terminal keeps it here. */
 function renamePane(id, name) {
-  const t = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const t = paneNameOf(name);
   const c = chats.get(id);
   const chat = paneChatId(id, c);
   if (chat) {
     // Enter on the name as shown changes nothing: the AI's own title isn't frozen into a typed one.
-    if (t && t === chatInfo(id, c).title) return;
+    if (t && t === paneNameOf(chatInfo(id, c).title)) return;
     chatlist.rename(chat, t);
-    if (!chatRenamed(chat)) sendInfo(id, c);
     engine.namesChanged();
+    chatRenamed(chat);
     pushChats(true);
     return;
   }

@@ -61,8 +61,8 @@ function labels(cwds) {
 /**
  * `settings`: { get(key), set(key, value) }, where the stars, the archive and the deleted chats are kept. `trashOps`:
  * what deletes a conversation's files (chattrash.js); `onErased()`: files were deleted, the engine reads the list again.
- * `renamedAt(file, title, until)`: when a Claude chat got its newest /rename name (engine.js); `onNames()`: a name typed
- * here gave way to it after that was read.
+ * `renamedAt(file, title, until)`: when a Claude chat got its newest /rename name (engine.js); `onNames(id)`: chat `id`'s
+ * /rename was taken once that was read (a name typed here may have given way to it).
  */
 function createChatList({ settings, trashOps, onErased, renamedAt, onNames }) {
   const saved = settings.get('chatList') || {};
@@ -185,7 +185,7 @@ function createChatList({ settings, trashOps, onErased, renamedAt, onNames }) {
           titlesAt.delete(id);
         }
         changed();
-        if (drop && onNames) onNames();
+        if (onNames) onNames(id);
       });
       return false;
     }
@@ -241,10 +241,13 @@ function createChatList({ settings, trashOps, onErased, renamedAt, onNames }) {
   }
 
   return {
+    /** The engine's history. Returns the chats whose /rename was taken just now (not those still being weighed: onNames). */
     setItems(list) {
       items = Array.isArray(list) ? list : [];
       let dirty = false;
-      for (const i of items) if (i && i.custom) dirty = noteCustom(i.id, i.title, false, i.path) || dirty;
+      const renamed = [];
+      for (const i of items) if (i && i.custom && noteCustom(i.id, i.title, false, i.path)) renamed.push(i.id);
+      if (renamed.length) dirty = true;
       // The renames remembered of chats no longer on disk are forgotten.
       const ids = new Set(items.map((i) => i && i.id));
       for (const id of customSeen.keys()) {
@@ -254,6 +257,7 @@ function createChatList({ settings, trashOps, onErased, renamedAt, onNames }) {
       }
       if (dirty) save();
       version++;
+      return renamed;
     },
     /** The AI's own /rename, just written into a running chat: it takes over from a name typed here. True when one gave way. */
     renamedLive(id, title) {

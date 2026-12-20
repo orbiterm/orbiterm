@@ -2751,9 +2751,12 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     /// The window's title for its own tab; else the AI's title in the tab (Claude, Codex, Antigravity), else its folder.
     private func autoTabTitle(_ i: Int) -> String {
         let ts = terminals(in: i)
-        if ts.contains(where: { $0 === terminal }) { return window?.title ?? "" }
+        let b = briefForTab(i)
+        // The window's title only while the tab's AI (the one a rename names, briefForTab) is the window's own terminal's,
+        // or there's none: with another pane's AI in front of it, the chip names that chat.
+        if ts.contains(where: { $0 === terminal }), b.map({ Self.isUnder($0.pid, shell: shellPid) }) ?? true { return window?.title ?? "" }
         let folder = ts.first.flatMap { extra(of: $0) }?.currentFolder ?? cwd
-        if let b = briefForTab(i), !b.title.isEmpty { return hud.streamer ? Streamer.fake("title", b.title) : b.title }
+        if let b, !b.title.isEmpty { return hud.streamer ? Streamer.fake("title", b.title) : b.title }
         return hud.streamer ? Streamer.project(folder) : (folder as NSString).lastPathComponent
     }
 
