@@ -347,6 +347,10 @@ const terminals = createTerminals({
         }
       : null,
 });
+// Settings' "end the background sessions when the app closes" (off unless turned on): the host is told it, so an End Task
+// or a crash ends them too (terminals.endOnDrop), and a quit ends them (leave).
+const END_ON_QUIT = 'endSessionsOnQuit';
+terminals.endOnDrop(settings.get(END_ON_QUIT) === true);
 
 // "" for the app's usual profile, else a short mark of the one it was given (--user-data-dir).
 function profileSuffix() {
@@ -1004,6 +1008,8 @@ const mcp = createMcp({
   },
   parentWindow: () => dash,
   push: (json) => toDash(`mcp(${json})`),
+  // Its tray sign's menu offers Quit and End All Sessions too, as File does.
+  quitEndingAll: () => quitEndingAll(),
   // Asked only once the app runs (start, refresh), after notesAI is made.
   notesAccess: () => notesAI.access(),
 });
@@ -1267,6 +1273,11 @@ function pushPower(force = false) {
     toDash(`power(${mapSaves})`);
   }
   toDash(`powerSave(${power.json()})`);
+}
+
+// Settings · SESSIONS shows its switch (only this app sends it: the Mac's sessions are screen's).
+function pushHostSessions() {
+  toDash(`hostSessions(${JSON.stringify({ endOnQuit: settings.get(END_ON_QUIT) === true })})`);
 }
 
 // Settings · DISCORD shows its switches and whether Discord answers (discord.js). It starts here, after toDash, as it
@@ -2209,6 +2220,7 @@ function handleRadar(msg) {
       pushActiveSession(true);
       pushPower(true);
       pushDiscord();
+      pushHostSessions();
       mcp.push();
       // The socket stays open through a reload, so the `hello` it sent at connect is replayed: the modules that load their
       // data on it (attack, community, notes, social) refresh.
@@ -2274,6 +2286,11 @@ function handleRadar(msg) {
       return power.choose(msg.on === true), true;
     case 'powerSaveAuto':
       return power.setAuto(msg.on === true), true;
+    // Settings · SESSIONS: the background sessions end when the app closes (leave, terminals.endOnDrop).
+    case 'endSessionsOnQuit':
+      settings.set(END_ON_QUIT, msg.on === true);
+      terminals.endOnDrop(msg.on === true);
+      return pushHostSessions(), true;
     // Settings · DISCORD: what you're doing on your Discord profile, the project's name and today's active time in it.
     case 'discordPresence':
       return discord.setEnabled(msg.on === true), true;
@@ -6203,6 +6220,9 @@ function buildMenu() {
         { label: tr('menu.undoClose'), accelerator: shortcuts.accel('undoClose'), click: () => undoClose() },
         { type: 'separator' },
         { role: 'quit', label: tr('menu.quit.win'), accelerator: 'CmdOrCtrl+Q' },
+        // Quit as usual leaves the chats and terminals running in the background (the session host) for the next launch;
+        // this one ends them all too, and the host with them (quitEndingAll). No key: it ends running work.
+        { label: tr('menu.quitEndAll'), click: () => quitEndingAll() },
       ],
     },
     {
@@ -6543,7 +6563,7 @@ app.on('before-quit', (e) => {
     envAsking = true;
     settleAllEnv().then((ok) => {
       envAsking = false;
-      if (!ok) return;
+      if (!ok) return void (endingAll = false);
       envSettled = true;
       app.quit();
     });
@@ -6570,7 +6590,9 @@ app.on('before-quit', (e) => {
   shipWaited = false;
   // Only chats running in the app itself stop: the session host's go on, and come back at the next launch. A forced
   // update's restart, told of 5 minutes before in the corner, doesn't ask, as on the Mac.
-  const running = [...chats.entries()].filter(([id, c]) => c.claude && terminals.local(id)).length;
+  // Quit and End All Sessions, or Settings' switch for it: the session host's chats stop too, and are counted.
+  const ends = endsAll();
+  const running = [...chats.entries()].filter(([id, c]) => c.claude && (ends || terminals.local(id))).length;
   if (running && !PROBE && !updates.overdue()) {
     const r = dialog.showMessageBoxSync(dash || undefined, {
       type: 'warning', buttons: [tr('dialog.quit.quit'), tr('common.cancel')], defaultId: 1, cancelId: 1, noLink: true,
@@ -6578,8 +6600,9 @@ app.on('before-quit', (e) => {
       detail: tr('dialog.quit.chatsRunning.body'),
     });
     if (r !== 0) {
-      // The app stays: a later quit asks about env changes again.
+      // The app stays: a later quit asks about env changes again, and is a plain quit unless asked again.
       envSettled = false;
+      endingAll = false;
       return e.preventDefault();
     }
   }
@@ -6592,13 +6615,34 @@ app.on('before-quit', (e) => {
     // The notes still out first: what they typed last goes to the dashboard's page, which keeps it.
     flushPages(wc).then(() => {
       savingFiles = false;
-      leave();
-      app.quit();
+      leaveAndQuit();
     });
     return;
   }
+  // Every session ending: the quit waits for them (5 s at most), so the host is told before the app is gone.
+  if (ends) {
+    e.preventDefault();
+    return leaveAndQuit();
+  }
   leave();
 });
+
+// File › Quit and End All Sessions (and the tray's): a quit that ends the session host's chats and terminals too.
+let endingAll = false;
+function quitEndingAll() {
+  endingAll = true;
+  app.quit();
+}
+// Whether this quit ends every session: asked for (quitEndingAll), or always (Settings · SESSIONS).
+const endsAll = () => endingAll || settings.get(END_ON_QUIT) === true;
+
+// Quitting for good, then the quit: at once, or once every session has ended when they all end with it.
+function leaveAndQuit() {
+  const all = endsAll();
+  const left = leave();
+  if (all) left.then(() => app.quit());
+  else app.quit();
+}
 
 // An update's restart (updates.install): what a quit waits for, done before the installer starts. The session host's
 // chats go on, as at any quit (its program is outside the app's folder).
@@ -6607,12 +6651,14 @@ async function quitForUpdate() {
   while (worktreeShip.running() && Date.now() < until) await new Promise((r) => setTimeout(r, 250));
   const wc = !PROBE && pageOf(dashView);
   if (wc) await flushPages(wc);
-  await leave();
+  // The sessions stay through an update whatever Settings says: the app comes straight back to them.
+  await leave(true);
 }
 
 // Quitting for good: the chats running in the session host go on, the parts stop. Resolves once the terminals running
-// in the app have ended (3 s at most).
-function leave() {
+// in the app have ended (3 s at most). With every session ending (endsAll; never for an update's restart) the host's end
+// too, and it resolves once they have (5 s at most).
+function leave(update = false) {
   // A layout change of the last second is written before the windows go.
   if (layoutTimer) writeLayout();
   quitting = true;
@@ -6620,7 +6666,7 @@ function leave() {
   cleanup.quitting();
   mascot.stop();
   mcp.stop();
-  const ended = terminals.detachAll();
+  const ended = !update && endsAll() ? terminals.endAll() : terminals.detachAll();
   engine.stop();
   runaways.stop();
   cloud.stop();
