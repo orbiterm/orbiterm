@@ -189,7 +189,12 @@ final class DiscordPresence {
         let h = FileHandle(fileDescriptor: s, closeOnDealloc: false)
         reader = h
         h.readabilityHandler = { [weak self] h in
-            let data = h.availableData
+            // Not availableData: drop() may close the socket meanwhile, and it raises an exception Swift can't catch.
+            var buf = [UInt8](repeating: 0, count: 1 << 16)
+            let n = Darwin.read(s, &buf, buf.count)
+            if n < 0, errno == EINTR || errno == EAGAIN { return }
+            if n <= 0 { h.readabilityHandler = nil }
+            let data = Data(buf.prefix(max(n, 0)))
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(data, on: s) } }
         }
         write(op: 0, ["v": 1, "client_id": Self.clientID])
