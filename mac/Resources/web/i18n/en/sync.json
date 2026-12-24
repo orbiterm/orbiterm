@@ -14,6 +14,7 @@
   "label.ring": "how the Ring opens",
   "label.escClose": "Esc closes the terminal",
   "label.layout.dashboard": "dashboard layout",
+  "label.layout.chatsDock": "where the chats panel docks",
   "label.ui.sidebarHidden": "chats list folded",
   "label.view.git": "Git view",
   "label.view.leaderboard": "leaderboard view",
@@ -49,6 +50,8 @@
   "ring.off": "off",
   "layout.custom": "your layout",
   "layout.default": "the usual layout",
+  "layout.dock.home": "beside the activity bar",
+  "layout.dock.edge": "at the window's edge",
   "notesAi.off": "off",
   "notesAi.read": "can read",
   "notesAi.write": "can edit"

@@ -29,7 +29,7 @@ window.PanelLayout = (() => {
   // ---------- the layout kept ----------
   // v2: the three sizes are shares of the page (#app): the right column's and the chats list's of its width, the bottom
   // row's of its height. v1 kept pixels: they are turned into shares once, against the page as it is now.
-  const fresh = () => ({ v: 2, right: [...AREAS.right.ids], bottom: [...AREAS.bottom.ids], hidden: [], grow: {}, rightW: null, bottomH: null, sessW: null });
+  const fresh = () => ({ v: 2, right: [...AREAS.right.ids], bottom: [...AREAS.bottom.ids], hidden: [], grow: {}, rightW: null, bottomH: null, sessW: null, dock: 'home' });
   const pageSize = () => {
     const r = app.getBoundingClientRect();
     return { w: r.width > 0 ? r.width : innerWidth || 1, h: r.height > 0 ? r.height : innerHeight || 1 };
@@ -66,6 +66,9 @@ window.PanelLayout = (() => {
       L.sessW = share(s.sessW, w);
       L.bottomH = share(s.bottomH, h);
     }
+    // Where the chats list docks: its place beside the activity bar, or the window's left edge (only this computer's;
+    // account.js syncs it as its own setting, layout.chatsDock).
+    L.dock = s.dock === 'edge' ? 'edge' : 'home';
     return L;
   }
   function load() {
@@ -108,7 +111,9 @@ window.PanelLayout = (() => {
   function exported() {
     const out = { v: 2, right: [...L.right], bottom: [...L.bottom], hidden: [...L.hidden], grow: shares(), rightW: L.rightW, bottomH: L.bottomH, sessW: L.sessW };
     // The page's own layout (nothing moved, hidden or sized) is no layout: another computer keeps its own then.
-    return sameLayout(out, { ...fresh(), grow: {} }) ? null : out;
+    // The dock isn't in it: an older build would drop it and send the layout back without it.
+    const { dock, ...plain } = fresh();
+    return sameLayout(out, { ...plain, grow: {} }) ? null : out;
   }
   let waiting = null; // a layout that came while a line or a panel was being dragged
   const areaOf = (id) => (L.right.includes(id) ? 'right' : 'bottom');
@@ -170,6 +175,7 @@ window.PanelLayout = (() => {
     const { w, h } = pageSize();
     app.classList.toggle('lay-w', !!(L.rightW || L.sessW));
     app.classList.toggle('lay-h', !!L.bottomH);
+    app.classList.toggle('chats-edge', L.dock === 'edge');
     app.style.setProperty('--lay-right', L.rightW ? `${Math.round(L.rightW * w)}px` : '');
     app.style.setProperty('--lay-sess', L.sessW ? `${Math.round(L.sessW * w)}px` : '');
     app.style.setProperty('--lay-bottom', L.bottomH ? `${Math.round(L.bottomH * h)}px` : '');
@@ -194,6 +200,16 @@ window.PanelLayout = (() => {
     });
     h.appendChild(b);
     h.title = t('layout.move.title');
+  }
+
+  function setDock(where, fromAccount) {
+    where = where === 'edge' ? 'edge' : 'home';
+    if (where === L.dock) return true;
+    L.dock = where;
+    apply();
+    if (fromAccount) persist();
+    else save();
+    return true;
   }
 
   function setHidden(id, hide) {
@@ -254,12 +270,18 @@ window.PanelLayout = (() => {
     if (drag.kind === 'sash') onSashMove(e);
     else if (drag.kind === 'grid') onGridMove(e);
     else if (drag.kind === 'move') onMoveMove(e);
+    else if (drag.kind === 'dock') onDockMove(e);
   });
   addEventListener('pointerup', (e) => {
     if (drag && drag.kind === 'move') return onMoveEnd(e, false);
+    if (drag && drag.kind === 'dock') return onDockEnd(false);
     endDrag();
   });
-  addEventListener('pointercancel', () => (drag && drag.kind === 'move' ? onMoveEnd(null, true) : endDrag()));
+  addEventListener('pointercancel', () => {
+    if (drag && drag.kind === 'move') return onMoveEnd(null, true);
+    if (drag && drag.kind === 'dock') return onDockEnd(true);
+    endDrag();
+  });
   app.addEventListener('dblclick', (e) => {
     const s = e.target.closest('.pl-sash');
     if (!s) return;
@@ -300,14 +322,17 @@ window.PanelLayout = (() => {
     const pad = 8; // #app's padding
     // Worked out in pixels as before, kept as shares of the page.
     if (drag.k === 'right') {
-      const left = document.getElementById('chats').getBoundingClientRect();
+      // What sits left of the map: the chats list, or the activity bar when the list is docked at the edge.
+      const left = document.getElementById(L.dock === 'edge' ? 'activity' : 'chats').getBoundingClientRect();
       L.rightW = share(Math.max(200, Math.min(r.right - pad - e.clientX - 4, r.right - left.right - 320)), r.width);
     } else if (drag.k === 'bottom') {
       const top = document.getElementById('mapwrap').getBoundingClientRect();
       L.bottomH = share(Math.max(90, Math.min(r.bottom - pad - 22 - 8 - e.clientY - 4, r.bottom - top.top - 22 - 8 - 160)), r.height);
     } else {
       const s = document.getElementById('chats').getBoundingClientRect();
-      L.sessW = share(Math.max(180, Math.min(e.clientX - s.left - 4, r.width * 0.45)), r.width);
+      // At the edge the list reaches over #app's padding: its column starts that much further in.
+      const start = s.left + (L.dock === 'edge' ? pad : 0);
+      L.sessW = share(Math.max(180, Math.min(e.clientX - start - 4, r.width * 0.45)), r.width);
     }
     applyGrid();
   }
@@ -321,6 +346,8 @@ window.PanelLayout = (() => {
       return r.width > 0 && r.height > 0 ? r : null;
     };
     const ses = rect('chats'), map = rect('mapwrap'), right = rect('right'), bottom = rect('bottom');
+    // The chats list's line: before the map, or before the activity bar when the list is docked at the edge.
+    const after = L.dock === 'edge' ? rect('activity') : map;
     const put = (g, box) => {
       g.hidden = off || !box;
       if (g.hidden) return;
@@ -328,7 +355,7 @@ window.PanelLayout = (() => {
     };
     put(grid.right, map && right ? { x: map.right, y: right.top, w: right.left - map.right, h: right.height } : null);
     put(grid.bottom, map && bottom ? { x: bottom.left, y: map.bottom, w: bottom.width, h: bottom.top - map.bottom } : null);
-    put(grid.sess, ses && map ? { x: ses.right, y: ses.top, w: map.left - ses.right, h: ses.height } : null);
+    put(grid.sess, ses && after ? { x: ses.right, y: ses.top, w: after.left - ses.right, h: ses.height } : null);
   }
   const ro = new ResizeObserver(() => placeGridSashes());
   for (const id of ['chats', 'mapwrap', 'right', 'bottom']) {
@@ -446,11 +473,95 @@ window.PanelLayout = (() => {
     if (drag && drag.kind === 'move') {
       e.stopImmediatePropagation();
       onMoveEnd(null, true);
+    } else if (drag && drag.kind === 'dock') {
+      e.stopImmediatePropagation();
+      dockCancel();
     } else if (menu) {
       e.stopImmediatePropagation();
       closeMenu();
     }
   }, true);
+
+  // ---------- docking: the chats list, by its strip ----------
+  // Pressed on the list's tag and moved: a ghost follows the pointer and
+  // a box shows where the list will dock: near the window's left edge, at the edge (as in the first versions); anywhere
+  // else, its own place beside the activity bar. Dropping docks it there; Escape leaves it where it was.
+  const EDGE_ZONE = 72;
+  let dockPending = null;
+  app.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || narrow() || drag) return;
+    if (!e.target.closest('#chats-tag')) return;
+    dockPending = { x: e.clientX, y: e.clientY };
+  });
+  // No text is selected while the list is pressed or dragged (WebKit starts a selection from the press).
+  document.addEventListener('selectstart', (e) => {
+    if (dockPending || (drag && drag.kind === 'dock')) e.preventDefault();
+  });
+  addEventListener('pointermove', (e) => {
+    if (!dockPending || drag) return;
+    // The button isn't held (its release went elsewhere: another window, a dialog): no drag.
+    if (!(e.buttons & 1)) return void (dockPending = null);
+    if (Math.hypot(e.clientX - dockPending.x, e.clientY - dockPending.y) < 6) return;
+    dockPending = null;
+    startDock(e);
+  });
+  addEventListener('pointerup', () => (dockPending = null));
+
+  function startDock(e) {
+    getSelection()?.removeAllRanges();
+    const r = document.getElementById('chats').getBoundingClientRect();
+    const ghost = document.createElement('div');
+    ghost.className = 'pl-ghost';
+    ghost.innerHTML = `<span class="tag"></span>`;
+    ghost.querySelector('.tag').textContent = document.getElementById('chats-tag')?.textContent.trim() || 'chats';
+    Object.assign(ghost.style, { width: `${Math.min(r.width, 320)}px`, height: `${Math.min(r.height, 160)}px` });
+    document.body.appendChild(ghost);
+    const preview = document.createElement('div');
+    preview.className = 'pl-dock';
+    document.body.appendChild(preview);
+    drag = { kind: 'dock', ghost, preview, to: L.dock, dx: Math.min(e.clientX - r.left, 300), dy: Math.min(e.clientY - r.top, 12) };
+    app.classList.add('pl-docking');
+    onDockMove(e);
+  }
+
+  // Where the list would be: where it is, or the other place (its column is the same width in both).
+  function dockBox(to) {
+    const c = document.getElementById('chats').getBoundingClientRect();
+    const pad = 8, bar = 48; // #app's padding and gap, the activity bar
+    if (to === L.dock) return { x: c.left, w: c.width, y: c.top, h: c.height };
+    const a = app.getBoundingClientRect();
+    return to === 'edge'
+      ? { x: 0, w: c.width + pad, y: c.top, h: c.height }
+      : { x: a.left + pad + bar + pad, w: c.width - pad, y: c.top, h: c.height };
+  }
+
+  function onDockMove(e) {
+    if (drag.cancelled) return;
+    drag.ghost.style.transform = `translate(${e.clientX - drag.dx}px, ${e.clientY - drag.dy}px)`;
+    drag.to = e.clientX < EDGE_ZONE ? 'edge' : 'home';
+    const b = dockBox(drag.to);
+    Object.assign(drag.preview.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
+  }
+
+  // Escape: the ghost and the box go; the drag ends when the button is let go (its click is swallowed then too).
+  function dockCancel() {
+    drag.cancelled = true;
+    drag.ghost.remove();
+    drag.preview.remove();
+    app.classList.remove('pl-docking');
+  }
+
+  function onDockEnd(cancel) {
+    const { to, cancelled } = drag;
+    if (!cancelled) dockCancel();
+    drag = null;
+    // The press began on the strip: its click (the tag folds the saved chats) isn't one.
+    const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+    addEventListener('click', swallow, { capture: true, once: true });
+    setTimeout(() => removeEventListener('click', swallow, true), 0);
+    if (!cancel && !cancelled) setDock(to);
+    if (waiting) setTimeout(() => importLayout(waiting.v), 0);
+  }
 
   // ---------- the panels menu, in the top bar ----------
   let menu = null;
@@ -468,7 +579,10 @@ window.PanelLayout = (() => {
     if (!menu) return;
     const row = (id) =>
       `<button type="button" class="pl-row${isHidden(id) ? '' : ' on'}" data-id="${id}"><i class="pl-sw"><i></i></i><span>${esc(nameOf(id))}</span></button>`;
+    const edge = L.dock === 'edge';
     menu.innerHTML =
+      `<div class="pl-h">${esc(t('layout.menu.chats'))}</div>` +
+      `<button type="button" class="pl-row pl-dockrow${edge ? ' on' : ''}" aria-pressed="${edge}"><i class="pl-sw"><i></i></i><span>${esc(t('layout.dock.edge'))}</span></button>` +
       `<div class="pl-h">${esc(t('layout.menu.right'))}</div>` + L.right.map(row).join('') +
       `<div class="pl-h">${esc(t('layout.menu.bottom'))}</div>` + L.bottom.map(row).join('') +
       `<div class="pl-foot"><button type="button" class="pl-reset">${esc(t('layout.menu.reset'))}</button></div>` +
@@ -484,6 +598,7 @@ window.PanelLayout = (() => {
     menu.style.right = `${Math.round(innerWidth - r.right)}px`;
     btn.classList.add('on');
     menu.addEventListener('click', (e) => {
+      if (e.target.closest('.pl-dockrow')) return setDock(L.dock === 'edge' ? 'home' : 'edge');
       const row = e.target.closest('.pl-row');
       if (row) return setHidden(row.dataset.id, !isHidden(row.dataset.id));
       if (e.target.closest('.pl-reset')) {
@@ -518,6 +633,7 @@ window.PanelLayout = (() => {
     }
     waiting = null;
     const next = sanitize(v);
+    next.dock = L.dock; // synced on its own (layout.chatsDock)
     if (sameLayout(next, L)) return true;
     L = next;
     quiet = true;
@@ -544,5 +660,8 @@ window.PanelLayout = (() => {
       apply();
       save();
     },
+    // Where the chats list docks ('home' or 'edge'); account.js syncs it (fromAccount: not announced back).
+    dock: () => L.dock,
+    setDock,
   };
 })();

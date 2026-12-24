@@ -14,6 +14,7 @@
   "label.ring": "Ring'in açılış şekli",
   "label.escClose": "Esc terminali kapatır",
   "label.layout.dashboard": "pano düzeni",
+  "label.layout.chatsDock": "sohbet panelinin yeri",
   "label.ui.sidebarHidden": "sohbet listesi katlı",
   "label.view.git": "Git görünümü",
   "label.view.leaderboard": "sıralama görünümü",
@@ -49,6 +50,8 @@
   "ring.off": "kapalı",
   "layout.custom": "senin düzenin",
   "layout.default": "varsayılan düzen",
+  "layout.dock.home": "etkinlik çubuğunun yanında",
+  "layout.dock.edge": "pencerenin kenarında",
   "notesAi.off": "kapalı",
   "notesAi.read": "okuyabilir",
   "notesAi.write": "düzenleyebilir"
