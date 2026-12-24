@@ -866,6 +866,8 @@ final class TerminalWindow: NSPanel {
     var onHeaderPress: (() -> Void)?
     /// The pin is on (togglePin): the AppDelegate key monitor routes the menu's keys here while the app is not active.
     var pinnedTop = false
+    /// Set by show() for a window it brings back from the Dock, until windowDidDeminiaturize: it stays on its display.
+    var restoresInPlace = false
 
     override init(contentRect: NSRect, styleMask style: NSWindow.StyleMask, backing: NSWindow.BackingStoreType, defer flag: Bool) {
         super.init(contentRect: contentRect, styleMask: style, backing: backing, defer: flag)
@@ -883,8 +885,19 @@ final class TerminalWindow: NSPanel {
     func moveToUsersScreen() -> Bool {
         // Brought back by a key (Window menu, ⌘`): the pointer says nothing about where the user is.
         guard NSApp.currentEvent?.type != .keyDown else { return false }
+        // Brought back by the app (a card clicked on the dashboard): the pointer is on the dashboard's display, not
+        // where the user left the window, so it comes back where it was minimized.
+        guard !restoresInPlace else { return false }
         let p = NSEvent.mouseLocation
-        guard let target = NSScreen.screens.first(where: { $0.frame.contains(p) }), let from = screen, target != from else { return false }
+        guard let target = NSScreen.screens.first(where: { $0.frame.contains(p) }) else { return false }
+        return move(to: target)
+    }
+
+    /// Moves the window onto another display at the same relative place, shrunk to fit it: a window from a big display
+    /// would otherwise hang off a smaller one. False when it is on that display already.
+    @discardableResult
+    func move(to target: NSScreen) -> Bool {
+        guard let from = screen, target != from else { return false }
         let a = from.visibleFrame, b = target.visibleFrame
         var f = frame
         f.size.width = min(f.width, b.width)
@@ -1457,7 +1470,13 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         // or while another app owns the foreground. Reclaim and repin it before ordering it front; otherwise the click
         // reaches openSession successfully yet appears to do nothing.
         steppedAside = false
-        if hud.attached, let parent = showOnDashboard(for: w), w.parent != parent {
+        // Minimized on another display than the dashboard's (a second monitor): it comes back there, where it was, and
+        // stays free on that display instead of riding the dashboard, whose Space would pull it over.
+        let inPlace = w.isMiniaturized
+        if inPlace { (w as? TerminalWindow)?.restoresInPlace = true }
+        if hud.attached, let parent = inPlace ? rideableDashboard(for: w) : showOnDashboard(for: w), w.parent != parent {
+            // Open on another display, the dashboard's Space pulls it over at its old size: bring it over fitted instead.
+            if let target = parent.screen { (w as? TerminalWindow)?.move(to: target) }
             w.parent?.removeChildWindow(w)
             parent.addChildWindow(w, ordered: .above)
         }
@@ -3890,6 +3909,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         // Restored from the Dock on another display than the one it was minimized on: it comes to the user's display and
         // stays free there (its old frame is still on the dashboard's, which would pull it onto that Space).
         _ = (w as? TerminalWindow)?.moveToUsersScreen()
+        (w as? TerminalWindow)?.restoresInPlace = false
         guard hud.attached, let parent = rideableDashboard(for: w) else { return }
         parent.addChildWindow(w, ordered: .above)
     }
