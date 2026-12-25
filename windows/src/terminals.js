@@ -164,9 +164,10 @@ function claudeTUI() {
 /**
  * `host`: where the session host is ({ name, dir, source }, see sessionhost.js), or null to run everything in the app.
  * Sessions are known by their window's id, which the host keeps, so a window opened at the next launch finds its own.
- * `extraPath`: a folder the shells find programs in after their own (the app's rtk).
+ * `extraPath`: a folder the shells find programs in after their own (the app's rtk). `envFor(cwd)`: more for the
+ * environment of a terminal opened there (a worktree's PORT, worktreenew.js), or null.
  */
-function createTerminals({ onData, onExit, host, extraPath }) {
+function createTerminals({ onData, onExit, host, extraPath, envFor = () => null }) {
   const all = new Map(); // id -> { cwd, claude, title, pid, startedAt, lastIO, pty (only when it runs in the app) }
   // Host sessions a restart gave up on (restart below): the pane was already told it ended, so their late end is not told again.
   const gaveUp = new Set();
@@ -207,9 +208,11 @@ function createTerminals({ onData, onExit, host, extraPath }) {
         },
       );
 
+  const envOf = (dir, accountDir) => ({ ...childEnvironment(extraPath, accountDir), ...envFor(dir) });
+
   function spawnHere(id, t, args, cols, rows) {
     if (!pty) throw new Error('node-pty is not available');
-    const p = pty.spawn(shell.file, args, { name: 'xterm-256color', cols, rows, cwd: t.cwd, env: childEnvironment(extraPath, t.accountDir), useConpty: true });
+    const p = pty.spawn(shell.file, args, { name: 'xterm-256color', cols, rows, cwd: t.cwd, env: envOf(t.cwd, t.accountDir), useConpty: true });
     t.pty = p;
     t.pid = p.pid;
     p.onData((data) => {
@@ -258,9 +261,10 @@ function createTerminals({ onData, onExit, host, extraPath }) {
      * A terminal for window `id` in `cwd`. With `claudeArgs` ([] for a new chat, ['--resume', id] …) Claude runs first
      * and the shell stays when it exits (Antigravity, Codex or Cursor instead when they start with "agy", "codex" or
      * "cursor-agent": a saved conversation of theirs, resumed); without, it's a plain terminal. `title` goes with it, for
-     * its window after a restart. Known at once (`has`); its process a moment later.
+     * its window after a restart. `command`: a plain terminal that first runs this line, the user's own (a worktree's setup
+     * command). Known at once (`has`); its process a moment later.
      */
-    spawn({ id, cwd, claudeArgs, cols = 100, rows = 30, title, account }) {
+    spawn({ id, cwd, claudeArgs, command, cols = 100, rows = 30, title, account }) {
       const dir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
       const isClaude = !!claudeArgs && !['agy', 'codex', 'cursor-agent'].includes(claudeArgs[0]);
       // A sign-in uses the path its account settings just found, PATH or not; chats keep the name the user's shell resolves.
@@ -268,13 +272,13 @@ function createTerminals({ onData, onExit, host, extraPath }) {
       const cmdParts = claudeArgs ? (isClaude ? [program, ...claudeArgs] : claudeArgs) : null;
       // `account`: { id, dir } of another Claude account (dir null: the default one).
       const accountDir = account && account.dir ? account.dir : null;
-      const args = cmdParts ? shell.run((isClaude ? accountPrefix(accountDir) : '') + cmdParts.map((a, i) => (i ? quote(a) : a)).join(' ')) : shell.args;
+      const args = cmdParts ? shell.run((isClaude ? accountPrefix(accountDir) : '') + cmdParts.map((a, i) => (i ? quote(a) : a)).join(' ')) : command ? shell.run(command) : shell.args;
       const t = { cwd: dir, claude: !!claudeArgs, title, pid: null, startedAt: Date.now(), lastIO: Date.now(), pty: null, account: account ? account.id : null, accountDir, cols, rows };
       all.set(id, t);
       return ready.then(async () => {
         if (!link) return spawnHere(id, t, args, cols, rows);
         const r = await link.request({
-          t: 'spawn', id, cmd: commandLine(shell.file, args), cwd: dir, env: childEnvironment(extraPath, accountDir), cols, rows,
+          t: 'spawn', id, cmd: commandLine(shell.file, args), cwd: dir, env: envOf(dir, accountDir), cols, rows,
           meta: JSON.stringify({ cwd: dir, claude: t.claude, title, account: t.account }),
         });
         if (r.t !== 'spawned') {
@@ -440,4 +444,4 @@ function createTerminals({ onData, onExit, host, extraPath }) {
 }
 
 // childEnvironment too: notesai.js runs the AI tools' own `mcp add` with it.
-module.exports = { createTerminals, which, scanPath, childEnvironment, quote, accountPrefix };
+module.exports = { createTerminals, shellFor, which, scanPath, childEnvironment, quote, accountPrefix };
