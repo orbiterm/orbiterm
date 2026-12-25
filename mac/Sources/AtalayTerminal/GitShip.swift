@@ -267,7 +267,7 @@ extension Git {
         var out: [(String, String?, Bool, Bool)] = []
         var path: String?, branch: String?, locked = false, prunable = false
         func flush() { if let p = path { out.append((p, branch, locked, prunable)) }; path = nil; branch = nil; locked = false; prunable = false }
-        for line in (read(dir, ["worktree", "list", "--porcelain"]) ?? "").components(separatedBy: "\n") {
+        for line in (read(dir, bareToo + ["worktree", "list", "--porcelain"]) ?? "").components(separatedBy: "\n") {
             if line.hasPrefix("worktree ") { flush(); path = String(line.dropFirst(9)) }
             else if line.hasPrefix("branch refs/heads/") { branch = String(line.dropFirst(18)) }
             else if line == "locked" || line.hasPrefix("locked ") { locked = true }
@@ -311,7 +311,7 @@ extension Git {
             let v = text(read(dir, ["config", "--get", "branch.\(branch).\(key)"]))
             if !v.isEmpty { candidates.append(clean(v)) }
         }
-        let mainBranch = text(read(main, ["symbolic-ref", "--short", "-q", "HEAD"]))
+        let mainBranch = text(read(main, bareToo + ["symbolic-ref", "--short", "-q", "HEAD"]))
         if !mainBranch.isEmpty { candidates.append(mainBranch) }
         if !defaultRemote.isEmpty {
             let h = text(read(dir, ["symbolic-ref", "-q", "refs/remotes/\(defaultRemote)/HEAD"]))
@@ -483,7 +483,7 @@ extension Git {
     /// is fetched, so a commit made after the merge takes the "merged" away at once.
     static func revalidate(_ s: inout WorktreeStatus) {
         guard var p = s.pr, p.state == "MERGED" || p.state == "STALE", !s.gone, !s.detached else { return }
-        let inside = !p.headSha.isEmpty && exec(s.top, ["merge-base", "--is-ancestor", "HEAD", p.headSha], timeout: 10, locks: false)?.status == 0
+        let inside = !p.headSha.isEmpty && exec(s.top, readGuards(s.top) + ["merge-base", "--is-ancestor", "HEAD", p.headSha], timeout: 10, locks: false)?.status == 0
         p.state = inside ? "MERGED" : "STALE"
         s.pr = p
     }
@@ -544,7 +544,7 @@ extension Git {
         // A merged PR of this name counts only when this branch IS what was merged (or sits inside it): a branch made again under an
         // old name, or commits made after the merge, are new work that nothing has saved.
         if p.state == "MERGED" {
-            let inside = !p.headSha.isEmpty && exec(s.top, ["merge-base", "--is-ancestor", "HEAD", p.headSha], timeout: 10, locks: false)?.status == 0
+            let inside = !p.headSha.isEmpty && exec(s.top, readGuards(s.top) + ["merge-base", "--is-ancestor", "HEAD", p.headSha], timeout: 10, locks: false)?.status == 0
             if !inside { p.state = "STALE" }
         }
         return (p, true)
@@ -648,15 +648,27 @@ extension Git {
 
     /// `merge-tree` would run the merge drivers the repo's own config names (a repo that came in a zip can name any command): each
     /// is replaced by `false` for the check. Never `true`: that means "resolved", and the check would call a conflict clean. The user's own global drivers stay.
+    /// With them come a read's own guards (readGuards). A name that can't be written back as it is: nothing is run.
     static func mergeDriverGuards(_ dir: String) -> [String] {
-        var args: [String] = []
-        if let r = exec(dir, ["config", "--show-scope", "--includes", "--name-only", "--get-regexp", "^merge\\..+\\.driver$"], timeout: 6, locks: false), r.status == 0 {
-            for line in String(decoding: r.out, as: UTF8.self).split(separator: "\n") {
-                let f = line.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\t", maxSplits: 1).map(String.init)
-                if f.count == 2, f[0] == "local" || f[0] == "worktree" { args += ["-c", f[1] + "=false"] }
-            }
+        var args = readGuards(dir)
+        guard let keys = ownKeys(dir) else { return refusedArgs }
+        for key in keys {
+            let name = String(decoding: key, as: UTF8.self)
+            // By their bytes: a mark at a name's start would combine with the dot.
+            guard name.utf8.starts(with: "merge.".utf8), key.suffix(7) == Data(".driver".utf8) else { continue }
+            if Data(name.utf8) != key { return refusedArgs }
+            args += off(name, "false")
         }
         return args
+    }
+
+    /// merge-tree opens the submodules' repos kept in .git/modules, checked out or not, and their configs aren't in the
+    /// guards: with any, nothing is downloaded for it. For exec's `extra`.
+    private static func mergeEnv(_ dir: String) -> [String: String] {
+        let r = exec(dir, bareToo + ["rev-parse", "--absolute-git-dir", "--git-common-dir"], timeout: 10, locks: false)
+        let at = r?.status == 0 ? String(decoding: r!.out, as: UTF8.self).trimmingCharacters(in: .newlines).components(separatedBy: "\n") : []
+        let kept = at.count != 2 || at.contains { pathExists(($0.hasPrefix("/") ? $0 : dir + "/" + $0) + "/modules") }
+        return kept ? ["GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"] : [:]
     }
 
     /// The conflict check of a local merge: what the merge would conflict on, what's in the way in the base's folder (spec 7.2).
@@ -664,7 +676,7 @@ extension Git {
         var o: [String: Any] = ["conflicts": [String](), "blocked": [String](), "inMiddle": false]
         guard !s.baseRev.isEmpty, !s.detached, s.branch != s.base else { o["problem"] = "nobase"; return o }
         // Commits only: what isn't committed yet is committed first, then this runs again.
-        if let r = exec(s.top, mergeDriverGuards(s.top) + ["merge-tree", "--write-tree", "--name-only", "--no-messages", s.baseRev, s.branch], timeout: 30, locks: false) {
+        if let r = exec(s.top, mergeDriverGuards(s.top) + ["merge-tree", "--write-tree", "--name-only", "--no-messages", s.baseRev, s.branch], timeout: 30, locks: false, extra: mergeEnv(s.top)) {
             if r.status == 1 {
                 var files: [String] = []
                 for line in String(decoding: r.out, as: UTF8.self).components(separatedBy: "\n").dropFirst() {
@@ -715,7 +727,7 @@ extension Git {
         }
         if pr.mergeable == "CONFLICTING", !pr.baseRef.isEmpty {
             // No fetch here (opening a sheet doesn't use the network): the remote-tracking branch as it is.
-            if let r = exec(s.top, mergeDriverGuards(s.top) + ["merge-tree", "--write-tree", "--name-only", "--no-messages", "\(remote.name)/\(pr.baseRef)", s.branch], timeout: 30, locks: false), r.status == 1 {
+            if let r = exec(s.top, mergeDriverGuards(s.top) + ["merge-tree", "--write-tree", "--name-only", "--no-messages", "\(remote.name)/\(pr.baseRef)", s.branch], timeout: 30, locks: false, extra: mergeEnv(s.top)), r.status == 1 {
                 var files: [String] = []
                 for line in String(decoding: r.out, as: UTF8.self).components(separatedBy: "\n").dropFirst() {
                     if line.isEmpty { break }
@@ -734,8 +746,8 @@ extension Git {
         var reason = ""
         if s.detached { reason = "" }
         else if s.pr?.state == "MERGED", !s.pr!.headSha.isEmpty,
-                exec(s.main, ["merge-base", "--is-ancestor", "refs/heads/" + s.branch, s.pr!.headSha], timeout: 10, locks: false)?.status == 0 { reason = "pr" }
-        else if !s.baseRev.isEmpty, exec(s.main, ["merge-base", "--is-ancestor", "refs/heads/" + s.branch, s.baseRev], timeout: 10, locks: false)?.status == 0 { reason = "base" }
+                exec(s.main, readGuards(s.main) + bareToo + ["merge-base", "--is-ancestor", "refs/heads/" + s.branch, s.pr!.headSha], timeout: 10, locks: false)?.status == 0 { reason = "pr" }
+        else if !s.baseRev.isEmpty, exec(s.main, readGuards(s.main) + bareToo + ["merge-base", "--is-ancestor", "refs/heads/" + s.branch, s.baseRev], timeout: 10, locks: false)?.status == 0 { reason = "base" }
         else if s.upstream != nil, s.unpushed == 0 { reason = "origin" }
         let only = s.upstream == nil ? s.ahead : (s.unpushed ?? s.ahead)
         var orphans = 0
@@ -871,10 +883,10 @@ extension Git {
                   let branchSha = read(s.top, ["rev-parse", "--verify", "refs/heads/" + branch]).map(text) else {
                 return failure(L("gitship.err.branchesRead"), L("gitship.err.nothingChanged"), committed: committed)
             }
-            let ancestor = exec(s.top, ["merge-base", "--is-ancestor", baseSha, branchSha], timeout: 10, locks: false)
+            let ancestor = exec(s.top, readGuards(s.top) + ["merge-base", "--is-ancestor", baseSha, branchSha], timeout: 10, locks: false)
             var target = branchSha
             if ancestor?.status != 0 {
-                guard let t = exec(s.top, mergeDriverGuards(s.top) + ["merge-tree", "--write-tree", "--no-messages", baseSha, branchSha], timeout: 30, locks: false), t.status == 0 else {
+                guard let t = exec(s.top, mergeDriverGuards(s.top) + ["merge-tree", "--write-tree", "--no-messages", baseSha, branchSha], timeout: 30, locks: false, extra: mergeEnv(s.top)), t.status == 0 else {
                     return failure(L("gitship.err.baseMoved.title", ["base": s.base]), L("gitship.err.nothingChanged"), committed: committed)
                 }
                 let tree = text(String(decoding: t.out, as: UTF8.self).components(separatedBy: "\n").first)
@@ -895,7 +907,7 @@ extension Git {
         guard let s = worktreeStatus(top: top), let remote = s.remote else { return failure(L("gitship.err.noRemote"), kind: "nothing") }
         guard s.baseRev == s.base else { return failure(L("gitship.err.notOnMac.title", ["base": s.base]), kind: "nothing") }
         let dir = (s.baseFolder.flatMap { pathExists($0) ? $0 : nil }) ?? s.main
-        let hasUp = !text(read(dir, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", s.base + "@{u}"])).isEmpty
+        let hasUp = !text(read(dir, bareToo + ["rev-parse", "--abbrev-ref", "--symbolic-full-name", s.base + "@{u}"])).isEmpty
         let r = exec(dir, ["push"] + (hasUp ? [] : ["-u"]) + [remote.name, "refs/heads/\(s.base):refs/heads/\(s.base)"], timeout: 120, locks: true)
         guard let r, r.status == 0 else { return failure(L("gitship.err.pushBase.title", ["base": s.base]), git: said(r)) }
         return ["ok": true]
@@ -1003,13 +1015,13 @@ extension Git {
             if oids.count == onDisk.count { for (p, o) in zip(onDisk, oids) { current[p] = o } } else { for p in onDisk { unproven.insert(p) } }
         }
         // A deleted path is in the base's way of things when the base doesn't have the file at its tip either.
-        for p in gone where exec(s.main, guards + ["cat-file", "-e", "\(s.baseRev):\(p)"], timeout: 20, locks: false)?.status == 0 { unproven.insert(p) }
+        for p in gone where exec(s.main, guards + bareToo + ["cat-file", "-e", "\(s.baseRev):\(p)"], timeout: 20, locks: false)?.status == 0 { unproven.insert(p) }
         // The base's history of those paths: every blob each has had.
         var history: [String: Set<String>] = [:]
         var revs = [s.baseRev]
         if let remote = s.remote?.name, !remote.isEmpty {
             let origin = "\(remote)/\(base)"
-            if origin != s.baseRev, read(s.main, ["rev-parse", "--verify", "-q", "refs/remotes/\(origin)"]) != nil { revs.append(origin) }
+            if origin != s.baseRev, read(s.main, bareToo + ["rev-parse", "--verify", "-q", "refs/remotes/\(origin)"]) != nil { revs.append(origin) }
         }
         let wanted = Array(current.keys)
         for rev in revs {
@@ -1017,7 +1029,7 @@ extension Git {
             while i < wanted.count {
                 let chunk = Array(wanted[i..<min(i + 400, wanted.count)])
                 i += 400
-                guard let o = exec(s.main, guards + ["--literal-pathspecs", "log", rev, "--raw", "--no-abbrev", "--no-renames", "-z", "--format=", "--"] + chunk,
+                guard let o = exec(s.main, guards + bareToo + ["--literal-pathspecs", "log", rev, "--raw", "--no-abbrev", "--no-renames", "-z", "--format=", "--"] + chunk,
                                    timeout: 120, locks: false), o.status == 0 else { r.unknown = true; r.text = L("gitship.proof.cantTell", ["base": base]); return r }
                 // :<mode> <mode> <old> <new> <letter> NUL <path> NUL; the gaps between commits aren't records.
                 let tokens = String(decoding: o.out, as: UTF8.self).split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
@@ -1084,7 +1096,7 @@ extension Git {
         guard let s = worktreeStatus(top: top, known: known, strict: true) else { return failure(L("gitship.err.deleteRead.title"), L("gitship.err.deleteRead.text"), kind: "nothing") }
         let safe = ["-c", "core.hooksPath=/dev/null"]
         var sha = ""
-        if !s.detached, let v = read(s.main, ["rev-parse", "--short", "refs/heads/" + s.branch]) { sha = text(v) }
+        if !s.detached, let v = read(s.main, bareToo + ["rev-parse", "--short", "refs/heads/" + s.branch]) { sha = text(v) }
         step("trash")
         if pathExists(top) {
             do { try FileManager.default.trashItem(at: URL(fileURLWithPath: top), resultingItemURL: nil) } catch {
