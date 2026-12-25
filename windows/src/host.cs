@@ -104,6 +104,14 @@ static class Native
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetNamedPipeServerProcessId(SafeHandle pipe, out uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder name, ref uint size);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("kernel32.dll", SetLastError = true)]
     public static extern uint WaitForSingleObject(IntPtr h, uint ms);
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool GetExitCodeProcess(IntPtr h, out uint code);
@@ -639,7 +647,7 @@ static class Host
         {
             case "hello":
                 // "end": this host ends a session gently (an older one only has "kill").
-                c.Send("{\"t\":\"hello\"" + reply + ",\"v\":1,\"end\":1,\"pid\":" + System.Diagnostics.Process.GetCurrentProcess().Id + "}");
+                c.Send("{\"t\":\"hello\"" + reply + ",\"v\":1,\"end\":1,\"pid\":" + System.Diagnostics.Process.GetCurrentProcess().Id + Identity.Proof(Json.Text(m, "nonce")) + "}");
                 break;
             case "list":
             {
@@ -720,6 +728,72 @@ static class Host
     }
 }
 
+// How the app knows this host is its own before it sends anything: pipe names are shared by everyone on the PC, so
+// another account could hold this one first.
+static class Identity
+{
+    static string pipeName = "";
+    public static void Named(string name) { pipeName = name; }
+
+    // The app's nonce signed with the key in this program's folder, which only this user can read ("" without either).
+    public static string Proof(string nonce)
+    {
+        if (string.IsNullOrEmpty(nonce)) return "";
+        try
+        {
+            var key = File.ReadAllText(Path.Combine(Path.GetDirectoryName(Me), "host.key")).Trim();
+            if (key.Length < 64) return "";
+            using (var h = new System.Security.Cryptography.HMACSHA256(Encoding.UTF8.GetBytes(key)))
+                return ",\"mac\":\"" + BitConverter.ToString(h.ComputeHash(Encoding.UTF8.GetBytes(pipeName + "\n" + nonce))).Replace("-", "").ToLowerInvariant() + "\"";
+        }
+        catch { return ""; }
+    }
+
+    static string Me { get { return System.Reflection.Assembly.GetExecutingAssembly().Location; } }
+
+    static string Image(IntPtr process)
+    {
+        var b = new StringBuilder(2048);
+        uint size = (uint)b.Capacity;
+        return Native.QueryFullProcessImageNameW(process, 0, b, ref size) ? b.ToString() : null;
+    }
+
+    // `<this program> <pipe> --owner`: whether the host on that pipe, one from before Proof with chats still running in
+    // it, is this user's, run from this folder. 0 when it is.
+    public static int Owner(string name)
+    {
+        try
+        {
+            using (var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.None, TokenImpersonationLevel.Anonymous))
+            {
+                pipe.Connect(3000);
+                uint pid;
+                if (!Native.GetNamedPipeServerProcessId(pipe.SafePipeHandle, out pid) || pid == 0) return 3;
+                IntPtr p = Native.OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid), token = IntPtr.Zero;
+                if (p == IntPtr.Zero) return 3;
+                try
+                {
+                    if (!Native.OpenProcessToken(p, 0x8 | 0x2 /* TOKEN_QUERY, TOKEN_DUPLICATE */, out token)) return 3;
+                    using (var its = new WindowsIdentity(token))
+                    using (var mine = WindowsIdentity.GetCurrent())
+                        if (!mine.User.Equals(its.User)) return 3;
+                    // Both as Windows has them: this program's own path can go through a junction.
+                    string image = Image(p), me = Image(System.Diagnostics.Process.GetCurrentProcess().Handle);
+                    if (image == null || me == null) return 3;
+                    return Path.GetFileName(image).StartsWith("atalay-terminal-host-", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(Path.GetFullPath(Path.GetDirectoryName(image)), Path.GetFullPath(Path.GetDirectoryName(me)), StringComparison.OrdinalIgnoreCase) ? 0 : 3;
+                }
+                finally
+                {
+                    if (token != IntPtr.Zero) Native.CloseHandle(token);
+                    Native.CloseHandle(p);
+                }
+            }
+        }
+        catch { return 3; }
+    }
+}
+
 static class Program
 {
     const uint CREATE_BREAKAWAY_FROM_JOB = 0x01000000, CREATE_NO_WINDOW = 0x08000000;
@@ -731,7 +805,9 @@ static class Program
         // Handled again, it goes on to the copy below and to the shells, as in a console of their own.
         Native.SetConsoleCtrlHandler(IntPtr.Zero, false);
         if (args.Length < 1 || args[0].Length == 0) return 2;
+        if (args.Length > 1 && args[1] == "--owner") return Identity.Owner(args[0]);
         if (args.Length < 2 || args[1] != "--host") return Relaunch(args[0]);
+        Identity.Named(args[0]);
         // One host per pipe: a second one started at the same moment leaves.
         bool first;
         var mutex = new Mutex(true, "Local\\" + args[0], out first);
