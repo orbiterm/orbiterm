@@ -16,12 +16,13 @@ window.API = (() => {
     // last picked in `dir`'s repo or folder, else the one picked last anywhere (the Mac and Windows apps alike).
     claudeAccounts: (dir) => native('claudeAccounts', { dir }),
     done: () => native('done'),
-    // New worktree (Mac only: the Windows app answers null to these, and the pages then don't offer it). gitInfo reads files:
+    // New worktree (where the native side answers null to these, the pages don't offer it). gitInfo reads files:
     // { repo, worktree, branch } for a folder; worktreeInfo is git's answer for the name sheet; worktreeCreate makes the
     // worktree and copies the files (the native side pushes Worktree.step as it goes); worktreeOpen starts the AI in it.
     gitInfo: (path) => native('gitInfo', { path }),
     worktreeInfo: (dir) => native('worktreeInfo', { dir }),
-    worktreeCreate: (dir, name, ai) => native('worktreeCreate', { dir, name, ai }),
+    // `opts` (only when worktreeInfo answered with `setup`): { copy: files to bring along, port: number or null, command }.
+    worktreeCreate: (dir, name, ai, opts) => native('worktreeCreate', opts ? { dir, name, ai, opts } : { dir, name, ai }),
     // moving: { replacing, sid } when the sheet was opened from a chat's note (the app then marks that chat's strip "Opened in …"; nothing is closed).
     worktreeOpen: (path, ai, moving, account) => native('worktreeOpen', { path, ai, replacing: moving && moving.replacing, sid: moving && moving.sid, account: account || undefined }),
     revealFolder: (path) => native('revealFolder', { path }),
@@ -40,5 +41,8 @@ window.API = (() => {
     shipOpenURL: (top, url) => native('shipOpenURL', { top, url }),
     shipShowChanges: (top) => native('shipShowChanges', { top }),
     shipShowChat: (sid) => native('shipShowChat', { sid }),
+    // Check Merges (worktree-check.js), for the repo whose main folder is `top`: 'State', 'Test' ({ wts, command }), 'Stop',
+    // 'Output' and 'Merge' ({ wt }).
+    shipCheck: (what, top, more) => native(`shipCheck${what}`, { ...more, top }),
   };
 })();
