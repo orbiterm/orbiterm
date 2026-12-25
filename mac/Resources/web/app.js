@@ -1333,6 +1333,8 @@ function renderLimits() {
         none ? t('app.limit.none', { long }) : !w ? t('app.limit.nodata', { long }) : left === null ? t('app.limit.waiting', { long, tool: a.tool }) : t('app.limit.left', { long, pct: Math.round(left), when: reset(w, true) }),
       ),
     ];
+    // When a window fills at the recent pace, where the app can tell (budget.js).
+    if (window.Budget) tip.push(...wins.map(({ w, long }) => window.Budget.pace(w, long)).filter(Boolean));
     if (a.at) tip.push(t('app.limit.asOf', { time: hhmmss(a.at).slice(0, 5) }));
     const title = esc(tip.join('\n'));
     html +=
@@ -2004,7 +2006,7 @@ function renderSpend() {
   );
   setHTML(
     $('spend-kv'),
-    `<span>${esc(t('app.spend.k.saved'))} <b class="g">${fmtUsd(T.saved)}</b></span><span>${esc(t('app.spend.k.burn'))} <b>${esc(t('app.perHour', { usd: fmtUsd(T.costPerHour) }))}</b></span><span>${esc(t('app.spend.k.sub'))} <b>${I18N.fmtNumber((Math.round(T.agentShare * 100)) / 100, { style: 'percent' })}</b></span><span>${esc(t('app.spend.k.avgTurn'))} <b>${fmtDur(T.avgTurn)}</b></span>`,
+    `<span>${esc(t('app.spend.k.saved'))} <b class="g">${fmtUsd(T.saved)}</b></span><span>${esc(t('app.spend.k.burn'))} <b>${esc(t('app.perHour', { usd: fmtUsd(T.costPerHour) }))}</b></span><span>${esc(t('app.spend.k.sub'))} <b>${I18N.fmtNumber((Math.round(T.agentShare * 100)) / 100, { style: 'percent' })}</b></span><span>${esc(t('app.spend.k.avgTurn'))} <b>${fmtDur(T.avgTurn)}</b></span>${window.Budget ? window.Budget.kv() : ''}`,
   );
 }
 

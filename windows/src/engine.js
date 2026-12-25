@@ -1789,6 +1789,7 @@ class RadarEngine {
     this.accounts = opts.accounts || null;
     // Put the status line script back when an older app that shares its folder swapped it (cheap: one file compare).
     this.ensureScript = typeof opts.ensureScript === 'function' ? opts.ensureScript : null;
+    this.pace = opts.pace || null; // limitpace.js
     // Spend by day and project past today (the spend panel's history), kept by the app (ledger.js).
     this.ledger = createLedger({
       file: opts.ledgerFile || path.join(process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local'), 'atalay-terminal', 'ledger.json'),
@@ -5397,6 +5398,8 @@ class RadarEngine {
       ...(this.agyUsage ? agyPools(this.agyUsage, this.agyModel) : []).map((p) => ['Antigravity', p]),
       ['Cursor', this.cursorUsage && { ...this.cursorUsage, id: 'cursor', name: 'cursor' }]];
     out.limitsByAI = pools.filter(([, v]) => v && (v.accounts || now - (Number(v.at) || 0) < 7 * 24 * 3_600_000)).map(([tool, v]) => ({ ...v, tool }));
+    // Each window's readings, for when it fills at this pace (limitpace.js puts `fillsAt` on the ones it can tell).
+    if (this.pace) this.pace.observe(out.limitsByAI);
     return out;
   }
 
@@ -5515,6 +5518,8 @@ function createEngine(opts = {}) {
     dismiss: (sessionId, pid) => e.dismiss(sessionId, pid),
     transcriptItems: (sessionId, limit) => e.transcriptItems(sessionId, limit),
     spendHistory: (range) => e.spendHistory(range),
+    // Today's and this week's spend for the budgets (budget.js); null until today's transcripts are read.
+    spent: () => (e.booted ? e.ledger.spent(e.day0, e.G.byProject) : null),
     // The local MCP server's read_session (mcp.js): a Claude chat's transcript (found as the Mac's LastReply finds it),
     // and the record the engine matched to another AI's session, Codex's log or Antigravity's transcript (the Mac's
     // RadarEngine.logPath(ofOther:)).
@@ -5524,4 +5529,5 @@ function createEngine(opts = {}) {
 }
 
 // redact and clip go to the local MCP server too: mcpshared.js's redactMore masks on top of redact, as Support.swift's does.
-module.exports = { createEngine, redact, clip, renamedAt, codexLog, isChatEntry, liveHint };
+// The recap (recap.js) reads the same records with the engine's own prices and readers of Codex's calls.
+module.exports = { createEngine, redact, clip, renamedAt, codexLog, isChatEntry, liveHint, costOf, seekTime, withoutImages, codexCall, codexOk, codexChanges };

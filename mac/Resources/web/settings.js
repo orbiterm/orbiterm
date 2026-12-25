@@ -138,6 +138,8 @@ window.Settings = (() => {
             row(`${T('settings.saver.rtk')} <em class="st-tag">rtk</em>`, { cls: 'ts-note', attr: ' data-which="rtk"', text: '…' }, sw('ts', t('cloud.saver.turn', { which: 'rtk' }), false, ' data-which="rtk"'), 'ts-row') +
             row(`${T('settings.saver.caveman')} <em class="st-tag">caveman</em>`, { cls: 'ts-note', attr: ' data-which="caveman"', text: '…' }, sw('ts', t('cloud.saver.turn', { which: 'caveman' }), false, ' data-which="caveman"'), 'ts-row'))
         : '') +
+      // The spend budgets and the limits' notice (budget.js: the Windows app only).
+      (window.Budget ? window.Budget.settingsHTML({ group, row, sw }) : '') +
       (c.archive || c.trash
         ? group(T('settings.g.archived'),
             (c.archive ? row(T('settings.archived'), T('settings.archived.hint'), `<button type="button" class="st-btn arc-open">${T('settings.show')}</button>`) : '') +
@@ -492,6 +494,7 @@ window.Settings = (() => {
     paintMascot();
     window.WebPriv?.mountSettings(page);
     window.Comments?.mountSettings(page);
+    window.Budget?.mountSettings(page);
   }
 
   // What takes the keys when Settings shows (cloud.js showTab): in Account the e-mail sign-in's field if it's open,

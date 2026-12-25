@@ -91,11 +91,16 @@
   }
 
   // ---------- the limits popover ----------
+  // When it fills at the recent pace, under its bar, where the app can tell (budget.js).
+  const paceRow = (w) => {
+    const said = window.Budget ? window.Budget.pace(w) : '';
+    return said ? `<div class="lp-sub">${E(said)}</div>` : '';
+  };
   const windowRow = (label, w, aria) => {
     const l = left(w);
     if (!w) return '';
     const word = l === null ? '' : l === 0 ? t('accounts.fillsAgain', { when: when(w.resetsAt, true) }) : t('accounts.resets', { when: when(w.resetsAt, true) });
-    return `<div class="lp-w ${cls(l)}" aria-label="${E(aria)}"><span class="k">${label}</span><span class="bar">${l === null ? '' : `<i style="width:${l}%"></i>`}</span><b>${l === null ? '—' : I18N.fmtNumber((Math.round(l)) / 100, { style: 'percent' })}</b><small>${E(word)}</small></div>`;
+    return `<div class="lp-w ${cls(l)}" aria-label="${E(aria)}"><span class="k">${label}</span><span class="bar">${l === null ? '' : `<i style="width:${l}%"></i>`}</span><b>${l === null ? '—' : I18N.fmtNumber((Math.round(l)) / 100, { style: 'percent' })}</b><small>${E(word)}</small></div>` + paceRow(w);
   };
 
   function popHTML() {
