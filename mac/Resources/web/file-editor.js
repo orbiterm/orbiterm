@@ -636,11 +636,11 @@ window.FileEditor = (() => {
     const text = t.model.getValue();
     previewEl.innerHTML = `<div class="fe-md">${text.trim() ? '' : `<p class="fe-empty">${esc(tr('editor.empty'))}</p>`}</div>`;
     if (text.trim()) previewEl.firstChild.append(safeBody(marked.parse(text)));
-    // GitHub's anchors on the headings, for the links to them.
+    // GitHub's anchors on the headings, for the links to them (marked as the file's, as safeBody does).
     const seen = {};
     for (const h of previewEl.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
       const s = slug(h.textContent);
-      h.id = seen[s] ? `${s}-${seen[s]}` : s;
+      h.id = `md-${seen[s] ? `${s}-${seen[s]}` : s}`;
       seen[s] = (seen[s] || 0) + 1;
     }
     previewEl.scrollTop = scroll;
@@ -662,7 +662,7 @@ window.FileEditor = (() => {
   // Where `#frag` leads: a heading, or an anchor the file sets itself (safeBody marks its ids).
   function anchor(frag) {
     const id = decodeURIComponent(frag);
-    return previewEl.querySelector(`[id="${CSS.escape(id)}"]`) || previewEl.querySelector(`[id="${CSS.escape(`md-${id}`)}"], a[name="${CSS.escape(id)}"]`);
+    return previewEl.querySelector(`:is(h1, h2, h3, h4, h5, h6)[id="${CSS.escape(`md-${id}`)}"]`) || previewEl.querySelector(`[id="${CSS.escape(`md-${id}`)}"], a[name="${CSS.escape(id)}"]`);
   }
 
   // A link in the preview: a heading of the file, a page in the browser, or a file beside it (here when it's text).
