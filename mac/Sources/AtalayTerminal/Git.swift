@@ -168,6 +168,7 @@ enum Git {
         // a git command Claude or the user runs at the same time.
         if !locks {
             env["GIT_OPTIONAL_LOCKS"] = "0"
+            env["GCM_INTERACTIVE"] = "never"
             if env["GIT_ALLOW_PROTOCOL"] == nil { env["GIT_ALLOW_PROTOCOL"] = "https:http:ssh:git" }
             // Values for `--config-env` (off below).
             env["ORBITERM_NOTHING"] = ""
@@ -233,7 +234,7 @@ enum Git {
         if found.refused { args = refusedArgs }
         lock.lock()
         if guards.count > 500 { guards.removeAll() }
-        guards[dir] = (args, now)
+        if found.moving { guards[dir] = nil } else { guards[dir] = (args, now) }
         lock.unlock()
         return args
     }
@@ -250,13 +251,30 @@ enum Git {
     /// `filter.x.clean` -> `filter.x`.
     private static func owner(_ key: String) -> String { String(decoding: key.utf8.prefix(upTo: key.utf8.lastIndex(of: 46)!), as: UTF8.self) }
 
+    /// The arguments that keep a change from running the repo's hooks, those named in its config too.
+    static func noHooks(_ dir: String) -> [String] {
+        var args = ["-c", "core.hooksPath=/dev/null"]
+        guard let keys = ownKeys(dir) else { return refusedArgs }
+        var found = NamedCommands()
+        for key in keys {
+            let name = String(decoding: key, as: UTF8.self)
+            guard matches(name, hookKey) else { continue }
+            if Data(name.utf8) != key { return refusedArgs }
+            found.add(hook: owner(name))
+        }
+        for hook in found.hooks { args += off(hook + ".enabled", "false") }
+        return args
+    }
+
     private struct NamedCommands {
         private(set) var keys: [String] = [], hooks: [String] = []
         // As git compares names: "é" as one letter and as two are the same String, and two drivers.
         private var seen = Set<Data>()
         mutating func add(_ key: String) { if seen.insert(Data(key.utf8)).inserted { keys.append(key) } }
         mutating func add(hook: String) { if seen.insert(Data(hook.utf8)).inserted { hooks.append(hook) } }
-        var lfs = false, refused = false, partial = false, fetches = false
+        var lfs = false, refused = false, partial = false, fetches = false, moving = false
+        /// The repos gone through, and when that has taken too long.
+        var repos = Set<String>(), until = nowMs() + 30_000
     }
 
     // What in a repo's own config can make a read run something (sections and variables come in lower case).
@@ -267,11 +285,13 @@ enum Git {
     private static let lfsKey = "(?s)^lfs\\.(extension\\.|customtransfer\\.|(.*\\.)?standalonetransferagent$)"
     // Missing objects are fetched as they're asked for …
     private static let partialKey = "(?s)^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$"
-    // … by commands of its choice.
-    private static let fetchKey = "(?s)^(core\\.(sshcommand|gitproxy|askpass|alternaterefscommand)|credential\\.(.*\\.)?helper|remote\\..*\\.(uploadpack|vcs)|protocol\\..+|gc\\.recentobjectshook)$"
+    // … and with a setting of its own not known to be harmless, not at all: too many of them name a command (core.sshCommand,
+    // credential.*) or a file to write (http.cookieFile) for a list of those to be whole.
+    private static let harmlessKey = "(?s)^(core\\.(repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase|precomposeunicode|sparsecheckout|sparsecheckoutcone|autocrlf|eol|safecrlf|worktree|longpaths|protectntfs|protecthfs|hookspath|fsmonitor|untrackedcache|splitindex|preloadindex|fscache|abbrev|editor|pager|excludesfile|attributesfile|quotepath|compression|commitgraph|multipackindex|hidedotfiles|whitespace|commentchar|trustctime|checkstat)|gc\\.auto|fetch\\.(prune|prunetags|parallel|recursesubmodules|writecommitgraph)|remote\\..*\\.(url|pushurl|fetch|push|promisor|partialclonefilter|tagopt|prune|prunetags|mirror|gh-resolved|skipdefaultupdate|skipfetchall)|(extensions|branch|user|author|committer|submodule|merge|mergetool|diff|difftool|alias|pull|push|rebase|rerere|color|status|log|commit|tag|gpg|init|index|feature|pack|maintenance|include|includeif|advice|gui|format|blame|stash|checkout|worktree|lfs|filter|hook)\\..*)$"
+    private static let includeKey = "(?s)^include(if\\..*)?\\.path$"
     private static func matches(_ name: String, _ pattern: String) -> Bool { name.range(of: pattern, options: .regularExpression) != nil }
 
-    /// A partial clone's reads: no fetch when its own config names a command one would run, and never the maintenance after one.
+    /// A partial clone's reads: no fetch when its own config says how in a way of its own, and never the maintenance after one.
     private static func fetchGuards(_ found: NamedCommands) -> [String] {
         if !found.partial { return [] }
         return (found.fetches ? ["--no-lazy-fetch"] : []) + ["-c", "gc.auto=0", "-c", "maintenance.auto=false"]
@@ -326,6 +346,13 @@ enum Git {
             found.refused = true
             return
         }
+        // Submodules that lead back to a repo already seen, or more of them than any real project has: git would go round in
+        // them without end.
+        if found.repos.contains(gitDir) || found.repos.count >= 1000 || nowMs() > found.until {
+            found.refused = true
+            return
+        }
+        found.repos.insert(gitDir)
         for key in keys {
             let name = String(decoding: key, as: UTF8.self)
             let filter = matches(name, filterKey)
@@ -341,9 +368,10 @@ enum Git {
                 found.lfs = true
             } else if matches(name, partialKey) {
                 found.partial = true
-            } else if matches(name, fetchKey) {
-                found.fetches = true
             }
+            if !matches(name, harmlessKey) { found.fetches = true }
+            // What it includes can come or change with a checkout: asked again for each read.
+            if matches(name, includeKey) { found.moving = true }
         }
         // No folder of its own, no submodules in it.
         if found.refused || top.isEmpty { return }
@@ -352,7 +380,7 @@ enum Git {
             found.refused = true
             return
         }
-        for sub in inner { namedCommands(sub, &found, depth: depth + 1) }
+        for sub in inner where !found.refused { namedCommands(sub, &found, depth: depth + 1) }
     }
 
     /// The submodules checked out in `top`, from its repo's index; nil when they can't be told: the index can't be read, or
@@ -951,7 +979,7 @@ extension Git {
         // No hooks (core.hooksPath) in any call below: a repo that came in a zip can't run one of its own. The repo's filters
         // stay (git-crypt, LFS need them for the checkout). Nothing is pruned: another worktree on a drive that isn't
         // plugged in must keep its record.
-        let safe = ["-c", "core.hooksPath=/dev/null"]
+        let safe = noHooks(top)
         let r = exec(top, safe + ["worktree", "add", "-b", name, "--", folder, "HEAD"], timeout: 120, locks: true)
         if r?.status != 0 {
             var why = said(r)

@@ -768,7 +768,7 @@ extension Git {
     /// Commits what's left (hooks run: the user's commit, as Source Control's), with `message`. Nil: done; else the failure.
     private static func commitAll(_ s: WorktreeStatus, _ message: String, in dir: String) -> [String: Any]? {
         guard let add = exec(dir, ["add", "-A"], timeout: 60, locks: true), add.status == 0 else {
-            return failure(L("gitship.err.commit.title"), L("gitship.err.nothingSent"), git: said(exec(dir, ["status", "--short"], timeout: 5, locks: false)), kind: "commit")
+            return failure(L("gitship.err.commit.title"), L("gitship.err.nothingSent"), git: said(exec(dir, readGuards(dir) + ["status", "--short"], timeout: 5, locks: false)), kind: "commit")
         }
         let r = exec(dir, ["commit", "-m", message], timeout: 120, locks: true)
         guard let r, r.status == 0 else {
@@ -891,7 +891,7 @@ extension Git {
                 }
                 let tree = text(String(decoding: t.out, as: UTF8.self).components(separatedBy: "\n").first)
                 guard let c = exec(s.top, ["commit-tree", tree, "-p", baseSha, "-p", branchSha, "-m", "Merge branch '\(branch)' into \(s.base)"], timeout: 30, locks: true), c.status == 0 else {
-                    return failure(L("gitship.err.mergeCommit"), L("gitship.err.nothingChanged"), git: said(exec(s.top, ["status", "--short"], timeout: 5, locks: false)), committed: committed)
+                    return failure(L("gitship.err.mergeCommit"), L("gitship.err.nothingChanged"), git: said(exec(s.top, readGuards(s.top) + ["status", "--short"], timeout: 5, locks: false)), committed: committed)
                 }
                 target = text(String(decoding: c.out, as: UTF8.self))
             }
@@ -1094,7 +1094,7 @@ extension Git {
     static func deleteWorktree(top: String, deleteBranch: Bool, force: Bool, expect: String, known: WorktreeStatus?, step: @escaping (String) -> Void) -> [String: Any] {
         if let stop = deleteCheck(top: top, deleteBranch: deleteBranch, force: force, expect: expect, known: known) { return stop }
         guard let s = worktreeStatus(top: top, known: known, strict: true) else { return failure(L("gitship.err.deleteRead.title"), L("gitship.err.deleteRead.text"), kind: "nothing") }
-        let safe = ["-c", "core.hooksPath=/dev/null"]
+        let safe = noHooks(s.main)
         var sha = ""
         if !s.detached, let v = read(s.main, bareToo + ["rev-parse", "--short", "refs/heads/" + s.branch]) { sha = text(v) }
         step("trash")
