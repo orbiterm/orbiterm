@@ -254,6 +254,11 @@ window.Settings = (() => {
       (pw
         ? group(T('settings.g.battery'), row(T('settings.power'), T('settings.power.hint', { threshold: pw.threshold, saver: pw.saver || 'Low Power Mode' }), sw('pwr-auto', t('settings.power.tip'), true)))
         : '') +
+      // The Windows app's session host (host.cs): whether its chats and terminals end when the app closes. Only where the
+      // app sends it (the Mac's sessions are screen's).
+      (window.__hostSessions
+        ? group(T('settings.g.sessions'), row(T('settings.sessions.endOnQuit'), T('settings.sessions.endOnQuit.hint'), sw('hs-end', t('settings.sessions.endOnQuit.tip'), window.__hostSessions.endOnQuit)))
+        : '') +
       // Clean Up (cleanup.js, Cleanup.swift): what the line on the map does when the Mac runs low on memory, and when a chat counts as idle.
       // Only where the app answers (it sends its settings first). The Windows app lists no worktrees (yet).
       (!window.__cleanupPrefs ? '' : group(T('settings.g.memory'),

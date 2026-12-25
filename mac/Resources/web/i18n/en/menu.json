@@ -83,6 +83,7 @@
   "whileAway": "While You Were Away",
   "title.file": "File",
   "quit.win": "Quit",
+  "quitEndAll": "Quit and End All Sessions",
   "undo": "Undo",
   "redo": "Redo",
   "devTools": "Toggle Developer Tools",

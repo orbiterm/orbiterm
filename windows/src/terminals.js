@@ -173,11 +173,14 @@ function createTerminals({ onData, onExit, host, extraPath, envFor = () => null 
   const gaveUp = new Set();
   const shell = shellFor();
   let link = null;
+  // Settings' "end the background sessions when the app closes" (endOnDrop below), as the host was last told.
+  let dropEnds = false;
   const ready = !host
     ? Promise.resolve(false)
     : openHost(host).then(
         (l) => {
           link = l;
+          if (dropEnds) l.send({ t: 'policy', endOnDrop: true });
           l.on('data', (id, data) => {
             const t = all.get(id);
             if (t) t.lastIO = Date.now();
@@ -415,12 +418,60 @@ function createTerminals({ onData, onExit, host, extraPath, envFor = () => null 
       for (const id of [...all.keys()]) this.kill(id);
     },
     /**
+     * Quit and End All Sessions (File menu, the tray), and any quit with Settings' "end the background sessions when the
+     * app closes" on: every session ends, the host's as End Session ends one (hung up, what's left ended 3 s on with its
+     * job), and then the app lets go of the host, which has nothing left and goes by itself. Resolves once they have
+     * ended, 5 s at most.
+     */
+    async endAll() {
+      const l = link;
+      const ended = [];
+      const left = new Set();
+      for (const [id, t] of [...all]) {
+        if (t.pty) ended.push(new Promise((r) => t.pty.onExit(() => r())));
+        else if (l) left.add(id);
+      }
+      if (left.size) {
+        ended.push(
+          new Promise((r) => {
+            const done = () => {
+              l.off('exit', gone);
+              l.off('close', done);
+              r();
+            };
+            const gone = (id) => {
+              left.delete(id);
+              if (!left.size) done();
+            };
+            l.on('exit', gone);
+            l.on('close', done);
+          }),
+        );
+      }
+      for (const id of [...all.keys()]) this.end(id);
+      let timer;
+      await Promise.race([Promise.all(ended), new Promise((r) => (timer = setTimeout(r, 5000)))]);
+      clearTimeout(timer);
+      return this.detachAll();
+    },
+    /**
+     * Settings' "end the background sessions when the app closes": with it on, the host ends this app's sessions when the
+     * app goes without quitting (End Task in Task Manager, a crash), as a quit ends them (main.js leave). Off by default:
+     * the sessions go on without the app, as screen's do on the Mac.
+     */
+    endOnDrop(on) {
+      dropEnds = !!on;
+      if (link) link.send({ t: 'policy', endOnDrop: dropEnds });
+    },
+    /**
      * The app quits: the host's sessions go on without it, the ones running in the app end. Resolves once those have
      * ended, 3 s at most (an update's installer starts after it).
      */
     detachAll() {
       const l = link;
       link = null;
+      // A quit, not a drop: the host keeps this app's sessions whatever endOnDrop said (an update's restart included).
+      if (l) l.send({ t: 'policy', endOnDrop: false });
       if (l) l.close();
       const ended = [];
       for (const [id, t] of [...all]) {

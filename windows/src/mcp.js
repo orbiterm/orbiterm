@@ -1326,6 +1326,10 @@ function createMcp(deps) {
         { label: text, enabled: false },
         { type: 'separator' },
         { label: require('./i18n').t('system.mcp.tray.off'), click: () => setMode('off') },
+        // The app's own way out that ends the background sessions too (main.js quitEndingAll), as File has it.
+        ...(typeof deps.quitEndingAll === 'function'
+          ? [{ type: 'separator' }, { label: require('./i18n').t('menu.quitEndAll'), click: () => deps.quitEndingAll() }]
+          : []),
       ]));
     } catch (e) {
       console.error('mcp: no tray icon:', e.message);
