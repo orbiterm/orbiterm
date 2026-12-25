@@ -84,7 +84,7 @@ function gitFound() {
 // before, but only over the network's own protocols: never `ext::` (a command), nor a folder.
 const READ_ARGS = ['-c', `core.hooksPath=${os.devNull}`, '-c', 'safe.bareRepository=explicit', '-c', 'diff.submodule=short'];
 // The last two are values for `--config-env` (off below).
-const READ_ENV = { GIT_OPTIONAL_LOCKS: '0', GIT_ALLOW_PROTOCOL: process.env.GIT_ALLOW_PROTOCOL || 'https:http:ssh:git', ORBITERM_NOTHING: '', ORBITERM_NO: 'false' };
+const READ_ENV = { GIT_OPTIONAL_LOCKS: '0', GCM_INTERACTIVE: 'never', GIT_ALLOW_PROTOCOL: process.env.GIT_ALLOW_PROTOCOL || 'https:http:ssh:git', ORBITERM_NOTHING: '', ORBITERM_NO: 'false' };
 
 // The environments git runs in: for changes, and for reads.
 function gitEnvironment(locks) {
@@ -203,7 +203,7 @@ async function readGuards(dir) {
 }
 async function lookUp(dir) {
   const at = Date.now();
-  const found = { keys: new Set(), hooks: new Set(), lfs: false, refused: false, partial: false, fetches: false, files: new Map(), moving: false };
+  const found = { keys: new Set(), hooks: new Set(), lfs: false, refused: false, partial: false, fetches: false, files: new Map(), moving: false, repos: new Set(), until: at + 30_000, endless: false, asking: 0, line: [] };
   await namedCommands(dir, found, 0);
   if (found.lfs) for (const v of ['clean', 'smudge', 'process']) found.keys.add(`filter.lfs.${v}`);
   let args = ['-c', 'log.showSignature=false'];
@@ -213,12 +213,12 @@ async function lookUp(dir) {
   for (const name of found.hooks) args.push(...off(`${name}.enabled`, 'false'));
   args.push(...fetchGuards(found));
   if (found.refused) args = REFUSED;
-  return { args, at, files: found.moving ? null : [...found.files] };
+  return { args, at, hold: found.endless ? 300_000 : 10_000, files: found.moving ? null : [...found.files] };
 }
 // A file as it is now, '' when there is none, null when that can't be told.
 const markOf = (file) => fsp.stat(file).then((st) => `${st.mtimeMs}:${st.size}:${st.ino}`, (e) => (e.code === 'ENOENT' || e.code === 'ENOTDIR' ? '' : null));
 async function same(was) {
-  if (!was.files || Date.now() - was.at >= 10_000) return false;
+  if (!was.files || Date.now() - was.at >= was.hold) return false;
   return (await Promise.all(was.files.map(async ([file, mark]) => mark !== null && (await markOf(file)) === mark))).every(Boolean);
 }
 
@@ -230,29 +230,28 @@ const HOOK = /^hook\.[^]*\.(command|event)$/;
 const LFS = /^lfs\.(extension\.|customtransfer\.|([^]*\.)?standalonetransferagent$)/;
 // Missing objects are fetched as they're asked for …
 const PARTIAL = /^(extensions\.partialclone|remote\.[^]*\.(promisor|partialclonefilter))$/;
-// … by commands of its choice.
-const FETCHES = /^(core\.(sshcommand|gitproxy|askpass|alternaterefscommand)|credential\.([^]*\.)?helper|remote\.[^]*\.(uploadpack|vcs)|protocol\.[^]+|gc\.recentobjectshook)$/;
-// A partial clone's reads: no fetch when its own config names a command one would run, and never the maintenance after one.
+// … and with a setting of its own not known to be harmless, not at all: too many of them name a command (core.sshCommand,
+// credential.*) or a file to write (http.cookieFile) for a list of those to be whole.
+const HARMLESS = /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase|precomposeunicode|sparsecheckout|sparsecheckoutcone|autocrlf|eol|safecrlf|worktree|longpaths|protectntfs|protecthfs|hookspath|fsmonitor|untrackedcache|splitindex|preloadindex|fscache|abbrev|editor|pager|excludesfile|attributesfile|quotepath|compression|commitgraph|multipackindex|hidedotfiles|whitespace|commentchar|trustctime|checkstat)|gc\.auto|fetch\.(prune|prunetags|parallel|recursesubmodules|writecommitgraph)|remote\.[^]*\.(url|pushurl|fetch|push|promisor|partialclonefilter|tagopt|prune|prunetags|mirror|gh-resolved|skipdefaultupdate|skipfetchall)|(extensions|branch|user|author|committer|submodule|merge|mergetool|diff|difftool|alias|pull|push|rebase|rerere|color|status|log|commit|tag|gpg|init|index|feature|pack|maintenance|include|includeif|advice|gui|format|blame|stash|checkout|worktree|lfs|filter|hook)\.[^]*)$/;
+// A partial clone's reads: no fetch when its own config says how in a way of its own, and never the maintenance after one.
 const fetchGuards = (found) => (!found.partial ? [] : [...(found.fetches ? ['--no-lazy-fetch'] : []), '-c', 'gc.auto=0', '-c', 'maintenance.auto=false']);
 
-// The questions below, eight at a time: a repo can have many submodules. A bare repo is asked too (gitship.js reads in
+// The questions below, six at a time for a repo: it can have many submodules. A bare repo is asked too (gitship.js reads in
 // one), and a submodule the way git's own status goes into it: by its .git, whoever owns it.
-let asking = 0;
-const line = [];
-async function ask(dir, args, depth) {
-  if (asking >= 8) await new Promise((go) => line.push(go));
-  else asking++;
+async function ask(found, dir, args, depth) {
+  if (found.asking >= 6) await new Promise((go) => found.line.push(go));
+  else found.asking++;
   try {
     return await exec(dir, ['-c', 'safe.bareRepository=all', ...args], { timeout: 6000, locks: false, env: depth ? { GIT_DIR: '.git' } : null });
   } finally {
-    if (line.length) line.shift()();
-    else asking--;
+    if (found.line.length) found.line.shift()();
+    else found.asking--;
   }
 }
 
 // The keys of the repo's own config (and the files it includes), as git's bytes, and those files; null when they can't
 // be listed. All of them: a pattern of git's can pass over a name that isn't UTF-8. -z: a name can hold a newline.
-async function ownKeys(dir, depth) {
+async function ownKeys(found, dir, depth) {
   const list = ['--show-origin', '--includes', '--name-only', '-z', '--list'];
   const split = (buf) => {
     const parts = [];
@@ -263,9 +262,9 @@ async function ownKeys(dir, depth) {
     }
     return parts;
   };
-  let r = await ask(dir, ['config', '--show-scope', ...list], depth), n = 3;
+  let r = await ask(found, dir, ['config', '--show-scope', ...list], depth), n = 3;
   // A git from before --show-scope (2.26) has no worktree scope to ask for either.
-  if (r && r.status === 129) (r = await ask(dir, ['config', '--local', ...list], depth)), (n = 2);
+  if (r && r.status === 129) (r = await ask(found, dir, ['config', '--local', ...list], depth)), (n = 2);
   if (!r || r.status !== 0) return null;
   const parts = split(r.out), keys = [], files = new Set();
   for (let i = 0; i + n <= parts.length; i += n) {
@@ -283,9 +282,10 @@ function settable(key) {
 }
 
 async function namedCommands(dir, found, depth) {
+  if (found.refused) return;
   const at = Date.now();
   // The last one fails in a bare repo, after the first is told.
-  const r = await ask(dir, ['rev-parse', '--absolute-git-dir', '--show-toplevel'], depth);
+  const r = await ask(found, dir, ['rev-parse', '--absolute-git-dir', '--show-toplevel'], depth);
   const said = r ? r.out.toString('utf8').split('\n') : [];
   const gitDir = said[0];
   if (!gitDir) {
@@ -293,7 +293,7 @@ async function namedCommands(dir, found, depth) {
     // its status as well; one that only failed here isn't.
     if (!r || r.status === -1) found.refused = true;
     else if (depth) {
-      const real = await ask(dir, ['rev-parse', '--resolve-git-dir', '.git'], 0);
+      const real = await ask(found, dir, ['rev-parse', '--resolve-git-dir', '.git'], 0);
       if (!real || real.status === 0 || real.status === -1) found.refused = true;
     }
     return;
@@ -303,10 +303,14 @@ async function namedCommands(dir, found, depth) {
   // A submodule's files can be elsewhere (core.worktree): git's status looks for the ones inside it there.
   const top = said[1] || '';
   if (depth && !top) return void (found.refused = true);
+  // Submodules that lead back to a repo already seen, or more of them than any real project has: git would go round in
+  // them without end.
+  if (found.repos.has(gitDir) || found.repos.size >= 1000 || at > found.until) return void (found.refused = found.endless = true);
+  found.repos.add(gitDir);
   // As they were before what they lead to is read.
   const index = path.join(gitDir, 'index');
   for (const f of [index, path.join(gitDir, 'HEAD'), path.join(gitDir, 'config'), path.join(gitDir, 'config.worktree')]) found.files.set(f, await markOf(f));
-  const own = await ownKeys(dir, depth);
+  const own = await ownKeys(found, dir, depth);
   if (!own) return void (found.refused = true);
   for (const f of own.files) {
     const file = path.resolve(depth ? dir : top || dir, f), st = await fsp.stat(file).catch(() => null);
@@ -323,7 +327,9 @@ async function namedCommands(dir, found, depth) {
       else found.keys.add(s);
     } else if (LFS.test(name)) found.lfs = true;
     else if (PARTIAL.test(name)) found.partial = true;
-    else if (FETCHES.test(name)) found.fetches = true;
+    if (!HARMLESS.test(name)) found.fetches = true;
+    // What it includes can appear or change with nothing marked here changing: asked again for each read.
+    if (/^include(if\.[^]*)?\.path$/.test(name)) found.moving = true;
   }
   // No folder of its own, no submodules in it.
   if (found.refused || !top) return;
