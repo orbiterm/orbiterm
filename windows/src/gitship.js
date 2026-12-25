@@ -892,8 +892,11 @@ async function createPage(s) {
  * missing files, over whatever transport its config names). The Mac's mergeDriverGuards has the drivers.
  * The environment for exec's `env`; null when the config couldn't be read (nothing should run then).
  */
+// How Git LFS, which goes by git's config but not by GIT_ALLOW_PROTOCOL, is told to reach its server: a command
+// (core.sshCommand, credential.*) or a file (http.cookieFile) of the repo's choice, but for what's known to be harmless.
+const LFS_NET = /^(core\.(sshcommand|gitproxy|askpass)|ssh\.[^]*|url\.[^]*|credential\.(?!([^]*\.)?(username|usehttppath)$)[^]*|http\.(?!([^]*\.)?(postbuffer|version|extraheader|sslverify|sslbackend)$)[^]*|lfs\.(?!(repositoryformatversion|url|pushurl|concurrenttransfers|locksverify|[^]*\.(access|locksverify))$)[^]*)$/;
 async function repoGuards(dir, { net = true } = {}) {
-  const keys = /^(merge\.[^]*\.driver|filter\.[^]*\.(clean|smudge|process)|hook\.[^]*\.(command|event)|lfs\.(extension\.[^]*|customtransfer\.[^]*|([^]*\.)?standalonetransferagent))$/;
+  const keys = /^(merge\.[^]*\.driver|filter\.[^]*\.(clean|smudge|process)|hook\.[^]*\.(command|event))$/;
   let r = await exec(dir, ['config', '--show-scope', '--includes', '-z', '--list'], { timeout: 6000 });
   // A git from before --show-scope (2.26): the repo's own alone, as that one would have them.
   if (r && r.status === 129) {
@@ -909,18 +912,22 @@ async function repoGuards(dir, { net = true } = {}) {
   for (let i = 0; i + 1 < f.length; i += 2) {
     const at = f[i + 1].indexOf('\n');
     const key = at < 0 ? f[i + 1] : f[i + 1].slice(0, at), value = at < 0 ? '' : f[i + 1].slice(at + 1);
-    if (!keys.test(key)) continue;
+    const lfs = LFS_NET.test(key);
+    if (!lfs && !keys.test(key)) continue;
     if (f[i] !== 'local' && f[i] !== 'worktree') {
       own.set(key, value);
       continue;
     }
     if (own.get(key) === value) continue;
+    // What Git LFS runs for the repo: then LFS itself, the user's own, is off.
+    if (lfs) {
+      for (const [v, to] of [['clean', ''], ['smudge', ''], ['process', ''], ['required', 'false']]) set.set(`filter.lfs.${v}`, to);
+      continue;
+    }
     // A name that isn't UTF-8 can't be written back as it is, so it can't be turned off.
     if (!Buffer.from(key, 'utf8').equals(Buffer.from(bytes[i + 1].split('\n')[0], 'latin1'))) return null;
     const name = key.slice(0, key.lastIndexOf('.'));
     if (key.startsWith('merge.')) set.set(key, 'false');
-    // What Git LFS runs for the repo: then LFS itself, the user's own, is off.
-    else if (key.startsWith('lfs.')) for (const [v, to] of [['clean', ''], ['smudge', ''], ['process', ''], ['required', 'false']]) set.set(`filter.lfs.${v}`, to);
     else if (key.startsWith('filter.')) set.set(key, '').set(`${name}.required`, 'false');
     else set.set(`${name}.enabled`, 'false');
   }

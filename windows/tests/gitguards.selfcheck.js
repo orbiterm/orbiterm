@@ -307,6 +307,57 @@ const usual = {
     run(d, ['status']);
     return quiet && fs.existsSync(mark('race'));
   },
+  'a filter in an included file that was not there before is seen at once': async () => {
+    const d = repo('later', '*.txt filter=x\n');
+    g(d, 'config', 'include.path', '../later.cfg');
+    edit(d);
+    await poll(d);
+    fs.writeFileSync(path.join(d, 'later.cfg'), `[filter "x"]\n\tclean = "${payload('later')}"\n`);
+    await poll(d);
+    const quiet = !fs.existsSync(mark('later'));
+    run(d, ['diff']);
+    return quiet && fs.existsSync(mark('later'));
+  },
+  'a partial clone fetches what is missing, but not by settings of its own': async () => {
+    const { readGuards } = require('../src/git');
+    const n = await Promise.all([[], ['credential.uiHelper', 'x.exe'], ['credential.githubhelper', 'x'], ['http.cookieFile', 'x.cmd'], ['http.https://a.b/.cookieFile', 'x'], ['core.sshCommand', 'x'], ['url.x.insteadOf', 'y']].map(async ([key, value], i) => {
+      const d = repo(`partial${i}`);
+      for (const [k, v] of [['remote.origin.url', 'https://localhost.invalid/x'], ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], ['remote.origin.promisor', 'true'], ['remote.origin.partialclonefilter', 'blob:none'], ['branch.main.remote', 'origin']]) g(d, 'config', k, v);
+      if (key) g(d, 'config', key, value);
+      return (await readGuards(d)).includes('--no-lazy-fetch');
+    }));
+    return n.join() === 'false,true,true,true,true,true,true';
+  },
+  'submodules that lead back to their parent end at once, and hold up no other repo': async () => {
+    const { readGuards } = require('../src/git');
+    const d = repo('loop'), c = MISSING, links = [0, 1, 2].flatMap((k) => ['--cacheinfo', `160000,${c},s${k}`]);
+    for (const k of [0, 1, 2]) {
+      const sub = path.join(d, `s${k}`);
+      fs.mkdirSync(sub);
+      g(sub, 'init', '-q');
+      g(sub, 'config', 'core.worktree', '../..');
+      cp.spawnSync('git', [`--git-dir=${path.join(sub, '.git')}`, `--work-tree=${d}`, 'update-index', '--add', ...links], { cwd: d, windowsHide: true });
+    }
+    g(d, 'update-index', '--add', ...links);
+    const t = Date.now(), args = await readGuards(d);
+    return args[0] === '--refused-by-read-guards' && Date.now() - t < 15_000;
+  },
+  ...(LFS && {
+    "a new worktree's Git LFS runs no command the repo names for its server": async () => {
+      const ship = require('../src/gitship'), d = repo('lfsnet');
+      fs.writeFileSync(path.join(d, 'p.bin'), `version https://git-lfs.github.com/spec/v1\noid sha256:${'a'.repeat(64)}\nsize 5\n`);
+      g(d, 'add', 'p.bin');
+      g(d, 'commit', '-qm', 'p');
+      fs.writeFileSync(path.join(d, '.gitattributes'), '*.bin filter=lfs -text\n');
+      g(d, 'add', '.gitattributes');
+      g(d, 'commit', '-qm', 'a');
+      config(d, `[lfs]\n\turl = ssh://localhost.invalid/x\n[core]\n\tsshCommand = "touch '${mark('lfsnet')}'; false"\n`);
+      const add = await ship.exec(d, ['worktree', 'add', '-b', 'w', path.join(W, 'lfsnet-w')], { locks: true, timeout: 60_000, env: await ship.repoGuards(d, { net: false }) });
+      const quiet = !fs.existsSync(mark('lfsnet'));
+      run(d, ['worktree', 'add', '-b', 'v', path.join(W, 'lfsnet-v')]);
+      return add.status === 0 && quiet && fs.existsSync(mark('lfsnet'));
+    },
+  }),
   'a bare repo is read with guards, and its worktrees are listed': async () => {
     const s = repo('bare-s'), h = path.join(W, 'bare-hub.git'), ship = require('../src/gitship'), { readGuards } = require('../src/git');
     g(W, 'clone', '-q', '--bare', u(s), 'bare-hub.git');
@@ -386,7 +437,8 @@ const part = (name, of) => (!process.argv[2] || process.argv[2] === name ? Objec
       run(d, ['diff', '--numstat']);
       check(fs.existsSync(mark(n)), `  (it would have been, unguarded)`);
     }));
-    await Promise.all(part('usual', usual).map(async ([what, ask]) => check(await ask(), what)));
+    // One at a time: each blocks this process while it makes its repos, which would run out another's time.
+    for (const [what, ask] of part('usual', usual)) check(await ask(), what);
   } finally {
     fs.rmSync(W, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
