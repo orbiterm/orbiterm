@@ -76,6 +76,16 @@ function gitFound() {
   return false;
 }
 
+// What every read runs with, whoever starts it (gitship.js and envsync.js too). GIT_OPTIONAL_LOCKS alone doesn't keep a
+// diff from refreshing the index, which would run the repo's post-index-change hook: no hooks for a read. A bare repo
+// is only one when it's asked for by name, so files committed in a folder can't pass for a repo of their own there (a
+// linked worktree of a bare repo has its `.git` file and still works). A submodule's change is its two commits: shown as
+// a diff, git would start one of its own in there, without --no-ext-diff. A partial clone's missing objects are fetched as
+// before, but only over the network's own protocols: never `ext::` (a command), nor a folder.
+const READ_ARGS = ['-c', `core.hooksPath=${os.devNull}`, '-c', 'safe.bareRepository=explicit', '-c', 'diff.submodule=short'];
+// The last two are values for `--config-env` (off below).
+const READ_ENV = { GIT_OPTIONAL_LOCKS: '0', GIT_ALLOW_PROTOCOL: process.env.GIT_ALLOW_PROTOCOL || 'https:http:ssh:git', ORBITERM_NOTHING: '', ORBITERM_NO: 'false' };
+
 // The environments git runs in: for changes, and for reads.
 function gitEnvironment(locks) {
   if (!environments) {
@@ -92,7 +102,7 @@ function gitEnvironment(locks) {
     if (WIN && !env.LC_ALL && !env.LC_MESSAGES && !env.LANG && !env.LANGUAGE) env.LANG = 'en_US.UTF-8';
     // Reads don't take the index lock (VS Code's way): the page asking every few seconds mustn't get in the way of a
     // git command Claude or the user runs at the same time.
-    environments = { change: env, read: { ...env, GIT_OPTIONAL_LOCKS: '0' } };
+    environments = { change: env, read: { ...env, ...READ_ENV } };
   }
   return locks ? environments.change : environments.read;
 }
@@ -101,12 +111,12 @@ function gitEnvironment(locks) {
 // `timeout` ms is stopped, as is one printing more than `max` bytes; either ends with status -1.
 // Never the folder's own fsmonitor: a repo's config can name any command as core.fsmonitor, and every status would
 // run it, so a folder from a zip or a download would run it as soon as a terminal is in it.
-function exec(dir, args, { timeout, locks, max = Infinity }) {
+function exec(dir, args, { timeout, locks, max = Infinity, env = null }) {
   return new Promise((resolve) => {
     let p;
     try {
-      p = spawn(gitExecutable(), ['-C', dir, '-c', 'core.fsmonitor=false', ...args], {
-        env: gitEnvironment(locks),
+      p = spawn(gitExecutable(), ['-C', dir, '-c', 'core.fsmonitor=false', ...(locks ? [] : READ_ARGS), ...args], {
+        env: env ? { ...gitEnvironment(locks), ...env } : gitEnvironment(locks),
         stdio: ['ignore', 'pipe', 'pipe'],
         // A console program started from a window app gets a console window of its own, unless it's hidden.
         windowsHide: true,
@@ -160,7 +170,8 @@ function exec(dir, args, { timeout, locks, max = Infinity }) {
   });
 }
 
-// Folder -> the settings its reads run with (readGuards), asked again after ten seconds.
+// Folder -> the settings its reads run with (readGuards): asked again after ten seconds, or once a file they come from
+// has changed (a checkout can change a file the config includes).
 const guards = new Map();
 
 // Reads run none of the commands a repo's own config (or a file it includes) names for a filter driver: the
@@ -169,18 +180,183 @@ const guards = new Map();
 // global and system drivers (Git LFS) stay, as do changes (stage, commit), which the user asked for. Reads show no
 // signatures either (gpg.program is the repo's to name), and a diff or blame is shown without textconv (--no-textconv:
 // a diff driver's textconv is a command too).
+// A submodule's status is asked by git itself, in the submodule, so the drivers its own config names count too; `-c`
+// settings reach it. A name that isn't UTF-8 can't be written back, so not turned off: such a repo isn't read
+// at all (REFUSED, an option git doesn't know, so every read of it fails). The same when its config can't be listed.
+const REFUSED = ['--refused-by-read-guards'];
+// The arguments that set `key` ('' or 'false'). `-c` ends the name at its first "=", --config-env at its last.
+const off = (key, value) => (key.includes('=') ? [`--config-env=${key}=${value ? 'ORBITERM_NO' : 'ORBITERM_NOTHING'}`] : ['-c', `${key}=${value}`]);
 async function readGuards(dir) {
   const hit = guards.get(dir);
-  if (hit && Date.now() - hit.at < 10_000) return hit.args;
-  const args = ['-c', 'log.showSignature=false'];
-  const r = await exec(dir, ['config', '--show-scope', '--includes', '--name-only', '--get-regexp', '^filter\\..+\\.(clean|smudge|process)$'], { timeout: 6000, locks: false });
-  for (const line of r && r.status === 0 ? r.out.toString('utf8').split('\n') : []) {
-    const [scope, key] = line.trim().split('\t');
-    if (key && (scope === 'local' || scope === 'worktree')) args.push('-c', `${key}=`);
+  if (hit) {
+    const was = await hit;
+    if (await same(was)) return was.args;
   }
-  if (guards.size > 500) guards.clear();
-  guards.set(dir, { args, at: Date.now() });
-  return args;
+  // Asked by several reads at once, it's looked up once.
+  let next = guards.get(dir);
+  if (!next || next === hit) {
+    next = lookUp(dir);
+    if (guards.size > 500) guards.clear();
+    guards.set(dir, next);
+  }
+  return (await next).args;
+}
+async function lookUp(dir) {
+  const at = Date.now();
+  const found = { keys: new Set(), hooks: new Set(), lfs: false, refused: false, partial: false, fetches: false, files: new Map(), moving: false };
+  await namedCommands(dir, found, 0);
+  if (found.lfs) for (const v of ['clean', 'smudge', 'process']) found.keys.add(`filter.lfs.${v}`);
+  let args = ['-c', 'log.showSignature=false'];
+  for (const key of found.keys) args.push(...off(key, ''));
+  // An emptied driver that is `required` would stop the read ("clean filter failed").
+  for (const name of new Set([...found.keys].map((k) => k.slice(0, k.lastIndexOf('.'))))) args.push(...off(`${name}.required`, 'false'));
+  for (const name of found.hooks) args.push(...off(`${name}.enabled`, 'false'));
+  args.push(...fetchGuards(found));
+  if (found.refused) args = REFUSED;
+  return { args, at, files: found.moving ? null : [...found.files] };
+}
+// A file as it is now, '' when there is none, null when that can't be told.
+const markOf = (file) => fsp.stat(file).then((st) => `${st.mtimeMs}:${st.size}:${st.ino}`, (e) => (e.code === 'ENOENT' || e.code === 'ENOTDIR' ? '' : null));
+async function same(was) {
+  if (!was.files || Date.now() - was.at >= 10_000) return false;
+  return (await Promise.all(was.files.map(async ([file, mark]) => mark !== null && (await markOf(file)) === mark))).every(Boolean);
+}
+
+// What in a repo's own config can make a read run something (keys as latin1: sections and variables in lower case).
+const FILTER = /^filter\.[^]*\.(clean|smudge|process)$/;
+// Hooks named in config run whatever core.hooksPath says.
+const HOOK = /^hook\.[^]*\.(command|event)$/;
+// The user's own Git LFS stays, but it runs what the repo's config names for it: then it's off as well.
+const LFS = /^lfs\.(extension\.|customtransfer\.|([^]*\.)?standalonetransferagent$)/;
+// Missing objects are fetched as they're asked for …
+const PARTIAL = /^(extensions\.partialclone|remote\.[^]*\.(promisor|partialclonefilter))$/;
+// … by commands of its choice.
+const FETCHES = /^(core\.(sshcommand|gitproxy|askpass|alternaterefscommand)|credential\.([^]*\.)?helper|remote\.[^]*\.(uploadpack|vcs)|protocol\.[^]+|gc\.recentobjectshook)$/;
+// A partial clone's reads: no fetch when its own config names a command one would run, and never the maintenance after one.
+const fetchGuards = (found) => (!found.partial ? [] : [...(found.fetches ? ['--no-lazy-fetch'] : []), '-c', 'gc.auto=0', '-c', 'maintenance.auto=false']);
+
+// The questions below, eight at a time: a repo can have many submodules. A bare repo is asked too (gitship.js reads in
+// one), and a submodule the way git's own status goes into it: by its .git, whoever owns it.
+let asking = 0;
+const line = [];
+async function ask(dir, args, depth) {
+  if (asking >= 8) await new Promise((go) => line.push(go));
+  else asking++;
+  try {
+    return await exec(dir, ['-c', 'safe.bareRepository=all', ...args], { timeout: 6000, locks: false, env: depth ? { GIT_DIR: '.git' } : null });
+  } finally {
+    if (line.length) line.shift()();
+    else asking--;
+  }
+}
+
+// The keys of the repo's own config (and the files it includes), as git's bytes, and those files; null when they can't
+// be listed. All of them: a pattern of git's can pass over a name that isn't UTF-8. -z: a name can hold a newline.
+async function ownKeys(dir, depth) {
+  const list = ['--show-origin', '--includes', '--name-only', '-z', '--list'];
+  const split = (buf) => {
+    const parts = [];
+    for (let i = 0, j; i < buf.length; i = j + 1) {
+      j = buf.indexOf(0, i);
+      if (j < 0) j = buf.length;
+      parts.push(buf.subarray(i, j));
+    }
+    return parts;
+  };
+  let r = await ask(dir, ['config', '--show-scope', ...list], depth), n = 3;
+  // A git from before --show-scope (2.26) has no worktree scope to ask for either.
+  if (r && r.status === 129) (r = await ask(dir, ['config', '--local', ...list], depth)), (n = 2);
+  if (!r || r.status !== 0) return null;
+  const parts = split(r.out), keys = [], files = new Set();
+  for (let i = 0; i + n <= parts.length; i += n) {
+    if (n === 3 && !/^(local|worktree)$/.test(parts[i].toString('latin1'))) continue;
+    keys.push(parts[i + n - 1]);
+    files.add(parts[i + n - 2].toString('utf8').replace(/^file:/, ''));
+  }
+  return { keys, files };
+}
+
+// A key as an argument can carry it, or null.
+function settable(key) {
+  const s = key.toString('utf8');
+  return Buffer.from(s, 'utf8').equals(key) ? s : null;
+}
+
+async function namedCommands(dir, found, depth) {
+  const at = Date.now();
+  // The last one fails in a bare repo, after the first is told.
+  const r = await ask(dir, ['rev-parse', '--absolute-git-dir', '--show-toplevel'], depth);
+  const said = r ? r.out.toString('utf8').split('\n') : [];
+  const gitDir = said[0];
+  if (!gitDir) {
+    // Not a repo (or one git won't open): the read itself says so. A submodule's folder git can't open is passed over by
+    // its status as well; one that only failed here isn't.
+    if (!r || r.status === -1) found.refused = true;
+    else if (depth) {
+      const real = await ask(dir, ['rev-parse', '--resolve-git-dir', '.git'], 0);
+      if (!real || real.status === 0 || real.status === -1) found.refused = true;
+    }
+    return;
+  }
+  // A folder's name can hold a line break (not on Windows): then which line is what can't be told.
+  if (said.length > 3) return void (found.refused = true);
+  // A submodule's files can be elsewhere (core.worktree): git's status looks for the ones inside it there.
+  const top = said[1] || '';
+  if (depth && !top) return void (found.refused = true);
+  // As they were before what they lead to is read.
+  const index = path.join(gitDir, 'index');
+  for (const f of [index, path.join(gitDir, 'HEAD'), path.join(gitDir, 'config'), path.join(gitDir, 'config.worktree')]) found.files.set(f, await markOf(f));
+  const own = await ownKeys(dir, depth);
+  if (!own) return void (found.refused = true);
+  for (const f of own.files) {
+    const file = path.resolve(depth ? dir : top || dir, f), st = await fsp.stat(file).catch(() => null);
+    // Written while it was read, or not where git said: asked again next time.
+    if (!st || st.mtimeMs >= at) found.moving = true;
+    else found.files.set(file, await markOf(file));
+  }
+  for (const k of own.keys) {
+    const name = k.toString('latin1');
+    if (FILTER.test(name) || HOOK.test(name)) {
+      const s = settable(k);
+      if (s == null) found.refused = true;
+      else if (HOOK.test(name)) found.hooks.add(s.slice(0, s.lastIndexOf('.')));
+      else found.keys.add(s);
+    } else if (LFS.test(name)) found.lfs = true;
+    else if (PARTIAL.test(name)) found.partial = true;
+    else if (FETCHES.test(name)) found.fetches = true;
+  }
+  // No folder of its own, no submodules in it.
+  if (found.refused || !top) return;
+  const inner = await submodules(gitDir, top, index, found);
+  // Git goes on however deep they are; past any real project's depth, the repo isn't read.
+  if (!inner || (inner.length && depth > 8)) found.refused = true;
+  else await Promise.all(inner.map((sub) => namedCommands(sub, found, depth + 1)));
+}
+
+// The submodules checked out in `top`, from its repo's index (kept while the index is the same); null when they can't be
+// told: the index can't be read, or a path isn't UTF-8 (Windows opens it under another name than the one read here).
+const subs = new Map();
+async function submodules(gitDir, top, index, found) {
+  const mark = found.files.get(index);
+  if (mark === null) return null;
+  if (!mark) return [];
+  let hit = subs.get(gitDir);
+  if (!hit || hit.mark !== mark) {
+    // A sparse index can need a tree that isn't here: fetched only as a read would. In that repo and no other: `top` can
+    // be another one's folder.
+    const ls = await exec(top, ['-c', 'safe.bareRepository=all', ...fetchGuards(found), 'ls-files', '--stage', '-z'], { timeout: 6000, locks: false, env: { GIT_DIR: gitDir, GIT_WORK_TREE: '.' } });
+    if (!ls || ls.status !== 0) return null;
+    // `160000 <commit> <stage>\t<path>`
+    const paths = ls.out.toString('latin1').split('\0').filter((l) => l.startsWith('160000 ')).map((l) => Buffer.from(l.slice(l.indexOf('\t') + 1), 'latin1'));
+    if (paths.some((b) => !Buffer.from(b.toString('utf8'), 'utf8').equals(b))) return null;
+    hit = { mark, paths: [...new Set(paths.map(String))] };
+    if (subs.size > 500) subs.clear();
+    subs.set(gitDir, hit);
+  }
+  const at = hit.paths.map((p) => path.join(top, p));
+  // One checked out later counts from then on.
+  for (const p of at) found.files.set(path.join(p, '.git'), await markOf(path.join(p, '.git')));
+  return at.filter((p) => fs.existsSync(path.join(p, '.git')));
 }
 
 // What git printed, or null when it failed (or printed more than `max`).
@@ -823,4 +999,4 @@ function createGit({ folders = () => [], written = null, shellWritten = null, co
 }
 
 // The worktree's next step (gitship.js) runs git the same way: the same git, and the same guards on its reads.
-module.exports = { createGit, gitExecutable, readGuards };
+module.exports = { createGit, gitExecutable, readGuards, READ_ARGS, READ_ENV };
