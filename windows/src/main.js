@@ -104,7 +104,7 @@ if (guard) {
   if (debugging || !ptyOwn) guard.lock();
 }
 
-const { createEngine, renamedAt, costOf, seekTime, withoutImages, redact, codexCall, codexOk, codexChanges } = require('./engine');
+const { createEngine, renamedAt, costOf, seekTime, withoutImages, redact, codexCall, codexCommand, codexExit, codexOk, codexChanges } = require('./engine');
 const { createGit } = require('./git');
 const { createCloud } = require('./cloud');
 const { createTokenLedger } = require('./tokenledger');
@@ -1067,8 +1067,8 @@ const waits = createWaits({
   push: (json) => toDash(`waits(${json})`),
 });
 const recap = createRecap({
-  engine, streamer, push: (json) => toDash(`recap(${json})`), saved: () => chatlist.saved(),
-  tools: { costOf, seekTime, trim: withoutImages, redact, codexCall, codexOk, codexChanges },
+  engine, streamer, push: (json) => toDash(`recap(${json})`), saved: () => chatlist.saved(), hides: (id) => chatlist.hides(id),
+  tools: { costOf, seekTime, trim: withoutImages, redact, codexCall, codexCommand, codexExit, codexOk, codexChanges },
 });
 
 // ---------- a worktree's next step: Create PR, Merge, Delete (gitship.js, worktreeship.js; the Mac's WorktreeShip) ----------

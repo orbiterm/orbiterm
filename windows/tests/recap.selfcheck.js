@@ -12,7 +12,7 @@ const E = require('../src/engine');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbiterm-recap-'));
 const CWD = path.resolve('/code/shop'); // never made: a temp folder's files don't count
 const NOW = Date.now(), MIN = 60_000;
-const tools = { costOf: E.costOf, seekTime: E.seekTime, trim: E.withoutImages, redact: E.redact, codexCall: E.codexCall, codexOk: E.codexOk, codexChanges: E.codexChanges };
+const tools = { costOf: E.costOf, seekTime: E.seekTime, trim: E.withoutImages, redact: E.redact, codexCall: E.codexCall, codexCommand: E.codexCommand, codexExit: E.codexExit, codexOk: E.codexOk, codexChanges: E.codexChanges };
 
 let n = 0;
 const at = (min) => new Date(NOW - min * MIN).toISOString();
@@ -36,10 +36,11 @@ function session(id, records, s = {}) {
   for (const c of ['npm test', 'cd web && npm run test:unit', 'CI=1 npx vitest run', 'node tests/a.selfcheck.js', 'pytest -q', 'go test ./...', 'cargo test', '.\\gradlew.bat test', 'python -m pytest']) assert(isTest(c), c);
   for (const c of ['npm run build', 'grep -r test .', 'git commit -m "npm test"', 'cat tests/a.js', 'echo test', 'node server.js']) assert(!isTest(c), c);
 
-  for (const c of ['git commit -m "x\nnpm test passes now"', "cat > a.md <<'EOF'\nnpm test\nEOF"]) assert(!isTest(c), c);
+  for (const c of ['git commit -m "x\nnpm test passes now"', "cat > a.md <<'EOF'\nnpm test\nEOF", 'grep -rE "vitest|jest" package.json', "rg 'mocha|pytest|jest'", 'npx jest --version', 'npm test --help', 'pytest --collect-only', 'echo hi # npm test']) assert(!isTest(c), c);
+  for (const c of ['cat <<< "hello"\nnpm test', 'x=$((1<<3))\nnpm test', "# don't skip\nnpm test", '(npm test)', 'timeout 60 npm test', 'npm.cmd test', 'npx vitest run "src/a.test.js"', 'npm test 2>&1']) assert(isTest(c), c);
   for (const [c, end, want] of [
     ['npm test', 'ok', 'ok'], ['npm test && echo hi', 'ok', 'ok'], ['npm test || true', 'ok', 'unknown'], ['npm test > o.log; echo $?', 'ok', 'unknown'],
-    ['npm test | tail -5', 'ok', 'unknown'], ['npm test', 'failed', 'failed'], ['cd web && npm test', 'failed', 'failed'], ['npm run lint && npm test', 'failed', 'unknown'],
+    ['npm test | tail -5', 'ok', 'unknown'], ['npm test > t.log 2>&1 &', 'ok', 'unknown'], ['npm run dev & npm test', 'ok', 'ok'], ['npm test 2>&1', 'ok', 'ok'], ['npm test', 'failed', 'failed'], ['cd web && npm test', 'failed', 'failed'], ['npm run lint && npm test', 'failed', 'unknown'],
   ]) assert.strictEqual(testedOf(c, end), want, `${c}: ${end}`);
 
   const live = [
@@ -87,9 +88,17 @@ function session(id, records, s = {}) {
     ev(26, { type: 'token_count', info: { last_token_usage: { input_tokens: 500, output_tokens: 50 }, total_token_usage: { total: 550 } } }),
     ev(25, { type: 'agent_message', message: 'Ported.' }), ev(25, { type: 'task_complete' }),
   ].join('\n'));
+  // A test still running, one whose end is another command's, and one whose pipe comes after a long line: no result.
+  const long = `npx vitest run ${'src/a-long-folder/name.test.js '.repeat(8)}| tail -20`;
+  const shell = (min, id, command, output) => [
+    ev(min, { type: 'function_call', name: 'shell_command', call_id: id, arguments: JSON.stringify({ command }) }, 'response_item'), ev(min, { type: 'function_call_output', call_id: id, output }, 'response_item'),
+  ];
+  const vague = path.join(dir, 'vague.jsonl');
+  fs.writeFileSync(vague, [ev(31, { cwd: CWD }, 'turn_context'), ...shell(30, 'a', 'npm test', 'Process running with session ID 42'), ...shell(29, 'b', 'npm test\ngit status', 'Exit code: 0\n'), ...shell(28, 'c', long, 'Exit code: 0\n')].join('\n'));
+  live.push({ sessionId: 'vague', convId: 'v', pid: 3, cwd: CWD, status: 'idle', name: 'Codex', ai: true, title: 'x', statusSince: NOW - 25 * MIN });
   live.push({ sessionId: 'cx', convId: 'c', pid: 2, cwd: CWD, status: 'idle', name: 'Codex', ai: true, title: 'port', statusSince: NOW - 25 * MIN });
 
-  const engine = { live: () => live, transcriptPath: (id) => files.get(id) || null, otherLog: (id) => (id === 'cx' ? codexLog : null) };
+  const engine = { live: () => live, transcriptPath: (id) => files.get(id) || null, otherLog: (id) => ({ cx: codexLog, vague })[id] || null };
   const streamer = { on: false, name: () => 'made-up', project: () => 'made-up', fake: () => 'made-up' };
   let r = await createRecap({ engine, tools, streamer, push() {} }).get('1h');
   const by = Object.fromEntries(r.items.map((i) => [i.id, i]));
@@ -108,6 +117,15 @@ function session(id, records, s = {}) {
   assert.strictEqual(by.asks.waits, 'npm i x');
   assert.deepStrictEqual([by.compacted.asked, by.compacted.prompts], ['the real request', 1], "a summary isn't the user's");
   assert.deepStrictEqual([by.long.commands, by.long.asked, by.long.cut], [30, 'a long one', false]);
+  assert.deepStrictEqual(by.vague.tests, { n: 3, failed: 0, unknown: 3 });
+  // Ended while the app ran, then deleted by the user: not told about.
+  let list = [live.find((x) => x.sessionId === 'answered')];
+  for (const hidden of [false, true]) {
+    const ran = createRecap({ engine: { ...engine, live: () => [] }, tools, streamer, push() {}, hides: (id) => hidden && id === 'answered' });
+    ran.sessions(list);
+    ran.sessions([]);
+    assert.strictEqual((await ran.get('1h')).items.length, hidden ? 0 : 1);
+  }
   // Ended before the app started: told about from the chats list, once.
   const saved = () => [{ id: 'answered', tool: 'claude', title: 'x', cwd: CWD, path: files.get('answered'), mtime: NOW }, { id: 'old', tool: 'claude', title: 'x', cwd: CWD, path: files.get('quiet'), mtime: NOW }];
   const alone = await createRecap({ engine: { ...engine, live: () => [] }, tools, streamer, push() {}, saved }).get('1h');

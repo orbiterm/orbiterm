@@ -24,20 +24,25 @@ const TEST = [
 /** Whether a command runs tests: one of its parts is a test runner (`cd x && npm test`), not a word in another's. */
 const isTest = (command) => split(command).some((p) => runsTests(p.text));
 const runsTests = (part) => {
-  const words = part.trim().replace(/^(\w+=\S+\s+)+/, '').replace(/\s+/g, ' ');
-  return TEST.some((re) => re.test(words));
+  const words = part.trim().replace(/^[({]\s*/, '').replace(/^(\w+=\S+\s+)+/, '').replace(/^timeout (-\S+ )*\S+ /, '').replace(/^(\w+)\.cmd\b/, '$1').replace(/\s+/g, ' ');
+  // Asked for its help, its version or a list, a runner runs no test.
+  return TEST.some((re) => re.test(words)) && !/ (--version|--help|--collect-only|--co|--listTests|--list)(?=[ =)]|$)/.test(words);
 };
-// A command's parts, each with what joins it to the one before; what is written in quotes or a here-document isn't run.
+// A command's parts, each with what joins it to the one before (`by`) and whether it's left running (`bg`); what is
+// written in quotes, a comment or a here-document isn't run.
 function split(command) {
-  const bare = String(command).replace(/\\\r?\n/g, ' ')
-    .replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[^]*?(\n\s*\2(?=\s*(\n|$))|$)/g, ' $3')
-    .replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (q) => (/\s/.test(q) ? '""' : q.slice(1, -1)));
+  const text = String(command);
+  // A file written whole on the command line, most likely; not worth holding the app up for.
+  if (text.length > 256 << 10) return [];
+  const bare = text.replace(/\\\r?\n/g, ' ')
+    .replace(/(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n[^]*?(\n[ \t]*\2(?=[ \t\r]*(\n|$))|$)/g, ' $3')
+    .replace(/'[^']*'|"(?:[^"\\]|\\.)*"|(^|[\s;&|(])#[^\n]*/gm, (q, before) => (before !== undefined ? before : /[\s|;&<>#]/.test(q) ? '""' : q.slice(1, -1)));
   const out = [];
   let by = '', at = 0;
-  for (const m of [...bare.matchAll(/&&|\|\||[;\n|]/g), { 0: '', index: bare.length }]) {
-    const text = bare.slice(at, m.index).trim();
-    if (text) {
-      out.push({ text, by });
+  for (const m of [...bare.matchAll(/&&|\|\||[;\n|]|(?<![>&])&(?![&>])/g), { 0: '', index: bare.length }]) {
+    const part = bare.slice(at, m.index).trim();
+    if (part) {
+      out.push({ text: part, by, bg: m[0] === '&' });
       by = m[0];
     } else if (m[0] !== '\n') by = m[0];
     at = m.index + m[0].length;
@@ -49,8 +54,9 @@ function testedOf(command, end) {
   if (end !== 'ok' && end !== 'failed') return end;
   const parts = split(command);
   const at = parts.findLastIndex((p) => runsTests(p.text));
+  if (at < 0 || parts[at].bg) return 'unknown';
   const after = parts.slice(at + 1).map((p) => p.by);
-  if (end === 'ok') return parts[at].by !== '||' && after.every((by) => by === '&&') ? 'ok' : 'unknown';
+  if (end === 'ok') return parts[at].by !== '||' && after.every((by) => by === '&&') && !parts.at(-1).bg ? 'ok' : 'unknown';
   // Failed: the tests, when nothing comes after them and nothing before could have stopped it.
   let k = at;
   while (k > 0 && parts[k].by === '&&' && /^(cd|pushd|export|set|source|\.|Set-Location)\s/.test(parts[k - 1].text)) k--;
@@ -193,8 +199,10 @@ function addCodex(sum, records, { since, cwd, codex }) {
       if (call.c === 'bash') {
         if (!done) sum.open.push(call.l);
         else {
-          const end = ok ? 'ok' : 'failed', test = isTest(call.l);
-          sum.commands.push({ text: call.l, end, test, tested: test ? testedOf(call.l, end) : '', t, code: 0 });
+          // The command whole: its label is cut, and on one line. With no exit code it still runs, or nothing says how it went.
+          const text = codex.command(p) || call.l, code = codex.exit(outputs.get(p.call_id));
+          const end = code === null ? 'unknown' : code ? 'failed' : 'ok', test = isTest(text);
+          sum.commands.push({ text, end, test, tested: test ? testedOf(text, end) : '', t, code: 0 });
         }
       }
       if (done && ok) for (const f of files) touch(sum, f, 'edit', t);
@@ -220,11 +228,11 @@ function nextOf(s, sum) {
 }
 
 /**
- * deps: engine (live, transcriptPath, otherLog), tools (engine.js's costOf, seekTime, trim, redact, codexCall, codexOk,
- * codexChanges), streamer, push(json) (the offer, or null), saved() (the chats list's Claude and Codex chats, newest first:
- * { id, tool, title, cwd, path, mtime }), now (tests).
+ * deps: engine (live, transcriptPath, otherLog), tools (engine.js's costOf, seekTime, trim, redact, codexCall,
+ * codexCommand, codexExit, codexOk, codexChanges), streamer, push(json) (the offer, or null), saved() (the chats list's Claude and Codex chats, newest first:
+ * { id, tool, title, cwd, path, mtime }), hides(id) (a chat the user deleted or archived), now (tests).
  */
-function createRecap({ engine, tools, streamer, push, saved = () => [], now = Date.now }) {
+function createRecap({ engine, tools, streamer, push, saved = () => [], hides = () => false, now = Date.now }) {
   // ---------- when the user was away ----------
   const seen = new Map(); // session -> its last state here: one that ended is told about too
   let away = null; // { since }
@@ -311,7 +319,7 @@ function createRecap({ engine, tools, streamer, push, saved = () => [], now = Da
       }
     } else if (s.name === 'Codex') {
       const file = engine.otherLog(s.sessionId) || s.log;
-      if (file) addCodex(sum, await read(sum, file, since), { since, cwd: s.cwd, codex: { call: tools.codexCall, ok: tools.codexOk, changes: tools.codexChanges } });
+      if (file) addCodex(sum, await read(sum, file, since), { since, cwd: s.cwd, codex: { call: tools.codexCall, command: tools.codexCommand, exit: tools.codexExit, ok: tools.codexOk, changes: tools.codexChanges } });
     } else known = false; // no records of its own that say more than its state
     return { sum, known };
   }
@@ -356,7 +364,7 @@ function createRecap({ engine, tools, streamer, push, saved = () => [], now = Da
     const range = !hours && last ? last : { since: t - (hours || 1) * 3_600_000, until: t };
     const live = engine.live();
     const ids = new Set(live.map((s) => s.sessionId));
-    const all = [...live, ...[...seen.values()].filter((v) => v.gone >= range.since && !ids.has(v.s.sessionId)).map((v) => ({ ...v.s, status: 'ended', endedAt: v.gone, waitingFor: null }))];
+    const all = [...live, ...[...seen.values()].filter((v) => v.gone >= range.since && !ids.has(v.s.sessionId) && !hides(v.s.sessionId) && !hides(v.s.convId)).map((v) => ({ ...v.s, status: 'ended', endedAt: v.gone, waitingFor: null }))];
     // Those that ended before the app started, from the chats list.
     for (const s of all) ids.add(s.sessionId).add(s.convId);
     for (const c of saved().filter((x) => x.mtime >= range.since && !ids.has(x.id)).slice(0, MOST_SAVED)) {
