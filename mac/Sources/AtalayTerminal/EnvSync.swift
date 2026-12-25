@@ -135,6 +135,8 @@ struct EnvInitial {
     /// A first link of a root (the files may be created, names only here stay here); false for one name's "Theirs".
     var link = true
     var mine = Set<String>()
+    /// The names whose two values the window showed, and the server's was picked: only these are written over.
+    var theirs = Set<String>()
     var danger = Set<String>()
 }
 
@@ -1299,8 +1301,9 @@ final class EnvSync: ObservableObject {
                 }
                 if Self.same(cur.value, value) && cur.enabled == c.enabled {
                     state[name] = EnvVarState(v: c.version, h: H(value), e: c.enabled, local: false, conflict: nil)
-                } else if let initial, !initial.auto, !initial.mine.contains(key) {
-                    // "Use theirs" in the link window.
+                } else if let initial, !initial.auto, initial.theirs.contains(key) {
+                    // "Use theirs" in the link window. A name it never showed (added since, or in a file that came
+                    // later) is a conflict like any other.
                     if apply(cur.index, value, c.enabled, name) {
                         state[name] = EnvVarState(v: c.version, h: H(value), e: c.enabled, local: false, conflict: nil)
                     } else { conflict(bad: unwritable) }
