@@ -191,7 +191,7 @@
       (r.status && STW[r.status] ? `<span class="sl-st s-${st}">${esc(STW[r.status])}</span>` : '') +
       (r.fav ? `<span class="star">${I.starFill}</span>` : `<span class="age">${age(r.mtime)}</span>`) +
       `<span class="hov"><button type="button" class="${r.fav ? 'on' : ''}" data-act="star" title="${esc(t(r.fav ? 'chats.star.remove' : 'chats.star.add.title'))}" aria-label="${esc(t(r.fav ? 'chats.star.remove' : 'chats.star.add'))}">${r.fav ? I.starFill : I.star}</button>` +
-      `<button type="button" data-act="archive" title="${esc(t('chats.archive.title'))}" aria-label="${esc(t('chats.archive.aria'))}">${I.archive}</button></span></div>`;
+      `<button type="button" data-act="archive" title="${esc(hasArchive() ? t('chats.archive.title.row') : t('chats.archive.title'))}" aria-label="${esc(t('chats.archive.aria'))}">${I.archive}</button></span></div>`;
   }
 
   function termHTML(tm) {
@@ -217,7 +217,7 @@
       '<span class="sp"></span>' +
       (wst && wst.text ? `<span class="wts">${wtState(wst.text)}</span>` : '') +
       '<span class="acts">' +
-      `<button type="button" class="farc" data-act="archive" title="${esc(t('chats.folder.archive.title'))}" aria-label="${esc(t('chats.folder.archive.aria'))}">${I.archive}</button>` +
+      `<button type="button" class="farc" data-act="archive" title="${esc(hasArchive() ? t('chats.folder.archive.title.row') : t('chats.folder.archive.title'))}" aria-label="${esc(t('chats.folder.archive.aria'))}">${I.archive}</button>` +
       (gone ? '' : `<button type="button" data-act="new" title="${esc(t('chats.folder.new'))}" aria-label="${esc(t('chats.folder.new'))}">${I.plus}</button>`) + '</span></div>';
   }
 
@@ -328,6 +328,9 @@
     const n = picked.size || pickedChats.size;
     $('chats-bulk').hidden = !n;
     $('chats-picked').textContent = t('chats.bulk.picked', { n });
+    const arc = $('chats-arc');
+    arc.hidden = !(data.archived > 0);
+    if (!arc.hidden) arc.innerHTML = `${I.archive}<span>${esc(t('chats.archived.row', { n: data.archived }))}</span>`;
     syncCards(savedN);
   }
 
@@ -448,9 +451,37 @@
     lastPicked = null;
     render();
   };
-  const archiveFolders = (keys, on) => {
+  // Whether the app sends the archive's count (the Mac; not Windows yet): then the list has its "Archived (n)" row and
+  // an archiving can be undone.
+  const hasArchive = () => !!data && typeof data.archived === 'number';
+  // Archived: "Archived · Undo" at the panel's foot for 5 s. The app knows what the last archiving changed.
+  let undoTimer = 0;
+  const hideUndo = () => {
+    clearTimeout(undoTimer);
+    $('chats-undo').hidden = true;
+  };
+  const undoLater = () => {
+    clearTimeout(undoTimer);
+    // Not from under the pointer or the keyboard.
+    undoTimer = setTimeout(() => ($('chats-undo').matches(':hover, :focus-within') ? undoLater() : hideUndo()), 5000);
+  };
+  const sendArchive = (msg) => {
+    post(msg);
+    if (!hasArchive()) return;
+    const el = $('chats-undo');
+    el.innerHTML = `<span>${esc(t('chats.undo.done'))}</span><button type="button">${esc(t('chats.undo.btn'))}</button>`;
+    el.hidden = false;
+    undoLater();
+  };
+  $('chats-undo').addEventListener('click', (e) => {
+    if (!e.target.closest('button')) return;
+    hideUndo();
+    post({ type: 'undoArchive' });
+  });
+  $('chats-arc').addEventListener('click', () => window.Cloud?.openArchive?.());
+  const archiveFolders = (keys) => {
     picked.clear();
-    post({ type: 'folders', keys, on });
+    sendArchive({ type: 'folders', keys, on: true });
     render();
   };
   // Delete…: the app asks first; what's deleted leaves the list then, and nothing stays picked.
@@ -492,8 +523,8 @@
     const el = !query && rowEl(reveal.id);
     if (el) el.scrollIntoView({ block: 'nearest', behavior });
   }
-  const archiveChat = (id) => leave([rowEl(id)], () => post({ type: 'archive', id }));
-  const archiveFolder = (key) => leave([folderEl(key)], () => post({ type: 'folders', keys: [key], on: true }));
+  const archiveChat = (id) => leave([rowEl(id)], () => sendArchive({ type: 'archive', id }));
+  const archiveFolder = (key) => leave([folderEl(key)], () => sendArchive({ type: 'folders', keys: [key], on: true }));
 
   function fold(key) {
     const shutting = !folded.has(key);
@@ -584,7 +615,7 @@
       render();
     } else if (choice === 'select') pickChat(item.id);
     else if (choice === 'favorite') star(item.id);
-    else if (choice === 'archive') card ? post({ type: 'archive', id: item.id }) : archiveChat(item.id);
+    else if (choice === 'archive') card ? sendArchive({ type: 'archive', id: item.id }) : archiveChat(item.id);
     else if (choice === 'delete') remove({ type: 'delete', ids: many || [item.id] });
     else if (choice === 'worktree') post({ type: 'newWorktree', cwd: item.cwd });
     else if (choice === 'new' || choice === 'reveal') post({ type: choice === 'new' ? 'newTerminal' : 'reveal', cwd: item.cwd });
@@ -659,7 +690,7 @@
     // A deleted worktree's folder: nothing to open in it.
     const gone = !!(f.wt && f.wt.state && f.wt.state.deleted);
     if (n > 1 && sel) {
-      items.push({ id: 'bulkOn', title: t('chats.menu.bulkOn', { n }) }, { id: 'bulkOff', title: t('chats.menu.bulkOff', { n }) }, { separator: true });
+      items.push({ id: 'bulkOn', title: t('chats.menu.bulkOn', { n }) }, { separator: true });
     }
     items.push({ id: 'new', title: t('chats.menu.new'), enabled: !gone });
     if ('repo' in f) items.push({ id: 'worktree', title: t('chats.menu.newWt'), enabled: !gone && !!f.repo });
@@ -677,9 +708,8 @@
     if (typeof choice === 'string' && choice.startsWith('wt:') && wt) post({ type: 'ship', id: choice.slice(3), top: wt.top });
     else if (choice === 'bulkOn') {
       const keys = [...picked];
-      leave(keys.map(folderEl), () => archiveFolders(keys, true));
-    } else if (choice === 'bulkOff') archiveFolders([...picked], false);
-    else if (choice === 'delete') remove({ type: 'deleteFolders', keys: all });
+      leave(keys.map(folderEl), () => archiveFolders(keys));
+    } else if (choice === 'delete') remove({ type: 'deleteFolders', keys: all });
     else if (choice === 'archive') archiveFolder(key);
     else if (choice === 'select') pick(key);
     else if (choice === 'worktree') post({ type: 'newWorktree', cwd });
@@ -774,12 +804,12 @@
   $('chats-bulk-arc').addEventListener('click', () => {
     if (picked.size) {
       const keys = [...picked];
-      return leave(keys.map(folderEl), () => archiveFolders(keys, true));
+      return leave(keys.map(folderEl), () => archiveFolders(keys));
     }
     const ids = [...pickedChats];
     leave(ids.map(rowEl), () => {
       clearPicked();
-      post({ type: 'archiveMany', ids });
+      sendArchive({ type: 'archiveMany', ids });
     });
   });
   $('chats-bulk-del').addEventListener('click', () => remove(picked.size ? { type: 'deleteFolders', keys: [...picked] } : { type: 'delete', ids: [...pickedChats] }));
@@ -795,7 +825,7 @@
     document.documentElement.classList.toggle('chats-closed', !!on);
     const fb = $('chats-fold');
     // The keyboard was in what folds away (the list, the search, the picked bar; not a live card): it goes to the bar.
-    if (on && ae && ae.closest && ae.closest('#chats-saved, #chats-find-box, #chats-bulk')) (fb.hidden ? $('chats-tag') : fb).focus({ preventScroll: true });
+    if (on && ae && ae.closest && ae.closest('#chats-saved, #chats-arc, #chats-find-box, #chats-bulk')) (fb.hidden ? $('chats-tag') : fb).focus({ preventScroll: true });
     fb.classList.remove('arrive');
     if (on && !was && !quiet && !calm()) {
       void fb.offsetWidth;
