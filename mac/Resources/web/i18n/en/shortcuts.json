@@ -45,6 +45,8 @@
   "fullScreen": "Full screen",
   "keyboardShortcuts": "Keyboard shortcuts",
   "cleanUp": "Clean Up",
+  "waitingChats": "Chats waiting for you",
+  "whileAway": "While you were away",
   "find": "Find",
   "findNext": "Find next",
   "findPrevious": "Find previous",

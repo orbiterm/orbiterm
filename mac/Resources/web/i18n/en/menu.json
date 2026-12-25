@@ -79,6 +79,8 @@
   "whatsNew": "What's New",
   "tips": "Tips",
   "keyboardShortcuts": "Keyboard Shortcuts",
+  "waitingChats": "Chats Waiting for You",
+  "whileAway": "While You Were Away",
   "title.file": "File",
   "quit.win": "Quit",
   "undo": "Undo",
@@ -92,5 +94,6 @@
   "nextPane.win": "Select Next Pane",
   "previousPane.win": "Select Previous Pane",
   "paneLeft.win": "Select Pane on the Left",
-  "paneRight.win": "Select Pane on the Right"
+  "paneRight.win": "Select Pane on the Right",
+  "checkMerges": "Check Merges…"
 }

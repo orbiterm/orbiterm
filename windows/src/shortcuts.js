@@ -26,6 +26,8 @@ const ACTIONS = [
   // VS Code's: Ctrl+N a new file in Source Control's editor, Ctrl+Shift+N a new window (here a terminal).
   { id: 'newTerminal', group: 'chats', combo: 'ctrl+shift+n' },
   { id: 'newFile', group: 'editor', combo: 'ctrl+n' },
+  // File > New Worktree…: the Mac's ⌥⇧⌘N would be newTabNext's here, so it has none until the user sets one.
+  { id: 'newWorktree', group: 'chats', combo: '' },
   // Its keys (its mouse button is the card's other row). Antigravity approves its subagents' steps with Ctrl+K: in a
   // terminal it runs in, the Ring's keys stay its own (pages/terminal.js).
   { id: 'shortcutsWheel', group: 'chats', combo: 'ctrl+k' },
@@ -97,6 +99,9 @@ const ACTIONS = [
   { id: 'keyboardShortcuts', group: 'view', combo: '' },
   // Clean Up (File, below Settings…; the Mac's app menu): no keys of its own, as on the Mac; it is clicked.
   { id: 'cleanUp', group: 'view', combo: '' },
+  // The chats waiting for you and "while you were away" (web/waits.js), also in the your.call panel: no keys of their own.
+  { id: 'waitingChats', group: 'view', combo: '' },
+  { id: 'whileAway', group: 'view', combo: '' },
 ];
 
 // The actions whose keys are the dashboard's only: in a terminal they stay the shell's (Ctrl+B, Ctrl+R).
