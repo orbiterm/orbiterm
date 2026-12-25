@@ -426,6 +426,10 @@ function createChatList({ settings, trashOps, onErased, renamedAt, onNames }) {
       trash.clear();
       changed();
     },
+    /** The saved chats the search looks inside (chatsearch.js), newest first: those in the list, not the archived or deleted ones. */
+    /** The chats of Claude and Codex as saved, newest first, for the recap (recap.js). */
+    saved: () => everything().filter((i) => i.path && ['claude', 'codex'].includes(i.tool || 'claude') && !isArchived(i)).map((i) => ({ id: i.id, tool: i.tool || 'claude', title: i.title || '', cwd: i.cwd, path: i.path, mtime: i.mtime })),
+    searchable: () => everything().filter((i) => i.path && !isArchived(i)).map((i) => ({ id: i.id, tool: i.tool || 'claude', path: i.path })),
     trashed: (id) => trash.get(id) || null,
     trashIds: () => [...trash.keys()],
     erase,

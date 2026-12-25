@@ -180,18 +180,50 @@
     const on = isActive(r);
     const sel = pickedChats.has(r.id);
     const lands = !!arrive && r.id === arrive.id && r.fav === arrive.fav;
-    const cls = ['sl-row', r.status && 'is-live', r.open && !on && 'is-win', on && 'is-front', sel && 'sel', lands && 'arrive'].filter(Boolean).join(' ');
+    const cls = ['sl-row', o.hit && 'hit', r.status && 'is-live', r.open && !on && 'is-win', on && 'is-front', sel && 'sel', lands && 'arrive'].filter(Boolean).join(' ');
     const ai = aiName(r.tool);
     const title = r.title || r.lastPrompt || '';
     const label = [title, aiFull(r.tool), r.status && STW[r.status], AGE_WORDS(r.mtime)].filter(Boolean).join(', ');
-    return `<div class="${cls}" tabindex="0" role="button" data-id="${esc(r.id)}" data-m="${Number.isFinite(r.mtime) ? r.mtime : ''}" title="${esc(r.lastPrompt || title)}" aria-label="${esc(label)}">` +
+    return `<div class="${cls}" tabindex="0" role="button" data-id="${esc(r.id)}" data-m="${Number.isFinite(r.mtime) ? r.mtime : ''}" title="${esc(o.hit ? snipText(o.hit) : r.lastPrompt || title)}" aria-label="${esc(o.hit ? `${label}, ${snipText(o.hit)}` : label)}">` +
       (sel ? I.tick : I.hx(st)) +
-      (r.id === renaming ? `<input class="sl-ren" value="${esc(draft)}" spellcheck="false" maxlength="120" aria-label="${esc(t('chats.rename.aria'))}">` : `<span class="t">${esc(title)}</span>`) +
+      (r.id === renaming ? `<input class="sl-ren" value="${esc(draft)}" spellcheck="false" maxlength="120" aria-label="${esc(t('chats.rename.aria'))}">` : `<span class="t">${esc(title)}${o.hit ? snipHTML(o.hit) : ''}</span>`) +
       (ai ? `<span class="sl-ai">${esc(ai)}</span>` : '') +
       (r.status && STW[r.status] ? `<span class="sl-st s-${st}">${esc(STW[r.status])}</span>` : '') +
       (r.fav ? `<span class="star">${I.starFill}</span>` : `<span class="age">${age(r.mtime)}</span>`) +
       `<span class="hov"><button type="button" class="${r.fav ? 'on' : ''}" data-act="star" title="${esc(t(r.fav ? 'chats.star.remove' : 'chats.star.add.title'))}" aria-label="${esc(t(r.fav ? 'chats.star.remove' : 'chats.star.add'))}">${r.fav ? I.starFill : I.star}</button>` +
       `<button type="button" data-act="archive" title="${esc(t('chats.archive.title'))}" aria-label="${esc(t('chats.archive.aria'))}">${I.archive}</button></span></div>`;
+  }
+
+  // ---------- the chats with the words inside them ----------
+  // The app looks inside the saved conversations while the list's own search (titles, prompts, folders) has answered
+  // already (the Windows app's chatsearch.js; the Mac app has no such search, so nothing asks there). What it finds comes in
+  // batches through __chats.found, under the list's own matches; a chat among those isn't listed twice.
+  const INSIDE_MIN = 3;
+  let inside = { n: 0, q: '', hits: new Map(), busy: false, part: false, more: false };
+  let insideTimer = 0;
+  function lookInside() {
+    const q = query.trim();
+    if (mac || q === inside.q) return;
+    clearTimeout(insideTimer);
+    // What it is looking for now isn't wanted any more.
+    if (inside.q) post({ type: 'searchStop' });
+    const n = inside.n + 1;
+    inside = { n, q, hits: new Map(), busy: q.length >= INSIDE_MIN, part: false, more: false };
+    if (!inside.busy) return;
+    insideTimer = setTimeout(async () => {
+      if ((await post({ type: 'search', q, n })) === true || inside.n !== n) return;
+      inside.busy = false;
+      render();
+    }, 250);
+  }
+  const snipText = (h) => (h.after || h.match ? `${h.before}${h.match}${h.after}` : t('chats.inside.words'));
+  const snipHTML = (h) =>
+    `<small class="sl-snip${h.made || !(h.after || h.match) ? ' made' : ''}">${h.after || h.match ? `${esc(h.before)}${h.match ? `<mark>${esc(h.match)}</mark>` : ''}${esc(h.after)}` : esc(t('chats.inside.words'))}</small>`;
+  function insideHTML(listed) {
+    const rows = inside.hits.size ? data.rows.filter((r) => inside.hits.has(r.id) && !listed.has(r.id)) : [];
+    if (!rows.length) return '';
+    const note = inside.busy ? '…' : inside.more ? t('chats.inside.first', { n: inside.hits.size }) : inside.part ? t('chats.inside.part') : '';
+    return section(esc(t('chats.inside')), rows.length, note ? `<span class="n">${esc(note)}</span>` : '') + rows.map((r) => rowHTML(r, { hit: inside.hits.get(r.id) })).join('');
   }
 
   function termHTML(tm) {
@@ -290,8 +322,10 @@
       shownFolders++;
     }
     const savedN = data.rows.filter((r) => !isHidden(r)).length;
+    if (q) html += insideHTML(new Set(rows.map((r) => r.id)));
     if (!html) {
-      if (q) html = `<div class="sl-none">${esc(t('chats.none', { q: query.trim() }))}</div>`;
+      if (q && inside.busy) html = `<div class="sl-none">${esc(t('chats.inside.busy'))}</div>`;
+      else if (q) html = `<div class="sl-none">${esc(t('chats.none', { q: query.trim() }))}</div>`;
       else if (!shownFolders && !favs.length) {
         html = `<div class="sl-blank"><div class="orb">${I.hex}<i></i></div><h3>${esc(t('chats.blank.title'))}</h3><p>${esc(t('chats.blank.text'))}</p><button type="button" data-act="open">${esc(t('chats.blank.btn'))}</button></div>`;
       }
@@ -729,6 +763,7 @@
   function setQuery(v) {
     query = v;
     $('chats-find-box').classList.toggle('has', !!v);
+    lookInside();
     render();
   }
   function clearSearch() {
@@ -875,6 +910,17 @@
         reveal = { id: gained.id, until: performance.now() + 1000 };
         revealRow(calm() ? 'auto' : 'smooth');
       }
+    },
+    // The chats with the words of search `n` inside them (lookInside), a batch at a time: { n, hits, fresh, done, part, more };
+    // `fresh`: from the start again (streamer mode went on or off).
+    found(r) {
+      if (!r || r.n !== inside.n || !Array.isArray(r.hits)) return;
+      if (r.fresh) inside.hits.clear();
+      for (const h of r.hits) inside.hits.set(h.id, { before: String(h.before || ''), match: String(h.match || ''), after: String(h.after || ''), made: h.made === true });
+      inside.busy = r.done !== true;
+      inside.part = r.part === true;
+      inside.more = r.more === true;
+      render();
     },
     // The focused window's session, and (`altId`) the conversation its AI is in when that's another id.
     active(id, altId) {

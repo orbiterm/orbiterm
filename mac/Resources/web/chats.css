@@ -192,6 +192,12 @@ html.chats-closed #chats .sl-fb.arrive .fb-shut { animation: sl-fb-in .6s cubic-
 .sl-row .hov button.on svg { fill: currentColor; }
 .sl-empty { display: flex; align-items: center; gap: .4em; padding: .35em .5em .35em 1.3em; color: var(--dim2); font-size: .95em; }
 .sl-empty button { color: var(--accent-soft); text-decoration: underline; text-underline-offset: 2px; }
+/* the search's chats with the words inside them (chatsearch.js): their words under the name, the match marked as Friends' search marks it */
+.sl-row.hit { min-height: 3.5em; }
+.sl-row .sl-snip { display: block; overflow: hidden; color: var(--txt3); font-size: .9em; white-space: nowrap; text-overflow: ellipsis; }
+.sl-row .sl-snip mark { padding: 0 1px; margin: 0 -1px; border-radius: 3px; background: rgba(var(--accent-rgb), .28); color: var(--accent-pale); }
+/* streamer mode went on a moment ago: real words go at once, the made-up ones follow */
+html.streamer .sl-row .sl-snip:not(.made) { visibility: hidden; }
 .sl-none { padding: 1.4em .6em; color: var(--txt3); text-align: center; }
 /* No saved chats at all */
 .sl-blank { display: flex; flex-direction: column; align-items: center; gap: .5em; padding: 2.2em 1em 1em; text-align: center; }
