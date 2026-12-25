@@ -84,5 +84,6 @@
   "tip.createNoKeys": "{branch} işini {base} içine pull request olarak gönder",
   "err.sendFailed": "Gönderilemedi.",
   "announce.checksPass": "PR #{number}: kontroller geçti.",
-  "announce.checksFail": "PR #{number}: bir kontrol başarısız oldu."
+  "announce.checksFail": "PR #{number}: bir kontrol başarısız oldu.",
+  "menu.check": "Merge Kontrolü…"
 }

@@ -84,5 +84,6 @@
   "tip.createNoKeys": "Send {branch}'s work as a pull request into {base}",
   "err.sendFailed": "Couldn't send it.",
   "announce.checksPass": "PR #{number}: checks passed.",
-  "announce.checksFail": "PR #{number}: a check failed."
+  "announce.checksFail": "PR #{number}: a check failed.",
+  "menu.check": "Check Merges…"
 }
