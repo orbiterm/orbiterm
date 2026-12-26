@@ -18,6 +18,9 @@ The themes' colours (themes.json) come from these projects, each under the MIT l
 - Emir: an original palette (graphite and bone, after a profiler's timeline) by Emir Çoban, under this repository's
   licence; its font (themes/fonts) is Geist Mono, its regular and semibold cuts cut down to the characters the pages
   use, under the SIL Open Font License 1.1 (fonts/OFL-GeistMono.txt)
+- MATRIX: an original palette (black and saturated green), skull and digits, under this repository's licence; its font
+  (themes/fonts) is JetBrains Mono, under the SIL Open Font License 1.1 (fonts/OFL-JetBrainsMono.txt); its
+  character KERNEL (mascot/kernel.vrm) is made from VRoid's sample model Sakurada Fumiriya, CC0 (mac/tools/kernel-model)
 
 Terminal palettes as collected by iTerm2-Color-Schemes (mbadolato/iTerm2-Color-Schemes),
 Copyright (c) 2011 to Present Mark Badolato.

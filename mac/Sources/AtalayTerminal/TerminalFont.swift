@@ -30,8 +30,9 @@ enum TerminalFont {
         UserDefaults.standard.set(f, forKey: key)
     }
 
+    /// The one picked, else the theme's own (MATRIX has one), else the usual one.
     static func font(_ size: CGFloat) -> NSFont {
-        chosen.flatMap { make($0, size) } ?? ITermLook.current?.fontName.flatMap { NSFont(name: $0, size: size) } ?? Theme.mono(size)
+        chosen.flatMap { make($0, size) } ?? Matrix.font(size) ?? ITermLook.current?.fontName.flatMap { NSFont(name: $0, size: size) } ?? Theme.mono(size)
     }
 
     /// The family's regular face, else its first one (a family with no regular weight); SF Mono is the system's.

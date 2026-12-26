@@ -380,8 +380,13 @@ final class ViktoriaSchemeHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         let url = urlSchemeTask.request.url
         let path = url?.path ?? ""
-        let ok = url?.scheme == "viktoria" && url?.host == "pak" && (path.isEmpty || path == "/")
-        let data = ok ? MascotAsset.bytes() : nil
+        let ok = url?.scheme == "viktoria" && (path.isEmpty || path == "/")
+        // MATRIX's KERNEL: his model is in the app, with the page's other files.
+        var data: Data?
+        if ok, url?.host == "pak" { data = MascotAsset.bytes() }
+        if ok, url?.host == "kernel" {
+            data = try? Data(contentsOf: RadarView.webDirectory().appendingPathComponent("mascot/kernel.vrm"))
+        }
         let headers = ["Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"]
         guard let url, let data, let r = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers
             .merging(["Content-Type": "application/octet-stream", "Content-Length": String(data.count)]) { a, _ in a }) else {
