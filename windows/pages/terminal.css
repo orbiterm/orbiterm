@@ -225,6 +225,18 @@ body.pane-split #env { top: 20px; }
 #acctnote button.quiet:hover { background: transparent; color: var(--txt, #f5ebe0); }
 #acctnote .ac { background: rgb(var(--ah)); }
 @media (max-width: 420px) { #acctnote .msg .more { display: none; } }
+/* "Opened in the vega worktree": the note above, in its quiet colours */
+#wtnote { display: flex; flex: none; align-items: center; gap: 10px; min-height: 34px; padding: 5px 12px; box-sizing: border-box; border-top: 1px solid rgba(var(--accent-rgb, 248, 128, 8), 0.2); border-bottom: 1px solid rgba(var(--accent-rgb, 248, 128, 8), 0.42);
+  background: rgba(var(--accent-rgb, 248, 128, 8), 0.08); color: var(--txt2, var(--dim, #8f7a66)); font: 12px "Segoe UI", sans-serif; }
+#wtnote[hidden] { display: none; }
+#wtnote svg { flex: none; width: 13px; height: 13px; fill: none; stroke: var(--accent-soft, #ffb057); stroke-width: 1.4; stroke-linecap: round; }
+#wtnote .msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#wtnote .msg b { color: var(--hi, #fff8f0); font-weight: 600; }
+#wtnote button { flex: none; height: 24px; padding: 0 9px; border: 1px solid var(--accent, #f88008); border-radius: 6px; background: transparent; color: var(--accent-soft, #ffb057); font: inherit; cursor: pointer; }
+#wtnote button:hover { background: rgba(var(--accent-rgb, 248, 128, 8), 0.14); }
+#wtnote button.quiet { border-color: transparent; color: var(--txt3, var(--dim, #8f7a66)); }
+#wtnote button.quiet:hover { background: transparent; color: var(--txt, #f5ebe0); }
+@media (max-width: 420px) { #wtnote .msg .more { display: none; } }
 
 /* While a pane's strip is dragged the pointer holds a closed hand wherever it is over this page, the strip's buttons included. */
 body.dragging, body.dragging * { cursor: grabbing !important; }

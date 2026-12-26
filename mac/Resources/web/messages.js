@@ -455,8 +455,9 @@ window.Messages = (() => {
         return post({ type: 'openProfile' });
       }
       if (act === 'notes') {
+        const about = peek && peek.about === 'budget' ? 'budget' : undefined;
         hidePeek();
-        return post({ type: 'openNotifications' });
+        return post({ type: 'openNotifications', about });
       }
       if (act === 'comments') {
         hidePeek();
@@ -1477,7 +1478,7 @@ window.Messages = (() => {
         if (Social.dnd()) return;
         // A comment on your profile has its own card (not the developer's "NOTICE").
         if (ev.notification.kind === 'profile_comment') return void commentCard(ev.notification);
-        showPeek({ kind: 'note', title: ev.notification.title, body: ev.notification.body });
+        showPeek({ kind: 'note', title: ev.notification.title, body: ev.notification.body, about: ev.notification.kind });
         return;
       // The comment was deleted (or the notification taken back): its card goes with it.
       case 'notification_gone':

@@ -70,12 +70,12 @@
 .wt-err svg, .wt-note svg, .wt-call svg { flex: none; width: 0.875rem; height: 0.875rem; margin-top: 0.1rem; }
 
 .wt-group { margin-top: 1rem; }
-.wt-seg { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); height: 2rem; padding: 2px; border: 1px solid var(--wt-hair); border-radius: 0.5rem; background: rgba(0, 0, 0, 0.3); }
-.wt-thumb { position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / 4); border: 1px solid rgba(var(--accent-rgb), 0.85); border-radius: 0.375rem;
+.wt-seg { position: relative; display: grid; grid-template-columns: repeat(5, 1fr); height: 2rem; padding: 2px; border: 1px solid var(--wt-hair); border-radius: 0.5rem; background: rgba(0, 0, 0, 0.3); }
+.wt-thumb { position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / 5); border: 1px solid rgba(var(--accent-rgb), 0.85); border-radius: 0.375rem;
   background: linear-gradient(180deg, rgba(var(--accent-rgb), 0.34), rgba(var(--accent-rgb), 0.18));
   box-shadow: 0 0 0.75rem rgba(var(--accent-rgb), 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14);
   transform: translateX(calc(var(--i, 0) * 100%)); transition: transform 0.22s var(--wt-ease); }
-.wt-seg button { position: relative; z-index: 1; border: 0; background: none; color: var(--txt2); font: 500 0.8125rem var(--font-sans); cursor: pointer; border-radius: 0.375rem; }
+.wt-seg button { position: relative; z-index: 1; min-width: 0; padding: 0 2px; border: 0; background: none; color: var(--txt2); font: 500 0.8125rem var(--font-sans); cursor: pointer; border-radius: 0.375rem; }
 .wt-seg button[aria-checked="true"] { color: var(--hi); font-weight: 650; }
 .wt-seg button:not([aria-checked="true"]):hover { color: var(--hi); background: rgba(var(--accent-rgb), 0.07); }
 .wt-seg[aria-disabled="true"] { opacity: 0.55; pointer-events: none; }
@@ -224,3 +224,47 @@ span.mark { display: inline-grid; place-items: center; flex: none; width: 1rem; 
 .wt-lfiles code { padding: 0 0.375rem; border: 1px solid var(--wt-hair); border-radius: 0.25rem; color: var(--txt2) !important; font: 0.6875rem/1.25rem var(--font); }
 .wt-note.warn .wt-lfiles code { border-color: rgba(var(--amber-rgb), 0.45); color: var(--amber) !important; }
 @media (prefers-reduced-motion: reduce) { .wt-veil2, .wt-anchor, .wt-done .ring, .wt-done .ring svg, .mark.run { animation-duration: 0.001ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; } }
+
+/* the name sheet's setup (Windows): the files to copy, a port, a command; a field grows with its command */
+.wt-ticks { display: grid; gap: 0.25rem; max-height: 6.5rem; overflow-y: auto; }
+.wt-ticks code { color: var(--txt); font: 0.92em var(--font); overflow-wrap: anywhere; }
+.wt-portrow { display: flex; align-items: center; gap: 0.75rem; }
+.wt-portrow .wt-box { flex: 1; min-width: 0; }
+.wt-portrow code { font: 0.92em var(--font); }
+.wt-in.wt-port, .wt.ship .wt-in.wt-port { width: 5rem; padding: 0 0.625rem; font: 0.8125rem var(--font); }
+.wt-area.wt-cmd { min-height: 2.25rem; max-height: 7rem; resize: none; overflow-wrap: anywhere; }
+.wt-area[aria-invalid="true"] { border-color: var(--red); box-shadow: 0 0 0 3px rgba(var(--red-rgb), 0.2); }
+.wt-box input:disabled { opacity: 0.42; cursor: default; }
+/* taller than the window (every part of it open): the card scrolls, its buttons stay in view, as the anchored sheet's do */
+.pk > .wt, .wt-alone > .wt { display: flex; }
+.wt-alone > .wt { max-height: calc(100% - 2rem); }
+.pk > .wt { max-height: calc(100% - 34px - 1rem); }
+.pk > .wt > .wt-card, .wt-alone > .wt > .wt-card { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+@supports (animation-timeline: scroll()) {
+  .pk > .wt .wt-act, .wt-alone > .wt .wt-act { position: sticky; z-index: 1; bottom: -1rem; margin-bottom: -1rem; padding: 0.75rem 0 1rem; animation: wt-over linear both; animation-timeline: scroll(nearest); }
+}
+/* their backing only while there is more below them: a card that doesn't scroll has no timeline, so none */
+@keyframes wt-over { 0%, 96% { background: linear-gradient(180deg, rgba(var(--bg-rgb), 0), rgb(var(--bg-rgb)) 0.75rem); } 100% { background: none; } }
+
+/* ===== Check Merges (worktree-check.js): the order as a list of the other sheets' kind, a row's reasons under its name ===== */
+.wt-order { gap: 0; margin-top: 0; padding: 0 0.75rem; }
+.wt-order li { display: block; padding: 0.5rem 0; }
+.wt-order li + li { border-top: 1px solid var(--wt-hair); }
+.wt-order li::before { display: none; }
+.wt-order .wt-note { margin-top: 0.25rem; }
+.wt-order .wt-note > span:last-child, .wt-order .wt-note > svg + span { min-width: 0; overflow-wrap: anywhere; }
+.wt-order .wt-note .mark { margin-top: 0.05rem; }
+.wt-order .wt-note svg { margin: 0.1rem 1px 0; }
+.wt-order .wt-note .mark svg { width: 0.625rem; height: 0.625rem; margin: 0; }
+.wt-order .mark.ok svg { color: var(--accent-soft); }
+.wt-order .mark.bad svg { color: var(--red); }
+.wt-orow { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; font-size: 0.8125rem; }
+.wt-orow b { overflow: hidden; color: var(--hi); font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.wt-orow .n { flex: none; color: var(--accent-soft); font: 0.75rem var(--font); }
+.wt-orow .wt-stat { flex: none; }
+.wt-orow .wt-link { flex: none; font-size: 0.75rem; }
+.wt-cmdrow { display: flex; align-items: flex-start; gap: 0.5rem; }
+.wt-cmdrow .wt-area { flex: 1; min-width: 0; }
+.wt-cmdrow .wt-btn { flex: none; height: 2.25rem; }
+.wt-out { max-height: 12rem; margin: 0.375rem 0 0; padding: 0.5rem 0.625rem; overflow: auto; border: 1px solid var(--wt-hair); border-radius: 0.375rem; background: rgba(0, 0, 0, 0.3); color: var(--txt2); font: 0.6875rem/1.45 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.wt-out:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 1px; }

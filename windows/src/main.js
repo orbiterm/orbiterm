@@ -104,7 +104,7 @@ if (guard) {
   if (debugging || !ptyOwn) guard.lock();
 }
 
-const { createEngine, renamedAt } = require('./engine');
+const { createEngine, renamedAt, costOf, seekTime, withoutImages, redact, codexCall, codexCommand, codexExit, codexOk, codexChanges } = require('./engine');
 const { createGit } = require('./git');
 const { createCloud } = require('./cloud');
 const { createTokenLedger } = require('./tokenledger');
@@ -120,11 +120,16 @@ const { createFiles, linkTarget, fileFromURL } = require('./files');
 const { createSavers } = require('./savers');
 const { createChatList } = require('./chatlist');
 const { createLimits } = require('./limits');
+const { createPace } = require('./limitpace');
+const { createBudget } = require('./budget');
+const { createChatSearch } = require('./chatsearch');
 const { createClaudeAccounts, ROOT: ACCOUNTS_ROOT } = require('./claudeaccounts');
 const { createAcctWindow } = require('./acctwin');
 const { createCodexHooks } = require('./codexhooks');
 const { createCursorHooks } = require('./cursorhooks');
 const { createMcp } = require('./mcp');
+const { createWaits } = require('./waits');
+const { createRecap } = require('./recap');
 const { createNotesStore } = require('./notesstore');
 const { createAttachments } = require('./attachments');
 const { createFeedbackFiles } = require('./feedbackfiles');
@@ -153,6 +158,8 @@ const { createEnvNative } = require('./envnative');
 const envSync = require('./envsync');
 const { createGitShip } = require('./gitship');
 const { createWorktreeShip, menuLabel } = require('./worktreeship');
+const { createWorktreeNew, AIS: WORKTREE_AIS } = require('./worktreenew');
+const { createMergeCheck } = require('./mergecheck');
 const vendor = require('./vendor');
 
 let autoUpdater = null;
@@ -314,7 +321,11 @@ const savers = createSavers({
 const keptWins = new Set();
 const terminals = createTerminals({
   extraPath: savers.binDir,
-  onData: (id, data) => send(chats.get(id)?.page, 'term:data', data),
+  envFor: (cwd) => worktreeNew.envFor(cwd),
+  onData: (id, data) => {
+    waits.touched(id);
+    send(chats.get(id)?.page, 'term:data', data);
+  },
   onExit(id) {
     const c = chats.get(id);
     if (c) {
@@ -441,7 +452,10 @@ const discord = createDiscord({ settings, xp: () => cloud.json().xp, onChange: (
 let memTrees = new Map();
 // The folders the AI chats ran in, newest first (what the shared env offers as places to add a project: envsync.js).
 let historyFolders = [];
+// When the 5-hour and weekly limits fill at the pace of recent use (limitpace.js), told by the engine's own readings.
+const pace = createPace({ file: PROBE ? null : path.join(path.dirname(limits.file), 'limits-pace.json') });
 const engine = createEngine({
+  pace,
   // Where Claude Code keeps its sessions (sessions/<pid>.json) and transcripts: CLAUDE_CONFIG_DIR when it's set, as for
   // Claude itself and the other parts here (limits, accounts, savers); else no chat of such a PC was ever seen live.
   claudeDir: process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'),
@@ -498,6 +512,8 @@ const engine = createEngine({
     mascot.updateSessions(engine.live());
     // The local MCP server's sessions (the Mac's McpHub.update).
     mcp.update(engine.live());
+    recap.sessions(engine.live());
+    waits.refresh();
   },
   onEvents(json) {
     toDash(`events(${json})`);
@@ -542,6 +558,27 @@ const chatlist = createChatList({
     engine.namesChanged();
     pushChats(true);
     pushChatInfos();
+  },
+});
+
+// The list's search inside the conversations (chatsearch.js): on a worker, masked, and made up in streamer mode.
+const chatSearch = createChatSearch({
+  items: () => chatlist.searchable(),
+  mask: (s) => require('./mcpshared').redactMore(s),
+  madeUp: (s) => (streamer.on ? streamer.fake('reply', s) : null),
+  send: (r) => run(dashView, `window.__chats && __chats.found && __chats.found(${JSON.stringify(r)})`),
+});
+
+// The spend budgets and their quiet notices (budget.js, Settings › Chats): the corner's own card for a notice. A click on it
+// opens the dashboard on its panels, spend.ledger's among them, not the notifications (openNotifications' `about`).
+const budget = createBudget({
+  settings, pace,
+  spent: () => engine.spent(),
+  hideNames: () => streamer.on,
+  push: (state) => run(dashView, `window.Budget && Budget.update(${JSON.stringify(state)})`),
+  notify({ title, body }) {
+    const at = Date.now();
+    toNotices(`event(${JSON.stringify({ type: 'notification', notification: { id: `budget-${at}`, kind: 'budget', title, body, at, read: true } })})`);
   },
 });
 
@@ -814,6 +851,11 @@ function showCleanup() {
   showDashboard();
   toDash('openCleanup()');
 }
+// The chats waiting for you, or what happened while you were away (web/waits.js).
+function showWaits(which) {
+  showDashboard();
+  toDash(`openWaits(${JSON.stringify(which)})`);
+}
 
 // ---------- Viktoria, the roaming mascot (mascot.js, the Mac's Mascot.swift) ----------
 // Her own switch is on at once in a staging build and in a run from the sources, off in a release until the user turns it
@@ -1016,6 +1058,19 @@ const mcp = createMcp({
   notesAccess: () => notesAI.access(),
 });
 
+// ---------- the chats waiting for you, and "while you were away" (web/waits.js) ----------
+const waits = createWaits({
+  engine, terminals, ipcMain, streamer, codexDir: codexHooks.dir,
+  page: (id) => pageOf(chats.get(id)?.page),
+  held: (id) => !!chats.get(id)?.hold,
+  typed: (id) => cleanup.typed(id),
+  push: (json) => toDash(`waits(${json})`),
+});
+const recap = createRecap({
+  engine, streamer, push: (json) => toDash(`recap(${json})`), saved: () => chatlist.saved(), hides: (id) => chatlist.hides(id),
+  tools: { costOf, seekTime, trim: withoutImages, redact, codexCall, codexCommand, codexExit, codexOk, codexChanges },
+});
+
 // ---------- a worktree's next step: Create PR, Merge, Delete (gitship.js, worktreeship.js; the Mac's WorktreeShip) ----------
 // A terminal window in a linked worktree shows a chip and a split button in its header (pages/terminal.js); the chats
 // list's worktree folders show its state and have the same items; the sheets open in the overlay (web/worktree-ship.js).
@@ -1039,8 +1094,108 @@ const worktreeShip = createWorktreeShip({
     showSheet: (kind, top, windowId) => showShip(kind, top, windowId),
     showChanges: (top) => showSourceControl(top),
     ask: (sid, text) => mcp.askFromApp(sid, text),
+    check: (top, windowId) => mergeCheck.open(top, windowId),
+    release: (top) => mergeCheck.release(top),
     keyLabel: () => shortcuts.label(shortcuts.combo('createPR')),
   },
+});
+
+// New Worktree (web/worktree.js's sheet, the Mac's) and Check Merges (web/worktree-check.js).
+const worktreeNew = createWorktreeNew({ git: require('./gitship'), settings, streamer });
+const mergeCheck = createMergeCheck({
+  git: require('./gitship'), settings, streamer,
+  env: (top) => ({ ...childEnvironment(savers.binDir), ...worktreeNew.envFor(top) }),
+  hooks: {
+    known: (top) => worktreeShip.status(top),
+    showSheet: (main, windowId) => showShip('check', main, windowId),
+    merge: (top, windowId) => {
+      const pr = (worktreeShip.status(top) || {}).pr;
+      return worktreeShip.handle(pr && pr.state === 'OPEN' && !pr.draft ? 'prmerge' : 'merge', top, windowId);
+    },
+  },
+});
+// A job on a repo under way (a push, a merge, a delete, a worktree being made): the overlay stays, a quit waits.
+const worktreeBusy = () => worktreeShip.running() || worktreeNew.running();
+
+/** The name sheet's requests (web/api.js; the Mac's Overlay.swift). Undefined: not one of them. */
+async function handleWorktree(body) {
+  const dir = String(body.path || '');
+  switch (body.type) {
+    // Whether a folder can have a worktree: the picker's button and the slots' menus ask.
+    case 'gitInfo': {
+      const { noWorktree, ...r } = await overlay.handle(body);
+      return r;
+    }
+    case 'getSlots':
+    case 'saveSlots': {
+      const r = await overlay.handle(body);
+      if (r && r.slots) await Promise.all(r.slots.map(async (s) => s && !s.missing && (s.git = (await overlay.handle({ type: 'gitInfo', path: s.dir })).repo)));
+      return r;
+    }
+    case 'worktreeInfo':
+      return worktreeNew.describe(body.dir);
+    case 'worktreeCreate': {
+      const o = body.opts && typeof body.opts === 'object' ? body.opts : {};
+      const r = await worktreeNew.create(body.dir, body.name, { ai: body.ai, copy: Array.isArray(o.copy) ? o.copy : null, port: o.port ?? null, command: o.command },
+        (name, n) => run(over, `window.Worktree && Worktree.step(${JSON.stringify(name)}, ${Number(n) || 0})`));
+      return r;
+    }
+    // It is there: the AI starts in it, and the user's setup command in a tab of its own beside it, to be seen.
+    case 'worktreeOpen': {
+      hideOverlay();
+      if (!worktreeNew.knows(dir)) return false;
+      const ai = WORKTREE_AIS.includes(body.ai) ? body.ai : 'claude';
+      const old = chats.get(body.replacing);
+      const acct = ai === 'claude' && typeof body.account === 'string' && accounts.account(body.account) ? body.account : null;
+      // Another account than the one the sheet started on is a pick (the picker's chip has it so); a moved chat's own isn't.
+      if (acct && acct !== (old ? old.account || accounts.defaultAccount().id : accounts.forNewTerminal(dir).id)) accounts.picked(acct, dir);
+      const id = openChatWindow({ cwd: dir, claudeArgs: { claude: [], codex: ['codex'], agy: ['agy'], cursor: ['cursor-agent'], terminal: null }[ai], title: path.basename(dir), account: acct || undefined });
+      const setup = worktreeNew.takeSetup(dir);
+      if (setup) {
+        const f = chats.get(id).frame;
+        openChatWindow({ cwd: setup.top, claudeArgs: null, command: setup.command, title: tr('worktree.setup.tab', { name: setup.branch }), into: { frame: f, how: 'tab' } });
+        focusPane(f, id);
+      }
+      // Opened from a chat: that one runs on, and its strip says where the new one is (term:wtNote).
+      if (old && old.page) {
+        old.wtNote = (gitShip.info(dir) || {}).branch || path.basename(dir);
+        sendWtNote(old);
+      }
+      return true;
+    }
+    case 'revealFolder':
+      if (!worktreeNew.knows(dir)) return false;
+      hideOverlay();
+      shell.openPath(dir);
+      return true;
+    default:
+      return undefined;
+  }
+}
+
+// File > Open in a Worktree…: the AI of the terminal in front starts again in a worktree of its own, and the chat there
+// runs on (the Mac's moveToWorktree). A terminal without one: the plain name sheet for its repo.
+function moveToWorktree() {
+  const f = focusedChat();
+  if (!f) return;
+  const s = engine.live().filter((x) => x.tab === f[0] && x.status !== 'ended').sort((a, b) => (a.ai ? 1 : 0) - (b.ai ? 1 : 0))[0];
+  const ai = s && (s.ai ? { Codex: 'codex', Antigravity: 'agy', Cursor: 'cursor' }[s.name] : 'claude');
+  const wi = ai && gitShip.info(s.cwd);
+  if (!wi) return void showOverlay(`Overlay.newWorktree(${JSON.stringify(f[1].wtTop || f[1].cwd)})`);
+  const folder = streamer.on ? streamer.project(wi.top) : path.basename(wi.top);
+  const opts = { ai, moving: { replacing: f[0], sid: s.sessionId, tool: s.ai ? s.name : 'Claude', folder }, account: ai === 'claude' ? f[1].account || accounts.defaultAccount().id : undefined };
+  showOverlay(`Overlay.newWorktree(${JSON.stringify(s.cwd)}, ${JSON.stringify(opts)})`);
+}
+// "Opened in the … worktree" on the chat it was opened from (made up in streamer mode).
+function sendWtNote(c) {
+  if (c.wtNote && c.page) send(c.page, 'term:wtNote', streamer.on ? streamer.fake('branch', c.wtNote) : c.wtNote);
+}
+// The strip's buttons (pages/terminal.js): Close this chat asks as End does; Dismiss only hides it.
+ipcMain.on('term:wtNote', (e, action) => {
+  const found = chatOf(e);
+  if (!found) return;
+  if (action === 'close') endAsked(found[0]);
+  else found[1].wtNote = null;
 });
 
 // The linked worktree a terminal window is in: its AI's folder, else the one it opened in (null: none). The Mac's hud.wtTop.
@@ -1202,6 +1357,10 @@ function shipMenuState() {
     const it = its.find((x) => x.id === id);
     out[mid] = { label: it ? menuLabel(it) : title, enabled: !!(it && it.enabled) };
   }
+  // The repo's own two: any terminal in a repo has them.
+  const inRepo = !!(c && gitShip.info(c.wtTop || c.cwd));
+  out.shipCheck = { label: tr('menu.checkMerges'), enabled: inRepo };
+  out.wtMove = { label: tr('menu.moveToWorktree'), enabled: inRepo };
   return out;
 }
 
@@ -1654,6 +1813,7 @@ function createDashboard() {
     dashView.webContents.setZoomFactor(themes.uiScale());
     pushSide(true);
   });
+  waits.watch(dashView.webContents);
   // Shown once the dashboard's page is there (no empty window first), or a few seconds on whatever happens.
   let shown = false;
   const show = () => {
@@ -1709,7 +1869,10 @@ function createDashboard() {
   win.on('closed', () => {
     // A window's views don't go with it: their pages close here.
     for (const v of views) if (!v.webContents.isDestroyed()) v.webContents.close();
-    if (dash === win) dash = dashView = null;
+    if (dash === win) {
+      dash = dashView = null;
+      waits.show(false);
+    }
     chatsJSON = '';
     winOpenJSON = '';
     stepAside(false);
@@ -1794,16 +1957,16 @@ function shipFolders(snap) {
     const wi = f && f.cwd ? gitShip.info(f.cwd) : null;
     const top = wi && wi.linked ? wi.top : f && f.cwd && worktreeShip.isDeleted(f.cwd) ? f.cwd : null;
     if (!top) {
-      folders[key] = f;
+      folders[key] = { ...f, repo: !!wi };
       continue;
     }
     tops.add(top);
     const deleted = worktreeShip.isDeleted(top);
     const st = worktreeShip.status(top);
-    const items = worktreeShip.items(st, deleted || worktreeShip.isBusy(top)).filter((x) => ['create', 'merge', 'delete', 'prmerge', 'openpr'].includes(x.id));
+    const items = worktreeShip.items(st, deleted || worktreeShip.isBusy(top)).filter((x) => ['create', 'merge', 'check', 'delete', 'prmerge', 'openpr'].includes(x.id));
     // Its right-click menu is a native one too: a dimmed item's reason goes in its title (menuLabel).
     const main = wi && wi.main ? keyOf.get(norm(wi.main)) : undefined;
-    folders[key] = { ...f, wt: { top, branch: (wi && wi.branch) || '', main: main && main !== key ? main : undefined, state: worktreeShip.listState(top), items: items.map((x) => ({ id: x.id, title: menuLabel(x), enabled: x.enabled })) } };
+    folders[key] = { ...f, repo: !!wi, wt: { top, branch: (wi && wi.branch) || '', main: main && main !== key ? main : undefined, state: worktreeShip.listState(top), items: items.map((x) => ({ id: x.id, title: menuLabel(x), enabled: x.enabled })) } };
   }
   worktreeShip.watchList([...tops].filter((t) => !worktreeShip.isDeleted(t)));
   return { ...snap, folders };
@@ -1871,6 +2034,12 @@ function handleChats(msg) {
       if (d) openChatWindow({ cwd: d, claudeArgs: null, title: path.basename(d) });
       return true;
     }
+    // "New Worktree…" of a chat, a terminal or a folder of the list: the name sheet, alone.
+    case 'newWorktree': {
+      const d = dir();
+      if (d) showOverlay(`Overlay.newWorktree(${JSON.stringify(d)})`);
+      return true;
+    }
     case 'reveal': {
       const d = dir();
       if (d) shell.openPath(d);
@@ -1916,10 +2085,15 @@ function handleChats(msg) {
       return deleteChats(chatlist.chatsInFolders((Array.isArray(msg.keys) ? msg.keys : []).map(String)));
     case 'menu':
       return popupMenu(msg.items, msg.at, dashView);
+    // The search inside the conversations: its answers come through __chats.found.
+    case 'search':
+      return chatSearch.start(msg.q, msg.n);
+    case 'searchStop':
+      return chatSearch.stop();
     // A worktree folder's Create Pull Request…, Merge…, Delete Worktree…, Open PR: the sheet stands alone in the middle (no
     // window to drop from), as the Mac's list opens it. Only a linked worktree's own folder.
     case 'ship':
-      if (!['create', 'merge', 'delete', 'prmerge', 'openpr'].includes(msg.id) || !worktreeShip.knows(String(msg.top || ''))) return false;
+      if (!['create', 'merge', 'check', 'delete', 'prmerge', 'openpr'].includes(msg.id) || !worktreeShip.knows(String(msg.top || ''))) return false;
       return worktreeShip.handle(msg.id, String(msg.top), null);
     // The saved chats folded or unfolded from the page itself (its tag, its fold bar, ⌘F opening them): kept.
     case 'closed':
@@ -2159,7 +2333,9 @@ function newFile() {
 // The spaceship's banner and its 🚀 state (attack.js) too: only the dashboard's Attack sends them (the panels' copy only
 // draws), so a chat page can't put up a DANGER banner or a Fire back of its own.
 const DASHBOARD_RADAR = new Set(['cleanupOpen', 'cleanupView', 'cleanupList', 'cleanupRun', 'cleanupRetry', 'cleanupHalt', 'cleanupDismiss',
-  'cleanupLog', 'cleanupPrefs', 'openActivityMonitor', 'attackSeen', 'attack', 'attackBtn']);
+  'cleanupLog', 'cleanupPrefs', 'openActivityMonitor', 'attackSeen', 'attack', 'attackBtn',
+  // Answering a chat's prompt, and what the chats did (web/waits.js).
+  'waitsShow', 'waitsAnswer', 'recapGet', 'recapSeen']);
 
 // A spaceship attack (attack.js) while no window of the app has the keys: Windows can't tell the dashboard beside another
 // app's windows from one under them with the focus alone, so the window list (deskhelper.js, front to back) is read:
@@ -2208,6 +2384,14 @@ function handleRadar(msg) {
   switch (msg.type) {
     case 'attackSeen':
       return dashExposed();
+    case 'waitsShow':
+      return waits.show(msg.on === true);
+    case 'waitsAnswer':
+      return waits.answer({ sid: msg.sid, token: msg.token, choice: msg.choice });
+    case 'recapGet':
+      return recap.get(typeof msg.span === 'string' ? msg.span : '');
+    case 'recapSeen':
+      return recap.seenOffer();
     case 'ready':
       reloading = false;
       clearTimeout(reloadingTimer);
@@ -2224,6 +2408,8 @@ function handleRadar(msg) {
       pushDiscord();
       pushHostSessions();
       mcp.push();
+      waits.show(false);
+      recap.pushOffer();
       // The socket stays open through a reload, so the `hello` it sent at connect is replayed: the modules that load their
       // data on it (attack, community, notes, social) refresh.
       {
@@ -2359,6 +2545,8 @@ function handleRadar(msg) {
         envSync.streamerChanged();
         pushChats(true);
         pushChatInfos();
+        for (const c of chats.values()) sendWtNote(c);
+        chatSearch.again();
       }
       return true;
     // Two chats began (or stopped) writing the same file (files.heat): the corner's notice, as a chat that needs you.
@@ -2777,7 +2965,7 @@ const WINDOW_OPACITY = 0.9;
 // The Windows build (10.0.26100 is 26100): the terminals' ConPTY is the system's (host.cs, node-pty), and xterm.js needs to
 // know which it is (pages/terminal.js's windowsPty), as VS Code tells it.
 const WIN_BUILD = process.platform === 'win32' ? Number(os.release().split('.')[2]) || 0 : 0;
-function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!claudeArgs, sessionId, title, show = true, into = null, account }) {
+function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, command, claude = !!claudeArgs, sessionId, title, show = true, into = null, account }) {
   // `account` not given (a new window, tab or split, the chats list, a shortcut, a chat opened again): the Claude account last
   // picked in that repo or folder, else the one picked last anywhere (accounts.newTerminalAccount). A restored terminal passes
   // its own (null: the default one). Another AI's chat (Codex, Antigravity, Cursor) has no Claude account.
@@ -2788,7 +2976,7 @@ function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!
   const wc = view.webContents;
   bootFor(wc, { termFont: termFontSize(), termFamily: termFont.chosen(), keys: shortcuts.forTerminal(), winBuild: WIN_BUILD });
   // `account`: the id of the Claude account it runs under (null: the default one), for a terminal's env and for the chip.
-  const c = { page: view, frame: null, sessionId, cwd, claude, claudeArgs, title: title || path.basename(cwd || os.homedir()), startedAt: Date.now(), account };
+  const c = { page: view, frame: null, sessionId, cwd, claude, claudeArgs, command, title: title || path.basename(cwd || os.homedir()), startedAt: Date.now(), account };
   // Its window's: the tabs and panes of a window show, hide and stay on top together.
   Object.defineProperties(c, {
     win: { get: () => (c.frame ? c.frame.win : null) },
@@ -4262,8 +4450,11 @@ ipcMain.on('term:ready', (e, { cols, rows }) => {
   // reloaded) attaches to it.
   if (terminals.has(id)) terminals.attach(id, cols, rows);
   else {
+    // A worktree's setup command runs once, whatever loads the page again.
+    const command = c.command;
+    c.command = null;
     terminals
-      .spawn({ id, cwd: c.cwd, claudeArgs: c.claudeArgs, cols, rows, title: c.title, account: spawnAccount(c) })
+      .spawn({ id, cwd: c.cwd, claudeArgs: c.claudeArgs, command, cols, rows, title: c.title, account: spawnAccount(c) })
       .catch((err) => send(c.page, 'term:data', `\r\n\x1b[31m${err.message}\x1b[0m\r\n`));
   }
   sendInfo(id, c);
@@ -4272,6 +4463,7 @@ ipcMain.on('term:ready', (e, { cols, rows }) => {
     c.frame.stateKey = '';
     layoutFrame(c.frame);
   }
+  sendWtNote(c);
   // A worktree's chip and button, drawn again after a reload too.
   c.wtTop = null;
   shipWins.delete(e.sender.id);
@@ -4284,6 +4476,7 @@ ipcMain.on('term:input', (e, data) => {
     // at it: a window losing focus, or closed, would take the chats list's "active window" back from the one in front.
     if (data !== '\x1b[I' && data !== '\x1b[O') {
       touchTerminal(found[0]);
+      waits.touched(found[0]);
       // A key or paste: Clean Up counts a chat's idle time from it too.
       cleanup.typed(found[0]);
     }
@@ -4682,7 +4875,7 @@ let shipAnchor = null;
 // the one `at` is on (a point on the screen).
 function showOverlay(js, bounds, at) {
   // A worktree sheet at work keeps the overlay where it is: the Ring or the picker would move it off its window.
-  if (worktreeShip.running() && over && !over.isDestroyed() && over.isVisible()) {
+  if (worktreeBusy() && over && !over.isDestroyed() && over.isVisible()) {
     shell.beep();
     return false;
   }
@@ -4722,11 +4915,11 @@ function showOverlay(js, bounds, at) {
 function hideOverlay(refocus = false) {
   if (!over || over.isDestroyed() || !over.isVisible()) return;
   // A worktree sheet at work (Ctrl+W, a click elsewhere) stays until its job is done: only its own sheet starts one.
-  if (worktreeShip.running()) return;
+  if (worktreeBusy()) return;
   const hadKeys = over.isFocused();
   over.hide();
   // A worktree sheet that isn't at work closes with it (its own close says "done" again, which finds the overlay hidden).
-  if (overReady) run(over, 'window.Shortcuts && Shortcuts.close(true); document.querySelector("#picker .l-close")?.click(); window.Worktree && Worktree.isShipOpen && Worktree.isShipOpen() && !Worktree.isBusy() && Worktree.shipClose()');
+  if (overReady) run(over, 'window.Shortcuts && Shortcuts.close(true); window.Worktree && Worktree.close(); document.querySelector("#picker .l-close")?.click(); window.Worktree && Worktree.isShipOpen && Worktree.isShipOpen() && !Worktree.isBusy() && Worktree.shipClose()');
   worktreeShip.clearSession();
   const a = shipAnchor;
   shipAnchor = null;
@@ -4763,6 +4956,7 @@ function showShip(kind, top, windowId) {
  * must name a linked worktree's own folder: a sheet can't point git anywhere else.
  */
 async function handleShip(body) {
+  if (body.type.startsWith('shipCheck') || (body.type === 'shipInfo' && body.kind === 'check')) return mergeCheck.handle(body);
   const top = typeof body.top === 'string' ? body.top : '';
   const str = (v) => (typeof v === 'string' ? v : '');
   const refuse = { kind: 'nothing', title: tr('dialog.notWorktree') };
@@ -5359,7 +5553,8 @@ function handleMessages(win, body) {
       return true;
     case 'openNotifications':
       showDashboard();
-      toDash('openView("notifications")');
+      // A budget's notice: the panels, where the spend is.
+      toDash(`openView("${body.about === 'budget' ? 'dash' : 'notifications'}")`);
       return true;
     case 'openDanger':
       showDashboard();
@@ -5824,6 +6019,11 @@ ipcMain.handle('atl:post', async (e, name, body) => {
         return mascot.handle(body);
       // The spend panel's history tabs (web/app.js), from the engine's ledger (ledger.js).
       case 'spend':
+        // The budgets (budget.js): the dashboard's page only, as it sets them.
+        if (budget.handles(body.type)) {
+          if (e.sender !== pageOf(dashView)) throw new Error('not this page');
+          return budget.handle(body);
+        }
         if (body.type !== 'history') throw new Error('unknown request');
         return engine.spendHistory(body.range);
       case 'git':
@@ -5909,6 +6109,10 @@ ipcMain.handle('atl:post', async (e, name, body) => {
           if (e.sender !== pageOf(over)) throw new Error('not this page');
           return await handleShip(body);
         }
+        if (e.sender === pageOf(over)) {
+          const r = await handleWorktree(body);
+          if (r !== undefined) return r;
+        }
         return await overlay.handle(body);
       case 'cloud':
         if (body.type === 'update') return updates.now(), true;
@@ -5939,6 +6143,8 @@ ipcMain.handle('atl:post', async (e, name, body) => {
         }
         return await cloud.handle(body);
       case 'chats':
+        // The words of a conversation go to the dashboard's page only.
+        if ((body.type === 'search' || body.type === 'searchStop') && e.sender !== pageOf(dashView)) throw new Error('not this page');
         return await handleChats(body);
       case 'archive':
         return handleArchive(body);
@@ -6188,6 +6394,8 @@ function buildMenu() {
         // Mac's ⌘N and ⇧⌘N.
         { label: tr('menu.newFile'), accelerator: shortcuts.accel('newFile'), click: () => newFile() },
         { label: tr('menu.newTerminal'), accelerator: shortcuts.accel('newTerminal'), click: () => showOverlay('Overlay.newTerminal()') },
+        // The picker on a new worktree (the Mac's Chat menu; its ⌥⇧⌘N is New Tab Next to Current Tab here, so no key).
+        { label: tr('menu.newWorktree'), accelerator: shortcuts.accel('newWorktree'), click: () => showOverlay('Overlay.newTerminal({ worktree: true })') },
         // The Mac's File items for tabs and splits (iTerm2's): a shell in the folder of the pane in front; with no
         // terminal window in front, the folder picker.
         { label: tr('menu.newTab'), accelerator: shortcuts.accel('newTab'), click: () => newTab(false) },
@@ -6209,7 +6417,10 @@ function buildMenu() {
         // Their labels are the window in front's (shipMenuState: "Merge into develop…", a dimmed one's reason).
         { id: 'shipCreate', label: ship.shipCreate.label, accelerator: shortcuts.accel('createPR'), enabled: false, click: () => shipMenu('create') },
         { id: 'shipMerge', label: ship.shipMerge.label, enabled: false, click: () => shipMenu('merge') },
+        // Every worktree of that terminal's repo, before any is merged (mergecheck.js).
+        { id: 'shipCheck', label: ship.shipCheck.label, enabled: false, click: () => { const f = focusedChat(); if (f) mergeCheck.open(f[1].wtTop || f[1].cwd, f[0]); } },
         { id: 'shipDelete', label: ship.shipDelete.label, enabled: false, click: () => shipMenu('delete') },
+        { id: 'wtMove', label: ship.wtMove.label, enabled: false, click: () => moveToWorktree() },
         { type: 'separator' },
         // Ctrl+W (the Mac's ⌘W, which hides again since the Mac's d7e69be): the tab or pane with the keys closes, or with
         // only one the window in front, and a terminal's only hides: what runs in it (Claude, Codex, Antigravity, a shell)
@@ -6257,6 +6468,8 @@ function buildMenu() {
             toggleChats();
           },
         },
+        { label: tr('menu.waitingChats'), accelerator: shortcuts.accel('waitingChats'), click: () => showWaits('waits') },
+        { label: tr('menu.whileAway'), accelerator: shortcuts.accel('whileAway'), click: () => showWaits('recap') },
         // Viktoria, the anime companion who walks around the screen (her switch is also in Settings > Appearance).
         {
           id: 'viktoria', label: mascotAsset.isReady() ? tr('menu.showViktoria') : tr('menu.getViktoria'), type: 'checkbox', checked: mascot.enabled(),
@@ -6482,6 +6695,7 @@ app.whenReady().then(() => {
   accounts.checkPicked();
   ensureStatusLine();
   engine.start();
+  if (!PROBE) budget.start();
   // What was on stays on: the pipe opens again and the tray shows it (the Mac's McpHub.start).
   if (!PROBE) mcp.start();
   cloud.start();
@@ -6501,6 +6715,7 @@ app.whenReady().then(() => {
   setInterval(() => {
     toDash(`idle(${powerMonitor.getSystemIdleTime().toFixed(1)})`);
     mascot.updateIdle(powerMonitor.getSystemIdleTime());
+    recap.tick(powerMonitor.getSystemIdleTime(), [dash, ...[...chats.values()].map((c) => c.win)].some((w) => w && !w.isDestroyed() && w.isVisible() && !w.isMinimized()));
     noteToolsAtWork();
     pushTerminals();
     // A chat window opened or ended between the engine's states: the list says "in a window" or stops saying it.
@@ -6536,6 +6751,11 @@ app.whenReady().then(() => {
   powerMonitor.on('unlock-screen', () => mascot.setAsleep('lock', false));
   powerMonitor.on('suspend', () => mascot.setAsleep('suspend', true));
   powerMonitor.on('resume', () => mascot.setAsleep('suspend', false));
+  // Locked or asleep is away too, for the recap.
+  powerMonitor.on('lock-screen', () => recap.setLocked('lock', true));
+  powerMonitor.on('unlock-screen', () => recap.setLocked('lock', false));
+  powerMonitor.on('suspend', () => recap.setLocked('sleep', true));
+  powerMonitor.on('resume', () => recap.setLocked('sleep', false));
   // A display plugged in, unplugged or changed: she moves to one that is there and learns its edges.
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, () => mascot.onDisplaysChanged());
   // Power save comes on by itself on a low battery (power.js), and goes off again on the adapter.
@@ -6573,13 +6793,13 @@ app.on('before-quit', (e) => {
   }
   // A worktree's push, merge or delete under way finishes first (3 minutes at most): no half-done job (spec 12). A second
   // quit meanwhile does nothing more; the quit goes on by itself once it's done. The Mac's ShipJobs wait.
-  if (worktreeShip.running() && !shipWaited) {
+  if (worktreeBusy() && !shipWaited) {
     e.preventDefault();
     if (shipWaiting) return;
     shipWaiting = true;
     const until = Date.now() + 180_000;
     const wait = setInterval(() => {
-      if (worktreeShip.running() && Date.now() < until) return;
+      if (worktreeBusy() && Date.now() < until) return;
       clearInterval(wait);
       shipWaiting = false;
       shipWaited = true;
@@ -6650,7 +6870,7 @@ function leaveAndQuit() {
 // chats go on, as at any quit (its program is outside the app's folder).
 async function quitForUpdate() {
   const until = Date.now() + 180_000;
-  while (worktreeShip.running() && Date.now() < until) await new Promise((r) => setTimeout(r, 250));
+  while (worktreeBusy() && Date.now() < until) await new Promise((r) => setTimeout(r, 250));
   const wc = !PROBE && pageOf(dashView);
   if (wc) await flushPages(wc);
   // The sessions stay through an update whatever Settings says: the app comes straight back to them.
@@ -6666,10 +6886,14 @@ function leave(update = false) {
   quitting = true;
   // A clean up under way: what runs finishes, nothing more starts (its log says so).
   cleanup.quitting();
+  // The merge check's test runs end with the app.
+  mergeCheck.stop();
   mascot.stop();
   mcp.stop();
   const ended = !update && endsAll() ? terminals.endAll() : terminals.detachAll();
   engine.stop();
+  budget.stop();
+  chatSearch.close();
   runaways.stop();
   cloud.stop();
   return ended;

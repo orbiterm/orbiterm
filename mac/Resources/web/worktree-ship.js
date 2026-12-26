@@ -4,7 +4,8 @@
 // asking window's header (anchored: the overlay panel sits on that window) or stand alone in the middle (from the chats list or
 // the Chat menu). The native side reads git and does the work (Overlay.swift ship* messages, WorktreeShip.swift); this file is the
 // pages only: what they say, the keys, the steps and the moment it worked. Nothing is done until a sheet's own button is pressed.
-//   Worktree.ship({ kind: 'create' | 'merge' | 'prmerge' | 'delete', top, anchored })   Worktree.shipStep(name)
+// The merge check (kind 'check', worktree-check.js) is drawn in the same box; its `top` is the repo's main folder.
+//   Worktree.ship({ kind: 'create' | 'merge' | 'prmerge' | 'delete' | 'check', top, anchored })   Worktree.shipStep(name)
 (() => {
   const h = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const note = (msg) => typeof toast === 'function' && toast(msg);
@@ -343,8 +344,12 @@
     return s;
   }
 
+  // What worktree-check.js draws its page with.
+  const kit = { I, mark, nm, disp, fl, T, andList, head, cancelBtn, render: (f) => render(f), live: () => sh, reload: () => switchTo('check').then(() => !!sh && sh.kind === 'check' && sh.phase === 'form') };
+
   // ---------- the sheet ----------
   function sheet() {
+    if (sh.kind === 'check') return WorktreeCheck.html(sh, kit);
     if (sh.phase === 'load') return head(I.pull, h(t('ship.oneMoment')), '') + '<div class="wt-act"></div>';
     return { create: createSheet, merge: mergeSheet, prmerge: prMergeSheet, delete: deleteSheet }[sh.view || sh.kind]();
   }
@@ -394,6 +399,7 @@
     }));
     const delbr = box.querySelector('#wt-delbr');
     if (delbr) delbr.onchange = () => { sh.delbr = delbr.checked; render(); };
+    if (sh.kind === 'check') WorktreeCheck.wire(sh, kit);
     const card = box.querySelector('.wt-card');
     if (card) card.onscroll = () => { sh.scroll = card.scrollTop; };
     box.onclick = () => { if (sh.menu) { sh.menu = false; render(); } };
@@ -525,12 +531,13 @@
     const d = await call(API.shipInfo(keep.top, kind));
     if (sh !== keep) return;
     if (!d || d.error) { close(); return note((d && d.error) || t('ship.err.readFailed')); }
-    Object.assign(keep, { kind, view: null, d, phase: 'form', fail: null, result: null, conflicts: null, ask: null, delbr: false, menu: false, title: null, body: null, message: null, into: null, k: 0 });
+    Object.assign(keep, { kind, view: null, d, phase: 'form', fail: null, result: null, conflicts: null, ask: null, chk: null, delbr: false, menu: false, title: null, body: null, message: null, into: null, k: 0 });
     render('first');
   }
 
   function act2(a) {
     if (!sh || busy()) return;
+    if (sh.kind === 'check' && a !== 'close') return void (sh.phase === 'form' && WorktreeCheck.act(a, sh, kit));
     const d = sh.d;
     if (a === 'close') close();
     else if (a === 'go') {
@@ -630,6 +637,8 @@
       if (sh.phase === 'load' || busy()) { e.preventDefault(); return; }
       // A button of the sheet presses itself; ↩ elsewhere does the sheet's main thing.
       if (a && a.tagName === 'BUTTON' && !a.classList.contains('go')) return;
+      // The test command is one line: ↩ runs it.
+      if (a && a.id === 'wt-tcmd') { e.preventDefault(); return act2('crun'); }
       if (a && a.tagName === 'TEXTAREA' && !(e.metaKey || e.ctrlKey)) return;
       if (a && a.type === 'checkbox') { e.preventDefault(); return; }
       e.preventDefault();

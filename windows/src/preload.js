@@ -46,6 +46,8 @@ contextBridge.exposeInMainWorld('__platform', process.platform);
 // This app shares notes (notessync.js): social.js shows the shared notes' invites, as on the Mac (the corner notice, the bell,
 // the notes board). Every page with the full set of handlers, as the notices and chat panels have their own social.js.
 if (full) contextBridge.exposeInMainWorld('__notesSharing', true);
+// This app answers the dashboard's list of waiting chats and its recap (waits.js, recap.js): web/waits.js shows them only then.
+if (boot.dashboard) contextBridge.exposeInMainWorld('__waits', true);
 // This app shares env files (envsync.js): social.js shows the shared env's invites, as on the Mac (the corner notice, the bell).
 if (full) contextBridge.exposeInMainWorld('__envSharing', true);
 // The shared env's engine (envsync.js) for the pages that draw it (the hub, the share sheet, the env view): its state as JSON, its

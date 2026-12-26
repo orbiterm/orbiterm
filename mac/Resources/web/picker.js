@@ -28,8 +28,7 @@
 
   // What the native side says of a folder (gitInfo: { repo, worktree, branch }), by path, for the bottom bar and the
   // ⎇ New worktree… button. Asked 80 ms after the selection stops moving. Where the app doesn't answer, or answers with
-  // `noWorktree` (the Windows one: it reads the branch and who works there, but makes no worktrees yet), the button never
-  // shows. The Mac never sends `noWorktree`.
+  // `noWorktree` (an app that reads the branch but makes no worktrees), the button never shows.
   const gitCache = new Map();
   let gitTimer = 0;
   function gitOf(p) {

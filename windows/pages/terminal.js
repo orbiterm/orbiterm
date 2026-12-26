@@ -652,6 +652,16 @@
     }
     atl.send('term:screen', { rid, text: rows.map((r) => r.replace(/\s+$/, '')).join('\n').slice(-60000) });
   });
+  // Before an approval is answered from the dashboard (the app's waits.js): the rows on screen now, no scrollback, once
+  // everything sent here before has been drawn.
+  atl.on('term:rows', (rid) => {
+    term.write('', () => {
+      const b = term.buffer.active;
+      const rows = [];
+      for (let y = b.baseY; y < b.baseY + term.rows; y++) rows.push(b.getLine(y)?.translateToString(true) ?? '');
+      atl.send('term:rows', { rid, rows });
+    });
+  });
   // Tokens as the Mac's strip writes them: 950, 9.5k, 95k, 1.2M.
   const fmtTok = (n) => {
     n = Math.max(0, Math.trunc(Number(n) || 0));
@@ -930,6 +940,19 @@
   const announce = document.getElementById('announce');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const sv = (body) => `<svg viewBox="0 0 16 16" aria-hidden="true">${body}</svg>`;
+  // The new one started in a worktree (File > Open in a Worktree…): this chat runs on until it is closed here.
+  const wtNote = document.getElementById('wtnote');
+  atl.on('term:wtNote', (name) => {
+    const said = tr('chat.nudge.opened', { name });
+    wtNote.innerHTML = `${WT_ICON.branch}<span class="msg"><b>${esc(said)}</b> <span class="more">${esc(tr('chat.nudge.stillRunning'))}</span></span><button type="button" data-act="close" title="${esc(tr('chat.nudge.helpClose'))}">${esc(tr('chat.nudge.closeChat'))}</button><button type="button" class="quiet" data-act="dismiss" title="${esc(tr('chat.nudge.helpDismiss'))}">${esc(tr('chat.nudge.dismiss'))}</button>`;
+    wtNote.hidden = false;
+    announce.textContent = said;
+    wtNote.querySelectorAll('button').forEach((b) => (b.onclick = () => {
+      if (b.dataset.act === 'dismiss') wtNote.hidden = true;
+      term.focus();
+      atl.send('term:wtNote', b.dataset.act);
+    }));
+  });
   const WT_ICON = {
     branch: sv('<circle cx="4.5" cy="3" r="1.6"/><circle cx="4.5" cy="13" r="1.6"/><circle cx="11.5" cy="5" r="1.6"/><path d="M4.5 4.6v6.8M11.5 6.6c0 3.2-7 2.4-7 4.8"/>'),
     pull: sv('<circle cx="4" cy="3.4" r="1.6"/><circle cx="4" cy="12.6" r="1.6"/><circle cx="12" cy="12.6" r="1.6"/><path d="M4 5v6M12 11V6.4a2 2 0 0 0-2-2H7.2M8.8 2.8 7.2 4.4 8.8 6"/>'),

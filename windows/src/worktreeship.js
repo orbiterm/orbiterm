@@ -12,7 +12,7 @@
 // "Ask … to fix" goes to ({ name, sid, kind }); title(top, windowId) the chat's own title; endSessions(top) ends them,
 // leaving their windows (true when all stopped); deleted(top, branch, sha, kept) after a delete; changed(top) the
 // status changed (windows, list, menu); step(name) a sheet's progress; showSheet(kind, top, windowId); showChanges(top);
-// ask(sid, text) the MCP's safe way of typing a prompt ({ ok, text }); keyLabel() the Create PR shortcut as written.
+// check(top, windowId) the merge check's sheet for its repo; release(top) stops its test run there, before a delete; ask(sid, text) the MCP's safe way of typing a prompt ({ ok, text }); keyLabel() the Create PR shortcut as written.
 
 const fs = require('fs');
 const { t } = require('./i18n');
@@ -199,6 +199,7 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
       return [
         { id: 'create', title: t('wtship.menu.create'), key, enabled: false },
         { id: 'merge', title: t('wtship.menu.merge', { base: 'develop' }), enabled: false },
+        { id: 'check', title: t('wtship.menu.check'), enabled: false },
         { id: 'delete', title: t('wtship.menu.delete'), enabled: false },
         { id: 'changes', title: t('wtship.menu.changes'), enabled: false, after: true },
         { id: 'reveal', title: t('wtship.menu.reveal.win'), enabled: false },
@@ -214,6 +215,7 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
         tip: !s.remote && ph === 'work' ? t('gitship.err.noRemote') : null });
     }
     out.push({ id: 'merge', title: t('wtship.menu.merge', { base: fakeBranch(s.base) }), enabled: ph === 'work' || ph === 'pr' });
+    out.push({ id: 'check', title: t('wtship.menu.check'), enabled: !s.gone });
     out.push({ id: 'delete', title: t('wtship.menu.delete'), enabled: true });
     out.push({ id: 'changes', title: t('wtship.menu.changes'), enabled: !s.gone && ph !== 'nothing', after: true });
     out.push({ id: 'reveal', title: t('wtship.menu.reveal.win'), enabled: !s.gone });
@@ -311,6 +313,9 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
         session = { kind: id, top, windowId, title: hooks.title(top, windowId) || '' };
         hooks.showSheet(id, top, windowId);
         return true;
+      // Every worktree of the repo at once, before any is merged (mergecheck.js).
+      case 'check':
+        return hooks.check(top, windowId);
       case 'openpr':
         if (s && s.pr && s.remote) open(s.pr.url, s.remote.host);
         return true;
@@ -508,6 +513,7 @@ function createWorktreeShip({ git, settings, streamer, openExternal, openPath, h
       // Before any chat ends: what the worktree holds is looked at again, so nothing ends for a delete that won't happen.
       const stop = await git.deleteCheck(top, { deleteBranch, force, expect: sha, known });
       if (stop) return stop;
+      if (hooks.release) await hooks.release(top);
       if (live.length) {
         hooks.step('end');
         if (!(await hooks.endSessions(top))) return { kind: 'end', title: t('wtship.err.end.title', { name: live[0].name }), text: t('wtship.err.end.text') };

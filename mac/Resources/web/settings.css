@@ -93,6 +93,12 @@ a.st-ln { text-decoration: none; }
 .mn-settings .acct-del { height: 2rem; padding: 0 14px; border-radius: 7px; font: 500 0.8125rem/1 var(--font-sans); }
 .mn-settings .acct-btn { height: 2.4rem; gap: 9px; font-size: 0.875rem; }
 
+/* an amount in dollars (budget.js), framed as the buttons are */
+.mn-settings .st-amt { display: flex; flex: none; align-items: center; gap: 6px; width: 7rem; height: 2rem; padding: 0 10px; border: 1px solid rgba(var(--accent-rgb), 0.45); border-radius: 7px; color: var(--txt3); font: 500 0.8125rem/1 var(--font); cursor: text; }
+.mn-settings .st-amt:focus-within { border-color: var(--accent); }
+.mn-settings .st-amt input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; color: var(--hi); font: inherit; text-align: right; }
+.mn-settings .st-amt input::placeholder { color: var(--dim); opacity: 1; }
+
 /* segmented choices (the app's text size and font) */
 .mn-settings .lb-seg { border-color: rgba(var(--accent-rgb), 0.45); border-radius: 8px; }
 .mn-settings .lb-seg button { height: 2rem; min-width: 3.4rem; padding: 0 12px; font-size: 0.8125rem; letter-spacing: 0.02em; }

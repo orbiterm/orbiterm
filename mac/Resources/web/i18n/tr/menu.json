@@ -79,6 +79,8 @@
   "whatsNew": "Yenilikler",
   "tips": "İpuçları",
   "keyboardShortcuts": "Klavye Kısayolları",
+  "waitingChats": "Seni Bekleyen Sohbetler",
+  "whileAway": "Sen Yokken",
   "title.file": "Dosya",
   "quit.win": "Çık",
   "quitEndAll": "Çık ve Tüm Oturumları Bitir",
@@ -93,5 +95,6 @@
   "nextPane.win": "Sonraki Bölmeyi Seç",
   "previousPane.win": "Önceki Bölmeyi Seç",
   "paneLeft.win": "Soldaki Bölmeyi Seç",
-  "paneRight.win": "Sağdaki Bölmeyi Seç"
+  "paneRight.win": "Sağdaki Bölmeyi Seç",
+  "checkMerges": "Merge Kontrolü…"
 }

@@ -84,6 +84,7 @@ function createChatList({ settings, trashOps, onErased, renamedAt, onNames }) {
   }
   // Chats whose files are being deleted right now: out of the trash already, not back in the list.
   const erasing = new Set();
+  const erased = new Set(); // those of this run
   // When each name was typed (ms), to weigh it against the AI's own rename. Names typed before this was kept have none.
   const titlesAt = new Map(Object.entries(saved.titlesAt && typeof saved.titlesAt === 'object' ? saved.titlesAt : {}).filter(([id, v]) => Number.isFinite(v) && titles.has(id)));
   // The last /rename value the engine saw in each Claude chat, kept across launches, so a new one can be told from one already
@@ -227,6 +228,7 @@ function createChatList({ settings, trashOps, onErased, renamedAt, onNames }) {
         if (!trash.has(c.id)) trash.set(c.id, c);
         continue;
       }
+      erased.add(c.id);
       favorites.delete(c.id);
       archived.delete(c.id);
       restored.delete(c.id);
@@ -425,6 +427,16 @@ function createChatList({ settings, trashOps, onErased, renamedAt, onNames }) {
       if (!trash.size) return;
       trash.clear();
       changed();
+    },
+    /** The saved chats the search looks inside (chatsearch.js), newest first: those in the list, not the archived or deleted ones. */
+    searchable: () => everything().filter((i) => i.path && !isArchived(i)).map((i) => ({ id: i.id, tool: i.tool || 'claude', path: i.path })),
+    /** The chats of Claude and Codex as saved, newest first, for the recap (recap.js). */
+    saved: () => everything().filter((i) => i.path && ['claude', 'codex'].includes(i.tool || 'claude') && !isArchived(i)).map((i) => ({ id: i.id, tool: i.tool || 'claude', title: titles.get(i.id) || i.title || '', cwd: i.cwd, path: i.path, mtime: i.mtime })),
+    /** Whether the user deleted or archived this chat: the recap leaves it out. */
+    hides(id) {
+      if (!id) return false;
+      const item = items.find((i) => i.id === id);
+      return trash.has(id) || erasing.has(id) || erased.has(id) || (item ? isArchived(item) : archived.has(id));
     },
     trashed: (id) => trash.get(id) || null,
     trashIds: () => [...trash.keys()],

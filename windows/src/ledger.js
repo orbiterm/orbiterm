@@ -306,6 +306,21 @@ function createLedger({ file, costOf, shortModel, parseISO, withoutImages, seekT
       if (day && Object.keys(day).length) provisional[key(dayStart)] = day;
     },
 
+    /** What today and this week (from Monday) came to, for the budgets (budget.js): { day: { key, cost }, week: { key, cost },
+     *  reading }, the days before today from the ledger, today's live. The keys are the day's and the week's first day. */
+    spent(day0, today) {
+      const day = new Date(day0), monday = unitStart('week', day);
+      const sum = (projects) => {
+        let c = 0;
+        for (const models of Object.values(projects || {})) for (const a of Object.values(models || {})) c += +(a && a.c) || 0;
+        return c;
+      };
+      const now = sum(today);
+      let week = now;
+      for (let d = monday; d < day; d = dayAfter(d)) week += sum(book.days[keyOf(d)] || provisional[keyOf(d)]);
+      return { day: { key: keyOf(day), cost: now }, week: { key: keyOf(monday), cost: week }, reading };
+    },
+
     /**
      * The spend panel's history (web/app.js), as the Mac's summary(range:) has it: the last 7 or 30 days, 12 weeks or 12
      * months up to today (today's figures live, `today`), by project: a project is a git repo (a chat in one of its

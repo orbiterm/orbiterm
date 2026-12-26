@@ -23,6 +23,7 @@ const fresh = () => {
 window.Overlay = {
   shortcuts(x, y, how) {
     if (!fresh()) return;
+    window.Worktree?.close();
     window.Shortcuts.show(x, y, how);
   },
   // opts.worktree (Chat → New Worktree…, ⌥⇧⌘N): the picker's main button is the worktree sheet's.

@@ -348,13 +348,8 @@ function resultMeta(tr) {
   return out;
 }
 
-// A Codex tool call as a pending tool: its shell command, the files it patches, or what it looks up on the web.
-function codexCall(name, p, at) {
-  if (/patch/.test(name)) return { n: 'Edit', c: 'edit', l: i18n.t('engine.pending.patch'), t: at };
-  if (/web_search/.test(name)) {
-    const a = (p && p.action) || {};
-    return { n: 'WebSearch', c: 'web', l: clip(a.query || a.url || i18n.t('engine.pending.webSearch'), 120), t: at };
-  }
+// The shell command of a Codex call, whole; '' when it has none.
+function codexCommand(p) {
   const input = typeof p.input === 'string' ? p.input : typeof p.arguments === 'string' ? p.arguments : '';
   // `tools.exec_command({"cmd":"…"})`, or the older shell call's {"command":["bash","-lc","…"]}.
   let command = '';
@@ -373,17 +368,31 @@ function codexCall(name, p, at) {
       else if (typeof j.command === 'string') command = j.command;
     } catch {}
   }
-  return { n: 'Bash', c: 'bash', l: clip(command || name, 120), t: at };
+  return command;
+}
+
+// A Codex tool call as a pending tool: its shell command, the files it patches, or what it looks up on the web.
+function codexCall(name, p, at) {
+  if (/patch/.test(name)) return { n: 'Edit', c: 'edit', l: i18n.t('engine.pending.patch'), t: at };
+  if (/web_search/.test(name)) {
+    const a = (p && p.action) || {};
+    return { n: 'WebSearch', c: 'web', l: clip(a.query || a.url || i18n.t('engine.pending.webSearch'), 120), t: at };
+  }
+  return { n: 'Bash', c: 'bash', l: clip(codexCommand(p) || name, 120), t: at };
 }
 
 // Whether a Codex call went well: its shell's output says "Exit code: N" or "exit_code":N (0: it did); a patch's or
 // another's says nothing of the kind and counts as done. Newer Codex gives the output as parts of text.
 function codexOk(output) {
+  return !codexExit(output);
+}
+// That code, or null when it says none (a command still running too).
+function codexExit(output) {
   const s = typeof output === 'string' ? output
     : Array.isArray(output) ? output.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join('\n')
     : output && typeof output === 'object' ? JSON.stringify(output) : '';
   const m = /exit[ _]code"?:?\s*(-?\d+)/i.exec(s.slice(0, 400));
-  return !m || Number(m[1]) === 0;
+  return m ? Number(m[1]) : null;
 }
 
 // What a Codex call changes: the files its patches add, change, move or delete ("*** Update File: C:\…", relative ones
@@ -1791,6 +1800,7 @@ class RadarEngine {
     this.accounts = opts.accounts || null;
     // Put the status line script back when an older app that shares its folder swapped it (cheap: one file compare).
     this.ensureScript = typeof opts.ensureScript === 'function' ? opts.ensureScript : null;
+    this.pace = opts.pace || null; // limitpace.js
     // Spend by day and project past today (the spend panel's history), kept by the app (ledger.js).
     this.ledger = createLedger({
       file: opts.ledgerFile || path.join(process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local'), 'atalay-terminal', 'ledger.json'),
@@ -5404,6 +5414,8 @@ class RadarEngine {
       ...(this.agyUsage ? agyPools(this.agyUsage, this.agyModel) : []).map((p) => ['Antigravity', p]),
       ['Cursor', this.cursorUsage && { ...this.cursorUsage, id: 'cursor', name: 'cursor' }]];
     out.limitsByAI = pools.filter(([, v]) => v && (v.accounts || now - (Number(v.at) || 0) < 7 * 24 * 3_600_000)).map(([tool, v]) => ({ ...v, tool }));
+    // Each window's readings, for when it fills at this pace (limitpace.js puts `fillsAt` on the ones it can tell).
+    if (this.pace) this.pace.observe(out.limitsByAI);
     return out;
   }
 
@@ -5522,6 +5534,8 @@ function createEngine(opts = {}) {
     dismiss: (sessionId, pid) => e.dismiss(sessionId, pid),
     transcriptItems: (sessionId, limit) => e.transcriptItems(sessionId, limit),
     spendHistory: (range) => e.spendHistory(range),
+    // Today's and this week's spend for the budgets (budget.js); null until today's transcripts are read.
+    spent: () => (e.booted ? e.ledger.spent(e.day0, e.G.byProject) : null),
     // The local MCP server's read_session (mcp.js): a Claude chat's transcript (found as the Mac's LastReply finds it),
     // and the record the engine matched to another AI's session, Codex's log or Antigravity's transcript (the Mac's
     // RadarEngine.logPath(ofOther:)).
@@ -5531,4 +5545,5 @@ function createEngine(opts = {}) {
 }
 
 // redact and clip go to the local MCP server too: mcpshared.js's redactMore masks on top of redact, as Support.swift's does.
-module.exports = { createEngine, redact, clip, renamedAt, codexLog, isChatEntry, liveHint };
+// The recap (recap.js) reads the same records with the engine's own prices and readers of Codex's calls.
+module.exports = { createEngine, redact, clip, renamedAt, codexLog, isChatEntry, liveHint, costOf, seekTime, withoutImages, codexCall, codexCommand, codexExit, codexOk, codexChanges };

@@ -79,6 +79,8 @@ in `src/main.js` and pushes to them with `window.__radar.*`, `window.__messages.
 | `src/git.js` | Source Control's requests: the repos, diffs, history, commit, push | Git.swift |
 | `src/gitship.js` | a linked worktree's git side: what a folder is (from its `.git` file), the worktree's status (branch, base, counts, upstream), its pull request through GitHub CLI when it's there and signed in, the sheets' data, and Create PR (commit, push, then gh or the host's form in the browser), Merge (locally, or the PR on GitHub) and Delete (the folder to the Recycle Bin, git's record, the branch) | GitShip.swift, Worktrees.swift |
 | `src/worktreeship.js` | a worktree's next step: its status kept while a window of it or the chats list shows, the header button's face and ▾ menu, the sheets' data (web/worktree-ship.js in the overlay) and what they do, nothing done without a sheet's own button; chats a delete ends keep their windows, ended | WorktreeShip.swift, WorktreeChip.swift |
+| `src/worktreenew.js`, `src/worktreeports.js`, `src/worktreeprefs.js` | New Worktree…: a branch and a folder beside the repo, the files git doesn't keep copied in, a port of its own (`PORT`) and a setup command run once in its own tab, both only when asked for; what was chosen kept for the repo in the app's settings | Worktrees.swift (the port and the command: none) |
+| `src/mergecheck.js`, `src/worktreetests.js` | Check Merges…: which of a repo's worktrees conflict with their base or with each other, in which files, and an order to merge them in (`git merge-tree`, no folder or branch touched); the user's test command in each, only when asked for | none |
 | `src/cloud.js` | the API: hacker name, heartbeat (XP, the AI tools at work for their badges), friends and messages, the Roadmap, the account (signing out and deleting it keep the token here), the live socket, notifications | Cloud, Social, ClientKey |
 | `src/unseal.js` | the messages sealed end to end before it was retired: with the keys this PC still has (the vault file, sealed by Windows), it hands the server each old message's own key, read only | Unseal |
 | `src/files.js` | Source Control's editor's files: a text file Ctrl-clicked in a terminal opens there (the path worked out from the shell's folder, a path Claude wrapped joined again), read and written only once opened; anything else in its app, a program only shown in its folder | FileEditor.swift, ChatTerminal |
@@ -90,10 +92,14 @@ in `src/main.js` and pushes to them with `window.__radar.*`, `window.__messages.
 | `src/cleanup.js` | Clean Up: the PC's memory (the map's line, the view's picture), the idle chats and heavy programs of the app's terminals and what closed ones left running, ticked on the page and ended only after its summary; the cards' `mem`; its log, `%LOCALAPPDATA%\Orbiterm\Logs\cleanup.log`. No worktrees yet | Cleanup.swift, MemoryWatch.swift |
 | `src/savers.js` | the token savers, rtk and caveman, on for Claude Code, Codex and Antigravity (`scripts/fetch-rtk.js` gets rtk for the build) | TokenSavers |
 | `src/limits.js` | Claude's 5-hour and weekly limits for the top bar: a script of the app's as Claude Code's status line, a status line of the user's own run through it | Limits |
+| `src/budget.js`, `src/limitpace.js` | the daily and weekly spend budgets and their notices, and when a limit runs out at the pace of late (Settings › Chats) | none |
 | `src/cursorhooks.js`, `src/cursorhooks.cs` | Cursor's CLI (cursor-agent): a small program of the app's (compiled at first use, as the session host is) on its hooks in `%USERPROFILE%\.cursor\hooks.json`, beside the user's own, that keeps each conversation's events in `%LOCALAPPDATA%\atalay-terminal\cursor-events` for the engine and the token ledger; only the usual profile installs it | Engine/CursorHooks.swift |
 | `src/cursorusage.js` | Cursor's monthly usage limit for the top bar, asked of Cursor's server with the CLI's own token from `%APPDATA%\Cursor\auth.json` (read for the request, never kept) | Engine/CursorUsage.swift |
 | `src/overlay.js` | the Ring's and the folder picker's folders (overlay.html) | Overlay.swift |
 | `src/chatlist.js`, `../mac/Resources/web/chats.*` | the chats list: a panel of the dashboard's page (shared with the Mac): the live chats' cards on top, every saved chat by project under them, each folder with the app's terminals in it, folders opened from the list, favourites, the archive (Settings lists it) | Sidebar.swift |
+| `src/chatsearch.js` | the chats list's search inside the conversations: prompts and replies, read by a worker when asked, secrets masked, no index kept | none |
+| `src/waits.js`, `src/promptscreen.js`, `src/sessionrecords.js` | the chats waiting for you in one list (web/waits.js), with what each asks; Allow and Deny only for a Claude Code shell command whose prompt on the screen is read line by line and is still the one that was shown | none |
+| `src/recap.js` | "while you were away": what each chat did meanwhile, from its own records | none |
 | `src/notewindow.js` | a note out of the dashboard in a window of its own (web/note.html): above the dashboard, or pinned above every app; its place and pin kept, the notes left out at the last quit reopened; the dashboard's page stays the notes' one writer | NoteWindow.swift |
 | `src/notesstore.js` | the notes on this PC, encrypted (AES-256-GCM, the key sealed by Windows): a file for each note, a shared note's Yjs document beside it (`<id>.ydoc`), the files the notes hold (`files\<sha256>`), a copy of the folder before the notes become v4 (`Notes backups`) | NotesStore.swift, Attachments.swift (the files folder) |
 | `src/notessync.js` | the shared notes' side of the notes bridges: a note's socket ticket (the page opens the socket), its document file, the secrets check before a share, the file messages | NotesStore.swift (NotesSync) |
@@ -147,9 +153,9 @@ chats run in the app, through node-pty, and end with it.
   Ctrl+B (⌘B) opens and closes the chats list in the dashboard window only: in a terminal it stays the shell's (and
   Claude's, which runs a command in the background with it).
 - No iTerm2: a chat started in another terminal shows on the dashboard and can be opened as a copy.
-- No New Worktree… or Open in a Worktree… yet: a worktree made by `claude -w` or `git worktree add` gets the header's
-  Create PR / Merge / Delete worktree button and the chats list's items all the same. The worktree items are in the File
-  menu (there's no Chat menu), and Delete sends the folder to the Recycle Bin.
+- New Worktree…, Open in a Worktree… and the worktree items are in the File menu (there's no Chat menu), New Worktree… with no keys
+  until Settings › Shortcuts gives it some, and Delete sends the folder to the Recycle Bin. A chat isn't told by itself that
+  another AI works in its folder.
 - Updates come from the releases repo's `windows` release (above), not from the API's offer, which is the Mac app's.
 - No What's New after an update (`web/whatsnew.js` leaves Windows out).
 - The folder picker's favourites are a fixed list (home, Desktop, Documents, Downloads…), not Explorer's Quick Access.
