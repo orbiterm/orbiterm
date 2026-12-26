@@ -13,7 +13,7 @@
 #git .fe-banner button { padding: 3px 9px; border: 1px solid var(--border); border-radius: 5px; background: none; color: var(--fg); font: 12px var(--ui); cursor: pointer; }
 #git .fe-banner button:hover { border-color: var(--focus); }
 
-#git .fe-preview { overflow-y: auto; outline: none; user-select: text; -webkit-user-select: text; }
+#git .fe-preview { contain: paint; overflow-y: auto; outline: none; user-select: text; -webkit-user-select: text; }
 #git .fe-md { max-width: 880px; margin: 0 auto; padding: 18px 26px 40vh; color: var(--code-fg, var(--fg)); font: 14px/1.6 var(--ui); word-wrap: break-word; }
 #git .fe-md > :first-child { margin-top: 0; }
 #git .fe-md h1, #git .fe-md h2, #git .fe-md h3, #git .fe-md h4, #git .fe-md h5, #git .fe-md h6 { margin: 1.3em 0 0.6em; color: var(--hi, var(--fg)); font-weight: 600; line-height: 1.25; }

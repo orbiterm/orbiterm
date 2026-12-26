@@ -502,13 +502,15 @@ final class LinkModel: ObservableObject {
     }
 
     private func finish(_ root: String) {
-        var mine = Set<String>()
+        var mine = Set<String>(), theirs = Set<String>()
         var kept: [String] = []
         for p in previews {
-            for n in p.different where keepMine.contains(Self.key(p.path, n)) { mine.insert(Self.key(p.path, n)); kept.append(n) }
+            for n in p.different {
+                if keepMine.contains(Self.key(p.path, n)) { mine.insert(Self.key(p.path, n)); kept.append(n) } else { theirs.insert(Self.key(p.path, n)) }
+            }
             kept += p.mine
         }
-        sync.link(share.id, root: root, initial: EnvInitial(auto: false, link: true, mine: mine, danger: danger))
+        sync.link(share.id, root: root, initial: EnvInitial(auto: false, link: true, mine: mine, theirs: theirs, danger: danger))
         let ok = previews.filter { $0.noFolder == nil }
         let done = Outcome(root: root, updated: ok.filter { !$0.creates }.map(\.path), created: ok.filter(\.creates).map(\.path), kept: kept.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } })
         outcome = done

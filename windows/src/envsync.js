@@ -240,12 +240,14 @@ async function gitRead(dir, args) {
   let guards = [];
   try {
     guards = await git.readGuards(dir);
-  } catch {}
+  } catch {
+    return null;
+  }
   return new Promise((resolve) => {
     let p;
     try {
-      p = spawn(git.gitExecutable(), ['-C', dir, '-c', 'core.fsmonitor=false', ...guards, ...args], {
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
+      p = spawn(git.gitExecutable(), ['-C', dir, '-c', 'core.fsmonitor=false', ...git.READ_ARGS, ...guards, ...args], {
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...git.READ_ENV },
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
       });
@@ -970,7 +972,7 @@ function createEnvSync() {
   const emptyState = () => ({ cursor: 0, seen: 0, notHere: [], links: [] });
 
   /** Ties a root to a share and starts syncing it. A share's first state on this computer comes from one pull from 0.
-   *  `initial`: { auto, link, mine: [keys], danger: [keys] } (keys are `path\u0001name`). */
+   *  `initial`: { auto, link, mine: [keys], theirs: [keys], danger: [keys] } (keys are `path\u0001name`). */
   function link(id, root, initial, announce = false) {
     root = envFiles.real(String(root));
     const linked = linkedRoots();
@@ -995,6 +997,8 @@ function createEnvSync() {
       // A first link of a root (the files may be created, names only here stay here); false for one name's "Theirs".
       link: i.link !== false,
       mine: new Set(i.mine && typeof i.mine[Symbol.iterator] === 'function' ? i.mine : []),
+      // The names whose two values the window showed, and the server's was picked: only these are written over.
+      theirs: new Set(i.theirs && typeof i.theirs[Symbol.iterator] === 'function' ? i.theirs : []),
       danger: new Set(i.danger && typeof i.danger[Symbol.iterator] === 'function' ? i.danger : []),
     };
   }
@@ -1634,8 +1638,9 @@ function createEnvSync() {
         }
         if (same(cur.value, value) && cur.enabled === c.enabled) {
           state[name] = { v: c.version, h: H(value), e: c.enabled, local: false };
-        } else if (initial && !initial.auto && !initial.mine.has(key)) {
-          // "Use theirs" in the link window.
+        } else if (initial && !initial.auto && initial.theirs.has(key)) {
+          // "Use theirs" in the link window. A name it never showed (added since, or in a file that came later) is a
+          // conflict like any other.
           if (apply(cur.index, value, c.enabled, name)) state[name] = { v: c.version, h: H(value), e: c.enabled, local: false };
           else conflict(unwritable);
         } else if (s && !s.conflict && s.h === H(cur.value) && s.e === cur.enabled) {

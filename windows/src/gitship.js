@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { gitExecutable, readGuards } = require('./git');
+const { gitExecutable, readGuards, READ_ENV } = require('./git');
 const { t } = require('./i18n');
 
 const WIN = process.platform === 'win32';
@@ -129,7 +129,7 @@ function gitEnv(locks) {
     const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', LC_MESSAGES: 'C' };
     delete env.LC_ALL;
     if (!env.LANG) env.LANG = 'en_US.UTF-8';
-    envs = { change: env, read: { ...env, GIT_OPTIONAL_LOCKS: '0' } };
+    envs = { change: env, read: { ...env, ...READ_ENV } };
   }
   return locks ? envs.change : envs.read;
 }
@@ -138,9 +138,10 @@ function gitEnv(locks) {
 // File names as they are (core.quotePath off): without it `diff --name-only` and `merge-tree --name-only` print a
 // non-ASCII name as "\303\274.txt", which the sheet would show as it is (conflict chips, the "Ask … to fix" prompt) and
 // which never equals the same name from `status -z` (the unsaved-files check of a merge). Names in git's own sentences
-// (said()) come out readable too.
+// (said()) come out readable too. A read runs no hooks of the repo's (a refreshed index has one), as in git.js. Not its
+// safe.bareRepository: a bare repo's worktrees are listed from the bare repo itself.
 function exec(dir, args, { timeout = 10_000, locks = false, input = null, max, env = null } = {}) {
-  return run(gitExecutable(), ['-C', dir, '-c', 'core.fsmonitor=false', '-c', 'core.longpaths=true', '-c', 'core.quotePath=false', ...args], { env: env ? { ...gitEnv(locks), ...env } : gitEnv(locks), timeout, input, max });
+  return run(gitExecutable(), ['-C', dir, '-c', 'core.fsmonitor=false', '-c', 'core.longpaths=true', '-c', 'core.quotePath=false', ...(locks ? [] : ['-c', `core.hooksPath=${NO_HOOKS}`]), ...args], { env: env ? { ...gitEnv(locks), ...env } : gitEnv(locks), timeout, input, max });
 }
 
 // A push's ssh asks nothing (BatchMode: a key that needs its passphrase fails at once instead of waiting for a prompt
@@ -294,10 +295,19 @@ function ghEnv(host, guards = []) {
   const env = { ...gitEnv(true), GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1' };
   if (host && host !== 'github.com') env.GH_HOST = host;
   const pairs = [['core.fsmonitor', 'false'], ['core.longpaths', 'true'], ['log.showSignature', 'false']];
-  for (let i = 0; i + 1 < guards.length; i += 2) {
-    const kv = String(guards[i + 1]);
+  for (let i = 0; i < guards.length; i++) {
+    const long = /^--config-env=([^]+)=(ORBITERM_\w+)$/.exec(guards[i]);
+    if (long) {
+      pairs.push([long[1], READ_ENV[long[2]]]);
+      continue;
+    }
+    if (guards[i] === '--no-lazy-fetch') env.GIT_NO_LAZY_FETCH = '1';
+    // A repo that isn't to be read (git.js REFUSED), or a guard this doesn't know: gh's git finds no repo at all.
+    else if (guards[i] !== '-c') env.GIT_DIR = os.devNull;
+    if (guards[i] !== '-c') continue;
+    const kv = String(guards[++i]);
     const eq = kv.indexOf('=');
-    if (guards[i] !== '-c' || eq <= 0) continue;
+    if (eq <= 0) continue;
     const k = kv.slice(0, eq), v = kv.slice(eq + 1);
     if (!pairs.some(([k2, v2]) => k2 === k && v2 === v)) pairs.push([k, v]);
   }
@@ -433,7 +443,7 @@ const exists = (p) => {
   }
 };
 
-/** Every worktree's folder, branch and lock: `worktree list --porcelain` (folders as the system writes them). */
+/** Every worktree's folder, branch, commit and lock: `worktree list --porcelain` (folders as the system writes them). */
 async function worktreeList(dir) {
   const out = [];
   let cur = null;
@@ -445,9 +455,10 @@ async function worktreeList(dir) {
     const l = raw.replace(/\r$/, '');
     if (l.startsWith('worktree ')) {
       flush();
-      cur = { path: path.normalize(l.slice(9)), branch: null, locked: false, prunable: false };
+      cur = { path: path.normalize(l.slice(9)), branch: null, head: '', locked: false, prunable: false };
     } else if (!cur) continue;
     else if (l.startsWith('branch refs/heads/')) cur.branch = l.slice(18);
+    else if (l.startsWith('HEAD ')) cur.head = l.slice(5);
     else if (l === 'locked' || l.startsWith('locked ')) cur.locked = true;
     else if (l === 'prunable' || l.startsWith('prunable ')) cur.prunable = true;
   }
@@ -492,6 +503,8 @@ async function resolveBase(dir, main, branch) {
   }
   candidates.push('main', 'master', 'develop');
   const has = async (ref) => (await read(dir, ['rev-parse', '--verify', '-q', ref])) != null;
+  // A name git would read as an option (the repo's config can hold any) is no base.
+  for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i].startsWith('-')) candidates.splice(i, 1);
   b.base = candidates.find((c) => c && c !== branch) || 'main';
   for (const c of candidates) {
     if (!c || c === branch) continue;
@@ -561,9 +574,10 @@ function statusJSON(s) {
 /**
  * Everything the header, the list and the sheets need to know about a linked worktree, from git alone (no network but
  * gh's sign-in check, kept five minutes). `known`: what was known before (a folder that's gone keeps it, and a status that
- * fails keeps it, unless `strict`). Null: not a linked worktree. The Mac's worktreeStatus(top:known:strict:).
+ * fails keeps it, unless `strict`). `gh: false`: gh isn't asked, so no network at all (the merge check). Null: not a
+ * linked worktree. The Mac's worktreeStatus(top:known:strict:).
  */
-async function worktreeStatus(top, known = null, strict = false) {
+async function worktreeStatus(top, known = null, strict = false, { gh: askGh = true } = {}) {
   if (!exists(top)) {
     if (!known) return null;
     return { ...known, gone: true };
@@ -686,7 +700,7 @@ async function worktreeStatus(top, known = null, strict = false) {
       everCache.add(key);
     }
   }
-  const gh = ghPath();
+  const gh = askGh ? ghPath() : null;
   if (gh) {
     s.ghInstalled = true;
     if (s.remote && (s.remote.kind === 'github' || (s.remote.kind === 'other' && s.remote.host))) {
@@ -704,7 +718,7 @@ async function worktreeStatus(top, known = null, strict = false) {
 async function revalidate(s) {
   const p = s.pr;
   if (!p || (p.state !== 'MERGED' && p.state !== 'STALE') || s.gone || s.detached) return s;
-  const r = p.headSha ? await exec(s.top, ['merge-base', '--is-ancestor', 'HEAD', p.headSha]) : null;
+  const r = p.headSha ? await exec(s.top, [...(await readGuards(s.top)), 'merge-base', '--is-ancestor', 'HEAD', p.headSha]) : null;
   s.pr = { ...p, state: r && r.status === 0 ? 'MERGED' : 'STALE' };
   return s;
 }
@@ -760,7 +774,7 @@ async function prStatus(s) {
   c.kind = c.failed.length ? 'fail' : c.running.length ? 'run' : c.passed.length ? 'pass' : 'none';
   // A merged PR of this name counts only when this branch IS what was merged (or sits inside it).
   if (p.state === 'MERGED') {
-    const inside = p.headSha ? await exec(s.top, ['merge-base', '--is-ancestor', 'HEAD', p.headSha]) : null;
+    const inside = p.headSha ? await exec(s.top, [...(await readGuards(s.top)), 'merge-base', '--is-ancestor', 'HEAD', p.headSha]) : null;
     if (!(inside && inside.status === 0)) p.state = 'STALE';
   }
   return { pr: p, ok: true };
@@ -868,20 +882,80 @@ async function createPage(s) {
 }
 
 /**
- * `merge-tree` would run the merge drivers the repo's own config names (a repo from a zip can name any command): each is
- * replaced by `false` for the check. Never `true`: that means "resolved", and a conflict would look clean. The Mac's
- * mergeDriverGuards.
+ * Everything the repo's own config (or a file it includes) could make one git run start, turned off: a repo from a zip can
+ * name any command there. Its merge drivers become `false` (never `true`: that means "resolved", and a conflict would
+ * look clean), its filter drivers are emptied and not required (git would stop at them), and its hooks are off, those
+ * named in config too (`hook.<name>.command`, which git runs whatever core.hooksPath says). The user's own, global and
+ * system, stay (Git LFS), as does one of the repo's that is the user's own word for word (`git lfs install --local`).
+ * They go as GIT_CONFIG_COUNT entries: `-c name=value` is cut at its first "=", and a driver can be called "a=b"; the
+ * names are read with -z for the same reason. `net` false: git also downloads nothing by itself (a partial clone's
+ * missing files, over whatever transport its config names). The Mac's mergeDriverGuards has the drivers.
+ * The environment for exec's `env`; null when the config couldn't be read (nothing should run then).
  */
-async function mergeDriverGuards(dir) {
-  const args = [];
-  const r = await exec(dir, ['config', '--show-scope', '--includes', '--name-only', '--get-regexp', '^merge\\..+\\.driver$'], { timeout: 6000 });
-  if (r && r.status === 0) {
-    for (const l of r.out.toString('utf8').split('\n')) {
-      const f = l.trim().split('\t');
-      if (f.length === 2 && (f[0] === 'local' || f[0] === 'worktree')) args.push('-c', `${f[1]}=false`);
-    }
+// How Git LFS, which goes by git's config but not by GIT_ALLOW_PROTOCOL, is told to reach its server: a command
+// (core.sshCommand, credential.*) or a file (http.cookieFile) of the repo's choice, but for what's known to be harmless.
+const LFS_NET = /^(core\.(sshcommand|gitproxy|askpass)|ssh\.[^]*|url\.[^]*|credential\.(?!([^]*\.)?(username|usehttppath)$)[^]*|http\.(?!([^]*\.)?(postbuffer|version|extraheader|sslverify|sslbackend)$)[^]*|lfs\.(?!(repositoryformatversion|url|pushurl|concurrenttransfers|locksverify|[^]*\.(access|locksverify))$)[^]*)$/;
+async function repoGuards(dir, { net = true } = {}) {
+  const keys = /^(merge\.[^]*\.driver|filter\.[^]*\.(clean|smudge|process)|hook\.[^]*\.(command|event))$/;
+  let r = await exec(dir, ['config', '--show-scope', '--includes', '-z', '--list'], { timeout: 6000 });
+  // A git from before --show-scope (2.26): the repo's own alone, as that one would have them.
+  if (r && r.status === 129) {
+    r = await exec(dir, ['config', '--local', '--includes', '-z', '--list'], { timeout: 6000 });
+    if (r) r.out = Buffer.from(r.out.toString('latin1').replace(/[^\0]*\0/g, 'local\0$&'), 'latin1');
   }
-  return args;
+  if (!r || r.status !== 0) return null;
+  const set = new Map([['core.hooksPath', NO_HOOKS], ['merge.renormalize', 'false']]);
+  // Each setting is its scope, then "name\nvalue"; the repo's come after the user's own.
+  const f = r.out.toString('utf8').split('\0');
+  const bytes = r.out.toString('latin1').split('\0');
+  const own = new Map();
+  for (let i = 0; i + 1 < f.length; i += 2) {
+    const at = f[i + 1].indexOf('\n');
+    const key = at < 0 ? f[i + 1] : f[i + 1].slice(0, at), value = at < 0 ? '' : f[i + 1].slice(at + 1);
+    const lfs = LFS_NET.test(key);
+    if (!lfs && !keys.test(key)) continue;
+    if (f[i] !== 'local' && f[i] !== 'worktree') {
+      own.set(key, value);
+      continue;
+    }
+    if (own.get(key) === value) continue;
+    // What Git LFS runs for the repo: then LFS itself, the user's own, is off.
+    if (lfs) {
+      for (const [v, to] of [['clean', ''], ['smudge', ''], ['process', ''], ['required', 'false']]) set.set(`filter.lfs.${v}`, to);
+      continue;
+    }
+    // A name that isn't UTF-8 can't be written back as it is, so it can't be turned off.
+    if (!Buffer.from(key, 'utf8').equals(Buffer.from(bytes[i + 1].split('\n')[0], 'latin1'))) return null;
+    const name = key.slice(0, key.lastIndexOf('.'));
+    if (key.startsWith('merge.')) set.set(key, 'false');
+    else if (key.startsWith('filter.')) set.set(key, '').set(`${name}.required`, 'false');
+    else set.set(`${name}.enabled`, 'false');
+  }
+  const env = net ? {} : { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'none' };
+  // After any the user's own environment has.
+  let n = Number(process.env.GIT_CONFIG_COUNT);
+  if (!Number.isInteger(n) || n < 0) n = 0;
+  for (const [k, v] of set) {
+    env[`GIT_CONFIG_KEY_${n}`] = k;
+    env[`GIT_CONFIG_VALUE_${n}`] = v;
+    n++;
+  }
+  env.GIT_CONFIG_COUNT = String(n);
+  return env;
+}
+
+// Whether the repo keeps submodules' repos of its own (.git/modules). merge-tree opens them, checked out or not.
+async function keepsModules(dir) {
+  const r = await exec(dir, ['rev-parse', '--absolute-git-dir', '--git-common-dir']);
+  const at = r && r.status === 0 ? r.out.toString('utf8').trim().split('\n') : [];
+  return at.length !== 2 || at.some((d) => exists(path.join(path.resolve(dir, d), 'modules')));
+}
+
+/** `git merge-tree --write-tree` in `dir`, none of the repo's own commands run (`guards`, else repoGuards): it touches no folder and no branch. */
+async function mergeTree(dir, args, guards = null) {
+  // Their configs aren't in the guards: nothing is downloaded then.
+  const env = guards || (await repoGuards(dir, { net: !(await keepsModules(dir)) }));
+  return env && exec(dir, [...(await readGuards(dir)), 'merge-tree', '--write-tree', ...args], { timeout: 30_000, env });
 }
 
 // The files `merge-tree --name-only` says conflict (after the tree's line, until the empty line).
@@ -902,7 +976,7 @@ async function mergeCheck(s) {
     return o;
   }
   // Commits only: what isn't committed yet is committed first, then this runs again.
-  const r = await exec(s.top, [...(await mergeDriverGuards(s.top)), 'merge-tree', '--write-tree', '--name-only', '--no-messages', s.baseRev, s.branch], { timeout: 30_000 });
+  const r = await mergeTree(s.top, ['--name-only', '--no-messages', s.baseRev, s.branch]);
   if (!r) o.problem = t('gitNative.git.didntStart');
   else if (r.status === 1) o.conflicts = conflictFiles(r);
   else if (r.status !== 0) o.problem = said(r);
@@ -943,7 +1017,7 @@ async function prMergePage(s) {
     } catch {}
   }
   if (s.pr.mergeable === 'CONFLICTING' && s.pr.base) {
-    const mt = await exec(s.top, [...(await mergeDriverGuards(s.top)), 'merge-tree', '--write-tree', '--name-only', '--no-messages', `${s.remote.name}/${s.pr.base}`, s.branch], { timeout: 30_000 });
+    const mt = await mergeTree(s.top, ['--name-only', '--no-messages', `${s.remote.name}/${s.pr.base}`, s.branch]);
     if (mt && mt.status === 1) o.conflicts = conflictFiles(mt);
   }
   return o;
@@ -956,7 +1030,7 @@ async function prMergePage(s) {
 async function deletePage(s) {
   let reason = '';
   const ancestor = async (a, b) => {
-    const r = await exec(s.main, ['merge-base', '--is-ancestor', a, b]);
+    const r = await exec(s.main, [...(await readGuards(s.main)), 'merge-base', '--is-ancestor', a, b]);
     return !!r && r.status === 0;
   };
   if (s.detached) reason = '';
@@ -1096,10 +1170,10 @@ async function mergeLocal(top, message, step = () => {}) {
     const baseSha = text(await read(s.top, ['rev-parse', '--verify', `refs/heads/${s.base}`]));
     const branchSha = text(await read(s.top, ['rev-parse', '--verify', `refs/heads/${branch}`]));
     if (!baseSha || !branchSha) return failure(t('gitship.err.branchesRead'), t('gitship.err.nothingChanged'), { committed });
-    const anc = await exec(s.top, ['merge-base', '--is-ancestor', baseSha, branchSha]);
+    const anc = await exec(s.top, [...(await readGuards(s.top)), 'merge-base', '--is-ancestor', baseSha, branchSha]);
     let target = branchSha;
     if (!anc || anc.status !== 0) {
-      const mt = await exec(s.top, [...(await mergeDriverGuards(s.top)), 'merge-tree', '--write-tree', '--no-messages', baseSha, branchSha], { timeout: 30_000 });
+      const mt = await mergeTree(s.top, ['--no-messages', baseSha, branchSha]);
       if (!mt || mt.status !== 0) return failure(t('gitship.err.baseMoved.title', { base: s.base }), t('gitship.err.nothingChanged'), { committed });
       const tree = text(mt.out.toString('utf8').split('\n')[0]);
       const c = await exec(s.top, ['commit-tree', tree, '-p', baseSha, '-p', branchSha, '-m', `Merge branch '${branch}' into ${s.base}`], { timeout: 30_000, locks: true });
@@ -1179,6 +1253,9 @@ function createGitShip({ trash }) {
     const s = await worktreeStatus(top, known, true);
     if (!s) return failure(t('gitship.err.deleteRead.title'), t('gitship.err.deleteRead.text'), { kind: 'nothing' });
     const safe = ['-c', `core.hooksPath=${NO_HOOKS}`];
+    // The hooks its config names itself too (git runs those whatever core.hooksPath says).
+    const env = await repoGuards(s.main);
+    if (!env) return failure(t('gitship.err.deleteRead.title'), t('gitship.err.deleteRead.text'), { kind: 'nothing' });
     let sha = '';
     if (!s.detached) sha = text(await read(s.main, ['rev-parse', '--short', `refs/heads/${s.branch}`]));
     step('trash');
@@ -1199,7 +1276,7 @@ function createGitShip({ trash }) {
     }
     // The folder is gone: git only forgets its record (never `prune`: another worktree on a drive that isn't there keeps
     // its own).
-    const rm = await exec(s.main, [...safe, 'worktree', 'remove', '--', top], { timeout: 60_000, locks: true });
+    const rm = await exec(s.main, [...safe, 'worktree', 'remove', '--', top], { timeout: 60_000, locks: true, env });
     if (!rm || rm.status !== 0) {
       // Its record may already be gone (another git did it): fine, as long as the folder isn't registered any more.
       if ((await worktreeList(s.main)).some((w) => same(w.path, top))) return failure(t('gitship.err.forget.title'), t('gitship.err.forget.win'), { git: said(rm), kind: 'remove' });
@@ -1208,7 +1285,7 @@ function createGitShip({ trash }) {
     let was = sha;
     if (deleteBranch && !s.detached) {
       step('branch');
-      const r = await exec(s.main, [...safe, 'branch', '-D', '--', s.branch], { timeout: 30_000, locks: true });
+      const r = await exec(s.main, [...safe, 'branch', '-D', '--', s.branch], { timeout: 30_000, locks: true, env });
       if (r && r.status === 0) {
         const m = /was ([0-9a-f]+)/.exec(r.out.toString('utf8'));
         if (m) was = m[1];
@@ -1228,4 +1305,8 @@ function createGitShip({ trash }) {
   };
 }
 
-module.exports = { createGitShip, parseRemote, browserURL, looksSecret, phase, info, same, under, norm, realUp, ghEnv };
+module.exports = {
+  createGitShip, parseRemote, browserURL, looksSecret, phase, info, same, under, norm, realUp, ghEnv,
+  // For the merge check and New Worktree (mergecheck.js, worktreenew.js): the same guarded git.
+  exec, read, said, text, leaf, real, exists, forget, forgetShip, repoName, worktreeList, worktreeStatus, revalidate, repoGuards, mergeTree, conflictFiles,
+};

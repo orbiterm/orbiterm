@@ -514,14 +514,17 @@ class LinkSession {
 
   async finish(root) {
     const E = engine();
-    const mine = new Set();
+    const mine = new Set(), theirs = new Set();
     let kept = [];
     for (const p of this.previews) {
-      for (const n of p.different) if (this.keep.has(`${p.path}\u0001${n}`)) { mine.add(`${p.path}\u0001${n}`); kept.push(n); }
+      for (const n of p.different) {
+        const key = `${p.path}\u0001${n}`;
+        if (this.keep.has(key)) { mine.add(key); kept.push(n); } else theirs.add(key);
+      }
       kept = kept.concat(p.mine);
     }
     try {
-      await E.link(this.shareId, root, { auto: false, link: true, mine, danger: new Set(this.danger) });
+      await E.link(this.shareId, root, { auto: false, link: true, mine, theirs, danger: new Set(this.danger) });
     } catch {
       this.phase = 'choosing';
       this.error = tr('share.err.failed');

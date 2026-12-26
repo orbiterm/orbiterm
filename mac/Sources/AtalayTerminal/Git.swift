@@ -145,19 +145,38 @@ enum Git {
 
     private final class Output: @unchecked Sendable { var data = Data() }
 
+    /// What every read runs with. GIT_OPTIONAL_LOCKS alone doesn't keep a diff from refreshing the index, which would run
+    /// the repo's post-index-change hook: no hooks for a read. A bare repo is only one when it's asked for by name, so
+    /// files committed in a folder can't pass for a repo of their own there (a linked worktree of a bare repo has its
+    /// `.git` file and still works). A partial clone's missing objects are fetched as before, but only over the network's
+    /// own protocols (GIT_ALLOW_PROTOCOL): never `ext::` (a command), nor a folder.
+    private static let readArgs = ["-c", "core.hooksPath=/dev/null", "-c", "safe.bareRepository=explicit", "-c", "diff.submodule=short"]
+
+    /// Before a read's own arguments, for one made in a repo's main folder, which can be a bare repo (GitShip.swift).
+    static let bareToo = ["-c", "safe.bareRepository=all"]
+
     /// Runs git in `dir`; nil if it couldn't start. A run longer than `timeout` is stopped.
     /// Never the folder's own fsmonitor: a repo's config can name any command as core.fsmonitor, and every status would
     /// run it, so a folder from a zip or a download would run it as soon as a terminal is in it.
-    static func exec(_ dir: String, _ args: [String], timeout: Double, locks: Bool, input: Data? = nil, ceiling: String? = nil) -> (status: Int32, out: Data, err: Data)? {
+    static func exec(_ dir: String, _ args: [String], timeout: Double, locks: Bool, input: Data? = nil, ceiling: String? = nil,
+                     extra: [String: String] = [:]) -> (status: Int32, out: Data, err: Data)? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
-        p.arguments = ["-C", dir, "-c", "core.fsmonitor=false"] + args
+        p.arguments = ["-C", dir, "-c", "core.fsmonitor=false"] + (locks ? [] : readArgs) + args
         var env = environment
         // Reads don't take the index lock (VS Code's way): the page asking every few seconds mustn't get in the way of
         // a git command Claude or the user runs at the same time.
-        if !locks { env["GIT_OPTIONAL_LOCKS"] = "0" }
+        if !locks {
+            env["GIT_OPTIONAL_LOCKS"] = "0"
+            env["GCM_INTERACTIVE"] = "never"
+            if env["GIT_ALLOW_PROTOCOL"] == nil { env["GIT_ALLOW_PROTOCOL"] = "https:http:ssh:git" }
+            // Values for `--config-env` (off below).
+            env["ORBITERM_NOTHING"] = ""
+            env["ORBITERM_NO"] = "false"
+        }
         // Git doesn't climb into this folder or above it looking for a repo (a dotfiles repo in the home folder is no project).
         if let ceiling { env["GIT_CEILING_DIRECTORIES"] = ceiling }
+        for (k, v) in extra { env[k] = v }
         p.environment = env
         let stdin = Pipe()
         p.standardInput = input == nil ? FileHandle.nullDevice : stdin
@@ -198,19 +217,190 @@ enum Git {
         let hit = guards[dir]
         lock.unlock()
         if let hit, now - hit.at < 10_000 { return hit.args }
+        var found = NamedCommands()
+        namedCommands(dir, &found, depth: 0)
         var args = ["-c", "log.showSignature=false"]
-        if let r = exec(dir, ["config", "--show-scope", "--includes", "--name-only", "--get-regexp", "^filter\\..+\\.(clean|smudge|process)$"],
-                        timeout: 6, locks: false), r.status == 0 {
-            for line in String(decoding: r.out, as: UTF8.self).split(separator: "\n") {
-                let f = line.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\t", maxSplits: 1).map(String.init)
-                if f.count == 2, f[0] == "local" || f[0] == "worktree" { args += ["-c", f[1] + "="] }
-            }
+        if found.lfs { for v in ["clean", "smudge", "process"] { found.add("filter.lfs." + v) } }
+        var drivers = NamedCommands()
+        for key in found.keys {
+            args += off(key, "")
+            drivers.add(owner(key))
         }
+        // An emptied driver that is `required` would stop the read ("clean filter failed").
+        for driver in drivers.keys { args += off(driver + ".required", "false") }
+        for hook in found.hooks { args += off(hook + ".enabled", "false") }
+        args += fetchGuards(found)
+        // An option git doesn't know, so every read of this repo fails.
+        if found.refused { args = refusedArgs }
         lock.lock()
         if guards.count > 500 { guards.removeAll() }
-        guards[dir] = (args, now)
+        if found.moving { guards[dir] = nil } else { guards[dir] = (args, now) }
         lock.unlock()
         return args
+    }
+
+    /// An option git doesn't know: what is run with it fails, and starts nothing.
+    static let refusedArgs = ["--refused-by-read-guards"]
+
+    /// The arguments that set `key` ("" or "false") for a read. `-c` ends the name at its first "=", --config-env at its last.
+    static func off(_ key: String, _ value: String) -> [String] {
+        // By its bytes: "=" and a mark that combines with it are one Character.
+        key.utf8.contains(61) ? ["--config-env=" + key + "=" + (value.isEmpty ? "ORBITERM_NOTHING" : "ORBITERM_NO")] : ["-c", key + "=" + value]
+    }
+
+    /// `filter.x.clean` -> `filter.x`.
+    private static func owner(_ key: String) -> String { String(decoding: key.utf8.prefix(upTo: key.utf8.lastIndex(of: 46)!), as: UTF8.self) }
+
+    /// The arguments that keep a change from running the repo's hooks, those named in its config too.
+    static func noHooks(_ dir: String) -> [String] {
+        var args = ["-c", "core.hooksPath=/dev/null"]
+        guard let keys = ownKeys(dir) else { return refusedArgs }
+        var found = NamedCommands()
+        for key in keys {
+            let name = String(decoding: key, as: UTF8.self)
+            guard matches(name, hookKey) else { continue }
+            if Data(name.utf8) != key { return refusedArgs }
+            found.add(hook: owner(name))
+        }
+        for hook in found.hooks { args += off(hook + ".enabled", "false") }
+        return args
+    }
+
+    private struct NamedCommands {
+        private(set) var keys: [String] = [], hooks: [String] = []
+        // As git compares names: "é" as one letter and as two are the same String, and two drivers.
+        private var seen = Set<Data>()
+        mutating func add(_ key: String) { if seen.insert(Data(key.utf8)).inserted { keys.append(key) } }
+        mutating func add(hook: String) { if seen.insert(Data(hook.utf8)).inserted { hooks.append(hook) } }
+        var lfs = false, refused = false, partial = false, fetches = false, moving = false
+        /// The repos gone through, and when that has taken too long.
+        var repos = Set<String>(), until = nowMs() + 30_000
+    }
+
+    // What in a repo's own config can make a read run something (sections and variables come in lower case).
+    private static let filterKey = "(?s)^filter\\..*\\.(clean|smudge|process)$"
+    // Hooks named in config run whatever core.hooksPath says.
+    private static let hookKey = "(?s)^hook\\..*\\.(command|event)$"
+    // The user's own Git LFS stays, but it runs what the repo's config names for it: then it's off as well.
+    private static let lfsKey = "(?s)^lfs\\.(extension\\.|customtransfer\\.|(.*\\.)?standalonetransferagent$)"
+    // Missing objects are fetched as they're asked for …
+    private static let partialKey = "(?s)^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$"
+    // … and with a setting of its own not known to be harmless, not at all: too many of them name a command (core.sshCommand,
+    // credential.*) or a file to write (http.cookieFile) for a list of those to be whole.
+    private static let harmlessKey = "(?s)^(core\\.(repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase|precomposeunicode|sparsecheckout|sparsecheckoutcone|autocrlf|eol|safecrlf|worktree|longpaths|protectntfs|protecthfs|hookspath|fsmonitor|untrackedcache|splitindex|preloadindex|fscache|abbrev|editor|pager|excludesfile|attributesfile|quotepath|compression|commitgraph|multipackindex|hidedotfiles|whitespace|commentchar|trustctime|checkstat)|gc\\.auto|fetch\\.(prune|prunetags|parallel|recursesubmodules|writecommitgraph)|remote\\..*\\.(url|pushurl|fetch|push|promisor|partialclonefilter|tagopt|prune|prunetags|mirror|gh-resolved|skipdefaultupdate|skipfetchall)|(extensions|branch|user|author|committer|submodule|merge|mergetool|diff|difftool|alias|pull|push|rebase|rerere|color|status|log|commit|tag|gpg|init|index|feature|pack|maintenance|include|includeif|advice|gui|format|blame|stash|checkout|worktree|lfs|filter|hook)\\..*)$"
+    private static let includeKey = "(?s)^include(if\\..*)?\\.path$"
+    private static func matches(_ name: String, _ pattern: String) -> Bool { name.range(of: pattern, options: .regularExpression) != nil }
+
+    /// A partial clone's reads: no fetch when its own config says how in a way of its own, and never the maintenance after one.
+    private static func fetchGuards(_ found: NamedCommands) -> [String] {
+        if !found.partial { return [] }
+        return (found.fetches ? ["--no-lazy-fetch"] : []) + ["-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+    }
+
+    /// The keys of the repo's own config (and the files it includes), as git's bytes; nil when they can't be listed. All of
+    /// them: a pattern of git's can pass over a name that isn't UTF-8. -z: a name can hold a newline.
+    /// `extra`: a submodule's environment (namedCommands).
+    static func ownKeys(_ dir: String, extra: [String: String] = [:]) -> [Data]? {
+        let list = ["--includes", "--name-only", "-z", "--list"]
+        guard let r = exec(dir, bareToo + ["config", "--show-scope"] + list, timeout: 6, locks: false, extra: extra) else { return nil }
+        if r.status == 0 {
+            let parts = r.out.split(separator: 0, omittingEmptySubsequences: false).map { Data($0) }
+            var keys: [Data] = []
+            var i = 0
+            while i + 1 < parts.count {
+                let scope = String(decoding: parts[i], as: UTF8.self)
+                if scope == "local" || scope == "worktree" { keys.append(parts[i + 1]) }
+                i += 2
+            }
+            return keys
+        }
+        // A git from before --show-scope (2.26) has no worktree scope to ask for either.
+        guard r.status == 129, let old = exec(dir, bareToo + ["config", "--local"] + list, timeout: 6, locks: false, extra: extra), old.status == 0 else { return nil }
+        return old.out.split(separator: 0).map { Data($0) }
+    }
+
+    /// The commands `dir`'s repo and its submodules name. A submodule's status is asked by git itself, in the submodule, so
+    /// the drivers its own config names count too; `-c` settings reach it. A name that isn't UTF-8 can't be written back, so
+    /// not turned off: such a repo isn't read at all, nor is one whose config or submodules can't be told.
+    private static func namedCommands(_ dir: String, _ found: inout NamedCommands, depth: Int) {
+        // A submodule the way git's own status goes into it: by its .git, whoever owns it.
+        let extra = depth > 0 ? ["GIT_DIR": ".git"] : [:]
+        // The last one fails in a bare repo, after the first is told.
+        let r = exec(dir, bareToo + ["rev-parse", "--absolute-git-dir", "--show-toplevel"], timeout: 6, locks: false, extra: extra)
+        let said = r.map { String(decoding: $0.out, as: UTF8.self).components(separatedBy: "\n") } ?? []
+        guard let gitDir = said.first, !gitDir.isEmpty else {
+            // Not a repo (or one git won't open): the read itself says so. A submodule's folder git can't open is passed over
+            // by its status as well; one that only failed here isn't.
+            if r == nil || r!.status == -1 {
+                found.refused = true
+            } else if depth > 0 {
+                let real = exec(dir, ["rev-parse", "--resolve-git-dir", ".git"], timeout: 6, locks: false)
+                if real == nil || real!.status == 0 || real!.status == -1 { found.refused = true }
+            }
+            return
+        }
+        // A folder's name can hold a line break: then which line is what can't be told. A submodule's files can be elsewhere
+        // (core.worktree): git's status looks for the ones inside it there.
+        let top = said.count > 1 ? said[1] : ""
+        guard said.count <= 3, depth == 0 || !top.isEmpty, let keys = ownKeys(dir, extra: extra) else {
+            found.refused = true
+            return
+        }
+        // Submodules that lead back to a repo already seen, or more of them than any real project has: git would go round in
+        // them without end.
+        if found.repos.contains(gitDir) || found.repos.count >= 1000 || nowMs() > found.until {
+            found.refused = true
+            return
+        }
+        found.repos.insert(gitDir)
+        for key in keys {
+            let name = String(decoding: key, as: UTF8.self)
+            let filter = matches(name, filterKey)
+            if filter || matches(name, hookKey) {
+                if Data(name.utf8) != key {
+                    found.refused = true
+                } else if filter {
+                    found.add(name)
+                } else {
+                    found.add(hook: owner(name))
+                }
+            } else if matches(name, lfsKey) {
+                found.lfs = true
+            } else if matches(name, partialKey) {
+                found.partial = true
+            }
+            if !matches(name, harmlessKey) { found.fetches = true }
+            // What it includes can come or change with a checkout: asked again for each read.
+            if matches(name, includeKey) { found.moving = true }
+        }
+        // No folder of its own, no submodules in it.
+        if found.refused || top.isEmpty { return }
+        // Git goes on however deep they are; past any real project's depth, the repo isn't read.
+        guard let inner = submodules(gitDir, top, found), inner.isEmpty || depth <= 8 else {
+            found.refused = true
+            return
+        }
+        for sub in inner where !found.refused { namedCommands(sub, &found, depth: depth + 1) }
+    }
+
+    /// The submodules checked out in `top`, from its repo's index; nil when they can't be told: the index can't be read, or
+    /// a path isn't UTF-8. A sparse index can need a tree that isn't here: fetched only as a read would. In that repo and
+    /// no other: `top` can be another one's folder.
+    private static func submodules(_ gitDir: String, _ top: String, _ found: NamedCommands) -> [String]? {
+        guard let ls = exec(top, bareToo + fetchGuards(found) + ["ls-files", "--stage", "-z"], timeout: 6, locks: false,
+                            extra: ["GIT_DIR": gitDir, "GIT_WORK_TREE": "."]), ls.status == 0 else { return nil }
+        // `160000 <commit> <stage>\t<path>`
+        let link = Data("160000 ".utf8)
+        var paths: [String] = []
+        for entry in ls.out.split(separator: 0) where entry.starts(with: link) {
+            guard let tab = entry.firstIndex(of: 9) else { continue }
+            let bytes = Data(entry[entry.index(after: tab)...])
+            let name = String(decoding: bytes, as: UTF8.self)
+            if Data(name.utf8) != bytes { return nil }
+            let path = top + "/" + name
+            if !paths.contains(path), FileManager.default.fileExists(atPath: path + "/.git") { paths.append(path) }
+        }
+        return paths
     }
 
     /// What git printed, or nil when it failed (or printed more than `max`).
@@ -789,7 +979,7 @@ extension Git {
         // No hooks (core.hooksPath) in any call below: a repo that came in a zip can't run one of its own. The repo's filters
         // stay (git-crypt, LFS need them for the checkout). Nothing is pruned: another worktree on a drive that isn't
         // plugged in must keep its record.
-        let safe = ["-c", "core.hooksPath=/dev/null"]
+        let safe = noHooks(top)
         let r = exec(top, safe + ["worktree", "add", "-b", name, "--", folder, "HEAD"], timeout: 120, locks: true)
         if r?.status != 0 {
             var why = said(r)
