@@ -72,6 +72,42 @@ const refused = (n) => openHost({ name: n, dir, source }).then((l) => (l.close()
     check(ra && rb && rc, "another program on the pipe is refused, with no signature, a wrong one or a broken one");
     check([a, b, c].every((s) => s.got.every((t) => t === 'hello')), 'and nothing but the hello reached it');
     for (const s of [a, b, c]) s.close();
+
+    // The host leaves a name that's taken: next to the other pipe, the app could reach either.
+    const taken = name('taken'), other = await squat(taken, {});
+    const host = cp.spawn(exe, [taken, '--host'], { cwd: dir, stdio: 'ignore', windowsHide: true });
+    const code = await new Promise((r) => (host.on('exit', r), setTimeout(r, 8000, 'still running')));
+    if (code === 'still running') host.kill();
+    check(code === 1, `the host doesn't start beside a pipe of the same name (${code})`);
+    other.close();
+    // And keeps its own: nobody gets the name while its clients come and go.
+    const held = name('held');
+    const keeper = await openHost({ name: held, dir, source });
+    const pid = (await keeper.request({ t: 'hello' })).pid;
+    pids.push(pid);
+    keeper.close();
+    const take = () => new Promise((r) => {
+      const srv = net.createServer();
+      srv.on('error', () => r(false));
+      srv.listen(`\\\\.\\pipe\\${held}`, () => srv.close(() => r(true)));
+    });
+    const visit = () => new Promise((r) => {
+      const s = net.connect(`\\\\.\\pipe\\${held}`, () => s.destroy());
+      s.on('error', () => {});
+      s.on('close', r);
+    });
+    let got = 0;
+    for (let i = 0; i < 200; i++) {
+      const v = visit();
+      for (let j = 0; j < 5; j++) got += await take();
+      await v;
+    }
+    check(got === 0, `its name is never free while it runs (${got} of 1000 tries)`);
+    const back = await openHost({ name: held, dir, source });
+    const now = (await back.request({ t: 'hello' })).pid;
+    if (now !== pid) pids.push(now);
+    check(now === pid, 'and clients that leave at once do not end it');
+    back.close();
     const k = hostKey(dir);
     check(/^[0-9a-f]{64}$/.test(k) && hostKey(dir) === k, 'the key is kept');
   } catch (e) {

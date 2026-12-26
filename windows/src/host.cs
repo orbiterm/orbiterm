@@ -75,6 +75,14 @@ static class Native
 
     public const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000, CREATE_UNICODE_ENVIRONMENT = 0x00000400, CREATE_SUSPENDED = 0x00000004;
     public const int STARTF_USESTDHANDLES = 0x00000100;
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SECURITY_ATTRIBUTES
+    {
+        public int nLength;
+        public IntPtr lpSecurityDescriptor;
+        public int bInheritHandle;
+    }
+
     public static readonly IntPtr PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = (IntPtr)0x00020016;
     public const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
     public const int JobObjectBasicAccountingInformation = 1, JobObjectExtendedLimitInformation = 9;
@@ -103,6 +111,9 @@ static class Native
     public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern SafePipeHandle CreateNamedPipeW(string name, uint open, uint mode, uint instances, int outSize, int inSize, uint timeout,
+        ref SECURITY_ATTRIBUTES attributes);
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool GetNamedPipeServerProcessId(SafeHandle pipe, out uint pid);
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -563,16 +574,48 @@ static class Host
         return v != null && long.TryParse(v, out ms) && ms > 0 ? ms : 4L * 3600 * 1000;
     }
 
-    public static void Run(string name)
+    // An instance of the pipe, for this user only. The first one is made only when nobody has the name yet: beside a
+    // pipe someone else made, the app could reach either of them. .NET Framework's own class refuses that flag.
+    static NamedPipeServerStream Listen(string name, bool first)
     {
-        new Thread(Watch) { IsBackground = true }.Start();
+        const uint PIPE_ACCESS_DUPLEX = 3, FILE_FLAG_OVERLAPPED = 0x40000000, FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000;
+        const uint PIPE_UNLIMITED_INSTANCES = 255;
         var security = new PipeSecurity();
         security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User, PipeAccessRights.FullControl, AccessControlType.Allow));
+        var descriptor = GCHandle.Alloc(security.GetSecurityDescriptorBinaryForm(), GCHandleType.Pinned);
+        try
+        {
+            var a = new Native.SECURITY_ATTRIBUTES();
+            a.nLength = Marshal.SizeOf(typeof(Native.SECURITY_ATTRIBUTES));
+            a.lpSecurityDescriptor = descriptor.AddrOfPinnedObject();
+            var handle = Native.CreateNamedPipeW(@"\\.\pipe\" + name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
+                0 /* bytes, blocking */, PIPE_UNLIMITED_INSTANCES, 1 << 16, 1 << 16, 0, ref a);
+            if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return new NamedPipeServerStream(PipeDirection.InOut, true, false, handle);
+        }
+        finally { descriptor.Free(); }
+    }
+
+    /// False when the pipe's name is taken already.
+    public static bool Run(string name)
+    {
+        NamedPipeServerStream next;
+        try { next = Listen(name, true); }
+        catch (Win32Exception) { return false; }
+        new Thread(Watch) { IsBackground = true }.Start();
         while (true)
         {
-            var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
-                PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 1 << 16, 1 << 16, security);
-            pipe.WaitForConnection();
+            var pipe = next;
+            bool here = true;
+            try { pipe.WaitForConnection(); }
+            catch (IOException) { here = false; } // it came and went already
+            // Before this client is served, and can go: with no instance left, the name would be anyone's again.
+            next = Listen(name, false);
+            if (!here)
+            {
+                pipe.Dispose();
+                continue;
+            }
             var c = new Client(pipe);
             lock (clients) clients.Add(c);
             c.Start();
@@ -812,9 +855,9 @@ static class Program
         bool first;
         var mutex = new Mutex(true, "Local\\" + args[0], out first);
         if (!first) return 0;
-        Host.Run(args[0]);
+        bool ran = Host.Run(args[0]);
         GC.KeepAlive(mutex);
-        return 0;
+        return ran ? 0 : 1;
     }
 
     // Started by the app, this process holds copies of every handle the app lets its children inherit (its sockets, its
