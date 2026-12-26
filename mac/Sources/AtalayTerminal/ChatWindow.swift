@@ -972,6 +972,10 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     /// iTerm2's tabs and split panes (Panes.swift): where the shown tab goes, its tab bar, each tab's root view (a
     /// terminal, or split views of them), and the panes besides this window's own terminal.
     private let paneArea = NSView()
+    /// MATRIX's falling digits, in the margins it leaves either side of paneArea (Matrix.swift).
+    private let rain = MatrixRainView()
+    private lazy var paneLeading = paneArea.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14)
+    private lazy var paneTrailing = paneArea.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -6)
     private let tabBar = PaneTabBar()
     private var tabs: [NSView] = []
     private var activeTab = 0
@@ -1118,6 +1122,9 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         backdrop.layer?.backgroundColor = bg.withAlphaComponent(Self.windowOpacity).cgColor
         warmTint.colors = zip([bg.blended(withFraction: 0.12, of: Theme.accent) ?? bg, bg, bg], [0.3, 0.22, 0.3] as [CGFloat])
             .map { $0.withAlphaComponent($1).cgColor }
+        paneLeading.constant = Matrix.on ? Matrix.margin : 14
+        paneTrailing.constant = Matrix.on ? -Matrix.margin : -6
+        rain.sync()
         selectionBadge.textColor = Theme.accent
         dropZone.layer?.backgroundColor = NSColor(hex: Theme.accentHex, alpha: 0.2).cgColor
         dropZone.layer?.borderColor = NSColor(hex: Theme.accentHex, alpha: 0.9).cgColor
@@ -1128,7 +1135,11 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         paintTheme()
         border.repaint()
         beam.paint()
-        for tv in allTerminals { TerminalFactory.paint(tv) }
+        for tv in allTerminals {
+            TerminalFactory.paint(tv)
+            let font = TerminalFont.font(tv.font.pointSize) // a theme may have its own (MATRIX)
+            if font.fontName != tv.font.fontName { tv.font = font }
+        }
         if tabs.count > 1 { tabBar.show(titles: tabs.indices.map(tabTitle), active: activeTab); updateTabStats() }
         for bar in paneBars.values { bar.paint() }
         updatePaneBars()
@@ -1203,7 +1214,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         tabBar.onRenameRequest = { [weak self] in self?.beginRename($0) }
         tabBar.onMenu = { [weak self] in self?.tabMenu($0) }
         tabBar.onFavorite = { [weak self] in self?.toggleTabFavorite($0) }
-        for v in [backdrop, tint, header, tabBar, paneArea, ticker, selectionBadge, border, flash] as [NSView] {
+        for v in [backdrop, tint, rain, header, tabBar, paneArea, ticker, selectionBadge, border, flash] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(v)
         }
@@ -1289,8 +1300,12 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
             tabBarHeight,
             paneTop,
             paneArea.bottomAnchor.constraint(equalTo: ticker.topAnchor, constant: -4),
-            paneArea.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
-            paneArea.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -6),
+            paneLeading,
+            paneTrailing,
+            rain.topAnchor.constraint(equalTo: header.bottomAnchor),
+            rain.bottomAnchor.constraint(equalTo: ticker.topAnchor),
+            rain.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            rain.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             selectionBadge.trailingAnchor.constraint(equalTo: paneArea.trailingAnchor, constant: -10),
             selectionBadge.bottomAnchor.constraint(equalTo: paneArea.bottomAnchor, constant: -6),
             // Over the tabs and the terminals.

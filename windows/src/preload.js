@@ -114,6 +114,18 @@ if (boot.termFamily) contextBridge.exposeInMainWorld('__termFamily', boot.termFa
 if (boot.winBuild) contextBridge.exposeInMainWorld('__winBuild', boot.winBuild);
 // Her page learns where her downloaded pak is only when it is there (mascotasset.js serves it to her window alone).
 if (boot.mascot && boot.pak) contextBridge.exposeInMainWorld('__viktoriaPak', 'viktoria://pak');
+// The theme's id, for who she is with it (web/mascot/kernel.js): now, and on every change.
+if (boot.mascot) {
+  let themeId = boot.themeId || '';
+  contextBridge.exposeInMainWorld('__kernelModel', 'viktoria://kernel');
+  contextBridge.exposeInMainWorld('__mascotTheme', {
+    get: () => themeId,
+    onChange: (cb) => ipcRenderer.on('atl:mascotTheme', (_e, id) => {
+      themeId = String(id);
+      cb(themeId);
+    }),
+  });
+}
 if (boot.role) contextBridge.exposeInMainWorld('__MESSAGES_ROLE__', boot.role);
 if (boot.friend) contextBridge.exposeInMainWorld('__MESSAGES_FRIEND__', boot.friend);
 // Only the dashboard's page: its notes open in windows of their own and its community feed is drawn by a window of its own.

@@ -466,6 +466,14 @@ function createMascotAsset(o) {
       let ok = false;
       try {
         const u = new URL(request.url);
+        // MATRIX's KERNEL: his model is in the app, with the page's other files (a page can't fetch file://).
+        if (u.protocol === 'viktoria:' && u.hostname === 'kernel') {
+          const file = path.join(o.web, 'mascot', 'kernel.vrm');
+          return new Response(Readable.toWeb(fs.createReadStream(file)), {
+            status: 200,
+            headers: { ...headers, 'Content-Type': 'application/octet-stream', 'Content-Length': String(fs.statSync(file).size) },
+          });
+        }
         ok = u.protocol === 'viktoria:' && u.hostname === 'pak' && (u.pathname === '' || u.pathname === '/');
       } catch {}
       let size = 0;

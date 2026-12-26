@@ -1,0 +1,16 @@
+/* MATRIX in the Windows chat and terminal windows (the dashboard's part is web/themes/matrix.css): its font, and falling
+   digits (web/themes/matrix-rain.js) in a margin either side of the terminal. */
+
+@font-face { font-family: 'Matrix Mono'; src: url('../../web/themes/fonts/JetBrainsMono-Medium.ttf') format('truetype'), url('../../mac/Resources/web/themes/fonts/JetBrainsMono-Medium.ttf') format('truetype'); font-weight: 500; font-display: swap; }
+@font-face { font-family: 'Matrix Mono'; src: url('../../web/themes/fonts/JetBrainsMono-ExtraBold.ttf') format('truetype'), url('../../mac/Resources/web/themes/fonts/JetBrainsMono-ExtraBold.ttf') format('truetype'); font-weight: 800; font-display: swap; }
+
+#matrix-rain { display: none; }
+@container style(--theme-id: matrix) {
+  body:has(> #hud) { font-family: 'Matrix Mono', Consolas, monospace; }
+  #hud { border-bottom: 1px solid var(--accent); background: linear-gradient(180deg, #04200c, #000); }
+  #hud::before { content: '>_'; color: var(--accent); font-weight: 700; text-shadow: 0 0 8px rgba(var(--accent-rgb), 0.8); }
+  #hud #title { color: var(--accent); letter-spacing: 0.08em; }
+  #term { margin-left: 34px; margin-right: 34px; }
+  #matrix-rain { display: block; position: fixed; inset: 33px 0 0; width: 100%; height: 100%; pointer-events: none; }
+  @media (max-width: 640px) { #term { margin-left: 0; margin-right: 0; } #matrix-rain { display: none; } }
+}
