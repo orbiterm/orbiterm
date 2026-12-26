@@ -103,18 +103,21 @@ const hostile = {
       return d;
     },
   }),
-  'a filter of a submodule whose path is not UTF-8': (n) => {
-    const s = repo(`${n}-src`, '*.txt filter=x\n'), d = repo(n);
-    submodule(d, s, 'sub');
-    const sha = g(path.join(d, 'sub'), 'rev-parse', 'HEAD').trim();
-    g(d, 'rm', '--cached', '-q', '-f', 'sub');
-    cp.spawnSync('git', ['-C', d, 'update-index', '-z', '--index-info'], { input: Buffer.from(`160000 ${sha} 0\tsub\xe9\0`, 'latin1'), windowsHide: true });
-    const q = path.join(d, 'sub\u00e9');
-    g(W, 'clone', '-q', u(s), u(q));
-    g(q, 'config', 'filter.x.clean', payload(n));
-    edit(q);
-    return d;
-  },
+  // macOS makes no folder with such a name.
+  ...(process.platform !== 'darwin' && {
+    'a filter of a submodule whose path is not UTF-8': (n) => {
+      const s = repo(`${n}-src`, '*.txt filter=x\n'), d = repo(n);
+      submodule(d, s, 'sub');
+      const sha = g(path.join(d, 'sub'), 'rev-parse', 'HEAD').trim();
+      g(d, 'rm', '--cached', '-q', '-f', 'sub');
+      cp.spawnSync('git', ['-C', d, 'update-index', '-z', '--index-info'], { input: Buffer.from(`160000 ${sha} 0\tsub\xe9\0`, 'latin1'), windowsHide: true });
+      const q = path.join(d, 'sub\u00e9');
+      g(W, 'clone', '-q', u(s), u(q));
+      g(q, 'config', 'filter.x.clean', payload(n));
+      edit(q);
+      return d;
+    },
+  }),
   'a filter of a submodule eleven levels down': (n) => {
     let top = repo(`${n}-0`, '*.txt filter=x\n');
     for (let k = 1; k <= 11; k++) {
