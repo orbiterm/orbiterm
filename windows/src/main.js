@@ -1652,6 +1652,7 @@ function createDashboard() {
     }, 30000);
     dashHealthy.unref?.();
     dashView.webContents.setZoomFactor(themes.uiScale());
+    pushNotifyDone();
     pushSide(true);
   });
   // Shown once the dashboard's page is there (no empty window first), or a few seconds on whatever happens.
@@ -1698,6 +1699,8 @@ function createDashboard() {
   // The app in front again: the taskbar buttons flashing for a chat that needs you stop (askAttention); the terminal
   // items of the menu go off while it has the keys.
   win.on('focus', stopAttention);
+  // And the corner's notices of chats in view beside it go (this window's focus isn't among the app's events either).
+  win.on('focus', lookingChanged);
   for (const ev of ['focus', 'blur']) win.on(ev, () => setImmediate(syncTerminalItems));
   // The File menu's worktree items are off while the dashboard is in front: Ctrl+Shift+P stays Source Control editor's.
   win.on('focus', () => syncShipMenu());
@@ -2296,6 +2299,9 @@ function handleRadar(msg) {
     // Settings · DISCORD: what you're doing on your Discord profile, the project's name and today's active time in it.
     case 'discordPresence':
       return discord.setEnabled(msg.on === true), true;
+    // Settings · SOUND: the corner note when a chat finishes (a chat that needs you has no switch).
+    case 'notifyDone':
+      return setNotifyDone(msg.on !== false), true;
     case 'discordProject':
       return discord.setShowProject(msg.on === true), true;
     case 'discordActive':
@@ -2878,6 +2884,8 @@ function newFrame(place) {
   };
   frames.add(f);
   windowsChanged();
+  // What is on screen changes with the window shown, hidden, minimized or restored (the corner notices of chats in it).
+  for (const ev of ['show', 'hide', 'minimize', 'restore']) win.on(ev, lookingChanged);
   // The window's title is the app's ("project · title" of the pane with the keys, sendInfo), not a page's.
   win.on('page-title-updated', (e) => e.preventDefault());
   win.webContents.on('render-process-gone', (_e, d) => {
@@ -3126,6 +3134,8 @@ function layoutFrame(f) {
   }
   f.dividers = dividers;
   pushBar(f);
+  // A tab in front, a maximized pane, a split: other chats are in view now.
+  lookingChanged();
 }
 
 /** Gives pane `id` of window `f` the keys: its tab comes in front, a pane maximized in it gives way. */
@@ -4175,7 +4185,11 @@ createEnvBridge({
   ipcMain, chatOf, clipboard, streamer, tildify, home: os.homedir(),
   rootOf: ([id, c]) => termCwd(id, c),
   // The view opened or closed, or holds changes not saved: the window's bar over a split shows it on its env button.
-  onState: ([, c]) => c.frame && c.frame.views.size > 1 && pushBar(c.frame),
+  // It covers the terminal, too: what the user sees changed (lookingChanged).
+  onState: ([, c]) => {
+    if (c.frame && c.frame.views.size > 1) pushBar(c.frame);
+    lookingChanged();
+  },
   native: envNative,
   // The editor's page (web/env-editor.js, Monaco) is loaded from the web folder; the Share button (envview.js).
   web: WEB,
@@ -4927,11 +4941,18 @@ app.on('browser-window-blur', () => setImmediate(tellFocus));
 app.on('browser-window-focus', () => setImmediate(() => mascot.focusChanged()));
 app.on('browser-window-blur', () => setImmediate(() => mascot.focusChanged()));
 
-// ---------- a chat that needs you ----------
-// A chat waiting for the user (an approval, a question) while the app is behind other windows: a notice in the corner
-// (the notices' "NEEDS YOU") until the chat moves on or the app comes to the front, as on the Mac (WaitNotifier.swift).
-// With the app in front nothing pops up: the chat itself shows that it waits.
+// ---------- a chat that needs you, a chat that finished ----------
+// Corner notices (the notices' "NEEDS YOU" and "YOUR TURN") for a chat the user isn't looking at, as on the Mac (WaitNotifier.swift).
+// One that needs them (an approval, a question) stays until the chat moves on or they look at it; one that finished its turn
+// also leaves by itself (messages.js), and has a switch in Settings (notifyDone, on by default).
 const waitNotices = { waits: new Map(), shown: new Set(), primed: false }; // sid -> what it waits for; those in the corner
+// Finished: each live chat's status and process as last seen (a finish is busy or waiting turning idle in the same process;
+// a chat on another Claude account or after /clear is another process or session id: no news), the one-shot re-checks of
+// short idles, and the chats with a note in the corner.
+const doneNotices = { seen: new Map(), settling: new Map(), shown: new Set() };
+const DONE_SETTLE_MS = 1500;
+const APP_BEGAN = Date.now() - process.uptime() * 1000;
+const notifyDone = () => settings.get('notifyDone') !== false;
 
 // One of the app's windows has the keys; the corner's notices don't count (a click on one is how it's answered).
 function appInFront() {
@@ -4939,25 +4960,63 @@ function appInFront() {
   return !!w && w !== panels.notices;
 }
 
+// The user is looking at this chat: the app has the keys and the chat's pane is on screen, in a window shown and not minimized,
+// in the tab in front and not hidden by a maximized pane (split panes all count, several windows too). Electron has no
+// occlusion state, so a pane covered by another of our windows still counts (the Mac's doesn't). A chat outside our windows
+// (Windows Terminal, VS Code…) is never looked at.
+function lookingAt(s) {
+  if (!appInFront() || !s.tab) return false;
+  const f = frameHolding(s.tab);
+  if (!f || f.win.isDestroyed() || f.steppedAside || !f.win.isVisible() || f.win.isMinimized()) return false;
+  const shown = f.tabs[f.active];
+  if (!shown || !panes.has(shown, s.tab)) return false;
+  // The env view covers the whole terminal.
+  if (chats.get(s.tab)?.envOpen) return false;
+  return !(f.zoom && panes.has(shown, f.zoom) && f.zoom !== s.tab);
+}
+
+const liveSession = (id) => engine.live().find((s) => s.sessionId === id);
+
 function updateWaits() {
-  const now = new Map(), byId = new Map();
-  for (const s of engine.live()) {
-    if (s.status !== 'waiting') continue;
-    now.set(s.sessionId, s.waitingFor || '');
-    byId.set(s.sessionId, s);
+  const live = engine.live();
+  const now = new Map(), byId = new Map(), next = new Map();
+  for (const s of live) {
+    const id = s.sessionId;
+    next.set(id, { status: s.status, pid: s.pid, solid: !s.guessed && !s.fresh });
+    if (s.status === 'waiting') {
+      now.set(id, s.waitingFor || '');
+      byId.set(id, s);
+    }
+    const was = doneNotices.seen.get(id);
+    if (waitNotices.primed && was && was.pid === s.pid) {
+      if (s.status === 'idle' && (was.solid || (!s.guessed && s.turnHere)) && (was.status === 'busy' || was.status === 'waiting')) settleFinish(s);
+      else if (s.status !== 'idle') cancelFinish(id);
+    } else cancelFinish(id);
   }
+  const seen = doneNotices.seen;
+  for (const id of seen.keys()) if (!next.has(id)) cancelFinish(id);
+  doneNotices.seen = next;
+
   for (const id of waitNotices.shown) {
     if (now.has(id)) continue;
     waitNotices.shown.delete(id);
     toNotices(`waitOver && __messages.waitOver(${JSON.stringify(id)})`);
   }
   // The first state only says what was already waiting at launch: no notices for that.
-  if (waitNotices.primed && !appInFront()) {
+  if (waitNotices.primed) {
     for (const [id, what] of now) {
       const before = waitNotices.waits.get(id);
       // Still the same wait: one notice is enough. Another question in the same chat is a new one.
       if (before !== undefined && (!before || !what || before === what)) continue;
-      toNotices(`wait && __messages.wait(${JSON.stringify(waitNotice(byId.get(id)))})`);
+      const s = byId.get(id);
+      // Windows checks a running Claude's process a moment after launch: one older than the app that shows up waiting was
+      // already waiting then.
+      if (!seen.has(id) && s.began < APP_BEGAN) continue;
+      if (lookingAt(s)) continue;
+      // A chat that waits is no longer a finished one.
+      dropDone(id);
+      // With the app in front the dashboard's own sound (the Settings switch) says it: the notice stays quiet then.
+      toNotices(`wait && __messages.wait(${JSON.stringify({ ...waitNotice(s), quiet: appInFront() })})`);
       waitNotices.shown.add(id);
     }
   }
@@ -4965,12 +5024,79 @@ function updateWaits() {
   waitNotices.primed = true;
 }
 
-// The app came to the front: the user sees the chats themselves.
+// Idle again: told only if it still is after a moment (a queued prompt, a hook that goes on with the turn), in the same
+// process, and the user isn't looking, not even a moment ago. One timer each, no polling. A chat in another terminal app
+// gets none: Windows can't cheaply tell which terminal is in front, and no note is better than a wrong one.
+function settleFinish(s) {
+  const id = s.sessionId;
+  if (!notifyDone() || s.host !== 'app' || doneNotices.settling.has(id) || doneNotices.shown.has(id) || lookingAt(s)) return;
+  const pid = s.pid;
+  const t = setTimeout(() => {
+    doneNotices.settling.delete(id);
+    const now = liveSession(id);
+    // Another Claude account under the same chat (switchAccount) is no finished turn either.
+    if (!notifyDone() || !now || now.status !== 'idle' || now.pid !== pid || lookingAt(now) || switching(now)) return;
+    doneNotices.shown.add(id);
+    toNotices(`done && __messages.done(${JSON.stringify(waitNotice(now))})`);
+  }, DONE_SETTLE_MS);
+  doneNotices.settling.set(id, t);
+}
+// A chat moving to another Claude account restarts its AI under the same conversation (switchAccount holds its keys then).
+function switching(s) {
+  const c = s.tab && chats.get(s.tab);
+  return !!(c && c.hold);
+}
+function cancelFinish(id) {
+  const t = doneNotices.settling.get(id);
+  if (t) clearTimeout(t);
+  doneNotices.settling.delete(id);
+  dropDone(id);
+}
+function dropDone(id) {
+  if (!doneNotices.shown.delete(id)) return;
+  toNotices(`doneOver && __messages.doneOver(${JSON.stringify(id)})`);
+}
+
+// What the user sees changed (a tab, a pane, a window shown, minimized or restored, the app in front): the notices of chats now
+// in view go. Many events at once are looked at once, after them; nothing outstanding costs a check of two sizes.
+let lookQueued = false;
+function lookingChanged() {
+  if (lookQueued || (!waitNotices.shown.size && !doneNotices.shown.size)) return;
+  lookQueued = true;
+  setImmediate(() => {
+    lookQueued = false;
+    const live = new Map(engine.live().map((s) => [s.sessionId, s]));
+    for (const id of [...waitNotices.shown]) {
+      const s = live.get(id);
+      if (s && lookingAt(s)) {
+        waitNotices.shown.delete(id);
+        toNotices(`waitOver && __messages.waitOver(${JSON.stringify(id)})`);
+      }
+    }
+    for (const id of [...doneNotices.shown]) {
+      const s = live.get(id);
+      if (!s || lookingAt(s)) dropDone(id);
+    }
+  });
+}
+// The switch (Settings): off drops what is in the corner and what was about to come.
+function setNotifyDone(on) {
+  settings.set('notifyDone', on);
+  pushNotifyDone();
+  if (on) return;
+  for (const id of [...doneNotices.settling.keys()]) cancelFinish(id);
+  for (const id of [...doneNotices.shown]) dropDone(id);
+}
+// The dashboard's Settings reads it (window.__notifyDone, as the Mac's pushCloud sets it): on every load and every change.
+function pushNotifyDone() {
+  if (dashView && !dashView.webContents.isDestroyed()) run(dashView, `window.__notifyDone = ${notifyDone()}`);
+}
+
+// The app came to the front: the chats in view lose their notices, the others keep them. And the taskbar buttons flashing for
+// one stop (askAttention).
 app.on('browser-window-focus', (e, w) => {
   if (w === panels.notices) return;
-  for (const id of waitNotices.shown) toNotices(`waitOver && __messages.waitOver(${JSON.stringify(id)})`);
-  waitNotices.shown.clear();
-  // And the taskbar buttons flashing for one stop (askAttention).
+  lookingChanged();
   stopAttention();
 });
 // The menu's terminal items (Find, the scrolling, Copy Claude's Last Reply…) are on only while a terminal window has the

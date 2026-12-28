@@ -2030,6 +2030,9 @@ class RadarEngine {
         agentsRunning: mine.filter((A) => this.agentLife(A, now).running).length,
         ...actionOf(call && now - call.t < 3 * 3_600_000 ? call : null),
         fresh: !S.lastPrompt && !S.title && S.prompts === 0,
+        // Its status is only a guess from its transcript's silence (statusOf): a change in it is no news (corner notices). And
+        // when its process started.
+        guessed: S.statusless, began: S.procStartedAt,
       });
     }
     // The other AI tools (`ai`: no conversation to resume, nor one a new chat window should take for its own).
@@ -2045,6 +2048,9 @@ class RadarEngine {
         model: O.model || O.tool, effort: O.effort || '', cost: 0, spark: spark30(O.spark, now),
         agentsRunning: (O.agents || []).filter((a) => a.running).length, ...actionOf(this.otherRunning(O)),
         fresh: !O.prompt && !O.title && !O.turns && !O.prompts,
+        // Its status is only a guess from its CPU (its records not found yet), and whether its last recorded turn began in this
+        // process, not in the saved conversation it resumed (the Mac's SessionBrief.guessed and turnHere): corner notices.
+        guessed: O.turnOpen == null, turnHere: O.turnStart > 0 && O.turnStart >= O.firstTs, began: O.firstTs,
       });
     }
     return out;
