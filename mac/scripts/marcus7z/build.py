@@ -1,49 +1,14 @@
-"""Marcus7z's own art, out of face.txt, digits.txt and glyphs.txt: themes/marcus7z.png (the player, blinking),
-themes/marcus7z-still.png (the same, still), themes/fonts/Marcus7z.woff2 (the block numbers) and the icons:
+"""Marcus7z's own art, out of digits.txt and glyphs.txt: themes/fonts/Marcus7z.woff2 (the block numbers) and the icons:
 themes/fonts/Marcus7zGlyphs.woff2, themes/marcus7z-icons.css, windows/pages/marcus7z-icons.css and Marcus7zGlyphs.swift.
 They stand where LuNiZz's do (scripts/lunizz: run its build.py first if its icons changed). From mac/:
-uv run --with pillow --with fonttools --with brotli scripts/marcus7z/build.py"""
+uv run --with fonttools --with brotli scripts/marcus7z/build.py"""
 import pathlib
 import re
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
-from PIL import Image
 
 here = pathlib.Path(__file__).parent
 themes = here.parent.parent / 'Resources/web/themes'
-
-# ---- the player ----
-rows = [l for l in (here / 'face.txt').read_text().splitlines() if l and not l.startswith('# ')]
-N = 28
-assert len(rows) == N and all(len(r) == N for r in rows)
-INK = {'#': (34, 31, 32), 'w': (255, 255, 255), 'W': (255, 255, 255), 'k': (18, 17, 18), 's': (239, 212, 182), 'd': (164, 145, 122),
-       'D': (180, 157, 133), 'e': (240, 220, 182)}
-# the sky: magenta low on the left, teal high on the right, violet and slate blue between them
-SKY = [(0.0, (231, 24, 143)), (0.34, (192, 66, 150)), (0.52, (141, 96, 160)), (0.66, (94, 131, 158)), (0.82, (47, 180, 172)), (1.0, (25, 226, 196))]
-
-
-def sky(x, y):
-    t = max(0.0, min(1.0, 0.5 + ((x - y) / (N - 1)) * 0.56))
-    for (a, ca), (b, cb) in zip(SKY, SKY[1:]):
-        if t <= b:
-            k = (t - a) / (b - a)
-            return tuple(round(p + (q - p) * k) for p, q in zip(ca, cb))
-
-
-def frame(shut):
-    im = Image.new('RGB', (N, N))
-    for y, r in enumerate(rows):
-        for x, c in enumerate(r):
-            # an eye is two rows: shut, its first is skin and its second the lashes
-            if shut and c in 'Wk' and y in (9, 10, 11):
-                c = 'k' if y == 10 and c in 'Wk' and x in (14, 15, 17, 18) else 's' if x < 19 else c
-            im.putpixel((x, y), sky(x, y) if c == '.' else INK[c])
-    return im
-
-
-opened, shut = frame(False), frame(True)
-opened.save(themes / 'marcus7z-still.png', optimize=True)
-opened.save(themes / 'marcus7z.png', save_all=True, append_images=[shut, opened, shut], duration=[3400, 130, 2300, 110], loop=0, optimize=True)
 
 # ---- the numbers ----
 glyphs, codes, name = {}, {}, None
@@ -86,7 +51,7 @@ fb.setupOS2(sTypoAscender=900, sTypoDescender=-100, usWinAscent=900, usWinDescen
 fb.setupPost()
 fb.font.flavor = 'woff2'
 fb.save(themes / 'fonts/Marcus7z.woff2')
-print(len(glyphs), 'numbers;', *(f'{p.name} {p.stat().st_size} B' for p in (themes / 'marcus7z.png', themes / 'marcus7z-still.png', themes / 'fonts/Marcus7z.woff2')))
+print(len(glyphs), 'numbers;', 'Marcus7z.woff2', (themes / 'fonts/Marcus7z.woff2').stat().st_size, 'B')
 
 # ---- the icons ----
 LZ = here.parent / 'lunizz'
