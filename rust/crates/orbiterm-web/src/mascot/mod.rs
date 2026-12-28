@@ -4,11 +4,10 @@
 mod asset;
 #[cfg(target_os = "macos")]
 mod mac;
-#[cfg(target_os = "macos")]
 mod overlay;
-#[cfg(not(target_os = "macos"))]
-#[path = "overlay_stub.rs"]
-mod overlay;
+mod place;
+#[cfg(windows)]
+mod win;
 
 use gpui::*;
 use orbiterm_base::prefs;
@@ -30,7 +29,6 @@ pub trait Host {
     fn hide_terminal(&self, id: &str, cx: &mut App);
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct Hosted(Rc<dyn Host>);
 impl Global for Hosted {}
 

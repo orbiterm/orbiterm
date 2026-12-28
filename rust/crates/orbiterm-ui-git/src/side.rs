@@ -129,7 +129,20 @@ impl SourceControl {
             .child(ci(if self.pane_shut[which] { "chevron-right" } else { "chevron-down" }, look::icon_color()).mx(u(2.0)))
             .child(one_line(title).flex_none().text_size(u(12.0)).font_weight(FontWeight::SEMIBOLD))
             .children(scope.map(|s| one_line(s).min_w_0().ml(u(8.0)).text_size(u(11.0)).text_color(c("dim"))))
-            .child(div().flex().flex_1().flex_shrink_0().items_center().justify_end().gap(u(4.0)).pl(u(8.0)).h_full().children(buttons))
+            .child(
+                div()
+                    .flex()
+                    .flex_initial()
+                    .min_w_0()
+                    .ml_auto()
+                    .overflow_hidden()
+                    .items_center()
+                    .justify_end()
+                    .gap(u(4.0))
+                    .pl(u(8.0))
+                    .h_full()
+                    .children(buttons),
+            )
     }
 
     fn changes_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -498,7 +511,7 @@ impl SourceControl {
             bare(id, label)
                 .p(u(2.0))
                 .flex_shrink_1()
-                .min_w_0()
+                .min_w(u(20.0))
                 .child(hot(ci(icon, look::icon_color())))
                 .child(one_line(text).ml(u(2.0)).max_w(u(96.0)).text_size(u(12.0)).text_color(look::icon_color()).group_hover("al", |s| s.text_color(look::icon_hi())))
         };

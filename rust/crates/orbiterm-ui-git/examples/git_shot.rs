@@ -5,6 +5,7 @@
 use gpui::*;
 use orbiterm_ui_git as git;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 fn main() {
@@ -40,6 +41,10 @@ fn main() {
             })
             .expect("window");
         let run = Run { window: window.into(), page: page.expect("page") };
+        cx.observe(&run.page, |_, _| {
+            DRAWN.fetch_add(1, Ordering::Relaxed);
+        })
+        .detach();
         cx.spawn(async move |cx| {
             // What the sheets do on their threads, told as the app tells it.
             if let Some(events) = orbiterm_git::model_source::events() {
@@ -59,6 +64,8 @@ fn main() {
         .detach();
     });
 }
+
+static DRAWN: AtomicUsize = AtomicUsize::new(0);
 
 struct Run {
     window: AnyWindowHandle,
@@ -146,7 +153,7 @@ impl Run {
                     self.in_window(cx, |window, cx| window.dispatch_keystroke(k, cx));
                     self.draw(cx);
                     // A button is pressed when the key goes up.
-                    self.event(cx, PlatformInput::KeyUp(KeyUpEvent { keystroke: up }));
+                    self.send(cx, PlatformInput::KeyUp(KeyUpEvent { keystroke: up }));
                     self.draw(cx);
                 }
                 self.wait(cx, 50).await;
@@ -193,6 +200,10 @@ impl Run {
                 let (id, top) = rest.split_once(' ').expect("what and where");
                 self.in_window(cx, |window, cx| git::ship_action(id, top, window, cx));
             }
+            // The page goes out of sight.
+            "hide" => git::stand_in(vec![]),
+            // How often it asked to be drawn since the last time.
+            "drawn" => println!("asked to be drawn {} times", DRAWN.swap(0, Ordering::Relaxed)),
             "quit" => {
                 let task = self.in_window(cx, git::fileedit::quit);
                 println!("quit: would lose {:?} after {:?}", task.await, started.elapsed());
@@ -216,7 +227,7 @@ struct Pretend;
 impl git::Host for Pretend {
     fn live(&self, top: &str, _: &mut App) -> Vec<git::Live> {
         let on = std::env::var("LIVE").is_ok_and(|l| top.ends_with(&l));
-        if on { vec![git::Live { id: "s1".into(), name: "Rex".into(), chat: true, status: "busy".into(), in_app: true }] } else { vec![] }
+        if on { vec![git::Live { id: "s1".into(), name: "Rex".into(), chat: true, status: std::env::var("LIVE_STATUS").unwrap_or("idle".into()), in_app: true }] } else { vec![] }
     }
     fn end_sessions(&self, top: &str, _: &mut App) -> Task<bool> {
         println!("host: end the sessions in {top}");

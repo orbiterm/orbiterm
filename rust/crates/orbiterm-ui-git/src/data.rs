@@ -6,19 +6,25 @@ use orbiterm_engine::Engine;
 use orbiterm_git::actions;
 use orbiterm_git::repos::{self, Repo, Session, Sources};
 use orbiterm_ui::hub::Hub;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, RwLock};
 
-static PINNED: OnceLock<Vec<String>> = OnceLock::new();
+static PINNED: RwLock<Vec<String>> = RwLock::new(vec![]);
+
+fn pinned() -> Vec<String> {
+    PINNED.read().map(|p| p.clone()).unwrap_or_default()
+}
 
 /// For pictures and tries in a window that is never shown: folders that count as open terminals, and the page as if it were
-/// in sight.
+/// in sight; none: it isn't.
 pub fn stand_in(dirs: Vec<String>) {
-    let _ = PINNED.set(dirs);
+    if let Ok(mut p) = PINNED.write() {
+        *p = dirs;
+    }
 }
 
 /// Whether the window can be seen.
 pub(crate) fn seen(window: &Window) -> bool {
-    window.is_visible() || PINNED.get().is_some()
+    window.is_visible() || !pinned().is_empty()
 }
 
 /// The handle a background job needs: the engine (for today's sessions) and the folders of the terminals.
@@ -33,7 +39,7 @@ impl Reach {
         let hub = Hub::global(cx);
         let hub = hub.read(cx);
         let mut terminals = hub.shell_dirs();
-        terminals.extend(PINNED.get().cloned().unwrap_or_default());
+        terminals.extend(pinned());
         Reach { engine: hub.engine.clone(), terminals }
     }
 

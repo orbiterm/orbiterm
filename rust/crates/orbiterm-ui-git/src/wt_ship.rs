@@ -97,25 +97,33 @@ pub struct ShipSheet {
 }
 
 thread_local! {
-    static OPEN: RefCell<Vec<WeakEntity<ShipSheet>>> = const { RefCell::new(Vec::new()) };
+    static OPEN: RefCell<Vec<(WindowId, WeakEntity<ShipSheet>)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The app passes on what `model_source::events()` delivers: a sheet at work moves to the step it names.
 pub fn on_ship_event(event: &ShipEvent, cx: &mut App) {
     let ShipEvent::Step(top, step) = event else { return };
-    let open: Vec<_> = OPEN.with(|o| o.borrow().iter().filter_map(|w| w.upgrade()).collect());
+    let open: Vec<_> = OPEN.with(|o| o.borrow().iter().filter_map(|(_, w)| w.upgrade()).collect());
     for sheet in open {
         sheet.update(cx, |s, cx| s.step(top, step, cx));
     }
 }
 
-/// Opens one of the sheets for a worktree's folder; `from`: the chat it was asked from.
+/// Opens one of the sheets for a worktree's folder, instead of the one its window shows; `from`: the chat it was asked from.
 pub(crate) fn open_sheet(kind: ShipKind, top: &str, from: Option<&str>, window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let open = OPEN.with(|o| o.borrow().iter().find(|(w, s)| *w == id && s.upgrade().is_some()).and_then(|(_, s)| s.upgrade()));
+    if let Some(open) = open.filter(|_| layer::has_sheet(window, cx)) {
+        if open.read(cx).busy() {
+            return;
+        }
+        layer::close_sheet(window, cx);
+    }
     let view = cx.new(|cx| ShipSheet::new(kind, top, from, window, cx));
     OPEN.with(|o| {
         let mut o = o.borrow_mut();
-        o.retain(|w| w.upgrade().is_some());
-        o.push(view.downgrade());
+        o.retain(|(_, s)| s.upgrade().is_some());
+        o.push((id, view.downgrade()));
     });
     layer::sheet_bare(view, window, cx);
 }
@@ -1335,7 +1343,7 @@ impl ShipSheet {
                     .focus_visible(|s| s.border_color(c("accent-soft")))
                     .when(on, |x| x.child(art(CHECK, 11.0, c("ink")))),
             )
-            .child(div().flex_1().child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(text)).when(!on, |x| x.child(div().text_color(c("txt3")).child(tp("ship.del.offHint", &[("count", &only.to_string())])))))
+            .child(div().flex_1().min_w_0().child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(text)).when(!on, |x| x.child(div().text_color(c("txt3")).child(tp("ship.del.offHint", &[("count", &only.to_string())])))))
             .when(!busy, |x| {
                 x.cursor(shape::pointer()).on_click(cx.listener(|this, _, _, cx| {
                     this.also_branch = !this.also_branch;

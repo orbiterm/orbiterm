@@ -4,7 +4,7 @@
 
 use crate::boot;
 use crate::power::Power;
-use crate::view::{self, Failure, Options, Web};
+use crate::view::{self, Again, Failure, Options, Parent, Web};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, prefs, themes};
@@ -14,7 +14,6 @@ use orbiterm_ui::{c, modes, party};
 use serde_json::{Value, json};
 use std::rc::Rc;
 use std::time::Duration;
-use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 #[cfg(target_os = "macos")]
 use crate::native_mac as native;
@@ -61,16 +60,19 @@ pub fn is_open(cx: &App) -> bool {
 /// Opens the map's window, or brings it to the front when it is open. `window` is the one asking: clicks on a planet show the
 /// chat in it.
 pub fn open(window: &mut Window, cx: &mut App) {
-    if let Some((_, handle)) = current(cx) {
+    let main = window.window_handle();
+    if let Some((view, handle)) = current(cx) {
+        view.update(cx, |v, _| v.main = main);
         let _ = handle.update(cx, |_, window, _| window.activate_window());
         return;
     }
-    let main = Window::window_handle(window);
     let shown = std::env::var_os("ORBITERM_HIDDEN").is_none();
+    let (display_id, bounds) = placed(cx);
     let options = WindowOptions {
         show: shown,
         focus: shown,
-        window_bounds: Some(WindowBounds::Windowed(placed(cx))),
+        display_id,
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(i18n::t("app.panel.map").into()), ..Default::default() }),
         window_min_size: Some(size(px(MIN.0), px(MIN.1))),
         app_id: Some("com.atalay.orbiterm-rust".into()),
@@ -99,9 +101,22 @@ fn with_view(cx: &mut App, f: impl FnOnce(&mut MapView, &mut Context<MapView>)) 
     }
 }
 
+/// ⌘R: the page is made again from its files.
+pub fn reload(cx: &mut App) {
+    with_view(cx, |v, cx| v.make_web(Duration::ZERO, cx));
+}
+
+/// Power save's switch in Settings (`powerSaveAuto`) was changed: the map does as it says at once.
+pub fn power_changed(cx: &mut App) {
+    with_view(cx, |v, _| v.refresh_power());
+}
+
 /// The terminals the app has open, for the map's cars: a JSON list of `{id, cwd, dir, cmd, running, cpu, left?, pid?, started?}`.
 pub fn set_terminals(json: &str, cx: &mut App) {
-    with_view(cx, |v, _| v.keep_list("__radar.terminals", json, |v| &mut v.terminals));
+    with_view(cx, |v, _| {
+        v.terminals = Some(json.to_owned());
+        v.push_lists();
+    });
 }
 
 /// A terminal was closed.
@@ -111,7 +126,10 @@ pub fn terminal_gone(id: &str, cx: &mut App) {
 
 /// The processes that burn a core with nobody to see it: the JSON list the engine's sampler made.
 pub fn set_runaways(json: &str, cx: &mut App) {
-    with_view(cx, |v, _| v.keep_list("__radar.runaways", json, |v| &mut v.runaways));
+    with_view(cx, |v, _| {
+        v.runaways = Some(json.to_owned());
+        v.push_lists();
+    });
 }
 
 /// Seconds since the user last touched anything (the cinematic camera starts when it is long).
@@ -134,6 +152,11 @@ pub fn blow_up(pid: i32, cx: &mut App) {
     with_view(cx, |v, _| v.call("__radar.blowUp", &[json!(pid)]));
 }
 
+/// The camera goes to the runaway of this pid (Details, in the app's own window).
+pub fn focus_runaway(pid: i32, cx: &mut App) {
+    with_view(cx, |v, _| v.call("__radar.focusRunaway", &[json!(pid)]));
+}
+
 /// Runs a script in the map's page and gives back what it returned, as JSON text. For trying the page without looking at it.
 pub fn evaluate(script: &str, done: impl Fn(String) + Send + 'static, cx: &mut App) {
     with_view(cx, |v, _| {
@@ -143,22 +166,29 @@ pub fn evaluate(script: &str, done: impl Fn(String) + Send + 'static, cx: &mut A
     });
 }
 
-/// Where the window was last, if that place is still on a screen; else in the middle.
-fn placed(cx: &App) -> Bounds<Pixels> {
+/// Where the window was last, if that screen is still there; else in the middle of the main one. A place is counted from its
+/// screen's corner on the Mac, so the screen is part of it.
+fn placed(cx: &App) -> (Option<DisplayId>, Bounds<Pixels>) {
     let saved = prefs::get("mapWindow").unwrap_or_default();
     let n = |k: &str| saved[k].as_f64().map(|v| v as f32);
     if let (Some(x), Some(y), Some(w), Some(h)) = (n("x"), n("y"), n("w"), n("h")) {
         let b = Bounds::new(point(px(x), px(y)), size(px(w.max(MIN.0)), px(h.max(MIN.1))));
-        if cx.displays().iter().any(|d| d.bounds().intersects(&b)) {
-            return b;
+        let screen = saved["screen"].as_str();
+        let on = |d: &Rc<dyn PlatformDisplay>| screen.is_none_or(|s| screen_name(d.as_ref()).as_deref() == Some(s)) && d.bounds().intersects(&b);
+        if let Some(d) = cx.displays().into_iter().find(on) {
+            return (Some(d.id()), b);
         }
     }
-    Bounds::centered(None, size(px(1100.0), px(720.0)), cx)
+    (None, Bounds::centered(None, size(px(1100.0), px(720.0)), cx))
 }
 
-fn keep_place(b: Bounds<Pixels>) {
+fn screen_name(d: &dyn PlatformDisplay) -> Option<String> {
+    d.uuid().ok().map(|u| u.to_string())
+}
+
+fn keep_place(b: Bounds<Pixels>, screen: Option<String>) {
     let f = |p: Pixels| f64::from(f32::from(p));
-    prefs::set("mapWindow", json!({ "x": f(b.origin.x), "y": f(b.origin.y), "w": f(b.size.width), "h": f(b.size.height) }));
+    prefs::set("mapWindow", json!({ "x": f(b.origin.x), "y": f(b.origin.y), "w": f(b.size.width), "h": f(b.size.height), "screen": screen }));
 }
 
 /// What the page told.
@@ -170,12 +200,15 @@ enum Msg {
     PowerSave(bool),
     Streamer(bool),
     Party(bool),
+    Cinematic(bool),
     Log(String),
 }
 
 enum Incoming {
     Msg(Value),
     Link(String),
+    /// The page's process ended.
+    Gone,
 }
 
 fn text(v: &Value, key: &str) -> Option<String> {
@@ -193,6 +226,7 @@ fn parse(v: &Value) -> Option<Msg> {
         "powerSave" => Msg::PowerSave(flag("on")?),
         "streamer" => Msg::Streamer(flag("on")?),
         "party" => Msg::Party(flag("on")?),
+        "cinematic" => Msg::Cinematic(flag("on")?),
         "log" => Msg::Log(text(v, "msg").unwrap_or_default()),
         _ => return None,
     })
@@ -200,27 +234,32 @@ fn parse(v: &Value) -> Option<Msg> {
 
 struct MapView {
     web: Option<Web>,
+    /// Which page this is, counted up: what is left of one before says nothing any more.
+    page: usize,
+    making: Option<Task<()>>,
+    again: Again,
     problem: Option<SharedString>,
     ready: bool,
     inited: bool,
     main: AnyWindowHandle,
     hub: Entity<Hub>,
     power: Power,
-    incoming: async_channel::Sender<Incoming>,
+    incoming: async_channel::Sender<(usize, Incoming)>,
     /// What the page was last told, so a change is the only thing that is sent again.
     told: Told,
     terminals: Option<String>,
     runaways: Option<String>,
     size: (f32, f32),
     moved: Option<Task<()>>,
-    native_id: usize,
+    /// Its own window.
+    parent: Option<Parent>,
     _subs: Vec<Subscription>,
     _watch: Vec<Box<dyn std::any::Any>>,
 }
 
 #[derive(Default, PartialEq)]
 struct Told {
-    theme: String,
+    css: String,
     lang: String,
     scale: u32,
     seen: Option<(bool, bool)>,
@@ -231,13 +270,6 @@ impl MapView {
         let hub = Hub::global(cx);
         hub.read(cx).engine.set_page_open(true);
         let (incoming, rx) = async_channel::unbounded();
-        let native_id = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
-            #[cfg(target_os = "macos")]
-            Ok(RawWindowHandle::AppKit(h)) => h.ns_view.as_ptr() as usize,
-            #[cfg(windows)]
-            Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as usize,
-            _ => 0,
-        };
         let modes_entity = modes::global(cx);
         let mut subs = vec![
             cx.subscribe(&hub, |this, _, e: &HubEvent, cx| match e {
@@ -247,16 +279,19 @@ impl MapView {
             }),
             cx.subscribe(&modes_entity, |this, _, _: &modes::ModesChanged, cx| {
                 this.push_modes();
+                this.push_lists();
                 this.push_state(cx);
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
-                let place = window.bounds();
-                this.moved = Some(cx.background_spawn({
-                    let rest = cx.background_executor().timer(Duration::from_secs(1));
-                    async move {
-                        rest.await;
-                        keep_place(place);
-                    }
+                if let Some(web) = &this.web {
+                    web.moved();
+                }
+                let place = window.window_bounds().get_bounds();
+                let screen = window.display(cx).and_then(|d| screen_name(d.as_ref()));
+                let rest = cx.background_executor().timer(Duration::from_secs(1));
+                this.moved = Some(cx.background_spawn(async move {
+                    rest.await;
+                    keep_place(place, screen);
                 }));
             }),
             // The engine stops sending the map's JSON the moment the window goes.
@@ -265,8 +300,8 @@ impl MapView {
             }),
         ];
         cx.spawn(async move |this, cx| {
-            while let Ok(m) = rx.recv().await {
-                if this.update(cx, |this, cx| this.take(m, cx)).is_err() {
+            while let Ok((page, m)) = rx.recv().await {
+                if this.update(cx, |this, cx| if page == this.page { this.take(m, cx) }).is_err() {
                     break;
                 }
             }
@@ -274,6 +309,9 @@ impl MapView {
         .detach();
         let mut view = MapView {
             web: None,
+            page: 0,
+            making: None,
+            again: Again::default(),
             problem: None,
             ready: false,
             inited: false,
@@ -286,46 +324,85 @@ impl MapView {
             runaways: None,
             size: (0.0, 0.0),
             moved: None,
-            native_id,
+            parent: Parent::of(window),
             _subs: Vec::new(),
             _watch: Vec::new(),
         };
-        view.make_web(window);
+        let b = window.viewport_size();
+        view.size = (f32::from(b.width), f32::from(b.height));
+        view.make_web(Duration::ZERO, cx);
         view.watch(cx);
         view._subs.append(&mut subs);
         view
     }
 
-    /// Makes the web view for the language and theme now. A language change makes a new one: the page's texts are read once.
-    fn make_web(&mut self, window: &Window) {
+    /// Makes the web view for the language and theme now, after `wait`. A language change makes a new one: the page's texts are
+    /// read once.
+    fn make_web(&mut self, wait: Duration, cx: &mut Context<Self>) {
         self.web = None;
+        self.page += 1;
         self.ready = false;
         self.inited = false;
         self.problem = None;
+        self.told = Told { lang: i18n::lang().into(), ..Default::default() };
+        let (page, Some(parent)) = (self.page, self.parent) else { return };
+        // The view itself is made between two updates, never in one (`Parent`).
+        self.making = Some(cx.spawn(async move |this, cx| {
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
+            let Ok(Some(options)) = this.update(cx, |this, _| (this.page == page).then(|| this.options())) else { return };
+            let made = Web::new(&parent, options);
+            let _ = this.update(cx, |this, cx| {
+                if this.page == page {
+                    this.take_web(made, cx);
+                }
+            });
+        }));
+    }
+
+    fn options(&mut self) -> Options {
         let root = view::resource_dir();
-        let (tx, tx_link) = (self.incoming.clone(), self.incoming.clone());
-        let b = window.viewport_size();
-        let (w, h) = (f32::from(b.width) as f64, f32::from(b.height) as f64);
+        let page = self.page;
+        let tell = |what: fn(Value) -> Incoming| {
+            let tx = self.incoming.clone();
+            move |v: Value| {
+                let _ = tx.try_send((page, what(v)));
+            }
+        };
+        let (tx_link, tx_gone) = (self.incoming.clone(), self.incoming.clone());
         let bg = themes::current().rgb("bg");
-        let options = Options {
-            script: boot::script(&root, &TEXTS, &BRIDGE, ""),
+        self.told.css = boot::theme_css();
+        let camera = prefs::get("mapCinematic").and_then(|v| v.as_bool()).map(|on| boot::stored("cinematic", if on { "on" } else { "off" }));
+        Options {
+            script: boot::script(&root, &TEXTS, &BRIDGE, &(boot::theme() + &camera.unwrap_or_default())),
             root,
             entry: "map.html",
-            on_message: Box::new(move |v| {
-                let _ = tx.try_send(Incoming::Msg(v));
-            }),
+            on_message: Box::new(tell(Incoming::Msg)),
             on_link: Box::new(move |url| {
-                let _ = tx_link.try_send(Incoming::Link(url));
+                let _ = tx_link.try_send((page, Incoming::Link(url)));
+            }),
+            on_gone: Box::new(move || {
+                let _ = tx_gone.try_send((page, Incoming::Gone));
             }),
             extra: None,
-            bounds: (0.0, 0.0, w, h),
+            bounds: view::area(self.size.0 as f64, self.size.1 as f64),
             background: ((bg.r * 255.0) as u8, (bg.g * 255.0) as u8, (bg.b * 255.0) as u8, 255),
             transparent: false,
             autoplay: false,
             first_mouse: true,
-        };
-        match Web::new(window, options) {
-            Ok(web) => self.web = Some(web),
+            shortcuts: true,
+        }
+    }
+
+    fn take_web(&mut self, made: Result<Web, Failure>, cx: &mut Context<Self>) {
+        self.again.made();
+        match made {
+            Ok(web) => {
+                // The window may have changed its size meanwhile.
+                web.set_bounds(view::area(self.size.0 as f64, self.size.1 as f64));
+                self.web = Some(web);
+            }
             Err(e) => {
                 tracing::error!("the map's web view: {e}");
                 self.problem = Some(match e {
@@ -334,8 +411,15 @@ impl MapView {
                 });
             }
         }
-        self.told = Told { theme: boot::theme_id(), lang: i18n::lang().into(), ..Default::default() };
-        self.size = (w as f32, h as f32);
+        // What the page isn't made with (the text size) goes to it with the next draw.
+        cx.notify();
+    }
+
+    /// The page's process ended (out of memory, a crash in the system's web view): a new one, not at once if this goes on.
+    fn page_gone(&mut self, cx: &mut Context<Self>) {
+        let wait = self.again.wait();
+        tracing::warn!("the map's page ended by itself, again in {wait:?}");
+        self.make_web(wait, cx);
     }
 
     /// The system's news of what can be seen of the window and of the power, to the page.
@@ -343,7 +427,7 @@ impl MapView {
         #[cfg(target_os = "macos")]
         {
             let (tx, rx) = async_channel::unbounded::<()>();
-            self._watch.push(Box::new(native::Watch::new(self.native_id as *mut _, tx.clone())));
+            self._watch.push(Box::new(native::Watch::new(self.own_id(), tx.clone())));
             self._watch.push(Box::new(native::PowerWatch::new(tx)));
             cx.spawn(async move |this, cx| {
                 while rx.recv().await.is_ok() {
@@ -369,16 +453,26 @@ impl MapView {
         .detach();
     }
 
+    fn own_id(&self) -> *mut std::ffi::c_void {
+        self.parent.map_or(0, |p| p.id()) as *mut _
+    }
+
     fn refresh_seen(&mut self, _: &mut Context<Self>) {
         if !self.ready {
             return;
         }
-        let seen = native::seen(self.native_id as *mut _);
+        let seen = native::seen(self.own_id());
         if self.told.seen != Some((seen.visible, seen.focused)) {
             self.told.seen = Some((seen.visible, seen.focused));
             self.call("__radar.visibility", &[json!(seen.visible), json!(seen.focused), json!(false)]);
         }
-        if let Some(p) = self.power.json(false) {
+        self.refresh_power();
+    }
+
+    fn refresh_power(&mut self) {
+        if self.ready
+            && let Some(p) = self.power.json(false)
+        {
             self.push_power(p);
         }
     }
@@ -389,17 +483,18 @@ impl MapView {
         }
     }
 
-    fn call_raw(&self, name: &str, json_args: &str) {
-        if let Some(web) = &self.web {
-            web.call_json(name, json_args);
-        }
-    }
-
-    /// A list the app pushes: kept, so the page has it again when it loads again.
-    fn keep_list(&mut self, name: &str, json: &str, slot: fn(&mut MapView) -> &mut Option<String>) {
-        *slot(self) = Some(json.to_owned());
-        if self.ready {
-            self.call_raw(name, json);
+    /// The app's terminals and the runaways, under made-up names while a mode is on. What the app gave is kept, so the page has it
+    /// again after a reload and when the mode goes.
+    fn push_lists(&self) {
+        let Some(web) = self.web.as_ref().filter(|_| self.ready) else { return };
+        let lists = [("__radar.terminals", &self.terminals), ("__radar.runaways", &self.runaways)];
+        for (name, list) in lists {
+            let Some(json) = list else { continue };
+            if !modes::names_on() {
+                web.call_json(name, json);
+            } else if let Ok(v) = serde_json::from_str::<Value>(json) {
+                web.call(name, &[if name == "__radar.terminals" { modes::made_up_terminals(&v) } else { modes::made_up_runaways(&v) }]);
+            }
         }
     }
 
@@ -449,6 +544,7 @@ impl MapView {
 
     fn take(&mut self, m: Incoming, cx: &mut Context<Self>) {
         match m {
+            Incoming::Gone => self.page_gone(cx),
             Incoming::Link(url) => {
                 // Only web addresses, and only out to the browser.
                 if orbiterm_cloud::safeopen::web(&url) {
@@ -476,12 +572,7 @@ impl MapView {
                 if let Some(p) = power {
                     self.push_power(p);
                 }
-                if let Some(t) = self.terminals.clone() {
-                    self.call_raw("__radar.terminals", &t);
-                }
-                if let Some(r) = self.runaways.clone() {
-                    self.call_raw("__radar.runaways", &r);
-                }
+                self.push_lists();
                 self.push_state(cx);
                 self.refresh_seen(cx);
                 // The engine sends its whole picture again to a page that has just opened.
@@ -508,22 +599,26 @@ impl MapView {
             }
             Msg::Streamer(on) => modes::set_streamer(on, cx),
             Msg::Party(on) => party::set(on, cx),
+            Msg::Cinematic(on) => prefs::set("mapCinematic", on),
             Msg::Log(m) => tracing::warn!("map page: {m}"),
         }
     }
 
-    /// What can change without the page being told: the app's theme, language and text size, and the window's size.
-    fn sync(&mut self, window: &Window) {
-        let lang = i18n::lang();
-        if self.told.lang != lang {
-            self.make_web(window);
+    /// What can change without the page being told: the app's theme, font, language and text size, and the window's size.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let b = window.viewport_size();
+        let now = (f32::from(b.width), f32::from(b.height));
+        let resized = std::mem::replace(&mut self.size, now) != now;
+        if self.told.lang != i18n::lang() {
+            window.set_window_title(&i18n::t("app.panel.map"));
+            self.make_web(Duration::ZERO, cx);
             return;
         }
         let Some(web) = &self.web else { return };
-        let id = boot::theme_id();
-        if self.told.theme != id {
-            self.told.theme = id.clone();
-            web.call("__theme", &[json!(boot::theme_css()), json!(id)]);
+        let css = boot::theme_css();
+        if self.told.css != css {
+            web.call("__theme", &[json!(css), json!(boot::theme_id())]);
+            self.told.css = css;
         }
         let scale = prefs::number("uiScale").unwrap_or(1.0).clamp(1.0, 1.4);
         let key = (scale * 100.0) as u32;
@@ -531,18 +626,15 @@ impl MapView {
             self.told.scale = key;
             web.zoom(scale);
         }
-        let b = window.viewport_size();
-        let now = (f32::from(b.width), f32::from(b.height));
-        if now != self.size {
-            self.size = now;
-            web.set_bounds(0.0, 0.0, now.0 as f64, now.1 as f64);
+        if resized {
+            web.set_bounds(view::area(now.0 as f64, now.1 as f64));
         }
     }
 }
 
 impl Render for MapView {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.sync(window);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync(window, cx);
         let page = div().size_full().bg(c("bg"));
         match &self.problem {
             Some(text) => page.flex().items_center().justify_center().p_8().text_color(c("txt")).child(text.clone()),

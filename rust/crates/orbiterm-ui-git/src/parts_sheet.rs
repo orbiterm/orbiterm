@@ -7,7 +7,7 @@ use gpui::*;
 use orbiterm_base::tp;
 use orbiterm_git::worktrees::StepState;
 use orbiterm_ui::{c, ca, icon, layer, shape, tip};
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 macro_rules! art {
     ($name:ident, $width:literal, $body:literal) => {
@@ -116,8 +116,11 @@ impl RenderOnce for Rich {
     }
 }
 
-/// The dimmed window with a sheet's card in the middle. `shut` runs on a click beside it.
-pub fn stage(card: impl IntoElement, shut: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+/// The dimmed window with a sheet's card in the middle. `shut` runs on a press beside it: not on a click, which Enter is too, and
+/// so is text of the card that is selected until out here.
+pub fn stage(card: Stateful<Div>, shut: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let inside = Rc::new(Cell::new(false));
+    let on_card = inside.clone();
     div()
         .id("wt-stage")
         .size_full()
@@ -129,8 +132,12 @@ pub fn stage(card: impl IntoElement, shut: impl Fn(&mut Window, &mut App) + 'sta
         .font_family(sans())
         .text_size(u(13.0))
         .line_height(relative(1.45))
-        .on_click(move |_, window, cx| shut(window, cx))
-        .child(card)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            if !inside.replace(false) {
+                shut(window, cx);
+            }
+        })
+        .child(card.on_mouse_down(MouseButton::Left, move |_, _, _| on_card.set(true)))
 }
 
 /// The card: `body` scrolls when the window is low, `foot` (its buttons) always shows; a light runs over its top while it works.
@@ -165,7 +172,6 @@ pub fn card(width: f32, busy: bool, scroll: &ScrollHandle, body: Vec<AnyElement>
         .bg(linear_gradient(170.0, linear_color_stop(c("surface"), 0.0), linear_color_stop(c("bg"), 1.0)))
         .shadow_lg()
         .text_color(c("txt"))
-        .on_click(|_, _, cx| cx.stop_propagation())
         .child(div().id("wt-body").flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).flex().flex_col().px(u(20.0)).pt(u(18.0)).pb(u(4.0)).children(body))
         .child(div().flex_none().px(u(20.0)).pb(u(16.0)).children(foot.map(|f| div().pt(u(14.0)).child(f))))
         .children(run)

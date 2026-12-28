@@ -1,19 +1,25 @@
-//! Viktoria's window on the Mac (what `Mascot.swift` does): a see-through panel over the visible part of the screen she is on,
-//! above the other windows, that lets every click through except where she is. She walks on the other windows' top edges and on
-//! the app's own surfaces, steps onto the next screen, and sulks at the cursor. Her web view and the panel exist only while she
-//! is switched on and downloaded.
+//! Viktoria's window (what `Mascot.swift` and Windows' `mascot.js` do): see-through, over the visible part of the screen she is
+//! on, above the other windows, letting every click through except where she is. She walks on the other windows' top edges and on
+//! the app's own surfaces, steps onto the next screen, and sulks at the cursor. Her web view and the window exist only while she
+//! is switched on and downloaded. What only one system knows is `mac` and `win`, the same functions in both.
 
 use super::asset;
-use super::mac::{self, Panel, Rect};
+#[cfg(target_os = "macos")]
+use super::mac as sys;
+use super::place::{Main, Note, Rect, Screen, View, Win};
+#[cfg(windows)]
+use super::win as sys;
 use crate::boot;
-use crate::view::{self, Failure, Options, Web};
+use crate::view::{self, Again, Failure, Options, Parent, Web};
 use gpui::*;
-use orbiterm_base::i18n;
+use orbiterm_base::{i18n, prefs};
 use orbiterm_engine::view::{NativeEvent, SessionBrief};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use sys::{Mouse, Notes, Panel};
 
 /// The texts her page uses.
 const TEXTS: [&str; 3] = ["app", "common", "mascot"];
@@ -22,6 +28,8 @@ const DRAG_MAX: Duration = Duration::from_secs(15);
 /// The odds she runs to the cursor for each mischief level, and the least time between two such runs.
 const SULK_ODDS: [f64; 4] = [0.0, 0.3, 0.6, 1.0];
 const SULK_GAP: Duration = Duration::from_secs(30);
+/// Which of her first greetings is next.
+const GREETING: &str = "mascotGreeting";
 
 struct Current(Entity<Overlay>);
 impl Global for Current {}
@@ -56,10 +64,9 @@ pub fn reload(cx: &mut App) {
 
 /// The main window: the screen she starts on, and the surfaces she walks on are laid out against it.
 pub fn set_main(window: &mut Window, cx: &mut App) {
-    let handle = Window::window_handle(window);
-    let view = native_view(window);
+    let main = Parent::of(window).map(|p| (window.window_handle(), p.id()));
     with(cx, |o, cx| {
-        o.main = Some((handle, view));
+        o.main = main;
         o.moved(cx);
     });
 }
@@ -118,43 +125,43 @@ pub fn is_shown(cx: &App) -> bool {
     current(cx).is_some_and(|o| o.read(cx).shown)
 }
 
-/// The native view of a GPUI window, as a number.
-fn native_view(window: &Window) -> usize {
-    use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::AppKit(h)) => h.ns_view.as_ptr() as usize,
-        _ => 0,
-    }
-}
-
 enum Incoming {
-    Msg(Value),
+    /// From her page (which of them, see `Overlay::page`).
+    Msg(usize, Value),
     Link(String),
-    Mouse,
-    Note(String),
-    Tick,
-    DragTick,
-    Stream,
+    Gone(usize),
+    Note(Note),
     Drag(u64, Option<bool>),
 }
 
 struct Overlay {
-    panel: Option<Panel>,
+    making: Option<Task<()>>,
     web: Option<Web>,
+    notes: Option<Notes>,
+    mouse: Option<Mouse>,
+    /// Goes last: the ones above are in it or listen with it. The task that makes her web view has it too, until it is made.
+    panel: Option<Rc<Panel>>,
+    /// Which page this is, counted up: what is left of one before says nothing any more.
+    page: usize,
+    again: Again,
+    /// There is no web view to be had here: not tried again until she is switched on anew.
+    gave_up: bool,
+    lang: &'static str,
     loaded: bool,
     shown: bool,
     asleep: bool,
-    /// Her rectangle in the panel's points (top left), where clicks are taken.
+    /// Her rectangle in the page's points, where clicks are taken.
     hit: Option<Rect>,
     dragging: bool,
     crossed: bool,
     drag_since: Instant,
-    drag_gen: u64,
     drag_check: u64,
     drag_checking: bool,
     drag_misses: u32,
-    screen: Option<u32>,
-    windows: Vec<mac::Win>,
+    screen: Option<i64>,
+    /// Her screen's (`Screen::scale`).
+    scale: f64,
+    windows: Vec<Win>,
     status: HashMap<String, String>,
     last_terminals: String,
     last_platforms: String,
@@ -164,8 +171,8 @@ struct Overlay {
     raw_panels: Vec<Value>,
     raw_nav: Vec<Value>,
     main: Option<(AnyWindowHandle, usize)>,
-    /// The main window as of the last look: its frame (AppKit space), its number and whether it is on the screen.
-    dash: Option<(Rect, i64, bool)>,
+    /// The main window as of the last look.
+    dash: Option<Main>,
     typed: HashMap<String, Instant>,
     typing_sent: HashMap<String, Instant>,
     held: bool,
@@ -177,9 +184,6 @@ struct Overlay {
     drag_watch: Option<Task<()>>,
     stream: Option<Task<()>>,
     hold: Option<Task<()>>,
-    mouse: Option<mac::Mouse>,
-    _notes: Vec<crate::native_mac::Names>,
-    _subs: Vec<Subscription>,
 }
 
 impl Overlay {
@@ -193,22 +197,16 @@ impl Overlay {
             }
         })
         .detach();
-        let (note_tx, note_rx) = async_channel::unbounded::<String>();
-        let app = ["NSApplicationDidBecomeActiveNotification", "NSApplicationDidResignActiveNotification", "NSApplicationDidHideNotification", "NSApplicationDidUnhideNotification", "NSApplicationDidChangeScreenParametersNotification", "NSApplicationWillTerminateNotification"];
-        let ws = ["NSWorkspaceDidActivateApplicationNotification", "NSWorkspaceScreensDidSleepNotification", "NSWorkspaceScreensDidWakeNotification"];
-        let notes = vec![crate::native_mac::Names::new(false, &app, &note_tx), crate::native_mac::Names::new(true, &ws, &note_tx)];
-        let forward = inbox.clone();
-        cx.background_spawn(async move {
-            while let Ok(name) = note_rx.recv().await {
-                if forward.send(Incoming::Note(name)).await.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         Overlay {
-            panel: None,
+            making: None,
             web: None,
+            notes: None,
+            mouse: None,
+            panel: None,
+            page: 0,
+            again: Again::default(),
+            gave_up: false,
+            lang: i18n::lang(),
             loaded: false,
             shown: false,
             asleep: false,
@@ -216,11 +214,11 @@ impl Overlay {
             dragging: false,
             crossed: false,
             drag_since: Instant::now(),
-            drag_gen: 0,
             drag_check: 0,
             drag_checking: false,
             drag_misses: 0,
             screen: None,
+            scale: 1.0,
             windows: Vec::new(),
             status: HashMap::new(),
             last_terminals: String::new(),
@@ -243,9 +241,6 @@ impl Overlay {
             drag_watch: None,
             stream: None,
             hold: None,
-            mouse: None,
-            _notes: notes,
-            _subs: Vec::new(),
         }
     }
 
@@ -257,10 +252,11 @@ impl Overlay {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if !Self::enabled(cx) {
+            self.gave_up = false;
             self.hide_panel(cx);
             return;
         }
-        if self.panel.is_none() {
+        if self.panel.is_none() && !self.gave_up {
             self.make_panel(cx);
         }
         if self.panel.is_none() {
@@ -277,31 +273,42 @@ impl Overlay {
                 p.show();
             }
             self.sync_active();
-            self.watch_mouse();
+            self.watch_mouse(cx);
             self.start_polling(cx);
             self.poll_windows(cx);
             self.push_terminals();
-            if self.loaded && !self.appeared {
-                self.appeared = true;
-                self.send(json!({ "type": "appeared" }));
-            }
+            self.greet();
         }
+    }
+
+    /// She came up: she says so once.
+    fn greet(&mut self) {
+        if self.loaded && self.shown && !self.appeared {
+            self.appeared = true;
+            self.send(json!({ "type": "appeared" }));
+            prefs::set(GREETING, Self::greeting() + 1);
+        }
+    }
+
+    fn greeting() -> u64 {
+        prefs::number(GREETING).map_or(0, |n| n as u64 % 1000)
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         if !Self::enabled(cx) {
             return;
         }
-        self.loaded = false;
-        self.reset_pointer();
-        if let Some(web) = &self.web {
-            web.reload();
+        self.gave_up = false;
+        if self.panel.is_some() {
+            self.make_web(Duration::ZERO, cx);
+        } else {
+            self.refresh(cx);
         }
     }
 
     /// The main window changed: where she can walk changes with it.
     fn moved(&mut self, cx: &mut Context<Self>) {
-        self.dash = self.main_frame(cx);
+        self.dash = self.main_now(cx);
         self.refresh(cx);
         if self.shown {
             self.poll_windows(cx);
@@ -338,9 +345,14 @@ impl Overlay {
     /// Switched off: the panel and her web view (three.js, the VRM, WebGL) are freed, not just hidden.
     fn tear_down(&mut self) {
         self.reset_pointer();
+        self.page += 1;
+        self.making = None;
         self.web = None;
+        self.notes = None;
+        self.mouse = None;
         self.panel = None;
         self.loaded = false;
+        self.asleep = false;
         self.status.clear();
         self.last_terminals.clear();
         self.last_platforms.clear();
@@ -348,120 +360,202 @@ impl Overlay {
     }
 
     fn make_panel(&mut self, cx: &mut Context<Self>) {
-        let screens = mac::screens();
+        let screens = sys::screens();
         let screen = self.initial_screen(cx).and_then(|id| screens.iter().find(|s| s.id == id).copied()).or_else(|| screens.first().copied());
-        let frame = screen.map_or(Rect { x: 0.0, y: 0.0, w: 1200.0, h: 800.0 }, |s| s.visible);
-        self.screen = screen.map(|s| s.id);
-        let Some(panel) = Panel::new(frame) else { return };
+        let Some(s) = screen else { return };
+        self.screen = Some(s.id);
+        self.scale = s.scale;
+        let Some(panel) = Panel::new(s.visible) else {
+            self.gave_up = true;
+            return;
+        };
+        let inbox = self.inbox.clone();
+        self.notes = Some(Notes::new(
+            &panel,
+            Arc::new(move |note| {
+                let _ = inbox.try_send(Incoming::Note(note));
+            }),
+        ));
+        self.panel = Some(Rc::new(panel));
+        self.make_web(Duration::ZERO, cx);
+    }
+
+    /// Her page in the panel, a new one if there was one, after `wait`.
+    fn make_web(&mut self, wait: Duration, cx: &mut Context<Self>) {
+        let Some(panel) = self.panel.clone() else { return };
+        self.loaded = false;
+        self.reset_pointer();
+        self.web = None;
+        self.page += 1;
+        self.lang = i18n::lang();
+        let page = self.page;
+        // The view itself is made between two updates, never in one (`Parent`).
+        self.making = Some(cx.spawn(async move |this, cx| {
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
+            let Ok(Some(options)) = this.update(cx, |this, _| (this.page == page).then(|| this.options()).flatten()) else { return };
+            let made = Web::new(&panel.parent(), options);
+            let _ = this.update(cx, |this, cx| {
+                if this.page == page {
+                    this.take_web(made, cx);
+                }
+            });
+        }));
+    }
+
+    fn options(&self) -> Option<Options> {
+        let page = self.page;
         let root = view::resource_dir();
-        let (tx, tx_link) = (self.inbox.clone(), self.inbox.clone());
-        let pak = view::page_url("__viktoria.pak");
-        let script = boot::script(&root, &TEXTS, &["mascot"], &format!("window.__viktoriaPak = {};", json!(pak)));
-        let options = Options {
+        let (tx, tx_link, tx_gone) = (self.inbox.clone(), self.inbox.clone(), self.inbox.clone());
+        let more = format!("window.__viktoriaPak = {};\n{}", json!(view::page_url("__viktoria.pak")), boot::stored("mascot_first_greet_idx", &Self::greeting().to_string()));
+        Some(Options {
+            script: boot::script(&root, &TEXTS, &["mascot"], &more),
             root,
             entry: "mascot.html",
-            script,
             on_message: Box::new(move |v| {
-                let _ = tx.try_send(Incoming::Msg(v));
+                let _ = tx.try_send(Incoming::Msg(page, v));
             }),
             on_link: Box::new(move |url| {
                 let _ = tx_link.try_send(Incoming::Link(url));
             }),
+            on_gone: Box::new(move || {
+                let _ = tx_gone.try_send(Incoming::Gone(page));
+            }),
             // Her downloaded pak is the one thing her page fetches that is not in the folder.
             extra: Some(Arc::new(|path: &str| (path == "/__viktoria.pak").then(|| std::fs::read(asset::pak()).ok()).flatten())),
-            bounds: (0.0, 0.0, frame.w, frame.h),
+            bounds: area(&self.view()?),
             background: (0, 0, 0, 0),
             transparent: true,
             autoplay: true,
             first_mouse: true,
-        };
-        match Web::new(&panel.content(), options) {
+            shortcuts: false,
+        })
+    }
+
+    fn take_web(&mut self, made: Result<Web, Failure>, cx: &mut Context<Self>) {
+        self.again.made();
+        match made {
             Ok(web) => {
                 self.web = Some(web);
-                self.panel = Some(panel);
+                self.fit_page();
             }
-            Err(Failure::NoRuntime) => tracing::warn!("{}", i18n::t("system.webview.missing")),
-            Err(e) => tracing::error!("Viktoria's web view: {e}"),
+            Err(e) => {
+                match e {
+                    Failure::NoRuntime => tracing::warn!("{}", i18n::t("system.webview.missing")),
+                    e => tracing::error!("Viktoria's web view: {e}"),
+                }
+                self.gave_up = true;
+                self.hide_panel(cx);
+                self.tear_down();
+            }
         }
     }
 
     // ---- screens ----
 
-    fn screen_of(&self) -> Option<mac::Screen> {
-        let id = self.screen?;
-        mac::screens().into_iter().find(|s| s.id == id)
+    /// Where her page is now.
+    fn view(&self) -> Option<View> {
+        Some(View { frame: self.panel.as_ref()?.frame(), scale: self.scale })
     }
 
-    /// The main window's frame in the AppKit space, if it is on the screen.
-    fn main_frame(&self, cx: &mut App) -> Option<(Rect, i64, bool)> {
+    /// The cursor in the page's points.
+    fn cursor(&self) -> Option<(f64, f64)> {
+        Some(self.view()?.point(sys::mouse()))
+    }
+
+    fn screen_of(&self) -> Option<Screen> {
+        let id = self.screen?;
+        sys::screens().into_iter().find(|s| s.id == id)
+    }
+
+    fn main_now(&self, cx: &App) -> Option<Main> {
         let (handle, view) = self.main?;
-        let b = handle.update(cx, |_, window, _| window.bounds()).ok()?;
-        let (number, visible) = mac::window_state(view)?;
-        let (x, y, w, h) = (f64::from(f32::from(b.origin.x)), f64::from(f32::from(b.origin.y)), f64::from(f32::from(b.size.width)), f64::from(f32::from(b.size.height)));
-        Some((Rect { x, y: mac::primary_height() - y - h, w, h }, number, visible))
+        // Its number is only good while the window is there.
+        cx.windows().contains(&handle).then(|| sys::main_window(view)).flatten()
     }
 
     /// Her first screen: the main window's, if it is on the screen; else the one under the cursor; else the main one.
-    fn initial_screen(&self, cx: &mut App) -> Option<u32> {
-        let screens = mac::screens();
-        if let Some((frame, _, true)) = self.main_frame(cx) {
-            let (cx_, cy_) = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
-            if let Some(s) = screens.iter().find(|s| s.frame.contains(cx_, cy_)) {
-                return Some(s.id);
-            }
+    fn initial_screen(&self, cx: &App) -> Option<i64> {
+        let screens = sys::screens();
+        let at = |x: f64, y: f64| screens.iter().find(|s| s.frame.contains(x, y)).map(|s| s.id);
+        if let Some(Main { frame, visible: true, .. }) = self.main_now(cx)
+            && let Some(id) = at(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0)
+        {
+            return Some(id);
         }
-        let (mx, my) = mac::mouse();
-        screens.iter().find(|s| s.frame.contains(mx, my)).map(|s| s.id).or_else(mac::main_screen).or(screens.first().map(|s| s.id))
+        let (mx, my) = sys::mouse();
+        at(mx, my).or_else(sys::main_screen).or(screens.first().map(|s| s.id))
     }
 
-    /// Keeps the panel exactly over the visible part of her screen (no menu bar, no Dock). True if it moved.
-    fn apply_frame(&mut self) -> bool {
-        let Some(panel) = &self.panel else { return false };
-        let screen = self.screen_of().or_else(|| {
-            let s = mac::screens().first().copied()?;
-            self.screen = Some(s.id);
-            Some(s)
-        });
-        let Some(s) = screen else { return false };
-        if !panel.set_frame(s.visible) {
+    /// The panel over the visible part of a screen (no menu bar, no Dock, no taskbar), her page with it. True if anything changed.
+    fn stand_on(&mut self, s: &Screen) -> bool {
+        let Some(panel) = self.panel.clone() else { return false };
+        self.screen = Some(s.id);
+        let rescaled = std::mem::replace(&mut self.scale, s.scale) != s.scale;
+        if !panel.set_frame(s.visible) && !rescaled {
             return false;
         }
-        self.send_screen();
+        self.fit_page();
         true
     }
 
+    /// The page is as large as the panel: it doesn't follow by itself.
+    fn fit_page(&self) {
+        if let (Some(web), Some(view)) = (&self.web, self.view()) {
+            web.set_bounds(area(&view));
+        }
+    }
+
+    /// Keeps the panel over her screen. True if it moved.
+    fn apply_frame(&mut self) -> bool {
+        let Some(s) = self.screen_of().or_else(|| sys::screens().first().copied()) else { return false };
+        let moved = self.stand_on(&s);
+        if moved {
+            self.send_screen();
+        }
+        moved
+    }
+
     /// Screens that touch `s` on its left (dir -1) or right (dir 1) edge.
-    fn neighbours(s: &mac::Screen, dir: i32) -> Vec<mac::Screen> {
-        mac::screens()
+    fn neighbours(s: &Screen, dir: i32) -> Vec<Screen> {
+        sys::screens()
             .into_iter()
             .filter(|o| o.id != s.id)
             .filter(|o| (if dir < 0 { (o.frame.max_x() - s.frame.x).abs() } else { (o.frame.x - s.frame.max_x()).abs() }) <= 2.0)
             .collect()
     }
 
-    /// Vertical ranges (panel points, from the top) where a neighbour meets this screen's left or right edge.
-    fn edge_ranges(s: &mac::Screen, dir: i32) -> Vec<[i64; 2]> {
-        let pf = s.visible;
+    /// Vertical ranges (the page's points) where a neighbour meets this screen's left or right edge.
+    fn edge_ranges(s: &Screen, dir: i32) -> Vec<[i64; 2]> {
+        let own = s.visible;
+        let page = |y: f64| ((y - own.y) / s.scale).round() as i64;
         Self::neighbours(s, dir)
             .iter()
             .filter_map(|o| {
-                let (lo, hi) = (pf.y.max(o.frame.y), pf.max_y().min(o.frame.max_y()));
-                (hi - lo >= 120.0).then(|| [(pf.max_y() - hi).round() as i64, (pf.max_y() - lo).round() as i64])
+                let (top, bottom) = (own.y.max(o.frame.y), own.max_y().min(o.frame.max_y()));
+                (bottom - top >= 120.0 * s.scale).then(|| [page(top), page(bottom)])
             })
             .collect()
     }
 
     fn send_screen(&mut self) {
-        let (Some(s), Some(panel)) = (self.screen_of(), &self.panel) else { return };
+        let (Some(s), Some(view)) = (self.screen_of(), self.view()) else { return };
         if !self.loaded {
             return;
         }
-        let f = panel.frame();
+        let (w, h) = view.size();
         let msg = json!({
-            "type": "screen", "w": f.w.round() as i64, "h": f.h.round() as i64,
+            "type": "screen", "w": w.round() as i64, "h": h.round() as i64,
             "edges": { "left": Self::edge_ranges(&s, -1), "right": Self::edge_ranges(&s, 1) },
         });
         self.send(msg);
+    }
+
+    /// The lists are of the panel's place: with another one they are sent again.
+    fn forget_lists(&mut self) {
+        self.last_platforms.clear();
+        self.last_terminals.clear();
     }
 
     /// Her page asked to step past a left or right edge: the panel moves to the neighbour and the page is told where she arrives.
@@ -469,18 +563,16 @@ impl Overlay {
         if !self.shown || !(dir == -1 || dir == 1) || !y.is_finite() {
             return;
         }
-        let (Some(panel), Some(cur)) = (&self.panel, self.screen_of()) else { return };
-        let ay = panel.frame().max_y() - y;
+        let (Some(view), Some(cur)) = (self.view(), self.screen_of()) else { return };
+        let at = view.frame.y + y * view.scale;
         let cands = Self::neighbours(&cur, dir);
-        let near = |s: &mac::Screen| (ay.clamp(s.visible.y, s.visible.max_y()) - ay).abs();
-        let Some(target) = cands.iter().find(|s| ay >= s.visible.y && ay <= s.visible.max_y()).or_else(|| cands.iter().min_by(|a, b| near(a).total_cmp(&near(b)))).copied() else { return };
-        let new_y = target.visible.max_y() - ay.clamp(target.visible.y, target.visible.max_y());
-        self.screen = Some(target.id);
-        self.last_platforms.clear();
-        self.last_terminals.clear();
-        panel.set_frame(target.visible);
+        let near = |s: &Screen| (at.clamp(s.visible.y, s.visible.max_y()) - at).abs();
+        let Some(target) = cands.into_iter().min_by(|a, b| near(a).total_cmp(&near(b))) else { return };
+        let arrive = (at.clamp(target.visible.y, target.visible.max_y()) - target.visible.y) / target.scale;
+        self.forget_lists();
+        self.stand_on(&target);
         self.send_screen();
-        self.send(json!({ "type": "arrive", "dir": dir, "y": new_y.round() as i64 }));
+        self.send(json!({ "type": "arrive", "dir": dir, "y": arrive.round() as i64 }));
         self.poll_windows(cx);
         self.push_terminals();
     }
@@ -491,9 +583,8 @@ impl Overlay {
         }
         if self.screen_of().is_none() {
             // Her screen is gone: back to the main one.
-            self.screen = mac::main_screen().or_else(|| mac::screens().first().map(|s| s.id));
-            self.last_platforms.clear();
-            self.last_terminals.clear();
+            self.screen = sys::main_screen().or_else(|| sys::screens().first().map(|s| s.id));
+            self.forget_lists();
         }
         if !self.apply_frame() {
             self.send_screen();
@@ -504,6 +595,7 @@ impl Overlay {
 
     // ---- activity ----
 
+    /// Her page draws only while she is up and the display is on.
     fn sync_active(&self) {
         if let Some(web) = &self.web {
             web.call("__mascot.setActive", &[json!(self.shown && !self.asleep)]);
@@ -518,48 +610,62 @@ impl Overlay {
         self.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                if this.update(cx, |t, _| t.inbox.try_send(Incoming::Tick).map(|_| ()).unwrap_or(())).is_err() {
+                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
                     break;
                 }
             }
         }));
     }
 
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if !self.shown || self.asleep {
+            return;
+        }
+        if self.lang != i18n::lang() {
+            // Her lines are read once, when the page starts.
+            return self.make_web(Duration::ZERO, cx);
+        }
+        self.apply_frame();
+        self.poll_windows(cx);
+        self.push_terminals();
+    }
+
     fn poll_windows(&mut self, cx: &mut Context<Self>) {
         if !self.shown {
             return;
         }
-        let skip = self.panel.as_ref().map_or(0, Panel::number);
-        self.dash = self.main_frame(cx);
-        self.windows = mac::windows(skip);
+        let skip = self.panel.as_ref().map_or(0, |p| p.number());
+        self.dash = self.main_now(cx);
+        self.windows = sys::windows(skip, self.scale);
         self.refresh_platforms();
     }
 
     // ---- mouse ----
 
-    fn watch_mouse(&mut self) {
+    fn watch_mouse(&mut self, cx: &mut Context<Self>) {
         if self.mouse.is_some() {
             return;
         }
-        let (tx, rx) = async_channel::unbounded::<()>();
-        self.mouse = Some(mac::Mouse::new(tx));
-        let forward = self.inbox.clone();
-        // The moves of the mouse come as a flood: only that there was one is passed on, once for each burst.
-        std::thread::spawn(move || {
-            while rx.recv_blocking().is_ok() {
-                while rx.try_recv().is_ok() {}
-                if forward.send_blocking(Incoming::Mouse).is_err() {
+        // The moves come as a flood: room for one only, so a burst is one look, at most 60 a second.
+        let (tx, rx) = async_channel::bounded::<()>(1);
+        self.mouse = Some(Mouse::new(Arc::new(move || {
+            let _ = tx.try_send(());
+        })));
+        cx.spawn(async move |this, cx| {
+            while rx.recv().await.is_ok() {
+                if this.update(cx, |this, cx| this.mouse_event(cx)).is_err() {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(16));
+                cx.background_executor().timer(Duration::from_millis(16)).await;
             }
-        });
+        })
+        .detach();
     }
 
     fn mouse_event(&mut self, cx: &mut Context<Self>) {
         if self.dragging {
             self.check_drag_screen(cx);
-            if self.crossed && !mac::button_down() {
+            if self.crossed && !sys::button_down() {
                 self.end_crossed_drag();
             }
         }
@@ -571,34 +677,29 @@ impl Overlay {
         if !self.shown {
             return;
         }
-        let (mx, my) = mac::mouse();
-        let Some(s) = mac::screens().into_iter().find(|s| s.frame.contains(mx, my)) else { return };
+        let (mx, my) = sys::mouse();
+        let Some(s) = sys::screens().into_iter().find(|s| s.frame.contains(mx, my)) else { return };
         if Some(s.id) == self.screen {
             return;
         }
-        self.screen = Some(s.id);
         self.crossed = true;
-        self.last_platforms.clear();
-        self.last_terminals.clear();
-        if let Some(panel) = &self.panel {
-            panel.set_frame(s.visible);
-        }
+        self.forget_lists();
+        self.stand_on(&s);
         self.send_screen();
-        if let Some(panel) = &self.panel {
-            let f = panel.frame();
-            self.send(json!({ "type": "dragArrive", "x": (mx - f.x).round() as i64, "y": (f.max_y() - my).round() as i64 }));
-        }
+        self.send_cursor("dragArrive");
         self.poll_windows(cx);
         self.push_terminals();
     }
 
+    fn send_cursor(&self, kind: &str) {
+        if let Some((x, y)) = self.cursor() {
+            self.send(json!({ "type": kind, "x": x.round() as i64, "y": y.round() as i64 }));
+        }
+    }
+
     /// The page may not get the button release after the panel moved under it: she is dropped at the cursor.
     fn end_crossed_drag(&mut self) {
-        if let Some(panel) = &self.panel {
-            let (mx, my) = mac::mouse();
-            let f = panel.frame();
-            self.send(json!({ "type": "dragEnd", "x": (mx - f.x).round() as i64, "y": (f.max_y() - my).round() as i64 }));
-        }
+        self.send_cursor("dragEnd");
         self.end_drag_state();
     }
 
@@ -630,7 +731,7 @@ impl Overlay {
         self.drag_watch = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(300)).await;
-                if this.update(cx, |t, _| t.inbox.try_send(Incoming::DragTick).map(|_| ()).unwrap_or(())).is_err() {
+                if this.update(cx, |this, cx| this.drag_tick(cx)).is_err() {
                     break;
                 }
             }
@@ -639,8 +740,12 @@ impl Overlay {
 
     fn stop_drag_watch(&mut self) {
         self.drag_watch = None;
+        self.forget_check();
+    }
+
+    /// What the page was asked before is of another drag: an answer still on its way is dropped.
+    fn forget_check(&mut self) {
         self.drag_checking = false;
-        // An answer still on its way is dropped.
         self.drag_check += 1;
     }
 
@@ -668,7 +773,7 @@ impl Overlay {
             return self.end_drag_state();
         }
         self.drag_check += 1;
-        let (id, generation) = (self.drag_check, self.drag_gen);
+        let id = self.drag_check;
         self.drag_checking = true;
         let inbox = self.inbox.clone();
         if let Some(web) = &self.web {
@@ -677,7 +782,6 @@ impl Overlay {
                 let _ = answer.try_send(Incoming::Drag(id, Some(r.trim() == "true")));
             });
         }
-        let _ = generation;
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             let _ = inbox.send(Incoming::Drag(id, None)).await;
@@ -715,10 +819,7 @@ impl Overlay {
             panel.set_click_through(true);
             return;
         };
-        let (mx, my) = mac::mouse();
-        let f = panel.frame();
-        let (x, y) = (mx - f.x, f.max_y() - my);
-        let inside = x >= rect.x - 8.0 && x < rect.max_x() + 8.0 && y >= rect.y - 8.0 && y < rect.max_y() + 8.0;
+        let inside = self.cursor().is_some_and(|(x, y)| x >= rect.x - 8.0 && x < rect.max_x() + 8.0 && y >= rect.y - 8.0 && y < rect.max_y() + 8.0);
         panel.set_click_through(!inside);
     }
 
@@ -727,7 +828,7 @@ impl Overlay {
     /// The user opened the theme chooser or Settings' appearance (a real click, not hers): by the mischief level's odds she runs to
     /// the cursor.
     fn sulk(&mut self, cx: &mut Context<Self>) {
-        if !Self::enabled(cx) || !self.loaded || !self.shown || !mac::app_active() || self.asleep || self.held {
+        if !Self::enabled(cx) || !self.loaded || !self.shown || !sys::app_active() || self.asleep || self.held {
             return;
         }
         let odds = SULK_ODDS[super::mischief() as usize];
@@ -738,16 +839,14 @@ impl Overlay {
         if self.last_hold.is_some_and(|t| now - t < SULK_GAP) || self.last_sulk.is_some_and(|t| now - t < SULK_GAP) {
             return;
         }
-        let Some(panel) = &self.panel else { return };
-        let (mx, my) = mac::mouse();
-        let f = panel.frame();
         // Only when the cursor is on her screen.
-        if !f.contains(mx, my) {
+        let (mx, my) = sys::mouse();
+        if !self.view().is_some_and(|v| v.frame.contains(mx, my)) {
             return;
         }
         self.last_sulk = Some(now);
         self.start_stream(cx);
-        self.send(json!({ "type": "grabCursor", "x": (mx - f.x).round() as i64, "y": (f.max_y() - my).round() as i64 }));
+        self.send_cursor("grabCursor");
     }
 
     /// While she sulks, before the hold, the cursor's place goes to her about 30 times a second so her leap can steer.
@@ -755,36 +854,31 @@ impl Overlay {
         self.stream = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(33)).await;
-                if this.update(cx, |t, _| t.inbox.try_send(Incoming::Stream).map(|_| ()).unwrap_or(())).is_err() {
+                if !this.update(cx, |this, _| this.stream_tick()).unwrap_or(false) {
                     break;
                 }
             }
         }));
     }
 
-    fn stream_tick(&mut self) {
-        let Some(panel) = &self.panel else { return self.stream = None };
-        if !self.shown || self.held || self.last_sulk.is_none_or(|t| t.elapsed() > Duration::from_secs(6)) {
-            self.stream = None;
-            return;
+    fn stream_tick(&self) -> bool {
+        let on = self.shown && !self.held && self.last_sulk.is_some_and(|t| t.elapsed() <= Duration::from_secs(6));
+        if on {
+            self.send_cursor("cursorAt");
         }
-        let (mx, my) = mac::mouse();
-        let f = panel.frame();
-        self.send(json!({ "type": "cursorAt", "x": (mx - f.x).round() as i64, "y": (f.max_y() - my).round() as i64 }));
+        on
     }
 
-    /// Panel points to the CoreGraphics space (top left of the primary screen); None outside the panel.
-    fn cg_point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
-        let f = self.panel.as_ref()?.frame();
-        let (ax, ay) = (f.x + x, f.max_y() - y);
-        f.contains(ax, ay).then(|| (ax, mac::primary_height() - ay))
+    /// The desktop's place of a point of the page; None outside of it.
+    fn on_desktop(&self, (x, y): (f64, f64)) -> Option<(f64, f64)> {
+        self.view()?.desktop(x, y)
     }
 
     /// She reached the cursor: it is kept at her hand for 1 to 3 s by warping it back about 60 times a second. The system cursor is
     /// never frozen, so nothing stays stuck if the app dies. It ends at 3 s, when a mouse button goes down, and when the app goes
     /// to the background, hides her, sleeps or quits.
     fn begin_hold(&mut self, hand: (f64, f64), ms: f64, cx: &mut Context<Self>) {
-        if !Self::enabled(cx) || !self.shown || !mac::app_active() || self.asleep || self.held || mac::button_down() {
+        if !Self::enabled(cx) || !self.shown || !sys::app_active() || self.asleep || self.held || sys::button_down() {
             return;
         }
         let now = Instant::now();
@@ -792,13 +886,13 @@ impl Overlay {
         if self.last_sulk.is_none_or(|t| now - t > Duration::from_secs(6)) || self.last_hold.is_some_and(|t| now - t < SULK_GAP) {
             return;
         }
-        let Some(first) = self.cg_point(hand.0, hand.1) else { return };
+        let Some(first) = self.on_desktop(hand) else { return };
         self.last_hold = Some(now);
         self.held = true;
         self.stream = None;
         self.hold_target = hand;
         let duration = Duration::from_secs_f64((ms / 1000.0).clamp(1.0, 3.0));
-        mac::warp(first.0, first.1);
+        sys::warp(first.0, first.1);
         self.hold = Some(cx.spawn(async move |this, cx| {
             let started = Instant::now();
             loop {
@@ -807,13 +901,13 @@ impl Overlay {
                     if !t.held {
                         return false;
                     }
-                    // A second, independent hard limit of 3 s.
-                    if started.elapsed() >= duration.min(Duration::from_secs(3)) || mac::button_down() {
+                    // A second, independent hard limit of 3 s. The app going behind is told as news too, this doesn't wait for it.
+                    if started.elapsed() >= duration.min(Duration::from_secs(3)) || sys::button_down() || !sys::app_active() {
                         t.release_cursor();
                         return false;
                     }
-                    if let Some((x, y)) = t.cg_point(t.hold_target.0, t.hold_target.1) {
-                        mac::warp(x, y);
+                    if let Some((x, y)) = t.on_desktop(t.hold_target) {
+                        sys::warp(x, y);
                     }
                     true
                 });
@@ -835,57 +929,46 @@ impl Overlay {
 
     fn take(&mut self, m: Incoming, cx: &mut Context<Self>) {
         match m {
-            Incoming::Msg(v) => self.message(&v, cx),
+            Incoming::Msg(page, v) if page == self.page => self.message(&v, cx),
+            Incoming::Gone(page) if page == self.page => {
+                let wait = self.again.wait();
+                tracing::warn!("Viktoria's page ended by itself, again in {wait:?}");
+                self.make_web(wait, cx);
+            }
+            Incoming::Msg(..) | Incoming::Gone(_) => {}
             Incoming::Link(url) => {
                 if orbiterm_cloud::safeopen::web(&url) {
                     cx.open_url(&url);
                 }
             }
-            Incoming::Mouse => self.mouse_event(cx),
-            Incoming::Tick => {
-                if self.shown && !self.asleep {
-                    self.apply_frame();
-                    self.poll_windows(cx);
-                    self.push_terminals();
-                }
-            }
-            Incoming::DragTick => self.drag_tick(cx),
-            Incoming::Stream => self.stream_tick(),
             Incoming::Drag(id, still) => self.drag_answer(id, still),
-            Incoming::Note(name) => self.note(&name, cx),
+            Incoming::Note(note) => self.note(note, cx),
         }
     }
 
-    fn note(&mut self, name: &str, cx: &mut Context<Self>) {
-        match name {
-            "NSApplicationDidResignActiveNotification" => {
-                self.release_cursor();
+    fn note(&mut self, note: Note, cx: &mut Context<Self>) {
+        match note {
+            Note::Active(on) => {
+                if !on {
+                    self.release_cursor();
+                }
                 self.moved(cx);
-            }
-            "NSApplicationDidBecomeActiveNotification" => {
-                self.moved(cx);
-                if Self::enabled(cx) && self.loaded && self.shown {
+                if on && self.shown {
                     self.send(json!({ "type": "appActive" }));
                 }
             }
-            "NSApplicationDidHideNotification" | "NSApplicationDidUnhideNotification" => self.moved(cx),
-            "NSApplicationDidChangeScreenParametersNotification" => self.screens_changed(cx),
-            "NSApplicationWillTerminateNotification" => self.release_cursor(),
-            "NSWorkspaceDidActivateApplicationNotification"
-                if self.shown => {
-                    self.poll_windows(cx);
+            #[cfg(target_os = "macos")]
+            Note::Hidden => self.moved(cx),
+            Note::Front => self.poll_windows(cx),
+            Note::Screens => self.screens_changed(cx),
+            Note::Awake(awake) => {
+                if !awake {
+                    self.release_cursor();
+                    self.last_sulk = None;
                 }
-            "NSWorkspaceScreensDidSleepNotification" => {
-                self.release_cursor();
-                self.last_sulk = None;
-                self.asleep = true;
+                self.asleep = !awake;
                 self.sync_active();
             }
-            "NSWorkspaceScreensDidWakeNotification" => {
-                self.asleep = false;
-                self.sync_active();
-            }
-            _ => {}
         }
     }
 
@@ -905,15 +988,15 @@ impl Overlay {
             "hitRect" => {
                 self.hit = v.get("rect").filter(|r| r.is_object()).and_then(|r| {
                     let (x, y, w, h) = (num(r, "x")?, num(r, "y")?, num(r, "w")?, num(r, "h")?);
-                    let f = self.panel.as_ref()?.frame();
+                    let (pw, ph) = self.view()?.size();
                     // She is drawn about 136 x 256: never accept more than twice that, and keep the origin on the panel.
-                    Some(Rect { x: x.clamp(0.0, f.w), y: y.clamp(0.0, f.h), w: w.clamp(0.0, 300.0), h: h.clamp(0.0, 520.0) })
+                    Some(Rect { x: x.clamp(0.0, pw), y: y.clamp(0.0, ph), w: w.clamp(0.0, 300.0), h: h.clamp(0.0, 520.0) })
                 });
                 self.update_hit_test();
             }
             "dragging" => {
                 let on = v.get("on").and_then(Value::as_bool) == Some(true);
-                self.drag_gen += 1;
+                self.forget_check();
                 if on && !self.dragging {
                     self.drag_since = Instant::now();
                     self.drag_misses = 0;
@@ -931,29 +1014,34 @@ impl Overlay {
                     self.cross_screen(dir as i32, y, cx);
                 }
             }
+            // What her hands do in the app runs after this: it draws windows and tells her things in turn.
             "openView" => {
                 // Going back to the dashboard undoes her mischief and activates nothing: allowed in the background.
                 if let (Some(view), Some(host)) = (text("view"), host())
-                    && (mac::app_active() || view == "dash") {
-                        host.open_view(&view, cx);
-                    }
+                    && (sys::app_active() || view == "dash")
+                {
+                    cx.defer(move |cx| host.open_view(&view, cx));
+                }
             }
             "navTap" => {
                 if let (Some(id), Some(host)) = (text("id"), host())
-                    && (mac::app_active() || id == "settings:close") {
-                        host.nav_tap(&id, cx);
-                    }
+                    && (sys::app_active() || id == "settings:close")
+                {
+                    cx.defer(move |cx| host.nav_tap(&id, cx));
+                }
             }
             "closeTerminal" => {
                 let (Some(id), Some(host)) = (text("id"), host()) else { return };
+                let active = sys::app_active();
                 // Not while the user is still typing there: she keeps waiting at the X and asks again.
-                if mac::app_active() && self.typed.get(&id).is_some_and(|t| t.elapsed() < Duration::from_millis(1200)) {
+                if active && self.typed.get(&id).is_some_and(|t| t.elapsed() < Duration::from_millis(1200)) {
                     return;
                 }
-                if mac::app_active() && !host.press_close(&id, cx) {
-                    return;
-                }
-                self.send(json!({ "type": "closeDone", "id": id }));
+                cx.defer(move |cx| {
+                    if !active || host.press_close(&id, cx) {
+                        send(json!({ "type": "closeDone", "id": id }), cx);
+                    }
+                });
             }
             "grabReady" => {
                 if let (Some(x), Some(y)) = (num(v, "x"), num(v, "y")) {
@@ -966,10 +1054,9 @@ impl Overlay {
                 }
             }
             "hideTerminal" => {
-                if let (Some(id), Some(host)) = (text("id"), host())
-                    && mac::app_active() {
-                        host.hide_terminal(&id, cx);
-                    }
+                if let (true, Some(id), Some(host)) = (sys::app_active(), text("id"), host()) {
+                    cx.defer(move |cx| host.hide_terminal(&id, cx));
+                }
             }
             _ => {}
         }
@@ -980,18 +1067,15 @@ impl Overlay {
     fn page_ready(&mut self, cx: &mut Context<Self>) {
         self.loaded = true;
         // A new page has none of the lists yet.
-        self.last_terminals.clear();
-        self.last_platforms.clear();
+        self.forget_lists();
+        self.last_idle = -1.0;
         self.send(json!({ "type": "mischief", "level": super::mischief() }));
         self.send_screen();
         self.sync_active();
         if self.shown {
             self.poll_windows(cx);
             self.push_terminals();
-            if !self.appeared {
-                self.appeared = true;
-                self.send(json!({ "type": "appeared" }));
-            }
+            self.greet();
         }
     }
 
@@ -1078,43 +1162,34 @@ impl Overlay {
 
     // ---- where she can stand ----
 
-    /// The panel's top left in the CoreGraphics space.
-    fn cg_origin(&self) -> Option<(f64, f64)> {
-        let f = self.panel.as_ref()?.frame();
-        Some((f.x, mac::primary_height() - f.max_y()))
+    /// Something of the main window's (points from its top left) in the page's points.
+    fn in_page(&self, r: Rect) -> Option<Rect> {
+        let (d, view) = (self.dash?, self.view()?);
+        Some(view.rect(&Rect { x: d.frame.x + r.x * d.scale, y: d.frame.y + r.y * d.scale, w: r.w * d.scale, h: r.h * d.scale }))
     }
 
-    /// The main window's top left in panel points.
-    fn dash_offset(&self) -> Option<(f64, f64)> {
-        let f = self.panel.as_ref()?.frame();
-        let (df, _, _) = self.dash?;
-        Some((df.x - f.x, f.max_y() - df.max_y()))
-    }
-
-    /// Other windows in front of window `number`, in panel points; None if it is not on the screen.
-    fn occluders(&self, number: Option<i64>, off: (f64, f64)) -> Option<Vec<Rect>> {
+    /// Other apps' windows in front of window `number`, in the page's points; None if it is not on the screen.
+    fn occluders(&self, number: Option<i64>, view: &View) -> Option<Vec<Rect>> {
         let number = number?;
         let at = self.windows.iter().position(|w| w.number == number)?;
-        Some(self.windows[..at].iter().filter(|w| !w.own).map(|w| local(w, off)).collect())
+        Some(self.windows[..at].iter().filter(|w| !w.own).map(|w| view.rect(&w.rect)).collect())
     }
 
     /// Whether the main window can be seen on her screen.
-    fn dash_here(&self) -> bool {
-        let (Some(panel), Some((df, _, visible))) = (&self.panel, self.dash) else { return false };
-        let f = panel.frame();
-        !mac::app_hidden() && visible && df.x < f.max_x() && df.max_x() > f.x && df.y < f.max_y() && df.max_y() > f.y
+    fn dash_here(&self, view: &View) -> bool {
+        !sys::app_hidden() && self.dash.is_some_and(|d| d.visible && d.frame.shared(&view.frame) > 0.0)
     }
 
     /// The terminals she can stand on and press the X of. Their frames are the main window's, as the app tells them; the window
     /// list says whether each is on the screen, and the other windows in front of it hide its title bar.
     fn push_terminals(&mut self) {
-        let (true, Some(panel)) = (self.loaded && self.shown, &self.panel) else { return };
-        let pw = panel.frame();
+        let (true, Some(view)) = (self.loaded && self.shown, self.view()) else { return };
+        let (page_w, page_h) = view.size();
         let mut list: Vec<Value> = Vec::new();
-        if let (Some(doff), Some(coff), Some((_, dnum, dvisible))) = (self.dash_offset(), self.cg_origin(), self.dash) {
-            let dash_occ = self.occluders(Some(dnum), coff);
+        if let Some(dash) = self.dash {
+            let dash_occ = self.occluders(Some(dash.number), &view);
             // Her X press parks the keyboard on the main window first: not while it is minimised or hidden.
-            let can_park = !mac::app_hidden() && dvisible;
+            let can_park = !sys::app_hidden() && dash.visible;
             for t in &self.raw_terminals {
                 let Some(mut t) = t.as_object().cloned() else { continue };
                 if !can_park {
@@ -1125,23 +1200,25 @@ impl Overlay {
                 }
                 let n = |t: &serde_json::Map<String, Value>, k: &str| t.get(k).and_then(Value::as_f64);
                 let (Some(x), Some(y), Some(w)) = (n(&t, "x"), n(&t, "y"), n(&t, "w")) else { continue };
-                let (px, py) = (x + doff.0, y + doff.1);
+                let Some(Rect { x: px, y: py, w, .. }) = self.in_page(Rect { x, y, w, h: 0.0 }) else { continue };
                 let mid = px + w / 2.0;
-                if !(0.0..=pw.w).contains(&mid) || !(-40.0..=pw.h).contains(&py) {
+                if !(0.0..=page_w).contains(&mid) || !(-40.0..=page_h).contains(&py) {
                     continue;
                 }
                 let wn = t.remove("wn").and_then(|v| v.as_i64());
                 // A pinned terminal floats over every other app: nothing covers its title bar.
                 let floating = t.remove("floating").and_then(|v| v.as_bool()) == Some(true);
-                let own = self.occluders(wn, coff);
+                let own = self.occluders(wn, &view);
                 let Some(occ) = own.or_else(|| if floating { Some(Vec::new()) } else { dash_occ.clone() }) else { continue };
                 let segs = visible_segments(px, px + w, py + 6.0, &occ);
                 let Some(best) = segs.into_iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).filter(|b| b.1 - b.0 >= 60.0) else { continue };
                 t.insert("x".into(), (best.0.round() as i64).into());
                 t.insert("y".into(), (py.round() as i64).into());
                 t.insert("w".into(), (((best.1 - best.0).round()) as i64).into());
-                if let (Some(cx_), Some(cy_), Some(cw), Some(ch)) = (n(&t, "cx"), n(&t, "cy"), n(&t, "cw"), n(&t, "ch")) {
-                    t.insert("close".into(), json!({ "x": (cx_ + doff.0).round() as i64, "y": (cy_ + doff.1).round() as i64, "w": cw.round() as i64, "h": ch.round() as i64 }));
+                if let (Some(x), Some(y), Some(w), Some(h)) = (n(&t, "cx"), n(&t, "cy"), n(&t, "cw"), n(&t, "ch"))
+                    && let Some(r) = self.in_page(Rect { x, y, w, h })
+                {
+                    t.insert("close".into(), whole(&r));
                 }
                 for k in ["cx", "cy", "cw", "ch"] {
                     t.remove(k);
@@ -1161,9 +1238,8 @@ impl Overlay {
     /// The places she can stand: the top edge of each window of the other apps, minus what the windows in front of it cover, and
     /// the app's own surfaces where the user can see them. Each piece at least 48 points wide.
     fn refresh_platforms(&mut self) {
-        let (true, Some(panel), Some(coff)) = (self.loaded && self.shown, &self.panel, self.cg_origin()) else { return };
-        let pf = panel.frame();
-        let (w_all, h_all) = (pf.w, pf.h);
+        let (true, Some(view)) = (self.loaded && self.shown, self.view()) else { return };
+        let (w_all, h_all) = view.size();
         let mut platforms: Vec<Value> = Vec::new();
         let mut nav: Vec<Value> = Vec::new();
         let emit = |out: &mut Vec<Value>, id: &str, x: f64, y: f64, w: f64, h: f64, occ: &[Rect], extra: Option<(i64, i64)>| {
@@ -1181,48 +1257,45 @@ impl Overlay {
                 out.push(piece);
             }
         };
-        let screen_cg = Rect { x: coff.0, y: coff.1, w: pf.w, h: pf.h };
         let mut count = 0;
         for (i, win) in self.windows.iter().enumerate().filter(|(_, w)| !w.own) {
-            let inside = win.x < screen_cg.max_x() && win.x + win.w > screen_cg.x && win.y < screen_cg.max_y() && win.y + win.h > screen_cg.y;
-            if !inside || count >= 24 {
+            if win.rect.shared(&view.frame) <= 0.0 || count >= 24 {
                 continue;
             }
-            let occ: Vec<Rect> = self.windows[..i].iter().map(|o| local(o, coff)).collect();
-            let l = local(win, coff);
+            let occ: Vec<Rect> = self.windows[..i].iter().map(|o| view.rect(&o.rect)).collect();
+            let l = view.rect(&win.rect);
             let before = platforms.len();
             emit(&mut platforms, &format!("win:{}", win.number), l.x, l.y, l.w, 0.0, &occ, Some((l.x.round() as i64, l.y.round() as i64)));
             if platforms.len() > before {
                 count += 1;
             }
         }
-        if self.dash_here()
-            && let (Some(doff), Some((_, dnum, _))) = (self.dash_offset(), self.dash)
-                && let Some(occ) = self.occluders(Some(dnum), coff) {
-                    for p in &self.raw_panels {
-                        let n = |k: &str| p.get(k).and_then(Value::as_f64);
-                        let (Some(x), Some(y), Some(w), Some(h)) = (n("x"), n("y"), n("w"), n("h")) else { continue };
-                        if w > 0.0 && h > 0.0 {
-                            emit(&mut platforms, p.get("id").and_then(Value::as_str).unwrap_or(""), x + doff.0, y + doff.1, w, h, &occ, None);
-                        }
-                    }
-                    // Tapping tabs and the like is for the app in front only: she never brings it to the front from behind.
-                    if mac::app_active() {
-                        for t in &self.raw_nav {
-                            let n = |k: &str| t.get(k).and_then(Value::as_f64);
-                            let (Some(id), Some(x), Some(y), Some(w), Some(h)) = (t.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()), n("x"), n("y"), n("w"), n("h")) else { continue };
-                            if w <= 0.0 || h <= 0.0 {
-                                continue;
-                            }
-                            let (nx, ny) = (x + doff.0, y + doff.1);
-                            let (mx, my) = (nx + w / 2.0, ny + h / 2.0);
-                            if occ.iter().any(|r| r.contains(mx, my)) {
-                                continue;
-                            }
-                            nav.push(json!({ "id": id, "x": nx.round() as i64, "y": ny.round() as i64, "w": w.round() as i64, "h": h.round() as i64 }));
-                        }
-                    }
+        if self.dash_here(&view)
+            && let Some(occ) = self.occluders(self.dash.map(|d| d.number), &view)
+        {
+            let place = |p: &Value| {
+                let n = |k: &str| p.get(k).and_then(Value::as_f64);
+                let r = Rect { x: n("x")?, y: n("y")?, w: n("w")?, h: n("h")? };
+                (r.w > 0.0 && r.h > 0.0).then(|| self.in_page(r)).flatten()
+            };
+            for p in &self.raw_panels {
+                if let Some(r) = place(p) {
+                    emit(&mut platforms, p.get("id").and_then(Value::as_str).unwrap_or(""), r.x, r.y, r.w, r.h, &occ, None);
                 }
+            }
+            // Tapping tabs and the like is for the app in front only: she never brings it to the front from behind.
+            if sys::app_active() {
+                for t in &self.raw_nav {
+                    let (Some(id), Some(r)) = (t.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()), place(t)) else { continue };
+                    if occ.iter().any(|o| o.contains(r.x + r.w / 2.0, r.y + r.h / 2.0)) {
+                        continue;
+                    }
+                    let mut target = whole(&r);
+                    target["id"] = id.into();
+                    nav.push(target);
+                }
+            }
+        }
         let msg = json!({ "type": "platforms", "list": platforms, "nav": nav });
         let text = msg.to_string();
         if text == self.last_platforms {
@@ -1233,8 +1306,20 @@ impl Overlay {
     }
 }
 
-fn local(w: &mac::Win, off: (f64, f64)) -> Rect {
-    Rect { x: w.x - off.0, y: w.y - off.1, w: w.w, h: w.h }
+/// Her page's size for the web view: in the panel's own units.
+fn area(v: &View) -> wry::Rect {
+    #[cfg(windows)]
+    return view::pixels(v.frame.w, v.frame.h);
+    #[cfg(not(windows))]
+    {
+        let (w, h) = v.size();
+        view::area(w, h)
+    }
+}
+
+/// A rectangle for the page, in whole points.
+fn whole(r: &Rect) -> Value {
+    json!({ "x": r.x.round() as i64, "y": r.y.round() as i64, "w": r.w.round() as i64, "h": r.h.round() as i64 })
 }
 
 /// A chance, 0 to 1.
@@ -1253,14 +1338,19 @@ fn file_line(text: &str) -> Option<String> {
         while i < b.len() && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'_' | b'.' | b'-')) {
             i += 1;
         }
+        if i == start {
+            // Maybe inside a letter of several bytes: nothing is cut out of the text here.
+            i += 1;
+            continue;
+        }
         let word = &text[start..i];
-        if i < b.len() && b[i] == b':' && word.contains('.') && !word.starts_with('.') && !word.ends_with('.') {
+        let named = word.rsplit_once('.').is_some_and(|(name, kind)| !name.is_empty() && !kind.is_empty() && kind.bytes().all(|c| c.is_ascii_alphanumeric()));
+        if i < b.len() && b[i] == b':' && named {
             let digits = b[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
             if digits > 0 {
                 return Some(format!("{word}:{}", &text[i + 1..i + 1 + digits]));
             }
         }
-        i = if i == start { i + 1 } else { i };
     }
     None
 }

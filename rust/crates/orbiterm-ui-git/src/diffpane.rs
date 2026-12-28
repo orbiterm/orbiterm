@@ -52,6 +52,7 @@ impl Spec {
 }
 
 /// A block of changed rows, for the ruler.
+#[derive(Clone, Copy)]
 struct Block {
     side: char,
     from: usize,
@@ -65,7 +66,7 @@ struct Ready {
     runs_b: Vec<Vec<Run>>,
     /// What the list shows: a row of the model and which part of it (0 all, 1 removed half, 2 inserted half).
     flat: Vec<(u32, u8)>,
-    marks: Vec<Block>,
+    marks: Arc<[Block]>,
 }
 
 impl Ready {
@@ -324,7 +325,7 @@ fn make(abs: String, text: Arc<str>, toggles: DiffToggles, lang: Option<&'static
             open = now;
         }
     }
-    Ready { model: Box::new(model), text, runs_a, runs_b, flat, marks }
+    Ready { model: Box::new(model), text, runs_a, runs_b, flat, marks: marks.into() }
 }
 
 /// What a side of a row is.
@@ -579,12 +580,38 @@ impl DiffPane {
         let on = self.drag == Some(id);
         let (rest, strong) = if changes { (0.18, 0.26) } else { (0.22, 0.38) };
         let rows = r.flat.len().max(1) as f32;
-        let marks = changes.then(|| {
-            r.marks.iter().map(move |m| {
-                let color = if m.side == 'a' { ca("a1", 0.65) } else { ca("a2", 0.65) };
-                let d = div().absolute().w(px(15.0)).bg(color).top(relative(m.from as f32 / rows)).h(relative((m.to - m.from) as f32 / rows)).min_h(px(2.0));
-                if m.side == 'a' { d.left_0() } else { d.left(px(15.0)) }
-            })
+        // Painted, not laid out: a big diff has thousands of them. Those that touch are one.
+        let marks = changes.then(|| r.marks.clone()).map(|marks| {
+            canvas(
+                |_, _, _| {},
+                move |b, _, window, _| {
+                    let mut quad = |side: char, y: f32, end: f32| {
+                        let (x, color) = if side == 'a' { (0.0, "a1") } else { (15.0, "a2") };
+                        window.paint_quad(fill(Bounds::new(b.origin + point(px(x), px(y)), gpui::size(px(15.0), px(end - y))), ca(color, 0.65)));
+                    };
+                    let high = f32::from(b.size.height);
+                    for side in ['a', 'b'] {
+                        let mut run: Option<(f32, f32)> = None;
+                        for m in marks.iter().filter(|m| m.side == side) {
+                            let y = m.from as f32 / rows * high;
+                            let end = (m.to as f32 / rows * high).max(y + 2.0);
+                            match &mut run {
+                                Some((_, last)) if y <= *last => *last = last.max(end),
+                                _ => {
+                                    if let Some((y, end)) = run.replace((y, end)) {
+                                        quad(side, y, end);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some((y, end)) = run {
+                            quad(side, y, end);
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .size_full()
         });
         div()
             .id(id)
@@ -593,7 +620,7 @@ impl DiffPane {
             .h_full()
             .w(px(if changes { 30.0 } else { 13.0 }))
             .map(|d| if changes { d.bg(look::code_bg()) } else { d.border_l_1().border_color(black().opacity(0.35)) })
-            .children(marks.into_iter().flatten())
+            .children(marks)
             .children(mine.map(|at| div().absolute().left_0().right_0().h(px(2.0)).top(px((at + self.line_h / 2.0) / total * view)).bg(c("code-cursor"))))
             .when(changes || total > view + 1.0, |d| {
                 d.child(

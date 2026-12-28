@@ -9,6 +9,7 @@ use objc2_app_kit::{NSApplication, NSView, NSWindow, NSWindowOcclusionState, NSW
 use objc2_foundation::{NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol, NSProcessInfo, NSString};
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 /// What the window shows of itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,23 +80,21 @@ impl Watch {
     }
 }
 
-/// Tells `tx` whenever one of the named system notifications comes (the app's, or the workspace's: sleep, wake, a new front app).
+/// Tells of the named system notifications (the app's, or the workspace's: sleep, wake, a new front app), each as what it means.
 pub struct Names {
     center: Retained<NSNotificationCenter>,
     tokens: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
 
 impl Names {
-    pub fn new(workspace: bool, names: &[&str], tx: &Sender<String>) -> Names {
+    pub fn new<T: Copy + Send + Sync + 'static>(workspace: bool, names: &[(&str, T)], tell: &Arc<dyn Fn(T) + Send + Sync>) -> Names {
         let center = if workspace { NSWorkspace::sharedWorkspace().notificationCenter() } else { NSNotificationCenter::defaultCenter() };
         let tokens = names
             .iter()
-            .map(|name| {
-                let (tx, name_owned) = (tx.clone(), name.to_string());
-                let block = RcBlock::new(move |_: NonNull<NSNotification>| {
-                    let _ = tx.try_send(name_owned.clone());
-                });
-                // SAFETY: the block only sends on a channel.
+            .map(|(name, news)| {
+                let (tell, news) = (tell.clone(), *news);
+                let block = RcBlock::new(move |_: NonNull<NSNotification>| tell(news));
+                // SAFETY: the block only calls `tell`, which any thread may.
                 unsafe { center.addObserverForName_object_queue_usingBlock(Some(&NSString::from_str(name)), None, None, &block) }
             })
             .collect();

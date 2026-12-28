@@ -165,6 +165,7 @@ function setVisibility(visible, focused, covered) {
 
 // The map's two switches: streamer mode and party mode. The app keeps them (it makes the names up and runs the show) and tells
 // the page which are on.
+let madeUp = null;
 function setModes(m) {
   document.documentElement.classList.toggle('streamer', !!m.streamer);
   for (const [id, on] of [['strm', m.wanted], ['party', m.party]]) {
@@ -172,6 +173,9 @@ function setModes(m) {
     $(id).setAttribute('aria-checked', String(!!on));
   }
   hideTip();
+  // Names that changed: each station's last call is written again, not left under the name before.
+  if (madeUp !== null && madeUp !== !!m.streamer) window.Orbit?.relabel?.();
+  madeUp = !!m.streamer;
 }
 $('strm').addEventListener('click', () => native({ type: 'streamer', on: !$('strm').classList.contains('on') }));
 $('party').addEventListener('click', () => native({ type: 'party', on: !$('party').classList.contains('on') }));
@@ -214,6 +218,20 @@ for (const [ev, show] of [['mouseenter', true], ['focus', true], ['mouseleave', 
     $('pwr-tip').classList.toggle('show', show);
   });
 }
+
+// The cinematic camera's switch (orbit.js keeps it in the page's storage, which goes with the page): the app keeps it too.
+$('viewctl').addEventListener('click', (e) => {
+  if (e.target.closest('[data-v="cine"]')) setTimeout(() => native({ type: 'cinematic', on: localStorage.getItem('cinematic') !== 'off' }));
+});
+
+// orbit.js opens the menu of a subagent; a click elsewhere or Escape closes it. Nothing here has the web view's own menu.
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+document.addEventListener('mousedown', (e) => {
+  if (!e.target.closest('.pn-ctx')) document.querySelector('.pn-ctx')?.remove();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') document.querySelector('.pn-ctx')?.remove();
+});
 
 // The app's side of the page.
 window.__radar = {
@@ -316,9 +334,13 @@ function hideTip() {
   $('tip').style.display = 'none';
 }
 
-// What the runaway boxes and the left-running cars open on the dashboard (danger.js) is the app's: it gets the click.
+// What the runaway boxes and the left-running cars open on the dashboard (danger.js) is the app's: it gets the click. The
+// camera goes to the box, as there.
 window.Danger = {
-  open: (pid) => native({ type: 'openDanger', pid: pid ?? null }),
+  open(pid) {
+    map('focusRunaway', pid);
+    native({ type: 'openDanger', pid: pid ?? null });
+  },
   openLeft: (t) => native({ type: 'openDanger', pid: t?.pid ?? null, left: true, started: t?.started ?? null }),
 };
 

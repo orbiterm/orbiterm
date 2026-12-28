@@ -84,6 +84,8 @@ pub struct FileView {
     seq: u64,
     /// Typed since the mouse moved: what it lies over isn't told.
     typed: bool,
+    /// The problem F8 went to: it is told until the cursor leaves it.
+    told: Option<usize>,
     _subs: Vec<Subscription>,
 }
 
@@ -177,6 +179,7 @@ impl FileView {
             share: None,
             seq: 0,
             typed: false,
+            told: None,
             _subs: subs,
         };
         me.check(cx);
@@ -217,7 +220,7 @@ impl FileView {
         let text = self.state.read(cx).text().to_string();
         let _ = self.files.update(cx, |f, cx| f.edited(id, &text, win, cx));
         self.check(cx);
-        self.typed = true;
+        (self.typed, self.told) = (true, None);
         if self.find.is_some() {
             self.search(false, cx);
         }
@@ -375,6 +378,7 @@ impl FileView {
         let Some(start) = next.map(|p| p.0.start) else { return };
         let pos = self.state.read(cx).text().offset_to_position(start);
         self.go_to(Place { line: pos.line + 1, column: pos.character + 1 }, window, cx);
+        self.told = Some(start);
         self.focus(window, cx);
     }
 
@@ -400,6 +404,10 @@ impl FileView {
             "f3" if plain && self.find.is_some() => self.step(m.shift, cx),
             "f8" if plain => self.next_problem(m.shift, window, cx),
             "escape" if plain && !m.shift && (self.find.is_some() || self.goto.is_some()) => self.shut_bars(window, cx),
+            "escape" if plain && !m.shift && self.told.is_some() => {
+                self.told = None;
+                cx.notify();
+            }
             "/" if command && !m.alt && !m.shift && writing => self.lines(LineOp::Comment, window, cx),
             "up" if m.alt && !m.control && !m.platform && !m.shift && writing => self.lines(LineOp::Up, window, cx),
             "down" if m.alt && !m.control && !m.platform && !m.shift && writing => self.lines(LineOp::Down, window, cx),
@@ -722,8 +730,13 @@ impl FileView {
     /// The problem under the mouse.
     fn popover(&self, cx: &App) -> Option<Div> {
         let s = self.state.read(cx);
-        let entry = s.diagnostic_popover()?;
-        let at = s.range_to_bounds(&entry.range)?;
+        let told = self.told.filter(|at| *at == s.cursor()).and_then(|at| self.problems.iter().find(|p| p.0.start == at));
+        let (range, message): (_, SharedString) = match (told, s.diagnostic_popover()) {
+            (Some((range, _, key)), _) => (range.clone(), t(key).into()),
+            (_, Some(e)) if !self.typed => (e.range.clone(), e.message.clone()),
+            _ => return None,
+        };
+        let at = s.range_to_bounds(&range)?;
         let origin = s.input_bounds().origin;
         Some(
             div()
@@ -740,7 +753,7 @@ impl FileView {
                 .shadow_md()
                 .font_family(shape::family_of("system"))
                 .text_size(u(12.0))
-                .child(entry.message.clone()),
+                .child(message),
         )
     }
 
@@ -768,7 +781,7 @@ impl FileView {
             .children(ruler.map(|x| div().absolute().top_0().bottom_0().left(x).w(px(1.0)).bg(look::code_fg().opacity(0.1))))
             .child(EditorView::new(&self.state))
             .children(self.sticky(cx))
-            .children(self.popover(cx).filter(|_| !self.typed).map(deferred))
+            .children(self.popover(cx).map(deferred))
             .on_mouse_move(cx.listener(|this, _, _, cx| {
                 if std::mem::take(&mut this.typed) {
                     cx.notify();

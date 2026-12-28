@@ -8,4 +8,4 @@ mod native_mac;
 #[cfg(windows)]
 mod native_win;
 mod power;
-pub mod view;
+mod view;

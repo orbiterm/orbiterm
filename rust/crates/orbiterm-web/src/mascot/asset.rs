@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 const SHA_KEY: &str = "viktoriaPakSHA";
@@ -49,6 +50,8 @@ pub struct Asset {
     verifying: bool,
     retry: Option<Task<()>>,
     work: Option<Task<()>>,
+    /// Goes with a download that was given up: its thread can't be stopped, so it takes its own file away when it is done.
+    wanted: Option<Arc<()>>,
     on_change: Vec<Listener>,
 }
 
@@ -100,7 +103,7 @@ pub fn init(cx: &mut App) {
             let _ = std::fs::remove_file(e.path());
         }
     }
-    let asset = cx.new(|_| Asset { state: State::Missing, run: 0, verifying: false, retry: None, work: None, on_change: Vec::new() });
+    let asset = cx.new(|_| Asset { state: State::Missing, run: 0, verifying: false, retry: None, work: None, wanted: None, on_change: Vec::new() });
     cx.set_global(Global_(asset.clone()));
     let size = prefs::number(SIZE_KEY).filter(|n| *n > 0.0).map(|n| n as u64);
     let sha = prefs::string(SHA_KEY);
@@ -138,7 +141,6 @@ pub fn remove(cx: &mut App) {
 
 /// The page couldn't use the pak: it goes only if the file no longer matches (when it does, the page failed for another reason,
 /// no GPU for one, and downloading again would change nothing).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn load_failed(cx: &mut App) {
     if let Some(a) = global(cx) {
         a.update(cx, |a, cx| a.load_failed(cx));
@@ -198,7 +200,6 @@ impl Asset {
         }));
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn load_failed(&mut self, cx: &mut Context<Self>) {
         if self.state != State::Ready || self.verifying {
             return;
@@ -236,6 +237,9 @@ impl Asset {
         self.run += 1;
         let id = self.run;
         self.set(State::Downloading { got: 0, total: 0 }, cx);
+        let wanted = Arc::new(());
+        let still = Arc::downgrade(&wanted);
+        self.wanted = Some(wanted);
         let client = Online::global(cx).map(|o| o.read(cx).cloud.client().clone());
         let Some(client) = client else {
             self.set(State::Failed("no answer".into()), cx);
@@ -256,7 +260,7 @@ impl Asset {
                             a.set(State::Downloading { got: 0, total: offer.size }, cx);
                         }
                     });
-                    fetch(&this, cx, client, offer, id).await
+                    fetch(&this, cx, client, offer, (id, still)).await
                 }
             };
             let _ = this.update(cx, |a, cx| {
@@ -264,6 +268,7 @@ impl Asset {
                     return;
                 }
                 a.work = None;
+                a.wanted = None;
                 match outcome {
                     Ok(()) => a.set(State::Ready, cx),
                     Err(why) => a.set(State::Failed(why), cx),
@@ -278,6 +283,7 @@ impl Asset {
         }
         self.run += 1;
         self.work = None;
+        self.wanted = None;
         self.set(State::Missing, cx);
     }
 
@@ -286,6 +292,7 @@ impl Asset {
         self.verifying = false;
         self.retry = None;
         self.work = None;
+        self.wanted = None;
         // Her window goes first (the switch is off), then the file.
         prefs::set("mascotEnabled", false);
         let _ = std::fs::remove_dir_all(folder());
@@ -315,7 +322,7 @@ fn offer(v: &Value) -> Option<Offer> {
 }
 
 /// The download into a file of its own, the check, the move in place and what is remembered. Err is a short reason.
-async fn fetch(this: &WeakEntity<Asset>, cx: &mut AsyncApp, client: orbiterm_cloud::client::Client, offer: Offer, id: u64) -> Result<(), String> {
+async fn fetch(this: &WeakEntity<Asset>, cx: &mut AsyncApp, client: orbiterm_cloud::client::Client, offer: Offer, (id, still): (u64, Weak<()>)) -> Result<(), String> {
     let dir = folder();
     std::fs::create_dir_all(&dir).map_err(|_| "disk")?;
     let part = dir.join(format!("viktoria-{}-{id}.part", std::process::id()));
@@ -324,7 +331,7 @@ async fn fetch(this: &WeakEntity<Asset>, cx: &mut AsyncApp, client: orbiterm_clo
     let running = cx.background_spawn(async move {
         // The same file an installed Swift app downloaded, if it is that one: copied, its own left as it is.
         if copy_installed(&file, size, &sha) {
-            return Ok(());
+            return kept(&still, &file);
         }
         let mut last = Instant::now() - REPORT_EVERY;
         let mut progress = |f: f64| {
@@ -333,12 +340,13 @@ async fn fetch(this: &WeakEntity<Asset>, cx: &mut AsyncApp, client: orbiterm_clo
                 let _ = tx.try_send(f);
             }
         };
-        orbiterm_cloud::updates::download(&client, &url, &file, size + (1 << 20), &mut progress).map_err(|e| match e {
+        let done = orbiterm_cloud::updates::download(&client, &url, &file, size + (1 << 20), &mut progress).map_err(|e| match e {
             orbiterm_cloud::updates::Failure::Download(code) => format!("http {code}"),
             orbiterm_cloud::updates::Failure::TooLarge => "checksum".to_owned(),
             orbiterm_cloud::updates::Failure::Other(m) if m.starts_with("disk") => "disk".to_owned(),
             _ => "network".to_owned(),
-        })
+        });
+        done.and_then(|()| kept(&still, &file))
     });
     while let Ok(f) = rx.recv().await {
         let got = (f * offer.size as f64) as u64;
@@ -374,6 +382,15 @@ async fn fetch(this: &WeakEntity<Asset>, cx: &mut AsyncApp, client: orbiterm_clo
     prefs::set(SIZE_KEY, offer.size);
     prefs::set("mascotEnabled", true);
     Ok(())
+}
+
+/// The file is only good while somebody waits for it.
+fn kept(still: &Weak<()>, file: &Path) -> Result<(), String> {
+    if still.strong_count() > 0 {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(file);
+    Err("cancelled".into())
 }
 
 impl Asset {
