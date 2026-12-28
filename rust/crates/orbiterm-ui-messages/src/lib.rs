@@ -1,7 +1,12 @@
 //! Orbiterm's friends and messages screens.
 
+pub mod body;
+pub mod chat;
 pub mod data;
 pub mod emoji;
+pub mod friends;
+pub mod notice;
+pub mod parts;
 pub mod store;
 pub mod text;
 

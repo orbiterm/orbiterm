@@ -15,18 +15,21 @@ path = "src/main.rs"
 
 [dependencies]
 orbiterm-base.workspace = true
+orbiterm-cloud.workspace = true
 orbiterm-engine.workspace = true
 orbiterm-git.workspace = true
 orbiterm-model.workspace = true
 orbiterm-notes.workspace = true
 orbiterm-term.workspace = true
 orbiterm-ui.workspace = true
+orbiterm-usage.workspace = true
 gpui.workspace = true
 gpui-base.workspace = true
 gpui_platform.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 chrono.workspace = true
+fancy-regex.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -35,5 +38,6 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
 core-text = "21"
 gpui_macos.workspace = true

@@ -133,7 +133,7 @@ pub fn key_of(b: &Block, look: &Look, geom: &Geom) -> u64 {
 }
 
 impl Shaped {
-    pub fn build(window: &mut Window, b: &Block, look: &Look, geom: &Geom, key: u64, family: &SharedString) -> Shaped {
+    pub fn build(window: &mut Window, b: &Block, look: &Look, _geom: &Geom, key: u64, family: &SharedString) -> Shaped {
         let real = b.text.as_str();
         let masks = secrets::masks(real, &b.hide, &b.show);
         let open_mask = look.caret.and_then(|c| masks.iter().position(|x| !x.man && c >= x.s && c <= x.e));

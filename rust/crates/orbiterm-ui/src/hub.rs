@@ -269,6 +269,10 @@ impl Hub {
         self.shells.iter().map(|s| s.cwd.clone()).filter(|d| !d.is_empty()).collect()
     }
 
+    pub fn shell_pids(&self) -> Vec<Pid> {
+        self.shells.iter().filter_map(|s| s.pid).collect()
+    }
+
     /// A session's last calls and lines, the newest last.
     pub fn calls_of(&self, id: &str) -> impl DoubleEndedIterator<Item = &(f64, NativeEvent)> {
         self.calls.get(id).into_iter().flatten()

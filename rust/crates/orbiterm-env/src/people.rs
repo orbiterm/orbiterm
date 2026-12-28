@@ -141,7 +141,8 @@ struct Inner {
     acts: HashMap<String, EnvLogEntry>,
     /// Who invited each waiting person (None: the account is gone), and when.
     invited_by: HashMap<String, (Option<EnvPerson>, f64)>,
-    loaded_seq: Option<i64>,
+    /// The share as it was when the history was last read (an invite or a role changes only its people).
+    loaded: Option<(i64, Vec<EnvMember>)>,
     adding: bool,
     query: String,
     pick: HashSet<String>,
@@ -196,7 +197,7 @@ impl PeopleModel {
     /// None when the share is gone: the pane closes. What each person did last is asked for when the share changed.
     pub fn state(self: &Arc<Self>) -> Option<PeopleState> {
         let share = self.sync.share(&self.id)?;
-        self.load_acts(share.seq);
+        self.load_acts(&share);
         let me = self.sync.account_id();
         let i_own = self.sync.is_owner(&share);
         let manager = self.sync.can_manage(&share);
@@ -448,13 +449,13 @@ impl PeopleModel {
     // MARK: what each person did last
 
     /// Reads the newest page of the history when the share changed since the last time.
-    fn load_acts(self: &Arc<Self>, seq: i64) {
+    fn load_acts(self: &Arc<Self>, share: &EnvShare) {
         {
             let mut s = self.st.lock();
-            if s.loaded_seq == Some(seq) {
+            if s.loaded.as_ref().is_some_and(|(seq, m)| *seq == share.seq && *m == share.members) {
                 return;
             }
-            s.loaded_seq = Some(seq);
+            s.loaded = Some((share.seq, share.members.clone()));
         }
         self.work(|m| {
             let r = m.sync.log(&m.id, None, 60);
@@ -463,7 +464,7 @@ impl PeopleModel {
                 let me = Arc::downgrade(m);
                 m.sync.after((m.me, "acts"), Duration::from_secs(30), move |_| {
                     if let Some(m) = me.upgrade() {
-                        m.change(|s| s.loaded_seq = None);
+                        m.change(|s| s.loaded = None);
                     }
                 });
                 return;

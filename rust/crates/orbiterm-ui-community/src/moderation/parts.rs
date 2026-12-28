@@ -30,7 +30,7 @@ pub fn amber() -> Hsla {
 pub fn red_text() -> Hsla {
     rgb(0xff8a8a).into()
 }
-pub fn red(a: f32) -> Hsla {
+pub fn redc(a: f32) -> Hsla {
     Hsla::from(rgb(0xff4d4d)).opacity(a)
 }
 pub fn line() -> Hsla {
@@ -110,7 +110,7 @@ impl Kind {
         match self {
             Kind::Shield => cream(a),
             Kind::Slow => amber().opacity(a),
-            Kind::Ban => red(a),
+            Kind::Ban => redc(a),
         }
     }
 
@@ -181,9 +181,10 @@ pub fn choice<T: Clone + PartialEq + 'static>(
     all: Vec<(T, SharedString)>,
     heavy: bool,
     pick: impl Fn(&T, &mut Window, &mut App) + 'static,
-) -> Div {
+) -> Stateful<Div> {
     let pick = Rc::new(pick);
     div()
+        .id(id)
         .flex()
         .flex_none()
         .p(px(2.0))
@@ -212,7 +213,7 @@ pub fn choice<T: Clone + PartialEq + 'static>(
                 .aria_label(text.clone())
                 .map(|d| {
                     if on {
-                        d.bg(if heavy { red(0.36) } else { orange().opacity(0.4) }).border_1().border_color(if heavy { red(0.6) } else { orange().opacity(0.55) }).text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD)
+                        d.bg(if heavy { redc(0.36) } else { orange().opacity(0.4) }).border_1().border_color(if heavy { redc(0.6) } else { orange().opacity(0.55) }).text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD)
                     } else {
                         d.border_1().border_color(gpui::transparent_black()).text_color(txt2()).hover(|s| s.text_color(cream(1.0)))
                     }

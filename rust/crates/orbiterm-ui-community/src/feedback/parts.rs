@@ -1,6 +1,5 @@
 //! What the feedback screens share: sizes, icons, the words for an error code, dates, and the pieces of the `.pk` window.
 
-use crate::chrome;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
@@ -36,12 +35,6 @@ ic!(SHIELD, "0 0 24 24", "1.6", r##"<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9
 /// "6.5 MB" or "320 KB" (cloud.js `fbkSize`).
 pub fn size_text(n: u64) -> String {
     if n >= 1_048_576 { format!("{:.1} MB", n as f64 / 1_048_576.0) } else { format!("{} KB", ((n as f64 / 1024.0).round() as u64).max(1)) }
-}
-
-/// "1:05".
-pub fn dur_text(s: f64) -> String {
-    let n = s.max(0.0).round() as u64;
-    format!("{}:{:02}", n / 60, n % 60)
 }
 
 /// A long name loses its middle: file names differ at their end.
@@ -99,7 +92,7 @@ pub fn with_piece(key: &str, name: &str, params: &[(&str, &str)], piece: impl In
     let mut parts = text.splitn(2, mark.as_str());
     let before = parts.next().unwrap_or_default().to_owned();
     let after = parts.next().unwrap_or_default().to_owned();
-    div().flex().flex_wrap().items_baseline().child(before).child(piece).child(after)
+    div().flex().flex_wrap().items_center().child(before).child(piece).child(after)
 }
 
 /// The window's title bar: the three lights (only the red one does anything), the icon and the name.
@@ -131,9 +124,4 @@ pub fn title_bar(icon: &'static str, name: String, close: impl Fn(&mut Window, &
         )
         .child(ui::icon(icon, 1.3, c("accent")))
         .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(SharedString::from(name.to_uppercase())))
-}
-
-/// The `.pk` frame with a title bar, for a feedback window of `width_em`.
-pub fn window(width_em: f32, title: Div) -> Div {
-    chrome::pk(width_em).child(title)
 }

@@ -330,7 +330,8 @@ impl Messages {
         cx.emit(MessagesEvent::Notice(Notice { n: self.notice_n, kind }));
     }
 
-    fn reading(&self, id: &str) -> bool {
+    /// Whether somebody is looking at this chat right now.
+    pub fn reading(&self, id: &str) -> bool {
         self.window_active && self.front.as_deref() == Some(id)
     }
 
@@ -659,7 +660,7 @@ impl Messages {
         let uuid = uuid::Uuid::new_v4().to_string();
         let quote = reply.as_ref().map(|(q, _)| q.clone());
         let m = Msg { id: 0, uuid: uuid.clone(), mine: true, at: data::now(), body: body.clone(), sealed: false, reply: quote, state: Sent::Sending };
-        let Some(c) = self.convs.get_mut(id) else { return };
+        let c = self.conv(id);
         c.entries.push(Entry::Msg(m));
         Self::rebuild(c);
         cx.emit(MessagesEvent::Conv(id.to_owned(), Change::Tail));

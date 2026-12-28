@@ -100,7 +100,7 @@ pub struct Idea {
 /// One task of the board.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct Task {
+pub struct Job {
     pub id: i64,
     pub title: String,
     pub why: String,
@@ -132,7 +132,7 @@ pub struct Task {
     pub updates: i64,
 }
 
-impl Task {
+impl Job {
     pub fn has_pr(&self) -> bool {
         self.pr.is_some() || self.pr_url.as_deref().is_some_and(|u| !u.is_empty())
     }
@@ -190,10 +190,10 @@ pub struct Me {
 #[serde(default, rename_all = "camelCase")]
 pub struct Board {
     pub me: Me,
-    pub open: Vec<Task>,
-    pub building: Vec<Task>,
-    pub review: Vec<Task>,
-    pub shipped: Vec<Task>,
+    pub open: Vec<Job>,
+    pub building: Vec<Job>,
+    pub review: Vec<Job>,
+    pub shipped: Vec<Job>,
     pub shipped_total: Option<i64>,
 }
 
@@ -206,7 +206,7 @@ pub enum Col {
 }
 
 impl Board {
-    pub fn find(&self, id: i64) -> Option<(&Task, Col)> {
+    pub fn find(&self, id: i64) -> Option<(&Job, Col)> {
         let all = [(&self.open, Col::Open), (&self.building, Col::Build), (&self.review, Col::Review), (&self.shipped, Col::Shipped)];
         all.into_iter().find_map(|(l, k)| l.iter().find(|t| t.id == id).map(|t| (t, k)))
     }

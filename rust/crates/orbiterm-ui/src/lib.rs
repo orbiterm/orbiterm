@@ -13,6 +13,7 @@ pub mod online;
 pub mod pages;
 pub mod pictures;
 pub mod shape;
+pub mod sound;
 
 use gpui::prelude::*;
 use gpui::*;

@@ -3,6 +3,7 @@
 pub mod codicon;
 pub mod data;
 pub mod diffpane;
+pub mod fileedit;
 pub mod graph;
 pub mod highlight;
 pub mod look;

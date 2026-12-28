@@ -80,7 +80,8 @@ fn is_missing(e: &ApiError) -> bool {
 impl Store {
     /// Asks for the poll again. An answer that changes nothing tells nobody.
     pub fn load(&mut self, cx: &mut Context<Self>) {
-        if self.loading_poll {
+        // A program that only draws has no server to ask.
+        if self.loading_poll || Online::global(cx).is_none() {
             return;
         }
         self.loading_poll = true;
@@ -111,7 +112,7 @@ impl Store {
     }
 
     pub fn load_board(&mut self, cx: &mut Context<Self>) {
-        if self.loading_board {
+        if self.loading_board || Online::global(cx).is_none() {
             return;
         }
         self.loading_board = true;
@@ -159,7 +160,7 @@ impl Store {
     }
 
     /// A task of the board changed here (an update posted): put in the board before the server's next answer.
-    pub fn edit_task(&mut self, id: i64, edit: impl FnOnce(&mut super::model::Task), cx: &mut Context<Self>) {
+    pub fn edit_task(&mut self, id: i64, edit: impl FnOnce(&mut super::model::Job), cx: &mut Context<Self>) {
         let Some(b) = self.board.as_mut() else { return };
         for list in [&mut b.open, &mut b.building, &mut b.review, &mut b.shipped] {
             if let Some(t) = list.iter_mut().find(|t| t.id == id) {

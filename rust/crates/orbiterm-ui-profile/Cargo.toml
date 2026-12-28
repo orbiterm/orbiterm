@@ -24,6 +24,7 @@ uuid.workspace = true
 regex.workspace = true
 url = "2"
 resvg = { version = "0.46", default-features = false }
+usvg = { version = "0.46", default-features = false, features = ["text"] }
 
 [dev-dependencies]
 orbiterm-term.workspace = true

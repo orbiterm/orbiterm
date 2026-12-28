@@ -22,15 +22,19 @@ fn main() {
         let bounds = Bounds { origin: point(px(0.0), px(0.0)), size: size(px(w), px(h)) };
         let options = WindowOptions { show: false, focus: false, window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         let mut page = None;
+        let mut holder = None;
         let window = cx
             .open_window(options, |window, cx| {
                 let view = cx.new(|cx| git::scm::SourceControl::new("git", window, cx));
                 page = Some(view.clone());
-                cx.new(|cx| gpui_base::Root::new(view, window, cx))
+                let h = cx.new(|_| Holder(view.into()));
+                holder = Some(h.clone());
+                cx.new(|cx| gpui_base::Root::new(h, window, cx))
             })
             .expect("window");
         let window: AnyWindowHandle = window.into();
         let page = page.unwrap();
+        let holder = holder.unwrap();
         cx.spawn(async move |cx| {
             let steps = (seconds * 10.0) as usize;
             for i in 0..steps {
@@ -42,6 +46,49 @@ fn main() {
                         let _ = cx.update_entity(&page, |p, cx| p.open_diff(git::diffpane::Spec { root, path: file, staged, commit: String::new(), parent: None, status: "M".into() }, cx));
                     }
                 }
+                if i == steps / 3 {
+                    if let Ok(path) = std::env::var("FILE") {
+                        let roots: Vec<String> = std::env::var("ROOTS").map(|r| r.split(':').map(String::from).collect()).unwrap_or_default();
+                        let _ = window.update(cx, |_, window, cx| git::fileedit::open_file(&path, None, &roots, std::env::var_os("TERM_CLICK").is_some(), "", window, cx));
+                    }
+                }
+                if i == steps / 3 && std::env::var_os("FILE").is_some() {
+                    let t0 = std::time::Instant::now();
+                    let files = cx.update(|cx| git::fileedit::files(cx));
+                    loop {
+                        cx.background_executor().timer(Duration::from_millis(2)).await;
+                        let ids = cx.update(|cx| files.read(cx).open_ids());
+                        if !ids.is_empty() || t0.elapsed().as_secs() > 5 {
+                            break;
+                        }
+                    }
+                    eprintln!("PERF page ready after {:?}", t0.elapsed());
+                    let page = cx.update(|cx| files.read(cx).open_ids().first().and_then(|id| files.read(cx).page(*id)));
+                    if let Some(p) = page {
+                        let _ = cx.update_entity(&holder, |h, cx| {
+                            h.0 = p.into();
+                            cx.notify();
+                        });
+                    }
+                    let t1 = std::time::Instant::now();
+                    let _ = window.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+                    eprintln!("PERF first draw {:?}", t1.elapsed());
+                    let t2 = std::time::Instant::now();
+                    for _ in 0..5 {
+                        let _ = window.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+                    }
+                    eprintln!("PERF 5 more draws {:?}", t2.elapsed());
+                }
+                if false {
+                    let files = cx.update(|cx| git::fileedit::files(cx));
+                    let page = cx.update(|cx| files.read(cx).open_ids().first().and_then(|id| files.read(cx).page(*id)));
+                    if let Some(p) = page {
+                        let _ = cx.update_entity(&holder, |h, cx| {
+                            h.0 = p.into();
+                            cx.notify();
+                        });
+                    }
+                }
                 let _ = window.update(cx, |_, window, cx| window.draw(cx).clear(cx));
             }
             let image = window.update(cx, |_, window, _| window.render_to_image()).expect("window").expect("image");
@@ -50,4 +97,12 @@ fn main() {
         })
         .detach();
     });
+}
+
+struct Holder(AnyView);
+
+impl Render for Holder {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
 }

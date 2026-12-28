@@ -17,6 +17,7 @@ async-channel.workspace = true
 chrono.workspace = true
 image.workspace = true
 parking_lot.workspace = true
+rodio = { version = "0.21", default-features = false, features = ["playback", "mp4"] }
 serde_json.workspace = true
 sha2.workspace = true
 smallvec.workspace = true

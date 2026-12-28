@@ -513,10 +513,9 @@ impl SourceControl {
     }
 
     fn open_file(&mut self, abs: String, window: &mut Window, cx: &mut Context<Self>) {
-        match pages::frame(cx) {
-            Some(f) => f.open_file(std::path::Path::new(&abs), window, cx),
-            None => layer::toast(abs, cx),
-        }
+        let roots: Vec<String> = self.repos.iter().map(|r| r.root.clone()).collect();
+        let cwd = self.graph_root.clone().unwrap_or_default();
+        crate::fileedit::open_file(&abs, None, &roots, false, &cwd, window, cx);
     }
 
     fn open_menu(&mut self, items: Vec<Item>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1400,7 +1399,17 @@ impl Render for SourceControl {
                     .child(div().flex_1().min_h_0().child(pane.clone()))
                     .into_any_element()
             }
-            None => div().size_full().flex().items_center().justify_center().text_color(c("dim")).child(t("git.watermark")).into_any_element(),
+            None => {
+                let how = if cfg!(windows) { "git.wm.openHowWin" } else { "git.wm.openHowMac" };
+                let line = |a: String, b: String| div().flex().justify_between().gap(u(24.0)).child(div().text_color(c("txt2")).child(a)).child(div().text_color(c("dim")).child(b));
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().flex().flex_col().gap(u(10.0)).text_size(u(13.0)).child(line(t("git.wm.newFile"), format!("{MOD}N"))).child(line(t("git.wm.openFile"), t(how))))
+                    .into_any_element()
+            }
         };
         let status = {
             let f = self.diff.as_ref().map(|(_, p, _)| p.read(cx).facts());

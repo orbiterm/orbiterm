@@ -8,7 +8,7 @@ use orbiterm_cloud::feed::{self, Notifications, ReleaseNotes};
 use orbiterm_cloud::{badges, leaderboard, roadmap, social};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 pub const DAY: f64 = 86_400_000.0;
 /// Friends' moments are kept this long, and this many.
@@ -23,6 +23,9 @@ pub enum ModelEvent {
     Changed,
     /// New arrivals while the page is open: their ids.
     Arrived(Vec<String>),
+    /// The notes of the version that came by itself were opened: the app stops keeping them as unread
+    /// (`whatsNewRead` in the Swift app).
+    WhatsNewRead,
 }
 
 #[derive(Default)]
@@ -60,7 +63,6 @@ pub struct Model {
     loaded: bool,
     last_level: Option<i64>,
     weeks_asked: bool,
-    asked: HashMap<&'static str, f64>,
 }
 
 impl EventEmitter<ModelEvent> for Model {}
@@ -104,7 +106,7 @@ impl Model {
             };
             if let Some(online) = Online::global(cx) {
                 m.last_level = online.read(cx).state.xp.as_ref().map(|x| x.level);
-                cx.subscribe(&online, |this, _, ev: &OnlineEvent, cx| this.on_online(ev, cx)).detach();
+                cx.subscribe(&online, |this: &mut Model, _, ev: &OnlineEvent, cx: &mut Context<Model>| this.on_online(ev, cx)).detach();
                 if online.read(cx).state.link == orbiterm_cloud::cloud::Link::Online {
                     m.load(cx);
                 }
@@ -439,7 +441,26 @@ impl Model {
         self.load_releases(cx);
     }
 
+    /// The release you have now was opened: it stops counting.
+    pub fn read_release(&mut self, cx: &mut Context<Self>) {
+        if self.wn_unread {
+            self.wn_unread = false;
+            cx.emit(ModelEvent::WhatsNewRead);
+            cx.emit(ModelEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// A shared note's or env's invite was answered: it goes from the list.
+    pub fn drop_invite(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.note_invites.retain(|n| n["id"] != id);
+        self.env_invites.retain(|n| n["id"] != id);
+        cx.emit(ModelEvent::Changed);
+        cx.notify();
+    }
+
     pub fn closed(&mut self, cx: &mut Context<Self>) {
+        self.seen(now_ms());
         self.is_open = false;
         self.known = None;
         cx.emit(ModelEvent::Changed);

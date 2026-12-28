@@ -120,8 +120,9 @@ struct Inner {
     leave_busy: bool,
     leave_error: Option<Msg>,
     closed: bool,
-    /// The newest choice wins.
+    /// The newest choice wins: its number, and the folder as it was given.
     run: u64,
+    want: Option<String>,
 }
 
 /// Hears how the step ended: added, or closed without adding.
@@ -174,6 +175,7 @@ impl LinkModel {
                 leave_error: None,
                 closed: false,
                 run: 0,
+                want: None,
             }),
         });
         m.load();
@@ -250,15 +252,28 @@ impl LinkModel {
                 s.searched = true;
             });
             // A share this account is in: what adding would do can be said right away.
-            if m.st.lock().joined {
+            let ask = {
+                let s = m.st.lock();
+                s.joined && s.snapshot.is_none()
+            };
+            let mut pulled = false;
+            if ask {
                 match m.sync.pull_snapshot(&share.id) {
-                    Ok(snap) => m.st.lock().snapshot = Some(snap),
+                    Ok(snap) => {
+                        let mut s = m.st.lock();
+                        pulled = s.snapshot.is_none();
+                        s.snapshot.get_or_insert(snap);
+                    }
                     // "Add" asks again.
                     Err(e) => m.st.lock().error = Some(e),
                 }
             }
-            let chosen = m.st.lock().root.clone();
-            if let Some(p) = chosen.or(first) {
+            // A folder the user chose meanwhile stays as it is on the screen, unless there is now more to say about it.
+            let look = {
+                let s = m.st.lock();
+                if s.run == 0 { first } else { s.want.clone().filter(|_| pulled) }
+            };
+            if let Some(p) = look {
                 m.look_at(&p);
             }
             m.sync.notify();
@@ -277,6 +292,7 @@ impl LinkModel {
             }
             s.checking = true;
             s.run += 1;
+            s.want = Some(path.to_owned());
         }
         self.sync.notify();
         let p = path.to_owned();

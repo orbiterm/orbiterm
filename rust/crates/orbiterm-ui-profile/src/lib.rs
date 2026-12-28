@@ -6,6 +6,7 @@
 
 pub mod account;
 pub mod badge_art;
+pub mod board_week;
 pub mod badges;
 pub mod comments;
 pub mod common;

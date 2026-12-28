@@ -7,8 +7,11 @@ pub mod home;
 pub mod keys;
 pub mod look;
 pub mod quit;
+mod reader;
 pub mod restore;
+pub mod server;
 pub mod top;
+mod vendor;
 pub mod window;
 pub mod workspace;
 

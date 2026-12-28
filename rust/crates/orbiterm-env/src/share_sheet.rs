@@ -338,6 +338,8 @@ impl ShareSheetModel {
 
     /// "See people": the id of the share just made, for the hub to select.
     pub fn show_people(&self) -> Option<String> {
-        self.sync.link_for(&self.folder).map(|l| l.share.id)
+        // By the root this sheet read: the folder's own may not be worked out yet.
+        let root = self.st.lock().root.clone();
+        self.sync.linked_roots().remove(&root)
     }
 }

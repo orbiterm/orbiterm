@@ -13,5 +13,6 @@
   "err.notANote": "{name} bir not değil",
   "err.badRequest": "geçersiz istek",
   "err.keyProtect": "Windows şu an notların anahtarını koruyamıyor",
-  "err.keyDamaged": "notların anahtarı hasarlı"
+  "err.keyDamaged": "notların anahtarı hasarlı",
+  "err.readOnly": "Bu not salt okunur."
 }

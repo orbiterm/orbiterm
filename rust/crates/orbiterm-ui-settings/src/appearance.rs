@@ -185,10 +185,9 @@ impl SettingsPage {
         let sizes: Vec<(u32, SharedString)> = UI_SCALES.iter().map(|s| ((s * 100.0).round() as u32, format!("{}%", (s * 100.0).round() as u32).into())).collect();
         let now = (scale * 100.0).round() as u32;
         let font_now = prefs::string("uiFont").filter(|f| ["system", "rounded"].contains(&f.as_str())).unwrap_or_else(|| "mono".into());
-        let fonts = ["mono", "system", "rounded"];
-        let font_pick = div().flex().flex_none().p(em(0.15)).rounded(em(0.4)).border_1().border_color(hair()).bg(black().opacity(0.22)).children(fonts.iter().map(|f| {
-            let on = *f == font_now;
-            let name: String = (*f).to_owned();
+        let font_pick = div().flex().flex_none().p(em(0.15)).rounded(em(0.4)).border_1().border_color(hair()).bg(black().opacity(0.22)).children(["mono", "system", "rounded"].into_iter().map(|f: &'static str| {
+            let on = f == font_now;
+            let name: String = f.to_owned();
             div()
                 .id(SharedString::from(format!("ui-font-{f}")))
                 .px(em(0.8))
@@ -201,7 +200,7 @@ impl SettingsPage {
                 .map(|d| if on { d.bg(ca("accent", 0.26)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD) } else { d.text_color(c("txt3")).hover(|s| s.text_color(c("hi"))) })
                 .child(name)
                 .on_click(move |_, _, cx| {
-                    if *f == "mono" { prefs::remove("uiFont") } else { prefs::set("uiFont", *f) }
+                    if f == "mono" { prefs::remove("uiFont") } else { prefs::set("uiFont", f) }
                     crate::changed(Changed::InterfaceFont, cx);
                 })
         }));

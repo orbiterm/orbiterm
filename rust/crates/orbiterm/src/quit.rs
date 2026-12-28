@@ -1,6 +1,7 @@
 //! Quitting: asked about while terminals run, then every one of them ends with all it started.
 
 use crate::ui::ask::{self, Kind};
+use crate::server;
 use crate::window::{self, MainWindow};
 use gpui::*;
 use orbiterm_base::{t, tp};
@@ -43,6 +44,9 @@ pub fn quit(for_update: bool, cx: &mut App) {
     }
     let Some(handle) = window::main_window(cx) else { return leave(for_update, cx) };
     let asked = handle.update(cx, |_, window, cx| {
+        if for_update && server::overdue(cx) {
+            return false;
+        }
         let running = session::live().len();
         let lost = if for_update { window::interrupted(cx) } else { Vec::new() };
         let (title, text, yes) = if !lost.is_empty() {
@@ -58,7 +62,10 @@ pub fn quit(for_update: bool, cx: &mut App) {
         let buttons = vec![(t("common.cancel"), Kind::Plain), (yes, Kind::Danger)];
         ask::ask(title, text, buttons, window, cx, move |answer, _, cx| match answer {
             Some(1) => leave(for_update, cx),
-            _ => LEAVING.store(false, Ordering::Relaxed),
+            _ => {
+                LEAVING.store(false, Ordering::Relaxed);
+                server::stays(cx);
+            }
         });
         true
     });
@@ -72,7 +79,15 @@ fn leave(for_update: bool, cx: &mut App) {
     // Gone from the screen at once: ending everything takes up to three seconds.
     cx.hide();
     cx.spawn(async move |cx| {
-        cx.background_spawn(async { session::end_all() }).await;
+        let cloud = cx.update(|cx| server::cloud(cx));
+        cx.background_spawn(async move {
+            session::end_all();
+            // The last step: a build that is in place takes over once this process is gone.
+            if let Some(cloud) = cloud {
+                cloud.install_on_quit();
+            }
+        })
+        .await;
         MAY_GO.store(true, Ordering::Relaxed);
         cx.update(|cx| cx.quit());
     })

@@ -169,7 +169,7 @@ impl NoteEditor {
                 .background_spawn(async move {
                     let bytes = store.get_file(&sha)?;
                     let dir: PathBuf = dirs::download_dir()?;
-                    let mut name = attachments::save_name(&name);
+                    let name = attachments::save_name(&name);
                     let mut path = dir.join(&name);
                     let mut n = 1;
                     while path.exists() {

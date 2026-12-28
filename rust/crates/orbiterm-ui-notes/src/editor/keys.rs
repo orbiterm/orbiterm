@@ -10,7 +10,7 @@ impl NoteEditor {
         let k = &ev.keystroke;
         let m = &k.modifiers;
         let key = k.key.as_str();
-        let mod_ = m.secondary();
+        let mod_ = m.secondary(cx);
         // The find and link boxes take their own keys.
         if self.bar.is_some() && !self.focus.is_focused(window) {
             if key == "escape" {

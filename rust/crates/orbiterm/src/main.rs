@@ -1,7 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use gpui::*;
-use orbiterm_app::{init, window::MainWindow, window_options};
+use orbiterm_app::{init, server, window::MainWindow, window_options};
 
 fn main() {
     tracing_subscriber::fmt()
@@ -10,6 +10,7 @@ fn main() {
     gpui_platform::application().run(|cx| {
         // The installed Orbiterm owns the AIs' hooks and status line for as long as this one is a trial.
         init(true, cx);
+        server::init(cx);
         let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
         let opened = cx.open_window(window_options(bounds), |window, cx| {
             let main = cx.new(|cx| MainWindow::new(window, cx));

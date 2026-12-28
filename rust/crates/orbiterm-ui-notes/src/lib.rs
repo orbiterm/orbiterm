@@ -22,3 +22,19 @@ pub fn open(window: &mut Window, cx: &mut App) {
 pub fn panel(window: &mut Window, cx: &mut App) -> Entity<NotePanel> {
     cx.new(|cx| NotePanel::new(None, window, cx))
 }
+
+/// The app is quitting: everything is kept.
+pub fn close(cx: &mut App) {
+    if let Some(lib) = state::library(cx)
+        && !lib.close()
+    {
+        tracing::warn!("the notes could not all be kept: {}", lib.unsaved());
+    }
+}
+
+/// The window got the focus: what other apps did to the notes is taken in.
+pub fn focused(cx: &mut App) {
+    if let Some(lib) = state::library(cx) {
+        lib.refresh();
+    }
+}

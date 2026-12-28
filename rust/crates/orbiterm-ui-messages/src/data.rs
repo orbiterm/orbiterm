@@ -426,7 +426,7 @@ pub fn rich(src: &str) -> Vec<Span> {
 
 /// The same without its tags.
 pub fn plain(src: &str) -> String {
-    rich(src).into_iter().map(|s| s.text).collect()
+    rich(src).into_iter().map(|s| s.text).collect::<String>().replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
 /// What a message says in one line, for previews: code says so, an older encrypted one says that.

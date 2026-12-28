@@ -16,7 +16,7 @@ fn bx(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
 }
 
 impl NoteEditor {
-    pub(crate) fn canvas(&mut self, view: Entity<Self>, _cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn canvas(view: Entity<Self>) -> impl IntoElement {
         let v2 = view.clone();
         canvas(
             move |bounds, window, cx| {
@@ -121,7 +121,7 @@ impl NoteEditor {
             }
         });
         let v = view;
-        window.on_mouse_event(move |ev: &ScrollWheelEvent, phase, window, cx| {
+        window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && bounds.contains(&ev.position) {
                 v.update(cx, |ed, cx| ed.wheel(ev, window, cx));
             }
@@ -197,7 +197,6 @@ impl NoteEditor {
         }
         // The marker of a list.
         let ind = b.indent as f32 * 20.0 * u;
-        let color = self.color_of(&b);
         match b.kind.as_str() {
             "todo" => {
                 let side = 12.0 * u;
@@ -269,7 +268,7 @@ impl NoteEditor {
         let sha = f.get("sha").and_then(Value::as_str).unwrap_or("").to_owned();
         let card = bx(left, y + 3.0 * u, w, h - 6.0 * u);
         window.paint_quad(quad(card, 6.0 * u, black().opacity(0.2), 1.0, crate::hair(), BorderStyle::Solid));
-        let mut tx = left + 12.0 * u;
+        let tx;
         let pic = g.fixed.is_some_and(|x| x > 100.0 * u);
         if pic && let Some(img) = self.picture_of(&sha, cx) {
             let size_px = img.size(0);
@@ -277,7 +276,7 @@ impl NoteEditor {
             let room = (h - 12.0 * u, w - 24.0 * u);
             let k = (room.0 / ih).min(room.1 / iw).min(1.0);
             let r = bx(left + 6.0 * u, y + 6.0 * u, iw * k, ih * k);
-            let _ = window.paint_image(r, Corners::all(px(4.0 * u)), img, 0, false);
+            let _ = window.paint_image(r, r, Corners::all(px(4.0 * u)), img, 0, false);
             tx = left + 6.0 * u + iw * k + 12.0 * u;
         } else {
             window.paint_quad(quad(bx(left + 10.0 * u, y + h / 2.0 - 13.0 * u, 26.0 * u, 26.0 * u), 5.0 * u, ca("accent", 0.12), 1.0, ca("accent", 0.3), BorderStyle::Solid));
@@ -398,7 +397,7 @@ impl NoteEditor {
         }
         // A click on a link with the shortcut's key opens it.
         let p = self.pos_at(x, y, window);
-        if ev.modifiers.secondary() && let Some(s) = self.cache.get(&self.blocks[p.b].id)
+        if ev.modifiers.secondary(cx) && let Some(s) = self.cache.get(&self.blocks[p.b].id)
             && let Some(k) = s.links.iter().find(|k| p.at >= k.s && p.at <= k.e) {
                 cx.open_url(&k.href);
                 return;
@@ -470,11 +469,10 @@ impl NoteEditor {
         let mut changed = self.hover != i;
         self.hover = i;
         let secret = i.and_then(|i| {
-            let b = &self.blocks[i];
-            if !b.has_text() || x < 0.0 {
+            if !self.blocks[i].has_text() || x < 0.0 {
                 return None;
             }
-            let s = self.cache.get(&b.id)?;
+            let s = self.cache.get(&self.blocks[i].id).cloned()?;
             let p = self.pos_at(x, y, window);
             s.masks.iter().find(|m| p.at >= m.s && p.at < m.e).map(|m| (i, m.s, m.e))
         });
@@ -528,7 +526,7 @@ impl NoteEditor {
         }
     }
 
-    fn wheel(&mut self, ev: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn wheel(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let u = Self::unit(window);
         let d = ev.delta.pixel_delta(px(19.5 * u));
         let view_h = f32::from(self.area.size.height);
@@ -560,7 +558,7 @@ impl NoteEditor {
         if let Some(v) = self.secret_at_caret() {
             items.push(Item::new(t("notes.secret.copy"), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(v.clone()))));
         }
-        items.push(Item::new(t("common.paste"), act(&this, |e, w, c| e.paste(w, c))));
+        items.push(Item::new(t("notes.paste"), act(&this, |e, w, c| e.paste(w, c))));
         let masked = self.secret_at_caret().is_some();
         if sel || masked {
             let hide = !masked || sel;

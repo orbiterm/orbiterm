@@ -66,7 +66,7 @@ pub fn take(paths: Vec<(PathBuf, bool)>, mut have: Have, mut next_id: u64) -> Ou
     let mut out = Outcome::default();
     for (i, (path, temp)) in paths.into_iter().enumerate() {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut drop_temp = || {
+        let drop_temp = || {
             if temp {
                 remove_temp(&path);
             }

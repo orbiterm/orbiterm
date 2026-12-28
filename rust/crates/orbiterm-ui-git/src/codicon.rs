@@ -3,8 +3,8 @@
 use gpui::prelude::*;
 use gpui::*;
 
-/// The font file of the page's own `codicon.ttf` (Microsoft, CC BY 4.0).
-pub const FONT: &[u8] = include_bytes!("../../../../mac/Resources/web/codicon.ttf");
+/// VS Code's `codicon.ttf` (Microsoft, CC BY 4.0), with one change: it also maps "m" (to a dot), because gpui refuses a font that has no "m".
+pub const FONT: &[u8] = include_bytes!("../assets/codicon.ttf");
 
 /// Adds the font to the text system. Once, before the first window.
 pub fn load(cx: &mut App) {

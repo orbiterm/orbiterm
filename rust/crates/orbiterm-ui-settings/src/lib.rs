@@ -115,6 +115,10 @@ pub trait Host {
     fn mascot_get(&self, _cx: &mut App) {}
     fn mascot_cancel(&self, _cx: &mut App) {}
     fn mascot_remove(&self, _cx: &mut App) {}
+    /// Discord's presence: None where this build can't show it, else whether Discord is running and connected.
+    fn discord(&self) -> Option<bool> {
+        None
+    }
     /// Opens the memory clean-up window.
     fn open_cleanup(&self, _window: &mut Window, _cx: &mut App) {}
     /// Opens the What's New sheet.
@@ -235,4 +239,14 @@ pub fn accounts_popover(window: &mut Window, cx: &mut App) -> Entity<AccountsPop
 /// True while a shortcut is being recorded in Settings: the app's own key handling must let every key through then.
 pub fn recording_keys() -> bool {
     page::RECORDING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Opens the archived chats (or the deleted ones) as a sheet.
+pub fn open_archive(deleted: bool, window: &mut Window, cx: &mut App) {
+    archive::open(if deleted { archive::Tab::Deleted } else { archive::Tab::Archived }, window, cx);
+}
+
+/// Opens the update sheet.
+pub fn open_update(window: &mut Window, cx: &mut App) {
+    update::open(window, cx);
 }

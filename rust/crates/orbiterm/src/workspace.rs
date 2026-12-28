@@ -3,6 +3,7 @@
 use crate::head::{self, Facts};
 use crate::hub::Hub;
 use crate::pages;
+use crate::reader::{self, Reader};
 use crate::ui::{self, c, ca, em, icon, icons, line, menu, mono, one_line};
 use gpui::prelude::*;
 use gpui::*;
@@ -209,6 +210,8 @@ pub struct Workspace {
     strip: ScrollHandle,
     hub: Entity<Hub>,
     /// A name being typed: the terminal it is kept with, whether on its tab (else on its bar), the field.
+    /// The speed reader, over the terminal it reads the reply of.
+    reader: Option<(EntityId, Entity<Reader>, Subscription)>,
     rename: Option<(EntityId, bool, Entity<InputState>, Subscription)>,
     /// The note in a terminal's corner: how much is selected, or was just copied.
     badge: Option<(EntityId, SharedString)>,
@@ -274,6 +277,7 @@ impl Workspace {
             drawn: Vec::new(),
             strip: ScrollHandle::new(),
             hub: Hub::global(cx),
+            reader: None,
             rename: None,
             badge: None,
             badge_gone: None,
@@ -591,7 +595,23 @@ impl Workspace {
         .detach();
     }
 
-    pub fn speed_read(&mut self, _id: EntityId, _: &mut Window, _cx: &mut Context<Self>) {}
+    /// Opens the speed reader over a terminal, or closes it.
+    pub fn speed_read(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reader.take().is_some_and(|r| r.0 == id) {
+            self.focus_front(window, cx);
+            return cx.notify();
+        }
+        let Some(session) = self.brief(id).map(|b| b.id.clone()) else { return };
+        let reader = cx.new(|cx| Reader::new(session, cx));
+        reader.focus_handle(cx).focus(window, cx);
+        let closed = cx.subscribe_in(&reader, window, |this, _, _: &reader::Closed, window, cx| {
+            this.reader = None;
+            this.focus_front(window, cx);
+            cx.notify();
+        });
+        self.reader = Some((id, reader, closed));
+        cx.notify();
+    }
 
     /// The chat's star in the list, on or off.
     pub fn star(&mut self, id: EntityId, _: &mut Window, cx: &mut Context<Self>) {
@@ -1177,6 +1197,7 @@ impl Workspace {
                 let head = if many { head::bar(&facts, starred, rename, cx).into_any_element() } else { head::head(&facts, starred, window, cx).into_any_element() };
                 let note = cx.try_global::<head::Slots>().and_then(|s| s.note).and_then(|n| n(&session, window, cx));
                 let zone = self.zone.filter(|z| z.0 == id && cx.has_active_drag()).map(|z| z.1);
+                let reader = self.reader.as_ref().filter(|r| r.0 == id).map(|r| r.1.clone());
                 let badge = self.badge.as_ref().filter(|b| b.0 == id).map(|b| b.1.clone());
                 let body = div()
                     .flex_1()
@@ -1218,6 +1239,7 @@ impl Workspace {
                         .absolute()
                         .size_full(),
                     )
+                    .children(reader)
                     .when_some(badge, |d, b| {
                         d.child(div().absolute().right(em(1.2)).bottom(em(0.6)).px(em(0.4)).rounded(em(0.25)).bg(c("accent")).text_color(c("ink")).text_size(em(0.85)).child(b))
                     })

@@ -7,7 +7,7 @@ mod keys;
 pub mod shape;
 mod slash;
 
-use crate::state::{self, Notes};
+use crate::state;
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
@@ -1376,7 +1376,7 @@ pub(crate) fn next_char(text: &str, at: usize) -> usize {
 impl Render for NoteEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
-        let canvas = self.canvas(view, cx);
+        let canvas = Self::canvas(view);
         let focused = self.focus.is_focused(window);
         let bar = self.render_bar(cx);
         let slash = self.render_slash(cx);

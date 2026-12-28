@@ -35,7 +35,7 @@ pub struct SettingsPage {
     pub(crate) saver: chats::State,
     pub(crate) acct: claude::State,
     pub(crate) keys: keys::State,
-    pub(crate) gen: general::State,
+    pub(crate) general: general::State,
     pub(crate) privacy: privacy::State,
     _subs: Vec<Subscription>,
 }
@@ -58,7 +58,7 @@ impl SettingsPage {
             saver: chats::State::default(),
             acct: claude::State::new(window, cx),
             keys: keys::State::new(window, cx),
-            gen: general::State::new(window, cx),
+            general: general::State::new(window, cx),
             privacy: privacy::State::default(),
             _subs: subs,
         };
@@ -81,8 +81,14 @@ impl SettingsPage {
     fn changed(&mut self, what: &crate::Changed, cx: &mut Context<Self>) {
         if matches!(what, crate::Changed::Language) {
             self.look.language_changed(cx);
+            self.general.language_changed(cx);
         }
         cx.notify();
+    }
+
+    /// Shows a category.
+    pub fn show_pane(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.show(key, cx);
     }
 
     pub(crate) fn show(&mut self, key: &str, cx: &mut Context<Self>) {
