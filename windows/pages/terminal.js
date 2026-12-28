@@ -519,9 +519,9 @@
     // Left unhandled, the app's keys reach its menu instead of the shell. Antigravity approves its subagents' steps with
     // Ctrl+K, so while it runs here that key is its own (the Ring is still the middle mouse button away).
     if (combo && keys.app.includes(combo)) return combo === 'ctrl+k' && tool === 'Antigravity';
-    // Ctrl+Shift+C with nothing selected in an AI's full-screen view: the AI's own copy (copyAction). Anywhere else it
-    // goes on as before, an interrupt, as Windows Terminal passes it on with nothing to copy.
-    if (e.ctrlKey && e.shiftKey && !e.altKey && k === 'c' && claudeView()) {
+    // Ctrl+Shift+C with nothing selected while an AI runs: its own copy (copyAction), or nothing; passed on it would be an
+    // interrupt, which quits Codex and Cursor. In a shell it goes on as before, an interrupt, as in Windows Terminal.
+    if (e.ctrlKey && e.shiftKey && !e.altKey && k === 'c' && aiOn()) {
       e.preventDefault();
       copyAction();
       return false;
