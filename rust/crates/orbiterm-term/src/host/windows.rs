@@ -338,10 +338,11 @@ impl Drop for Job {
 
 // ---------- the host's program ----------
 
-/// The folder of the host's programs: its own, so the installed app's host (another name, another folder) is never in it.
+/// The folder of the host's programs: its own, so the Electron app's host (another name, another folder) is never in it. Each app's
+/// uninstaller removes its own (packaging/windows.ps1 $HostFolder).
 fn folder() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| orbiterm_base::paths::home().join("AppData").join("Local"));
-    base.join("orbiterm-rust-host")
+    base.join(super::OWN)
 }
 
 /// The host's program in its place, held open for reading only: nothing can put another there until it has started.

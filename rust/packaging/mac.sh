@@ -4,11 +4,14 @@
 #
 #   packaging/mac.sh                     the trial: "Orbiterm Rust", bundle id com.atalay.orbiterm-rust, beside the installed app
 #   RELEASE=1 packaging/mac.sh           the real one: "Orbiterm", the installed app's bundle id; built with ORBITERM_RELEASE=1,
-#                                        which turns the trial limits off (crates/orbiterm/src/lib.rs TRIAL)
+#                                        which turns the trial limits off (crates/orbiterm/src/lib.rs TRIAL). It needs BUILD, and
+#                                        the key a release signs its API calls with: ORBITERM_CLIENT_KEY_FILE, or
+#                                        ~/.atalay-terminal/client-key, where ../mac/scripts/client-key.sh keeps it
 #   OUT=dir                              where the app goes (default: target/bundle)
-#   SKIP_SIGN=1                          leave signing out (also when the certificate is not in the keychain, with a warning)
+#   SKIP_SIGN=1                          leave signing out
 #   DEVELOPER_ID=1                       sign with Apple's Developer ID instead, as notarization needs (as build-app.sh)
-#   BUILD=44                             CFBundleVersion, which the updater compares (default: 1)
+#   BUILD=44                             CFBundleVersion, which the updater compares: installed copies take a higher one only
+#                                        (default: 1 for the trial, which doesn't update itself)
 #   ARCHS=arm64 | "arm64 x86_64"         default: both when the Intel target is installed (rustup target add x86_64-apple-darwin),
 #                                        else arm64 alone
 #   RTK=path                             the rtk program to carry (default: ../mac/vendor/rtk/rtk when scripts/fetch-rtk.sh ran)
@@ -20,8 +23,11 @@ MAC="$ROOT/../mac"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 
 VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-BUILD="${BUILD:-1}"
 if [ "${RELEASE:-}" = 1 ]; then
+  LAST=$(plutil -extract CFBundleVersion raw "$MAC/Resources/Info.plist")
+  [[ "${BUILD:-}" =~ ^[0-9]+$ ]] && [ "$BUILD" -gt "$LAST" ] || { echo "mac.sh: RELEASE=1 needs BUILD, a number above the Swift app's last ($LAST)" >&2; exit 1; }
+  export ORBITERM_CLIENT_KEY_FILE="${ORBITERM_CLIENT_KEY_FILE:-$HOME/.atalay-terminal/client-key}"
+  [ -s "$ORBITERM_CLIENT_KEY_FILE" ] || { echo "mac.sh: no API key ($ORBITERM_CLIENT_KEY_FILE): a build without it can't reach the API, so it is no release" >&2; exit 1; }
   NAME="Orbiterm"
   BUNDLE_ID="com.atalaykarahan.atalay-terminal"
   export ORBITERM_RELEASE=1
@@ -33,7 +39,13 @@ else
   unset ORBITERM_RELEASE || true
   ICON_VARIANT="staging"
   SHORT="$VERSION-rust"
+  BUILD="${BUILD:-1}"
 fi
+# The oldest macOS it says it runs on is the one it is built for.
+MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw "$MAC/Resources/Info.plist")
+export MACOSX_DEPLOYMENT_TARGET
+RTK="${RTK:-$MAC/vendor/rtk/rtk}"
+[ "${RELEASE:-}" != 1 ] || [ -x "$RTK" ] || { echo "mac.sh: no rtk at $RTK (../mac/scripts/fetch-rtk.sh fetches it): the token saver would be missing for everyone" >&2; exit 1; }
 OUT="${OUT:-$TARGET_DIR/bundle}"
 APP="$OUT/$NAME.app"
 
@@ -42,6 +54,8 @@ if [ -z "${ARCHS:-}" ]; then
   ARCHS=arm64
   rustup target list --installed 2>/dev/null | grep -qx x86_64-apple-darwin && ARCHS="arm64 x86_64"
 fi
+# An update goes to every installed copy, Intel ones too, and those can't start an arm64 program.
+[ "${RELEASE:-}" != 1 ] || [ "$ARCHS" = "arm64 x86_64" ] || { echo "mac.sh: RELEASE=1 is for both processors (ARCHS=\"arm64 x86_64\", rustup target add x86_64-apple-darwin), not $ARCHS" >&2; exit 1; }
 BINS=()
 for ARCH in $ARCHS; do
   case "$ARCH" in
@@ -95,7 +109,6 @@ R="$APP/Contents/Resources"
 rsync -a --exclude '/mascot/vrm' --exclude '/mascot/live2d' --exclude '/attack3d/show.webm' --exclude '/attack3d/video.js' --exclude '.DS_Store' \
   "$MAC/Resources/web/" "$R/web/"
 cp -R "$MAC/Resources/caveman" "$R/caveman"
-RTK="${RTK:-$MAC/vendor/rtk/rtk}"
 if [ -x "$RTK" ]; then
   cp "$RTK" "$R/rtk"
   [ -f "$(dirname "$RTK")/LICENSE" ] && cp "$(dirname "$RTK")/LICENSE" "$R/rtk-LICENSE"
@@ -110,7 +123,7 @@ fi
 cp packaging/LICENSES.md "$R/LICENSES.md"
 
 # Signed with the app's own certificate when the keychain has it, as build-app.sh does, so macOS keeps the permissions given
-# to the app across builds. Nothing here asks for a key: without the certificate it says so and leaves the bundle unsigned.
+# to the app across builds. Without it ad hoc, as there: that needs no key, and macOS asks for the permissions again after each build.
 if [ "${SKIP_SIGN:-}" = 1 ]; then
   echo "mac.sh: SKIP_SIGN=1, not signed"
 elif [ "${DEVELOPER_ID:-}" = 1 ]; then
@@ -127,7 +140,8 @@ else
     codesign --force --deep --options runtime --entitlements "$MAC/Orbiterm.entitlements" --sign "$SIGN_ID" "$APP" >/dev/null
     echo "mac.sh: signed as \"$SIGN_ID\""
   else
-    echo "mac.sh: no \"$SIGN_ID\" certificate in the keychain (../mac/scripts/signing-identity.sh puts it there): not signed" >&2
+    codesign --force --deep --options runtime --entitlements "$MAC/Orbiterm.entitlements" --sign - "$APP" >/dev/null 2>&1
+    echo "mac.sh: no \"$SIGN_ID\" certificate in the keychain (../mac/scripts/signing-identity.sh puts it there): signed ad hoc, which no installed copy takes as an update" >&2
   fi
 fi
 

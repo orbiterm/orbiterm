@@ -4,8 +4,8 @@
 //! instead of owning a pty. The protocol (`wire`), the replay ring (`ring`), the server (`server`) and the app's line (`link`)
 //! are plain Rust that builds on the Mac too; only the pipe, the job and the placing of the exe (`windows`) are Windows'.
 //!
-//! One host per build kind (`orbiterm_model::session::prefix()`, given to `warm_up`) and user: the installed app's host, a
-//! staging build's and this one's never meet, and an app run as administrator has one of its own. Without a host (it cannot
+//! One host per build kind (`orbiterm_model::session::prefix()`, given to `warm_up`) and user: the Electron app's host, the
+//! trial's and the release's never meet, and an app run as administrator has one of its own. Without a host (it cannot
 //! start, `ORBITERM_NO_HOST` is set) sessions run in the app itself, and that is logged.
 
 pub mod link;
@@ -42,6 +42,11 @@ static KIND: OnceLock<String> = OnceLock::new();
 static END_ON_DROP: AtomicBool = AtomicBool::new(false);
 /// The app let go of the host on purpose (a quit): what the line's end then says is not news to anyone.
 static DETACHED: AtomicBool = AtomicBool::new(false);
+
+/// The host's folder and the start of its pipe's name. The real app and the trial beside it have one each: uninstalling one ends
+/// only its own terminals.
+#[cfg(windows)]
+const OWN: &str = if option_env!("ORBITERM_RELEASE").is_some() { "orbiterm-host" } else { "orbiterm-rust-host" };
 
 /// How long a terminal being opened waits for a host that is still starting; it runs in the app after that.
 const SOON: Duration = Duration::from_secs(3);
@@ -152,12 +157,12 @@ fn open(_: &str) -> anyhow::Result<Arc<Link>> {
     anyhow::bail!("only Windows has a session host")
 }
 
-/// The pipe of this user's host of this build kind. The installed app's host (`atalay-terminal-host-v1-…`) has another name.
+/// The pipe of this user's host of this build kind. The Electron app's host (`atalay-terminal-host-v1-…`) has another name.
 #[cfg(windows)]
 fn pipe_name(kind: &str) -> std::io::Result<String> {
     let kind: String = kind.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c } else { '_' }).collect();
     let rights = if windows::elevated() { "-admin" } else { "" };
-    Ok(format!("orbiterm-host-v{PROTOCOL}-{}-{kind}{rights}", windows::user_sid()?))
+    Ok(format!("{OWN}-v{PROTOCOL}-{}-{kind}{rights}", windows::user_sid()?))
 }
 
 /// `--session-host <name>`: this process is the host. True when it was one, and it has ended: the caller returns at once.
@@ -174,7 +179,7 @@ pub fn serve_if_asked() -> bool {
         if let Some(name) = args.next().filter(|n| !n.is_empty()) {
             run(&name);
         }
-        return true;
+        true
     }
     #[cfg(not(windows))]
     false

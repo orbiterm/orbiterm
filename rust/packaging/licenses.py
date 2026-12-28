@@ -18,6 +18,34 @@ REPO = os.path.dirname(ROOT)  # the repository
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "LICENSES.md")
 TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"]
 NAMES = ("license", "licence", "copying", "notice", "unlicense", "copyright")
+# The WebView2 SDK's LICENSE.txt (nuget.org, Microsoft.Web.WebView2): webview2-com-sys carries its loader without it.
+WEBVIEW2 = """Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."""
 
 
 def metadata(target):
@@ -83,6 +111,7 @@ def hand_written():
          "The editor pages carry Monaco (MIT; the full third-party list is Resources/web/editor/ThirdPartyNotices.txt, which the bundle "
          "holds), vscode-textmate and the TextMate grammars, and the themes' colours come from the projects named below.",
          [os.path.join(mac, "web", "editor", "LICENSE.txt"), os.path.join(mac, "web", "tm", "LICENSES.txt"), os.path.join(mac, "web", "themes", "LICENSES.txt")]),
+        ("Microsoft WebView2 loader (Windows)", f"Linked into the Windows program.\n\n```text\n{WEBVIEW2}\n```", []),
         ("Programs the bundle carries",
          "caveman (github.com/JuliusBrussee/caveman, MIT): its rules, put in the AIs' settings only when the user turns it on. rtk "
          "(github.com/rtk-ai/rtk, Apache-2.0): a token saver, started only when the user turns it on; its own LICENSE is in the bundle beside it.",

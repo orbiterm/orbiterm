@@ -336,7 +336,7 @@ impl Session {
             std::thread::spawn(move || {
                 let me = || me.as_ref().and_then(Weak::upgrade).filter(|s| s.remote.as_ref().is_some_and(|r| r.restarts.load(Ordering::Relaxed) == nth));
                 std::thread::sleep(Duration::from_secs(10));
-                if !me().is_some_and(|s| s.state.lock().relaunch.is_some()) {
+                if me().is_none_or(|s| s.state.lock().relaunch.is_none()) {
                     return;
                 }
                 link.send(Request::Kill { id });
@@ -631,13 +631,11 @@ impl Session {
                 }
             }
         }
-        if !attached {
-            if let Err(e) = session.spawn_remote() {
-                link.unsubscribe(&id);
-                // Should it come up after all: nothing shows it.
-                link.send(Request::End { id });
-                return Err(e);
-            }
+        if !attached && let Err(e) = session.spawn_remote() {
+            link.unsubscribe(&id);
+            // Should it come up after all: nothing shows it.
+            link.send(Request::End { id });
+            return Err(e);
         }
         LIVE.lock().insert(name.to_owned(), Arc::downgrade(&session));
         std::thread::Builder::new().name(format!("{name} in")).spawn({

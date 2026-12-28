@@ -6,9 +6,11 @@
 .DESCRIPTION
   packaging\windows.ps1                 the trial: "Orbiterm Rust", installed in its own folder with its own shortcuts and uninstall
                                         entry, so it stands beside the installed Orbiterm
-  packaging\windows.ps1 -Release        the real one: "Orbiterm", the installed app's folder, shortcut names and uninstall entry
-                                        (its Inno AppId is the GUID electron-builder made from com.atalaykarahan.atalay-terminal),
-                                        built with ORBITERM_RELEASE=1, which turns the trial limits off (crates/orbiterm/src/lib.rs TRIAL)
+  packaging\windows.ps1 -Release        the real one: "Orbiterm". Its installer takes the Electron app out first, with that app's own
+                                        uninstaller, and goes in the same folder under the same shortcut names. Built with
+                                        ORBITERM_RELEASE=1, which turns the trial limits off (crates/orbiterm/src/lib.rs TRIAL), and with
+                                        the key a release signs its API calls with: ORBITERM_CLIENT_KEY_FILE, or
+                                        ~\.atalay-terminal\client-key-windows, where ..\windows\scripts\release.js keeps it
   -Out <dir>                            where it goes (default: target\bundle)
   -NoInstaller                          stop after the staged folder (stage\orbiterm.exe and what runs beside it)
   -FetchRtk                             run ..\windows\scripts\fetch-rtk.js first (needs node and the network); else the rtk that is
@@ -17,7 +19,8 @@
 
   The installer is made with Inno Setup 6 (ISCC.exe, found on PATH, in %LOCALAPPDATA%\Programs\Inno Setup 6 or Program Files):
   installing needs no administrator rights (per user, [Setup] PrivilegesRequired=lowest). MSVC build tools, rustup's
-  x86_64-pc-windows-msvc target and python3 (for the notices; packaging\LICENSES.md is used when it is there) are the other needs.
+  x86_64-pc-windows-msvc target, zig 0.16 (ZIG, for Ghostty's VT) and python3 (for the notices; packaging\LICENSES.md is used when it
+  is there) are the other needs.
   Run it on Windows, from the rust folder or anywhere.
 #>
 param(
@@ -35,14 +38,22 @@ $Target = 'x86_64-pc-windows-msvc'
 
 $Version = (Select-String -Path 'Cargo.toml' -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 if ($Release) {
-  $Name = 'Orbiterm'; $Folder = 'Orbiterm'
-  # electron-builder's appGuid for com.atalaykarahan.atalay-terminal (UUID v5 of the appId): the same uninstall entry, so the
-  # installer takes the Electron app's place and an update keeps its shortcuts.
+  # The folder is the Electron app's (electron-builder names it after the package): a taskbar pin made for that app goes on opening
+  # this one, whose program has the same name but for its capital.
+  $Name = 'Orbiterm'; $Folder = 'atalay-terminal'; $HostFolder = 'orbiterm-host'
   $AppId = '115b33fd-756a-581f-8ae6-5c47193df066'
+  # What electron-builder's installer called itself in the registry: the UUID v5 of com.atalaykarahan.atalay-terminal, bare. Inno's own
+  # entry is "{AppId}_is1", so the two are never the same one, and the old app has to be taken out ([Code] PrepareToInstall).
+  $OldApp = '115b33fd-756a-581f-8ae6-5c47193df066'
+  $Aumid = 'com.atalaykarahan.atalay-terminal'
   $env:ORBITERM_RELEASE = '1'
+  if (-not $env:ORBITERM_CLIENT_KEY_FILE) { $env:ORBITERM_CLIENT_KEY_FILE = Join-Path $HOME '.atalay-terminal\client-key-windows' }
+  if (-not (Test-Path $env:ORBITERM_CLIENT_KEY_FILE)) { throw "no API key ($env:ORBITERM_CLIENT_KEY_FILE): a build without it can't reach the API, so it is no release" }
 } else {
-  $Name = 'Orbiterm Rust'; $Folder = 'Orbiterm Rust'
+  $Name = 'Orbiterm Rust'; $Folder = 'Orbiterm Rust'; $HostFolder = 'orbiterm-rust-host'
   $AppId = 'a17f7b3e-cf09-488d-af1c-2d46f018544f'
+  $OldApp = ''
+  $Aumid = 'com.atalay.orbiterm-rust'
   Remove-Item Env:ORBITERM_RELEASE -ErrorAction SilentlyContinue
 }
 if (-not $Out) { $Out = Join-Path ($(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root 'target' })) 'bundle' }
@@ -58,13 +69,7 @@ if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Stage, (Join-Path $Stage 'resources') | Out-Null
 Copy-Item $Exe (Join-Path $Stage 'orbiterm.exe')
 
-# WebView2's loader: wry loads it by name, so it sits beside the program. (The session host runs from a copy of the program that
-# takes the DLLs beside it along: src\host\windows.rs placed_exe.)
-$meta = cargo metadata --format-version 1 --locked --offline --filter-platform $Target | ConvertFrom-Json
-$sys = $meta.packages | Where-Object { $_.name -eq 'webview2-com-sys' } | Select-Object -First 1
-if ($sys) {
-  Copy-Item (Join-Path (Split-Path -Parent $sys.manifest_path) 'x64\WebView2Loader.dll') $Stage
-} else { Write-Warning 'webview2-com-sys is not in the build: no WebView2Loader.dll to carry' }
+# (WebView2's loader is inside the program: an MSVC build links it in.)
 
 # What the program looks up (crates/orbiterm/src/joins.rs resource(): resources\<name>; orbiterm-web: web\ beside the program).
 # Without Viktoria's files, which the app downloads, and the attack video, as the Electron app leaves them out.
@@ -78,7 +83,8 @@ if ($FetchRtk) { node (Join-Path $Repo 'windows\scripts\fetch-rtk.js'); if ($LAS
 if (Test-Path (Join-Path $Rtk 'rtk.exe')) {
   Copy-Item (Join-Path $Rtk 'rtk.exe') (Join-Path $Stage 'resources\rtk.exe')
   if (Test-Path (Join-Path $Rtk 'LICENSE')) { Copy-Item (Join-Path $Rtk 'LICENSE') (Join-Path $Stage 'resources\rtk-LICENSE') }
-} else { Write-Warning "no rtk in $Rtk (-FetchRtk gets it): the token saver is off" }
+} elseif ($Release) { throw "no rtk in $Rtk (-FetchRtk gets it): the token saver would be missing for everyone" }
+else { Write-Warning "no rtk in $Rtk (-FetchRtk gets it): the token saver is off" }
 
 # The notices.
 $lic = Join-Path $PSScriptRoot 'LICENSES.md'
@@ -90,18 +96,17 @@ Copy-Item $lic (Join-Path $Stage 'LICENSES.md')
 Write-Host ('windows.ps1: staged {0} ({1:N1} MB program)' -f $Stage, ((Get-Item $Exe).Length / 1MB))
 if ($NoInstaller) { return }
 
-# The installer: one click, per user (no administrator rights), the program in %LOCALAPPDATA%\Programs\<name>, shortcuts on the
-# desktop and in the Start menu, an uninstall entry (Settings, Apps). Uninstalling also ends this build's session host and removes
-# its copy of the program (it runs from outside the app's folder, so that an update leaves it and its terminals running).
+# The installer: one click, per user (no administrator rights), the program in %LOCALAPPDATA%\Programs\<folder>, shortcuts on the
+# desktop and in the Start menu, an uninstall entry (Settings, Apps). An update leaves the session host and its terminals running (it
+# runs from outside the app's folder); uninstalling ends it and removes its copy of the program.
 $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
 if (-not $iscc) {
   $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
 if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) is needed for the installer: https://jrsoftware.org/isdl.php (or -NoInstaller)' }
 $ico = Join-Path $PSScriptRoot 'orbiterm.ico'
-$setup = "Orbiterm-Rust-Setup-$Version" + $(if ($Release) { '' } else { '-trial' })
-# (Inno: "" is a quote inside a quoted value, {{ a brace.)
-$stopArgs = '-NoProfile -WindowStyle Hidden -Command ""Get-Process orbiterm -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like ''*\orbiterm-rust-host\*'' } | Stop-Process -Force""'
+$setup = $(if ($Release) { "Orbiterm-Setup-$Version" } else { "Orbiterm-Rust-Setup-$Version" })
+# (Inno: {{ is a brace. The [Code] part is filled in below, as PowerShell would take its $ and quotes for its own.)
 $iss = @"
 [Setup]
 AppId={{$AppId}
@@ -116,7 +121,9 @@ DisableDirPage=yes
 DisableReadyPage=yes
 DisableWelcomePage=yes
 DisableFinishedPage=yes
+ShowLanguageDialog=no
 PrivilegesRequired=lowest
+MinVersion=10.0.17763
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2/max
@@ -129,28 +136,161 @@ OutputBaseFilename=$setup
 VersionInfoVersion=$Version.$Build
 VersionInfoProductName=$Name
 VersionInfoDescription=$Name setup
-CloseApplications=yes
+; What still runs from the app's folder is ended, as the Electron app's installer does. The session host isn't in there.
+CloseApplications=force
 RestartApplications=no
 WizardStyle=modern
+
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl"
+
+[InstallDelete]
+; Pages and programs an older version had and this one has not.
+Type: filesandordirs; Name: "{app}\web"
+Type: filesandordirs; Name: "{app}\resources"
 
 [Files]
 Source: "$Stage\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
-Name: "{autoprograms}\$Name"; Filename: "{app}\orbiterm.exe"
-Name: "{autodesktop}\$Name"; Filename: "{app}\orbiterm.exe"
+Name: "{autoprograms}\$Name"; Filename: "{app}\orbiterm.exe"; AppUserModelID: "$Aumid"
+Name: "{autodesktop}\$Name"; Filename: "{app}\orbiterm.exe"; AppUserModelID: "$Aumid"; Check: WantDesktop
 
 [Run]
-Filename: "{app}\orbiterm.exe"; Description: "Start $Name"; Flags: nowait skipifsilent runasoriginaluser
-
-[UninstallRun]
-Filename: "powershell.exe"; Parameters: "$stopArgs"; Flags: runhidden; RunOnceId: "StopHost"
+Filename: "{app}\orbiterm.exe"; Flags: nowait runasoriginaluser; Check: WantStart
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{localappdata}\orbiterm-rust-host"
+Type: filesandordirs; Name: "{localappdata}\$HostFolder"
+
 "@
-$issFile = Join-Path $Out "orbiterm.iss"
-Set-Content -Path $issFile -Value $iss -Encoding UTF8
+$code = @'
+[Code]
+const
+  OldApp = '%OLDAPP%';
+  Uninstalls = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\';
+
+var
+  Existed: Boolean;
+
+function Given(Switch: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), Switch) = 0 then
+      Result := True;
+end;
+
+{ Ends the programs of that name that run from inside Dir, and waits until they are gone. }
+procedure EndPrograms(Name, Dir: String);
+var
+  Code: Integer;
+begin
+  StringChangeEx(Dir, '''', '''''', True);
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$p = @(Get-Process ' + Name + ' -ErrorAction SilentlyContinue | ' +
+    'Where-Object { $_.Path -and $_.Path.StartsWith(''' + Dir + '\'', ''OrdinalIgnoreCase'') }); ' +
+    'if ($p) { $p | Stop-Process -Force -ErrorAction SilentlyContinue; $p | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }"',
+    '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+{ The updaters, the Electron app's and this one's, start an installer the way electron-builder's wants it: --updated /S --force-run.
+  /S is nothing to Inno, so it starts itself again with its own word for silent. }
+function InitializeSetup: Boolean;
+var
+  Args: String;
+  Code: Integer;
+begin
+  Result := True;
+  Existed := RegKeyExists(HKCU, Uninstalls + '{%APPID%}_is1') or ((OldApp <> '') and RegKeyExists(HKCU, Uninstalls + OldApp));
+  if Given('/S') and not WizardSilent then
+  begin
+    Args := '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART';
+    if Given('--updated') then
+      Args := Args + ' --updated';
+    if Given('--force-run') then
+      Args := Args + ' --force-run';
+    Result := not Exec(ExpandConstant('{srcexe}'), Args, '', SW_SHOWNORMAL, ewNoWait, Code);
+  end;
+end;
+
+{ A desktop shortcut the user deleted stays deleted. }
+function WantDesktop: Boolean;
+begin
+  Result := not Existed or FileExists(ExpandConstant('{autodesktop}\%NAME%.lnk'));
+end;
+
+{ A silent update that goes in as the app quits leaves it closed. }
+function WantStart: Boolean;
+begin
+  Result := not WizardSilent or Given('--force-run');
+end;
+
+{ The Electron app goes with its own uninstaller, called as electron-builder's installer calls it for an update: the user's data, the
+  shortcuts and the taskbar pin stay, and when one of its files is in use it puts everything back and says so. Then nothing is
+  installed and the old app is whole. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Uninstaller, Dir, Copied: String;
+  Code, Attempt: Integer;
+  Gone: Boolean;
+begin
+  Result := '';
+  if (OldApp = '') or not RegQueryStringValue(HKCU, Uninstalls + OldApp, 'UninstallString', Uninstaller) then
+    Exit;
+  { "C:\...\Uninstall Orbiterm.exe" /currentuser }
+  Delete(Uninstaller, 1, Pos('"', Uninstaller));
+  Uninstaller := Copy(Uninstaller, 1, Pos('"', Uninstaller) - 1);
+  if not RegQueryStringValue(HKCU, 'Software\' + OldApp, 'InstallLocation', Dir) then
+    Dir := ExtractFileDir(Uninstaller);
+  { It started this and is quitting: a moment to do it by itself. }
+  if Given('--updated') then
+    Sleep(1300);
+  if FileExists(Uninstaller) then
+  begin
+    { From outside the folder it removes. _?= makes it do the work itself instead of in a copy nobody waits for; it is the last
+      word, without quotes. }
+    Copied := ExpandConstant('{tmp}\old-uninstaller.exe');
+    Gone := False;
+    if FileCopy(Uninstaller, Copied, False) then
+      for Attempt := 1 to 5 do
+        if not Gone then
+        begin
+          if Attempt > 1 then
+            Sleep(1000);
+          Gone := Exec(Copied, '/S /KEEP_APP_DATA /currentuser --keep-shortcuts --updated _?=' + Dir, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+        end;
+    if not Gone then
+    begin
+      Result := SetupMessage(msgErrorCloseApplications);
+      Exit;
+    end;
+  end;
+  { Its folder may have been deleted by hand: then only its entry is left. }
+  RegDeleteKeyIncludingSubkeys(HKCU, Uninstalls + OldApp);
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\' + OldApp);
+  { Its session host and the terminals in it: this app can't show them, and brings their chats back itself. }
+  EndPrograms('atalay-terminal-host-*', ExpandConstant('{localappdata}\atalay-terminal-host'));
+  DelTree(ExpandConstant('{localappdata}\atalay-terminal-host'), True, True, True);
+  { The installers it had downloaded (this one may run from there and stay). }
+  DelTree(ExpandConstant('{localappdata}\atalay-terminal-updater'), True, True, True);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    EndPrograms('orbiterm', ExpandConstant('{app}'));
+    EndPrograms('orbiterm', ExpandConstant('{localappdata}\%HOST%'));
+  end;
+end;
+'@
+$code = $code.Replace('%OLDAPP%', $OldApp).Replace('%APPID%', $AppId).Replace('%NAME%', $Name).Replace('%HOST%', $HostFolder)
+$issFile = Join-Path $Out 'orbiterm.iss'
+# With the mark at its start: Inno reads a file without one in the PC's own code page.
+[IO.File]::WriteAllText($issFile, $iss + $code, (New-Object Text.UTF8Encoding $true))
 & $iscc /Qp $issFile
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
 $installer = Join-Path $Out "$setup.exe"
