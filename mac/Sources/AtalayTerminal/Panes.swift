@@ -1003,12 +1003,12 @@ private final class TabChip: NSView, NSTextFieldDelegate {
         layer?.backgroundColor = active ? NSColor(hex: Theme.accentHex, alpha: 0.2).cgColor : NSColor.black.withAlphaComponent(0.28).cgColor
         if Lunizz.on {
             layer?.cornerRadius = 0
-            layer?.borderColor = (active ? Theme.accent : Lunizz.ruleSoft).cgColor
-            layer?.backgroundColor = NSColor.clear.cgColor
+            layer?.borderColor = (active ? Lunizz.game ? Lunizz.pick : Theme.accent : Lunizz.ruleSoft).cgColor
+            layer?.backgroundColor = active && Lunizz.game ? Lunizz.pick.withAlphaComponent(0.24).cgColor : NSColor.clear.cgColor
         }
         label.stringValue = number <= 9 ? "\(number)  \(title)" : title
         label.font = Theme.mono(11, active ? .semibold : .regular)
-        label.textColor = ThemeStore.shared.color(active ? "--accent-soft" : "--dim")
+        label.textColor = ThemeStore.shared.color(active ? Lunizz.game ? "--hi" : "--accent-soft" : "--dim")
         // A long title (a chat named after its whole first prompt) is cut short with "…": it neither widens its tab past
         // the others' nor the window past the screen. Frames are set in layout(), so nothing here pushes the window.
         label.lineBreakMode = .byTruncatingTail
@@ -1267,7 +1267,7 @@ private final class CtxMeter: NSView {
             let color = Lunizz.fill(frac), full = (bounds.width * frac).rounded()
             color.setFill()
             NSRect(x: 0, y: 0, width: full, height: bounds.height).fill()
-            color.withAlphaComponent(0.6).setFill()
+            color.withAlphaComponent(Lunizz.restAlpha).setFill()
             for r in Lunizz.dots(in: CGRect(x: full, y: 0, width: bounds.width - full, height: bounds.height)) { r.fill(using: .sourceOver) }
             return
         }

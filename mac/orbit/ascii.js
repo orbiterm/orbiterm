@@ -10,6 +10,7 @@ const RAMP = ' .,:;~=+*ox%#@';
 const LINES = '-/|\\_';
 const CHARS = RAMP + LINES;
 export const CELL = { w: 6, h: 11 }; // CSS px
+const DOT = 4; // a halftone cell's side, CSS px: up to three of dot, one of air
 
 function atlas(dpr) {
   const w = Math.round(CELL.w * dpr), h = Math.round(CELL.h * dpr);
@@ -149,6 +150,80 @@ export class AsciiPass extends Pass {
   }
 }
 
+// The map in dots (--map: dots, Marcus7z): the same place in the frame, a halftone instead of characters. Each cell is one
+// small square in its light's colour, as large as the light is strong, in whole pixels.
+export class DotsPass extends Pass {
+  constructor() {
+    super();
+    this.dpr = 0;
+    this.cells = new THREE.WebGLRenderTarget(1, 1, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false });
+    this.pick = new THREE.ShaderMaterial({
+      uniforms: { tScene: { value: null }, grid: { value: new THREE.Vector2(1, 1) } },
+      vertexShader: VERT,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tScene;
+        uniform vec2 grid; // the picture's size in cells
+        void main() {
+          vec2 cell = floor(gl_FragCoord.xy);
+          vec3 sum = vec3(0.0);
+          float w = 0.0, top = 0.0;
+          for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) {
+            vec3 c = texture2D(tScene, (cell + (vec2(float(i), float(j)) + 0.5) / 3.0) / grid).rgb;
+            float l = max(c.r, max(c.g, c.b));
+            l = l * l;
+            sum += c * l;
+            w += l;
+            top = max(top, l);
+          }
+          if (top < 0.003) { gl_FragColor = vec4(0.0); return; }
+          float v = sqrt(top) * mix(0.62, 1.0, smoothstep(0.0, 0.6, w / 9.0 / top));
+          vec3 c = sum / w;
+          c = c / max(0.001, max(c.r, max(c.g, c.b))) * mix(0.34, 1.0, smoothstep(0.04, 0.7, v));
+          gl_FragColor = vec4(c, clamp(ceil(v * 3.4), 1.0, 3.0) / 3.0);
+        }`,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.type = new THREE.ShaderMaterial({
+      uniforms: { tCells: { value: this.cells.texture }, px: { value: 4 }, back: { value: new THREE.Color() } },
+      vertexShader: VERT,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tCells;
+        uniform float px; // a cell's side on the canvas
+        uniform vec3 back;
+        void main() {
+          vec2 cell = floor(gl_FragCoord.xy / px), at = gl_FragCoord.xy - cell * px;
+          vec4 t = texelFetch(tCells, ivec2(cell), 0);
+          float side = floor(t.a * 3.0 + 0.5) * px / ${DOT}.0;
+          gl_FragColor = vec4(at.x < side && at.y < side ? t.rgb : back, 1.0);
+        }`,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.quad = new FullScreenQuad();
+  }
+
+  paint(color) {
+    color.getRGB(this.type.uniforms.back.value, THREE.SRGBColorSpace);
+  }
+
+  fit(w, h, dpr) {
+    this.dpr = dpr;
+    const px = (this.type.uniforms.px.value = Math.max(DOT, Math.round(DOT * dpr)));
+    const cols = (w * dpr) / px, rows = (h * dpr) / px;
+    this.pick.uniforms.grid.value.set(cols, rows);
+    this.cells.setSize(Math.ceil(cols), Math.ceil(rows));
+  }
+
+  dispose() {
+    this.cells.dispose();
+    this.pick.dispose();
+    this.type.dispose();
+    this.quad.dispose();
+  }
+}
+DotsPass.prototype.render = AsciiPass.prototype.render;
+
 // ---------- the pictures with words on them, drawn as characters too ----------
 const MONO = 'Menlo, "DejaVu Sans Mono", "Cascadia Mono", Consolas, monospace';
 
@@ -187,4 +262,33 @@ export function printRing(x, cx, cy, r, count, px, at) {
     x.fillStyle = color;
     x.fillText(c, cx + Math.cos(a) * r, cy + Math.sin(a) * r);
   }
+}
+
+// A card in Marcus7z's look into the middle of a canvas: an outline and a faint tint in the state's colour, the name, the
+// state as a filled tag, a solid bar. As wide and as tall as printLines draws the same box in characters.
+export function printCard(x, size, { name, label, color, bar, barColor, dim }, back) {
+  const w = 236, h = 128, l = (size - w) / 2, t = (size - h) / 2;
+  x.fillStyle = back;
+  x.fillRect(l, t, w, h);
+  x.globalAlpha = 0.14;
+  x.fillStyle = color;
+  x.fillRect(l, t, w, h);
+  x.globalAlpha = 1;
+  x.lineWidth = 5;
+  x.strokeStyle = color;
+  x.strokeRect(l + 2.5, t + 2.5, w - 5, h - 5);
+  x.textAlign = 'left';
+  x.textBaseline = 'middle';
+  x.font = `700 27px ${MONO}`;
+  x.fillStyle = '#fff';
+  x.fillText(name, l + 17, t + 31);
+  x.font = `700 21px ${MONO}`;
+  x.fillStyle = color;
+  x.fillRect(l + 17, t + 50, x.measureText(label).width + 14, 30);
+  x.fillStyle = '#110d18';
+  x.fillText(label, l + 24, t + 66);
+  x.fillStyle = dim;
+  x.fillRect(l + 17, t + 95, w - 34, 14);
+  x.fillStyle = barColor;
+  x.fillRect(l + 17, t + 95, Math.round((w - 34) * bar), 14);
 }

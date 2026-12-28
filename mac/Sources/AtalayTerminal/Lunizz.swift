@@ -4,13 +4,21 @@ import SwiftUI
 /// LuNiZz (themes.json) in the chat windows, which are native here rather than a page: what web/themes/lunizz.css gives
 /// the dashboard (and windows/pages/lunizz.css the Windows app's chat windows). Frames of thin lines instead of glowing
 /// boxes, square corners, a double line between two terminals, bars solid where they're full and dotted where they
-/// aren't. Nothing here shows under any other theme.
+/// aren't. Marcus7z has the same skeleton with a pixel game's skin: whole frames for the brackets, what is picked or on
+/// filled, one flat colour where a bar isn't full. Nothing here shows under any other theme.
 @MainActor
 enum Lunizz {
-    nonisolated static let id = "lunizz"
-    static var on: Bool { ThemeStore.shared.current.id == id }
-    /// The same, for shapes: they are made and drawn off the main thread too. ThemeStore keeps it.
-    nonisolated(unsafe) static var square = false
+    nonisolated static let id = "lunizz", gameId = "marcus7z"
+    nonisolated static func has(_ theme: String) -> Bool { theme == id || theme == gameId }
+    static var on: Bool { has(ThemeStore.shared.current.id) }
+    /// Marcus7z.
+    static var game: Bool { ThemeStore.shared.current.id == gameId }
+    /// The same two, for shapes: they are made and drawn off the main thread too. ThemeStore keeps them.
+    nonisolated(unsafe) static var square = false, whole = false
+
+    /// What the pointer is on and what is picked: LuNiZz's amber, Marcus7z's magenta (the pages' --lz-on).
+    static var pick: NSColor { ThemeStore.shared.color(game ? "--magenta" : "--amber") }
+    static var cPick: Color { ThemeStore.shared.swiftUI(game ? "--magenta" : "--amber") }
 
     /// The frames' lines (the pages' --line).
     static var rule: NSColor { ThemeStore.shared.color("--rule", alpha: 0.6) }
@@ -23,8 +31,10 @@ enum Lunizz {
         ThemeStore.shared.color(frac < 0.5 ? "--accent" : frac < 0.8 ? "--amber" : "--red")
     }
 
-    /// The bar's empty part: every second point of `r`, a terminal's ▒.
+    /// The bar's empty part: every second point of `r`, a terminal's ▒; Marcus7z's is flat and fainter (restAlpha).
+    static var restAlpha: Double { game ? 0.2 : 0.6 }
     static func dots(in r: CGRect) -> [CGRect] {
+        if game { return [r] }
         var out: [CGRect] = []
         for row in 0..<max(0, Int(r.height)) {
             var x = r.minX + CGFloat(row % 2)
@@ -43,6 +53,7 @@ enum Lunizz {
             NSRect(x: gap.minX, y: gap.midY - 0.5, width: gap.width, height: 1).fill()
             return
         }
+        if game { return NSRect(x: gap.midX - 0.5, y: gap.minY, width: 1, height: gap.height).fill() }
         for x in [gap.minX, gap.maxX - 1] {
             var y = gap.minY
             while y < gap.maxY {
@@ -75,7 +86,7 @@ struct LunizzBar: View {
             ctx.fill(Path(CGRect(x: 0, y: 0, width: full, height: size.height)), with: .color(color))
             var rest = Path()
             rest.addRects(Lunizz.dots(in: CGRect(x: full, y: 0, width: size.width - full, height: size.height)))
-            ctx.fill(rest, with: .color(color.opacity(0.6)))
+            ctx.fill(rest, with: .color(color.opacity(Lunizz.restAlpha)))
         }
     }
 }

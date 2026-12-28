@@ -522,7 +522,7 @@ private struct HoverIcon: View {
 
     var body: some View {
         Button(action: action) {
-            Icon(symbol, Lunizz.on ? min(size, 16) : size, weight).foregroundColor(hover ? (Lunizz.on ? Theme.cAmber : hot) : dim)
+            Icon(symbol, Lunizz.on ? min(size, 16) : size, weight).foregroundColor(hover ? (Lunizz.on ? Lunizz.cPick : hot) : dim)
                 .frame(width: box.width, height: box.height).contentShape(Rectangle())
         }
         .buttonStyle(.plain)

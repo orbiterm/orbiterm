@@ -187,6 +187,7 @@ window.Cloud = (() => {
   // a heartbeat must never rebuild the picture (it would flash) or the ORB capsule (it would cut its animation short).
   function renderId(s) {
     if (!s) return;
+    window.PlayerCard?.paint(s); // Marcus7z's card (themes/player.js)
     if (!s.hackerName) {
       if (!$id('.id-logo')) brand.innerHTML = BRAND;
       brand.title = t('cloud.brand.profile');

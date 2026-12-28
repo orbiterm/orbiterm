@@ -219,6 +219,8 @@
   "view.reset": "Reset view",
   "view.cine": "Cinematic camera",
   "minimap": "Top view · click to move there",
+  "player.tag": "PLAYER",
+  "player.guest": "Player 1",
   "spend.head": "Claude Code at API list prices (api-eq): what the same tokens would cost on the API, not a subscription's bill",
   "spend.tab.today": "today",
   "spend.tab.7d": "7d",

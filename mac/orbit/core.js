@@ -98,7 +98,7 @@ export function buildCore(R, glowTex, radius, theme) {
   paint(theme);
 
   function draw(T, byCat, num) {
-    const next = [T.tools, num.toFixed(1), T.okRate.toFixed(3), T.cacheHit.toFixed(2), P.ascii, R.CATS.map((c) => byCat[c] || 0)].join('|');
+    const next = [T.tools, num.toFixed(1), T.okRate.toFixed(3), T.cacheHit.toFixed(2), P.ascii, P.dots, R.CATS.map((c) => byCat[c] || 0)].join('|');
     if (next === key) return;
     key = next;
     bx.clearRect(0, 0, S, S);
@@ -117,9 +117,29 @@ export function buildCore(R, glowTex, radius, theme) {
       let sum = 0;
       for (const c of R.CATS) if (byCat[c]) upTo.push([(sum += byCat[c]) / total, R.CAT[c].color]);
       const dim = rgba(P.txt2, 0.35);
-      printRing(bx, C, C, RC + 5 * k, 72, 24, (u) => ['#', upTo.find(([to]) => u <= to)?.[1] || dim]);
+      const share = (u) => upTo.find(([to]) => u <= to)?.[1] || dim;
+      if (P.dots) {
+        // a halftone of squares on one grid: the shares a wide band, the calls and the cache a square each inside it; then
+        // the dark middle the words stand on, in a thin line
+        const g = Math.round(6.5 * k), side = Math.round(5 * k), out = Math.ceil((RC + 14 * k) / g);
+        for (let j = -out; j <= out; j++) for (let i = -out; i <= out; i++) {
+          const d = Math.hypot(i, j) * g, u = (Math.atan2(i, -j) / TAU + 1) % 1;
+          if (d > RC + 14 * k || d < RC - 20 * k) continue;
+          bx.fillStyle = d > RC - 6 * k ? share(u) : d > RC - 13 * k ? (u <= T.okRate ? '#b99bff' : '#ff5a6e') : u <= T.cacheHit ? '#ff4fae' : dim;
+          // smaller squares here and there, as a halftone thins out
+          const s = d > RC + 8 * k && (i * 7 + j * 13) % 3 === 0 ? Math.round(3 * k) : side;
+          bx.fillRect(Math.round(C + i * g - s / 2), Math.round(C + j * g - s / 2), s, s);
+        }
+        bx.fillStyle = rgba(P.bg, 0.94);
+        bx.beginPath();
+        bx.arc(C, C, RC - 23 * k, 0, TAU);
+        bx.fill();
+        ring(RC - 23 * k, 1, '#f3cda0', '#f3cda0', 2 * k);
+      } else {
+      printRing(bx, C, C, RC + 5 * k, 72, 24, (u) => ['#', share(u)]);
       printRing(bx, C, C, RC - 6 * k, 60, 20, (u) => (u <= T.okRate ? ['=', '#5ff1c3'] : ['x', '#ff5a7d']));
       printRing(bx, C, C, RC - 14 * k, 52, 18, (u) => (u <= T.cacheHit ? ['+', rgba(P.accent)] : ['.', dim]));
+      }
     }
     bx.lineWidth = 6 * k;
     if (P.ascii) ; else if (total) {

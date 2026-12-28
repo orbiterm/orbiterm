@@ -480,9 +480,9 @@
   const KERN = 1.5;
   const MARGIN = 30;
   const MONO = '"Cascadia Mono", Consolas, monospace';
-  // The words' face: a book's, or the theme's own when it has one face for everything (LuNiZz, as SpeedReader.swift).
+  // The words' face: a book's, or the theme's own when it has one face for everything (LuNiZz, Marcus7z, as SpeedReader.swift).
   let SERIF;
-  const pickFace = () => { SERIF = getComputedStyle(document.documentElement).getPropertyValue('--theme-id').trim() === 'lunizz' ? MONO : 'Georgia, "Times New Roman", serif'; };
+  const pickFace = () => { SERIF = getComputedStyle(document.documentElement).getPropertyValue('--theme-id').trim().match(/^(lunizz|marcus7z)$/) ? MONO : 'Georgia, "Times New Roman", serif'; };
   pickFace();
   const ctx2d = document.createElement('canvas').getContext('2d');
   const fontOf = (size, style) => (style === 'code' ? `400 ${size}px ${MONO}` : `${style === 'bold' ? 700 : 400} ${size}px ${SERIF}`);

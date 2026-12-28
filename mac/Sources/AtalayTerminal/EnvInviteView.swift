@@ -79,11 +79,11 @@ private struct EnvInvitePill: View {
             if let icon { Icon(icon, EnvKit.rem(0.625), .bold) }
             Text(text).font(.env(EnvKit.rem(0.6875), .semibold))
         }
-        .foregroundColor(fg)
+        .foregroundColor(p.game && tone != .plain ? p.ink : fg)
         .lineLimit(1)
         .padding(.horizontal, EnvKit.rem(0.5625))
-        .frame(height: EnvKit.rem(1.375))
-        .background(Capsule().fill(p.tui ? .clear : fill))
+        .frame(height: EnvKit.rem(p.game ? 1.125 : 1.375))
+        .background(Capsule().fill(p.game && tone != .plain ? (tone == .own ? p.accent : p.amber) : p.tui ? .clear : fill))
         .overlay(Capsule().strokeBorder(p.tui ? .clear : ring, lineWidth: 1))
         .fixedSize()
     }
@@ -110,10 +110,10 @@ private struct EnvPairPicker: View {
 
     private func segment(_ title: String, on: Bool, _ pick: @escaping () -> Void) -> some View {
         Button { EnvMotion.run(EnvMotion.chip, pick) } label: {
-            Text(title).font(.env(EnvKit.rem(0.75), .semibold)).foregroundColor(on ? (p.tui ? p.amber : p.ink) : p.txt)
+            Text(title).font(.env(EnvKit.rem(0.75), .semibold)).foregroundColor(on ? (p.tui && !p.game ? p.amber : p.ink) : p.txt)
                 .padding(.horizontal, EnvKit.rem(0.75))
                 .frame(height: EnvKit.rem(1.625))
-                .background(Capsule().fill(on ? AnyShapeStyle(LinearGradient(colors: p.tui ? [p.band, p.band] : [p.accentSoft, p.accent], startPoint: .top, endPoint: .bottom)) : AnyShapeStyle(Color.clear)))
+                .background(Capsule().fill(on ? AnyShapeStyle(LinearGradient(colors: p.game ? [p.pick, p.pick] : p.tui ? [p.band, p.band] : [p.accentSoft, p.accent], startPoint: .top, endPoint: .bottom)) : AnyShapeStyle(Color.clear)))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -984,9 +984,9 @@ struct EnvAcceptedBand: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: EnvKit.rem(0.875), style: .continuous)
         HStack(spacing: EnvKit.rem(1)) {
-            Icon("checkmark", EnvKit.rem(0.9375), .heavy).foregroundColor(p.tui ? p.accent : p.ink)
+            Icon("checkmark", EnvKit.rem(0.9375), .heavy).foregroundColor(p.tui && !p.game ? p.accent : p.ink)
                 .frame(width: EnvKit.rem(2.25), height: EnvKit.rem(2.25))
-                .background(Circle().fill(p.tui ? .clear : p.accent))
+                .background(Circle().fill(p.tui && !p.game ? .clear : p.accent))
                 .glow(color: p.accent.opacity(0.6), radius: EnvKit.rem(0.625))
             VStack(alignment: .leading, spacing: EnvKit.rem(0.125)) {
                 Text(L("env.invite.done.title", ["root": EnvAlias.folder(outcome.root)])).font(.env(EnvKit.rem(0.8125), .semibold)).foregroundColor(p.hi)

@@ -870,10 +870,10 @@ private struct EnvShareStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
         return configuration.label
-            .foregroundColor(shared ? p.accentPale : p.tui ? p.accent : p.ink)
+            .foregroundColor(shared ? p.accentPale : p.tui && !p.game ? p.accent : p.ink)
             .padding(.leading, shared ? EnvKit.rem(0.375) : EnvKit.rem(0.75)).padding(.trailing, shared ? EnvKit.rem(0.375) : EnvKit.rem(0.875))
             .frame(height: EnvKit.rem(2))
-            .background(Capsule().fill(p.tui ? AnyShapeStyle(Color.clear) : shared ? AnyShapeStyle(p.accent.opacity(pressed ? 0.22 : 0.12)) : AnyShapeStyle(p.molten)))
+            .background(Capsule().fill(p.tui ? AnyShapeStyle(p.game && !shared ? p.accent : Color.clear) : shared ? AnyShapeStyle(p.accent.opacity(pressed ? 0.22 : 0.12)) : AnyShapeStyle(p.molten)))
             .overlay(ButtonFrame().strokeBorder(p.tui ? p.accent : shared ? p.accent.opacity(0.4) : Color.white.opacity(0.0), lineWidth: 1))
             .scaleEffect(pressed ? 0.97 : 1)
     }
@@ -884,10 +884,10 @@ private struct StripButton: ButtonStyle {
     var active = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundColor(Lunizz.on ? (active || configuration.isPressed ? Theme.cAmber : Theme.cText) : active ? Theme.cInk : Theme.cText)
+            .foregroundColor(Lunizz.on ? (active && Lunizz.game ? Theme.cInk : active || configuration.isPressed ? Lunizz.cPick : Theme.cText) : active ? Theme.cInk : Theme.cText)
             .padding(.horizontal, square ? 0 : 8)
             .frame(width: square ? 26 : nil, height: 22)
-            .background(Lunizz.on ? .clear : active ? Theme.cAmber : Color.white.opacity(configuration.isPressed ? 0.16 : 0.07))
+            .background(Lunizz.game && active ? Lunizz.cPick : Lunizz.on ? .clear : active ? Theme.cAmber : Color.white.opacity(configuration.isPressed ? 0.16 : 0.07))
             .clipShape(RoundedRectangle(cornerRadius: 4))
             .overlay(ButtonFrame().stroke(Lunizz.on ? Lunizz.cRule : .clear, lineWidth: 1))
             .opacity(configuration.isPressed ? 0.8 : 1)

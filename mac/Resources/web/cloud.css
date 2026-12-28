@@ -1007,6 +1007,8 @@
 .th-term b { font-weight: 700; }
 .th-term .cur { display: inline-block; width: 5px; height: 10px; vertical-align: -1px; background: var(--t-cur); }
 .th-pal { grid-column: 1 / -1; display: flex; gap: 1px; }
+/* Marcus7z's player, on its own picture */
+.th-card[data-id="marcus7z"] .th-term { background: url("themes/marcus7z-still.png") 100% 100% / 56px 56px no-repeat, var(--t-code); image-rendering: pixelated; }
 .th-pal i { flex: 1; border-radius: 1px; }
 .th-name { display: flex; align-items: baseline; gap: 6px; padding: 0 2px; color: var(--txt); font-size: 12px; font-weight: 600; }
 .th-card.on .th-name, .th-card:hover .th-name, .th-card.hot .th-name { color: var(--hi); }

@@ -6,6 +6,7 @@ Each version's lines are its release notes: the app lists them on its "what's ne
 ## Next
 
 - Theme: LuNiZz, the whole app drawn in characters. Navy with mint, violet and orange; frames of thin lines with the title in them, [ button ] brackets, bars that turn to dots where they're empty, icons of one 8x8 character each, and an ASCII map. The terminals, notes, messages, profiles, Source Control, settings and the env windows all follow it
+- Theme: Marcus7z, a pixel game's screen. Near-black with teal and magenta, filled tags and tabs, block numbers and a map of halftone dots. Marcus's pixel portrait stands in a player card beside your name, your level as a line of checkpoints and today's time. The terminals, env windows, notes and messages have it too
 
 ## 0.31.0
 

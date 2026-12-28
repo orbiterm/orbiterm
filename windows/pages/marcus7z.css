@@ -1,0 +1,104 @@
+/* Marcus7z in the Windows app's own pages: a terminal's window, its tabs and splits, the shared env's windows, the drag
+   overlays (the dashboard's part is web/themes/marcus7z.css, the Mac's chat windows Lunizz.swift). Built on lunizz.css,
+   which comes first: this file only says what is different. Loaded only while Marcus7z is on (theme-css.js). */
+:root, body {
+  --m7-edge: color-mix(in srgb, currentColor 46%, transparent);
+  --lz-brk:
+    linear-gradient(var(--m7-edge) 0 0) 0 0 / 1px 100% no-repeat, linear-gradient(var(--m7-edge) 0 0) 100% 0 / 1px 100% no-repeat,
+    linear-gradient(var(--m7-edge) 0 0) 0 0 / 100% 1px no-repeat, linear-gradient(var(--m7-edge) 0 0) 0 100% / 100% 1px no-repeat;
+  --lz-field:
+    linear-gradient(var(--line) 0 0) 0 0 / 1px 100% no-repeat, linear-gradient(var(--line) 0 0) 100% 0 / 1px 100% no-repeat,
+    linear-gradient(var(--line) 0 0) 0 0 / 100% 1px no-repeat, linear-gradient(var(--line) 0 0) 0 100% / 100% 1px no-repeat;
+  --lz-field-on:
+    linear-gradient(var(--lz-on) 0 0) 0 0 / 1px 100% no-repeat, linear-gradient(var(--lz-on) 0 0) 100% 0 / 1px 100% no-repeat,
+    linear-gradient(var(--lz-on) 0 0) 0 0 / 100% 1px no-repeat, linear-gradient(var(--lz-on) 0 0) 0 100% / 100% 1px no-repeat;
+  --lz-on: #ff4fae;
+  --lz-sel: #361a31;
+  --lz-hover: rgba(255, 79, 174, 0.1);
+  --lz-dash: linear-gradient(var(--line-soft) 0 0);
+  --lz-tree: #463b61;
+  --lz-sel-ink: #fff;
+  --lz-mark: #7a2257;
+  --lz-rule-rgb: 155, 134, 208;
+  --lz-light: linear-gradient(transparent 0 0);
+  --lz-light-a: linear-gradient(transparent 0 0);
+  --lz-dbl: 1px solid;
+  --lz-dashlen: 18px;
+  --lz-off: "\25a1";
+  --lz-yes: "\25a0";
+  --lz-sec: "\25aa";
+  --lz-sec-ink: var(--violet);
+  --lz-float: 1px solid color-mix(in srgb, var(--lz-on) 60%, transparent);
+}
+
+/* ---------- a terminal's strip ---------- */
+#hud, #bar { background: rgb(var(--panel-rgb)); }
+body:has(> #term) #title, #project { color: var(--hi); letter-spacing: 0.1em; }
+/* the state: a filled tag, dark letters */
+body:not(.pane-split) #hud > #status .lbl, #hudRow #status .lbl { padding: 1px 6px; background: var(--st, var(--accent)); color: var(--ink); }
+#pill, #pill.waiting { padding: 1px 6px; background: var(--st, var(--accent)); color: var(--ink); }
+/* the context bar: solid, the rest of it the same colour far down */
+#ctx .bar span::after, .chip .ctx .bar span::after { opacity: 0.2; mask: none; }
+#ctx .bar { height: 7px; }
+#spark svg {
+  mask: linear-gradient(90deg, #000 0 2px, transparent 0) 0 0 / 3px 100%, linear-gradient(#000 0 2px, transparent 0) 0 100% / 100% 3px; mask-composite: intersect;
+}
+#hud :is(button, .hb) {
+  --lz-frame:
+    linear-gradient(var(--lz-fc) 0 0) 0 0 / 1px 100% no-repeat border-box, linear-gradient(var(--lz-fc) 0 0) 100% 0 / 1px 100% no-repeat border-box,
+    linear-gradient(var(--lz-fc) 0 0) 0 0 / 100% 1px no-repeat border-box, linear-gradient(var(--lz-fc) 0 0) 0 100% / 100% 1px no-repeat border-box;
+}
+body:not(.pane-split) #hud :is(#pin, #envbtn, #readbtn, .hb):is(.on, .on:hover) { background: var(--lz-on); color: var(--ink); }
+#hud #ship { background: var(--lz-brk); }
+/* between two terminals: one line */
+.gap.row:not(:hover):not(.drag)::after { width: 1px; background: var(--line); }
+
+/* ---------- the tabs: the one in front filled ---------- */
+.chip { background: rgb(var(--panel-rgb)); }
+.chip.on { border-color: var(--lz-on); background: var(--lz-on); color: var(--ink); }
+.chip.on :is(.n, .name, .x, .ag, svg) { color: var(--ink) !important; }
+.chip.on .dot { outline: 2px solid var(--ink); }
+.chip.on .ctx .bar { background: rgba(var(--ink-rgb), 0.3); }
+.chip.on .ctx .bar span::before { background: var(--ink) !important; }
+.chip.on .ctx .bar span::after { display: none; }
+
+/* ---------- the env and the shared env's windows ---------- */
+:root body {
+  &.ev, .ev { --ev-win-top: rgb(var(--panel-rgb)); --ev-win-bot: rgb(var(--panel-rgb)); --ev-win: rgb(var(--panel-rgb)); --ev-surface: rgb(var(--panel-rgb)); --ev-molten: var(--lz-on); }
+  &.ev { background: rgb(var(--panel-rgb)); }
+  .t-xl, .t-l, .lab:not(#acct *), .ev-empty-win .bar { color: var(--hi); letter-spacing: 0.08em; }
+  .lab:not(#acct *) { color: var(--a13); }
+  .lab .n { color: var(--txt3); }
+  .ev-seg button[aria-checked=true] { background: var(--lz-on); color: var(--ink); }
+  .ev-seg button[aria-checked=true] .n { color: var(--ink); }
+  .ev-btn.pri { background: var(--accent); color: var(--ink); }
+  .ev-btn.pri:hover { background: var(--accent-soft); color: var(--ink); }
+  .ev-btn.pri:is([disabled], [aria-disabled=true], [disabled]:hover) { background: var(--lz-brk); color: var(--dim2); }
+  .ev-pill:is(.own, .ok, .adm, .warn, .wait, .bad) { padding: 0 0.3125rem; background: var(--accent); color: var(--ink); font-weight: 700; }
+  .ev-pill:is(.adm, .warn) { background: var(--amber); }
+  .ev-pill.wait { background: var(--sky); }
+  .ev-pill.bad { background: var(--red); }
+  /* a box to tick, filled when ticked; the same for one of several */
+  .ev-cb svg.ic { display: block; opacity: 0; }
+  :is([aria-checked=true] > .ev-cb, .ev-cb.on) { background: var(--accent); color: var(--ink); }
+  :is([aria-checked=true] > .ev-cb, .ev-cb.on) svg.ic { opacity: 1; }
+  :is([aria-checked=true] > .ev-cb, .ev-cb.on)::after { content: none; }
+  .ev-radio, [aria-checked=true] > .ev-radio { position: relative; width: 0.875rem; height: 0.875rem; background: var(--lz-brk); }
+  .ev-radio::after, [aria-checked=true] > .ev-radio::after { content: ""; position: absolute; inset: 0; }
+  [aria-checked=true] > .ev-radio { background: var(--accent); }
+  [aria-checked=true] > .ev-radio::after { inset: 0.25rem; background: var(--ink); }
+  /* a list's name stands over its box */
+  .ev-group { background: rgba(var(--lz-rule-rgb), 0.05); }
+  .ev-sec-h { margin-bottom: 0; padding: 0; }
+  .ev-sec-h > * { background: none; padding-inline: 0; }
+  .ev-sec-h > .ev-btn, .ev-sec-h > .ev-btn:hover { background: var(--lz-brk); }
+  .ev-sec-h + .ev-group { padding-top: 0; }
+  .ev-side { background: linear-gradient(var(--line) 0 0) 100% 0 / 1px 100% no-repeat; }
+  .ev-sheet, .ev-menu, .env-menu { background: rgb(var(--panel-rgb)); }
+  .ev-av.me { border: 1px solid var(--accent); background: rgba(var(--accent-rgb), 0.16); }
+  .ev-prog i::after { opacity: 0.2; mask: none; }
+  .ev-day { background: rgb(var(--panel-rgb)); }
+}
+
+/* what is dropped where */
+#box.zone { border-color: var(--lz-on); background: rgba(255, 79, 174, 0.16); }

@@ -23,8 +23,8 @@ enum Theme {
     static var accent: NSColor { store.color("--accent") }
 
     static func mono(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
-        // LuNiZz has one face everywhere, the pages' (themes.json --font).
-        if store.current.id == Lunizz.id, let menlo = NSFont(name: weight.rawValue >= NSFont.Weight.semibold.rawValue ? "Menlo-Bold" : "Menlo-Regular", size: size) {
+        // LuNiZz and Marcus7z have one face everywhere, the pages' (themes.json --font).
+        if Lunizz.has(store.current.id), let menlo = NSFont(name: weight.rawValue >= NSFont.Weight.semibold.rawValue ? "Menlo-Bold" : "Menlo-Regular", size: size) {
             return menlo
         }
         return NSFont.monospacedSystemFont(ofSize: size, weight: weight)
@@ -100,12 +100,12 @@ extension Color {
 
 extension Font {
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        if ThemeStore.shared.current.id == Lunizz.id { return .custom("Menlo", fixedSize: size).weight(weight) }
+        if Lunizz.square { return .custom("Menlo", fixedSize: size).weight(weight) }
         return .system(size: size, weight: weight, design: .monospaced)
     }
 
     /// The system's own face, for sentences beside the terminals; under LuNiZz the one face it has.
     static func app(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        ThemeStore.shared.current.id == Lunizz.id ? .custom("Menlo", fixedSize: size).weight(weight) : .system(size: size, weight: weight)
+        Lunizz.square ? .custom("Menlo", fixedSize: size).weight(weight) : .system(size: size, weight: weight)
     }
 }

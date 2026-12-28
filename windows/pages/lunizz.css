@@ -4,7 +4,7 @@
 *:not(.ring):not([class*="spin"]), *::before, *::after { border-radius: 0 !important; }
 #hud, #bar, body.pane-split #hud { background: transparent; box-shadow: none; }
 #hud, #bar { border-bottom-color: var(--line); }
-body:has(> #term) { background: radial-gradient(120% 85% at 100% 0%, #3d5072 0%, #303c5b 38%, transparent 78%), var(--code-bg); }
+body:has(> #term) { background: var(--lz-light), var(--code-bg); }
 body:has(> #term) #title, #project { color: var(--accent); letter-spacing: 0.06em; text-transform: uppercase; }
 #dot { box-shadow: none; }
 #pill { padding-inline: 0; border: 0; background: transparent; }
@@ -26,7 +26,7 @@ body.pane-split:not(.pane-off) #hud, .chip.on { border-color: var(--accent); bac
 .gap::after { background: var(--line); }
 .gap.row:not(:hover):not(.drag)::after {
   width: 4px;
-  background: linear-gradient(var(--line) 0 16px, transparent 16px) 0 0 / 1px 18px repeat-y, linear-gradient(var(--line) 0 16px, transparent 16px) 100% 0 / 1px 18px repeat-y;
+  background: linear-gradient(var(--line) 0 var(--lz-dashlen), transparent 0) 0 0 / 1px 18px repeat-y, linear-gradient(var(--line) 0 var(--lz-dashlen), transparent 0) 100% 0 / 1px 18px repeat-y;
 }
 /* ========== the Windows app's own pages: a terminal's window, its tabs and splits, the shared env's windows, the drag overlays ========== */
 :root, body {
@@ -40,20 +40,36 @@ body.pane-split:not(.pane-off) #hud, .chip.on { border-color: var(--accent); bac
   --lz-hover: rgba(247, 169, 59, 0.09);
   --lz-dash: repeating-linear-gradient(90deg, var(--line-soft) 0 5px, transparent 5px 8px);
   --lz-tree: #5d5f7e;
+  /* the look's own colours; marcus7z.css, which builds on this sheet, has its own */
+  --lz-on: var(--amber);
+  /* the frame of what floats: ═ */
+  --lz-dbl: 3px double;
+  /* a side line: 16px of every 18, a column of │ */
+  --lz-dashlen: 16px;
+  /* a box to tick, ticked; what stands before a section's title */
+  --lz-off: "[ ]";
+  --lz-yes: "[x]";
+  --lz-sec: "\2500\2500";
+  --lz-sec-ink: var(--line-soft);
+  --lz-sel-ink: #ffe9c4;
+  --lz-mark: #7a5a2c;
+  --lz-rule-rgb: 176, 168, 200;
+  --lz-light: radial-gradient(120% 85% at 100% 0%, #3d5072 0%, #303c5b 38%, transparent 78%);
+  --lz-light-a: radial-gradient(120% 85% at 100% 0%, rgba(61, 80, 114, 0.94) 0%, rgba(48, 60, 91, 0.94) 38%, transparent 78%);
   /* the picked row's right edge */
-  --lz-edge: linear-gradient(var(--amber) 0 0) 100% 0 / 2px 100% no-repeat;
+  --lz-edge: linear-gradient(var(--lz-on) 0 0) 100% 0 / 2px 100% no-repeat;
   /* ││ in stacked characters, between two panes */
-  --lz-pipes: linear-gradient(var(--line) 0 16px, transparent 16px) 0 0 / 1px 18px repeat-y, linear-gradient(var(--line) 0 16px, transparent 16px) 100% 0 / 1px 18px repeat-y;
+  --lz-pipes: linear-gradient(var(--line) 0 var(--lz-dashlen), transparent 0) 0 0 / 1px 18px repeat-y, linear-gradient(var(--line) 0 var(--lz-dashlen), transparent 0) 100% 0 / 1px 18px repeat-y;
   /* ▒ */
   --lz-dots: repeating-conic-gradient(#000 0 25%, transparent 0 50%) 0 0 / 2px 2px;
-  --lz-float: 3px double var(--line);
+  --lz-float: var(--lz-dbl) var(--line);
   /* an ended terminal's word, light enough to read */
   --ended: var(--txt3);
 }
 *, *::before, *::after { border-radius: 0 !important; }
 /* one face for every word; the terminal and the editor set their own */
 body, body *:not(.xterm, .xterm *, #ed, #ed *) { font-family: var(--font) !important; }
-::selection { background: #7a5a2c; color: #fff; }
+::selection { background: var(--lz-mark); color: #fff; }
 input { caret-color: var(--orange); }
 /* what works: | / - \ */
 @keyframes lz-spin { 0% { content: "|"; } 25% { content: "/"; } 50% { content: "-"; } 75% { content: "\\"; } }
@@ -97,16 +113,16 @@ body:has(> #term) { background: var(--code-bg); }
     linear-gradient(var(--lz-fc) 0 0) 100% 0 / 1px 100% no-repeat border-box, linear-gradient(var(--lz-fc) 0 0) 100% 0 / 4px 1px no-repeat border-box, linear-gradient(var(--lz-fc) 0 0) 100% 100% / 4px 1px no-repeat border-box;
   border: 1px solid transparent !important; background: var(--lz-frame); box-shadow: none; color: var(--txt2);
 }
-#hud :is(button, .hb):hover { --lz-fc: var(--c, var(--st, var(--accent))); background: var(--lz-frame), var(--lz-hover); box-shadow: none; color: var(--amber); }
-body:not(.pane-split) #hud :is(#pin, #envbtn, #readbtn, .hb):is(.on, .on:hover) { --lz-fc: var(--amber); background: var(--lz-frame), var(--lz-sel); color: var(--amber); }
+#hud :is(button, .hb):hover { --lz-fc: var(--c, var(--st, var(--accent))); background: var(--lz-frame), var(--lz-hover); box-shadow: none; color: var(--lz-on); }
+body:not(.pane-split) #hud :is(#pin, #envbtn, #readbtn, .hb):is(.on, .on:hover) { --lz-fc: var(--lz-on); background: var(--lz-frame), var(--lz-sel); color: var(--lz-on); }
 #hud :is(#envbtn, #star) { --c: var(--amber); }
 body #hud :is(#envbtn, #readbtn):not(.on, :hover) { color: var(--txt2); }
 #hud #end { --c: var(--red); }
 #hud #end:hover { color: var(--red); }
-#hud #star.on { color: var(--amber); }
+#hud #star.on { color: var(--lz-on); }
 #hud .hb:is(#env, #star) { --c: var(--amber); }
 #hud .icon svg, #hud #star svg, #hud .hb svg { width: 12px; height: 12px; }
-#hud button:focus-visible, #hud #ship button:focus-visible { outline: 1px solid var(--amber); outline-offset: -1px; }
+#hud button:focus-visible, #hud #ship button:focus-visible { outline: 1px solid var(--lz-on); outline-offset: -1px; }
 /* changes not saved: a star by the word */
 body #hud :is(#envbtn, #env).dirty::after { content: "*"; top: -1px; right: 5px; width: auto; height: auto; background: none; box-shadow: none; color: var(--amber); font: 700 10px/1 var(--font); }
 #hud :is(#envbtn).dirty { padding-right: 12px; }
@@ -114,7 +130,7 @@ body #hud :is(#envbtn, #env).dirty::after { content: "*"; top: -1px; right: 5px;
 
 /* the worktree: [ ⎇ fix/retry-limit │ +42 −7 ], and what to do next */
 #hud #wt { --c: var(--sky); background: var(--lz-frame); color: var(--sky); }
-#hud #wt:hover:not(.dim):not(.flat) { background: var(--lz-frame), var(--lz-hover); color: var(--amber); }
+#hud #wt:hover:not(.dim):not(.flat) { background: var(--lz-frame), var(--lz-hover); color: var(--lz-on); }
 #hud #wt.flat, #hud #wt.flat:hover { --lz-fc: color-mix(in srgb, var(--sky) 55%, transparent); background: var(--lz-frame); color: var(--sky); }
 #hud #wt.dim, #hud #wt.dim:hover { --c: var(--dim2); background: var(--lz-frame); color: var(--txt3); }
 #wt > svg { width: 12px; height: 12px; }
@@ -129,7 +145,7 @@ body #hud :is(#envbtn, #env).dirty::after { content: "*"; top: -1px; right: 5px;
 #wt :is(.ok, .bad) { width: 8px; height: 8px; }
 #hud #ship { border: 0; background: var(--lz-brk); color: var(--accent); }
 #hud #ship button { --lz-frame: none; background: none; color: var(--accent); font-size: 11px; font-weight: 700; }
-#hud #ship button:hover:not(.off):not(.busy), #hud #shipMore.open { background: var(--lz-hover); color: var(--amber); }
+#hud #ship button:hover:not(.off):not(.busy), #hud #shipMore.open { background: var(--lz-hover); color: var(--lz-on); }
 #hud #shipMore.open { background: var(--lz-sel); }
 #hud #ship button.busy, #hud #ship button.busy:hover { color: var(--accent); }
 #hud #ship:has(#shipMain.off) { color: var(--dim2); }
@@ -162,8 +178,8 @@ body #hud :is(#envbtn, #env).dirty::after { content: "*"; top: -1px; right: 5px;
 #acctnote .msg b { color: var(--nc); font-weight: 700; }
 #acctnote button { border: 0; background: var(--lz-brk); color: var(--accent); font-size: 12px; }
 #acctnote button.quiet { color: var(--txt2); }
-#acctnote button:hover, #acctnote button.quiet:hover { background: var(--lz-brk), var(--lz-hover); color: var(--amber); }
-#acctnote button:focus-visible { outline: 1px solid var(--amber); }
+#acctnote button:hover, #acctnote button.quiet:hover { background: var(--lz-brk), var(--lz-hover); color: var(--lz-on); }
+#acctnote button:focus-visible { outline: 1px solid var(--lz-on); }
 #acctnote button .ac { background: none; }
 
 #rename, .chip input { border: 0; background: var(--lz-field-on); color: var(--hi); }
@@ -174,8 +190,8 @@ body #hud :is(#envbtn, #env).dirty::after { content: "*"; top: -1px; right: 5px;
 #find input:focus { background: var(--lz-field-on); }
 #find input::placeholder, #find-n { color: var(--txt3); }
 #find button { border: 0; color: var(--txt2); }
-#find button:hover { color: var(--amber); }
-#find button:focus-visible { outline: 1px solid var(--amber); outline-offset: -1px; }
+#find button:hover { color: var(--lz-on); }
+#find button:focus-visible { outline: 1px solid var(--lz-on); outline-offset: -1px; }
 #find button svg { width: 12px; height: 12px; }
 /* streamer mode: the glass hides what is printed, so its blur stays, under a screen of ▒ */
 #veil { background: repeating-conic-gradient(color-mix(in srgb, var(--bg) 92%, var(--txt)) 0 25%, transparent 0 50%) 0 0 / 4px 4px, color-mix(in srgb, var(--bg) 60%, transparent); }
@@ -187,9 +203,9 @@ body.pane-split:not(.pane-off) #hud #title { color: var(--accent); font-weight: 
 body.pane-split #hud #dot { width: 8px; height: 8px; }
 body.pane-split #hud :is(#copyreply, #readbtn, #envbtn, #star, #end), body.pane-split #hud :is(#copyreply, #readbtn, #envbtn, #star, #end):hover { padding: 0; background: none; }
 body.pane-split #hud :is(#copyreply, #readbtn, #end) { color: var(--txt3); }
-body.pane-split #hud :is(#envbtn, #star.on):is(#envbtn, #star, .on) { color: var(--amber); }
+body.pane-split #hud :is(#envbtn, #star.on):is(#envbtn, #star, .on) { color: var(--lz-on); }
 body.pane-split #hud #star:not(.on) { color: var(--txt3); }
-body.pane-split #hud :is(#copyreply, #readbtn, #star, #envbtn):hover { color: var(--amber); }
+body.pane-split #hud :is(#copyreply, #readbtn, #star, #envbtn):hover { color: var(--lz-on); }
 body.pane-split #hud #end:hover { color: var(--red); }
 body.pane-split #hud #envbtn.dirty::after { content: "*"; font: inherit; }
 body.pane-split #hud :is(#copyreply, #star) svg { width: 12px; height: 12px; }
@@ -207,8 +223,8 @@ body.pane-split.pane-accts #hud #acct:not([hidden]) { background: none; }
 .chip .x { background: none; opacity: 1; }
 .chip .x:hover { background: none; color: var(--red); }
 #more { color: var(--txt2); }
-#more:hover { color: var(--amber); }
-#chips:focus-visible, .chip:focus-visible, #more:focus-visible { outline: 1px solid var(--amber); outline-offset: -1px; }
+#more:hover { color: var(--lz-on); }
+#chips:focus-visible, .chip:focus-visible, #more:focus-visible { outline: 1px solid var(--lz-on); outline-offset: -1px; }
 
 /* ---------- the bar over a split ---------- */
 #hudRow { border-top: 0; border-bottom-color: var(--line); background: none; }
@@ -218,7 +234,7 @@ body #hud:has(#hudRow) { background: none; }
 #hudTitle #title { color: var(--txt); letter-spacing: 0; }
 #pill { box-shadow: none; letter-spacing: 0.04em; }
 #pill.waiting { padding-inline: 8px; background: var(--st); }
-.gap:is(:hover, .drag)::after { background: var(--amber); }
+.gap:is(:hover, .drag)::after { background: var(--lz-on); }
 
 /* ---------- the env over the terminal, and the shared env's windows ----------
    A block of its own, one step more specific, so it holds wherever envkit.css, env.css and reader.css are linked. */
@@ -233,7 +249,7 @@ body #hud:has(#hudRow) { background: none; }
   &.ev { background: var(--bg); }
   &.ev::before { display: none; }
   .ev-btn, .ev-band, .ev-menu, .ev-row, .ev-confirm { --ev-ease: ease-out; }
-  :is(#env, #app, .env-ask, .ev-menu) :focus-visible { outline: 1px solid var(--amber); outline-offset: 1px; box-shadow: none; }
+  :is(#env, #app, .env-ask, .ev-menu) :focus-visible { outline: 1px solid var(--lz-on); outline-offset: 1px; box-shadow: none; }
   .ev svg.ic, #env svg.ic, &.ev svg.ic { width: 0.75rem; height: 0.75rem; }
 
   /* titles in capitals and amber, the words under them plain */
@@ -250,13 +266,13 @@ body #hud:has(#hudRow) { background: none; }
 
   /* [ buttons ] */
   .ev-btn { gap: 0.4375rem; background: var(--lz-brk); box-shadow: none; color: var(--txt2); transition: none; }
-  .ev-btn:hover { background: var(--lz-brk), var(--lz-hover); color: var(--amber); }
+  .ev-btn:hover { background: var(--lz-brk), var(--lz-hover); color: var(--lz-on); }
   .ev-btn:active { transform: none; }
   .ev-btn.pri { background: var(--lz-brk); box-shadow: none; color: var(--accent); font-weight: 700 !important; }
   .ev-btn.dgr, .ev-btn.dgr.solid, .ev-btn.ghost.red { background: var(--lz-brk); box-shadow: none; color: var(--red); }
   .ev-btn.dgr.solid { font-weight: 700 !important; }
   .ev-btn.ghost { padding: 0 0.625rem; background: var(--lz-brk); color: var(--txt2); }
-  .ev-btn:is(.pri, .dgr, .ghost, .icon):hover { background: var(--lz-brk), var(--lz-hover); color: var(--amber); }
+  .ev-btn:is(.pri, .dgr, .ghost, .icon):hover { background: var(--lz-brk), var(--lz-hover); color: var(--lz-on); }
   .ev-btn:is(.icon, .icon:hover) { background: none; }
   .ev-btn:is([disabled], [aria-disabled=true], [disabled]:hover) { opacity: 1; filter: none; background: var(--lz-brk); color: var(--dim2); }
   .ev-btn .kbd { background: none; color: var(--txt3); font-weight: 400; }
@@ -267,7 +283,7 @@ body #hud:has(#hudRow) { background: none; }
   .ev-seg .th { display: none; }
   .ev-seg button { color: var(--txt2); font-weight: 400; transition: none; }
   .ev-seg button + button { border-left: 1px solid var(--line-soft); }
-  .ev-seg button:hover { background: var(--lz-hover); color: var(--amber); }
+  .ev-seg button:hover { background: var(--lz-hover); color: var(--lz-on); }
   .ev-seg button[aria-checked=true] { background: var(--lz-brk), var(--lz-sel); color: var(--amber); font-weight: 700; }
   .ev-seg .n, .ev-seg button[aria-checked=true] .n { color: var(--txt3); font-weight: 400; }
   .ev-seg .dot { background: var(--accent); box-shadow: none; }
@@ -275,7 +291,7 @@ body #hud:has(#hudRow) { background: none; }
   /* people and projects: a letter in a square of one line in their colour */
   .ev-av { border: 1px solid var(--c1); background: none; box-shadow: none; color: var(--c1); font-weight: 700; letter-spacing: 0; }
   .ev-av { font-size: max(9px, calc(var(--s) * 0.38)); }
-  .ev-av.me { border: 3px double var(--accent); color: var(--accent); }
+  .ev-av.me { border: var(--lz-dbl) var(--accent); color: var(--accent); }
   .ev-av.me::after { display: none; }
   .ev-av.pend { border-style: dashed; color: var(--c1); }
   .ev-av.pend::before { display: none; }
@@ -345,9 +361,9 @@ body #hud:has(#hudRow) { background: none; }
   /* menus: ╔══╗ */
   .ev-menu, .env-menu { padding: 0.25rem; border: var(--lz-float); background: var(--bg); backdrop-filter: none; box-shadow: none; animation: none; }
   .env-menu .ev-btn { background: none; font-weight: 400 !important; }
-  .env-menu .ev-btn:is(:hover, :focus-visible) { background: var(--lz-sel); color: var(--amber); }
+  .env-menu .ev-btn:is(:hover, :focus-visible) { background: var(--lz-sel); color: var(--lz-on); }
   .ev-menu button { color: var(--txt); }
-  .ev-menu button:is(:hover, .hov, :focus-visible) { outline: 0; background: var(--lz-sel); color: var(--amber); }
+  .ev-menu button:is(:hover, .hov, :focus-visible) { outline: 0; background: var(--lz-sel); color: var(--lz-on); }
   .ev-menu button.red { color: var(--red); }
   .ev-menu button.red:is(:hover, :focus-visible) { background: var(--lz-sel); color: var(--red); }
   .ev-menu hr { height: 1px; background: var(--lz-dash); }
@@ -373,7 +389,7 @@ body #hud:has(#hudRow) { background: none; }
   [aria-checked=true] > .ev-radio::after { content: "(*)"; transform: none; }
 
   /* ---------- the hub: the shares │ the one picked ---------- */
-  .ev-side { padding-right: 4px; background: linear-gradient(var(--line) 0 16px, transparent 16px) 100% 0 / 1px 18px repeat-y, linear-gradient(var(--line) 0 16px, transparent 16px) calc(100% - 3px) 0 / 1px 18px repeat-y; box-shadow: none; }
+  .ev-side { padding-right: 4px; background: linear-gradient(var(--line) 0 var(--lz-dashlen), transparent 0) 100% 0 / 1px 18px repeat-y, linear-gradient(var(--line) 0 var(--lz-dashlen), transparent 0) calc(100% - 3px) 0 / 1px 18px repeat-y; box-shadow: none; }
   .ev-side .lab::after { background: var(--line-soft); }
   /* the terminal's letters are wider: its lines still fit in one */
   .ev-li { column-gap: 0.625rem; padding-inline: 0.5rem; transition: none; }
@@ -381,7 +397,7 @@ body #hud:has(#hudRow) { background: none; }
   .ev-li:hover { background: var(--lz-hover); }
   .ev-li[aria-current=true] .ev-path, .ev-li[aria-current=true] .ev-path * { color: var(--txt2) !important; }
   .ev-li[aria-current=true] { background: var(--lz-edge), var(--lz-sel); box-shadow: none; }
-  .ev-li:focus-visible, :is(.ev-ft, .ev-opt, .ev-file .row):focus-visible { outline: 1px solid var(--amber); outline-offset: -1px; box-shadow: none; }
+  .ev-li:focus-visible, :is(.ev-ft, .ev-opt, .ev-file .row):focus-visible { outline: 1px solid var(--lz-on); outline-offset: -1px; box-shadow: none; }
   .ev-li .nm { color: var(--txt); font-weight: 700; }
   .ev-li[aria-current=true] .nm { color: var(--amber); }
   .ev-li .where.none { color: var(--txt3); font-style: normal; }
@@ -429,16 +445,16 @@ body #hud:has(#hudRow) { background: none; }
   .ev-file .row .ev-path { color: var(--txt); font-weight: 700; }
   .ev-file .row .ev-path .dir { color: var(--sky); font-weight: 400; }
   .ev-file .row .cnt { color: var(--txt2); font-weight: 400; }
-  .ev-file .row .cnt:hover { background: none; color: var(--amber); }
+  .ev-file .row .cnt:hover { background: none; color: var(--lz-on); }
   .ev-file .row .cnt svg.ic { width: 0.5rem; height: 0.5rem; transition: none; }
   .ev-file.off .row .ev-path { color: var(--txt3); }
   .ev-names .chips { gap: 0.125rem 1rem; }
   .ev-nc, .ev-nc[aria-pressed=false] { padding: 0; border: 0; background: none; font-weight: 400; letter-spacing: 0; transition: none; }
   .ev-nc { color: var(--violet); }
   .ev-nc[aria-pressed=false] { color: var(--txt3); }
-  .ev-nc::before { content: "[x]"; color: var(--accent); }
-  .ev-nc[aria-pressed=false]::before { content: "[ ]"; color: var(--txt3); white-space: pre; }
-  .ev-nc:is(:hover, [aria-pressed=false]:hover) { background: none; color: var(--amber); }
+  .ev-nc::before { content: var(--lz-yes); color: var(--accent); }
+  .ev-nc[aria-pressed=false]::before { content: var(--lz-off); color: var(--txt3); white-space: pre; }
+  .ev-nc:is(:hover, [aria-pressed=false]:hover) { background: none; color: var(--lz-on); }
   .ev-prog { height: 0.5rem; background: none; box-shadow: none; }
   .ev-prog i { background: var(--accent); box-shadow: none; }
   .ev-prog i::after { inset: 0 auto 0 100%; width: 100vw; background: var(--accent); opacity: 0.6; mask: var(--lz-dots); animation: none; }
@@ -461,7 +477,7 @@ body #hud:has(#hudRow) { background: none; }
   .ev-val .mask { color: var(--txt3); letter-spacing: 0; }
   .ev-val .arr { color: var(--txt3); }
   .ev-val .eye { color: var(--txt2); }
-  .ev-val .eye:hover { background: none; color: var(--amber); }
+  .ev-val .eye:hover { background: none; color: var(--lz-on); }
   .ev-val .eye[disabled] { color: var(--dim2); }
   .ev-ev.restored { animation: lz-warm 1.2s step-end; }
   @keyframes lz-warm { from { background: var(--lz-sel); } }
@@ -507,7 +523,7 @@ body #hud:has(#hudRow) { background: none; }
   .ev-strip .dirty { width: auto; height: auto; background: none; }
   .ev-strip .dirty::before { content: "*"; color: var(--orange); }
   .ev-share { background: var(--lz-brk); box-shadow: none; color: var(--accent); font-weight: 700; transition: none; }
-  .ev-share:hover { background: var(--lz-brk), var(--lz-hover); box-shadow: none; color: var(--amber); }
+  .ev-share:hover { background: var(--lz-brk), var(--lz-hover); box-shadow: none; color: var(--lz-on); }
   .ev-share:active { transform: none; }
   .ev-share.new { background: var(--lz-brk); box-shadow: none; color: var(--accent); }
   .ev-share.new svg.ic { width: 0.75rem; height: 0.75rem; }
@@ -520,11 +536,11 @@ body #hud:has(#hudRow) { background: none; }
   .ev-band .ico { background: none; }
   .ev-band.danger .ico { background: none; color: var(--red); }
   .ev-peekval { padding: 0.125rem 0.5rem; background: var(--lz-brk); color: var(--txt3); letter-spacing: 0; }
-  .ev-peekval:hover { background: var(--lz-brk), var(--lz-hover); color: var(--amber); }
+  .ev-peekval:hover { background: var(--lz-brk), var(--lz-hover); color: var(--lz-on); }
   .ev-pair { gap: 0.5rem; padding: 0; background: none; box-shadow: none; }
   .ev-pair button { background: var(--lz-brk); color: var(--txt2); }
   .ev-pair button.pri { background: var(--lz-brk); color: var(--accent); }
-  .ev-pair button:is(:hover, .pri:hover) { background: var(--lz-brk), var(--lz-hover); color: var(--amber); }
+  .ev-pair button:is(:hover, .pri:hover) { background: var(--lz-brk), var(--lz-hover); color: var(--lz-on); }
   .ev-undo svg.ring rect { stroke: var(--accent); stroke-width: 1; rx: 0; }
   #env-stat { background: linear-gradient(var(--line-soft) 0 0) 0 0 / 100% 1px no-repeat; box-shadow: none; color: var(--txt3); }
   #env-stat .acc { color: var(--accent); }
@@ -550,7 +566,7 @@ body #hud:has(#hudRow) { background: none; }
   .env-file small.ago { width: 6.5rem; }
   .env-file:hover { background: var(--lz-hover); }
   .env-file.sel { background: var(--lz-edge), var(--lz-sel); }
-  .env-file.sel b { color: var(--amber); }
+  .env-file.sel b { color: var(--lz-on); }
   .env-file.tpl b { color: var(--txt3); }
   .env-badge { padding: 0; border: 0; color: var(--violet); font-size: 0.6875rem; }
   .env-file.sel .env-badge { color: var(--txt2); }
@@ -568,14 +584,14 @@ body #hud:has(#hudRow) { background: none; }
   #reader .rd-word.flat, #reader .rd-word.flat .f, #reader .rd-dots.flat { color: var(--accent); }
   #reader :is(.rd-ctx, .rd-flowword) { opacity: 1; color: var(--txt3); }
   #reader .rd-flowword { letter-spacing: 0; }
-  #reader :is(.rd-ctx, .rd-flowword):hover { color: var(--amber); }
+  #reader :is(.rd-ctx, .rd-flowword):hover { color: var(--lz-on); }
   #reader .rd-topin { font-size: 12px; font-weight: 400; }
   #reader .rd-topin .val { color: var(--amber); }
   #reader .rd-topin .rem { color: var(--txt3); font-style: normal; }
   #reader .rd-topin .writing { color: var(--accent); }
   #reader .rd-ib { color: var(--txt2); }
-  #reader .rd-ib:hover { color: var(--amber); }
-  #reader .rd-ib:focus-visible { outline: 1px solid var(--amber); }
+  #reader .rd-ib:hover { color: var(--lz-on); }
+  #reader .rd-ib:focus-visible { outline: 1px solid var(--lz-on); }
   #reader .rd-ib.x svg { width: 16px; height: 16px; }
   #reader .rd-ib.big svg { width: 16px; height: 16px; }
   /* ████▒▒▒▒ with no knob, as the Mac's */
@@ -587,9 +603,9 @@ body #hud:has(#hudRow) { background: none; }
 
 /* ---------- what a drag shows over a window ---------- */
 #chip { border: 1px solid var(--accent); background: var(--bg); color: var(--accent); }
-#box.zone { border: 1px solid var(--amber); background: repeating-conic-gradient(rgba(247, 169, 59, 0.28) 0 25%, transparent 0 50%) 0 0 / 4px 4px; }
+#box.zone { border: 1px solid var(--amber); background: repeating-conic-gradient(rgba(var(--amber-rgb), 0.28) 0 25%, transparent 0 50%) 0 0 / 4px 4px; }
 #box.zone.marker { background: var(--amber); }
-#box.outline { border: 3px double var(--amber); background: none; }
+#box.outline { border: var(--lz-dbl) var(--amber); background: none; }
 
 /* ---------- the icons, each in one 8x8 character (drawn in mac/scripts/lunizz/glyphs.txt) ---------- */
 svg:has(> path[d^="M3 11.5V3a1"], > path[d^="M8 1.8l1.9 3.9"], > path[d^="M5.8 1.8h4.4l-.7"], > path[d^="M3.5 10l4.5-4.5"], > path[d^="M1.8 6.6 5 3.4"], > path[d^="M3.5 6l4.5 4.5"], > path[d^="M1.8 3.4 5 6.6"], > use[href="#i-chev-d"], > path[d^="M4 4l8 8"], > path[d^="M4.5 4.5l7 7"], > path[d^="M3.5 3.5l9 9"], > use[href="#i-xmark"], > path[d^="M8 1.6l5.5"], > path[d^="M8 1.8v6"], > path[d^="M4.5 4.6v6.8"], > path[d^="M4 5v6M12"], > path[d^="M4 5v6M4.6"], > path[d^="M2.8 4.4h10.4"], > path[d^="M9 2.5h4.5V7"], > path[d^="M3.5 8.5l3 3"], > path[d^="m3.5 8.5 3 3"], > use[href="#i-check"], > path[d^="M2.5 11.5a5.5"], > path[d^="M8 4.8V8l2.2"], > path[d^="M8 4.5V8l2.2"], > use[href="#i-clock"], > path[d^="M10 3 5 8l5 5"], > use[href="#i-chev-l"], > path[d^="M3 4h10M3"], > path[d^="M13 8a5 5"], > use[href="#i-sync"], > path[d^="M2 2l12 12M2.5 6a8"], > use[href="#i-wifi-off"], > path[d^="M2 2l12 12M6.5 4.4"], > use[href="#i-eye-off"], > path[d^="M1.5 13c0-2.5"], > use[href="#i-person-plus"], > path[d^="M8 2 1.5 13.5h13z"], > use[href="#i-warn"], > path[d^="M8 1.8 14 5v6"], > use[href="#i-shield"], > use[href="#i-danger"], > path[d^="M5.5 7V5a2.5"], > use[href="#i-lock"], > path[d^="M6.5 9.5a2.5"], > path[d^="M2 4.5a1 1"], > use[href="#i-folder"], > path[d^="M4 2h5l3 3v9H4z"], > use[href="#i-doc"], > path[d^="M2.5 3.5h11v9h-11z"], > use[href="#i-terminal"], > path[d^="m10.5 10.5 3 3"], > use[href="#i-search"], > path[d^="M8 5v3.5M8 10.8"], > path[d^="M3.5 6.5h6a3"], > use[href="#i-undo"], > path[d^="M7 4.5v15l12.5"], > rect.solid, > path[d^="M11.5 6 5.5 12"], > path[d^="M12.5 6l6 6"], > path[d^="M5 12a7 7 0 1 0"], > use[href="#i-bot"], > use[href="#i-doc-plus"], > use[href="#i-key"], > use[href="#i-envshare"], > use[href="#i-link-off"], > use[href="#i-ellipsis"], > use[href="#i-crown"], > use[href="#i-person"], > use[href="#i-person-minus"], > use[href="#i-person-x"], > use[href="#i-plus"], > use[href="#i-info"], > use[href="#i-stop"], > use[href="#i-door"], > use[href="#i-hourglass"], > use[href="#i-mail"], > use[href="#i-eye"]) { background: currentColor; mask: var(--g) center / contain no-repeat; }

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { printLines } from './ascii.js';
+import { printCard, printLines } from './ascii.js';
 import { TAU } from './util.js';
 
 // The session hexagon of the dashboard (same look as the old 2D map), drawn into canvas
@@ -33,7 +33,7 @@ export class SessionIcon {
     this.key = '';
   }
   // R: shared helpers from app.js; s: session; hue: session colour (css string)
-  // ascii: { back } on a map drawn in characters: a box of them instead of the hexagon (ascii.js)
+  // ascii: { back, dots } on a map drawn in characters: a box of them instead of the hexagon; in dots: a card (ascii.js)
   draw(R, s, hue, ascii) {
     const st = R.STATUS[s.status] || R.STATUS.busy;
     const pct = s.ctxMax ? Math.min(1, s.ctx / s.ctxMax) : 0;
@@ -41,11 +41,16 @@ export class SessionIcon {
     const label = s.status === 'waiting' ? '! ' + st.label : st.label;
     // 1% rounding on the context ring: the arc's end angle moves by at most ~3.6°, invisible on a 164 px hexagon, and
     // the 256² CanvasTexture no longer uploads on every thousand-token tick.
-    const key = [name, label, st.color, pct.toFixed(2), hue, ascii?.back].join('|');
+    const key = [name, label, st.color, pct.toFixed(2), hue, ascii?.back, ascii?.dots].join('|');
     if (key === this.key) return;
     this.key = key;
     const x = this.x, c = ICON.size / 2, r = ICON.hex;
     x.clearRect(0, 0, ICON.size, ICON.size);
+    if (ascii?.dots) {
+      printCard(x, ICON.size, { name, label, color: st.color, bar: pct, barColor: R.ctxColor(pct), dim: R.hexA(hue, 0.28) }, ascii.back);
+      this.texture.needsUpdate = true;
+      return;
+    }
     if (ascii) {
       const wide = 11, pad = (t) => [...t].slice(0, wide).join('').padEnd(wide), full = Math.round(pct * wide);
       const side = ['│', st.color];
@@ -122,6 +127,17 @@ export function droneTextures(ascii) {
     const box = (mark, color) => {
       const c = document.createElement('canvas');
       c.width = c.height = 128;
+      if (ascii.dots) {
+        const x = c.getContext('2d');
+        x.fillStyle = color;
+        x.fillRect(40, 40, 48, 48);
+        x.fillStyle = '#110d18';
+        x.font = '700 40px Menlo, "DejaVu Sans Mono", "Cascadia Mono", Consolas, monospace';
+        x.textAlign = 'center';
+        x.textBaseline = 'middle';
+        x.fillText(mark, 64, mark === '*' ? 72 : 66);
+        return texture(c);
+      }
       printLines(c.getContext('2d'), 128, [[['┌─┐', color]], [['│', color], [mark, color], ['│', color]], [['└─┘', color]]], 30, ascii.back);
       return texture(c);
     };

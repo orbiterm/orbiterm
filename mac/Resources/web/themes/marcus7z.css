@@ -1,0 +1,252 @@
+/* Marcus7z (themes.json): a game's screen in blocks. Near-black violet; magenta and teal, the two ends of its player's
+   sky, for what's on and what's running, lavender lines, skin for money. Titles inside their panels behind a small
+   square, states as filled tags with dark letters, cards outlined and tinted in their state's colour, solid bars, big
+   numbers in blocks (fonts/Marcus7z.woff2), the map a halftone of small squares (--map: dots, orbit/ascii.js), and the
+   player itself on a card (player.js, marcus7z.png; made by scripts/marcus7z/build.py).
+   Built on LuNiZz's sheet: lunizz.css comes first and gives the square corners, the one face and the 8x8 icons; this
+   file only says what is different. Loaded only while Marcus7z is on (sheet.js). */
+@font-face { font-family: "Marcus7z Numbers"; src: url("fonts/Marcus7z.woff2") format("woff2"); font-display: block; }
+
+:root, body, .sl-root, #app, #git, #profile-view, #cloudui, #arcmodal {
+  /* a button: a thin box in its own colour */
+  --lz-brk:
+    linear-gradient(color-mix(in srgb, currentColor 46%, transparent) 0 0) 0 0 / 1px 100% no-repeat, linear-gradient(color-mix(in srgb, currentColor 46%, transparent) 0 0) 100% 0 / 1px 100% no-repeat,
+    linear-gradient(color-mix(in srgb, currentColor 46%, transparent) 0 0) 0 0 / 100% 1px no-repeat, linear-gradient(color-mix(in srgb, currentColor 46%, transparent) 0 0) 0 100% / 100% 1px no-repeat;
+  /* a field: the same box, in the frames' colour */
+  --lz-field:
+    linear-gradient(var(--line) 0 0) 0 0 / 1px 100% no-repeat, linear-gradient(var(--line) 0 0) 100% 0 / 1px 100% no-repeat,
+    linear-gradient(var(--line) 0 0) 0 0 / 100% 1px no-repeat, linear-gradient(var(--line) 0 0) 0 100% / 100% 1px no-repeat;
+  --lz-field-on:
+    linear-gradient(var(--lz-on) 0 0) 0 0 / 1px 100% no-repeat, linear-gradient(var(--lz-on) 0 0) 100% 0 / 1px 100% no-repeat,
+    linear-gradient(var(--lz-on) 0 0) 0 0 / 100% 1px no-repeat, linear-gradient(var(--lz-on) 0 0) 0 100% / 100% 1px no-repeat;
+  --lz-sel: #361a31;
+  --lz-hover: rgba(255, 79, 174, 0.1);
+  --lz-dash: linear-gradient(var(--line-soft) 0 0);
+  --lz-tree: #463b61;
+  --lz-on: #ff4fae;
+  --lz-sel-ink: #fff;
+  --lz-mark: #7a2257;
+  --lz-rule-rgb: 155, 134, 208;
+  --lz-light: linear-gradient(transparent 0 0);
+  --lz-light-a: linear-gradient(transparent 0 0);
+  --lz-dashlen: 18px;
+  --lz-off: "\25a1";
+  --lz-yes: "\25a0";
+  --lz-sec: "\25aa";
+  --lz-sec-ink: var(--violet);
+  --lz-ends: linear-gradient(var(--line) 0 0) 0 0 / 100% 1px no-repeat;
+  --lz-float: 1px solid var(--rule);
+  --m7-num: "Marcus7z Numbers", var(--font);
+}
+
+/* ---------- panels: a thin box, the title inside it behind a small square ---------- */
+.panel, #top, #ticker, #mapwrap { background: rgb(var(--panel-rgb)); }
+.panel::before { inset: -1px; background: none; border: 1px solid var(--line); }
+.panel::after { display: none; }
+.panel > header { height: 26px; padding: 3px 12px 0 10px; gap: 8px; }
+.panel > header::before { flex: 0 0 6px; height: 6px; margin: 0; background: var(--t, var(--violet)); }
+.panel > header::after { height: 0; }
+.panel > header .tag, #app #chats > header .tag, .maptag span { color: var(--hi); letter-spacing: 0.1em; text-shadow: none; }
+#bottom .panel > header .tag { letter-spacing: 0.02em; }
+.panel > header .meta { color: var(--dim); }
+#p-research, #p-spend { --t: var(--cyan); }
+#p-notes { --t: var(--green); }
+#p-files { --t: var(--amber); }
+#p-log { --t: var(--violet); }
+#p-workers { --t: var(--accent); }
+#p-call { --t: var(--magenta); }
+#p-call.hot { --t: var(--warn); --line: color-mix(in srgb, var(--warn) 60%, transparent); }
+.maptag { display: flex; align-items: center; }
+.maptag::before { content: ""; flex: none; width: 6px; height: 6px; margin-right: 8px; background: var(--magenta); }
+
+/* ---------- bars: solid, the rest of them the same colour far down ---------- */
+.bar > i::after, .lim-b > i::after, .rm-meter > i::after, .pf-bar > i::after, .ps-nbar > i::after, .bdg-bar > i::after, .mas-bar > i::after,
+.nf-bar-xp > i::after, .up-bar > i::after, #top .id-xp > i::after, .tp-prog > i > i::after, .tk-t > i > i::after, .tk-m > i > i::after, .bd-goal > i::after {
+  opacity: 0.2; -webkit-mask: none; mask: none;
+}
+.bar, .limits .lim-b, .fh .bars { height: 7px; }
+.fh .bars, .mixbar, .wk .prog { background: rgba(var(--lz-rule-rgb), 0.16) !important; }
+/* the little charts, in dots */
+.card svg.spark {
+  --d: linear-gradient(90deg, #000 0 2px, transparent 0) 0 0 / 3px 100%, linear-gradient(#000 0 2px, transparent 0) 0 100% / 100% 3px;
+  -webkit-mask: var(--d); mask: var(--d); -webkit-mask-composite: source-in; mask-composite: intersect;
+}
+
+/* ---------- states: a filled tag, dark letters ---------- */
+.pill, .pill.busy, .pill.idle, .pill.waiting, .pill.ended { padding: 1px 6px; background: var(--c) !important; color: var(--ink); letter-spacing: 0.02em; }
+#app .sl-st[class], #app .sl-row.is-front .sl-st[class] { padding: 0 5px; background: var(--sc, transparent); color: var(--ink); line-height: 1.5; }
+#app .sl-st.s-busy { --sc: var(--accent); }
+#app .sl-st.s-idle { --sc: var(--cyan); }
+#app .sl-st.s-waiting { --sc: var(--warn); }
+.yc .b { padding: 0 5px; color: var(--ink) !important; }
+.yc.waiting .b { background: var(--warn) !important; }
+.yc.idle .b { background: var(--cyan) !important; }
+
+/* ---------- cards: the state's colour round them and, faintly, in them ---------- */
+.card { border-color: color-mix(in srgb, var(--c) 55%, transparent); background: color-mix(in srgb, var(--c) 9%, transparent); }
+.card::before { display: none; }
+.card:hover { border-color: var(--c); }
+.card .cost { color: var(--amber); }
+.ln.prompt { background: rgba(255, 79, 174, 0.14); }
+
+/* ---------- numbers in blocks ---------- */
+.spend-big { color: #d9fff6; font: 400 30px/1.1 var(--m7-num); }
+.kpi b { font: 400 15px/18px var(--m7-num); }
+.bd-big b { font: 400 2.5rem/1.1 var(--m7-num); }
+.bd-big.you b { color: #d9fff6; font-size: 1.875rem; }
+.bd-champ .bd-cscore { font-family: var(--m7-num); font-weight: 400; letter-spacing: 0; }
+.bd-champ.p1 .bd-cscore { font-size: 1.875rem; }
+.pv-score { font: 400 30px/1 var(--m7-num); }
+.orb-pop .orb-bal b { font: 400 1.875rem/1 var(--m7-num); }
+#top .orb-chip .orb-n { font: 400 15px/18px var(--m7-num); }
+.clock { font: 400 15px/18px var(--m7-num); letter-spacing: 0; color: var(--accent); }
+
+/* ---------- the top bar and the strip on the left ---------- */
+#top .orb-chip::before { color: var(--magenta); }
+#activity { background: rgb(var(--panel-rgb)); border: 1px solid var(--line); }
+#activity .vs-ab.on { background: var(--lz-on); }
+#activity .vs-ab.on::before { display: none; }
+#activity .vs-ab.on .vs-ci, #activity .vs-ab.on .np-icon { color: var(--ink); }
+
+/* ---------- what is on: filled ---------- */
+:is(.bd-seg button[aria-checked="true"], .bd-wk[data-on="true"], .bd-all[aria-pressed="true"], .bd-ai[aria-checked="true"], .bld-segb[aria-checked="true"], .nf-seg button[aria-checked="true"],
+.md-sw[aria-checked="true"], .wt-seg button[aria-checked="true"], .fc-tab.on, .shc-seg button[aria-checked="true"], .pk-seg button.on, .nai-seg button[aria-pressed="true"],
+.lb-seg button.on, .ksw-seg button.on, .fr-seg button.on, .th-mischief button.on, .np-sc[aria-pressed="true"], .nai-chip[aria-expanded="true"], .cm-pg.cur) {
+  background: var(--lz-on) !important; color: var(--ink) !important;
+}
+:is(.bd-wk[data-on="true"], .bd-all[aria-pressed="true"], .fc-tab.on, .wt-seg button[aria-checked="true"], .md-sw[aria-checked="true"], .nai-chip[aria-expanded="true"], .pk-seg button.on) * { border-color: currentColor; color: inherit !important; text-shadow: none; }
+.fc-tab.on .fc-av, .fc-tab.on img { border-color: transparent; }
+
+/* ---------- on the map ---------- */
+.pwr-sw::before { font-size: 1.25em; }
+.on > .pwr-sw::before { color: var(--lz-on); }
+#minimap { background: rgb(var(--panel-rgb)); border-color: var(--line); }
+
+/* ---------- the player ---------- */
+.m7-card {
+  position: relative; flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 14px; width: 100%; margin: 0 0 8px; padding: 9px 12px 9px 9px;
+  overflow: hidden; border: 1px solid color-mix(in srgb, var(--lz-on) 60%, transparent); background: color-mix(in srgb, var(--lz-on) 7%, rgb(var(--panel-rgb))); color: var(--txt);
+  font: 12px/1.35 var(--font); text-align: left; cursor: pointer; container: m7 / inline-size;
+}
+.m7-card:hover { border-color: var(--lz-on); background: color-mix(in srgb, var(--lz-on) 12%, rgb(var(--panel-rgb))); }
+.m7-card:focus-visible { outline: 1px solid var(--lz-on); outline-offset: 1px; }
+.m7-pic { flex: none; }
+.m7-pic img { display: block; width: 112px; height: 112px; outline: 1px solid #fff; outline-offset: -1px; image-rendering: pixelated; }
+.m7-in { display: grid; gap: 5px; min-width: 0; }
+.m7-h { display: flex; align-items: center; gap: 8px; }
+.m7-h::before { content: ""; flex: none; width: 6px; height: 6px; background: var(--lz-on); }
+.m7-h b { color: var(--hi); letter-spacing: 0.32em; }
+.m7-h em { margin-left: auto; padding: 0 5px; overflow: hidden; background: var(--accent); color: var(--ink); font-style: normal; font-weight: 700; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }
+.m7-n { display: flex; align-items: flex-end; gap: 8px; min-width: 0; }
+.m7-n b { overflow: hidden; color: var(--lz-on); font-size: 15px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.m7-lv { flex: none; margin-left: auto; color: #d9fff6; font: 400 20px/20px var(--m7-num); }
+.m7-lv small { color: var(--dim); font: 400 11px/1 var(--font); }
+/* checkpoints: squares for what's reached, a line to where you are, the next one in skin, the rest to come */
+.m7-cp { position: relative; display: flex; justify-content: space-between; height: 24px; margin: 3px 6px 0; }
+.m7-cp::before, .m7-cp::after { content: ""; position: absolute; top: 4px; left: 0; height: 1px; }
+.m7-cp::before { right: 0; background: var(--line); }
+.m7-cp::after { width: var(--at); background: var(--accent); }
+.m7-cp i { position: relative; z-index: 1; width: 0; font-style: normal; }
+.m7-cp i::before { content: ""; position: absolute; top: 1px; left: -4px; width: 5px; height: 5px; border: 1px solid var(--dim2); background: rgb(var(--panel-rgb)); }
+.m7-cp i.ok::before { top: 0; width: 9px; height: 9px; border: 0; background: var(--accent); }
+.m7-cp i.next::before { border-color: var(--amber); }
+.m7-cp i em { position: absolute; top: 11px; left: 0; color: var(--dim2); font-size: 10px; font-style: normal; transform: translateX(-50%); }
+.m7-cp i.ok em { color: var(--accent); }
+.m7-cp i.next em { color: var(--amber); font-weight: 700; }
+.m7-cp u { position: absolute; z-index: 2; top: 2px; left: var(--at); width: 5px; height: 5px; margin-left: -2px; background: #fff; }
+/* today's time drops out of the line, whole, where there's no room for both */
+.m7-f { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; height: 14px; overflow: hidden; line-height: 14px; color: var(--dim); font-size: 11px; white-space: nowrap; }
+.m7-f b { color: var(--txt); font-weight: 700; }
+@media (max-width: 1360px), (max-height: 860px) {
+  .m7-card { gap: 11px; padding: 7px 10px 7px 7px; }
+  .m7-pic img { width: 84px; height: 84px; }
+  .m7-in { gap: 2px; }
+  .m7-h b { letter-spacing: 0.16em; }
+}
+@media (max-height: 700px) { .m7-card { display: none; } }
+
+/* ---------- every other box: whole, its title inside it ---------- */
+:root, body, .sl-root, #app, #cloudui, #arcmodal { --lz-dbl: 1px solid; --lz-scrim: rgba(11, 8, 16, 0.72); }
+#git .vs-editor, #git .monaco-inputbox, #git .fe-md pre, .pk-filter, .wt-in, .wt-area, .wt-call, .wt-done, .wt-commits, .wt-rows, .cs-find-l, #profile-view .cv-me, #profile-view .pe {
+  --lz-field:
+    linear-gradient(var(--line) 0 0) 0 0 / 1px 100% no-repeat, linear-gradient(var(--line) 0 0) 100% 0 / 1px 100% no-repeat,
+    linear-gradient(var(--line) 0 0) 0 0 / 100% 1px no-repeat, linear-gradient(var(--line) 0 0) 0 100% / 100% 1px no-repeat;
+}
+#profile-view .cv-me, #profile-view .pe { --lz-dash: linear-gradient(var(--line-soft) 0 0); --lz-ends: linear-gradient(transparent 0 0); }
+/* the pieces of a top line that a title stood between */
+.bd-wc-h::before, .bd-wc-h::after, .bd-wc::after, .bld-col-h h3::before, .bld-col-h h3::after, #git .vs-title::before, #git .vs-title::after, #git .vs-tact::after, #git .vs-tabs::before, #git .vs-tabs::after,
+#git .vs-eda::after, .cs-group h3::after, .cu-hero > .cu-eyebrow::after, .dp-head::before, .npw-bar::before, .npw-bar::after, .mb-code-h::before, .mb-code-h::after, .ps-in > .ps-head::after, .gh-head::after,
+.pv-tok > h2::after, .pv-h2h > h2::after, .pv-cm > h2::after, #profile-view .sc-bar::after, .pe-head::after, .wt-t::after,
+.pk-title::before, .pk-title::after, :is(#cloudui, #arcmodal) .pk-title::before, :is(#cloudui, #arcmodal) .pk-title::after { height: 0; border: 0; background: none; }
+
+/* source control */
+#git .vs-card { background: rgb(var(--panel-rgb)); }
+#git .vs-card::before, #git .vs-edcard::before, #git .vs-edcard:not(:has(.vs-tabs))::before { inset: 0; border: 1px solid var(--line); background: none; }
+#git .vs-title { height: 32px; padding-top: 4px; }
+#git .vs-title h2 { color: var(--hi); letter-spacing: 0.1em; }
+#git .vs-title h2::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 9px; background: var(--magenta); vertical-align: 1px; }
+#git .vs-tabs { height: 32px; padding-top: 4px; box-shadow: inset 0 -1px var(--line-soft); }
+#git .vs-tab { letter-spacing: 0.04em; }
+#git .vs-tab.on { background: var(--lz-on); }
+#git .vs-tab.on .vs-tl, #git .vs-tab.on .vs-ta .vs-ci { color: var(--ink) !important; }
+
+/* windows over the app */
+.pk, :is(#cloudui, #arcmodal) .pk { padding: 0 1px 1px; background: rgb(var(--panel-rgb)); }
+.pk-border, :is(#cloudui, #arcmodal) .pk-border { inset: 0; border: 1px solid color-mix(in srgb, var(--lz-on) 60%, transparent); }
+.pk-title, :is(#cloudui, #arcmodal) .pk-title { height: 32px; margin: 0 0 8px; border-bottom: 1px solid var(--line-soft); }
+.pk-title b, :is(#cloudui, #arcmodal) .pk-title b { color: var(--hi); letter-spacing: 0.1em; }
+:is(#cloudui, #arcmodal) .pk-title > svg { color: var(--lz-on); }
+.wt-card, .wt-alone .wt-card { border-color: color-mix(in srgb, var(--lz-on) 60%, transparent); background: rgb(var(--panel-rgb)); }
+.wt-veil { inset: 32px 0 0; }
+.wt-t, .wt-lab { color: var(--hi); }
+
+/* memory, a runaway process */
+.cu-hero, .cu-hero:not(:has(> .cu-done)) { border-top-color: var(--line); background: rgb(var(--panel-rgb)); }
+.cu-hero > .cu-eyebrow { position: static; padding: 0; background: none; }
+#danger-panel .dp, #danger-panel .dp.left { background: color-mix(in srgb, var(--dp-k) 10%, rgb(var(--panel-rgb))); }
+
+/* notes in windows of their own */
+.np-win::before { inset: 0; border: 1px solid var(--line); background: none; }
+.npw-bar { height: 28px; padding-left: 10px; background: none; }
+.npw-bar .npw-name { color: var(--hi); }
+
+/* messages */
+.mb { background: rgb(var(--panel-rgb)); }
+.mb .mb-border, .mb.wait .mb-border, .mb.clash .mb-border, .mb.restart .mb-border, .mb.fire .mb-border, .mb.fire.f2 .mb-border, .mb.rare .mb-border, .mb.peek.fired .mb-border { inset: 0; border: 1px solid var(--fr); }
+.mb:not(.wait, .clash, .restart, .fired, .fc) { --fr: color-mix(in srgb, var(--k) 60%, transparent); }
+.mb.peek.env::before { inset: 0; }
+.mb-head { padding-top: 4px; }
+.mb-head > * { background: none; }
+.mb-tag, .mb:is(.online, .update, .note, .xp, .rare, .wait, .clash, .restart, .fire, .fire.f2) .mb-tag, .mb.peek:is(.fired, .nudge) .mb-tag { margin-right: 4px; padding: 0 6px; background: var(--k); color: var(--ink); }
+.mb-code::before { inset: 0; border-top: 1px solid var(--line-soft); }
+.mb-code-h { padding-left: 10px; }
+
+/* a profile: each box's title inside it */
+.pp-hero, .ps-box, .pv-gh, .pv-tok, .pv-h2h, .pv-lock, .pv-cm, #profile-view .me-inv { border: 1px solid var(--line); background: rgba(var(--lz-rule-rgb), 0.05); }
+.ps-hours .ps-in, .pv-gh, .pv-tok, .pv-h2h, .pv-cm, #profile-view .me-inv { padding-top: 8px; }
+.ps-hours .ps-in > .ps-head, .gh-head, .pv-tok > h2, .pv-h2h > h2, .pv-cm > h2, #profile-view .sc-bar { margin-top: 0; color: var(--hi); letter-spacing: 0.08em; }
+.ps-hours .ps-in > .ps-head::before, .gh-head::before, .pv-tok > h2::before, .pv-h2h > h2::before, .pv-cm > h2::before, #profile-view .sc-bar::before { content: ""; flex: none; width: 6px; height: 6px; background: var(--t); }
+.gh-head h2, #profile-view .sc-title { color: var(--hi); }
+.pv-cm > .cm-viewall { margin-top: 0; }
+#profile-view .pe::before { inset: 0; border: 1px solid var(--line); background: rgb(var(--panel-rgb)); }
+.pe-head h2 { color: var(--hi); }
+
+/* boards: a column's title inside it */
+#board-view .bd-wc, #board-view .bd-wc:has(.bd-share), #roadmap-view .bld-col { --fh: 0px; padding-top: 9px; border-top: 1px solid var(--fl, var(--line-soft)); }
+.bd-wc-h { margin-inline: 0; color: var(--hi); letter-spacing: 0.1em; }
+.bd-wc-h::before { flex: 0 0 6px; height: 6px; background: var(--violet); }
+.bd-wc-h small, .bd-wc-h .bd-share { margin-right: 0; }
+.bld-col-h h3 { margin: 0; color: var(--hi); }
+.bld-col-h h3::before { content: ""; flex: 0 0 6px; height: 6px; margin-right: 8px; background: var(--c); }
+
+/* the figures' ranges: the one shown filled, as the other tabs */
+#app .spend-tabs button.on { background: var(--lz-on); color: var(--ink); opacity: 1; }
+/* a window's close is a square with an x in it, a half-ticked box a half-filled one */
+.pk-title .lights > i.l-close, #cloudui .pk-title .lights > i.l-close { box-sizing: border-box; width: 16px; height: 16px; margin-top: 1px; padding: 0; background: var(--lz-brk); color: var(--red); line-height: 15px; text-align: center; }
+.pk-title .lights > i.l-close::before, #cloudui .pk-title .lights > i.l-close::before { content: "\00d7"; }
+.pk-title .lights > i.l-close:hover, #cloudui .pk-title .lights > i.l-close:hover { background: var(--lz-on); color: var(--ink); }
+.dp-x::before { content: "\00d7"; font-size: 14px; }
+.cu-cb:indeterminate::before, .cu-cb.mixed::before { content: "\25a3"; }
+#cloudui .st-more[open] > summary::before { content: "\25be"; }
+.wt-steps li.warn .dot::after, .cu-press i::before { content: "!" !important; }
+.wt-steps li.bad .dot::after, .cu-step.bad .dot::after { content: "\00d7" !important; }

@@ -140,11 +140,12 @@ struct Circle: InsettableShape {
     func sizeThatFits(_ proposal: ProposedViewSize) -> CGSize { SwiftUI.Circle().sizeThatFits(proposal) }
 }
 
-/// The line round a button: a rounded rectangle (a capsule without a radius); under LuNiZz the two brackets of [ text ].
+/// The line round a button: a rounded rectangle (a capsule without a radius); under LuNiZz the two brackets of [ text ],
+/// under Marcus7z a whole frame.
 struct ButtonFrame: InsettableShape {
     var cornerRadius: CGFloat?
     private var inset: CGFloat = 0
-    private let brackets = Lunizz.square
+    private let brackets = Lunizz.square, whole = Lunizz.whole
 
     init(_ cornerRadius: CGFloat? = nil) { self.cornerRadius = cornerRadius }
 
@@ -153,6 +154,7 @@ struct ButtonFrame: InsettableShape {
             return cornerRadius.map { RoundedRectangle(cornerRadius: $0).inset(by: inset).path(in: rect) } ?? Capsule().inset(by: inset).path(in: rect)
         }
         let r = rect.insetBy(dx: max(inset, 0.5), dy: max(inset, 0.5)), arm = min(4, r.width / 3)
+        if whole { return Path(r) }
         var p = Path()
         p.addLines([CGPoint(x: r.minX + arm, y: r.minY), CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.minX + arm, y: r.maxY)])
         p.addLines([CGPoint(x: r.maxX - arm, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.maxX - arm, y: r.maxY)])

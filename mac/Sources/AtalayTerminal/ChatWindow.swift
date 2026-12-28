@@ -224,7 +224,8 @@ private struct TitleRow: View {
                 if !narrow {
                     Text(Lunizz.on ? name.uppercased() : name)
                         .font(.mono(12, .bold))
-                        .foregroundColor(Theme.cAccent)
+                        .tracking(Lunizz.game ? 1.2 : 0)
+                        .foregroundColor(Lunizz.game ? Theme.cHi : Theme.cAccent)
                         .glow(color: Theme.cAccent.opacity(0.6), radius: 6)
                         .lineLimit(1)
                 }
@@ -271,13 +272,15 @@ private struct StatusPill: View {
         let timed = (status == "busy" || status == "idle" || status == "waiting") && since > 0
         let label = Theme.statusLabel(status) + (timed ? " " + clock(nowMsDate(now) - since) : "")
         let waiting = status == "waiting"
+        // Marcus7z: every state is a filled tag.
+        let filled = waiting || Lunizz.game
         Text(label)
             .font(.mono(10.5, .bold))
             .tracking(1.2)
             .padding(.horizontal, 8)
             .padding(.vertical, 2)
-            .foregroundColor(waiting ? Theme.cInk : color)
-            .background(waiting ? color : color.opacity(Lunizz.on ? 0 : 0.14))
+            .foregroundColor(filled ? Theme.cInk : color)
+            .background(filled ? color : color.opacity(Lunizz.on ? 0 : 0.14))
             .overlay(RoundedRectangle(cornerRadius: 3).stroke(color, lineWidth: Lunizz.on ? 0 : 1))
             .glow(color: color.opacity(0.6), radius: 8)
             .opacity(waiting && Int(now.timeIntervalSinceReferenceDate) % 2 == 0 ? 0.45 : 1)
@@ -518,12 +521,12 @@ private struct HUDButton: View {
             Group {
                 if let label { Text(label).font(.mono(10, .bold)).accessibilityLabel(badge ? L("chat.env.filesUnsaved", ["label": label]) : L("chat.env.files", ["label": label])) } else { Icon(symbol, 10, .bold) }
             }
-                .foregroundColor(Lunizz.on ? (active || hover ? Theme.cAmber : ThemeStore.shared.swiftUI("--txt2")) : active ? Theme.cInk : (hover ? Theme.cHi : Theme.cDim))
+                .foregroundColor(Lunizz.on ? (active && Lunizz.game ? Theme.cInk : active || hover ? Lunizz.cPick : ThemeStore.shared.swiftUI("--txt2")) : active ? Theme.cInk : (hover ? Theme.cHi : Theme.cDim))
                 .frame(width: label == nil ? 24 : 34, height: 20)
                 // The whole square takes the click, not only the symbol's own pixels (a plain button's default):
                 // the power symbol is a thin ring, and most clicks on it missed.
                 .contentShape(Rectangle())
-                .background(active && !Lunizz.on ? color : Color.clear)
+                .background { Rectangle().fill(!active ? .clear : Lunizz.game ? Lunizz.cPick : Lunizz.on ? .clear : color).padding(.vertical, Lunizz.game ? 1 : 0) }
                 .overlay { if Lunizz.on { ButtonFrame().stroke(color.opacity(hover || active ? 1 : 0.55), lineWidth: 1).padding(.vertical, 1) } else { Rectangle().stroke(color.opacity(hover || active ? 1 : 0.4), lineWidth: 1) } }
                 .glow(color: hover ? color.opacity(0.6) : .clear, radius: 6)
                 .overlay(alignment: .topTrailing) {
@@ -1138,7 +1141,9 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         warmTint.startPoint = CGPoint(x: 0, y: 1)
         warmTint.endPoint = CGPoint(x: 1, y: 0)
         container.layer?.cornerRadius = Lunizz.on ? 0 : 12
-        if Lunizz.on {
+        if Lunizz.game {
+            warmTint.colors = Array(repeating: NSColor.clear.cgColor, count: 3)
+        } else if Lunizz.on {
             // The dashboard's steel light, in the top right corner.
             warmTint.colors = [(0x3D5072, 0.9), (0x303C5B, 0.6), (0x232945, 0)].map { NSColor(hex: $0.0, alpha: $0.1).cgColor }
             warmTint.startPoint = CGPoint(x: 1, y: 1)
@@ -4056,7 +4061,7 @@ struct WorktreeNudgeBar: View {
                             .padding(.horizontal, 10)
                             .frame(height: 24)
                             .background(RoundedRectangle(cornerRadius: 6).fill(Theme.cAccent.opacity(hoverMove ? 0.14 : 0)))
-                            .overlay(ButtonFrame(6).stroke(hoverMove && Lunizz.on ? Theme.cAmber : Theme.cAccent, lineWidth: 1))
+                            .overlay(ButtonFrame(6).stroke(hoverMove && Lunizz.on ? Lunizz.cPick : Theme.cAccent, lineWidth: 1))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

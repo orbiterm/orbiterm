@@ -219,6 +219,8 @@
   "view.reset": "Görünümü sıfırla",
   "view.cine": "Sinematik kamera",
   "minimap": "Üstten görünüm · oraya gitmek için tıkla",
+  "player.tag": "OYUNCU",
+  "player.guest": "1. Oyuncu",
   "spend.head": "Claude Code, API liste fiyatlarıyla (api-eq): aynı token'ların API'de tutacağı tutar, abonelik faturası değil",
   "spend.tab.today": "bugün",
   "spend.tab.7d": "7g",

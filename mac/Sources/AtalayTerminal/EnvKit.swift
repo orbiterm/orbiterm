@@ -63,7 +63,7 @@ extension EnvMember {
 /// Font weights of the mock's numeric ones: 400 regular, 500 medium, 590-690 semibold, 700-770 bold, 780+ heavy.
 extension Font {
     static func env(_ size: CGFloat, _ weight: Font.Weight = .regular, mono: Bool = false) -> Font {
-        ThemeStore.shared.current.id == Lunizz.id ? .custom("Menlo", fixedSize: size).weight(weight) : .system(size: size, weight: weight, design: mono ? .monospaced : .default)
+        Lunizz.square ? .custom("Menlo", fixedSize: size).weight(weight) : .system(size: size, weight: weight, design: mono ? .monospaced : .default)
     }
 }
 
@@ -93,10 +93,19 @@ struct EnvPalette: Equatable {
     static func == (a: EnvPalette, b: EnvPalette) -> Bool { a.id == b.id }
 
     /// LuNiZz: the kit in characters. Lines instead of fills, [ buttons ], [x], one flat colour where the others have a gradient.
-    var tui: Bool { id == Lunizz.id }
-    /// LuNiZz's lines and its band under what is picked (web/themes/lunizz.css --line, --lz-sel).
-    private var rule: Color { Color(hex: 0xb0a8c8) }
-    var band: Color { Color(hex: 0x423c45) }
+    /// Marcus7z too, but `game`: what is on, picked or the main thing to press is filled.
+    var tui: Bool { Lunizz.has(id) }
+    var game: Bool { id == Lunizz.gameId }
+    /// The lines and the band under what is picked (web/themes/lunizz.css, marcus7z.css: --line, --lz-sel).
+    private var rule: Color { Color(hex: game ? 0x9b86d0 : 0xb0a8c8) }
+    var band: Color { Color(hex: game ? 0x361a31 : 0x423c45) }
+    /// What the pointer is on and what is picked (--lz-on), and the titles over a list with the mark before them.
+    var pick: Color { game ? ansi[5] : amber }
+    var head: Color { game ? ansi[13] : amber }
+    @ViewBuilder var sectionMark: some View {
+        if game { Rectangle().fill(pick).frame(width: EnvKit.rem(0.375), height: EnvKit.rem(0.375)) }
+        else { Rectangle().fill(hair2).frame(width: EnvKit.rem(1), height: 1) }
+    }
 
     // Made from the tokens, as `.ev` makes them.
     var side: Color { deep.opacity(0.42) }
@@ -107,8 +116,8 @@ struct EnvPalette: Equatable {
     var edge: Color { tui ? .clear : hi.opacity(0.07) }
     var glass: Color { tui ? .clear : glassTop.opacity(0.6) }
     var glassHi: Color { tui ? band : glassTop.opacity(0.9) }
-    var selRing: Color { tui ? amber.opacity(0.7) : accent.opacity(0.46) }
-    var win: LinearGradient { LinearGradient(colors: tui ? [bg, bg] : [winTop, winBot], startPoint: .top, endPoint: .bottom) }
+    var selRing: Color { tui ? pick.opacity(0.7) : accent.opacity(0.46) }
+    var win: LinearGradient { LinearGradient(colors: game ? [panel, panel] : tui ? [bg, bg] : [winTop, winBot], startPoint: .top, endPoint: .bottom) }
     var sel: LinearGradient { LinearGradient(colors: tui ? [band, band] : [accent.opacity(0.24), accent.opacity(0.11)], startPoint: .top, endPoint: .bottom) }
     /// The molten accent (155°): accent-pale → accent-soft → accent → toward ink.
     var molten: LinearGradient { tile(0) }
@@ -867,11 +876,11 @@ struct EnvRoleChip: View {
             Icon(role.icon, EnvKit.rem(0.625), .semibold)
             Text(role.title).font(.env(EnvKit.rem(0.6875), .semibold))
         }
-        .foregroundColor(fg)
+        .foregroundColor(p.game && role != .member ? p.ink : fg)
         .lineLimit(1)
-        .padding(.horizontal, p.tui ? 0 : EnvKit.rem(0.5625))
-        .frame(height: h)
-        .background(Capsule().fill(p.tui ? .clear : fill))
+        .padding(.horizontal, p.game && role != .member ? EnvKit.rem(0.3125) : p.tui ? 0 : EnvKit.rem(0.5625))
+        .frame(height: p.game ? EnvKit.rem(1.125) : h)
+        .background(Capsule().fill(p.game ? (role == .owner ? p.accent : role == .admin ? p.amber : role == .invited ? p.ansi[4] : .clear) : p.tui ? .clear : fill))
         .overlay(Capsule().strokeBorder(p.tui ? .clear : ring, style: StrokeStyle(lineWidth: 1, dash: role == .invited ? [3, 2.5] : [])))
         .fixedSize()
     }
@@ -904,8 +913,10 @@ struct EnvStatusPill: View {
             }
             Text(text).font(.env(EnvKit.rem(0.6875), .semibold))
         }
-        .foregroundColor(fg)
+        .foregroundColor(p.game && (kind == .ok || kind == .warn || kind == .bad) ? p.ink : fg)
         .lineLimit(1)
+        .padding(.horizontal, p.game && (kind == .ok || kind == .warn || kind == .bad) ? EnvKit.rem(0.3125) : 0)
+        .background(p.game && (kind == .ok || kind == .warn || kind == .bad) ? fg : .clear)
         .fixedSize()
     }
 }
@@ -1045,12 +1056,12 @@ struct EnvSectionHeader<Trailing: View>: View {
     var body: some View {
         let size = EnvKit.rem(0.6875)
         HStack(spacing: EnvKit.rem(0.5)) {
-            if hot {
+            if hot, !p.game {
                 Circle().fill(p.accent).frame(width: EnvKit.rem(0.375), height: EnvKit.rem(0.375)).glow(color: p.accent.opacity(0.9), radius: EnvKit.rem(0.25))
             }
             // First pick of the row's width: the rule and the trailing view take what is left (else a long title is cut).
-            if p.tui { Rectangle().fill(p.hair2).frame(width: EnvKit.rem(1), height: 1) }
-            Text(EnvKit.upper(title)).font(.env(size, .bold)).tracking(p.tui ? 0 : 0.1 * size).foregroundColor(p.tui ? p.amber : hot ? p.accentSoft : p.txt3).lineLimit(1)
+            if p.tui { p.sectionMark }
+            Text(EnvKit.upper(title)).font(.env(size, .bold)).tracking(p.tui && !p.game ? 0 : 0.1 * size).foregroundColor(p.tui ? p.head : hot ? p.accentSoft : p.txt3).lineLimit(1)
                 .layoutPriority(1)
             if let count {
                 Text("\(count)").font(.env(size, .medium)).tracking(0.02 * size).monospacedDigit().foregroundColor(p.dim)
@@ -1242,13 +1253,15 @@ private struct EnvButtonBody<Label: View>: View {
     /// [ text ], in the text's colour.
     private func brackets(_ lit: Bool) -> some View {
         let bare = kind == .ghost || kind == .ghostDestructive
-        return Rectangle().fill(active ? p.band : lit ? p.amber.opacity(0.09) : .clear)
-            .overlay(ButtonFrame().stroke(bare ? .clear : foreground(lit), lineWidth: 1))
+        let solid = p.game && kind == .primary
+        return Rectangle().fill(solid ? (lit ? p.accentSoft : p.accent) : active ? p.band : lit ? p.pick.opacity(0.1) : .clear)
+            .overlay(ButtonFrame().stroke(bare || solid ? .clear : foreground(lit).opacity(p.game ? 0.5 : 1), lineWidth: 1))
     }
 
     private func foreground(_ lit: Bool) -> Color {
         if p.tui {
-            if lit { return p.amber }
+            if p.game, kind == .primary { return p.ink }
+            if lit { return p.pick }
             switch kind {
             case .primary, .ghost: return p.accent
             case .secondary: return p.txt2
@@ -1913,8 +1926,8 @@ struct EnvSegmented<Value: Hashable>: View {
             withAnimation(reduce ? nil : EnvMotion.segment) { selection = item.value }
         } label: {
             HStack(spacing: EnvKit.rem(0.375)) {
-                Text(item.title).font(.env(size, .semibold)).foregroundColor(on ? (p.tui ? p.amber : p.hi) : p.txt2)
-                if let n = item.count { Text("\(n)").font(.env(size, .medium)).monospacedDigit().foregroundColor(on ? p.accentPale : p.txt3) }
+                Text(item.title).font(.env(size, .semibold)).foregroundColor(on ? (p.game ? p.ink : p.tui ? p.amber : p.hi) : p.txt2)
+                if let n = item.count { Text("\(n)").font(.env(size, .medium)).monospacedDigit().foregroundColor(on ? (p.game ? p.ink : p.accentPale) : p.txt3) }
                 if item.dot {
                     Circle().fill(p.accent).frame(width: EnvKit.rem(0.375), height: EnvKit.rem(0.375)).glow(color: p.accent.opacity(0.9), radius: EnvKit.rem(0.1875))
                 }
@@ -1925,7 +1938,7 @@ struct EnvSegmented<Value: Hashable>: View {
             .frame(height: EnvKit.rem(small ? 1.5 : 1.875))
             .background {
                 if on, p.tui {
-                    Rectangle().fill(p.band).matchedGeometryEffect(id: "thumb", in: ns)
+                    Rectangle().fill(p.game ? p.pick : p.band).matchedGeometryEffect(id: "thumb", in: ns)
                 } else if on {
                     Capsule().fill(LinearGradient(colors: [p.accent.opacity(0.48), p.accent.opacity(0.28)], startPoint: .top, endPoint: .bottom))
                         .overlay(Capsule().strokeBorder(p.accent.opacity(0.62), lineWidth: 1))
@@ -1954,7 +1967,7 @@ struct EnvCheckbox: View {
     var body: some View {
         let s = EnvKit.rem(1.125)
         let shape = RoundedRectangle(cornerRadius: round ? s / 2 : EnvKit.rem(0.3125), style: .continuous)
-        if p.tui {
+        if p.tui, !p.game {
             Text(on ? "[x]" : "[ ]").font(.env(EnvKit.rem(0.8125), .bold)).foregroundColor(on ? p.accent : p.txt3).fixedSize().frame(height: s).accessibilityHidden(true)
         } else { ZStack {
             shape.fill(on ? p.accent : p.deep.opacity(0.5))
@@ -1978,7 +1991,7 @@ struct EnvRadio: View {
 
     var body: some View {
         let s = EnvKit.rem(1.125)
-        if p.tui {
+        if p.tui, !p.game {
             Text(on ? "(*)" : "( )").font(.env(EnvKit.rem(0.8125), .bold)).foregroundColor(on ? p.accent : p.txt3).fixedSize().frame(height: s).accessibilityHidden(true)
         } else { ZStack {
             Circle().fill(on ? p.accent : .clear)
@@ -2024,7 +2037,9 @@ struct EnvSearchField: View {
         .frame(height: height)
         .background(shape.fill(p.tui ? .clear : p.deep.opacity(0.45)))
         .overlay {
-            if p.tui {
+            if p.game {
+                shape.strokeBorder(isFocused ? p.pick : p.hair2, lineWidth: 1)
+            } else if p.tui {
                 VStack { line(isFocused); Spacer(minLength: 0); line(isFocused) }.allowsHitTesting(false)
             } else {
                 shape.strokeBorder(isFocused ? p.accent.opacity(0.6) : p.hair2, lineWidth: 1)

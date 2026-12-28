@@ -19,7 +19,7 @@ import { makeRaid } from './raid.js';
 import { buildBlueBox, buildRoadster, buildStation, CAR_LENGTH, carStudio } from './models.js';
 import { buildBackdrop } from './space.js';
 import { glowTexture } from './textures.js';
-import { AsciiPass } from './ascii.js';
+import { AsciiPass, DotsPass } from './ascii.js';
 import { readTheme, rgba } from './theme.js';
 import { clamp, damp, easeInOut, easeOut, el, lerp, setText, TAU } from './util.js';
 
@@ -145,9 +145,13 @@ composer.addPass(new OutputPass());
 // A theme's map in characters (ascii.js). What has words on it (the core, the sessions, their subagents) would be lost in
 // them: under such a theme those are drawn in characters themselves (core.js, icons.js) and laid over the map afterwards,
 // from a layer of their own.
-const ascii = new AsciiPass();
-ascii.enabled = false;
-composer.addPass(ascii);
+// Marcus7z's (THEME.dots) is a halftone of small squares instead, everything else the same.
+const PASSES = [new AsciiPass(), new DotsPass()];
+let ascii = PASSES[0];
+for (const p of PASSES) {
+  p.enabled = false;
+  composer.addPass(p);
+}
 const WORDS = 1;
 const inWords = new Set([core.body]);
 function wordy(o) {
@@ -156,8 +160,10 @@ function wordy(o) {
   return o;
 }
 function paintAscii() {
-  const on = THEME.ascii, back = on ? { back: rgba(THEME.bg, 0.9) } : null;
+  const on = THEME.ascii, back = on ? { back: rgba(THEME.bg, 0.9), dots: THEME.dots } : null;
   if (on === ascii.enabled && !on) return;
+  ascii.enabled = false;
+  ascii = PASSES[THEME.dots ? 1 : 0];
   ascii.enabled = on;
   ascii.paint(THEME.bg);
   ICON_ART = back;
