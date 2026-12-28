@@ -382,12 +382,6 @@ impl Moments {
         }
     }
 
-    /// How far a friend's hit feel is, for their row: the flash, the cracks, the burn and the shake (ms since the blast).
-    pub fn hit_since(&self, id: &str) -> Option<u64> {
-        let f = self.attacks.flights.get(id)?;
-        f.t0.elapsed().as_millis().checked_sub(hit_ms::BOOM as u128).map(|m| m as u64).filter(|m| *m <= hit_ms::CRACK - hit_ms::BOOM)
-    }
-
     // ---------- firing ----------
 
     /// The fire button on a friend's row, their profile or their menu: the lock-on begins; a press during it cancels; a press while

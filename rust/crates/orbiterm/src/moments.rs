@@ -136,6 +136,12 @@ pub fn init(cx: &mut App) {
             attack: Some(Rc::new(attack::button)),
             attack_item: Some(Rc::new(attack::item)),
             fire_back: Some(Rc::new(attack::fire_back_row)),
+            locking: Some(orbiterm_ui_moments::locking),
+            strike: Some(Rc::new(|id, picture, cx| {
+                let hit = orbiterm_ui_moments::strike(id, picture, cx)?;
+                let fire = (hit.burn > 0.0).then(|| div().absolute().left(relative(0.06)).bottom_0().w(relative(0.7)).h_full().child(orbiterm_ui_profile::flame::tongues(1, 3.6, 1, hit.burn)));
+                Some(orbiterm_ui_messages::Strike { over: div().absolute().inset_0().children(fire).child(hit.over).into_any_element(), shake: hit.shake })
+            })),
             scale: Some(look::ui_scale),
         },
         cx,

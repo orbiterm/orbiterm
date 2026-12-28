@@ -35,10 +35,20 @@ pub struct Hooks {
     /// The rocket button on a friend's card, and its line in their menu.
     pub attack: Option<Rc<dyn Fn(&str, &mut App) -> AnyElement>>,
     pub attack_item: Option<Rc<dyn Fn(&str, &mut App) -> Option<orbiterm_ui::menu::Item>>>,
+    /// Your rocket at this friend: whether it locks on now (their buttons stay in sight then), and what it does to their card, whose
+    /// picture is at (left, top, side).
+    pub locking: Option<fn(&str, &App) -> bool>,
+    pub strike: Option<Rc<dyn Fn(&str, (f32, f32, f32), &mut App) -> Option<Strike>>>,
     /// Under the newest rocket somebody fired at you: how long your shield holds, and "Fire back". None once it is over.
     pub fire_back: Option<Rc<dyn Fn(&str, &mut App) -> Option<AnyElement>>>,
     /// How much bigger the user made the app's text, for the windows opened here.
     pub scale: Option<fn() -> f32>,
+}
+
+/// Drawn over a friend's card, and how far the card is off its place while it is hit.
+pub struct Strike {
+    pub over: AnyElement,
+    pub shake: (f32, f32),
 }
 
 #[derive(Clone, Default)]

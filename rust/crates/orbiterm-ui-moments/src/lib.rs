@@ -21,12 +21,14 @@ pub mod model;
 pub mod reveal;
 pub mod screen;
 pub mod show;
+pub mod strike;
 pub mod world;
 
 pub use alarm::Alarm;
 pub use corner::Corner;
 pub use model::{Card, Moments, init};
 pub use screen::Screen;
+pub use strike::{Strike, locking, strike};
 pub use world::{Friend, Person, World};
 
 use gpui::prelude::*;

@@ -721,6 +721,7 @@ impl FriendsPage {
                 .tooltip(ui::tip(t(label)))
                 .child(ui::icon(svg, 15.0 / ui::TEXT, c("txt")))
         };
+        let strike = hooks.strike.as_ref().and_then(|s| s(&f.id, (12.0, 12.0, 44.0), cx));
         let (a, b, m, p) = (f.id.clone(), f.id.clone(), f.id.clone(), f.id.clone());
         let fire = (f.fire > 0).then_some(if f.fire >= 2 { 0x82beff } else { 0xff8008 });
         let tile = div()
@@ -820,8 +821,7 @@ impl FriendsPage {
                     .bottom(u(8.0))
                     .flex()
                     .gap(u(5.0))
-                    .invisible()
-                    .group_hover("tile", |s| s.visible())
+                    .when(!hooks.locking.is_some_and(|on| on(&f.id, cx)), |d| d.invisible().group_hover("tile", |s| s.visible()))
                     // A click between them is not one on the card.
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .children(hooks.attack.as_ref().map(|h| h(&f.id, cx)))
@@ -834,6 +834,7 @@ impl FriendsPage {
                         this.chat(&b, cx);
                     }))),
             )
+            .when_some(strike, |d, s| d.left(u(s.shake.0)).top(u(s.shake.1)).child(div().absolute().inset_0().rounded(u(10.0)).overflow_hidden().child(s.over)))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| if ev.click_count() >= 2 { this.chat(&p, cx) } else { this.profile(&p, cx) }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.open_menu(&m, ev.position, window, cx)));
         self.placed(Card::Friend(f.id.clone()), tile, window)
