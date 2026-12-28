@@ -35,14 +35,38 @@ enum SpeedReaderText {
         var i = 0
         while i < lines.count {
             let line = lines[i].trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("```") || line.hasPrefix("~~~") {
-                let fence = String(line.prefix(3))
-                var n = 0
+            if let (mark, length, tag) = fence(line) {
                 i += 1
-                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(fence) { n += 1; i += 1 }
+                let first = i
+                // The same mark alone on its line, at least as long, closes it: a longer fence can hold shorter ones.
+                while i < lines.count {
+                    let l = lines[i].trimmingCharacters(in: .whitespaces)
+                    if l.count >= length, l.allSatisfy({ $0 == mark }) { break }
+                    i += 1
+                }
+                let block = lines[first..<i]
                 i += 1
                 paragraphEnd()
-                out.append(RToken(text: L("chat.reader.code", ["count": n]), style: .card, paraEnd: true))
+                if isWriting(tag, block) {
+                    out += parse(block.joined(separator: "\n"))
+                    paragraphEnd()
+                } else {
+                    out.append(RToken(text: L("chat.reader.code", ["count": block.count]), style: .card, paraEnd: true))
+                }
+                continue
+            }
+            // A quote (a draft is often one) is read as its own text: its lists, headings and tables too.
+            if line.hasPrefix(">") {
+                var quote: [String] = []
+                while i < lines.count {
+                    let l = lines[i].trimmingCharacters(in: .whitespaces)
+                    guard l.hasPrefix(">") else { break }
+                    quote.append(l.replacingOccurrences(of: #"^(>\s?)+"#, with: "", options: .regularExpression))
+                    i += 1
+                }
+                paragraphEnd()
+                out += parse(quote.joined(separator: "\n"))
+                paragraphEnd()
                 continue
             }
             if line.isEmpty { paragraphEnd(); i += 1; continue }
@@ -68,8 +92,6 @@ enum SpeedReaderText {
             } else if let r = body.range(of: #"^[-*+]\s+"#, options: .regularExpression) {
                 paragraphEnd()
                 body.removeSubrange(r)
-            } else if let r = body.range(of: #"^>\s?"#, options: .regularExpression) {
-                body.removeSubrange(r)
             } else if let r = body.range(of: #"^\d+[.)]\s+"#, options: .regularExpression) {
                 paragraphEnd()
                 // The number stays ("1."), and doesn't pause.
@@ -81,6 +103,55 @@ enum SpeedReaderText {
             if bold { paragraphEnd() }
         }
         return out
+    }
+
+    /// A fence's opening line: its mark, how many of them, and the word after (the language, if any).
+    private static func fence(_ line: String) -> (mark: Character, length: Int, tag: String)? {
+        guard let mark = line.first, mark == "`" || mark == "~" else { return nil }
+        let length = line.prefix { $0 == mark }.count
+        let rest = line.dropFirst(length)
+        // ```like this``` on one line is a code span.
+        guard length >= 3, mark == "~" || !rest.contains("`") else { return nil }
+        return (mark, length, rest.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() } ?? "")
+    }
+
+    private static let plainWord = try! NSRegularExpression(pattern: #"^[("'“‘«*_@#]*\p{L}[\p{L}\p{M}\p{N}'’-]*[)"'”’»*_.,!?:;…]*$"#)
+    private static let sentenceEnd = try! NSRegularExpression(pattern: #"[.!?…][)"'”’»*_]*$"#)
+    private static let address = try! NSRegularExpression(pattern: #"^(https?://|www\.)|^[^\s@]+@[^\s@]+\.\p{L}"#)
+    private static let columnGap = try! NSRegularExpression(pattern: #"\S(?: {3,}|\t)\S"#)
+    private static let command = try! NSRegularExpression(pattern: #"^[!$%]\s|^\{|\s(&&|\|\|)\s"#)
+    private static func matches(_ r: NSRegularExpression, _ s: String) -> Bool {
+        r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    }
+
+    /// Whether a fenced block holds writing (a post, a message, a mail to copy), read like the rest of the reply, and not
+    /// code, commands, output or columns, which stay a card. A language tells; without one the words do: nearly all of them
+    /// plain, and a sentence that ends or a line of six words. Numbers, signs, links and addresses count for neither.
+    static func isWriting(_ tag: String, _ lines: ArraySlice<String>) -> Bool {
+        if tag == "md" || tag == "markdown" { return true }
+        guard ["", "text", "txt", "plain", "plaintext"].contains(tag) else { return false }
+        var words = 0, plain = 0, full = 0, columns = 0
+        var sentence = false
+        for raw in lines {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+            if matches(command, line) { return false }
+            full += 1
+            if matches(columnGap, line) { columns += 1 }
+            var n = 0, p = 0
+            for part in line.split(whereSeparator: \.isWhitespace) {
+                let w = String(part)
+                if w.rangeOfCharacter(from: .letters) == nil || matches(address, w) { continue }
+                n += 1
+                guard matches(plainWord, w) else { continue }
+                p += 1
+                if matches(sentenceEnd, w) { sentence = true }
+            }
+            words += n
+            plain += p
+            if n >= 6, p * 20 >= n * 17 { sentence = true }
+        }
+        return sentence && words >= 3 && plain * 4 >= words * 3 && columns * 2 <= full
     }
 
     /// One line's words: emphasis, code spans and link syntax stripped, bold kept as a style. Like SwiftRead's legacy

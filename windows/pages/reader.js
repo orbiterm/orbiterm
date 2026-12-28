@@ -35,17 +35,28 @@
     let i = 0;
     while (i < lines.length) {
       const line = trimWs(lines[i]);
-      if (line.startsWith('```') || line.startsWith('~~~')) {
-        const fence = line.slice(0, 3);
-        let n = 0;
-        i++;
-        while (i < lines.length && !trimWs(lines[i]).startsWith(fence)) {
-          n++;
-          i++;
-        }
+      const open = fence(line);
+      if (open) {
+        const first = ++i;
+        // The same mark alone on its line, at least as long, closes it: a longer fence can hold shorter ones.
+        const closes = (l) => l.length >= open.length && [...l].every((c) => c === open.mark);
+        while (i < lines.length && !closes(trimWs(lines[i]))) i++;
+        const block = lines.slice(first, i);
         i++;
         paragraphEnd();
-        out.push({ text: tr('chat.reader.code', { count: n }), style: 'card', paraEnd: true, marker: false });
+        if (isWriting(open.tag, block)) {
+          for (const t of parse(block.join('\n'))) out.push(t);
+          paragraphEnd();
+        } else out.push({ text: tr('chat.reader.code', { count: block.length }), style: 'card', paraEnd: true, marker: false });
+        continue;
+      }
+      // A quote (a draft is often one) is read as its own text: its lists, headings and tables too.
+      if (line.startsWith('>')) {
+        const quote = [];
+        for (; i < lines.length && trimWs(lines[i]).startsWith('>'); i++) quote.push(trimWs(lines[i]).replace(/^(>\s?)+/, ''));
+        paragraphEnd();
+        for (const t of parse(quote.join('\n'))) out.push(t);
+        paragraphEnd();
         continue;
       }
       if (line === '') {
@@ -78,8 +89,6 @@
       } else if ((m = /^[-*+]\s+/.exec(text))) {
         paragraphEnd();
         text = text.slice(m[0].length);
-      } else if ((m = /^>\s?/.exec(text))) {
-        text = text.slice(m[0].length);
       } else if ((m = /^\d+[.)]\s+/.exec(text))) {
         paragraphEnd();
         // The number stays ("1."), and doesn't pause.
@@ -90,6 +99,48 @@
       if (bold) paragraphEnd();
     }
     return out;
+  }
+
+  /** A fence's opening line: its mark, how many of them, and the word after (the language, if any). */
+  function fence(line) {
+    const m = /^(`{3,}|~{3,})(.*)$/.exec(line);
+    // ```like this``` on one line is a code span.
+    if (!m || (m[1][0] === '`' && m[2].includes('`'))) return null;
+    return { mark: m[1][0], length: m[1].length, tag: (m[2].trim().split(/\s+/)[0] || '').toLowerCase() };
+  }
+
+  const PLAIN_WORD = /^[("'“‘«*_@#]*\p{L}[\p{L}\p{M}\p{N}'’-]*[)"'”’»*_.,!?:;…]*$/u;
+  const SENTENCE_END = /[.!?…][)"'”’»*_]*$/u;
+  const ADDRESS = /^(https?:\/\/|www\.)|^[^\s@]+@[^\s@]+\.\p{L}/u;
+  const COLUMN_GAP = /\S(?: {3,}|\t)\S/;
+  const COMMAND = /^[!$%]\s|^\{|\s(&&|\|\|)\s/;
+
+  /** Whether a fenced block holds writing (a post, a message, a mail to copy), read like the rest of the reply, and not
+   *  code, commands, output or columns, which stay a card. A language tells; without one the words do: nearly all of them
+   *  plain, and a sentence that ends or a line of six words. Numbers, signs, links and addresses count for neither. */
+  function isWriting(tag, lines) {
+    if (tag === 'md' || tag === 'markdown') return true;
+    if (!['', 'text', 'txt', 'plain', 'plaintext'].includes(tag)) return false;
+    let words = 0, plain = 0, full = 0, columns = 0, sentence = false;
+    for (const raw of lines) {
+      const line = trimWs(raw);
+      if (!line) continue;
+      if (COMMAND.test(line)) return false;
+      full++;
+      if (COLUMN_GAP.test(line)) columns++;
+      let n = 0, p = 0;
+      for (const w of line.split(/\s+/)) {
+        if (!/\p{L}/u.test(w) || ADDRESS.test(w)) continue;
+        n++;
+        if (!PLAIN_WORD.test(w)) continue;
+        p++;
+        if (SENTENCE_END.test(w)) sentence = true;
+      }
+      words += n;
+      plain += p;
+      if (n >= 6 && p * 20 >= n * 17) sentence = true;
+    }
+    return sentence && words >= 3 && plain * 4 >= words * 3 && columns * 2 <= full;
   }
 
   /** One line's words: emphasis, code spans and link syntax stripped, bold kept as a style. Like SwiftRead's legacy reader,
