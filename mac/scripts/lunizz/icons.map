@@ -1,0 +1,94 @@
+# Which of glyphs.txt's icons takes each SVG icon's place: `name: start of the drawing's first path (d); another; ...`.
+# A selector instead of a path starts with @ (what is inside the svg). An SVG not listed here keeps its own drawing.
+plus: M6 2v8; M8 3v10M3 8h10; M8 2.5v11M2.5 8h11; M8 3.5v9M3.5 8h9; M7.5 12h9M12 7.5v9
+x: M3 3l6 6M9 3; M2 2l6 6M8 2; M5.6 5.6l4.8 4.8; M4.5 4.5l7 7M11.5; M4 4l8 8M12 4
+check: M5.1 8.3l2 2; M3.2 8.4 6.5; M3.5 8.4l2.9; M2.5 6.3l2.3; M3.5 8.5l3 3; M3.2 8.5 6.5; M5 8.3 7.1; M5.2 8.4 7.2
+chev-r: M3.5 1.8 6.7; M9 6l6 6-6 6; M6 3.5l4.5 4.5L6; M6 3.5 10.5 8 6; m6 3 5 5-5 5; m1.5 1.5 5 5.5; M1 1l5 5-5 5
+chev-l: M10 3.5 5.5 8; M10 3 5 8l5 5
+chev-d: M3.5 6 8 10.5; M1 2.5 4 5.5; M4 6l4 4 4-4; M3.5 6l4.5 4.5; M2 3.6 5 6.6
+chev-u: M3.5 10 8 5.5; M4 10l4-4 4 4; M2 6.4 5 3.4
+arrow-r: M2.6 8h9.6; M2.5 8h10M9; M2.6 5.6h10.3
+arrow-d: M8 2.5v7.5; M12 3.5v10.5
+upload: M8 11.5V3M4.6
+reply: M6.2 4 2.6 7.5
+search: m7.8 7.8 2.8; m10.3 10.3 3.6; M10.4 10.4l3.6
+gear: M8 1.6v2.1; M8 1.4v2M8; @circle[r="4.8"]
+branch: M3 3.8v4.4; M4.5 5.2v5.6; M4.5 5.1v5.8; M4.5 4.6v6.8; M4 5v6M4.6; M4 5v6M12
+note: M15 21H6a2; M14 3H7.5A2.5
+log: M4 2.2h5.6; M7.5 10.5h7
+people: M1.8 13.2c.6; M1.9 13c.4; M1.5 13.3c.5; M3 19c.6-3.3
+person: M3.7 12.7c.9; M2.6 14c.6; M1.6 13.6c.7
+bell: M6 16.5V11a6; M4 7a4 4 0 0 1; M6 16V11a6
+bubble: M3 3h10a1.5; M5 4.5h14a2; M3.5 2.75h9; M2.5 3.5h11; M5 3.6h6a1.6; M2.5 4A1.5
+star: M6 .9 7.6; M6 .8l1.55
+trash: M2.6 4.2h10.8; M2.8 4.2h10.4; M2.8 4.4h10.4
+copy: M6 4.5V3.6c0; M10.75 5.25V3.9; M10.6 3.4V3a1; M16 8V5a1; M10.5 3.5v-.3; M3 10.5V3.6A1.1
+lock: M8 11V7a4; M8.2 10.5V7.8; M5.3 7.1V5.25; M8 11V8a4; M5.2 7V5a2.8; M5.6 7V5a2.4
+eye: M1.75 8s2.25; M1.4 8s2.4; M1.5 8S4
+eye-off: M6.2 3.8A6.8
+flag: M3.6 14V2.4
+smile: M5.3 9.6c.7; M5.4 9.5c.7
+code: M5.2 4.3 1.6
+expand: M9.5 2.75h3.75; M3 8V3h5M16
+warn: M8 2.2 14.4 13.4; M8 2.2 14.3 13H; M8 2.25 14.25; M8 1.8 15.2; M8 2.2 14.2 13H; M8 2.2l6.2 11
+info: M12 11v5M12 7.5; M8 7.2v3.6
+error: M8 4.8v3.8M8 11
+ban: M3.9 3.9l8.2
+folder: M1.75 4.25a1 1; @path.fd
+folder-plus: M1 2.4h4l1.3
+archive: M2 4.4v5.8h8
+terminal: m3 3.4 1.7
+pin-on: M9.8 1.8 14.2
+github: M8 0C3.58; M12 .5C5.65
+cloud: M7 18a4 4; M7 18.5h10.5; M4.4 13h7.3
+sound: M2 6h2.6L8
+layout: M1.8 10h12.4
+camera: M10.5 7.3 14.5
+out: M4.5 2.5h5v5; M9 2.5h4.5V7
+flame: M8 14.4c2.8; M5 0c.4 2.2; M6.3.5c.6
+crown: M2 16h20l1.2
+shield: M8 1.5 13.5; M12 3 4.5 6
+clock: M8 4.8V8l2.2; M8 5.5v3l2
+hash: M2.75 .7v8.6
+globe: M1.7 8h12.6; M2.75 12h18.5
+chip: M6 1.5v2M10
+server: M4.6 4.75h.01
+browser: M1.8 5.8h12.4
+flask: M6 1.8h4M6.6
+cursor: M8 1.6 13.6 4.8
+spark: M8 1.8v12.4
+sparkle: M7 1.8 8.3
+agy: M3.5 10.5 8 6
+pen: M10.9 2.6a1.6
+key: M7.2 8.8l6-6; M11.2 12h8.3
+link: M10.3 13.7a4
+keyboard: M4.2 6.7h.01
+palette: M8 1.8a6.2
+link: M6.3 8h3.4
+play: M5.2 3.4v9.2
+vote: M5.2 9.2 8 6.4
+commit: M1.5 8h4.1
+ellipsis: @circle[r="1.2"]; M2.2 8h3.2
+hex: M5 .7 9.3; M16 1.5 29
+planet: M8 3.5a4.5
+laptop: M.9 13h14.2
+people: M1.5 13.5c.4
+ring-dash: @circle[stroke-dasharray="2.6 2"]
+half: M8 3.5a4.5 4.5 0 0 1 0 9z
+most: M8 3.5a4.5 4.5 0 1 1
+linkedin: M20.45 20.45h-3.55
+x-brand: M18.9 1.15h3.68; M12.2 1.5h2.2
+instagram: @circle[r="4.3"]
+youtube: M23.5 6.19a3.02
+upload: M8 10.25V1.75; M12 15V3M7
+copy: M10.75 5.25V3.75
+check: m3.25 8.5 3 3
+download: M8 2v8.25M4.75
+x: M2.5 2.5l7 7M9.5; M6 6l12 12M18
+pause: M8 5v14M16
+sound: M4 9v6h4l5
+play: M8 5.2v13.6a.6; M1.2.5 8.3 4.6
+restart: M4 12a8 8 0 1 0 2.6
+planet: M5.2 12.34A10.4
+codex: M5.6 6.6 7.4 8
+crosshair: @circle[cx="12"][cy="12"][r="1.6"]

@@ -328,12 +328,12 @@ private struct EnvHubRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(shape.fill(selected ? AnyShapeStyle(p.sel) : AnyShapeStyle(hover ? p.raise : Color.clear)))
         .overlay(shape.strokeBorder(selected ? p.selRing : .clear, lineWidth: 1))
-        .shadow(color: selected ? p.accent.opacity(0.1) : .clear, radius: EnvKit.rem(0.75))
+        .glow(color: selected ? p.accent.opacity(0.1) : .clear, radius: EnvKit.rem(0.75))
         .contentShape(shape)
         .onTapGesture { model.select(share.id) }
         .onHover { hover = $0 }
         .envAnimation(EnvMotion.hover, value: hover)
-        .envSurface(selected ? envMix(p.winTop, p.accent, 0.3) : envMix(p.winTop, p.bg, 0.4))
+        .envSurface(selected ? (p.tui ? p.band : envMix(p.winTop, p.accent, 0.3)) : envMix(p.winTop, p.bg, 0.4))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { model.select(share.id) }
@@ -356,12 +356,12 @@ private struct EnvHubRow: View {
             Group {
                 if let root = facts.root {
                     HStack(spacing: EnvKit.rem(0.3125)) {
-                        Image(systemName: "folder").font(.system(size: EnvKit.rem(0.625)))
+                        Icon("folder", EnvKit.rem(0.625))
                         Text(envFolderText(root)).font(.env(EnvKit.rem(0.6875), .medium, mono: true)).lineLimit(1).truncationMode(.middle)
                     }
                 } else {
                     HStack(spacing: EnvKit.rem(0.3125)) {
-                        Image(systemName: "personalhotspot.slash").font(.system(size: EnvKit.rem(0.625)))
+                        Icon("personalhotspot.slash", EnvKit.rem(0.625))
                         Text(L("env.hub.row.notLinked")).font(.env(EnvKit.rem(0.6875))).italic().lineLimit(1)
                     }
                 }
@@ -391,14 +391,14 @@ private struct EnvHubRow: View {
         ZStack(alignment: .bottomTrailing) {
             EnvProjectTile(letter: EnvProjectTile.letter(for: title), variant: EnvProjectTile.variant(for: share.id), size: EnvKit.rem(2.5), mode: .waiting)
             EnvAvatar(from, size: EnvKit.rem(1.375))
-                .background(Circle().fill(envMix(p.winTop, p.bg, 0.4)).padding(-2))
+                .background(Circle().fill(p.tui ? .clear : envMix(p.winTop, p.bg, 0.4)).padding(-2))
                 .offset(x: EnvKit.rem(0.375), y: EnvKit.rem(0.375))
         }
         .frame(width: EnvKit.rem(2.5), height: EnvKit.rem(2.5), alignment: .topLeading)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: EnvKit.rem(0.4375)) {
                 Text(title).font(.env(EnvKit.rem(0.875), .semibold)).foregroundColor(p.hi).lineLimit(1).truncationMode(.tail)
-                Circle().fill(p.accent).frame(width: EnvKit.rem(0.4375), height: EnvKit.rem(0.4375)).shadow(color: p.accent.opacity(0.9), radius: EnvKit.rem(0.25))
+                Circle().fill(p.accent).frame(width: EnvKit.rem(0.4375), height: EnvKit.rem(0.4375)).glow(color: p.accent.opacity(0.9), radius: EnvKit.rem(0.25))
                     .accessibilityHidden(true)
                 Spacer(minLength: 0)
             }
@@ -537,13 +537,13 @@ private struct EnvShareDetail: View {
                 Group {
                     if let root = facts.root {
                         HStack(spacing: EnvKit.rem(0.375)) {
-                            Image(systemName: "folder").font(.system(size: EnvKit.rem(0.75)))
+                            Icon("folder", EnvKit.rem(0.75))
                             Text(envFolderText(root)).font(.env(EnvKit.rem(0.8125), .medium, mono: true)).lineLimit(1).truncationMode(.middle)
                         }
                         .foregroundColor(p.txt2)
                     } else {
                         HStack(spacing: EnvKit.rem(0.5)) {
-                            Image(systemName: "personalhotspot.slash").font(.system(size: EnvKit.rem(0.75)))
+                            Icon("personalhotspot.slash", EnvKit.rem(0.75))
                             Text(L("env.hub.row.notLinked")).font(.env(EnvKit.rem(0.8125))).lineLimit(1)
                             EnvButton(L("env.invite.folder.choose"), size: .xs) { chooseFolder() }.padding(.leading, EnvKit.rem(0.375))
                         }

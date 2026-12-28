@@ -32,6 +32,24 @@ const STATUS = {
 };
 // A session's colour: the orbit map's (HUES) and the theme's (--hue0…--hue9, sessCss).
 const HUES = ['#ffb057', '#00e5ff', '#9d6bff', '#3dffa8', '#ff5c8a', '#5b8cff', '#ffd23f', '#b8ff3d', '#e879f9', '#f5ebe0'];
+// The map keeps these colours whatever the theme, but for one that draws the map its own way (--map, LuNiZz): there the
+// tools, the states, the sessions and the context take the theme's, as the rest of the page does. Called before the map
+// reads them, at load and at each `themechange` (this script's listener comes before orbit.js's).
+const MAPCOL = { ctx: ['#f88008', '#ffd23f', '#ff4d4d'] };
+const mapColors = (() => {
+  const plain = [...Object.values(CAT), ...Object.values(STATUS)].map((o) => o.color), hues = [...HUES], ctx = MAPCOL.ctx;
+  return () => {
+    const css = getComputedStyle(document.getElementById('mapwrap') || document.documentElement);
+    const own = !!css.getPropertyValue('--map').trim();
+    const tok = (v, old) => (own && css.getPropertyValue(v).trim()) || old;
+    const vars = [...Object.values(CAT).map((c) => c.css.slice(4, -1)), '--accent', '--warn', '--cyan', '--dim2'];
+    [...Object.values(CAT), ...Object.values(STATUS)].forEach((o, i) => { o.color = tok(vars[i], plain[i]); });
+    hues.forEach((h, i) => { HUES[i] = tok(`--hue${i}`, h); });
+    MAPCOL.ctx = ['--accent', '--amber', '--red'].map((v, i) => tok(v, ctx[i]));
+  };
+})();
+mapColors();
+addEventListener('themechange', mapColors);
 const LOG_CAT = { prompt: [t('app.log.you'), '#ffffff'], say: ['claude', 'var(--txt2)'], sys: [t('app.log.system'), 'var(--amber)'], state: [t('app.log.status'), 'var(--accent-soft)'] };
 const FONT = '"SF Mono", Menlo, Monaco, Consolas, monospace';
 
@@ -107,7 +125,7 @@ function clock(ms) {
 const ago = (at) => (at ? fmtDur(Math.max(0, Date.now() - at)) : '');
 const agoText = (at) => t('app.ago', { dur: ago(at) });
 const hhmmss = (t) => new Date(t).toTimeString().slice(0, 8);
-const ctxColor = (p) => (p < 0.5 ? '#f88008' : p < 0.8 ? '#ffd23f' : '#ff4d4d');
+const ctxColor = (p) => MAPCOL.ctx[p < 0.5 ? 0 : p < 0.8 ? 1 : 2];
 const ctxCss = (p) => (p < 0.5 ? 'var(--accent)' : p < 0.8 ? 'var(--amber)' : 'var(--red)');
 
 const colorIdx = new Map();

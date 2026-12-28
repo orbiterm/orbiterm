@@ -9,6 +9,8 @@ import SwiftUI
 enum Lunizz {
     nonisolated static let id = "lunizz"
     static var on: Bool { ThemeStore.shared.current.id == id }
+    /// The same, for shapes: they are made and drawn off the main thread too. ThemeStore keeps it.
+    nonisolated(unsafe) static var square = false
 
     /// The frames' lines (the pages' --line).
     static var rule: NSColor { ThemeStore.shared.color("--rule", alpha: 0.6) }
@@ -63,15 +65,70 @@ struct LunizzBackdrop: View {
 /// The header's context bar.
 struct LunizzBar: View {
     let frac: Double
+    /// The context's own colours when none is given.
+    var color: Color? = nil
 
     var body: some View {
         Canvas { ctx, size in
-            let color = Color(nsColor: Lunizz.fill(frac))
+            let color = color ?? Color(nsColor: Lunizz.fill(frac))
             let full = (size.width * frac).rounded()
             ctx.fill(Path(CGRect(x: 0, y: 0, width: full, height: size.height)), with: .color(color))
             var rest = Path()
             rest.addRects(Lunizz.dots(in: CGRect(x: full, y: 0, width: size.width - full, height: size.height)))
             ctx.fill(rest, with: .color(color.opacity(0.6)))
         }
+    }
+}
+
+// MARK: - the icons
+
+extension Lunizz {
+    /// The app's SF Symbols by the character that stands for each (scripts/lunizz/glyphs.txt). A name without one keeps its symbol.
+    private static let names: [String: String] = [
+        "apple.terminal": "terminal", "arrow.clockwise": "sync", "arrow.counterclockwise": "discard", "arrow.triangle.2.circlepath": "sync",
+        "arrow.triangle.branch": "branch", "arrow.triangle.merge": "branch", "arrow.triangle.pull": "branch", "arrow.up.forward.square": "out",
+        "arrow.uturn.backward": "discard", "checkmark": "check", "checkmark.circle": "check", "checkmark.circle.fill": "check", "checkmark.shield": "shield",
+        "chevron.down": "chev-d", "chevron.left": "chev-l", "chevron.left.2": "back", "chevron.right.2": "forward", "chevron.up": "chev-u",
+        "clock": "clock", "clock.arrow.circlepath": "clock", "envelope": "mail", "crown": "crown", "doc": "files", "doc.badge.ellipsis": "files", "doc.badge.gearshape": "gear",
+        "doc.badge.plus": "files", "doc.on.doc": "copy", "doc.text": "note", "ellipsis": "ellipsis", "exclamationmark.circle": "error",
+        "exclamationmark.shield": "shield", "exclamationmark.triangle": "warn", "exclamationmark.triangle.fill": "warn", "eye": "eye", "eye.slash": "eye-off",
+        "folder": "folder", "gauge.with.dots.needle.0percent": "clock", "hand.point.right": "arrow-r", "hexagon": "hex", "info.circle": "info", "key": "key",
+        "link": "link", "list.bullet": "collapse", "lock": "lock", "lock.fill": "lock", "magnifyingglass": "search", "pause.fill": "pause",
+        "person": "person", "person.2.fill": "people", "person.badge.minus": "person", "person.badge.plus": "person-plus", "person.crop.circle.badge.xmark": "ban",
+        "personalhotspot.slash": "ban", "pin": "pin", "pin.fill": "pin-on", "play.fill": "play", "plus": "plus", "power": "power",
+        "rectangle.portrait.and.arrow.right": "sign-out", "star": "star-o", "star.fill": "star", "stop.circle": "ban", "terminal": "terminal",
+        "trash": "trash", "wifi.slash": "ban", "xmark": "x",
+    ]
+
+    /// The 8 x 8 cells of a symbol, a bit each, row by row from the top; nil under any other theme.
+    static func glyph(_ symbol: String) -> UInt64? {
+        guard on, let name = names[symbol] else { return nil }
+        return LunizzGlyphs.rows[name]
+    }
+
+    /// A symbol's size in points as a character's: whole points a cell, or a half (12 pt), which a Retina screen draws sharp.
+    static func glyphSide(_ size: CGFloat) -> CGFloat {
+        size < 10.5 ? 8 : size < 14 ? 12 : (size / 8).rounded() * 8
+    }
+
+    nonisolated static func cells(_ rows: UInt64, in r: CGRect) -> [CGRect] {
+        let u = min(r.width, r.height) / 8
+        var out: [CGRect] = []
+        for y in 0..<8 {
+            for x in 0..<8 where rows >> UInt64(63 - (y * 8 + x)) & 1 == 1 {
+                out.append(CGRect(x: r.minX + CGFloat(x) * u, y: r.minY + CGFloat(y) * u, width: u, height: u))
+            }
+        }
+        return out
+    }
+}
+
+struct LunizzGlyph: Shape {
+    let rows: UInt64
+
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.addRects(Lunizz.cells(rows, in: r))
+        return p
     }
 }

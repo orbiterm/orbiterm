@@ -21,16 +21,19 @@ export function readTheme() {
   const col = (k) => new THREE.Color().setStyle(k.endsWith('-rgb') ? `rgb(${tok(k)})` : tok(k));
   const accent = col('accent');
   const a = accent.getHSL({}, SRGB);
+  // a map drawn in characters (ascii.js): only a theme that asks for one
+  const ascii = css.getPropertyValue('--map').trim() === 'ascii';
   const turn = a.h - BASE.h, sat = BASE.s ? a.s / BASE.s : 1;
   return {
-    key: Object.keys(DEFAULT).map(tok).join('|'),
+    key: Object.keys(DEFAULT).map(tok).join('|') + ascii,
+    ascii,
     accent,
     soft: col('accent-soft'),
     txt: col('txt'),
     txt2: col('txt2'),
     hi: col('hi'),
-    // the space behind everything: the theme's deepest shade, darker still
-    bg: col('deep-rgb').multiplyScalar(0.6),
+    // the space behind everything: the theme's deepest shade, darker still (in characters, as the page has it)
+    bg: ascii ? col('deep-rgb') : col('deep-rgb').multiplyScalar(0.6),
     // A warm colour of the default theme's in the accent's hue: turned as far as the accent is from the default one,
     // as saturated as the accent is next to it, and as light as it was. Hex, CSS or a THREE.Color in; a new one out.
     tint(color) {

@@ -19,6 +19,7 @@ import { makeRaid } from './raid.js';
 import { buildBlueBox, buildRoadster, buildStation, CAR_LENGTH, carStudio } from './models.js';
 import { buildBackdrop } from './space.js';
 import { glowTexture } from './textures.js';
+import { AsciiPass } from './ascii.js';
 import { readTheme, rgba } from './theme.js';
 import { clamp, damp, easeInOut, easeOut, el, lerp, setText, TAU } from './util.js';
 
@@ -50,7 +51,7 @@ const colorOf = (hex) => new THREE.Color(hex);
 const host = document.getElementById('space');
 const glowTex = glowTexture();
 const hexGlow = hexGlowTexture();
-const DRONE_TEX = droneTextures();
+let DRONE_TEX = droneTextures();
 // Subagents the viewer dismissed ("sid:agentId" -> its last write then): hidden until it writes again.
 const DISMISSED = new Map();
 
@@ -70,6 +71,7 @@ host.appendChild(labels.domElement);
 // minimap that were the default theme's orange. paintTheme() and the 'themechange' listener below keep them current.
 let THEME = readTheme();
 
+const BLOOM = 0.62;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color();
 const camera = new THREE.PerspectiveCamera(40, 1, 2, 12000);
@@ -95,16 +97,21 @@ const core = buildCore(R, glowTex, K.CORE_R, THEME);
 scene.add(core.group);
 function paintTheme() {
   scene.background.copy(THEME.bg);
+  // Characters stand on the bare ground (AsciiPass.paint), so only light may make one: none behind, and less of a glow.
+  if (THEME.ascii) scene.background.set(0);
+  bloom.strength = THEME.ascii ? 0.2 : BLOOM;
   ambient.color.copy(THEME.tint(0x8a7766));
   sunLight.color.copy(THEME.tint(0xffa04a));
   keyLight.color.copy(THEME.tint(0xffe2c0));
 }
-paintTheme();
 // A theme picked (or previewed) in Settings: Themes.swift's window.__theme swaps the page's tokens, then says so.
 window.addEventListener('themechange', () => {
   const t = readTheme();
   if (t.key === THEME.key) return;
   THEME = t;
+  repaintStations();
+  for (const n of NODES.values()) n.newColors();
+  paintAscii();
   paintTheme();
   backdrop.paint(THEME);
   core.paint(THEME);
@@ -132,9 +139,48 @@ controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, R
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.62, 0.45, 0.6);
+const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), BLOOM, 0.45, 0.6);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
+// A theme's map in characters (ascii.js). What has words on it (the core, the sessions, their subagents) would be lost in
+// them: under such a theme those are drawn in characters themselves (core.js, icons.js) and laid over the map afterwards,
+// from a layer of their own.
+const ascii = new AsciiPass();
+ascii.enabled = false;
+composer.addPass(ascii);
+const WORDS = 1;
+const inWords = new Set([core.body]);
+function wordy(o) {
+  inWords.add(o);
+  o.layers.set(THEME.ascii ? WORDS : 0);
+  return o;
+}
+function paintAscii() {
+  const on = THEME.ascii, back = on ? { back: rgba(THEME.bg, 0.9) } : null;
+  if (on === ascii.enabled && !on) return;
+  ascii.enabled = on;
+  ascii.paint(THEME.bg);
+  ICON_ART = back;
+  for (const t of Object.values(DRONE_TEX)) t.dispose();
+  DRONE_TEX = droneTextures(back);
+  for (const o of inWords) o.layers.set(on ? WORDS : 0);
+  for (const n of NODES.values()) n.newArt();
+  SIZE.w = 0; // another resolution under the characters: measured again
+  if (viewReady) resize();
+}
+let ICON_ART = null; // what SessionIcon.draw needs to draw in characters
+function renderWords() {
+  const back = scene.background;
+  scene.background = null;
+  renderer.autoClear = false;
+  renderer.setRenderTarget(null);
+  renderer.clearDepth();
+  camera.layers.set(WORDS);
+  renderer.render(scene, camera);
+  camera.layers.set(0);
+  renderer.autoClear = true;
+  scene.background = back;
+}
 
 // Frame rate and resolution by where the map is. In front: 60 fps at the front resolution (`front.dpr`, 1.5 on a Retina
 // display, see below), since below either the thin lines and names of the moving session hexagons flicker in the glow.
@@ -183,9 +229,12 @@ function resize() {
   SIZE.w = w;
   SIZE.h = h;
   SIZE.dpr = dpr;
-  renderer.setPixelRatio(dpr);
+  // In characters the scene is only sampled a few times a cell: 1x under them, and the characters themselves sharp.
+  const sharp = THEME.ascii ? Math.min(2, window.devicePixelRatio || 1) : dpr;
+  if (THEME.ascii) ascii.fit(w, h, sharp);
+  renderer.setPixelRatio(sharp);
   renderer.setSize(w, h, false);
-  composer.setPixelRatio(SIZE.dpr);
+  composer.setPixelRatio(THEME.ascii ? 1 : SIZE.dpr);
   // Also sizes the bloom, which already works at half resolution. Don't shrink it further: its bright
   // pass then skips pixels, and thin moving lines (the session hexagons) flicker in and out of the glow.
   composer.setSize(w, h);
@@ -339,6 +388,8 @@ function hiddenByCore(p) {
 
 // ---------- sessions ----------
 const NODES = new Map();
+paintAscii(); // the theme the page opened with
+paintTheme();
 const homeKindOf = (status) => (status === 'idle' || status === 'waiting' ? 'park' : 'orbit');
 const statusColor = (st) => colorOf(STATUS[st]?.color || STATUS.busy.color);
 const raycaster = new THREE.Raycaster();
@@ -362,8 +413,8 @@ class Session {
     this.color = statusColor(s.status);
 
     this.icon = new SessionIcon();
-    this.icon.draw(R, s, this.hueCss);
-    this.sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.icon.texture, transparent: true, depthWrite: false }));
+    this.icon.draw(R, s, this.hueCss, ICON_ART);
+    this.sprite = wordy(new THREE.Sprite(new THREE.SpriteMaterial({ map: this.icon.texture, transparent: true, depthWrite: false, toneMapped: false })));
     this.sprite.scale.setScalar(ICON_W);
     this.sprite.renderOrder = 3;
     this.glowSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: hexGlow, color: this.color.clone(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
@@ -557,6 +608,8 @@ class Session {
     g += this.kick * 0.6 + (hover && hover.kind === 'session' && hover.owner === this ? 0.4 : 0);
     this.glowSprite.material.color.copy(this.color).multiplyScalar(1.7 * g);
     this.sprite.material.opacity = st === 'ended' ? 0.5 : 1;
+    // laid over the map in characters, past its depth: behind the core it has to go by itself
+    this.sprite.visible = !(THEME.ascii && hiddenByCore(this.pos));
     const u = this.halo.material.uniforms, busy = st === 'busy';
     this.halo.quaternion.copy(camera.quaternion);
     setRing(this.halo, K.HEX * (busy ? 1.62 : 1.8), busy ? 1.1 : 1.3);
@@ -591,10 +644,24 @@ class Session {
 
   refreshLabel() {
     const s = this.s;
-    this.icon.draw(R, s, this.hueCss);
+    this.icon.draw(R, s, this.hueCss, ICON_ART);
     this.label.classList.toggle('ended', s.status === 'ended');
     // A worktree's session: a leading ⎇ (the label is all the map shows until the planet is hovered).
     setText(this.label, (s.wt ? '⎇ ' : '') + R.clipT(s.title || s.lastPrompt || s.cwd || '', 32));
+  }
+
+  // The sessions' and the states' colours changed with the theme (app.js mapColors).
+  newColors() {
+    this.hueCss = R.sessColor(this.sid);
+    this.hue = colorOf(this.hueCss);
+    this.color = statusColor(this.status);
+    this.icon.draw(R, this.s, this.hueCss, ICON_ART);
+  }
+
+  // The theme's way of drawing changed (paintAscii).
+  newArt() {
+    this.icon.draw(R, this.s, this.hueCss, ICON_ART);
+    for (const d of this.drones.values()) d.running = null;
   }
 
   die(now) {
@@ -605,6 +672,7 @@ class Session {
   }
 
   dispose() {
+    inWords.delete(this.sprite);
     scene.remove(this.root, this.orbitRing, this.labelObj, this.ftObj);
     for (const d of this.drones.values()) d.dispose();
     this.icon.dispose();
@@ -629,7 +697,7 @@ class Drone {
     this.phase = 0;
     this.lastNow = 0;
     this.pos = owner.pos.clone();
-    this.sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: DRONE_TEX.running, transparent: true, depthWrite: false }));
+    this.sprite = wordy(new THREE.Sprite(new THREE.SpriteMaterial({ map: DRONE_TEX.running, transparent: true, depthWrite: false, toneMapped: false })));
     this.sprite.scale.setScalar((128 / 40) * DRONE_HEX);
     this.sprite.renderOrder = 3;
     this.spin = new THREE.Mesh(RING_BAND, ringMaterial({ glow: 0.8, dashes: 1, dashSpeed: 0.55 }));
@@ -694,6 +762,7 @@ class Drone {
     return true;
   }
   dispose() {
+    inWords.delete(this.sprite);
     scene.remove(this.root, this.labelObj);
     this.sprite.material.dispose();
     this.spin.material.dispose();
@@ -779,7 +848,8 @@ function assignParking() {
 
 // ---------- stations ----------
 const STATIONS = {};
-CATS.forEach((c, i) => {
+// A station's model in its tool's colour.
+function stationBody(c, i) {
   const col = colorOf(CAT[c].color);
   const m = buildStation(col);
   const a = -Math.PI / 2 + (i / CATS.length) * TAU;
@@ -790,6 +860,10 @@ CATS.forEach((c, i) => {
   halo.scale.setScalar(50);
   halo.position.y = 11;
   m.group.add(halo);
+  return { col, m, halo };
+}
+CATS.forEach((c, i) => {
+  const { col, m, halo } = stationBody(c, i);
   const e = el('div', 'stl', '<div class="h"><b></b><span class="n"></span><span class="live"></span></div><div class="l"></div>');
   e.style.setProperty('--c', CAT[c].color);
   e.querySelector('b').textContent = CAT[c].station;
@@ -798,6 +872,19 @@ CATS.forEach((c, i) => {
   scene.add(obj);
   STATIONS[c] = { c, i, col, m, halo, pos: m.group.position.clone().setY(11), hitAt: 0, last: '', live: 0, el: e, obj, scale: 1 };
 });
+
+// The tools' colours changed with the theme (app.js mapColors): the stations are built again in them.
+function repaintStations() {
+  for (const st of Object.values(STATIONS)) {
+    if (st.col.equals(colorOf(CAT[st.c].color))) continue;
+    scene.remove(st.m.group);
+    st.m.group.traverse((o) => {
+      o.material?.dispose();
+    });
+    Object.assign(st, stationBody(st.c, st.i));
+    st.el.style.setProperty('--c', CAT[st.c].color);
+  }
+}
 
 function updateStations(dt, now) {
   for (const c of CATS) {
@@ -2098,6 +2185,7 @@ function frame(now) {
   // One scene traversal for both renderers (the scene's auto-update is off).
   scene.updateMatrixWorld();
   composer.render();
+  if (THEME.ascii) renderWords();
   labels.render(scene, camera);
   // 4 Hz: drawMinimap() traces each orbit with 40 applyQuaternion steps and a full-DPR clearRect. 8 Hz was overkill for
   // a corner widget — 4 still tracks hover and session moves without lag.

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { printRing } from './ascii.js';
 import { rgba } from './theme.js';
 import { TAU } from './util.js';
 
@@ -55,7 +56,7 @@ export function buildCore(R, glowTex, radius, theme) {
 
   const bc = canvas(), bx = bc.getContext('2d');
   const bodyTex = texture(bc);
-  sprite(bodyTex);
+  const body = sprite(bodyTex, { toneMapped: false });
 
   const ring = (r, frac, col, rest, w, from = -Math.PI / 2) => {
     bx.lineWidth = w;
@@ -97,7 +98,7 @@ export function buildCore(R, glowTex, radius, theme) {
   paint(theme);
 
   function draw(T, byCat, num) {
-    const next = [T.tools, num.toFixed(1), T.okRate.toFixed(3), T.cacheHit.toFixed(2), R.CATS.map((c) => byCat[c] || 0)].join('|');
+    const next = [T.tools, num.toFixed(1), T.okRate.toFixed(3), T.cacheHit.toFixed(2), P.ascii, R.CATS.map((c) => byCat[c] || 0)].join('|');
     if (next === key) return;
     key = next;
     bx.clearRect(0, 0, S, S);
@@ -110,8 +111,18 @@ export function buildCore(R, glowTex, radius, theme) {
     bx.fill();
 
     const total = R.CATS.reduce((a, c) => a + (byCat[c] || 0), 0);
+    if (P.ascii) {
+      // the three rings in characters: the tools' shares, the calls that worked, the cache
+      const upTo = [];
+      let sum = 0;
+      for (const c of R.CATS) if (byCat[c]) upTo.push([(sum += byCat[c]) / total, R.CAT[c].color]);
+      const dim = rgba(P.txt2, 0.35);
+      printRing(bx, C, C, RC + 5 * k, 72, 24, (u) => ['#', upTo.find(([to]) => u <= to)?.[1] || dim]);
+      printRing(bx, C, C, RC - 6 * k, 60, 20, (u) => (u <= T.okRate ? ['=', '#5ff1c3'] : ['x', '#ff5a7d']));
+      printRing(bx, C, C, RC - 14 * k, 52, 18, (u) => (u <= T.cacheHit ? ['+', rgba(P.accent)] : ['.', dim]));
+    }
     bx.lineWidth = 6 * k;
-    if (total) {
+    if (P.ascii) ; else if (total) {
       let a0 = -Math.PI / 2;
       for (const c of R.CATS) {
         const v = byCat[c] || 0;
@@ -124,8 +135,10 @@ export function buildCore(R, glowTex, radius, theme) {
         a0 = a1;
       }
     } else ring(RC + 4 * k, 0, '#000', 'rgba(255,255,255,0.06)', 6 * k);
-    ring(RC - 6 * k, T.okRate, '#3dffa8', 'rgba(255,77,77,0.55)', 3 * k);
-    ring(RC - 13 * k, T.cacheHit, rgba(P.accent), 'rgba(255,255,255,0.08)', 3 * k);
+    if (!P.ascii) {
+      ring(RC - 6 * k, T.okRate, '#3dffa8', 'rgba(255,77,77,0.55)', 3 * k);
+      ring(RC - 13 * k, T.cacheHit, rgba(P.accent), 'rgba(255,255,255,0.08)', 3 * k);
+    }
 
     const small = Math.round(RC * 0.13);
     bx.textAlign = 'center';
@@ -147,6 +160,7 @@ export function buildCore(R, glowTex, radius, theme) {
   return {
     group,
     occluder,
+    body,
     draw,
     paint,
     // How wide its pictures are, in pixels and on the map, and how far out its outermost marks (the arcs) reach.

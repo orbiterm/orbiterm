@@ -510,7 +510,7 @@ struct EnvPanel: View {
             }
             Spacer(minLength: 6)
             if hud.streamer {
-                Label(L("env.hidden"), systemImage: "eye.slash").font(.env(EnvKit.rem(0.75))).foregroundColor(pal.txt3)
+                IconLabel(L("env.hidden"), "eye.slash", EnvKit.rem(0.75)).font(.env(EnvKit.rem(0.75))).foregroundColor(pal.txt3)
                     .help(L("env.hidden.help"))
             }
             if linked != nil, model.phase == .editor { syncWord }
@@ -525,8 +525,7 @@ struct EnvPanel: View {
     private var syncWord: some View {
         let off = !sync.online
         return HStack(spacing: EnvKit.rem(0.375)) {
-            Image(systemName: off ? "wifi.slash" : sync.syncing ? "arrow.triangle.2.circlepath" : "checkmark")
-                .font(.system(size: EnvKit.rem(0.75), weight: .semibold)).foregroundColor(off ? pal.amber : pal.accentSoft)
+            Icon(off ? "wifi.slash" : sync.syncing ? "arrow.triangle.2.circlepath" : "checkmark", EnvKit.rem(0.75), .semibold).foregroundColor(off ? pal.amber : pal.accentSoft)
             Text(L(off ? "env.editor.sync.offline" : sync.syncing ? "env.share.syncing" : "env.share.synced"))
         }
         .font(.env(EnvKit.rem(0.75))).foregroundColor(off ? pal.amber : pal.txt3).lineLimit(1).fixedSize()
@@ -544,7 +543,7 @@ struct EnvPanel: View {
                     EnvFaces(share: l.share).envSurface(pal.codeBg)
                     Text(L("env.share.button")).padding(.trailing, EnvKit.rem(0.375))
                 } else {
-                    Image(systemName: "person.badge.plus").font(.system(size: EnvKit.rem(1), weight: .semibold))
+                    Icon("person.badge.plus", EnvKit.rem(1), .semibold)
                     Text(L("env.share.button"))
                 }
             }
@@ -585,7 +584,7 @@ struct EnvPanel: View {
 
     private func centered(_ text: String, symbol: String, detail: String? = nil) -> some View {
         VStack(spacing: 8) {
-            Image(systemName: symbol).font(.system(size: 22, weight: .light)).foregroundColor(Theme.cDim)
+            Icon(symbol, 22, .light).foregroundColor(Theme.cDim)
             Text(text).foregroundColor(Theme.cText)
             if let detail { Text(detail).foregroundColor(Theme.cDim).font(.mono(10.5)).multilineTextAlignment(.center) }
         }
@@ -604,7 +603,7 @@ struct EnvPanel: View {
         let list = model.shown
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundColor(Theme.cDim)
+                Icon("magnifyingglass", 11.5).foregroundColor(Theme.cDim)
                 Text(model.query.isEmpty ? L("env.filter.placeholder", ["count": model.files.count]) : model.query)
                     .foregroundColor(model.query.isEmpty ? Theme.cDim2 : Theme.cHi)
                 Spacer()
@@ -641,7 +640,7 @@ struct EnvPanel: View {
     private func groupHeader(_ folder: String, count: Int) -> some View {
         let name = folder.isEmpty ? (hud.streamer ? Streamer.folder(model.root) : (model.root as NSString).lastPathComponent) : path(folder + "/x").dropLast(2).description
         return HStack(spacing: 6) {
-            Image(systemName: "folder").foregroundColor(Theme.cAmber)
+            Icon("folder", 10.5).foregroundColor(Theme.cAmber)
             Text(folder.isEmpty ? L("env.group.thisFolder", ["name": name]) : name).foregroundColor(Theme.cAmber).fontWeight(.semibold)
             Text("\(count)").foregroundColor(Theme.cDim2)
         }
@@ -658,7 +657,7 @@ struct EnvPanel: View {
         return HStack(spacing: 0) {
         Button(action: { model.open(f) }) {
             HStack(spacing: 10) {
-                Image(systemName: f.kind == .template ? "doc.badge.ellipsis" : f.kind == .envrc ? "terminal" : "doc.text")
+                Icon(f.kind == .template ? "doc.badge.ellipsis" : f.kind == .envrc ? "terminal" : "doc.text", 11.5)
                     .foregroundColor(f.kind == .template ? Theme.cDim : Theme.cAccent).frame(width: 16)
                 Text(f.name).foregroundColor(f.kind == .template ? Theme.cDim : Theme.cHi).fontWeight(.semibold)
                 if f.kind == .template { badge(L("env.badge.template")) } else if f.kind == .envrc { badge("direnv") }
@@ -851,9 +850,9 @@ struct EnvPanel: View {
             Text(L("env.status.cursor", ["line": model.cursorLine, "col": model.cursorCol])).foregroundColor(pal.txt3)
             Spacer()
             switch model.notice {
-            case .saved?: Label(L("env.status.saved"), systemImage: "checkmark").foregroundColor(pal.green)
-            case .reloaded?: Label(L("env.status.reloaded"), systemImage: "arrow.clockwise").foregroundColor(pal.accentPale)
-            case .error(let m)?: Label(m, systemImage: "exclamationmark.circle").foregroundColor(pal.red)
+            case .saved?: IconLabel(L("env.status.saved"), "checkmark", EnvKit.rem(0.75)).foregroundColor(pal.green)
+            case .reloaded?: IconLabel(L("env.status.reloaded"), "arrow.clockwise", EnvKit.rem(0.75)).foregroundColor(pal.accentPale)
+            case .error(let m)?: IconLabel(m, "exclamationmark.circle", EnvKit.rem(0.75)).foregroundColor(pal.red)
             default: statusTail
             }
         }
@@ -871,11 +870,11 @@ private struct EnvShareStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
         return configuration.label
-            .foregroundColor(shared ? p.accentPale : p.ink)
+            .foregroundColor(shared ? p.accentPale : p.tui ? p.accent : p.ink)
             .padding(.leading, shared ? EnvKit.rem(0.375) : EnvKit.rem(0.75)).padding(.trailing, shared ? EnvKit.rem(0.375) : EnvKit.rem(0.875))
             .frame(height: EnvKit.rem(2))
-            .background(Capsule().fill(shared ? AnyShapeStyle(p.accent.opacity(pressed ? 0.22 : 0.12)) : AnyShapeStyle(p.molten)))
-            .overlay(Capsule().strokeBorder(shared ? p.accent.opacity(0.4) : Color.white.opacity(0.0), lineWidth: 1))
+            .background(Capsule().fill(p.tui ? AnyShapeStyle(Color.clear) : shared ? AnyShapeStyle(p.accent.opacity(pressed ? 0.22 : 0.12)) : AnyShapeStyle(p.molten)))
+            .overlay(ButtonFrame().strokeBorder(p.tui ? p.accent : shared ? p.accent.opacity(0.4) : Color.white.opacity(0.0), lineWidth: 1))
             .scaleEffect(pressed ? 0.97 : 1)
     }
 }
@@ -885,11 +884,12 @@ private struct StripButton: ButtonStyle {
     var active = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundColor(active ? Theme.cInk : Theme.cText)
+            .foregroundColor(Lunizz.on ? (active || configuration.isPressed ? Theme.cAmber : Theme.cText) : active ? Theme.cInk : Theme.cText)
             .padding(.horizontal, square ? 0 : 8)
             .frame(width: square ? 26 : nil, height: 22)
-            .background(active ? Theme.cAmber : Color.white.opacity(configuration.isPressed ? 0.16 : 0.07))
+            .background(Lunizz.on ? .clear : active ? Theme.cAmber : Color.white.opacity(configuration.isPressed ? 0.16 : 0.07))
             .clipShape(RoundedRectangle(cornerRadius: 4))
+            .overlay(ButtonFrame().stroke(Lunizz.on ? Lunizz.cRule : .clear, lineWidth: 1))
             .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }

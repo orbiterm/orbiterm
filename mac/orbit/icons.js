@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { printLines } from './ascii.js';
 import { TAU } from './util.js';
 
 // The session hexagon of the dashboard (same look as the old 2D map), drawn into canvas
@@ -32,18 +33,32 @@ export class SessionIcon {
     this.key = '';
   }
   // R: shared helpers from app.js; s: session; hue: session colour (css string)
-  draw(R, s, hue) {
+  // ascii: { back } on a map drawn in characters: a box of them instead of the hexagon (ascii.js)
+  draw(R, s, hue, ascii) {
     const st = R.STATUS[s.status] || R.STATUS.busy;
     const pct = s.ctxMax ? Math.min(1, s.ctx / s.ctxMax) : 0;
     const name = R.clipT(s.name, 11);
     const label = s.status === 'waiting' ? '! ' + st.label : st.label;
     // 1% rounding on the context ring: the arc's end angle moves by at most ~3.6°, invisible on a 164 px hexagon, and
     // the 256² CanvasTexture no longer uploads on every thousand-token tick.
-    const key = [name, label, st.color, pct.toFixed(2), hue].join('|');
+    const key = [name, label, st.color, pct.toFixed(2), hue, ascii?.back].join('|');
     if (key === this.key) return;
     this.key = key;
     const x = this.x, c = ICON.size / 2, r = ICON.hex;
     x.clearRect(0, 0, ICON.size, ICON.size);
+    if (ascii) {
+      const wide = 11, pad = (t) => [...t].slice(0, wide).join('').padEnd(wide), full = Math.round(pct * wide);
+      const side = ['│', st.color];
+      printLines(x, ICON.size, [
+        [['┌' + '─'.repeat(wide + 2) + '┐', st.color]],
+        [side, [` ${pad(name)} `, '#fff8f0'], side],
+        [side, [` ${pad(label)} `, st.color], side],
+        [side, [' ' + '█'.repeat(full), R.ctxColor(pct)], ['░'.repeat(wide - full) + ' ', R.hexA(hue, 0.7)], side],
+        [['└' + '─'.repeat(wide + 2) + '┘', st.color]],
+      ], 27, ascii.back);
+      this.texture.needsUpdate = true;
+      return;
+    }
     // context window usage ring
     x.lineWidth = 8;
     x.strokeStyle = 'rgba(255,255,255,0.08)';
@@ -102,7 +117,16 @@ export function hexGlowTexture() {
 }
 
 // Subagent hexagons (small, violet): running, finished and parked (no writes for a while, nothing open) variants.
-export function droneTextures() {
+export function droneTextures(ascii) {
+  if (ascii) {
+    const box = (mark, color) => {
+      const c = document.createElement('canvas');
+      c.width = c.height = 128;
+      printLines(c.getContext('2d'), 128, [[['┌─┐', color]], [['│', color], [mark, color], ['│', color]], [['└─┘', color]]], 30, ascii.back);
+      return texture(c);
+    };
+    return { running: box('*', '#b98aff'), done: box('v', '#3dffa8'), parked: box('=', '#8f7bc4') };
+  }
   const parked = () => {
     const c = document.createElement('canvas');
     c.width = c.height = 128;

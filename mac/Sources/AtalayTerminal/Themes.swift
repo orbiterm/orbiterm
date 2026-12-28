@@ -138,6 +138,7 @@ final class ThemeStore: ObservableObject {
     private func load() {
         tokens = tokens(of: current)
         values = tokens.compactMapValues(Self.parse).mapValues(Self.pack)
+        Lunizz.square = current.id == Lunizz.id
     }
 
     func tokens(of spec: ThemeSpec) -> [String: String] {

@@ -63,7 +63,7 @@ extension EnvMember {
 /// Font weights of the mock's numeric ones: 400 regular, 500 medium, 590-690 semibold, 700-770 bold, 780+ heavy.
 extension Font {
     static func env(_ size: CGFloat, _ weight: Font.Weight = .regular, mono: Bool = false) -> Font {
-        .system(size: size, weight: weight, design: mono ? .monospaced : .default)
+        ThemeStore.shared.current.id == Lunizz.id ? .custom("Menlo", fixedSize: size).weight(weight) : .system(size: size, weight: weight, design: mono ? .monospaced : .default)
     }
 }
 
@@ -92,22 +92,30 @@ struct EnvPalette: Equatable {
 
     static func == (a: EnvPalette, b: EnvPalette) -> Bool { a.id == b.id }
 
+    /// LuNiZz: the kit in characters. Lines instead of fills, [ buttons ], [x], one flat colour where the others have a gradient.
+    var tui: Bool { id == Lunizz.id }
+    /// LuNiZz's lines and its band under what is picked (web/themes/lunizz.css --line, --lz-sel).
+    private var rule: Color { Color(hex: 0xb0a8c8) }
+    var band: Color { Color(hex: 0x423c45) }
+
     // Made from the tokens, as `.ev` makes them.
     var side: Color { deep.opacity(0.42) }
-    var hair: Color { accent.opacity(0.15) }
-    var hair2: Color { accent.opacity(0.28) }
-    var raise: Color { txt.opacity(0.045) }
+    var hair: Color { tui ? rule.opacity(0.24) : accent.opacity(0.15) }
+    var hair2: Color { tui ? rule.opacity(0.5) : accent.opacity(0.28) }
+    var raise: Color { tui ? .clear : txt.opacity(0.045) }
     var raise2: Color { txt.opacity(0.08) }
-    var edge: Color { hi.opacity(0.07) }
-    var glass: Color { glassTop.opacity(0.6) }
-    var glassHi: Color { glassTop.opacity(0.9) }
-    var selRing: Color { accent.opacity(0.46) }
-    var win: LinearGradient { LinearGradient(colors: [winTop, winBot], startPoint: .top, endPoint: .bottom) }
-    var sel: LinearGradient { LinearGradient(colors: [accent.opacity(0.24), accent.opacity(0.11)], startPoint: .top, endPoint: .bottom) }
+    var edge: Color { tui ? .clear : hi.opacity(0.07) }
+    var glass: Color { tui ? .clear : glassTop.opacity(0.6) }
+    var glassHi: Color { tui ? band : glassTop.opacity(0.9) }
+    var selRing: Color { tui ? amber.opacity(0.7) : accent.opacity(0.46) }
+    var win: LinearGradient { LinearGradient(colors: tui ? [bg, bg] : [winTop, winBot], startPoint: .top, endPoint: .bottom) }
+    var sel: LinearGradient { LinearGradient(colors: tui ? [band, band] : [accent.opacity(0.24), accent.opacity(0.11)], startPoint: .top, endPoint: .bottom) }
     /// The molten accent (155°): accent-pale → accent-soft → accent → toward ink.
     var molten: LinearGradient { tile(0) }
+    /// A tile's own colour, without its light and shade.
+    func tileColor(_ variant: Int) -> Color { tiles[((variant % tiles.count) + tiles.count) % tiles.count][1].color }
     func tile(_ variant: Int) -> LinearGradient {
-        LinearGradient(stops: tiles[((variant % tiles.count) + tiles.count) % tiles.count], startPoint: UnitPoint(x: 0.29, y: 0.05), endPoint: UnitPoint(x: 0.71, y: 0.95))
+        LinearGradient(stops: tui ? [.init(color: tileColor(variant), location: 0)] : tiles[((variant % tiles.count) + tiles.count) % tiles.count], startPoint: UnitPoint(x: 0.29, y: 0.05), endPoint: UnitPoint(x: 0.71, y: 0.95))
     }
 
     init(_ store: ThemeStore = .shared) {
@@ -274,7 +282,7 @@ struct EnvWindowBackground: View {
     var body: some View {
         ZStack {
             p.win
-            GeometryReader { g in
+            if !p.tui { GeometryReader { g in
                 let sheet = kind == .sheet
                 let rx = EnvKit.rem(sheet ? 40 : 60), ry = EnvKit.rem(sheet ? 16 : 22)
                 EllipticalGradient(stops: [.init(color: p.accent.opacity(sheet ? 0.2 : 0.14), location: 0), .init(color: p.accent.opacity(0), location: 0.7)],
@@ -282,7 +290,7 @@ struct EnvWindowBackground: View {
                     .frame(width: rx * 2, height: ry * 2)
                     .position(x: g.size.width * (sheet ? 0.22 : 0.62), y: -EnvKit.rem(sheet ? 5 : 6))
             }
-            .clipped()
+            .clipped() }
         }
         .allowsHitTesting(false)
     }
@@ -474,12 +482,17 @@ struct EnvAvatar: View {
                     .frame(width: pending ? size - 6 : size, height: pending ? size - 6 : size)
                     .clipShape(Circle())
                     .opacity(pending ? 0.7 : 1)
+            } else if p.tui {
+                Circle().fill(surface ?? p.winTop)
+                Circle().fill(p.ansi[c1].opacity(0.14))
             } else if !pending {
                 Circle().fill(RadialGradient(stops: [.init(color: p.ansiLight[c1], location: 0), .init(color: p.ansi[c1], location: 0.45), .init(color: p.ansi[c2], location: 1)],
                                              center: UnitPoint(x: 0.3, y: 0.2), startRadius: 0, endRadius: size * 1.05))
             }
-            if photo == nil { mark(pending ? p.txt2 : p.ink) }
-            if pending {
+            if photo == nil { mark(pending ? p.txt2 : p.tui ? p.ansi[c1] : p.ink) }
+            if p.tui, !pending {
+                Circle().strokeBorder(p.ansi[c1].opacity(0.8), lineWidth: 1)
+            } else if pending {
                 Circle().strokeBorder(p.ansiRing[c1].opacity(0.9), style: StrokeStyle(lineWidth: 1.5, dash: [3.5, 3]))
             } else {
                 // inset 0 1px 0 white .32, inset 0 0 0 1px black .16
@@ -497,7 +510,7 @@ struct EnvAvatar: View {
         .overlay(alignment: .bottomTrailing) {
             if let badge {
                 let b = max(size * 0.45, 14)
-                Image(systemName: badge).font(.system(size: b * 0.55, weight: .bold)).foregroundColor(p.ink)
+                Icon(badge, b * 0.55, .bold).foregroundColor(p.ink)
                     .frame(width: b, height: b)
                     .background(Circle().fill(p.accent))
                     .overlay(Circle().strokeBorder(surface ?? p.winTop, lineWidth: 2).padding(-2))
@@ -538,10 +551,10 @@ struct EnvFaceStack: View {
     @Environment(\.envSurface) private var surface
 
     var body: some View {
-        let ring = surface ?? p.winTop
+        let ring = p.tui ? .clear : surface ?? p.winTop
         let shown = Array(people.prefix(max))
         let more = people.count - shown.count
-        HStack(spacing: -EnvKit.rem(0.375)) {
+        HStack(spacing: p.tui ? EnvKit.rem(0.1875) : -EnvKit.rem(0.375)) {
             ForEach(shown, id: \.id) { person in
                 EnvAvatar(person, size: size)
                     .background(Circle().fill(ring).padding(-2))
@@ -586,6 +599,8 @@ struct EnvProjectTile: View {
         ZStack {
             if mode == .waiting {
                 shape.strokeBorder(p.accentSoft.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+            } else if p.tui {
+                shape.strokeBorder(p.tileColor(variant), lineWidth: 1)
             } else {
                 shape.fill(p.tile(variant))
                 shape.strokeBorder(LinearGradient(stops: [.init(color: .white.opacity(mode == .off ? 0.25 : 0.42), location: 0), .init(color: .white.opacity(0), location: 0.2),
@@ -594,17 +609,17 @@ struct EnvProjectTile: View {
             }
             Group {
                 if let icon {
-                    Image(systemName: icon).font(.system(size: size * 0.42, weight: .semibold))
+                    Icon(icon, size * 0.42, .semibold)
                 } else {
                     Text(letter).font(.env(size * 0.46, .heavy)).tracking(-0.04 * size * 0.46)
                 }
             }
-            .foregroundColor(mode == .waiting ? p.accentSoft : p.ink)
+            .foregroundColor(mode == .waiting ? p.accentSoft : p.tui ? p.tileColor(variant) : p.ink)
         }
         .frame(width: size, height: size)
         .saturation(mode == .off ? 0.35 : 1)
         .colorMultiply(mode == .off ? Color(white: 0.8) : .white)
-        .shadow(color: mode == .normal ? p.accent.opacity(0.26) : .clear, radius: EnvKit.rem(0.625), y: EnvKit.rem(0.375))
+        .glow(color: mode == .normal ? p.accent.opacity(0.26) : .clear, radius: EnvKit.rem(0.625), y: EnvKit.rem(0.375))
         .accessibilityHidden(true)
     }
 }
@@ -642,23 +657,24 @@ struct EnvOrbitHeader: View {
     var body: some View {
         let k = width / 176
         let height = width * 112 / 176
-        let ring = StrokeStyle(lineWidth: 1)
+        let ring = p.tui ? StrokeStyle(lineWidth: 1.5, dash: [5, 3]) : StrokeStyle(lineWidth: 1)
         let ringColor = lit ? p.accentSoft.opacity(0.7) : p.accentSoft.opacity(0.34)
         let n = seats.count
         let seatSize = width * (n > 6 ? 0.15 : 0.17)
         let on = !landing || landed
         ZStack {
             // bloom, the outer dashed ring, the ring's far half
-            Ellipse().fill(EllipticalGradient(colors: [p.accent.opacity(0.32), p.accent.opacity(0)], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5))
+            Ellipse().fill(EllipticalGradient(colors: [p.accent.opacity(p.tui ? 0 : 0.32), p.accent.opacity(0)], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5))
                 .frame(width: 120 * k, height: 88 * k)
             Ellipse().stroke(p.accent.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [2, 5]))
                 .frame(width: 172 * k, height: 102 * k)
             Ellipse().stroke(ringColor, style: ring)
                 .frame(width: 156 * k, height: 84 * k)
-                .shadow(color: lit ? p.accent.opacity(0.7) : .clear, radius: 2)
+                .glow(color: lit ? p.accent.opacity(0.7) : .clear, radius: 2)
             EnvProjectTile(letter: letter, variant: variant, size: width * (empty ? 0.22 : 0.25), icon: empty ? "doc" : nil)
+                .background(p.tui ? p.bg : .clear)
                 .opacity(empty ? 0.9 : 1)
-                .shadow(color: lit ? p.accent.opacity(0.75) : .clear, radius: EnvKit.rem(1.125))
+                .glow(color: lit ? p.accent.opacity(0.75) : .clear, radius: EnvKit.rem(1.125))
                 .scaleEffect(on ? 1 : 0.6)
                 .opacity(on ? 1 : 0)
                 .animation(reduce || !landing ? nil : EnvMotion.land, value: landed)
@@ -666,7 +682,7 @@ struct EnvOrbitHeader: View {
             EnvEllipseArc(from: 0, to: .pi)
                 .stroke(ringColor, style: ring)
                 .frame(width: 156 * k, height: 84 * k)
-                .shadow(color: lit ? p.accent.opacity(0.7) : .clear, radius: 2)
+                .glow(color: lit ? p.accent.opacity(0.7) : .clear, radius: 2)
             if ember != .off {
                 EnvEmber(lap: ember == .syncing ? EnvMotion.emberLapFast : EnvMotion.emberLap, still: reduce, radius: 2.6 * k,
                          rx: 78 * k, ry: 42 * k, color: NSColor(p.accentPale), glow: NSColor(p.accent))
@@ -683,11 +699,11 @@ struct EnvOrbitHeader: View {
             }
             if stamp {
                 let s = EnvKit.rem(1.375)
-                Image(systemName: "checkmark").font(.system(size: s * 0.5, weight: .heavy)).foregroundColor(p.ink)
+                Icon("checkmark", s * 0.5, .heavy).foregroundColor(p.ink)
                     .frame(width: s, height: s)
                     .background(Circle().fill(p.accentPale))
                     .background(Circle().fill(surface ?? p.winTop).padding(-2))
-                    .shadow(color: p.accent.opacity(0.9), radius: EnvKit.rem(0.5))
+                    .glow(color: p.accent.opacity(0.9), radius: EnvKit.rem(0.5))
                     .scaleEffect(on ? 1 : 0.6)
                     .opacity(on ? 1 : 0)
                     .animation(reduce || !landing ? nil : EnvMotion.land.delay(0.55), value: landed)
@@ -848,15 +864,15 @@ struct EnvRoleChip: View {
             }
         }()
         HStack(spacing: EnvKit.rem(0.3125)) {
-            Image(systemName: role.icon).font(.system(size: EnvKit.rem(0.625), weight: .semibold))
+            Icon(role.icon, EnvKit.rem(0.625), .semibold)
             Text(role.title).font(.env(EnvKit.rem(0.6875), .semibold))
         }
         .foregroundColor(fg)
         .lineLimit(1)
-        .padding(.horizontal, EnvKit.rem(0.5625))
+        .padding(.horizontal, p.tui ? 0 : EnvKit.rem(0.5625))
         .frame(height: h)
-        .background(Capsule().fill(fill))
-        .overlay(Capsule().strokeBorder(ring, style: StrokeStyle(lineWidth: 1, dash: role == .invited ? [3, 2.5] : [])))
+        .background(Capsule().fill(p.tui ? .clear : fill))
+        .overlay(Capsule().strokeBorder(p.tui ? .clear : ring, style: StrokeStyle(lineWidth: 1, dash: role == .invited ? [3, 2.5] : [])))
         .fixedSize()
     }
 }
@@ -880,10 +896,10 @@ struct EnvStatusPill: View {
         }()
         HStack(spacing: EnvKit.rem(0.3125)) {
             switch kind {
-            case .ok: Image(systemName: "checkmark").font(.system(size: EnvKit.rem(0.625), weight: .bold))
-            case .warn: Image(systemName: "exclamationmark.triangle").font(.system(size: EnvKit.rem(0.6875), weight: .semibold))
-            case .off: Image(systemName: "personalhotspot.slash").font(.system(size: EnvKit.rem(0.6875), weight: .semibold))
-            case .bad: Image(systemName: "wifi.slash").font(.system(size: EnvKit.rem(0.6875), weight: .semibold))
+            case .ok: Icon("checkmark", EnvKit.rem(0.625), .bold)
+            case .warn: Icon("exclamationmark.triangle", EnvKit.rem(0.6875), .semibold)
+            case .off: Icon("personalhotspot.slash", EnvKit.rem(0.6875), .semibold)
+            case .bad: Icon("wifi.slash", EnvKit.rem(0.6875), .semibold)
             case .syncing: EnvSpinner(size: EnvKit.rem(0.6875), lineWidth: 1.5, color: fg)
             }
             Text(text).font(.env(EnvKit.rem(0.6875), .semibold))
@@ -908,12 +924,12 @@ struct EnvChip: View {
 
     var body: some View {
         HStack(spacing: EnvKit.rem(0.3125)) {
-            if let icon { Image(systemName: icon).font(.system(size: EnvKit.rem(0.625), weight: .semibold)).foregroundColor(p.txt3) }
+            if let icon { Icon(icon, EnvKit.rem(0.625), .semibold).foregroundColor(p.txt3) }
             Text(text).font(.env(EnvKit.rem(0.75), .semibold, mono: mono)).tracking(-0.01 * EnvKit.rem(0.75)).foregroundColor(p.txt2).lineLimit(1)
             if let onRemove {
                 let help = removeHelp ?? L("env.kit.chip.remove", ["name": text])
                 Button(action: onRemove) {
-                    Image(systemName: "xmark").font(.system(size: EnvKit.rem(0.5625), weight: .bold))
+                    Icon("xmark", EnvKit.rem(0.5625), .bold)
                         .foregroundColor(hover ? p.hi : p.txt3)
                         .frame(width: EnvKit.rem(1.125), height: EnvKit.rem(1.125))
                         .background(RoundedRectangle(cornerRadius: EnvKit.rem(0.25)).fill(hover ? p.accent.opacity(0.18) : .clear))
@@ -947,7 +963,7 @@ struct EnvNameChip: View {
     var body: some View {
         Button { EnvMotion.run(EnvMotion.chip) { shared.toggle() } } label: {
             HStack(spacing: EnvKit.rem(0.3125)) {
-                if !shared { Image(systemName: "lock").font(.system(size: EnvKit.rem(0.625), weight: .semibold)).transition(.opacity) }
+                if !shared { Icon("lock", EnvKit.rem(0.625), .semibold).transition(.opacity) }
                 Text(name).font(.env(EnvKit.rem(0.75), .semibold, mono: true)).tracking(-0.01 * EnvKit.rem(0.75)).lineLimit(1)
             }
             .foregroundColor(shared ? p.accentPale : p.txt3)
@@ -1006,7 +1022,7 @@ struct EnvNote: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: EnvKit.rem(0.5)) {
-            Image(systemName: icon).font(.system(size: EnvKit.rem(0.75)))
+            Icon(icon, EnvKit.rem(0.75))
             Text(text).font(.env(EnvKit.rem(0.75))).lineSpacing(EnvKit.rem(0.75) * 0.3).fixedSize(horizontal: false, vertical: true)
         }
         .foregroundColor(p.txt3)
@@ -1030,15 +1046,16 @@ struct EnvSectionHeader<Trailing: View>: View {
         let size = EnvKit.rem(0.6875)
         HStack(spacing: EnvKit.rem(0.5)) {
             if hot {
-                Circle().fill(p.accent).frame(width: EnvKit.rem(0.375), height: EnvKit.rem(0.375)).shadow(color: p.accent.opacity(0.9), radius: EnvKit.rem(0.25))
+                Circle().fill(p.accent).frame(width: EnvKit.rem(0.375), height: EnvKit.rem(0.375)).glow(color: p.accent.opacity(0.9), radius: EnvKit.rem(0.25))
             }
             // First pick of the row's width: the rule and the trailing view take what is left (else a long title is cut).
-            Text(EnvKit.upper(title)).font(.env(size, .bold)).tracking(0.1 * size).foregroundColor(hot ? p.accentSoft : p.txt3).lineLimit(1)
+            if p.tui { Rectangle().fill(p.hair2).frame(width: EnvKit.rem(1), height: 1) }
+            Text(EnvKit.upper(title)).font(.env(size, .bold)).tracking(p.tui ? 0 : 0.1 * size).foregroundColor(p.tui ? p.amber : hot ? p.accentSoft : p.txt3).lineLimit(1)
                 .layoutPriority(1)
             if let count {
                 Text("\(count)").font(.env(size, .medium)).tracking(0.02 * size).monospacedDigit().foregroundColor(p.dim)
             }
-            if rule {
+            if rule || p.tui {
                 Rectangle().fill(p.hair).frame(height: 1).frame(maxWidth: .infinity)
             } else {
                 Spacer(minLength: 0)
@@ -1212,7 +1229,7 @@ private struct EnvButtonBody<Label: View>: View {
             .foregroundColor(foreground(lit))
             .padding(.horizontal, iconOnly ? 0 : ghost ? EnvKit.rem(0.5) : size.padding)
             .frame(width: iconOnly ? size.height : nil, height: size.height)
-            .background(background(lit))
+            .background { if p.tui { brackets(lit) } else { background(lit) } }
             .contentShape(Capsule())
             .scaleEffect(pressed && enabled ? 0.97 : 1)
             .opacity(enabled ? 1 : 0.42)
@@ -1222,7 +1239,22 @@ private struct EnvButtonBody<Label: View>: View {
             .animation(reduce ? nil : EnvMotion.press, value: pressed)
     }
 
+    /// [ text ], in the text's colour.
+    private func brackets(_ lit: Bool) -> some View {
+        let bare = kind == .ghost || kind == .ghostDestructive
+        return Rectangle().fill(active ? p.band : lit ? p.amber.opacity(0.09) : .clear)
+            .overlay(ButtonFrame().stroke(bare ? .clear : foreground(lit), lineWidth: 1))
+    }
+
     private func foreground(_ lit: Bool) -> Color {
+        if p.tui {
+            if lit { return p.amber }
+            switch kind {
+            case .primary, .ghost: return p.accent
+            case .secondary: return p.txt2
+            case .destructive, .destructiveSolid, .ghostDestructive: return p.redSoft
+            }
+        }
         switch kind {
         case .primary, .destructiveSolid: return p.ink
         case .secondary: return lit ? p.hi : p.txt
@@ -1245,7 +1277,7 @@ private struct EnvButtonBody<Label: View>: View {
         case .primary:
             Capsule().fill(LinearGradient(colors: lit ? [p.accentPale, p.accentSoft] : [p.accentSoft, p.accent], startPoint: .top, endPoint: .bottom))
                 .overlay(edge(top: 0.38, bottom: 0.12))
-                .shadow(color: p.accent.opacity(enabled ? 0.32 : 0), radius: EnvKit.rem(0.625), y: EnvKit.rem(0.375))
+                .glow(color: p.accent.opacity(enabled ? 0.32 : 0), radius: EnvKit.rem(0.625), y: EnvKit.rem(0.375))
         case .secondary:
             Capsule().fill(lit ? p.glassHi : p.glass)
                 .overlay(Capsule().strokeBorder(active ? p.accent : p.hair2, lineWidth: 1))
@@ -1256,7 +1288,7 @@ private struct EnvButtonBody<Label: View>: View {
         case .destructiveSolid:
             Capsule().fill(p.red)
                 .overlay(edge(top: 0.3, bottom: 0))
-                .shadow(color: p.red.opacity(enabled ? 0.3 : 0), radius: EnvKit.rem(0.625), y: EnvKit.rem(0.375))
+                .glow(color: p.red.opacity(enabled ? 0.3 : 0), radius: EnvKit.rem(0.625), y: EnvKit.rem(0.375))
         case .ghost, .ghostDestructive:
             Capsule().fill(lit ? p.accent.opacity(0.12) : .clear)
         }
@@ -1273,7 +1305,7 @@ struct EnvKbd: View {
     var body: some View {
         Text(key).font(.env(EnvKit.rem(0.6875), .semibold))
             .padding(.horizontal, EnvKit.rem(0.3125)).padding(.vertical, EnvKit.rem(0.0625))
-            .background(RoundedRectangle(cornerRadius: EnvKit.rem(0.25)).fill(p.ink.opacity(0.18)))
+            .background(RoundedRectangle(cornerRadius: EnvKit.rem(0.25)).fill(p.tui ? .clear : p.ink.opacity(0.18)))
             .padding(.leading, EnvKit.rem(0.125))
             .accessibilityHidden(true)
     }
@@ -1300,7 +1332,7 @@ struct EnvButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: EnvKit.rem(0.4375)) {
-                if let icon { Image(systemName: icon).font(.system(size: size.icon, weight: .medium)) }
+                if let icon { Icon(icon, size.icon, .medium) }
                 Text(title)
                 if let kbd { EnvKbd(kbd) }
             }
@@ -1318,7 +1350,7 @@ struct EnvIconButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: size.icon, weight: .semibold)) }
+        Button(action: action) { Icon(icon, size.icon, .semibold) }
             .buttonStyle(EnvButtonStyle(kind, size: size, iconOnly: true))
             .help(help)
             .accessibilityLabel(help)
@@ -1355,17 +1387,17 @@ struct EnvProgressButton: View {
             HStack(spacing: EnvKit.rem(0.4375)) {
                 switch state {
                 case .idle:
-                    if let icon { Image(systemName: icon).font(.system(size: size.icon, weight: .medium)) }
+                    if let icon { Icon(icon, size.icon, .medium) }
                     Text(title)
                     if let kbd { EnvKbd(kbd) }
                 case .busy:
-                    EnvSpinner(size: EnvKit.rem(0.875), color: kind == .primary || kind == .destructiveSolid ? p.ink : p.txt)
+                    EnvSpinner(size: EnvKit.rem(0.875), color: !p.tui && (kind == .primary || kind == .destructiveSolid) ? p.ink : p.txt)
                     Text(busyTitle)
                 case .success:
-                    Image(systemName: "checkmark").font(.system(size: size.icon, weight: .bold))
+                    Icon("checkmark", size.icon, .bold)
                     Text(successTitle)
                 case .failure:
-                    Image(systemName: "arrow.clockwise").font(.system(size: size.icon, weight: .semibold))
+                    Icon("arrow.clockwise", size.icon, .semibold)
                     Text(failureTitle ?? L("env.kit.retry"))
                 }
             }
@@ -1440,9 +1472,16 @@ final class EnvSpinnerView: NSView {
         arc.frame = bounds
         arc.contentsScale = window?.backingScaleFactor ?? 2
         let r = min(bounds.width, bounds.height) / 2 - arc.lineWidth / 2
-        arc.path = r > 0 ? CGPath(ellipseIn: CGRect(x: bounds.midX - r, y: bounds.midY - r, width: 2 * r, height: 2 * r), transform: nil) : nil
+        if Lunizz.on {
+            let line = CGMutablePath()
+            line.addLines(between: [CGPoint(x: bounds.midX, y: bounds.midY - r), CGPoint(x: bounds.midX, y: bounds.midY + r)])
+            arc.path = line
+            arc.strokeEnd = 1
+        } else {
+            arc.path = r > 0 ? CGPath(ellipseIn: CGRect(x: bounds.midX - r, y: bounds.midY - r, width: 2 * r, height: 2 * r), transform: nil) : nil
+            arc.strokeEnd = 0.75
+        }
         arc.strokeStart = 0
-        arc.strokeEnd = 0.75
         CATransaction.commit()
         spin()
     }
@@ -1454,6 +1493,18 @@ final class EnvSpinnerView: NSView {
 
     private func spin() {
         guard window != nil, arc.animation(forKey: "spin") == nil else { return }
+        if Lunizz.on {
+            // a terminal's: | / - \ and round again
+            let a = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+            a.values = [0, -Double.pi / 4, -Double.pi / 2, -3 * Double.pi / 4]
+            a.keyTimes = [0, 0.25, 0.5, 0.75, 1]
+            a.calculationMode = .discrete
+            a.duration = 0.48
+            a.repeatCount = .infinity
+            a.isRemovedOnCompletion = false
+            arc.add(a, forKey: "spin")
+            return
+        }
         let a = CABasicAnimation(keyPath: "transform.rotation.z")
         a.fromValue = 0
         a.toValue = -2 * Double.pi
@@ -1471,15 +1522,15 @@ struct EnvProgressBar: View {
     @Environment(\.envPalette) private var p
 
     var body: some View {
-        let h = EnvKit.rem(0.375)
+        let h = EnvKit.rem(p.tui ? 0.5 : 0.375)
         GeometryReader { g in
-            ZStack(alignment: .leading) {
+            if p.tui { LunizzBar(frac: min(max(value, 0), 1), color: p.accent) } else { ZStack(alignment: .leading) {
                 Capsule().fill(p.deep.opacity(0.6)).overlay(Capsule().strokeBorder(p.hair, lineWidth: 1))
                 Capsule().fill(p.molten)
                     .frame(width: g.size.width * min(max(value, 0), 1))
-                    .shadow(color: p.accent.opacity(0.6), radius: EnvKit.rem(0.375))
+                    .glow(color: p.accent.opacity(0.6), radius: EnvKit.rem(0.375))
                     .envAnimation(EnvMotion.step, value: value)
-            }
+            } }
         }
         .frame(height: h)
         .accessibilityElement()
@@ -1532,7 +1583,7 @@ struct EnvAction: Identifiable {
             item.target = target
             item.representedObject = target
             item.isEnabled = a.enabled
-            if let icon = a.icon { item.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil) }
+            if let icon = a.icon { item.image = Lunizz.on ? .icon(icon, 12, description: nil) : NSImage(systemSymbolName: icon, accessibilityDescription: nil) }
             m.addItem(item)
         }
         return m
@@ -1611,7 +1662,7 @@ struct EnvMoreButton: View {
     @State private var open = false
 
     var body: some View {
-        Button(action: pop) { Image(systemName: "ellipsis").font(.system(size: size.icon, weight: .bold)) }
+        Button(action: pop) { Icon("ellipsis", size.icon, .bold) }
             .buttonStyle(EnvButtonStyle(.secondary, size: size, iconOnly: true, active: open))
             .background(EnvMenuAnchorView(anchor: anchor))
             .disabled(!EnvAction.any(actions))
@@ -1669,15 +1720,15 @@ struct EnvInlineConfirm: View {
         let tint = accent ? p.accent : p.red
         let shape = RoundedRectangle(cornerRadius: accent ? EnvKit.rem(0.75) : 0, style: .continuous)
         return HStack(alignment: .center, spacing: EnvKit.rem(0.75)) {
-            Image(systemName: icon).font(.system(size: EnvKit.rem(0.8125), weight: .semibold))
+            Icon(icon, EnvKit.rem(0.8125), .semibold)
                 .foregroundColor(accent ? p.accentSoft : p.redSoft)
                 .frame(width: EnvKit.rem(1.75), height: EnvKit.rem(1.75))
-                .background(Circle().fill(tint.opacity(0.16)))
+                .background(Circle().fill(tint.opacity(p.tui ? 0 : 0.16)))
             VStack(alignment: .leading, spacing: EnvKit.rem(0.125)) {
                 Text(title).font(.env(EnvKit.rem(0.8125), .semibold)).foregroundColor(p.hi)
                 Text(message).font(.env(EnvKit.rem(0.75))).foregroundColor(p.txt2).lineSpacing(EnvKit.rem(0.75) * 0.25)
                 if let error {
-                    Label(error, systemImage: "exclamationmark.triangle").font(.env(EnvKit.rem(0.75))).foregroundColor(p.redSoft)
+                    IconLabel(error, "exclamationmark.triangle", EnvKit.rem(0.75)).font(.env(EnvKit.rem(0.75))).foregroundColor(p.redSoft)
                         .padding(.top, EnvKit.rem(0.25))
                 }
             }
@@ -1693,7 +1744,7 @@ struct EnvInlineConfirm: View {
         }
         .padding(.vertical, EnvKit.rem(0.875))
         .padding(.horizontal, EnvKit.rem(1))
-        .background(shape.fill(LinearGradient(colors: accent ? [tint.opacity(0.08), tint.opacity(0.08)] : [tint.opacity(0.1), tint.opacity(0.05)],
+        .background(shape.fill(LinearGradient(colors: accent || p.tui ? [tint.opacity(0.08), tint.opacity(0.08)] : [tint.opacity(0.1), tint.opacity(0.05)],
                                                startPoint: .top, endPoint: .bottom)))
         .overlay(alignment: .top) { if !accent { Rectangle().fill(tint.opacity(0.3)).frame(height: 1) } }
         .overlay(shape.strokeBorder(accent ? tint.opacity(0.3) : .clear, lineWidth: 1))
@@ -1744,7 +1795,7 @@ struct EnvPersonRow<Trailing: View>: View {
                 }
                 if let error {
                     HStack(spacing: EnvKit.rem(0.375)) {
-                        Image(systemName: "exclamationmark.triangle").font(.system(size: EnvKit.rem(0.75)))
+                        Icon("exclamationmark.triangle", EnvKit.rem(0.75))
                         Text(error).font(.env(EnvKit.rem(0.75))).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                         if let onRetry {
                             EnvButton(L("env.kit.retry"), kind: .destructive, size: .xs, action: onRetry).padding(.leading, EnvKit.rem(0.25))
@@ -1848,10 +1899,10 @@ struct EnvSegmented<Value: Hashable>: View {
         .padding(EnvKit.rem(0.1875))
         .background(Capsule().fill(p.glass))
         // The rim is drawing only: hit-tested, it took clicks along the control's middle line (Geçmiş did not open).
-        .overlay(Capsule().strokeBorder(p.hair, lineWidth: 1).allowsHitTesting(false))
-        .overlay(Capsule().strokeBorder(LinearGradient(stops: [.init(color: p.hi.opacity(0.12), location: 0), .init(color: p.hi.opacity(0), location: 0.25)],
+        .overlay(ButtonFrame().strokeBorder(p.tui ? p.hair2 : p.hair, lineWidth: 1).allowsHitTesting(false))
+        .overlay(Capsule().strokeBorder(LinearGradient(stops: [.init(color: p.hi.opacity(p.tui ? 0 : 0.12), location: 0), .init(color: p.hi.opacity(0), location: 0.25)],
                                                        startPoint: .top, endPoint: .bottom), lineWidth: 1).allowsHitTesting(false))
-        .shadow(color: .black.opacity(0.22), radius: EnvKit.rem(0.5), y: EnvKit.rem(0.25))
+        .glow(color: .black.opacity(0.22), radius: EnvKit.rem(0.5), y: EnvKit.rem(0.25))
         .fixedSize()
     }
 
@@ -1862,10 +1913,10 @@ struct EnvSegmented<Value: Hashable>: View {
             withAnimation(reduce ? nil : EnvMotion.segment) { selection = item.value }
         } label: {
             HStack(spacing: EnvKit.rem(0.375)) {
-                Text(item.title).font(.env(size, .semibold)).foregroundColor(on ? p.hi : p.txt2)
+                Text(item.title).font(.env(size, .semibold)).foregroundColor(on ? (p.tui ? p.amber : p.hi) : p.txt2)
                 if let n = item.count { Text("\(n)").font(.env(size, .medium)).monospacedDigit().foregroundColor(on ? p.accentPale : p.txt3) }
                 if item.dot {
-                    Circle().fill(p.accent).frame(width: EnvKit.rem(0.375), height: EnvKit.rem(0.375)).shadow(color: p.accent.opacity(0.9), radius: EnvKit.rem(0.1875))
+                    Circle().fill(p.accent).frame(width: EnvKit.rem(0.375), height: EnvKit.rem(0.375)).glow(color: p.accent.opacity(0.9), radius: EnvKit.rem(0.1875))
                 }
             }
             .lineLimit(1)
@@ -1873,12 +1924,14 @@ struct EnvSegmented<Value: Hashable>: View {
             .frame(maxWidth: .infinity)
             .frame(height: EnvKit.rem(small ? 1.5 : 1.875))
             .background {
-                if on {
+                if on, p.tui {
+                    Rectangle().fill(p.band).matchedGeometryEffect(id: "thumb", in: ns)
+                } else if on {
                     Capsule().fill(LinearGradient(colors: [p.accent.opacity(0.48), p.accent.opacity(0.28)], startPoint: .top, endPoint: .bottom))
                         .overlay(Capsule().strokeBorder(p.accent.opacity(0.62), lineWidth: 1))
                         .overlay(Capsule().strokeBorder(LinearGradient(stops: [.init(color: .white.opacity(0.2), location: 0), .init(color: .white.opacity(0), location: 0.3)],
                                                                        startPoint: .top, endPoint: .bottom), lineWidth: 1))
-                        .shadow(color: p.accent.opacity(0.2), radius: EnvKit.rem(0.5))
+                        .glow(color: p.accent.opacity(0.2), radius: EnvKit.rem(0.5))
                         .matchedGeometryEffect(id: "thumb", in: ns)
                 }
             }
@@ -1901,17 +1954,19 @@ struct EnvCheckbox: View {
     var body: some View {
         let s = EnvKit.rem(1.125)
         let shape = RoundedRectangle(cornerRadius: round ? s / 2 : EnvKit.rem(0.3125), style: .continuous)
-        ZStack {
+        if p.tui {
+            Text(on ? "[x]" : "[ ]").font(.env(EnvKit.rem(0.8125), .bold)).foregroundColor(on ? p.accent : p.txt3).fixedSize().frame(height: s).accessibilityHidden(true)
+        } else { ZStack {
             shape.fill(on ? p.accent : p.deep.opacity(0.5))
             shape.strokeBorder(on ? Color.white.opacity(0.25) : p.dim, lineWidth: on ? 1 : 1.5)
-            Image(systemName: "checkmark").font(.system(size: s * 0.55, weight: .heavy)).foregroundColor(p.ink)
+            Icon("checkmark", s * 0.55, .heavy).foregroundColor(p.ink)
                 .opacity(on ? 1 : 0)
                 .scaleEffect(on ? 1 : 0.6)
                 .animation(reduce ? nil : EnvMotion.tick, value: on)
         }
         .frame(width: s, height: s)
         .animation(reduce ? nil : EnvMotion.chip, value: on)
-        .accessibilityHidden(true)
+        .accessibilityHidden(true) }
     }
 }
 
@@ -1923,7 +1978,9 @@ struct EnvRadio: View {
 
     var body: some View {
         let s = EnvKit.rem(1.125)
-        ZStack {
+        if p.tui {
+            Text(on ? "(*)" : "( )").font(.env(EnvKit.rem(0.8125), .bold)).foregroundColor(on ? p.accent : p.txt3).fixedSize().frame(height: s).accessibilityHidden(true)
+        } else { ZStack {
             Circle().fill(on ? p.accent : .clear)
             Circle().strokeBorder(on ? Color.white.opacity(0.25) : p.dim, lineWidth: on ? 1 : 1.5)
             Circle().fill(p.ink).frame(width: EnvKit.rem(0.5), height: EnvKit.rem(0.5))
@@ -1931,7 +1988,7 @@ struct EnvRadio: View {
                 .animation(reduce ? nil : EnvMotion.tick, value: on)
         }
         .frame(width: s, height: s)
-        .accessibilityHidden(true)
+        .accessibilityHidden(true) }
     }
 }
 
@@ -1950,7 +2007,11 @@ struct EnvSearchField: View {
         let isFocused = focused?.wrappedValue ?? own
         let shape = RoundedRectangle(cornerRadius: EnvKit.rem(0.625), style: .continuous)
         HStack(spacing: EnvKit.rem(0.5)) {
-            Image(systemName: "magnifyingglass").font(.system(size: EnvKit.rem(0.75), weight: .medium)).foregroundColor(p.txt3)
+            if p.tui {
+                Text(">").font(.env(EnvKit.rem(0.8125), .bold)).foregroundColor(Theme.cAlert)
+            } else {
+                Icon("magnifyingglass", EnvKit.rem(0.75), .medium).foregroundColor(p.txt3)
+            }
             ZStack(alignment: .leading) {
                 if text.isEmpty {
                     Text(placeholder).font(.env(EnvKit.rem(0.8125))).foregroundColor(p.dim).lineLimit(1).allowsHitTesting(false)
@@ -1961,10 +2022,18 @@ struct EnvSearchField: View {
         }
         .padding(.horizontal, EnvKit.rem(0.75))
         .frame(height: height)
-        .background(shape.fill(p.deep.opacity(0.45)))
-        .overlay(shape.strokeBorder(isFocused ? p.accent.opacity(0.6) : p.hair2, lineWidth: 1))
-        .background(shape.stroke(p.accent.opacity(isFocused ? 0.18 : 0), lineWidth: 6))
+        .background(shape.fill(p.tui ? .clear : p.deep.opacity(0.45)))
+        .overlay {
+            if p.tui {
+                VStack { line(isFocused); Spacer(minLength: 0); line(isFocused) }.allowsHitTesting(false)
+            } else {
+                shape.strokeBorder(isFocused ? p.accent.opacity(0.6) : p.hair2, lineWidth: 1)
+            }
+        }
+        .background(shape.stroke(p.accent.opacity(isFocused && !p.tui ? 0.18 : 0), lineWidth: 6))
     }
+
+    private func line(_ focused: Bool) -> some View { Rectangle().fill(focused ? p.amber : p.hair2).frame(height: 1) }
 
     @ViewBuilder
     private var field: some View {
@@ -2004,7 +2073,7 @@ struct EnvFriendTile: View {
             .frame(height: EnvKit.rem(3.25))
             .background(shape.fill(checked ? AnyShapeStyle(p.sel) : AnyShapeStyle(hover && !already ? p.raise2 : p.raise)))
             .overlay(shape.strokeBorder(checked ? p.selRing : hover && !already ? p.hair2 : p.hair, lineWidth: 1))
-            .shadow(color: checked ? p.accent.opacity(0.14) : .clear, radius: EnvKit.rem(0.625))
+            .glow(color: checked ? p.accent.opacity(0.14) : .clear, radius: EnvKit.rem(0.625))
             .contentShape(shape)
             .envSurface(p.winTop)
         }

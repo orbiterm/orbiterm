@@ -25,9 +25,9 @@ struct EnvBand<Words: View, Actions: View>: View {
         let icoColor: Color = tone == .danger ? p.redSoft : tone == .info ? p.txt3 : p.amber
         let r = EnvKit.rem(0.75)
         HStack(spacing: EnvKit.rem(0.75)) {
-            Image(systemName: icon).font(.system(size: EnvKit.rem(0.8125), weight: .semibold)).foregroundColor(icoColor)
+            Icon(icon, EnvKit.rem(0.8125), .semibold).foregroundColor(icoColor)
                 .frame(width: EnvKit.rem(tone == .info ? 1.5 : 1.75), height: EnvKit.rem(tone == .info ? 1.5 : 1.75))
-                .background(Circle().fill(tone == .info ? Color.clear : tint.opacity(0.16)))
+                .background(Circle().fill(tone == .info || p.tui ? Color.clear : tint.opacity(0.16)))
             HStack(spacing: EnvKit.rem(0.4375)) { words }
                 .font(.env(EnvKit.rem(tone == .info ? 0.75 : 0.8125)))
                 .foregroundColor(tone == .info ? p.txt2 : p.txt)

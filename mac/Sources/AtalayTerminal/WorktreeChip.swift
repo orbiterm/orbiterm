@@ -15,6 +15,10 @@ struct RingSpinner: View {
 
     var body: some View {
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if Lunizz.on { EnvSpinner(size: size, lineWidth: 1.5, color: head) } else { ring(reduce) }
+    }
+
+    private func ring(_ reduce: Bool) -> some View {
         ZStack {
             Circle().stroke(base, lineWidth: 1.5)
             Circle().trim(from: 0, to: reduce ? 0.75 : 0.25).stroke(head, style: StrokeStyle(lineWidth: 1.5, lineCap: .butt))
@@ -35,9 +39,9 @@ struct ChecksMark: View {
     var body: some View {
         switch kind {
         case "pass":
-            Image(systemName: "checkmark").font(.system(size: 8.5, weight: .bold)).foregroundColor(Theme.cAccentSoft)
+            Icon("checkmark", 8.5, .bold).foregroundColor(Theme.cAccentSoft)
         case "fail":
-            Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold)).foregroundColor(Theme.cRed)
+            Icon("xmark", 8.5, .bold).foregroundColor(Theme.cRed)
         case "run":
             RingSpinner(size: 9, base: ThemeStore.shared.swiftUI("--amber", opacity: 0.3), head: Theme.cAmber)
         default:
@@ -99,7 +103,7 @@ struct WorktreeChipView: View {
         let clickable = !dim && st != nil && phase != "nothing"
         Button(action: { if clickable { action() } }) {
             HStack(spacing: 5) {
-                Image(systemName: "arrow.triangle.branch").font(.system(size: 9)).foregroundColor(dim ? Theme.cDim : soft)
+                Icon("arrow.triangle.branch", 9).foregroundColor(dim ? Theme.cDim : soft)
                 if wide { Text(L("wtship.chip.worktree") + " \u{00B7}").fontWeight(.regular).foregroundColor(tx3) }
                 Text(branch).fontWeight(.semibold).foregroundColor(dim ? Theme.cDim : soft).lineLimit(1)
                 tail(phase: phase, soft: soft)
@@ -107,8 +111,8 @@ struct WorktreeChipView: View {
             .font(.mono(10.5))
             .padding(.horizontal, 6)
             .frame(height: 20)
-            .background(RoundedRectangle(cornerRadius: 3).fill(dim ? Color.clear : Theme.cAccent.opacity(hover && clickable ? 0.14 : 0.06)))
-            .overlay(RoundedRectangle(cornerRadius: 3).stroke(dim ? Theme.cDim.opacity(0.5) : (hover && clickable ? soft : soft.opacity(0.55)), lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: 3).fill(dim ? Color.clear : Theme.cAccent.opacity(hover && clickable ? 0.14 : Lunizz.on ? 0 : 0.06)))
+            .overlay(ButtonFrame(3).stroke(dim ? Theme.cDim.opacity(0.5) : (hover && clickable ? soft : soft.opacity(0.55)), lineWidth: 1))
             .frame(height: 24)
             .contentShape(Rectangle())
         }
@@ -177,11 +181,11 @@ struct WorktreeShipButton: View {
                         RingSpinner(size: 10, base: soft.opacity(0.3), head: soft)
                         Text(busy)
                     } else {
-                        Image(systemName: face.symbol).font(.system(size: 12))
+                        Icon(face.symbol, 12)
                         Text(face.label)
                     }
                 }
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(.app(11.5, .semibold))
                 .foregroundColor(hoverMain && active ? Theme.cHi : soft)
                 .opacity(busy == nil && !face.enabled ? 0.42 : 1)
                 .padding(.leading, 8)
@@ -197,7 +201,7 @@ struct WorktreeShipButton: View {
             .accessibilityAddTraits(.isButton)
             Rectangle().fill(Theme.cAccent.opacity(0.5)).frame(width: 1, height: 22)
             Button(action: onMore) {
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                Icon("chevron.down", 9, .semibold)
                     .foregroundColor(hoverMore || menuOpen ? Theme.cHi : soft)
                     .frame(width: 18, height: 24)
                     .background(Theme.cAccent.opacity(hoverMore || menuOpen ? 0.14 : 0))
@@ -210,7 +214,7 @@ struct WorktreeShipButton: View {
         }
         .frame(height: 24)
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.cAccent, lineWidth: 1))
+        .overlay(ButtonFrame(6).stroke(Theme.cAccent, lineWidth: 1))
         .animation(.easeOut(duration: 0.15), value: face.label)
     }
 }

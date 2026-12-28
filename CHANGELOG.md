@@ -5,7 +5,7 @@ Each version's lines are its release notes: the app lists them on its "what's ne
 
 ## Next
 
-- Theme: LuNiZz, a dashboard drawn in characters. Navy with mint, violet and orange, panels framed in thin lines with the title in the frame, bars that turn to dots where they're empty; the terminals, their tabs and split lines follow it
+- Theme: LuNiZz, the whole app drawn in characters. Navy with mint, violet and orange; frames of thin lines with the title in them, [ button ] brackets, bars that turn to dots where they're empty, icons of one 8x8 character each, and an ASCII map. The terminals, notes, messages, profiles, Source Control, settings and the env windows all follow it
 
 ## 0.31.0
 

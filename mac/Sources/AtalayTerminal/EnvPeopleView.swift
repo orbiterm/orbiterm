@@ -323,7 +323,7 @@ struct ManageView: View {
                     .disabled(working)
                 }
                 if let e = model.addError {
-                    Label(e, systemImage: "exclamationmark.triangle").font(.env(EnvKit.rem(0.75))).foregroundColor(p.redSoft).padding(.top, EnvKit.rem(0.625))
+                    IconLabel(e, "exclamationmark.triangle", EnvKit.rem(0.75)).font(.env(EnvKit.rem(0.75))).foregroundColor(p.redSoft).padding(.top, EnvKit.rem(0.625))
                 }
                 HStack(spacing: EnvKit.rem(0.5)) {
                     Spacer(minLength: 0)
@@ -398,7 +398,7 @@ struct ManageView: View {
         VStack(alignment: .leading, spacing: EnvKit.rem(0.625)) {
             HStack(spacing: EnvKit.rem(0.75)) {
                 HStack(spacing: EnvKit.rem(0.4375)) {
-                    Image(systemName: "doc").font(.system(size: EnvKit.rem(0.75))).foregroundColor(p.txt2)
+                    Icon("doc", EnvKit.rem(0.75)).foregroundColor(p.txt2)
                     EnvPath(path: sync.shown(f.path), nameColor: p.txt, dirColor: p.txt)
                 }
                 Spacer(minLength: 0)

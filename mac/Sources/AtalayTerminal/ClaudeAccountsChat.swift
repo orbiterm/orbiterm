@@ -70,10 +70,10 @@ struct AccountChip: View {
                     Text(state.mark.label).font(.mono(11, .semibold)).foregroundColor(hue).lineLimit(1)
                     if let to = state.pending {
                         Rectangle().fill(hue.opacity(0.4)).frame(width: 1, height: 12)
-                        Image(systemName: "clock").font(.system(size: 11)).foregroundColor(to.color)
-                        Text("\u{2192}").font(.system(size: 11)).foregroundColor(Theme.cText)
+                        Icon("clock", 11).foregroundColor(to.color)
+                        Text("\u{2192}").font(.app(11)).foregroundColor(Theme.cText)
                         AcctDisc(mark: to, size: 14)
-                        Text(L("claudeAccounts.chip.after")).font(.system(size: 11, weight: .medium)).foregroundColor(Color(nsColor: .secondaryLabelColor))
+                        Text(L("claudeAccounts.chip.after")).font(.app(11, .medium)).foregroundColor(Color(nsColor: .secondaryLabelColor))
                     } else if state.out {
                         Rectangle().fill(hue.opacity(0.35)).frame(width: 1, height: 12)
                         Text(L("claudeAccounts.chip.limit")).font(.mono(11, .bold)).foregroundColor(Theme.cRed)
@@ -82,16 +82,16 @@ struct AccountChip: View {
                         Text("\(n)%").font(.mono(11, .bold)).foregroundColor(Theme.cRed)
                     }
                 } else if waiting, let to = state.pending {
-                    Image(systemName: "clock").font(.system(size: 10)).foregroundColor(to.color)
+                    Icon("clock", 10).foregroundColor(to.color)
                     AcctDisc(mark: to, size: 12)
                 }
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundColor(hue.opacity(0.85))
+                Icon("chevron.down", 8, .bold).foregroundColor(hue.opacity(0.85))
             }
             .padding(.leading, 3)
             .padding(.trailing, narrow ? 5 : 7)
             .frame(height: 22)
-            .background(Capsule().fill(state.out ? Theme.cRed.opacity(0.10) : hue.opacity(hover ? 0.20 : 0.10)))
-            .overlay(Capsule().strokeBorder(state.out ? Theme.cRed.opacity(0.7) : hue.opacity(hover ? 1 : 0.55),
+            .background(Capsule().fill(state.out ? Theme.cRed.opacity(0.10) : hue.opacity(hover ? 0.20 : Lunizz.on ? 0 : 0.10)))
+            .overlay(ButtonFrame().strokeBorder(state.out ? Theme.cRed.opacity(0.7) : hue.opacity(hover ? 1 : 0.55),
                                             style: StrokeStyle(lineWidth: 1, dash: waiting ? [3, 2] : [])))
             .contentShape(Capsule())
         }
@@ -111,11 +111,11 @@ struct AcctDisc: View {
 
     var body: some View {
         Text(mark.initial)
-            .font(.system(size: size * 0.6, weight: .heavy))
-            .foregroundColor(Theme.cInk)
+            .font(.app(size * 0.6, .heavy))
+            .foregroundColor(Lunizz.on ? mark.color : Theme.cInk)
             .frame(width: size, height: size)
-            .background(Circle().fill(mark.color))
-            .overlay(Circle().strokeBorder(Color.black.opacity(0.35), lineWidth: 1))
+            .background(Circle().fill(Lunizz.on ? .clear : mark.color))
+            .overlay(Circle().strokeBorder(Lunizz.on ? mark.color : Color.black.opacity(0.35), lineWidth: 1))
     }
 }
 
@@ -133,9 +133,9 @@ struct AccountNoteBar: View {
             let wide = geo.size.width >= 420
             let tint: Color = { if case .limit = note.kind { return Theme.cRed }; if case .low = note.kind { return Theme.cAmber }; return Theme.cAccent }()
             HStack(spacing: 8) {
-                Image(systemName: icon).font(.system(size: 13)).foregroundColor(iconColor)
+                Icon(icon, 13).foregroundColor(iconColor)
                 text(wide: wide)
-                    .font(.system(size: 12))
+                    .font(.app(12))
                     .lineSpacing(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel(spoken)
@@ -217,12 +217,12 @@ struct AccountNoteBar: View {
         Button { act(.continueWith(to.id, now: now)) } label: {
             HStack(spacing: 6) {
                 AcctDisc(mark: to, size: 16)
-                Text(title).font(.system(size: 12, weight: .semibold)).foregroundColor(hoverGo ? Theme.cHi : Theme.cAccentSoft)
+                Text(title).font(.app(12, .semibold)).foregroundColor(hoverGo ? Theme.cHi : Theme.cAccentSoft)
             }
             .padding(.leading, 6).padding(.trailing, 10)
             .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.cAccent.opacity(hoverGo ? 0.14 : 0.12)))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.cAccent, lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.cAccent.opacity(hoverGo ? 0.14 : Lunizz.on ? 0 : 0.12)))
+            .overlay(ButtonFrame(6).stroke(Theme.cAccent, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -231,7 +231,7 @@ struct AccountNoteBar: View {
 
     private func notNow(_ title: String, help: String, dismiss: Bool = false) -> some View {
         Button { act(dismiss ? .dismiss : .notNow) } label: {
-            Text(title).font(.system(size: 12)).foregroundColor(hoverNot ? Theme.cHi : theme.swiftUI("--txt3"))
+            Text(title).font(.app(12)).foregroundColor(hoverNot ? Theme.cHi : theme.swiftUI("--txt3"))
                 .padding(.horizontal, 6).frame(height: 24).contentShape(Rectangle())
         }
         .buttonStyle(.plain)

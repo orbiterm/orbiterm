@@ -76,15 +76,15 @@ private struct EnvInvitePill: View {
             }
         }()
         HStack(spacing: EnvKit.rem(0.3125)) {
-            if let icon { Image(systemName: icon).font(.system(size: EnvKit.rem(0.625), weight: .bold)) }
+            if let icon { Icon(icon, EnvKit.rem(0.625), .bold) }
             Text(text).font(.env(EnvKit.rem(0.6875), .semibold))
         }
         .foregroundColor(fg)
         .lineLimit(1)
         .padding(.horizontal, EnvKit.rem(0.5625))
         .frame(height: EnvKit.rem(1.375))
-        .background(Capsule().fill(fill))
-        .overlay(Capsule().strokeBorder(ring, lineWidth: 1))
+        .background(Capsule().fill(p.tui ? .clear : fill))
+        .overlay(Capsule().strokeBorder(p.tui ? .clear : ring, lineWidth: 1))
         .fixedSize()
     }
 }
@@ -110,10 +110,10 @@ private struct EnvPairPicker: View {
 
     private func segment(_ title: String, on: Bool, _ pick: @escaping () -> Void) -> some View {
         Button { EnvMotion.run(EnvMotion.chip, pick) } label: {
-            Text(title).font(.env(EnvKit.rem(0.75), .semibold)).foregroundColor(on ? p.ink : p.txt)
+            Text(title).font(.env(EnvKit.rem(0.75), .semibold)).foregroundColor(on ? (p.tui ? p.amber : p.ink) : p.txt)
                 .padding(.horizontal, EnvKit.rem(0.75))
                 .frame(height: EnvKit.rem(1.625))
-                .background(Capsule().fill(on ? AnyShapeStyle(LinearGradient(colors: [p.accentSoft, p.accent], startPoint: .top, endPoint: .bottom)) : AnyShapeStyle(Color.clear)))
+                .background(Capsule().fill(on ? AnyShapeStyle(LinearGradient(colors: p.tui ? [p.band, p.band] : [p.accentSoft, p.accent], startPoint: .top, endPoint: .bottom)) : AnyShapeStyle(Color.clear)))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -182,7 +182,7 @@ struct EnvInvitePane: View {
             VStack(alignment: .leading, spacing: 0) {
                 ZStack {
                     RoundedRectangle(cornerRadius: EnvKit.rem(1.25), style: .continuous).fill(p.deep.opacity(0.45))
-                    Ellipse().fill(EllipticalGradient(colors: [p.accent.opacity(0.2), p.accent.opacity(0)], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5))
+                    Ellipse().fill(EllipticalGradient(colors: [p.accent.opacity(p.tui ? 0 : 0.2), p.accent.opacity(0)], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5))
                         .frame(width: EnvKit.rem(30), height: EnvKit.rem(14))
                     EnvHandoff(from: from, letter: EnvProjectTile.letter(for: title), variant: EnvProjectTile.variant(for: share.id), size: EnvKit.rem(4.5))
                 }
@@ -220,7 +220,7 @@ struct EnvInvitePane: View {
                 .padding(.top, EnvKit.rem(1.75))
 
                 HStack(alignment: .firstTextBaseline, spacing: EnvKit.rem(0.5)) {
-                    Image(systemName: "lock").font(.system(size: EnvKit.rem(0.75)))
+                    Icon("lock", EnvKit.rem(0.75))
                     Text(L("env.invite.card.safe")).font(.env(EnvKit.rem(0.75))).fixedSize(horizontal: false, vertical: true)
                 }
                 .foregroundColor(p.txt3)
@@ -244,7 +244,7 @@ private struct EnvInviteChips: View {
 
     var body: some View {
         EnvWrap(spacing: EnvKit.rem(0.375)) {
-            ForEach(paths, id: \.self) { path in chip { Image(systemName: "doc").font(.system(size: EnvKit.rem(0.625), weight: .semibold)).foregroundColor(p.txt3); label(EnvAlias.path(path)) } }
+            ForEach(paths, id: \.self) { path in chip { Icon("doc", EnvKit.rem(0.625), .semibold).foregroundColor(p.txt3); label(EnvAlias.path(path)) } }
             if !people.isEmpty {
                 chip {
                     EnvFaceStack(people: people, max: 3, size: EnvKit.rem(1.125)).envSurface(p.winTop)
@@ -599,7 +599,7 @@ struct LinkView: View {
                 section(L("env.invite.folder"), trailing: model.candidates.count > 1 ? L("env.invite.folder.found", ["count": model.candidates.count]) : nil)
                 folder
                 if model.linkedElsewhere {
-                    Label(L("env.invite.folder.linked"), systemImage: "exclamationmark.triangle").font(.env(EnvKit.rem(0.75))).foregroundColor(p.amber)
+                    IconLabel(L("env.invite.folder.linked"), "exclamationmark.triangle", EnvKit.rem(0.75)).font(.env(EnvKit.rem(0.75))).foregroundColor(p.amber)
                         .padding(.top, EnvKit.rem(0.5)).padding(.horizontal, EnvKit.rem(0.25))
                 }
                 if model.root != nil, !model.previews.isEmpty {
@@ -681,7 +681,7 @@ struct LinkView: View {
         } else if model.candidates.isEmpty && model.root == nil {
             EnvCard {
                 HStack(spacing: EnvKit.rem(1)) {
-                    Image(systemName: "folder").font(.system(size: EnvKit.rem(0.875))).foregroundColor(p.txt3)
+                    Icon("folder", EnvKit.rem(0.875)).foregroundColor(p.txt3)
                         .frame(width: EnvKit.rem(2.5), height: EnvKit.rem(2.5))
                         .background(RoundedRectangle(cornerRadius: EnvKit.rem(0.75), style: .continuous).fill(p.deep.opacity(0.5)))
                         .overlay(RoundedRectangle(cornerRadius: EnvKit.rem(0.75), style: .continuous).strokeBorder(p.faint, style: StrokeStyle(lineWidth: 1, dash: [3, 2.5])))
@@ -731,7 +731,7 @@ struct LinkView: View {
         return Button { EnvMotion.run(EnvMotion.tick) { model.choose(root) } } label: {
             HStack(spacing: EnvKit.rem(0.75)) {
                 EnvRadio(on: on)
-                Image(systemName: "folder").font(.system(size: EnvKit.rem(0.8125))).foregroundColor(p.accentSoft).frame(width: EnvKit.rem(1.25))
+                Icon("folder", EnvKit.rem(0.8125)).foregroundColor(p.accentSoft).frame(width: EnvKit.rem(1.25))
                 VStack(alignment: .leading, spacing: EnvKit.rem(0.1875)) {
                     Text(EnvAlias.folder(root)).font(.env(EnvKit.rem(0.8125), .semibold, mono: true)).tracking(-0.01 * EnvKit.rem(0.8125)).foregroundColor(p.hi)
                         .lineLimit(1).truncationMode(.middle)
@@ -744,7 +744,7 @@ struct LinkView: View {
             }
             .padding(.vertical, EnvKit.rem(0.5)).padding(.leading, EnvKit.rem(1)).padding(.trailing, EnvKit.rem(0.875))
             .frame(minHeight: EnvKit.rem(3))
-            .background(on ? AnyShapeStyle(LinearGradient(colors: [p.accent.opacity(0.16), p.accent.opacity(0.04)], startPoint: .leading, endPoint: .trailing)) : AnyShapeStyle(Color.clear))
+            .background(on ? AnyShapeStyle(LinearGradient(colors: p.tui ? [p.band, p.band] : [p.accent.opacity(0.16), p.accent.opacity(0.04)], startPoint: .leading, endPoint: .trailing)) : AnyShapeStyle(Color.clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -757,7 +757,7 @@ struct LinkView: View {
 
     private var askBand: some View {
         HStack(alignment: .firstTextBaseline, spacing: EnvKit.rem(0.5)) {
-            Image(systemName: "hand.point.right").font(.system(size: EnvKit.rem(0.75), weight: .semibold))
+            Icon("hand.point.right", EnvKit.rem(0.75), .semibold)
             Text(L("env.invite.ask")).font(.env(EnvKit.rem(0.75))).fixedSize(horizontal: false, vertical: true)
         }
         .foregroundColor(p.amber)
@@ -768,7 +768,7 @@ struct LinkView: View {
     private func preview(_ pv: LinkModel.Preview) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: EnvKit.rem(0.5)) {
-                Image(systemName: pv.creates ? "doc.badge.plus" : "doc").font(.system(size: EnvKit.rem(0.8125))).foregroundColor(p.txt).frame(width: EnvKit.rem(1))
+                Icon(pv.creates ? "doc.badge.plus" : "doc", EnvKit.rem(0.8125)).foregroundColor(p.txt).frame(width: EnvKit.rem(1))
                 EnvPath(path: EnvAlias.path(pv.path), size: EnvKit.rem(0.8125), nameColor: p.hi, dirColor: p.hi)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: EnvKit.rem(0.375)) {
@@ -807,7 +807,7 @@ struct LinkView: View {
             }
             if !pv.mine.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: EnvKit.rem(0.4375)) {
-                    Image(systemName: "lock").font(.system(size: EnvKit.rem(0.6875)))
+                    Icon("lock", EnvKit.rem(0.6875))
                     onlyMine(pv.mine)
                 }
                 .foregroundColor(p.txt2)
@@ -821,7 +821,7 @@ struct LinkView: View {
 
     private func what(_ icon: String, _ text: String, warn: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: EnvKit.rem(0.4375)) {
-            Image(systemName: icon).font(.system(size: EnvKit.rem(0.6875)))
+            Icon(icon, EnvKit.rem(0.6875))
             Text(text).font(.env(EnvKit.rem(0.75))).fixedSize(horizontal: false, vertical: true)
         }
         .foregroundColor(warn ? p.amber : p.txt2)
@@ -854,7 +854,7 @@ struct LinkView: View {
         let on = model.adds(path, n)
         let shape = RoundedRectangle(cornerRadius: EnvKit.rem(0.625), style: .continuous)
         return HStack(spacing: EnvKit.rem(0.625)) {
-            Image(systemName: "exclamationmark.shield").font(.system(size: EnvKit.rem(0.75), weight: .semibold)).foregroundColor(p.redSoft)
+            Icon("exclamationmark.shield", EnvKit.rem(0.75), .semibold).foregroundColor(p.redSoft)
             spliced(L("env.invite.preview.danger", ["key": Mark.a]), font: .env(EnvKit.rem(0.75)), color: p.txt, [Mark.a: varTag(n, danger: true, p: p)])
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -901,7 +901,7 @@ struct LinkView: View {
                 }
                 if let e = model.error {
                     HStack(alignment: .firstTextBaseline, spacing: EnvKit.rem(0.375)) {
-                        Image(systemName: "exclamationmark.triangle").font(.system(size: EnvKit.rem(0.75)))
+                        Icon("exclamationmark.triangle", EnvKit.rem(0.75))
                         Text(e).font(.env(EnvKit.rem(0.75))).fixedSize(horizontal: false, vertical: true)
                     }
                     .foregroundColor(p.redSoft)
@@ -947,7 +947,7 @@ struct LinkView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title).font(.env(EnvKit.rem(1.75), .heavy)).tracking(-0.025 * EnvKit.rem(1.75)).foregroundColor(p.hi).lineLimit(1)
                     HStack(spacing: EnvKit.rem(0.375)) {
-                        Image(systemName: "folder").font(.system(size: EnvKit.rem(0.75)))
+                        Icon("folder", EnvKit.rem(0.75))
                         Text(EnvAlias.folder(o.root)).font(.env(EnvKit.rem(0.8125), .medium, mono: true)).lineLimit(1).truncationMode(.middle)
                     }
                     .foregroundColor(p.txt2)
@@ -984,10 +984,10 @@ struct EnvAcceptedBand: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: EnvKit.rem(0.875), style: .continuous)
         HStack(spacing: EnvKit.rem(1)) {
-            Image(systemName: "checkmark").font(.system(size: EnvKit.rem(0.9375), weight: .heavy)).foregroundColor(p.ink)
+            Icon("checkmark", EnvKit.rem(0.9375), .heavy).foregroundColor(p.tui ? p.accent : p.ink)
                 .frame(width: EnvKit.rem(2.25), height: EnvKit.rem(2.25))
-                .background(Circle().fill(p.accent))
-                .shadow(color: p.accent.opacity(0.6), radius: EnvKit.rem(0.625))
+                .background(Circle().fill(p.tui ? .clear : p.accent))
+                .glow(color: p.accent.opacity(0.6), radius: EnvKit.rem(0.625))
             VStack(alignment: .leading, spacing: EnvKit.rem(0.125)) {
                 Text(L("env.invite.done.title", ["root": EnvAlias.folder(outcome.root)])).font(.env(EnvKit.rem(0.8125), .semibold)).foregroundColor(p.hi)
                     .lineLimit(1).truncationMode(.middle)
@@ -1002,9 +1002,9 @@ struct EnvAcceptedBand: View {
         }
         .padding(.vertical, EnvKit.rem(0.875))
         .padding(.horizontal, EnvKit.rem(1))
-        .background(shape.fill(LinearGradient(colors: [p.accent.opacity(0.2), p.accent.opacity(0.05)], startPoint: .leading, endPoint: .trailing)))
+        .background(shape.fill(LinearGradient(colors: p.tui ? [.clear, .clear] : [p.accent.opacity(0.2), p.accent.opacity(0.05)], startPoint: .leading, endPoint: .trailing)))
         .overlay(shape.strokeBorder(p.accent.opacity(0.4), lineWidth: 1))
-        .shadow(color: p.accent.opacity(0.12), radius: EnvKit.rem(1))
+        .glow(color: p.accent.opacity(0.12), radius: EnvKit.rem(1))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.updatesFrequently)
     }

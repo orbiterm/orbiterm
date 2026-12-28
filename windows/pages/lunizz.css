@@ -1,32 +1,651 @@
 /* LuNiZz in the Windows app's chat and terminal windows and their tabs (the dashboard's part is web/themes/lunizz.css,
    the Mac's chat windows Lunizz.swift): thin lines instead of glowing boxes, square corners, the context bar solid where
    it's full and dotted where it isn't. Only while LuNiZz is the theme. */
-@container style(--theme-id: lunizz) {
-  *:not(.ring):not([class*="spin"]), *::before, *::after { border-radius: 0 !important; }
-  #hud, #bar, body.pane-split #hud { background: transparent; box-shadow: none; }
-  #hud, #bar { border-bottom-color: var(--line); }
-  body:has(> #term) { background: radial-gradient(120% 85% at 100% 0%, #3d5072 0%, #303c5b 38%, transparent 78%), var(--code-bg); }
-  body:has(> #term) #title, #project { color: var(--accent); letter-spacing: 0.06em; text-transform: uppercase; }
-  #dot { box-shadow: none; }
-  #pill { padding-inline: 0; border: 0; background: transparent; }
-  #hud button { border-color: var(--line); }
+*:not(.ring):not([class*="spin"]), *::before, *::after { border-radius: 0 !important; }
+#hud, #bar, body.pane-split #hud { background: transparent; box-shadow: none; }
+#hud, #bar { border-bottom-color: var(--line); }
+body:has(> #term) { background: radial-gradient(120% 85% at 100% 0%, #3d5072 0%, #303c5b 38%, transparent 78%), var(--code-bg); }
+body:has(> #term) #title, #project { color: var(--accent); letter-spacing: 0.06em; text-transform: uppercase; }
+#dot { box-shadow: none; }
+#pill { padding-inline: 0; border: 0; background: transparent; }
+#hud button { border-color: var(--line); }
 
-  /* a split's strips and the tabs: a frame of one line, the accent's where the keys go */
-  body.pane-split #hud, .chip { border-color: var(--line-soft); background: transparent; }
-  body.pane-split:not(.pane-off) #hud, .chip.on { border-color: var(--accent); background: transparent; }
+/* a split's strips and the tabs: a frame of one line, the accent's where the keys go */
+body.pane-split #hud, .chip { border-color: var(--line-soft); background: transparent; }
+body.pane-split:not(.pane-off) #hud, .chip.on { border-color: var(--accent); background: transparent; }
 
-  /* █████▒▒▒▒▒ */
-  #ctx .bar, .chip .ctx .bar { overflow: hidden; background: transparent; }
-  #ctx .bar { height: 8px; }
-  #ctx .bar span, .chip .ctx .bar span { background: var(--accent); box-shadow: none; }
-  #ctx .bar span::after, .chip .ctx .bar span::after {
-    content: ''; position: absolute; top: 0; bottom: 0; left: 100%; width: 100vw; background: inherit; opacity: 0.6;
-    mask: repeating-conic-gradient(#000 0 25%, transparent 0 50%) 0 0 / 2px 2px;
-  }
-  /* between two terminals: two lines of stacked │ characters */
-  .gap::after { background: var(--line); }
-  .gap.row:not(:hover):not(.drag)::after {
-    width: 4px;
-    background: linear-gradient(var(--line) 0 16px, transparent 16px) 0 0 / 1px 18px repeat-y, linear-gradient(var(--line) 0 16px, transparent 16px) 100% 0 / 1px 18px repeat-y;
-  }
+/* █████▒▒▒▒▒ */
+#ctx .bar, .chip .ctx .bar { overflow: hidden; background: transparent; }
+#ctx .bar { height: 8px; }
+#ctx .bar span, .chip .ctx .bar span { background: var(--accent); box-shadow: none; }
+#ctx .bar span::after, .chip .ctx .bar span::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 100%; width: 100vw; background: inherit; opacity: 0.6;
+  mask: repeating-conic-gradient(#000 0 25%, transparent 0 50%) 0 0 / 2px 2px;
 }
+/* between two terminals: two lines of stacked │ characters */
+.gap::after { background: var(--line); }
+.gap.row:not(:hover):not(.drag)::after {
+  width: 4px;
+  background: linear-gradient(var(--line) 0 16px, transparent 16px) 0 0 / 1px 18px repeat-y, linear-gradient(var(--line) 0 16px, transparent 16px) 100% 0 / 1px 18px repeat-y;
+}
+/* ========== the Windows app's own pages: a terminal's window, its tabs and splits, the shared env's windows, the drag overlays ========== */
+:root, body {
+  /* [ button ]: the two brackets in the words' colour */
+  --lz-brk:
+    linear-gradient(currentColor 0 0) 0 0 / 1px 100% no-repeat, linear-gradient(currentColor 0 0) 0 0 / 4px 1px no-repeat, linear-gradient(currentColor 0 0) 0 100% / 4px 1px no-repeat,
+    linear-gradient(currentColor 0 0) 100% 0 / 1px 100% no-repeat, linear-gradient(currentColor 0 0) 100% 0 / 4px 1px no-repeat, linear-gradient(currentColor 0 0) 100% 100% / 4px 1px no-repeat;
+  --lz-field: linear-gradient(var(--line) 0 0) 0 0 / 100% 1px no-repeat, linear-gradient(var(--line) 0 0) 0 100% / 100% 1px no-repeat;
+  --lz-field-on: linear-gradient(var(--amber) 0 0) 0 0 / 100% 1px no-repeat, linear-gradient(var(--amber) 0 0) 0 100% / 100% 1px no-repeat;
+  --lz-sel: #423c45;
+  --lz-hover: rgba(247, 169, 59, 0.09);
+  --lz-dash: repeating-linear-gradient(90deg, var(--line-soft) 0 5px, transparent 5px 8px);
+  --lz-tree: #5d5f7e;
+  /* the picked row's right edge */
+  --lz-edge: linear-gradient(var(--amber) 0 0) 100% 0 / 2px 100% no-repeat;
+  /* ││ in stacked characters, between two panes */
+  --lz-pipes: linear-gradient(var(--line) 0 16px, transparent 16px) 0 0 / 1px 18px repeat-y, linear-gradient(var(--line) 0 16px, transparent 16px) 100% 0 / 1px 18px repeat-y;
+  /* ▒ */
+  --lz-dots: repeating-conic-gradient(#000 0 25%, transparent 0 50%) 0 0 / 2px 2px;
+  --lz-float: 3px double var(--line);
+  /* an ended terminal's word, light enough to read */
+  --ended: var(--txt3);
+}
+*, *::before, *::after { border-radius: 0 !important; }
+/* one face for every word; the terminal and the editor set their own */
+body, body *:not(.xterm, .xterm *, #ed, #ed *) { font-family: var(--font) !important; }
+::selection { background: #7a5a2c; color: #fff; }
+input { caret-color: var(--orange); }
+/* what works: | / - \ */
+@keyframes lz-spin { 0% { content: "|"; } 25% { content: "/"; } 50% { content: "-"; } 75% { content: "\\"; } }
+.ring, #ship .ring, .ev-spin { width: 1ch; height: auto; border: 0; border-radius: 0; animation: none; color: var(--amber); font: 700 11px/1 var(--font); }
+#ship .ring, .ev-spin { width: 1ch; height: auto; color: inherit; }
+.ring::before, .ev-spin::before { content: "|"; animation: lz-spin 0.8s step-end infinite !important; }
+@media (prefers-reduced-motion: reduce) { .ring::before, .ev-spin::before { content: "*"; animation: none !important; } }
+
+/* ---------- a terminal's strip, and the bar over a split ---------- */
+#hud { border-bottom-color: var(--line); }
+/* no light behind it, as on the Mac: the terminal's canvas is opaque, so a light would show as an edge round it */
+body:has(> #term) { background: var(--code-bg); }
+#title { letter-spacing: 0.04em; }
+#dot, .chip .dot { border-radius: 0; box-shadow: none; }
+/* its pieces stand 10 px apart; the time stays by its word */
+#status > .t, #status > .why { margin-left: -4px; }
+#status { letter-spacing: 0.04em; }
+#where { color: var(--sky); }
+#status, #cost, #counts b, #counts .ag, #action .name { font-weight: 700; }
+#where, #model, #ctx i, #counts i, #action .dur { opacity: 1; }
+#model, #ctx i, #counts i, #action .dur, #sep, #starting { color: var(--txt3); }
+/* ████▒▒▒▒: mint, amber from half, red from four fifths, by the filled part's own width */
+#ctx .bar, .chip .ctx .bar, body.pane-split #hud #ctx .bar { height: 8px; overflow: hidden; background: transparent; }
+#ctx .bar span, .chip .ctx .bar span { container-type: inline-size; background: none; box-shadow: none; }
+#ctx .bar span::before, .chip .ctx .bar span::before { content: ""; position: absolute; inset: 0; background: var(--accent); }
+#ctx .bar span::after, .chip .ctx .bar span::after { background: var(--accent); }
+@container (min-width: 40px) { #hud > #ctx .bar span::before, #hud > #ctx .bar span::after { background: var(--amber); } }
+@container (min-width: 64px) { #hud > #ctx .bar span::before, #hud > #ctx .bar span::after { background: var(--red); } }
+@container (min-width: 55px) { #hudRow #ctx .bar span::before, #hudRow #ctx .bar span::after { background: var(--amber); } }
+@container (min-width: 88px) { #hudRow #ctx .bar span::before, #hudRow #ctx .bar span::after { background: var(--red); } }
+@container (min-width: 18px) { .chip .ctx .bar span::before, .chip .ctx .bar span::after, body.pane-split #hud #ctx .bar span::before, body.pane-split #hud #ctx .bar span::after { background: var(--amber); } }
+@container (min-width: 28.8px) { .chip .ctx .bar span::before, .chip .ctx .bar span::after, body.pane-split #hud #ctx .bar span::before, body.pane-split #hud #ctx .bar span::after { background: var(--red); } }
+/* the last minutes: columns of blocks */
+#spark svg { mask: linear-gradient(#000 0 2px, transparent 2px) 0 100% / 100% 3px; }
+
+/* the buttons between brackets in the status's colour (its own for env, the star, the end and an account), as the Mac's */
+#hud :is(button, .hb) {
+  --lz-fc: color-mix(in srgb, var(--c, var(--st, var(--accent))) 55%, transparent);
+  --lz-frame:
+    linear-gradient(var(--lz-fc) 0 0) 0 0 / 1px 100% no-repeat border-box, linear-gradient(var(--lz-fc) 0 0) 0 0 / 4px 1px no-repeat border-box, linear-gradient(var(--lz-fc) 0 0) 0 100% / 4px 1px no-repeat border-box,
+    linear-gradient(var(--lz-fc) 0 0) 100% 0 / 1px 100% no-repeat border-box, linear-gradient(var(--lz-fc) 0 0) 100% 0 / 4px 1px no-repeat border-box, linear-gradient(var(--lz-fc) 0 0) 100% 100% / 4px 1px no-repeat border-box;
+  border: 1px solid transparent !important; background: var(--lz-frame); box-shadow: none; color: var(--txt2);
+}
+#hud :is(button, .hb):hover { --lz-fc: var(--c, var(--st, var(--accent))); background: var(--lz-frame), var(--lz-hover); box-shadow: none; color: var(--amber); }
+body:not(.pane-split) #hud :is(#pin, #envbtn, #readbtn, .hb):is(.on, .on:hover) { --lz-fc: var(--amber); background: var(--lz-frame), var(--lz-sel); color: var(--amber); }
+#hud :is(#envbtn, #star) { --c: var(--amber); }
+body #hud :is(#envbtn, #readbtn):not(.on, :hover) { color: var(--txt2); }
+#hud #end { --c: var(--red); }
+#hud #end:hover { color: var(--red); }
+#hud #star.on { color: var(--amber); }
+#hud .hb:is(#env, #star) { --c: var(--amber); }
+#hud .icon svg, #hud #star svg, #hud .hb svg { width: 12px; height: 12px; }
+#hud button:focus-visible, #hud #ship button:focus-visible { outline: 1px solid var(--amber); outline-offset: -1px; }
+/* changes not saved: a star by the word */
+body #hud :is(#envbtn, #env).dirty::after { content: "*"; top: -1px; right: 5px; width: auto; height: auto; background: none; box-shadow: none; color: var(--amber); font: 700 10px/1 var(--font); }
+#hud :is(#envbtn).dirty { padding-right: 12px; }
+#copied { padding: 2px 8px; border: 0; background: var(--lz-brk), var(--bg); color: var(--accent); letter-spacing: 0; }
+
+/* the worktree: [ ⎇ fix/retry-limit │ +42 −7 ], and what to do next */
+#hud #wt { --c: var(--sky); background: var(--lz-frame); color: var(--sky); }
+#hud #wt:hover:not(.dim):not(.flat) { background: var(--lz-frame), var(--lz-hover); color: var(--amber); }
+#hud #wt.flat, #hud #wt.flat:hover { --lz-fc: color-mix(in srgb, var(--sky) 55%, transparent); background: var(--lz-frame); color: var(--sky); }
+#hud #wt.dim, #hud #wt.dim:hover { --c: var(--dim2); background: var(--lz-frame); color: var(--txt3); }
+#wt > svg { width: 12px; height: 12px; }
+#wt .word { color: var(--txt3); }
+#wt .br { font-weight: 700; }
+#wt .sep { background: var(--line); }
+#wt .nums > span:not(.sep, .del) { color: var(--green); }
+#wt .del, #wt .bad { color: var(--red); }
+#wt .pr { color: var(--txt); font-weight: 700; }
+#wt .gone { color: var(--txt3); }
+#wt .ok { color: var(--accent); }
+#wt :is(.ok, .bad) { width: 8px; height: 8px; }
+#hud #ship { border: 0; background: var(--lz-brk); color: var(--accent); }
+#hud #ship button { --lz-frame: none; background: none; color: var(--accent); font-size: 11px; font-weight: 700; }
+#hud #ship button:hover:not(.off):not(.busy), #hud #shipMore.open { background: var(--lz-hover); color: var(--amber); }
+#hud #shipMore.open { background: var(--lz-sel); }
+#hud #ship button.busy, #hud #ship button.busy:hover { color: var(--accent); }
+#hud #ship:has(#shipMain.off) { color: var(--dim2); }
+#hud #ship #shipMain.off, #hud #ship #shipMain.off:hover { opacity: 1; background: none; color: var(--txt3); }
+#hud #shipMore { border-left: 1px solid var(--line); }
+#hud #shipMain svg { width: 12px; height: 12px; }
+#hud #shipMore svg { width: 8px; height: 8px; }
+
+/* a Claude account: its initial in a square of its colour, its name in it */
+.ac, .chip .ac, #acct .ac { box-sizing: border-box; border: 1px solid rgb(var(--ah)); border-radius: 0; background: none; box-shadow: none; color: rgb(var(--ah)); font-weight: 700; font-size: 9px; line-height: 1; }
+#hud #acct { --c: rgb(var(--ah)); background: var(--lz-frame); color: rgb(var(--ah)); }
+#hud #acct:is(:hover, .open) { background: var(--lz-frame), var(--lz-hover); color: rgb(var(--ah)); }
+#hud #acct.open { background: var(--lz-frame), var(--lz-sel); box-shadow: none; }
+#hud #acct.out { --c: var(--red); }
+#hud #acct.out:not(:hover, .open) { background: var(--lz-frame); }
+#hud #acct.open .lab { color: var(--txt); }
+#hud #acct .sep { background: var(--line); }
+#acct .next { color: var(--txt3); font-weight: 400; }
+#acct .next svg { width: 12px; height: 12px; color: rgb(var(--ah2)); }
+#acct .chev { width: 8px; height: 8px; }
+#hud #acct.flash { animation: lz-flash 0.3s step-end 3; }
+@keyframes lz-flash { 50% { background: var(--lz-sel); } }
+@media (prefers-reduced-motion: reduce) { #hud #acct.flash { animation: none; } }
+/* its notes, a line of the terminal's between two rules */
+#acctnote, #acctnote.low, #acctnote:is(.went, .switching) { border: 0; background: linear-gradient(var(--nc) 0 0) 0 0 / 2px 100% no-repeat, var(--lz-dash) 0 100% / 100% 1px no-repeat; color: var(--txt2); }
+#acctnote { --nc: var(--red); }
+#acctnote.low { --nc: var(--amber); }
+#acctnote:is(.went, .switching) { --nc: var(--accent); }
+#acctnote svg, #acctnote.low svg, #acctnote:is(.went, .switching) svg { width: 16px; height: 16px; color: var(--nc); }
+#acctnote .msg b { color: var(--nc); font-weight: 700; }
+#acctnote button { border: 0; background: var(--lz-brk); color: var(--accent); font-size: 12px; }
+#acctnote button.quiet { color: var(--txt2); }
+#acctnote button:hover, #acctnote button.quiet:hover { background: var(--lz-brk), var(--lz-hover); color: var(--amber); }
+#acctnote button:focus-visible { outline: 1px solid var(--amber); }
+#acctnote button .ac { background: none; }
+
+#rename, .chip input { border: 0; background: var(--lz-field-on); color: var(--hi); }
+/* find: > what, 3/7, up, down, close */
+#find { gap: 6px; height: 30px; padding: 0 4px 0 8px; border: var(--lz-float); background: var(--bg); box-shadow: none; }
+#find::before { content: ">"; color: var(--orange); font-weight: 700; }
+#find input { padding: 0 2px; border: 0; background: var(--lz-field); }
+#find input:focus { background: var(--lz-field-on); }
+#find input::placeholder, #find-n { color: var(--txt3); }
+#find button { border: 0; color: var(--txt2); }
+#find button:hover { color: var(--amber); }
+#find button:focus-visible { outline: 1px solid var(--amber); outline-offset: -1px; }
+#find button svg { width: 12px; height: 12px; }
+/* streamer mode: the glass hides what is printed, so its blur stays, under a screen of ▒ */
+#veil { background: repeating-conic-gradient(color-mix(in srgb, var(--bg) 92%, var(--txt)) 0 25%, transparent 0 50%) 0 0 / 4px 4px, color-mix(in srgb, var(--bg) 60%, transparent); }
+
+/* ---------- one pane of a split: its slim strip ---------- */
+body.pane-split #hud, body.pane-split:not(.pane-off) #hud { background: transparent; }
+body.pane-split #hud #title { letter-spacing: 0; text-transform: uppercase; color: var(--txt3); }
+body.pane-split:not(.pane-off) #hud #title { color: var(--accent); font-weight: 700; }
+body.pane-split #hud #dot { width: 8px; height: 8px; }
+body.pane-split #hud :is(#copyreply, #readbtn, #envbtn, #star, #end), body.pane-split #hud :is(#copyreply, #readbtn, #envbtn, #star, #end):hover { padding: 0; background: none; }
+body.pane-split #hud :is(#copyreply, #readbtn, #end) { color: var(--txt3); }
+body.pane-split #hud :is(#envbtn, #star.on):is(#envbtn, #star, .on) { color: var(--amber); }
+body.pane-split #hud #star:not(.on) { color: var(--txt3); }
+body.pane-split #hud :is(#copyreply, #readbtn, #star, #envbtn):hover { color: var(--amber); }
+body.pane-split #hud #end:hover { color: var(--red); }
+body.pane-split #hud #envbtn.dirty::after { content: "*"; font: inherit; }
+body.pane-split #hud :is(#copyreply, #star) svg { width: 12px; height: 12px; }
+body.pane-split #hud button { border-width: 0 !important; }
+body.pane-split.pane-accts #hud #acct:not([hidden]) { background: none; }
+
+/* ---------- the tabs ---------- */
+#bar { border-bottom: 0; background: none; }
+.chip { border-color: var(--line-soft); background: none; color: var(--txt3); }
+.chip:hover:not(.on) { border-color: var(--line); background: var(--lz-hover); color: var(--txt); }
+.chip.on { border-color: var(--accent); background: none; color: var(--accent); font-weight: 700; }
+.chip .n { opacity: 1; color: var(--amber); font-weight: 400; }
+.chip.ended .name { opacity: 1; color: var(--dim2); }
+.chip .dot { width: 8px; height: 8px; }
+.chip .x { background: none; opacity: 1; }
+.chip .x:hover { background: none; color: var(--red); }
+#more { color: var(--txt2); }
+#more:hover { color: var(--amber); }
+#chips:focus-visible, .chip:focus-visible, #more:focus-visible { outline: 1px solid var(--amber); outline-offset: -1px; }
+
+/* ---------- the bar over a split ---------- */
+#hudRow { border-top: 0; border-bottom-color: var(--line); background: none; }
+body #hud:has(#hudRow) { background: none; }
+#hex { width: 16px; height: 16px; color: var(--st, var(--accent)); filter: none; }
+#project { text-shadow: none; }
+#hudTitle #title { color: var(--txt); letter-spacing: 0; }
+#pill { box-shadow: none; letter-spacing: 0.04em; }
+#pill.waiting { padding-inline: 8px; background: var(--st); }
+.gap:is(:hover, .drag)::after { background: var(--amber); }
+
+/* ---------- the env over the terminal, and the shared env's windows ----------
+   A block of its own, one step more specific, so it holds wherever envkit.css, env.css and reader.css are linked. */
+:root body {
+  &.ev, .ev {
+    --ev-ease: ease-out; --ev-drawer: ease-out; --ev-spring: ease-out; --ev-pop: ease-out;
+    --ev-win-top: var(--bg); --ev-win-bot: var(--bg); --ev-win: var(--bg); --ev-surface: var(--bg); --ev-side: transparent;
+    --ev-hair: var(--line-soft); --ev-hair-2: var(--line); --ev-raise: transparent; --ev-raise-2: var(--lz-hover); --ev-edge: none;
+    --ev-glass: transparent; --ev-glass-hi: transparent; --ev-sel: var(--lz-sel); --ev-sel-ring: none; --ev-molten: var(--accent); --ev-focus: none;
+    color: var(--txt); font-size: 0.8125rem; line-height: 1.45;
+  }
+  &.ev { background: var(--bg); }
+  &.ev::before { display: none; }
+  .ev-btn, .ev-band, .ev-menu, .ev-row, .ev-confirm { --ev-ease: ease-out; }
+  :is(#env, #app, .env-ask, .ev-menu) :focus-visible { outline: 1px solid var(--amber); outline-offset: 1px; box-shadow: none; }
+  .ev svg.ic, #env svg.ic, &.ev svg.ic { width: 0.75rem; height: 0.75rem; }
+
+  /* titles in capitals and amber, the words under them plain */
+  .t-xl { color: var(--amber); font-size: 1.125rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+  .t-l { color: var(--amber); font-size: 1rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+  /* a project's name keeps its own letters: capitals would turn billing into BİLLİNG in Turkish */
+  .ttl .t-xl, .ev-head h2.t-l:only-child { text-transform: none; letter-spacing: 0; }
+  .t-m { color: var(--txt); font-weight: 700; letter-spacing: 0; }
+  .t-s { color: var(--txt3); }
+  .lab:not(#acct *) { color: var(--amber); letter-spacing: 0.06em; }
+  .lab .n { color: var(--txt3); }
+  .lab.hot:not(#acct *) { color: var(--orange); }
+  .lab.hot::before { width: auto; height: auto; background: none; box-shadow: none; content: "!"; }
+
+  /* [ buttons ] */
+  .ev-btn { gap: 0.4375rem; background: var(--lz-brk); box-shadow: none; color: var(--txt2); transition: none; }
+  .ev-btn:hover { background: var(--lz-brk), var(--lz-hover); color: var(--amber); }
+  .ev-btn:active { transform: none; }
+  .ev-btn.pri { background: var(--lz-brk); box-shadow: none; color: var(--accent); font-weight: 700 !important; }
+  .ev-btn.dgr, .ev-btn.dgr.solid, .ev-btn.ghost.red { background: var(--lz-brk); box-shadow: none; color: var(--red); }
+  .ev-btn.dgr.solid { font-weight: 700 !important; }
+  .ev-btn.ghost { padding: 0 0.625rem; background: var(--lz-brk); color: var(--txt2); }
+  .ev-btn:is(.pri, .dgr, .ghost, .icon):hover { background: var(--lz-brk), var(--lz-hover); color: var(--amber); }
+  .ev-btn:is(.icon, .icon:hover) { background: none; }
+  .ev-btn:is([disabled], [aria-disabled=true], [disabled]:hover) { opacity: 1; filter: none; background: var(--lz-brk); color: var(--dim2); }
+  .ev-btn .kbd { background: none; color: var(--txt3); font-weight: 400; }
+  .ev-btn svg.ic { width: 0.75rem; height: 0.75rem; }
+
+  /* All │ Variables │ People: the picked one on the selection's ground, between brackets */
+  .ev-seg { padding: 0; gap: 0; background: none; backdrop-filter: none; box-shadow: none; }
+  .ev-seg .th { display: none; }
+  .ev-seg button { color: var(--txt2); font-weight: 400; transition: none; }
+  .ev-seg button + button { border-left: 1px solid var(--line-soft); }
+  .ev-seg button:hover { background: var(--lz-hover); color: var(--amber); }
+  .ev-seg button[aria-checked=true] { background: var(--lz-brk), var(--lz-sel); color: var(--amber); font-weight: 700; }
+  .ev-seg .n, .ev-seg button[aria-checked=true] .n { color: var(--txt3); font-weight: 400; }
+  .ev-seg .dot { background: var(--accent); box-shadow: none; }
+
+  /* people and projects: a letter in a square of one line in their colour */
+  .ev-av { border: 1px solid var(--c1); background: none; box-shadow: none; color: var(--c1); font-weight: 700; letter-spacing: 0; }
+  .ev-av { font-size: max(9px, calc(var(--s) * 0.38)); }
+  .ev-av.me { border: 3px double var(--accent); color: var(--accent); }
+  .ev-av.me::after { display: none; }
+  .ev-av.pend { border-style: dashed; color: var(--c1); }
+  .ev-av.pend::before { display: none; }
+  .ev-av.pend img { inset: 0; width: 100%; height: 100%; }
+  .ev-av .bdg { border: 1px solid var(--accent); background: var(--bg); box-shadow: none; color: var(--accent); }
+  .ev-faces { gap: 0.1875rem; }
+  .ev-faces > *, .ev-faces .ev-av { box-shadow: none; }
+  .ev-faces > * + * { margin-left: 0; }
+  .ev-faces .more { width: auto; background: none; color: var(--txt3); font-weight: 400; }
+  .ev-pt { border: 1px solid currentColor; background: none; box-shadow: none; color: var(--accent); font-size: calc(var(--s) * 0.42); font-weight: 700; letter-spacing: 0; }
+  .ev-pt.v2 { color: var(--a11); }
+  .ev-pt.v3 { color: var(--a6); }
+  .ev-pt.v4 { color: var(--a13); }
+  .ev-pt.v5 { color: var(--a10); }
+  .ev-pt.off { filter: none; box-shadow: none; color: var(--txt3); }
+  .ev-pt.wait { border-style: dashed; color: var(--accent); }
+  .ev-pt.wait::before { display: none; }
+  /* a share as an orbit: dotted rings, no bloom */
+  .ev-orb .bloom { display: none; }
+  .ev-orb .ring, .ev-orb.lit .ring { stroke: var(--line); stroke-dasharray: 2 4; filter: none; }
+  .ev-orb .ring2 { stroke: var(--line-soft); stroke-dasharray: 1 6; }
+  .ev-orb :is(.ev-pt, .seat .ev-av, .stamp) { background: var(--bg); }
+  .ev-orb.lit .ev-pt { box-shadow: none; }
+  .ev-orb .ember { fill: var(--amber); filter: none; }
+  .ev-orb .stamp { border: 1px solid var(--accent); box-shadow: none; color: var(--accent); }
+  .ev-orb .stamp svg.ic { width: 0.75rem; height: 0.75rem; }
+
+  /* roles and states: a word and its sign */
+  .ev-pill { height: auto; padding: 0; background: none; box-shadow: none; color: var(--txt2); font-weight: 400; }
+  .ev-pill.own { background: none; box-shadow: none; color: var(--accent); }
+  .ev-pill:is(.adm, .warn) { background: none; box-shadow: none; color: var(--amber); }
+  .ev-pill.wait { border: 0; color: var(--sky); }
+  .ev-pill.ok { color: var(--accent); }
+  .ev-pill.off { color: var(--txt3); }
+  .ev-pill.bad { color: var(--red); }
+  .ev-pill.syncing svg.ic { animation: none; }
+  .ev-pill.syncing::after { content: "|"; animation: lz-spin 0.8s step-end infinite; }
+  .ev-var { padding: 0; background: none !important; color: var(--violet); font-weight: 700; letter-spacing: 0; }
+  .ev-path { color: var(--sky); letter-spacing: 0; }
+  .ev-path .dir { color: var(--txt3); }
+
+  /* a list: one line round it, its name standing in the top one, dashes between its rows */
+  .ev-group { border: 1px solid var(--line-soft); background: none; box-shadow: none; }
+  .ev-group > * + * { background: var(--lz-dash) 0 0 / 100% 1px no-repeat; box-shadow: none; }
+  .ev-sec-h { position: relative; z-index: 1; height: 1.75rem; margin-bottom: -0.875rem; padding: 0 0.75rem; }
+  .ev-sec-h > * { background: var(--bg); padding-inline: 0.5rem; }
+  .ev-sec-h > .ev-btn { padding: 0 0.625rem; background: var(--lz-brk), var(--bg); }
+  .ev-sec-h > .ev-btn:hover { background: var(--lz-brk), linear-gradient(var(--lz-hover) 0 0), var(--bg); }
+  .ev-sec-h + .ev-group { padding-top: 0.75rem; }
+  .ev-row .nm { color: var(--txt); font-weight: 700; }
+  .ev-row .tg { color: var(--txt3); }
+  .ev-row .you { color: var(--accent); font-weight: 400; }
+  .ev-row .sub { color: var(--txt3); }
+  .ev-row .err { color: var(--red); }
+  .ev-row.gone { animation: none; opacity: 0; }
+
+  /* the question under a row */
+  .ev-confirm .in, .ev-ev .ev-confirm .in { border: 1px dashed var(--red) !important; background: none !important; box-shadow: none !important; }
+  .ev-confirm .ico, .ev-ev .ev-confirm .ico { background: none !important; color: var(--red); }
+  .ev-confirm .ico svg.ic { width: 1rem; height: 1rem; }
+  .ev-confirm:has(.ev-btn.pri) .in { border-color: var(--accent) !important; }
+  .ev-confirm:has(.ev-btn.pri) .ico { color: var(--accent); }
+  /* a frame of its own needs a line's gap to what is above */
+  .nf-env .ev-confirm, .ev-ask { margin-top: 0.625rem; }
+  .ev-confirm b { color: var(--txt); font-weight: 700; }
+
+  /* menus: ╔══╗ */
+  .ev-menu, .env-menu { padding: 0.25rem; border: var(--lz-float); background: var(--bg); backdrop-filter: none; box-shadow: none; animation: none; }
+  .env-menu .ev-btn { background: none; font-weight: 400 !important; }
+  .env-menu .ev-btn:is(:hover, :focus-visible) { background: var(--lz-sel); color: var(--amber); }
+  .ev-menu button { color: var(--txt); }
+  .ev-menu button:is(:hover, .hov, :focus-visible) { outline: 0; background: var(--lz-sel); color: var(--amber); }
+  .ev-menu button.red { color: var(--red); }
+  .ev-menu button.red:is(:hover, :focus-visible) { background: var(--lz-sel); color: var(--red); }
+  .ev-menu hr { height: 1px; background: var(--lz-dash); }
+
+  /* > a field */
+  .ev-field { background: var(--lz-field); box-shadow: none; }
+  .ev-field:focus-within { background: var(--lz-field-on); box-shadow: none; }
+  .ev-field > svg.ic { display: none; }
+  .ev-field::before { content: ">"; color: var(--orange); font-weight: 700; }
+  .ev-field input { color: var(--hi); }
+  :is(#env, #app) :is(.ev-field input, .env-q):focus-visible { outline: 0; }
+  .ev-field input::placeholder, .ev-field kbd { color: var(--txt3); }
+
+  /* [ ] [x], ( ) (*) */
+  .ev-cb, .ev-ft .ev-cb { background: var(--lz-brk); box-shadow: none; color: var(--txt2); transition: none; }
+  .ev-cb svg.ic { display: none; }
+  :is([aria-checked=true] > .ev-cb, .ev-cb.on) { background: var(--lz-brk); box-shadow: none; color: var(--accent); }
+  :is([aria-checked=true] > .ev-cb, .ev-cb.on)::after { content: "x"; font: 700 0.8125rem/1 var(--font); }
+  .ev-ft.just .ev-cb { animation: none; }
+  .ev-radio, [aria-checked=true] > .ev-radio { display: block; width: auto; height: auto; background: none; box-shadow: none; color: var(--txt2); font: 400 0.8125rem/1.4 var(--font); white-space: pre; }
+  .ev-radio::after { content: "( )"; display: inline; width: auto; height: auto; background: none; transform: none; transition: none; letter-spacing: -1px; }
+  [aria-checked=true] > .ev-radio { color: var(--amber); font-weight: 700; }
+  [aria-checked=true] > .ev-radio::after { content: "(*)"; transform: none; }
+
+  /* ---------- the hub: the shares │ the one picked ---------- */
+  .ev-side { padding-right: 4px; background: linear-gradient(var(--line) 0 16px, transparent 16px) 100% 0 / 1px 18px repeat-y, linear-gradient(var(--line) 0 16px, transparent 16px) calc(100% - 3px) 0 / 1px 18px repeat-y; box-shadow: none; }
+  .ev-side .lab::after { background: var(--line-soft); }
+  /* the terminal's letters are wider: its lines still fit in one */
+  .ev-li { column-gap: 0.625rem; padding-inline: 0.5rem; transition: none; }
+  .ev-li .meta { gap: 0.25rem; }
+  .ev-li:hover { background: var(--lz-hover); }
+  .ev-li[aria-current=true] .ev-path, .ev-li[aria-current=true] .ev-path * { color: var(--txt2) !important; }
+  .ev-li[aria-current=true] { background: var(--lz-edge), var(--lz-sel); box-shadow: none; }
+  .ev-li:focus-visible, :is(.ev-ft, .ev-opt, .ev-file .row):focus-visible { outline: 1px solid var(--amber); outline-offset: -1px; box-shadow: none; }
+  .ev-li .nm { color: var(--txt); font-weight: 700; }
+  .ev-li[aria-current=true] .nm { color: var(--amber); }
+  .ev-li .where.none { color: var(--txt3); font-style: normal; }
+  .ev-li .where .ev-path { color: var(--sky); }
+  .ev-li .meta { color: var(--txt3); }
+  .ev-empty-win .bar { color: var(--amber); font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+  .ev-li .meta .sep { color: var(--lz-tree); }
+  .ev-li.unread .nm::after { width: auto; height: auto; background: none; box-shadow: none; content: "*"; color: var(--orange); vertical-align: baseline; }
+  .ev-pane-in, .ev-in-1, .ev-in-2, .ev-in-3, .ev-land, .ev-orb .ev-pt.ev-land { animation: none; }
+  .ev-head .path .ev-path { color: var(--sky); }
+  .ev-head .facts { color: var(--txt3); }
+  .ev-head .facts b { color: var(--txt); font-weight: 700; }
+  .ev-head .facts .dot { background: var(--lz-tree); }
+  /* the names that stay here */
+  .ev-om .file .ev-path { color: var(--sky); font-weight: 700; }
+  .ev-om .chips, .nf-env .files { gap: 0.25rem 1rem; }
+  .ev-chip { padding: 0; border: 0; background: none; color: var(--violet); font-weight: 400; letter-spacing: 0; }
+  .ev-chip button { width: 1.5rem; height: 1.5rem; margin-left: 0; }
+  .ev-chip button:hover { background: none; color: var(--red); }
+  .ev-danger b { color: var(--txt); font-weight: 700; }
+  .ev-add { padding-top: 1.25rem; }
+
+  /* friends: [x] a name a tile */
+  .ev-ft { background: none; box-shadow: none; transition: none; }
+  .ev-ft:hover { background: var(--lz-hover); box-shadow: none; }
+  .ev-ft:active { transform: none; }
+  .ev-ft[aria-checked=true] { background: var(--lz-sel); box-shadow: none; }
+  .ev-ft .nm { color: var(--txt); font-weight: 700; }
+  .ev-ft[aria-checked=true] .nm { color: var(--amber); }
+  .ev-ft.in { opacity: 1; background: none; }
+  .ev-ft.in :is(.nm, .tg) { color: var(--dim2); }
+  .ev-ft.more { box-shadow: none; color: var(--txt2); font-weight: 400; }
+
+  /* ---------- the share window ---------- */
+  .ev-sheet { border: var(--lz-float); background: var(--bg); box-shadow: none; animation: none; }
+  .ev-sheet::before, .ev-beam { display: none; }
+  .ev-sh-head .sub { color: var(--txt3); }
+  .ev-sh-body.locked { opacity: 0.6; }
+  .ev-sh-foot { background: linear-gradient(var(--line) 0 0) 0 0 / 100% 1px no-repeat; box-shadow: none; }
+  .ev-errband { border: 1px dashed var(--red); background: none; box-shadow: none; animation: none; }
+  .ev-errband .ico { background: none; color: var(--red); }
+  .ev-errband .ico svg.ic { width: 1rem; height: 1rem; }
+  .ev-errband b { color: var(--red); font-weight: 700; }
+  .ev-file .row:hover { background: var(--lz-hover); }
+  .ev-file .row .ev-path { color: var(--txt); font-weight: 700; }
+  .ev-file .row .ev-path .dir { color: var(--sky); font-weight: 400; }
+  .ev-file .row .cnt { color: var(--txt2); font-weight: 400; }
+  .ev-file .row .cnt:hover { background: none; color: var(--amber); }
+  .ev-file .row .cnt svg.ic { width: 0.5rem; height: 0.5rem; transition: none; }
+  .ev-file.off .row .ev-path { color: var(--txt3); }
+  .ev-names .chips { gap: 0.125rem 1rem; }
+  .ev-nc, .ev-nc[aria-pressed=false] { padding: 0; border: 0; background: none; font-weight: 400; letter-spacing: 0; transition: none; }
+  .ev-nc { color: var(--violet); }
+  .ev-nc[aria-pressed=false] { color: var(--txt3); }
+  .ev-nc::before { content: "[x]"; color: var(--accent); }
+  .ev-nc[aria-pressed=false]::before { content: "[ ]"; color: var(--txt3); white-space: pre; }
+  .ev-nc:is(:hover, [aria-pressed=false]:hover) { background: none; color: var(--amber); }
+  .ev-prog { height: 0.5rem; background: none; box-shadow: none; }
+  .ev-prog i { background: var(--accent); box-shadow: none; }
+  .ev-prog i::after { inset: 0 auto 0 100%; width: 100vw; background: var(--accent); opacity: 0.6; mask: var(--lz-dots); animation: none; }
+  .ev-done .t-xl { font-size: 1.25rem; }
+  .ev-done .rcpt { gap: 0.5rem 1.5rem; }
+  .ev-done .rcpt .ev-pill { height: auto; padding: 0; }
+
+  /* ---------- history ---------- */
+  .ev-day { background: var(--bg); }
+  .ev-day::after { background: var(--line-soft); }
+  .ev-ev::before { background: linear-gradient(var(--lz-tree) 0 14px, transparent 14px) 0 0 / 1px 16px repeat-y; }
+  .ev-ev .s { color: var(--txt2); }
+  .ev-ev .s b { color: var(--txt); font-weight: 700; }
+  .ev-ev .sico, .ev-ev .sico.exp { border: 1px solid var(--line-soft); background: none; box-shadow: none; }
+  .ev-ev .sico.join { color: var(--accent); }
+  .ev-val .box { padding: 0; background: none; box-shadow: none; }
+  .ev-val .box.shown :is(.old, .new) { animation: none; }
+  .ev-val .old { color: var(--red); text-decoration-color: currentColor; }
+  .ev-val .new { color: var(--green); }
+  .ev-val .mask { color: var(--txt3); letter-spacing: 0; }
+  .ev-val .arr { color: var(--txt3); }
+  .ev-val .eye { color: var(--txt2); }
+  .ev-val .eye:hover { background: none; color: var(--amber); }
+  .ev-val .eye[disabled] { color: var(--dim2); }
+  .ev-ev.restored { animation: lz-warm 1.2s step-end; }
+  @keyframes lz-warm { from { background: var(--lz-sel); } }
+  .ev-stream { border: 1px dashed var(--line); background: none; box-shadow: none; color: var(--txt2); }
+  .ev-stream b { color: var(--amber); font-weight: 700; }
+
+  /* ---------- an invite, and where its files go ---------- */
+  .nf-env .hero { height: 9rem; border: 1px solid var(--line-soft); background: none; box-shadow: none; }
+  .nf-env h2 { color: var(--txt); font-size: 1.125rem; font-weight: 700; letter-spacing: 0; }
+  .nf-env h2 em { color: var(--amber); }
+  .nf-env p { font-size: 0.8125rem; }
+  .nf-env .files .ev-chip { color: var(--sky); }
+  .ev-hand .arc { height: 1rem; margin: 0 0.25rem; background: currentColor; mask: repeating-linear-gradient(90deg, #000 0 6px, transparent 6px 10px) 0 50% / calc(100% - 1rem) 2px no-repeat, var(--g) 100% 50% / 1rem 1rem no-repeat; }
+  .ev-hand .arc path { display: none; }
+  .ev-opt { transition: none; }
+  .ev-opt:hover { background: var(--lz-hover); }
+  .ev-opt[aria-checked=true] { background: var(--lz-edge), var(--lz-sel); }
+  .ev-opt .ev-path { color: var(--sky); font-weight: 700; }
+  .ev-opt[aria-checked=true] .ev-path { color: var(--amber); }
+  .ev-opt .fold { color: var(--amber); }
+  .ev-pv .h .ev-path { color: var(--txt); font-weight: 700; }
+  .ev-pv .counts { gap: 0.25rem 1rem; }
+  .ev-pv .what.warn, .ev-link-amber, .ev-ask { color: var(--amber); }
+  .ev-pv .danger { border: 1px dashed var(--red); background: none; box-shadow: none; }
+  .ev-pv .danger .ico, .ev-link-err { color: var(--red); }
+  /* the frames and the wider letters take room: the last line still stands clear of the buttons, as before */
+  :has(> .ev-foot) > .ev-sec-h { margin-top: 0.75rem; }
+  .ev-pv { padding-block: 0.625rem; }
+  .ev-pv .line { margin-top: 0.375rem; }
+  .ev-foot { margin-top: 0.375rem; background: var(--lz-dash) 0 0 / 100% 1px no-repeat, var(--bg); }
+  .ev-okband { border: 1px solid var(--accent); background: none; box-shadow: none; animation: none; }
+  .ev-okband .ico { background: none; box-shadow: none; color: var(--accent); }
+  .ev-okband .ico svg.ic { width: 1.5rem; height: 1.5rem; }
+  .ev-okband b { color: var(--accent); font-weight: 700; }
+
+  /* ---------- the env view over a terminal ---------- */
+  #env:not(.hb) { background: var(--bg); color: var(--txt); }
+  /* 40% of its own parent left a hole as high as what it cut */
+  #env .ev-tray { max-height: 40vh; }
+  .ev-strip { background: linear-gradient(var(--line-soft) 0 0) 0 100% / 100% 1px no-repeat; box-shadow: none; }
+  .ev-strip .file { color: var(--amber); font-weight: 700; }
+  .ev-strip .file .k { color: var(--txt3); font-weight: 400; }
+  .ev-strip .dirty { width: auto; height: auto; background: none; }
+  .ev-strip .dirty::before { content: "*"; color: var(--orange); }
+  .ev-share { background: var(--lz-brk); box-shadow: none; color: var(--accent); font-weight: 700; transition: none; }
+  .ev-share:hover { background: var(--lz-brk), var(--lz-hover); box-shadow: none; color: var(--amber); }
+  .ev-share:active { transform: none; }
+  .ev-share.new { background: var(--lz-brk); box-shadow: none; color: var(--accent); }
+  .ev-share.new svg.ic { width: 0.75rem; height: 0.75rem; }
+  .ev-sync svg.ic { color: var(--accent); }
+  .ev-sync.off, .ev-sync.off svg.ic { color: var(--amber); }
+  /* a band: a line with its colour at the left edge */
+  .ev-band { background: linear-gradient(var(--amber) 0 0) 0 0 / 2px 100% no-repeat, var(--lz-dash) 0 100% / 100% 1px no-repeat; box-shadow: none; animation: none; }
+  .ev-band.danger { background: linear-gradient(var(--red) 0 0) 0 0 / 2px 100% no-repeat, var(--lz-dash) 0 100% / 100% 1px no-repeat; box-shadow: none; }
+  .ev-band.info { background: linear-gradient(var(--line) 0 0) 0 0 / 2px 100% no-repeat, var(--lz-dash) 0 100% / 100% 1px no-repeat; box-shadow: none; }
+  .ev-band .ico { background: none; }
+  .ev-band.danger .ico { background: none; color: var(--red); }
+  .ev-peekval { padding: 0.125rem 0.5rem; background: var(--lz-brk); color: var(--txt3); letter-spacing: 0; }
+  .ev-peekval:hover { background: var(--lz-brk), var(--lz-hover); color: var(--amber); }
+  .ev-pair { gap: 0.5rem; padding: 0; background: none; box-shadow: none; }
+  .ev-pair button { background: var(--lz-brk); color: var(--txt2); }
+  .ev-pair button.pri { background: var(--lz-brk); color: var(--accent); }
+  .ev-pair button:is(:hover, .pri:hover) { background: var(--lz-brk), var(--lz-hover); color: var(--amber); }
+  .ev-undo svg.ring rect { stroke: var(--accent); stroke-width: 1; rx: 0; }
+  #env-stat { background: linear-gradient(var(--line-soft) 0 0) 0 0 / 100% 1px no-repeat; box-shadow: none; color: var(--txt3); }
+  #env-stat .acc { color: var(--accent); }
+  .env-center { color: var(--txt3); }
+  .env-center svg.ic { width: 1.5rem; height: 1.5rem; color: var(--amber); }
+  .env-center b { color: var(--amber); font-weight: 700; }
+  .env-note, .env-deleted { color: var(--txt3); }
+  /* > filter, then a tree: the folder, its files on ├ and └ */
+  .env-filter-row { background: var(--lz-field); box-shadow: none; color: var(--txt3); }
+  .env-filter-row:focus-within { background: var(--lz-field-on); }
+  .env-filter-row > svg.ic { display: none; }
+  .env-filter-row::before { content: ">"; color: var(--orange); font-weight: 700; }
+  .env-q { color: var(--hi); }
+  .env-q::placeholder, .env-hint { color: var(--txt3); }
+  .env-group { color: var(--sky); }
+  .env-group b { font-weight: 700; }
+  .env-group i { color: var(--txt3); }
+  .env-file { gap: 0.5rem; border-left: 0; padding-left: 1.25rem; }
+  .env-file::before { content: "├"; color: var(--lz-tree); }
+  .env-row:is(:last-child, :has(+ :not(.env-row))) .env-file::before { content: "└"; }
+  .env-file b { color: var(--txt); font-weight: 700; }
+  .env-file :is(small, small.ago) { color: var(--txt3); }
+  .env-file small.ago { width: 6.5rem; }
+  .env-file:hover { background: var(--lz-hover); }
+  .env-file.sel { background: var(--lz-edge), var(--lz-sel); }
+  .env-file.sel b { color: var(--amber); }
+  .env-file.tpl b { color: var(--txt3); }
+  .env-badge { padding: 0; border: 0; color: var(--violet); font-size: 0.6875rem; }
+  .env-file.sel .env-badge { color: var(--txt2); }
+  .env-deleted-r b { color: var(--txt); }
+  /* the question over it: ╔══╗ */
+  .env-ask-box { border: var(--lz-float); background: var(--bg); box-shadow: none; }
+  .env-ask-box b { color: var(--amber); }
+  .env-ask-box p { color: var(--txt2); }
+  #ed :is(.minimap-slider-horizontal, .slider) { border-radius: 0; }
+
+  /* ---------- the speed reader ---------- */
+  #hud #readbtn, #hud #envbtn { font-weight: 700; }
+  #reader { --rd-bg: var(--bg); --rd-fg: var(--txt); --rd-dim: var(--txt3); }
+  #reader .rd-word .f { color: var(--orange); }
+  #reader .rd-word.flat, #reader .rd-word.flat .f, #reader .rd-dots.flat { color: var(--accent); }
+  #reader :is(.rd-ctx, .rd-flowword) { opacity: 1; color: var(--txt3); }
+  #reader .rd-flowword { letter-spacing: 0; }
+  #reader :is(.rd-ctx, .rd-flowword):hover { color: var(--amber); }
+  #reader .rd-topin { font-size: 12px; font-weight: 400; }
+  #reader .rd-topin .val { color: var(--amber); }
+  #reader .rd-topin .rem { color: var(--txt3); font-style: normal; }
+  #reader .rd-topin .writing { color: var(--accent); }
+  #reader .rd-ib { color: var(--txt2); }
+  #reader .rd-ib:hover { color: var(--amber); }
+  #reader .rd-ib:focus-visible { outline: 1px solid var(--amber); }
+  #reader .rd-ib.x svg { width: 16px; height: 16px; }
+  #reader .rd-ib.big svg { width: 16px; height: 16px; }
+  /* ████▒▒▒▒ with no knob, as the Mac's */
+  #reader .rd-slider .track { top: 8px; height: 8px; background: var(--accent); opacity: 0.6; mask: var(--lz-dots); }
+  #reader .rd-slider .fill { top: 8px; height: 8px; background: linear-gradient(var(--accent) 0 0); box-shadow: none; }
+  #reader .rd-slider .knob { top: 4px; width: 2px; height: 16px; margin-left: 5px; background: var(--amber); }
+  #reader .rd-hint { color: var(--txt3); font-weight: 400; letter-spacing: 0; }
+}
+
+/* ---------- what a drag shows over a window ---------- */
+#chip { border: 1px solid var(--accent); background: var(--bg); color: var(--accent); }
+#box.zone { border: 1px solid var(--amber); background: repeating-conic-gradient(rgba(247, 169, 59, 0.28) 0 25%, transparent 0 50%) 0 0 / 4px 4px; }
+#box.zone.marker { background: var(--amber); }
+#box.outline { border: 3px double var(--amber); background: none; }
+
+/* ---------- the icons, each in one 8x8 character (drawn in mac/scripts/lunizz/glyphs.txt) ---------- */
+svg:has(> path[d^="M3 11.5V3a1"], > path[d^="M8 1.8l1.9 3.9"], > path[d^="M5.8 1.8h4.4l-.7"], > path[d^="M3.5 10l4.5-4.5"], > path[d^="M1.8 6.6 5 3.4"], > path[d^="M3.5 6l4.5 4.5"], > path[d^="M1.8 3.4 5 6.6"], > use[href="#i-chev-d"], > path[d^="M4 4l8 8"], > path[d^="M4.5 4.5l7 7"], > path[d^="M3.5 3.5l9 9"], > use[href="#i-xmark"], > path[d^="M8 1.6l5.5"], > path[d^="M8 1.8v6"], > path[d^="M4.5 4.6v6.8"], > path[d^="M4 5v6M12"], > path[d^="M4 5v6M4.6"], > path[d^="M2.8 4.4h10.4"], > path[d^="M9 2.5h4.5V7"], > path[d^="M3.5 8.5l3 3"], > path[d^="m3.5 8.5 3 3"], > use[href="#i-check"], > path[d^="M2.5 11.5a5.5"], > path[d^="M8 4.8V8l2.2"], > path[d^="M8 4.5V8l2.2"], > use[href="#i-clock"], > path[d^="M10 3 5 8l5 5"], > use[href="#i-chev-l"], > path[d^="M3 4h10M3"], > path[d^="M13 8a5 5"], > use[href="#i-sync"], > path[d^="M2 2l12 12M2.5 6a8"], > use[href="#i-wifi-off"], > path[d^="M2 2l12 12M6.5 4.4"], > use[href="#i-eye-off"], > path[d^="M1.5 13c0-2.5"], > use[href="#i-person-plus"], > path[d^="M8 2 1.5 13.5h13z"], > use[href="#i-warn"], > path[d^="M8 1.8 14 5v6"], > use[href="#i-shield"], > use[href="#i-danger"], > path[d^="M5.5 7V5a2.5"], > use[href="#i-lock"], > path[d^="M6.5 9.5a2.5"], > path[d^="M2 4.5a1 1"], > use[href="#i-folder"], > path[d^="M4 2h5l3 3v9H4z"], > use[href="#i-doc"], > path[d^="M2.5 3.5h11v9h-11z"], > use[href="#i-terminal"], > path[d^="m10.5 10.5 3 3"], > use[href="#i-search"], > path[d^="M8 5v3.5M8 10.8"], > path[d^="M3.5 6.5h6a3"], > use[href="#i-undo"], > path[d^="M7 4.5v15l12.5"], > rect.solid, > path[d^="M11.5 6 5.5 12"], > path[d^="M12.5 6l6 6"], > path[d^="M5 12a7 7 0 1 0"], > use[href="#i-bot"], > use[href="#i-doc-plus"], > use[href="#i-key"], > use[href="#i-envshare"], > use[href="#i-link-off"], > use[href="#i-ellipsis"], > use[href="#i-crown"], > use[href="#i-person"], > use[href="#i-person-minus"], > use[href="#i-person-x"], > use[href="#i-plus"], > use[href="#i-info"], > use[href="#i-stop"], > use[href="#i-door"], > use[href="#i-hourglass"], > use[href="#i-mail"], > use[href="#i-eye"]) { background: currentColor; mask: var(--g) center / contain no-repeat; }
+svg:has(> path[d^="M3 11.5V3a1"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h5v1h-5zM0 1h1v1h-1zM4 1h1v1h-1zM0 2h1v1h-1zM2 2h5v1h-5zM0 3h1v1h-1zM2 3h1v1h-1zM6 3h1v1h-1zM0 4h3v1h-3zM6 4h1v1h-1zM2 5h1v1h-1zM6 5h1v1h-1zM2 6h5v1h-5z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M8 1.8l1.9 3.9"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M3 0h2v1h-2zM2 1h1v1h-1zM5 1h1v1h-1zM0 2h3v1h-3zM5 2h3v1h-3zM0 3h1v1h-1zM7 3h1v1h-1zM1 4h1v1h-1zM6 4h1v1h-1zM1 5h1v1h-1zM3 5h2v1h-2zM6 5h1v1h-1zM0 6h1v1h-1zM2 6h1v1h-1zM5 6h1v1h-1zM7 6h1v1h-1z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M5.8 1.8h4.4l-.7"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M2 0h4v1h-4zM3 1h2v1h-2zM3 2h2v1h-2zM2 3h4v1h-4zM1 4h6v1h-6zM3 5h1v1h-1zM3 6h1v1h-1zM3 7h1v1h-1z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M3.5 10l4.5-4.5"], > path[d^="M1.8 6.6 5 3.4"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M3 2h2v1h-2zM2 3h4v1h-4zM1 4h2v1h-2zM5 4h2v1h-2zM0 5h2v1h-2zM6 5h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M3.5 6l4.5 4.5"], > path[d^="M1.8 3.4 5 6.6"], > use[href="#i-chev-d"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 2h2v1h-2zM6 2h2v1h-2zM1 3h2v1h-2zM5 3h2v1h-2zM2 4h4v1h-4zM3 5h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M4 4l8 8"], > path[d^="M4.5 4.5l7 7"], > path[d^="M3.5 3.5l9 9"], > use[href="#i-xmark"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M1 1h2v1h-2zM5 1h2v1h-2zM2 2h4v1h-4zM3 3h2v1h-2zM3 4h2v1h-2zM2 5h4v1h-4zM1 6h2v1h-2zM5 6h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M8 1.6l5.5"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M3 0h2v1h-2zM1 1h6v1h-6zM0 2h2v1h-2zM6 2h2v1h-2zM0 3h2v1h-2zM6 3h2v1h-2zM0 4h2v1h-2zM6 4h2v1h-2zM0 5h2v1h-2zM6 5h2v1h-2zM1 6h6v1h-6zM3 7h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M8 1.8v6"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M3 0h1v1h-1zM1 1h1v1h-1zM3 1h1v1h-1zM5 1h1v1h-1zM0 2h1v1h-1zM3 2h1v1h-1zM6 2h1v1h-1zM0 3h1v1h-1zM3 3h1v1h-1zM6 3h1v1h-1zM0 4h1v1h-1zM6 4h1v1h-1zM0 5h1v1h-1zM6 5h1v1h-1zM1 6h1v1h-1zM5 6h1v1h-1zM2 7h3v1h-3z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M4.5 4.6v6.8"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h2v1h-2zM6 0h2v1h-2zM0 1h2v1h-2zM6 1h2v1h-2zM0 2h2v1h-2zM5 2h2v1h-2zM0 3h2v1h-2zM4 3h2v1h-2zM0 4h5v1h-5zM0 5h2v1h-2zM0 6h2v1h-2zM0 7h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M4 5v6M12"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h2v1h-2zM4 0h1v1h-1zM0 1h2v1h-2zM3 1h4v1h-4zM1 2h1v1h-1zM4 2h1v1h-1zM6 2h1v1h-1zM1 3h1v1h-1zM6 3h1v1h-1zM1 4h1v1h-1zM6 4h1v1h-1zM1 5h1v1h-1zM6 5h1v1h-1zM0 6h2v1h-2zM5 6h3v1h-3zM0 7h2v1h-2zM5 7h3v1h-3z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M4 5v6M4.6"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h2v1h-2zM0 1h2v1h-2zM1 2h2v1h-2zM1 3h1v1h-1zM3 3h2v1h-2zM6 3h2v1h-2zM1 4h1v1h-1zM5 4h3v1h-3zM1 5h1v1h-1zM6 5h2v1h-2zM0 6h2v1h-2zM0 7h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M2.8 4.4h10.4"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M2 0h4v1h-4zM0 1h8v1h-8zM1 2h1v1h-1zM6 2h1v1h-1zM1 3h1v1h-1zM3 3h2v1h-2zM6 3h1v1h-1zM1 4h1v1h-1zM3 4h2v1h-2zM6 4h1v1h-1zM1 5h1v1h-1zM3 5h2v1h-2zM6 5h1v1h-1zM1 6h6v1h-6z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M9 2.5h4.5V7"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M2 0h6v1h-6zM6 1h2v1h-2zM5 2h1v1h-1zM7 2h1v1h-1zM4 3h1v1h-1zM7 3h1v1h-1zM3 4h1v1h-1zM2 5h1v1h-1zM1 6h1v1h-1z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M3.5 8.5l3 3"], > path[d^="m3.5 8.5 3 3"], > use[href="#i-check"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M6 1h2v1h-2zM5 2h2v1h-2zM0 3h2v1h-2zM4 3h2v1h-2zM1 4h4v1h-4zM2 5h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M2.5 11.5a5.5"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M2 1h4v1h-4zM1 2h1v1h-1zM6 2h1v1h-1zM0 3h1v1h-1zM5 3h1v1h-1zM7 3h1v1h-1zM0 4h1v1h-1zM4 4h1v1h-1zM7 4h1v1h-1zM0 5h1v1h-1zM3 5h2v1h-2zM7 5h1v1h-1zM0 6h1v1h-1zM3 6h2v1h-2zM7 6h1v1h-1z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M8 4.8V8l2.2"], > path[d^="M8 4.5V8l2.2"], > use[href="#i-clock"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M2 0h4v1h-4zM1 1h1v1h-1zM3 1h1v1h-1zM6 1h1v1h-1zM0 2h1v1h-1zM3 2h1v1h-1zM7 2h1v1h-1zM0 3h1v1h-1zM3 3h3v1h-3zM7 3h1v1h-1zM0 4h1v1h-1zM7 4h1v1h-1zM1 5h1v1h-1zM6 5h1v1h-1zM2 6h4v1h-4z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M10 3 5 8l5 5"], > use[href="#i-chev-l"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M4 0h2v1h-2zM3 1h2v1h-2zM2 2h2v1h-2zM1 3h2v1h-2zM2 4h2v1h-2zM3 5h2v1h-2zM4 6h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M3 4h10M3"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 1h1v1h-1zM2 1h6v1h-6zM0 3h1v1h-1zM2 3h6v1h-6zM0 5h1v1h-1zM2 5h6v1h-6z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M13 8a5 5"], > use[href="#i-sync"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M2 0h4v1h-4zM7 0h1v1h-1zM1 1h1v1h-1zM6 1h2v1h-2zM0 2h1v1h-1zM5 2h3v1h-3zM0 3h1v1h-1zM7 4h1v1h-1zM0 5h3v1h-3zM7 5h1v1h-1zM0 6h2v1h-2zM6 6h1v1h-1zM0 7h1v1h-1zM2 7h4v1h-4z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M2 2l12 12M2.5 6a8"], > use[href="#i-wifi-off"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1h-1zM2 0h1v1h-1zM6 0h1v1h-1zM1 1h1v1h-1zM6 1h1v1h-1zM0 2h1v1h-1zM2 2h1v1h-1zM6 2h1v1h-1zM4 3h1v1h-1zM6 3h1v1h-1zM4 4h1v1h-1zM6 4h1v1h-1zM2 5h1v1h-1zM4 5h1v1h-1zM6 5h1v1h-1zM2 6h1v1h-1zM4 6h1v1h-1zM6 6h1v1h-1z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M2 2l12 12M6.5 4.4"], > use[href="#i-eye-off"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1h-1zM1 1h5v1h-5zM1 2h2v1h-2zM6 2h1v1h-1zM0 3h1v1h-1zM2 3h2v1h-2zM7 3h1v1h-1zM0 4h1v1h-1zM3 4h2v1h-2zM7 4h1v1h-1zM1 5h1v1h-1zM4 5h2v1h-2zM2 6h4v1h-4zM6 7h1v1h-1z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M1.5 13c0-2.5"], > use[href="#i-person-plus"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M2 0h2v1h-2zM1 1h4v1h-4zM1 2h4v1h-4zM7 2h1v1h-1zM2 3h2v1h-2zM6 3h2v1h-2zM6 4h1v1h-1zM1 5h4v1h-4zM0 6h6v1h-6zM0 7h6v1h-6z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M8 2 1.5 13.5h13z"], > use[href="#i-warn"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M3 0h2v1h-2zM3 1h2v1h-2zM2 2h1v1h-1zM5 2h1v1h-1zM2 3h1v1h-1zM5 3h1v1h-1zM1 4h1v1h-1zM3 4h2v1h-2zM6 4h1v1h-1zM1 5h1v1h-1zM6 5h1v1h-1zM0 6h1v1h-1zM3 6h2v1h-2zM7 6h1v1h-1zM0 7h8v1h-8z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M8 1.8 14 5v6"], > use[href="#i-shield"], > use[href="#i-danger"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h8v1h-8zM0 1h1v1h-1zM3 1h2v1h-2zM7 1h1v1h-1zM0 2h1v1h-1zM3 2h2v1h-2zM7 2h1v1h-1zM0 3h1v1h-1zM2 3h4v1h-4zM7 3h1v1h-1zM0 4h1v1h-1zM3 4h2v1h-2zM7 4h1v1h-1zM1 5h1v1h-1zM3 5h2v1h-2zM6 5h1v1h-1zM2 6h4v1h-4zM3 7h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M5.5 7V5a2.5"], > use[href="#i-lock"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M2 0h4v1h-4zM1 1h2v1h-2zM5 1h2v1h-2zM1 2h2v1h-2zM5 2h2v1h-2zM0 3h8v1h-8zM0 4h3v1h-3zM5 4h3v1h-3zM0 5h3v1h-3zM5 5h3v1h-3zM0 6h8v1h-8z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M6.5 9.5a2.5"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M1 0h3v1h-3zM0 1h1v1h-1zM4 1h1v1h-1zM0 2h1v1h-1zM3 2h4v1h-4zM0 3h1v1h-1zM2 3h1v1h-1zM4 3h1v1h-1zM7 3h1v1h-1zM1 4h4v1h-4zM7 4h1v1h-1zM3 5h1v1h-1zM7 5h1v1h-1zM4 6h3v1h-3z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M2 4.5a1 1"], > use[href="#i-folder"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h3v1h-3zM0 1h8v1h-8zM0 2h8v1h-8zM0 3h1v1h-1zM7 3h1v1h-1zM0 4h1v1h-1zM7 4h1v1h-1zM0 5h1v1h-1zM7 5h1v1h-1zM0 6h8v1h-8z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M4 2h5l3 3v9H4z"], > use[href="#i-doc"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M1 0h5v1h-5zM1 1h1v1h-1zM5 1h2v1h-2zM1 2h1v1h-1zM5 2h3v1h-3zM1 3h1v1h-1zM7 3h1v1h-1zM1 4h1v1h-1zM7 4h1v1h-1zM1 5h1v1h-1zM7 5h1v1h-1zM1 6h7v1h-7z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M2.5 3.5h11v9h-11z"], > use[href="#i-terminal"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h8v1h-8zM0 1h1v1h-1zM7 1h1v1h-1zM0 2h1v1h-1zM2 2h1v1h-1zM7 2h1v1h-1zM0 3h1v1h-1zM3 3h1v1h-1zM7 3h1v1h-1zM0 4h1v1h-1zM2 4h1v1h-1zM4 4h2v1h-2zM7 4h1v1h-1zM0 5h1v1h-1zM7 5h1v1h-1zM0 6h8v1h-8z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="m10.5 10.5 3 3"], > use[href="#i-search"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M1 0h4v1h-4zM0 1h2v1h-2zM4 1h2v1h-2zM0 2h2v1h-2zM4 2h2v1h-2zM0 3h2v1h-2zM4 3h2v1h-2zM1 4h4v1h-4zM4 5h2v1h-2zM5 6h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M8 5v3.5M8 10.8"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M1 0h6v1h-6zM0 1h2v1h-2zM6 1h2v1h-2zM0 2h1v1h-1zM2 2h1v1h-1zM5 2h1v1h-1zM7 2h1v1h-1zM0 3h1v1h-1zM3 3h2v1h-2zM7 3h1v1h-1zM0 4h1v1h-1zM3 4h2v1h-2zM7 4h1v1h-1zM0 5h1v1h-1zM2 5h1v1h-1zM5 5h1v1h-1zM7 5h1v1h-1zM0 6h2v1h-2zM6 6h2v1h-2zM1 7h6v1h-6z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M3.5 6.5h6a3"], > use[href="#i-undo"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M1 0h1v1h-1zM0 1h2v1h-2zM0 2h6v1h-6zM0 3h2v1h-2zM6 3h1v1h-1zM1 4h1v1h-1zM7 4h1v1h-1zM7 5h1v1h-1zM6 6h1v1h-1zM2 7h4v1h-4z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M7 4.5v15l12.5"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M1 0h2v1h-2zM1 1h4v1h-4zM1 2h6v1h-6zM1 3h7v1h-7zM1 4h6v1h-6zM1 5h4v1h-4zM1 6h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> rect.solid) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M1 1h2v1h-2zM5 1h2v1h-2zM1 2h2v1h-2zM5 2h2v1h-2zM1 3h2v1h-2zM5 3h2v1h-2zM1 4h2v1h-2zM5 4h2v1h-2zM1 5h2v1h-2zM5 5h2v1h-2zM1 6h2v1h-2zM5 6h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M11.5 6 5.5 12"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M3 0h1v1h-1zM7 0h1v1h-1zM2 1h1v1h-1zM6 1h1v1h-1zM1 2h1v1h-1zM5 2h1v1h-1zM0 3h1v1h-1zM4 3h1v1h-1zM1 4h1v1h-1zM5 4h1v1h-1zM2 5h1v1h-1zM6 5h1v1h-1zM3 6h1v1h-1zM7 6h1v1h-1z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M12.5 6l6 6"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1h-1zM4 0h1v1h-1zM1 1h1v1h-1zM5 1h1v1h-1zM2 2h1v1h-1zM6 2h1v1h-1zM3 3h1v1h-1zM7 3h1v1h-1zM2 4h1v1h-1zM6 4h1v1h-1zM1 5h1v1h-1zM5 5h1v1h-1zM0 6h1v1h-1zM4 6h1v1h-1z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M5 12a7 7 0 1 0"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M2 0h4v1h-4zM7 0h1v1h-1zM1 1h1v1h-1zM6 1h2v1h-2zM0 2h1v1h-1zM5 2h3v1h-3zM0 3h1v1h-1zM0 4h1v1h-1zM7 4h1v1h-1zM0 5h1v1h-1zM7 5h1v1h-1zM1 6h1v1h-1zM6 6h1v1h-1zM2 7h4v1h-4z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-bot"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M3 0h2v1h-2zM1 1h6v1h-6zM1 2h1v1h-1zM3 2h2v1h-2zM6 2h1v1h-1zM0 3h8v1h-8zM0 4h8v1h-8zM1 5h1v1h-1zM6 5h1v1h-1zM1 6h6v1h-6zM2 7h1v1h-1zM5 7h1v1h-1z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-doc-plus"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h5v1h-5zM0 1h1v1h-1zM4 1h2v1h-2zM0 2h1v1h-1zM4 2h3v1h-3zM0 3h1v1h-1zM3 3h1v1h-1zM6 3h1v1h-1zM0 4h1v1h-1zM2 4h3v1h-3zM6 4h1v1h-1zM0 5h1v1h-1zM3 5h1v1h-1zM6 5h1v1h-1zM0 6h1v1h-1zM6 6h1v1h-1zM0 7h7v1h-7z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-key"], > use[href="#i-envshare"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M1 0h3v1h-3zM0 1h1v1h-1zM4 1h1v1h-1zM0 2h1v1h-1zM4 2h4v1h-4zM0 3h1v1h-1zM4 3h1v1h-1zM6 3h2v1h-2zM1 4h3v1h-3zM6 4h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-link-off"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h3v1h-3zM0 1h1v1h-1zM3 1h1v1h-1zM6 1h1v1h-1zM0 2h1v1h-1zM4 2h1v1h-1zM1 3h1v1h-1zM6 4h1v1h-1zM3 5h1v1h-1zM7 5h1v1h-1zM1 6h1v1h-1zM4 6h1v1h-1zM7 6h1v1h-1zM5 7h3v1h-3z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-ellipsis"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 3h2v1h-2zM3 3h2v1h-2zM6 3h2v1h-2zM0 4h2v1h-2zM3 4h2v1h-2zM6 4h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-crown"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h1v1h-1zM3 0h2v1h-2zM7 0h1v1h-1zM0 1h2v1h-2zM3 1h2v1h-2zM6 1h2v1h-2zM0 2h8v1h-8zM0 3h8v1h-8zM0 4h8v1h-8zM0 6h8v1h-8z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-person"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M3 0h2v1h-2zM2 1h4v1h-4zM2 2h4v1h-4zM3 3h2v1h-2zM1 4h6v1h-6zM0 5h8v1h-8zM0 6h2v1h-2zM3 6h2v1h-2zM6 6h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-person-minus"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M1 0h2v1h-2zM0 1h4v1h-4zM0 2h4v1h-4zM1 3h2v1h-2zM5 3h3v1h-3zM1 5h3v1h-3zM0 6h5v1h-5zM0 7h5v1h-5z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-person-x"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M1 0h2v1h-2zM0 1h4v1h-4zM0 2h4v1h-4zM5 2h1v1h-1zM7 2h1v1h-1zM1 3h2v1h-2zM6 3h1v1h-1zM5 4h1v1h-1zM7 4h1v1h-1zM1 5h3v1h-3zM0 6h5v1h-5zM0 7h5v1h-5z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-plus"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M3 1h2v1h-2zM3 2h2v1h-2zM1 3h6v1h-6zM1 4h6v1h-6zM3 5h2v1h-2zM3 6h2v1h-2z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-info"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M3 0h2v1h-2zM3 1h2v1h-2zM2 3h3v1h-3zM3 4h2v1h-2zM3 5h2v1h-2zM2 6h4v1h-4z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-stop"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M2 0h4v1h-4zM1 1h1v1h-1zM6 1h1v1h-1zM0 2h1v1h-1zM2 2h4v1h-4zM7 2h1v1h-1zM0 3h1v1h-1zM2 3h4v1h-4zM7 3h1v1h-1zM0 4h1v1h-1zM2 4h4v1h-4zM7 4h1v1h-1zM0 5h1v1h-1zM2 5h4v1h-4zM7 5h1v1h-1zM1 6h1v1h-1zM6 6h1v1h-1zM2 7h4v1h-4z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-door"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h4v1h-4zM0 1h1v1h-1zM6 1h1v1h-1zM0 2h1v1h-1zM7 2h1v1h-1zM0 3h1v1h-1zM3 3h5v1h-5zM0 4h1v1h-1zM7 4h1v1h-1zM0 5h1v1h-1zM6 5h1v1h-1zM0 6h4v1h-4z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-hourglass"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h8v1h-8zM1 1h1v1h-1zM6 1h1v1h-1zM1 2h6v1h-6zM2 3h4v1h-4zM3 4h2v1h-2zM2 5h1v1h-1zM5 5h1v1h-1zM1 6h1v1h-1zM3 6h2v1h-2zM6 6h1v1h-1zM0 7h8v1h-8z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-mail"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M0 0h8v1h-8zM0 1h2v1h-2zM6 1h2v1h-2zM0 2h1v1h-1zM2 2h1v1h-1zM5 2h1v1h-1zM7 2h1v1h-1zM0 3h1v1h-1zM3 3h2v1h-2zM7 3h1v1h-1zM0 4h1v1h-1zM7 4h1v1h-1zM0 5h1v1h-1zM7 5h1v1h-1zM0 6h8v1h-8z'/%3E%3C/svg%3E"); }
+svg:has(> use[href="#i-eye"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M2 1h4v1h-4zM1 2h1v1h-1zM6 2h1v1h-1zM0 3h1v1h-1zM3 3h2v1h-2zM7 3h1v1h-1zM0 4h1v1h-1zM3 4h2v1h-2zM7 4h1v1h-1zM1 5h1v1h-1zM6 5h1v1h-1zM2 6h4v1h-4z'/%3E%3C/svg%3E"); }
+svg:has(> path[d^="M4 30 C 20 4"]) { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M4 1h2v1h-2zM5 2h2v1h-2zM0 3h7v1h-7zM0 4h7v1h-7zM5 5h2v1h-2zM4 6h2v1h-2z'/%3E%3C/svg%3E"); }
+#star.on svg { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M3 0h1v1h-1zM3 1h1v1h-1zM1 2h1v1h-1zM3 2h1v1h-1zM5 2h1v1h-1zM2 3h3v1h-3zM0 4h7v1h-7zM2 5h3v1h-3zM1 6h1v1h-1zM3 6h1v1h-1zM5 6h1v1h-1zM3 7h1v1h-1z'/%3E%3C/svg%3E"); }
+#pin.on svg { --g: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath d='M2 0h4v1h-4zM2 1h4v1h-4zM2 2h4v1h-4zM1 3h6v1h-6zM0 4h8v1h-8zM3 5h2v1h-2zM3 6h2v1h-2zM3 7h2v1h-2z'/%3E%3C/svg%3E"); }

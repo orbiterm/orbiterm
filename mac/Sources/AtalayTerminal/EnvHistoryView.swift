@@ -291,7 +291,7 @@ struct HistoryView: View {
 
     private func quiet(icon: String, _ text: String) -> some View {
         VStack(spacing: EnvKit.rem(0.625)) {
-            Image(systemName: icon).font(.system(size: EnvKit.rem(1.5), weight: .light)).foregroundColor(p.txt3)
+            Icon(icon, EnvKit.rem(1.5), .light).foregroundColor(p.txt3)
             Text(text).font(.env(EnvKit.rem(0.875))).foregroundColor(p.txt2).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
@@ -300,7 +300,7 @@ struct HistoryView: View {
 
     private func failure(_ e: String) -> some View {
         HStack(spacing: EnvKit.rem(0.5)) {
-            Image(systemName: "exclamationmark.triangle").font(.system(size: EnvKit.rem(0.8125)))
+            Icon("exclamationmark.triangle", EnvKit.rem(0.8125))
             Text(e).font(.env(EnvKit.rem(0.8125))).fixedSize(horizontal: false, vertical: true)
             EnvButton(L("env.kit.retry"), kind: .destructive, size: .xs) { model.refresh() }.padding(.leading, EnvKit.rem(0.25))
         }
@@ -313,7 +313,7 @@ struct HistoryView: View {
     private var streamerBand: some View {
         let shape = RoundedRectangle(cornerRadius: EnvKit.rem(0.75), style: .continuous)
         return HStack(alignment: .firstTextBaseline, spacing: EnvKit.rem(0.625)) {
-            Image(systemName: "eye.slash").font(.system(size: EnvKit.rem(0.8125), weight: .medium))
+            Icon("eye.slash", EnvKit.rem(0.8125), .medium)
             (Text(L("env.history.streamer.title")).fontWeight(.semibold).foregroundColor(p.hi) + Text(" " + L("env.history.streamer.text")))
                 .font(.env(EnvKit.rem(0.8125)))
                 .fixedSize(horizontal: false, vertical: true)
@@ -354,7 +354,7 @@ struct HistoryView: View {
             }
             if let e = model.error {
                 HStack(spacing: EnvKit.rem(0.375)) {
-                    Image(systemName: "exclamationmark.triangle").font(.system(size: EnvKit.rem(0.75)))
+                    Icon("exclamationmark.triangle", EnvKit.rem(0.75))
                     Text(e).font(.env(EnvKit.rem(0.75))).fixedSize(horizontal: false, vertical: true)
                 }
                 .foregroundColor(p.redSoft)
@@ -424,7 +424,7 @@ struct HistoryView: View {
         return HStack(alignment: .top, spacing: EnvKit.rem(0.875)) {
             Group {
                 if let sys {
-                    Image(systemName: sys.icon).font(.system(size: EnvKit.rem(0.8125), weight: .medium)).foregroundColor(sys.color)
+                    Icon(sys.icon, EnvKit.rem(0.8125), .medium).foregroundColor(sys.color)
                         .frame(width: EnvKit.rem(2), height: EnvKit.rem(2))
                         .background(Circle().fill(p.deep.opacity(0.5)))
                         .overlay(Circle().strokeBorder(sys.faint ? p.faint : p.hair2, lineWidth: 1))
@@ -517,8 +517,7 @@ struct HistoryView: View {
             .id(shown)
             .transition(.asymmetric(insertion: .modifier(active: HistoryUnblur(radius: 4, opacity: 0.3), identity: HistoryUnblur(radius: 0, opacity: 1)), removal: .identity))
             Button { EnvMotion.run(EnvMotion.reveal) { model.toggle(e.id) } } label: {
-                Image(systemName: Streamer.on ? "lock" : shown ? "eye.slash" : "eye")
-                    .font(.system(size: EnvKit.rem(0.75), weight: .medium))
+                Icon(Streamer.on ? "lock" : shown ? "eye.slash" : "eye", EnvKit.rem(0.75), .medium)
                     .frame(width: EnvKit.rem(1.5), height: EnvKit.rem(1.5))
                     .contentShape(Rectangle())
             }

@@ -224,13 +224,14 @@ struct ShareSheetView: View {
         let size = EnvKit.rem(0.6875)
         return HStack(spacing: EnvKit.rem(1)) {
             HStack(spacing: EnvKit.rem(0.5)) {
-                Text(EnvKit.upper(title)).font(.env(size, .bold)).tracking(0.1 * size).foregroundColor(p.txt3)
-                Text(EnvKit.upper(note)).font(.env(size, .medium)).tracking(0.1 * size).monospacedDigit().foregroundColor(p.dim)
+                if p.tui { Rectangle().fill(p.hair2).frame(width: EnvKit.rem(1), height: 1) }
+                Text(EnvKit.upper(title)).font(.env(size, .bold)).tracking(p.tui ? 0 : 0.1 * size).foregroundColor(p.tui ? p.amber : p.txt3)
+                Text(EnvKit.upper(note)).font(.env(size, .medium)).tracking(p.tui ? 0 : 0.1 * size).monospacedDigit().foregroundColor(p.dim)
             }
             .lineLimit(1)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
+            if p.tui { Rectangle().fill(p.hair).frame(height: 1).frame(maxWidth: .infinity).layoutPriority(-1) } else { Spacer(minLength: 0) }
             right()
         }
     }
@@ -289,7 +290,7 @@ struct ShareSheetView: View {
     private func errorBand(_ e: String) -> some View {
         let offline = !sync.online || e == L("env.share.err.offline")
         return HStack(spacing: EnvKit.rem(0.75)) {
-            Image(systemName: offline ? "wifi.slash" : "exclamationmark.triangle").font(.system(size: EnvKit.rem(0.75), weight: .semibold))
+            Icon(offline ? "wifi.slash" : "exclamationmark.triangle", EnvKit.rem(0.75), .semibold)
                 .foregroundColor(p.redSoft)
                 .frame(width: EnvKit.rem(1.75), height: EnvKit.rem(1.75))
                 .background(Circle().fill(p.red.opacity(0.18)))
@@ -324,7 +325,7 @@ struct ShareSheetView: View {
                 .accessibilityElement(children: .combine)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: EnvKit.rem(0.5)) {
-                    Image(systemName: "lock").font(.system(size: EnvKit.rem(0.75)))
+                    Icon("lock", EnvKit.rem(0.75))
                     Text(L("env.share.sheet.info")).font(.env(EnvKit.rem(0.75))).lineSpacing(EnvKit.rem(0.75) * 0.25).fixedSize(horizontal: false, vertical: true)
                 }
                 .foregroundColor(p.txt3)
@@ -398,7 +399,7 @@ struct ShareSheetView: View {
             .padding(.bottom, EnvKit.rem(1.5))
             HStack(spacing: EnvKit.rem(1)) {
                 HStack(alignment: .firstTextBaseline, spacing: EnvKit.rem(0.5)) {
-                    Image(systemName: "checkmark").font(.system(size: EnvKit.rem(0.75), weight: .semibold))
+                    Icon("checkmark", EnvKit.rem(0.75), .semibold)
                     Text(L("env.share.sheet.done.note")).font(.env(EnvKit.rem(0.75))).fixedSize(horizontal: false, vertical: true)
                 }
                 .foregroundColor(p.txt3)
@@ -440,7 +441,7 @@ private struct EnvShareFileRow: View {
                     EnvPath(path: sync.shown(file.path), size: EnvKit.rem(0.8125), nameColor: file.ticked ? p.hi : p.txt2)
                     if file.prod {
                         HStack(spacing: EnvKit.rem(0.3125)) {
-                            Image(systemName: "exclamationmark.triangle").font(.system(size: EnvKit.rem(0.6875), weight: .semibold))
+                            Icon("exclamationmark.triangle", EnvKit.rem(0.6875), .semibold)
                             Text(L("env.share.sheet.file.prodHint")).font(.env(EnvKit.rem(0.75)))
                         }
                         .foregroundColor(p.amber)
@@ -449,7 +450,7 @@ private struct EnvShareFileRow: View {
                 Spacer(minLength: 0)
                 if file.mine > 0 {
                     HStack(spacing: EnvKit.rem(0.25)) {
-                        Image(systemName: "lock").font(.system(size: EnvKit.rem(0.625), weight: .semibold))
+                        Icon("lock", EnvKit.rem(0.625), .semibold)
                         Text(L("env.share.sheet.file.onlyMe", ["count": file.mine]))
                     }
                     .font(.env(EnvKit.rem(0.75)))
@@ -460,7 +461,7 @@ private struct EnvShareFileRow: View {
                 } label: {
                     HStack(spacing: EnvKit.rem(0.3125)) {
                         Text(L("env.variables", ["count": file.vars.count]))
-                        Image(systemName: "chevron.down").font(.system(size: EnvKit.rem(0.625), weight: .bold))
+                        Icon("chevron.down", EnvKit.rem(0.625), .bold)
                             .rotationEffect(.degrees(file.open ? 180 : 0))
                     }
                     .font(.env(EnvKit.rem(0.75), .semibold))
@@ -511,13 +512,13 @@ private struct EnvReceiptPill: View {
 
     var body: some View {
         HStack(spacing: EnvKit.rem(0.3125)) {
-            Image(systemName: icon).font(.system(size: EnvKit.rem(0.6875), weight: .semibold))
+            Icon(icon, EnvKit.rem(0.6875), .semibold)
             Text(text).font(.env(EnvKit.rem(0.75), .semibold))
         }
         .foregroundColor(p.txt2)
         .padding(.horizontal, EnvKit.rem(0.75))
         .frame(height: EnvKit.rem(1.75))
-        .overlay(Capsule().strokeBorder(p.hair2, lineWidth: 1))
+        .overlay(Capsule().strokeBorder(p.tui ? .clear : p.hair2, lineWidth: 1))
         .fixedSize()
     }
 }

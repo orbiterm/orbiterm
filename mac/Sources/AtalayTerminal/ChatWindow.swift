@@ -208,25 +208,24 @@ private struct TitleRow: View {
                 Text("47")
                     .font(Mur47.stencil(15))
                     .foregroundColor(Theme.cAccent)
-                    .shadow(color: Theme.cAccent.opacity(0.7), radius: 6)
+                    .glow(color: Theme.cAccent.opacity(0.7), radius: 6)
                 if !narrow {
                     Text(name.uppercased())
                         .font(Mur47.stencil(12))
                         .tracking(1.4)
                         .foregroundColor(Mur47.titleText)
-                        .shadow(color: .black.opacity(0.7), radius: 0, x: 0, y: 1)
+                        .glow(color: .black.opacity(0.7), radius: 0, x: 0, y: 1)
                         .lineLimit(1)
                 }
             } else {
-                Image(systemName: "hexagon")
-                    .font(.system(size: 12, weight: .bold))
+                Icon("hexagon", 12, .bold)
                     .foregroundColor(color)
-                    .shadow(color: color, radius: 6)
+                    .glow(color: color, radius: 6)
                 if !narrow {
                     Text(Lunizz.on ? name.uppercased() : name)
                         .font(.mono(12, .bold))
                         .foregroundColor(Theme.cAccent)
-                        .shadow(color: Theme.cAccent.opacity(0.6), radius: 6)
+                        .glow(color: Theme.cAccent.opacity(0.6), radius: 6)
                         .lineLimit(1)
                 }
             }
@@ -243,7 +242,7 @@ private struct TitleRow: View {
             Text(title)
                 .font(.mono(12))
                 .foregroundColor(mur47 ? Mur47.titleText : Theme.cHi)
-                .shadow(color: mur47 ? .black.opacity(0.6) : .clear, radius: 0, x: 0, y: 1)
+                .glow(color: mur47 ? .black.opacity(0.6) : .clear, radius: 0, x: 0, y: 1)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 8)
@@ -280,7 +279,7 @@ private struct StatusPill: View {
             .foregroundColor(waiting ? Theme.cInk : color)
             .background(waiting ? color : color.opacity(Lunizz.on ? 0 : 0.14))
             .overlay(RoundedRectangle(cornerRadius: 3).stroke(color, lineWidth: Lunizz.on ? 0 : 1))
-            .shadow(color: color.opacity(0.6), radius: 8)
+            .glow(color: color.opacity(0.6), radius: 8)
             .opacity(waiting && Int(now.timeIntervalSinceReferenceDate) % 2 == 0 ? 0.45 : 1)
             .hoverTag(waitingFor ?? "", hex: hex, side: .left)
     }
@@ -317,7 +316,7 @@ private struct HoverTag: ViewModifier {
     private var tag: some View {
         let above = side == .above
         let box = Text(text)
-            .font(.system(size: 10.5))
+            .font(.app(10.5))
             .foregroundColor(Theme.cText)
             .lineLimit(1)
             .fixedSize()
@@ -438,7 +437,7 @@ private struct ContextBar: View {
                     Rectangle()
                         .fill(LinearGradient(colors: [Theme.cAccent, Theme.cAmber], startPoint: .leading, endPoint: .trailing))
                         .frame(width: 110 * frac)
-                        .shadow(color: Theme.cAccent.opacity(0.7), radius: 4)
+                        .glow(color: Theme.cAccent.opacity(0.7), radius: 4)
                 }
                 .frame(width: 110, height: 6)
             }
@@ -517,16 +516,16 @@ private struct HUDButton: View {
         let color = Color(hex: hex)
         Button(action: action) {
             Group {
-                if let label { Text(label).font(.mono(10, .bold)).accessibilityLabel(badge ? L("chat.env.filesUnsaved", ["label": label]) : L("chat.env.files", ["label": label])) } else { Image(systemName: symbol).font(.system(size: 10, weight: .bold)) }
+                if let label { Text(label).font(.mono(10, .bold)).accessibilityLabel(badge ? L("chat.env.filesUnsaved", ["label": label]) : L("chat.env.files", ["label": label])) } else { Icon(symbol, 10, .bold) }
             }
-                .foregroundColor(active ? Theme.cInk : (hover ? Theme.cHi : Theme.cDim))
+                .foregroundColor(Lunizz.on ? (active || hover ? Theme.cAmber : ThemeStore.shared.swiftUI("--txt2")) : active ? Theme.cInk : (hover ? Theme.cHi : Theme.cDim))
                 .frame(width: label == nil ? 24 : 34, height: 20)
                 // The whole square takes the click, not only the symbol's own pixels (a plain button's default):
                 // the power symbol is a thin ring, and most clicks on it missed.
                 .contentShape(Rectangle())
-                .background(active ? color : Color.clear)
-                .overlay(Rectangle().stroke(color.opacity(hover || active ? 1 : 0.4), lineWidth: 1))
-                .shadow(color: hover ? color.opacity(0.6) : .clear, radius: 6)
+                .background(active && !Lunizz.on ? color : Color.clear)
+                .overlay { if Lunizz.on { ButtonFrame().stroke(color.opacity(hover || active ? 1 : 0.55), lineWidth: 1).padding(.vertical, 1) } else { Rectangle().stroke(color.opacity(hover || active ? 1 : 0.4), lineWidth: 1) } }
+                .glow(color: hover ? color.opacity(0.6) : .clear, radius: 6)
                 .overlay(alignment: .topTrailing) {
                     if badge { Circle().fill(Theme.cAmber).frame(width: 6, height: 6).offset(x: 2, y: -2) }
                 }
@@ -571,10 +570,10 @@ struct ChatTickerView: View {
             let status = hud.focusStarting ? "starting" : hud.focusBrief?.status ?? hud.status
             let color = Color(hex: Theme.statusHex[status] ?? Theme.endedHex)
             HStack(spacing: 10) {
-                Text(statusText(status))
+                Text(Lunizz.on ? statusText(status).replacingOccurrences(of: "●", with: "■") : statusText(status))
                     .font(.mono(10.5, .semibold))
                     .foregroundColor(color)
-                    .shadow(color: color.opacity(0.6), radius: 6)
+                    .glow(color: color.opacity(0.6), radius: 6)
                     .opacity(status == "waiting" && blinkOff ? 0.35 : 1)
                     .lineLimit(1)
                 Spacer(minLength: 8)
@@ -625,8 +624,8 @@ private struct ChipView: View {
         .padding(.vertical, 1)
         .frame(maxWidth: 230)
         .background(fresh ? color.opacity(0.18) : Color.clear)
-        .overlay(Rectangle().stroke(color, lineWidth: 1))
-        .shadow(color: fresh ? color : .clear, radius: 6)
+        .overlay(alignment: .leading) { if Lunizz.on { Rectangle().fill(Lunizz.cRuleSoft).frame(width: 1) } else { Rectangle().stroke(color, lineWidth: 1) } }
+        .glow(color: fresh ? color : .clear, radius: 6)
     }
 }
 
@@ -818,7 +817,7 @@ final class BeamView: NSView {
         line.shadowOffset = .zero
         line.opacity = 0
         dot.backgroundColor = NSColor.white.cgColor
-        dot.cornerRadius = 4
+        dot.cornerRadius = Lunizz.on ? 0 : 4
         dot.shadowRadius = 14
         dot.shadowOpacity = 1
         dot.shadowOffset = .zero
@@ -1171,7 +1170,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         w.contentView = root
 
         container.wantsLayer = true
-        container.layer?.cornerRadius = 12
+        container.layer?.cornerRadius = Lunizz.on ? 0 : 12
         container.layer?.masksToBounds = true
 
         let tint = NSView()
@@ -1242,7 +1241,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         container.addSubview(streamVeil, positioned: .above, relativeTo: paneArea)
         dropZone.wantsLayer = true
         dropZone.layer?.borderWidth = 2
-        dropZone.layer?.cornerRadius = 6
+        dropZone.layer?.cornerRadius = Lunizz.on ? 0 : 6
         dropZone.isHidden = true
         container.addSubview(dropZone)
         tabs = [terminal]
@@ -4039,25 +4038,25 @@ struct WorktreeNudgeBar: View {
         } else if let o = hud.nudge {
             GeometryReader { geo in
                 HStack(spacing: 8) {
-                    Image(systemName: "arrow.triangle.branch").font(.system(size: 12)).foregroundColor(Theme.cAccentSoft)
+                    Icon("arrow.triangle.branch", 12).foregroundColor(Theme.cAccentSoft)
                     // Under 420 pt the second sentence is left out (VoiceOver still reads both).
                     let done = o.openedIn != nil
                     let main = done ? L("chat.nudge.opened", ["name": o.openedIn ?? ""]) : o.line.main
                     let rest = done ? L("chat.nudge.stillRunning") : o.line.rest
                     (Text(main).fontWeight(.semibold).foregroundColor(Theme.cHi)
                         + Text(geo.size.width < 420 ? "" : " " + rest).foregroundColor(theme.swiftUI("--txt2")))
-                        .font(.system(size: 12))
+                        .font(.app(12))
                         .lineSpacing(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel(main + " " + rest)
                     Button(action: done ? onClose : onMove) {
                         Text(done ? L("chat.nudge.closeChat") : L("chat.nudge.open"))
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.app(12, .semibold))
                             .foregroundColor(hoverMove ? Theme.cHi : Theme.cAccentSoft)
                             .padding(.horizontal, 10)
                             .frame(height: 24)
                             .background(RoundedRectangle(cornerRadius: 6).fill(Theme.cAccent.opacity(hoverMove ? 0.14 : 0)))
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.cAccent, lineWidth: 1))
+                            .overlay(ButtonFrame(6).stroke(hoverMove && Lunizz.on ? Theme.cAmber : Theme.cAccent, lineWidth: 1))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -4065,7 +4064,7 @@ struct WorktreeNudgeBar: View {
                     .help(done ? L("chat.nudge.helpClose")
                           : L("chat.nudge.helpOpen"))
                     Button(action: done ? onDismiss : onNotNow) {
-                        Text(done ? L("chat.nudge.dismiss") : L("chat.nudge.notNow")).font(.system(size: 12)).foregroundColor(hoverNot ? Theme.cHi : theme.swiftUI("--txt3"))
+                        Text(done ? L("chat.nudge.dismiss") : L("chat.nudge.notNow")).font(.app(12)).foregroundColor(hoverNot ? Theme.cHi : theme.swiftUI("--txt3"))
                             .padding(.horizontal, 6).frame(height: 24).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

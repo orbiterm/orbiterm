@@ -103,4 +103,9 @@ extension Font {
         if ThemeStore.shared.current.id == Lunizz.id { return .custom("Menlo", fixedSize: size).weight(weight) }
         return .system(size: size, weight: weight, design: .monospaced)
     }
+
+    /// The system's own face, for sentences beside the terminals; under LuNiZz the one face it has.
+    static func app(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        ThemeStore.shared.current.id == Lunizz.id ? .custom("Menlo", fixedSize: size).weight(weight) : .system(size: size, weight: weight)
+    }
 }

@@ -522,7 +522,7 @@ private struct HoverIcon: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: size, weight: weight)).foregroundColor(hover ? hot : dim)
+            Icon(symbol, Lunizz.on ? min(size, 16) : size, weight).foregroundColor(hover ? (Lunizz.on ? Theme.cAmber : hot) : dim)
                 .frame(width: box.width, height: box.height).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -596,7 +596,7 @@ struct SpeedReaderView: View {
                 Color.clear.contentShape(Rectangle()).frame(width: w, height: h)
                     .onTapGesture { model.togglePlay() }
                 if model.empty {
-                    Text(L("chat.reader.empty")).font(.system(size: max(12, min(72, base) * 0.55), design: .serif))
+                    Text(L("chat.reader.empty")).font(Lunizz.on ? .mono(max(12, min(72, base) * 0.55)) : .system(size: max(12, min(72, base) * 0.55), design: .serif))
                         .foregroundColor(dim).position(x: w / 2, y: cy)
                 } else if let u = model.current {
                     if !model.playing {
@@ -607,13 +607,13 @@ struct SpeedReaderView: View {
                     if showTop { barArea(top: true, w: w, h: h) { topBar(base: base, w: w) } }
                     if showBottom { barArea(top: false, w: w, h: h) { bottom(w: w, h: h) } }
                     if model.playing, let hint = model.hint {
-                        Text(hint.uppercased()).font(.system(size: 11, weight: .semibold)).tracking(1.3)
+                        Text(hint.uppercased()).font(.app(11, .semibold)).tracking(Lunizz.on ? 0 : 1.3)
                             .foregroundColor(dim)
                             .position(x: w / 2, y: cy + base * 1.2 + 14)
                             .allowsHitTesting(false)
                     }
                 } else if model.busy {
-                    blinking.font(.system(size: base, design: .serif)).foregroundColor(fg).position(x: w / 2, y: cy)
+                    blinking.font(Lunizz.on ? .mono(base) : .system(size: base, design: .serif)).foregroundColor(fg).position(x: w / 2, y: cy)
                 }
             }
             .frame(width: w, height: h)
@@ -650,6 +650,7 @@ struct SpeedReaderView: View {
 
     /// Georgia (SwiftRead's default), the system serif when it is missing; code stays monospaced.
     private func nsFont(_ size: CGFloat, _ style: RToken.Style) -> NSFont {
+        if Lunizz.on { return Theme.mono(size, style == .bold ? .bold : .regular) }
         if style == .code { return NSFont.monospacedSystemFont(ofSize: size, weight: .regular) }
         if let f = NSFont(name: style == .bold ? "Georgia-Bold" : "Georgia", size: size) { return f }
         let base = NSFont.systemFont(ofSize: size, weight: style == .bold ? .bold : .regular)
@@ -802,7 +803,7 @@ struct SpeedReaderView: View {
     }
 
     private func topBar(base: CGFloat, w: CGFloat) -> some View {
-        let font = Font.system(size: 13, weight: .medium)
+        let font = Lunizz.on ? Font.mono(12) : .system(size: 13, weight: .medium)
         let effective = Int(base.rounded())
         return HStack(spacing: 18) {
             if w >= 300 {
@@ -849,9 +850,13 @@ struct SpeedReaderView: View {
         let sliderY = h - 60
         return ZStack(alignment: .topLeading) {
             ZStack(alignment: .leading) {
-                Rectangle().fill(dim).frame(width: tw, height: 2)
-                Rectangle().fill(fg).frame(width: tw * model.progress, height: 2)
-                Circle().fill(fg).frame(width: knob, height: knob).offset(x: tw * model.progress - knob / 2)
+                if Lunizz.on {
+                    LunizzBar(frac: model.progress, color: accent).frame(width: tw, height: 8)
+                } else {
+                    Rectangle().fill(dim).frame(width: tw, height: 2)
+                    Rectangle().fill(fg).frame(width: tw * model.progress, height: 2)
+                    Circle().fill(fg).frame(width: knob, height: knob).offset(x: tw * model.progress - knob / 2)
+                }
             }
             .frame(width: tw + knob, height: 24)
             .contentShape(Rectangle())

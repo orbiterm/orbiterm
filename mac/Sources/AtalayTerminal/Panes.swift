@@ -391,7 +391,7 @@ final class TabDragGhost {
         let width = min(260, max(110, label.intrinsicContentSize.width + 30))
         let view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 26))
         view.wantsLayer = true
-        view.layer?.cornerRadius = 6
+        view.layer?.cornerRadius = Lunizz.on ? 0 : 6
         view.layer?.borderWidth = 1
         view.layer?.borderColor = NSColor(hex: Theme.accentHex, alpha: 0.85).cgColor
         view.layer?.backgroundColor = NSColor(hex: Theme.accentHex, alpha: 0.32).cgColor
@@ -400,7 +400,7 @@ final class TabDragGhost {
         chip = Self.panel(view)
         let box = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
         box.wantsLayer = true
-        box.layer?.cornerRadius = 12
+        box.layer?.cornerRadius = Lunizz.on ? 0 : 12
         box.layer?.borderWidth = 2
         box.layer?.borderColor = NSColor(hex: Theme.accentHex, alpha: 0.9).cgColor
         box.layer?.backgroundColor = NSColor(hex: Theme.accentHex, alpha: 0.07).cgColor
@@ -666,7 +666,7 @@ final class PaneTitleBar: NSView, NSTextFieldDelegate {
         self.pane = pane
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 4
+        layer?.cornerRadius = Lunizz.on ? 0 : 4
         layer?.borderWidth = 1
         label.font = Theme.mono(10.5, .regular)
         label.lineBreakMode = .byTruncatingTail
@@ -676,7 +676,7 @@ final class PaneTitleBar: NSView, NSTextFieldDelegate {
         close.action = #selector(closePane)
         close.toolTip = L("tabs.endChat")
         dot.wantsLayer = true
-        dot.layer?.cornerRadius = 3
+        dot.layer?.cornerRadius = Lunizz.on ? 0 : 3
         dot.isHidden = true
         ctxText.font = Theme.mono(10)
         ctxText.textColor = ThemeStore.shared.color("--txt")
@@ -698,8 +698,7 @@ final class PaneTitleBar: NSView, NSTextFieldDelegate {
         copyBtn.target = self
         copyBtn.action = #selector(copyTapped)
         let copyHelp = L("tabs.copyReply") + " (\u{21E7}\u{2318}C)"
-        copyBtn.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: copyHelp)?
-            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .bold))
+        copyBtn.image = .icon("doc.on.doc", 10.5, .bold, description: copyHelp)
         copyBtn.toolTip = copyHelp
         copyBtn.setAccessibilityLabel(copyHelp)
         copyBtn.isHidden = true
@@ -724,8 +723,7 @@ final class PaneTitleBar: NSView, NSTextFieldDelegate {
         star.isHidden = false
         let on = stats?.starred == true
         let help = on ? L("tabs.favorite.remove") : L("tabs.favorite.add")
-        star.image = NSImage(systemSymbolName: on ? "star.fill" : "star", accessibilityDescription: help)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .bold))
+        star.image = .icon(on ? "star.fill" : "star", 11, .bold, description: help)
         let amber = ThemeStore.shared.color("--amber")
         star.contentTintColor = on ? (amber.blended(withFraction: 0.2, of: .white) ?? amber) : ThemeStore.shared.color("--accent-soft")
         star.toolTip = help
@@ -1025,7 +1023,7 @@ private final class TabChip: NSView, NSTextFieldDelegate {
         close.action = #selector(closeTab)
         close.toolTip = L("tabs.endTab")
         dot.wantsLayer = true
-        dot.layer?.cornerRadius = 3.5
+        dot.layer?.cornerRadius = Lunizz.on ? 0 : 3.5
         dot.isHidden = true
         disc.isHidden = true
         star.isBordered = false
@@ -1051,19 +1049,17 @@ private final class TabChip: NSView, NSTextFieldDelegate {
         if let l = plate.layer {
             let amber = ThemeStore.shared.color("--amber")
             l.cornerRadius = Lunizz.on ? 0 : 6
-            l.borderWidth = 1
-            l.backgroundColor = amber.withAlphaComponent(0.15).cgColor
+            l.borderWidth = Lunizz.on ? 0 : 1
+            l.backgroundColor = amber.withAlphaComponent(Lunizz.on ? 0 : 0.15).cgColor
             l.borderColor = amber.withAlphaComponent(0.45).cgColor
             l.shadowColor = amber.cgColor
-            l.shadowOpacity = 0.3
+            l.shadowOpacity = Lunizz.on ? 0 : 0.3
             l.shadowRadius = 5
             l.shadowOffset = .zero
         }
         let name = on ? "star.fill" : "star"
         let help = on ? L("tabs.favorite.remove") : L("tabs.favorite.add")
-        let img = NSImage(systemSymbolName: name, accessibilityDescription: help)?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .bold))
-        star.image = img
+        star.image = .icon(name, 12, .bold, description: help)
         // The amber a touch lighter on its plate, so it keeps 3:1 against the selected chip in every theme.
         star.contentTintColor = on ? (ThemeStore.shared.color("--amber").blended(withFraction: 0.2, of: .white) ?? ThemeStore.shared.color("--amber")) : ThemeStore.shared.color("--accent-soft")
         star.toolTip = help
