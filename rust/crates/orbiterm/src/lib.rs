@@ -1,0 +1,40 @@
+//! Orbiterm, one program for the Mac and Windows.
+
+pub mod chats;
+pub mod hub;
+pub mod keys;
+pub mod look;
+pub mod ui;
+pub mod window;
+pub mod workspace;
+
+use gpui::*;
+
+/// What every start of the app does before its first window: fonts, keys, menus, the engine. `read_only`: the engine only
+/// looks, it installs nothing in the AIs' settings.
+pub fn init(read_only: bool, cx: &mut App) {
+    gpui_base::init(cx);
+    orbiterm_term::settings::load_fonts(cx);
+    if let Err(e) = orbiterm_model::import::run(false) {
+        tracing::warn!("the settings of the older Orbiterm were not taken over: {e:#}");
+    }
+    look::apply();
+    hub::Hub::init(read_only, cx);
+    ui::ask::init(cx);
+    keys::init(cx);
+}
+
+pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Orbiterm".into()),
+            appears_transparent: true,
+            traffic_light_position: cfg!(target_os = "macos").then(|| point(px(14.0), px(12.0))),
+        }),
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
+        window_min_size: Some(size(px(720.0), px(420.0))),
+        app_id: Some("com.atalay.orbiterm-rust".into()),
+        ..Default::default()
+    }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "orbiterm-git"
+description = "Source Control, worktrees and shipping"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiterm-base.workspace = true
+orbiterm-model.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+async-channel.workspace = true
+libc.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSString", "NSURL", "NSError", "NSObject", "NSArray"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }

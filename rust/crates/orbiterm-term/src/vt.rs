@@ -141,7 +141,7 @@ pub enum Underline {
     Dashed,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorShape {
     Block,
     Bar,
@@ -786,6 +786,16 @@ impl Vt {
             // No read callback: programs can never read the local clipboard.
             let images: u64 = 128 << 20;
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &images as *const _ as *const c_void);
+
+            let style = match crate::settings::get().cursor {
+                CursorShape::Bar => GHOSTTY_TERMINAL_CURSOR_STYLE_BAR,
+                CursorShape::Underline => GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE,
+                _ => GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK,
+            };
+            ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &style as *const _ as *const c_void);
+            // The new default holds from the next reset on: this is one.
+            let reset = b"\x1b[0 q";
+            ghostty_terminal_vt_write(term, reset.as_ptr(), reset.len());
 
             shared.capture(term);
             let mut colors = GhosttyRenderStateColors { size: std::mem::size_of::<GhosttyRenderStateColors>(), ..Default::default() };

@@ -1,6 +1,7 @@
 //! How the terminals look and behave: the app sets it from the user's settings, the view reads it while drawing.
 
 use gpui::{Hsla, Rgba};
+use crate::vt::CursorShape;
 use orbiterm_base::themes;
 use parking_lot::RwLock;
 use std::collections::HashSet;
@@ -26,6 +27,8 @@ pub struct Settings {
     /// Whether a program may write to the clipboard (OSC 52).
     pub clipboard_write: bool,
     pub copy_on_select: bool,
+    /// The cursor until a program picks another.
+    pub cursor: CursorShape,
     /// Text never fades into its background: 4.5 is WCAG AA.
     pub minimum_contrast: f32,
 }
@@ -48,6 +51,7 @@ impl Default for Settings {
             pane_scrollbars: true,
             clipboard_write: true,
             copy_on_select: false,
+            cursor: CursorShape::Block,
             minimum_contrast: 4.5,
         }
     }
@@ -79,8 +83,11 @@ static FONTS_ADDED: AtomicU64 = AtomicU64::new(0);
 /// Loads the fonts that come with the app and notes which ones this computer has.
 pub fn load_fonts(cx: &mut gpui::App) {
     let bundled = [
-        include_bytes!("../assets/JetBrainsMono-Variable.ttf").as_slice(),
-        include_bytes!("../assets/JetBrainsMono-Italic-Variable.ttf").as_slice(),
+        // One file for each face: the Mac takes only the regular weight out of a variable font.
+        include_bytes!("../assets/JetBrainsMono-Regular.ttf").as_slice(),
+        include_bytes!("../assets/JetBrainsMono-Bold.ttf").as_slice(),
+        include_bytes!("../assets/JetBrainsMono-Italic.ttf").as_slice(),
+        include_bytes!("../assets/JetBrainsMono-BoldItalic.ttf").as_slice(),
         SYMBOLS_FONT_FILE,
     ];
     if let Err(e) = cx.text_system().add_fonts(bundled.into_iter().map(std::borrow::Cow::Borrowed).collect()) {
@@ -126,4 +133,16 @@ pub fn color(name: &str) -> Hsla {
     };
     let c = theme.rgb(token);
     Rgba { r: c.r as f32, g: c.g as f32, b: c.b as f32, a: alpha }.into()
+}
+
+/// Whether this computer (or the app) has a font family.
+pub fn has_font(family: &str) -> bool {
+    FONTS.read().as_ref().is_some_and(|h| h.contains(&family.to_lowercase()))
+}
+
+/// The first of these font families this computer has, else the first bundled one.
+pub fn installed(families: &[&'static str]) -> &'static str {
+    let fonts = FONTS.read();
+    let have = |f: &&&'static str| fonts.as_ref().is_some_and(|h| h.contains(&f.to_lowercase()));
+    families.iter().find(have).copied().unwrap_or(DEFAULT_FONT)
 }

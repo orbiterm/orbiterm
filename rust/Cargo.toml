@@ -21,8 +21,12 @@ ghostty-sys = { path = "crates/ghostty-sys" }
 orbiterm-base = { path = "crates/orbiterm-base" }
 orbiterm-engine = { path = "crates/orbiterm-engine" }
 orbiterm-cloud = { path = "crates/orbiterm-cloud" }
+orbiterm-env = { path = "crates/orbiterm-env" }
 orbiterm-git = { path = "crates/orbiterm-git" }
+orbiterm-model = { path = "crates/orbiterm-model" }
+orbiterm-notes = { path = "crates/orbiterm-notes" }
 orbiterm-term = { path = "crates/orbiterm-term" }
+orbiterm-usage = { path = "crates/orbiterm-usage" }
 # Shared
 anyhow = "1"
 async-channel = "2"

@@ -4,7 +4,7 @@
 use crate::color::Rgb;
 use parking_lot::RwLock;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 
 #[derive(Clone, Debug, Deserialize)]
@@ -27,25 +27,33 @@ pub struct ThemeSpec {
 pub struct Theme {
     pub spec: ThemeSpec,
     pub tokens: BTreeMap<String, String>,
-    colors: BTreeMap<String, Rgb>,
+    colors: HashMap<String, Rgb>,
 }
 
 impl Theme {
     fn new(spec: ThemeSpec) -> Theme {
         let mut tokens = derive(&spec);
         tokens.extend(spec.ui.iter().map(|(k, v)| (k.clone(), v.clone())));
-        let colors = tokens.iter().filter_map(|(k, v)| Some((k.clone(), Rgb::parse(v)?))).collect();
+        // By name without the dashes; a "-rgb" twin only where the colour itself isn't given.
+        let mut colors = HashMap::new();
+        for (k, v) in &tokens {
+            let Some(c) = Rgb::parse(v) else { continue };
+            let name = k.trim_start_matches("--");
+            match name.strip_suffix("-rgb") {
+                Some(bare) => {
+                    colors.entry(bare.to_owned()).or_insert(c);
+                }
+                None => {
+                    colors.insert(name.to_owned(), c);
+                }
+            }
+        }
         Theme { spec, tokens, colors }
     }
 
     /// A token's colour, without its dashes ("accent"). One that is missing shows as magenta, so it is seen.
     pub fn rgb(&self, token: &str) -> Rgb {
-        self.find(token).unwrap_or(Rgb { r: 1.0, g: 0.0, b: 1.0 })
-    }
-
-    fn find(&self, token: &str) -> Option<Rgb> {
-        let get = |name: String| self.colors.get(&name).copied();
-        get(format!("--{token}")).or_else(|| get(format!("--{token}-rgb")))
+        self.colors.get(token).copied().unwrap_or(Rgb { r: 1.0, g: 0.0, b: 1.0 })
     }
 
     /// The 16 ANSI colours (normal 0-7, bright 8-15).

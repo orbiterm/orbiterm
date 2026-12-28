@@ -13,6 +13,7 @@ fn zig_target(target: &str) -> &'static str {
         "x86_64-apple-darwin" => "x86_64-macos",
         "aarch64-apple-darwin" => "aarch64-macos",
         "x86_64-pc-windows-msvc" => "x86_64-windows-msvc",
+        "x86_64-pc-windows-gnu" => "x86_64-windows-gnu",
         "aarch64-pc-windows-msvc" => "aarch64-windows-msvc",
         other => panic!("ghostty-sys: no Zig target for {other}"),
     }
@@ -104,6 +105,17 @@ fn main() {
     std::fs::create_dir_all(&lib).unwrap();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         std::fs::copy(out.join("zig-out/lib/ghostty-vt-static.lib"), lib.join("ghostty-vt.lib")).unwrap();
+    } else if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let archive = lib.join("libghostty-vt.a");
+        std::fs::copy(out.join("zig-out/lib/ghostty-vt-static.lib"), &archive).unwrap();
+        // GNU ld takes Zig's weak stack probe over the compiler's own and then can't resolve it.
+        let ar = if cfg!(windows) { "ar" } else { "x86_64-w64-mingw32-ar" };
+        let names = Command::new(ar).arg("t").arg(&archive).output().expect("mingw-w64's ar is required");
+        let names = String::from_utf8_lossy(&names.stdout).into_owned();
+        let name = names.lines().find(|n| n.ends_with("compiler_rt.obj")).expect("libghostty-vt has no compiler_rt");
+        // Zig stores the members under their full paths: P compares those.
+        let done = Command::new(ar).arg("dP").arg(&archive).arg(name).status().expect("ar");
+        assert!(done.success(), "cannot take compiler_rt out of libghostty-vt: {done}");
     } else {
         std::fs::copy(out.join("zig-out/lib/libghostty-vt.a"), lib.join("libghostty-vt.a")).unwrap();
     }
@@ -129,6 +141,16 @@ fn main() {
         // library (Zig's builtin headers clash with it there).
         if let Ok(sdk) = Command::new("xcrun").args(["--show-sdk-path"]).output() {
             builder = builder.clang_arg(format!("-isysroot{}", String::from_utf8_lossy(&sdk.stdout).trim()));
+        }
+    } else if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && !cfg!(windows)
+    {
+        // Built on another system: the C library's headers are the mingw compiler's.
+        let gcc = Command::new("x86_64-w64-mingw32-gcc").arg("-print-sysroot").output().expect("mingw-w64 is required");
+        let sysroot = String::from_utf8_lossy(&gcc.stdout).trim().to_owned();
+        for dir in ["x86_64-w64-mingw32/include", "mingw/include", "include"] {
+            builder = builder.clang_arg(format!("-isystem{sysroot}/{dir}"));
         }
     } else if Command::new("clang").arg("--version").output().is_err() {
         // With a clang installed, bindgen asks it for its own builtin headers,

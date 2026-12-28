@@ -1,0 +1,159 @@
+//! What every screen is drawn with: the theme's colours by the names the pages use, sizes in em of the app's text, the
+//! icons, the buttons and the menus.
+
+pub mod ask;
+pub mod fmt;
+pub mod icons;
+pub mod menu;
+
+use gpui::prelude::*;
+use gpui::*;
+use orbiterm_base::themes;
+
+/// A theme colour by its token ("accent", "txt2", "panel").
+pub fn c(token: &str) -> Hsla {
+    let c = themes::current().rgb(token);
+    Rgba { r: c.r as f32, g: c.g as f32, b: c.b as f32, a: 1.0 }.into()
+}
+
+/// The same, see-through.
+pub fn ca(token: &str, alpha: f32) -> Hsla {
+    c(token).opacity(alpha)
+}
+
+/// The app's text size in points, before the user's text-size setting.
+pub const TEXT: f32 = 12.5;
+
+/// Sizes follow the text: 1 em is the app's text size.
+pub fn em(n: f32) -> Rems {
+    rems(n)
+}
+
+/// The font of names, numbers and code. "SF Mono" only where the user installed it.
+pub fn mono() -> SharedString {
+    orbiterm_term::settings::installed(if cfg!(windows) { &["Consolas"] } else { &["SF Mono", "Menlo"] }).into()
+}
+
+/// The hairline between two parts of a panel.
+pub fn hair() -> Hsla {
+    ca("accent", 0.13)
+}
+
+/// A frame around a panel or a control.
+pub fn line() -> Hsla {
+    ca("accent", 0.32)
+}
+
+/// An icon in the text's colour, as tall as `size` em.
+pub fn icon(svg_text: &'static str, size: f32, color: Hsla) -> Svg {
+    svg().data(svg_text.as_bytes()).size(em(size)).flex_none().text_color(color)
+}
+
+/// A square button with only an icon. `label` is its tooltip and its name for VoiceOver.
+pub fn icon_button(id: impl Into<ElementId>, svg_text: &'static str, label: String) -> Stateful<Div> {
+    let label = SharedString::from(label);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(em(2.0))
+        .rounded(em(0.3))
+        .cursor_pointer()
+        .text_color(c("txt3"))
+        .hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi")))
+        .aria_label(label.clone())
+        .tooltip(tip(label))
+        .child(icon(svg_text, 1.1, c("txt3")))
+}
+
+/// The one-line note under the pointer.
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(em(34.0))
+            .px(em(0.7))
+            .py(em(0.4))
+            .rounded(em(0.35))
+            .border_1()
+            .border_color(line())
+            .bg(c("panel"))
+            .text_color(c("txt2"))
+            .text_size(em(0.9))
+            .font_family(mono())
+            .shadow_md()
+            .child(self.0.clone())
+    }
+}
+
+/// A key as it is drawn on its cap.
+pub fn kbd(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .px(em(0.4))
+        .border_1()
+        .border_color(ca("accent-soft", 0.45))
+        .rounded(em(0.3))
+        .bg(black().opacity(0.25))
+        .text_color(c("txt2"))
+        .text_size(em(0.85))
+        .child(text.into())
+}
+
+/// Text on one line, cut with "…" where it no longer fits.
+pub fn one_line(text: impl Into<SharedString>) -> Div {
+    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.into())
+}
+
+/// One of the window's panels: a thin frame with lit corners, its name on a tag at the top left, a note at the right.
+pub fn panel(tag: impl Into<SharedString>, meta: impl Into<SharedString>) -> Div {
+    let corner = || div().absolute().size(px(8.0)).border_color(c("accent"));
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .min_h_0()
+        .border_1()
+        .border_color(line())
+        .bg(c("panel"))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(19.0))
+                .border_b_1()
+                .border_color(hair())
+                .child(div().flex().flex_none().items_center().h_full().px(px(8.0)).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD).child(tag.into()))
+                .child(div().flex_1())
+                .child(one_line(meta).px(px(7.0)).text_color(c("dim")).text_size(em(0.9))),
+        )
+        .child(corner().top(px(-1.0)).left(px(-1.0)).border_t_2().border_l_2())
+        .child(corner().bottom(px(-1.0)).right(px(-1.0)).border_b_2().border_r_2())
+}
+
+/// A text field's frame.
+pub fn field(input: gpui_base::input::Input) -> Div {
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .w_full()
+        .h(em(2.5))
+        .px(em(0.7))
+        .border_1()
+        .border_color(hair())
+        .rounded(em(0.35))
+        .bg(black().opacity(0.22))
+        .text_color(c("txt"))
+        .child(div().flex_1().min_w_0().child(input))
+}
