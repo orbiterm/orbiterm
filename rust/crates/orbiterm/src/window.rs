@@ -101,6 +101,19 @@ pub fn fold_chats(on: bool, cx: &mut App) {
     }
 }
 
+/// One folder of the saved chats, folded or opened.
+pub fn fold_folder(key: &str, cx: &mut App) {
+    if let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) {
+        let chats = main.read(cx).chats.clone();
+        chats.update(cx, |v, cx| v.fold_folder(key, cx));
+    }
+}
+
+/// The main window's tabs.
+pub fn main_workspace(cx: &App) -> Option<Entity<Workspace>> {
+    Some(cx.try_global::<Main>()?.0.upgrade()?.read(cx).workspace.clone())
+}
+
 /// The env panel started: the chats list shows its row.
 pub fn follow_envs(cx: &mut App) {
     if let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) {
@@ -327,9 +340,11 @@ impl MainWindow {
                 if window.is_window_active() {
                     orbiterm_ui_messages::chat_window::set_main(window, cx);
                 }
+                orbiterm_web::mascot::main_moved(cx);
                 crate::joins::looked_at(cx);
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
+                orbiterm_web::mascot::main_moved(cx);
                 let place = window.window_bounds();
                 this.moved = Some(cx.background_spawn({
                     let rest = cx.background_executor().timer(Duration::from_secs(1));
@@ -368,8 +383,8 @@ impl MainWindow {
     }
 
     /// The app quits: what comes back is written down, or forgotten.
-    pub fn leave(&mut self, for_update: bool, cx: &mut Context<Self>) {
-        self.keeper.leave(for_update, &self.desk, &self.hub, cx);
+    pub fn leave(&mut self, back: restore::Back, cx: &mut Context<Self>) {
+        self.keeper.leave(back, &self.desk, &self.hub, cx);
     }
 
     /// The engine and the chats list learn which terminals the app has.

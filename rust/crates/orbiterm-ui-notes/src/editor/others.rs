@@ -46,6 +46,9 @@ pub struct AiMarks {
 impl NoteEditor {
     /// The others in the note, as the line tells: (client, state).
     pub fn set_others(&mut self, list: Vec<(u64, String)>, cx: &mut Context<Self>) {
+        if list.len() == self.remote.len() && list.iter().all(|(client, state)| self.remote.iter().any(|r| r.client == *client && r.state == *state)) {
+            return;
+        }
         let was = std::mem::take(&mut self.remote);
         self.remote = list
             .into_iter()

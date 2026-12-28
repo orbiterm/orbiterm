@@ -16,7 +16,7 @@ fn index_of(list: &[Block], id: &str) -> Option<usize> {
 
 /// Enter with the selection `start..end` in block `id`.
 pub fn enter(doc: &mut NoteDoc, id: &str, start: usize, end: usize) -> Option<Focus> {
-    let list = doc.list();
+    let list = doc.sorted();
     let b = list.iter().find(|b| b.id == id)?.clone();
     doc.stop_capturing();
     let list_kind = b.is_list();
@@ -48,7 +48,7 @@ pub fn enter(doc: &mut NoteDoc, id: &str, start: usize, end: usize) -> Option<Fo
 }
 
 pub fn backspace(doc: &mut NoteDoc, id: &str) -> Option<Focus> {
-    let list = doc.list();
+    let list = doc.sorted();
     let i = index_of(&list, id)?;
     let b = &list[i];
     let prev = if i > 0 { Some(&list[i - 1]) } else { None };
@@ -80,7 +80,7 @@ pub fn backspace(doc: &mut NoteDoc, id: &str) -> Option<Focus> {
 }
 
 pub fn delete_forward(doc: &mut NoteDoc, id: &str) -> Option<Focus> {
-    let list = doc.list();
+    let list = doc.sorted();
     let i = index_of(&list, id)?;
     let next = list.get(i + 1)?;
     if !crate::document::is_known(&next.kind) {
@@ -98,7 +98,7 @@ pub fn delete_forward(doc: &mut NoteDoc, id: &str) -> Option<Focus> {
 }
 
 pub fn indent_by(doc: &mut NoteDoc, id: &str, d: i32, pos: usize) -> Option<Focus> {
-    let b = doc.list().into_iter().find(|b| b.id == id)?;
+    let b = doc.block(id)?;
     let n = level((b.indent as i32 + d).max(0) as f64);
     if n == b.indent {
         return None;
@@ -110,7 +110,7 @@ pub fn indent_by(doc: &mut NoteDoc, id: &str, d: i32, pos: usize) -> Option<Focu
 
 /// "/divider" or "---": a line across, and the writing goes on under it. An empty block becomes the line itself.
 pub fn divider(doc: &mut NoteDoc, id: &str) -> Option<Focus> {
-    let b = doc.list().into_iter().find(|b| b.id == id)?;
+    let b = doc.block(id)?;
     let mut here = id.to_owned();
     if b.text.trim().is_empty() {
         doc.text_delete(id, 0, crate::util::len16(&b.text));
@@ -118,7 +118,7 @@ pub fn divider(doc: &mut NoteDoc, id: &str) -> Option<Focus> {
     } else {
         here = doc.insert(Some(id), &[Block::new("divider", "")]).into_iter().next()?;
     }
-    let list = doc.list();
+    let list = doc.sorted();
     let i = index_of(&list, &here)?;
     match list.get(i + 1).filter(|n| !n.textless()) {
         Some(n) => at(&n.id, 0),
@@ -137,7 +137,7 @@ pub fn retype(doc: &mut NoteDoc, id: &str, kind: &str, pos: usize) -> Option<Foc
     if kind == "file" {
         return None;
     }
-    let b = doc.list().into_iter().find(|b| b.id == id)?;
+    let b = doc.block(id)?;
     let indent = if kind.starts_with('h') || kind == "code" { Some(0) } else { None };
     doc.set_block(id, Some(kind), Some(kind == "todo" && b.checked), indent);
     at(id, pos)
@@ -162,7 +162,7 @@ static MARKERS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
 
 /// Markdown's markers typed at a plain block's start make it that block. `caret` is where the (collapsed) cursor is.
 pub fn marker(doc: &mut NoteDoc, id: &str, caret: usize) -> Option<Focus> {
-    let b = doc.list().into_iter().find(|b| b.id == id)?;
+    let b = doc.block(id)?;
     let before = crate::util::slice16(&b.text, 0, caret);
     let kind = MARKERS.iter().find(|(re, _)| re.is_match(before).unwrap_or(false)).map(|(_, k)| *k)?;
     // A step of its own: undo brings the typed marker back as text.
@@ -174,7 +174,7 @@ pub fn marker(doc: &mut NoteDoc, id: &str, caret: usize) -> Option<Focus> {
 /// Text pasted into block `id` (the selection `start..end` is replaced): one line goes in where the cursor is; lines become
 /// blocks of their own (Markdown's markers count).
 pub fn paste(doc: &mut NoteDoc, id: &str, start: usize, end: usize, text: &str) -> Option<Focus> {
-    let b = doc.list().into_iter().find(|b| b.id == id)?;
+    let b = doc.block(id)?;
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let n = crate::util::len16(&b.text);
     let head = crate::util::slice16(&b.text, 0, start).to_owned();

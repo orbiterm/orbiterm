@@ -401,6 +401,7 @@ pub fn start_told(dir: &str, account: Option<&str>, window: &mut Window, cx: &mu
 pub fn new_worktree(dir: &str, account: Option<&str>, window: &mut Window, cx: &mut App) {
     let options = NewOptions { dir: dir.to_owned(), ai: None, account: account.map(str::to_owned), moving: None };
     let opened = |made: &Created, ai: &str, account: Option<&str>, window: &mut Window, cx: &mut App| {
+        orbiterm_ui_overlay::close_picker(window, cx);
         // Leaving the sheet's account as it was is no pick of one; another is.
         if let Some(a) = account.filter(|a| ClaudeAccounts::for_new_terminal(Some(&made.open)).id != **a) {
             ClaudeAccounts::picked(a, Some(&made.open));

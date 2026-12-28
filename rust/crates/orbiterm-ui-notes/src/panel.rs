@@ -308,23 +308,21 @@ impl NotePanel {
                 }
                 self.wait_chip(cx);
             }
-            ProviderEvent::Cursors | ProviderEvent::Hello(_) => self.look_people(cx),
-            ProviderEvent::Error(code) => {
-                if code != "too_big" && !std::mem::replace(&mut line.slow, true) {
-                    layer::toast(t("notes.sync.slow"), cx);
-                }
-            }
+            ProviderEvent::Cursors | ProviderEvent::Hello(_) if !self.look_people(cx) => return,
+            ProviderEvent::Error(code) if code != "too_big" && !std::mem::replace(&mut line.slow, true) => layer::toast(t("notes.sync.slow"), cx),
             // (Members, meta and gone come through the library's events.)
             _ => {}
         }
         cx.notify();
     }
 
-    fn look_people(&mut self, cx: &mut Context<Self>) {
+    /// Who is in the note; whether that is another now. (Everybody says they are here again every 15 seconds.)
+    fn look_people(&mut self, cx: &mut Context<Self>) -> bool {
         let me = state::me(cx);
-        let (Some(line), Some(ed)) = (&mut self.line, &self.editor) else { return };
+        let (Some(line), Some(ed)) = (&mut self.line, &self.editor) else { return false };
         if line.status != "live" {
-            return ed.update(cx, |e, cx| e.set_others(Vec::new(), cx));
+            ed.update(cx, |e, cx| e.set_others(Vec::new(), cx));
+            return true;
         }
         let others = line.joined.others();
         let mut here: Vec<Person> = Vec::new();
@@ -350,6 +348,7 @@ impl NotePanel {
         if changed {
             self.look_ai(cx);
         }
+        changed
     }
 
     fn tell_place(&mut self, ed: &Entity<NoteEditor>, window: &mut Window, cx: &mut Context<Self>) {

@@ -154,6 +154,7 @@ pub struct Cursor {
     pub x: u16,
     pub y: u16,
     pub shape: CursorShape,
+    pub blink: bool,
     pub color: Rgb,
 }
 
@@ -561,6 +562,8 @@ pub struct Vt {
     pub cols: u16,
     pub rows: u16,
     theme: Theme,
+    /// The cursor until a program picks its own, and whether it blinks.
+    usual_cursor: Option<(CursorShape, bool)>,
     /// The built-in 256-color palette, which the theme's 16 colors override.
     base_palette: [GhosttyColorRgb; 256],
     /// Ghostty's own click/double-click/triple-click/drag selection logic.
@@ -787,16 +790,6 @@ impl Vt {
             let images: u64 = 128 << 20;
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &images as *const _ as *const c_void);
 
-            let style = match crate::settings::get().cursor {
-                CursorShape::Bar => GHOSTTY_TERMINAL_CURSOR_STYLE_BAR,
-                CursorShape::Underline => GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE,
-                _ => GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK,
-            };
-            ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &style as *const _ as *const c_void);
-            // The new default holds from the next reset on: this is one.
-            let reset = b"\x1b[0 q";
-            ghostty_terminal_vt_write(term, reset.as_ptr(), reset.len());
-
             shared.capture(term);
             let mut colors = GhosttyRenderStateColors { size: std::mem::size_of::<GhosttyRenderStateColors>(), ..Default::default() };
             ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_COLORS, &mut colors as *mut _ as *mut c_void);
@@ -833,6 +826,7 @@ impl Vt {
                 cols,
                 rows,
                 theme: theme(),
+                usual_cursor: None,
                 base_palette: colors.palette,
                 gesture,
                 press,
@@ -847,6 +841,7 @@ impl Vt {
                 win32: Default::default(),
             };
             vt.apply_theme();
+            vt.apply_cursor();
             vt
         }
     }
@@ -858,6 +853,28 @@ impl Vt {
             self.apply_theme();
             // Rows carry the theme's own colors too (the selection's).
             self.seen.clear();
+        }
+        self.apply_cursor();
+    }
+
+    /// The user's or the theme's cursor, once it is another than before.
+    fn apply_cursor(&mut self) {
+        let s = crate::settings::get();
+        let usual = (s.cursor, s.cursor_blink);
+        if self.usual_cursor.replace(usual) == Some(usual) {
+            return;
+        }
+        let style = match usual.0 {
+            CursorShape::Bar => GHOSTTY_TERMINAL_CURSOR_STYLE_BAR,
+            CursorShape::Underline => GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE,
+            _ => GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK,
+        };
+        unsafe {
+            ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &style as *const _ as *const c_void);
+            ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &usual.1 as *const _ as *const c_void);
+            // The new default holds from the next reset on: this is one.
+            let reset = b"\x1b[0 q";
+            ghostty_terminal_vt_write(self.term, reset.as_ptr(), reset.len());
         }
     }
 
@@ -1971,6 +1988,7 @@ impl Vt {
                     GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW => CursorShape::Hollow,
                     _ => CursorShape::Block,
                 },
+                blink: cur.blinking,
                 color: if colors.cursor_has_value { colors.cursor.into() } else { fg_default },
             });
 

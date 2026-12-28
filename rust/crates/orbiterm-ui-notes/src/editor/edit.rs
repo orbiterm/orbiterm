@@ -388,7 +388,7 @@ impl NoteEditor {
                 if hide {
                     continue;
                 }
-                for (ss, ee) in secrets::secrets_in(text).into_iter().filter(|(ss, ee)| ss < e && ee > s) {
+                for &(ss, ee) in secrets::secrets_in(text).iter().filter(|(ss, ee)| ss < e && ee > s) {
                     d.set_hidden(id, ss.max(*s), ee.min(*e), Some(false));
                 }
             }

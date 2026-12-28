@@ -45,6 +45,9 @@ struct Find {
     /// The second row, with what to put in its place.
     replacing: bool,
     case: bool,
+    found: Vec<Range<usize>>,
+    /// The one in front.
+    at: usize,
     _subs: [Subscription; 2],
 }
 
@@ -63,10 +66,14 @@ pub struct FileView {
     state: Entity<EditorState>,
     syntax: Rc<RefCell<Syntax>>,
     lang: Option<&'static Lang>,
+    /// The language's name for the user: what it is called for this file ("JSON with Comments").
+    language: String,
     indent: TabSize,
     problems: Vec<Problem>,
     /// The two brackets that belong together at the cursor.
     pair: RangeDecorationCollection,
+    /// What the find bar found.
+    marks: RangeDecorationCollection,
     find: Option<Find>,
     goto: Option<(Entity<InputState>, Subscription)>,
     preview: Option<Preview>,
@@ -75,6 +82,8 @@ pub struct FileView {
     centre: Option<u32>,
     share: Option<f64>,
     seq: u64,
+    /// Typed since the mouse moved: what it lies over isn't told.
+    typed: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -86,13 +95,13 @@ impl HighlightStyleResolver for NoStyles {
 }
 
 /// The editor's colours: the terminals', as the code in the diff has them.
-fn editor_style(finding: bool, focused: bool) -> InputEditorStyle {
+fn editor_style(focused: bool) -> InputEditorStyle {
     InputEditorStyle {
         foreground: look::code_fg(),
         muted_foreground: look::ln(),
         background: look::code_bg(),
         border: hair(),
-        selection: if finding { ca("amber", 0.28) } else { ca("selection", if focused { 0.45 } else { 0.25 }) },
+        selection: ca("selection", if focused { 0.33 } else { 0.18 }),
         caret: c("code-cursor"),
         diagnostics: DiagnosticColors { error: c("red"), warning: c("amber"), info: c("sky"), hint: c("dim") },
         highlight_styles: Arc::new(NoStyles),
@@ -122,15 +131,15 @@ impl FileView {
                 .language(lang.map_or("plaintext", |l| l.id))
         });
         let mut indent = TabSize::default();
-        let pair = state.update(cx, |s, cx| {
-            s.set_editor_style(editor_style(false, false));
+        let [pair, marks] = state.update(cx, |s, cx| {
+            s.set_editor_style(editor_style(false));
             s.set_editor_paddings(Edges { top: px(4.0), ..Default::default() });
             let shared = syntax.clone();
             s.set_highlighter_factory(Rc::new(move |_| Some(Box::new(Shared(shared.clone())))), cx);
             s.set_value(text.to_string(), window, cx);
             indent = syntax::indent(s.text());
             s.set_tab_size(indent, cx);
-            s.create_range_decorations_collection(vec![], cx)
+            [(); 2].map(|_| s.create_range_decorations_collection(vec![], cx))
         });
         let subs = vec![
             cx.subscribe_in(&state, window, |this, _, event: &InputEvent, window, cx| match event {
@@ -155,9 +164,11 @@ impl FileView {
             state,
             syntax,
             lang,
+            language: highlight::label_of(name),
             indent,
             problems: vec![],
             pair,
+            marks,
             find: None,
             goto: None,
             preview: None,
@@ -165,6 +176,7 @@ impl FileView {
             centre: None,
             share: None,
             seq: 0,
+            typed: false,
             _subs: subs,
         };
         me.check(cx);
@@ -173,6 +185,7 @@ impl FileView {
 
     /// The file has another name now (a new one was saved): its language's colours.
     fn named(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.language = highlight::label_of(name);
         let lang = highlight::language_of(name);
         if lang.map(|l| l.id) == self.lang.map(|l| l.id) {
             return;
@@ -204,6 +217,10 @@ impl FileView {
         let text = self.state.read(cx).text().to_string();
         let _ = self.files.update(cx, |f, cx| f.edited(id, &text, win, cx));
         self.check(cx);
+        self.typed = true;
+        if self.find.is_some() {
+            self.search(false, cx);
+        }
         cx.notify();
     }
 
@@ -347,7 +364,7 @@ impl FileView {
             col: at.character + 1,
             selected: s.text().offset_to_char_index(sel.end) - s.text().offset_to_char_index(sel.start),
             indent: tp(if self.indent.hard_tabs { "editor.indent.tab" } else { "editor.indent.spaces" }, &[("n", &self.indent.tab_size.to_string())]),
-            language: self.lang.map_or_else(|| t("editor.plainText"), |l| l.label.to_string()),
+            language: self.language.clone(),
         }
     }
 
@@ -414,7 +431,7 @@ impl FileView {
             let with = cx.new(|cx| InputState::new(window, cx).placeholder(t("editor.find.replace")));
             let subs = [
                 cx.subscribe_in(&query, window, |this, _, event: &InputEvent, _, cx| match event {
-                    InputEvent::Change => this.search(cx),
+                    InputEvent::Change => this.search(true, cx),
                     InputEvent::PressEnter { shift, .. } => this.step(*shift, cx),
                     _ => {}
                 }),
@@ -424,7 +441,7 @@ impl FileView {
                     }
                 }),
             ];
-            self.find = Some(Find { query, with, replacing, case: false, _subs: subs });
+            self.find = Some(Find { query, with, replacing, case: false, found: vec![], at: 0, _subs: subs });
         }
         let Some(f) = &mut self.find else { return };
         f.replacing |= replacing;
@@ -436,33 +453,91 @@ impl FileView {
             q.focus(window, cx);
             q.select_all(window, cx);
         });
-        self.search(cx);
+        self.search(false, cx);
         cx.notify();
     }
 
-    fn search(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = &self.find else { return };
+    /// Looks for the text from the selection on. `go`: to the first place it is at from there.
+    fn search(&mut self, go: bool, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.find else { return };
         let (query, any_case) = (f.query.read(cx).value().to_string(), !f.case);
-        self.state.update(cx, |s, cx| s.set_search_query(query, any_case, cx));
-        cx.notify();
+        let from = self.state.update(cx, |s, cx| {
+            s.set_search_query(query, any_case, cx);
+            f.found = s.search_session().matcher.matched_ranges().to_vec();
+            // Its own marks aren't wanted: only what it finds.
+            s.close_search(cx);
+            s.selected_range().start
+        });
+        let next = f.found.partition_point(|r| r.start < from);
+        f.at = if next < f.found.len() { next } else { 0 };
+        self.show_found(go, cx);
     }
 
     fn step(&mut self, back: bool, cx: &mut Context<Self>) {
-        self.state.update(cx, |s, cx| if back { s.previous_search_match(cx) } else { s.next_search_match(cx) });
+        let sel = self.state.read(cx).selected_range();
+        let Some(f) = self.find.as_mut().filter(|f| !f.found.is_empty()) else { return };
+        let (n, on) = (f.found.len(), f.found.get(f.at) == Some(&sel));
+        // The user may have put the cursor elsewhere since.
+        f.at = match (back, on) {
+            (false, true) => (f.at + 1) % n,
+            (true, true) => (f.at + n - 1) % n,
+            (false, false) => f.found.partition_point(|r| r.start < sel.end) % n,
+            (true, false) => (f.found.partition_point(|r| r.start < sel.start) + n - 1) % n,
+        };
+        self.show_found(true, cx);
+    }
+
+    /// The marks on what was found; `go`: the one in front selected, and on the screen.
+    fn show_found(&mut self, go: bool, cx: &mut Context<Self>) {
+        let marks = self.find.as_ref().map_or(vec![], |f| {
+            // Of a great many, those around the one in front.
+            let from = f.at.saturating_sub(2000);
+            let mark = |(i, r): (usize, &Range<usize>)| RangeDecoration::new(r.clone()).with_style(RangeDecorationStyle::Fill).with_color(ca("amber", if i == f.at { 0.33 } else { 0.15 }));
+            f.found.iter().enumerate().skip(from).take(4000).map(mark).collect()
+        });
+        self.marks.set(marks, cx);
+        if let Some(r) = self.find.as_ref().filter(|_| go).and_then(|f| f.found.get(f.at)).cloned() {
+            let (row, seen) = self.state.update(cx, |s, cx| {
+                s.set_selected_range(r.clone(), cx);
+                (s.text().offset_to_position(r.start).line, s.visible_row_range())
+            });
+            // The bar lies over the first lines.
+            if seen.is_none_or(|v| !(v.start + 3..v.end.saturating_sub(1)).contains(&(row as usize))) {
+                self.centre = Some(row);
+            }
+        }
         cx.notify();
     }
 
     fn replace(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(f) = &self.find else { return };
+        let sel = self.state.read(cx).selected_range();
+        let Some(f) = self.find.as_ref().filter(|f| !f.found.is_empty()) else { return };
         let with = f.with.read(cx).value().to_string();
+        let (first, last) = (f.found[0].start, f.found[f.found.len() - 1].end);
+        // As VS Code: the first press only goes there.
+        if !all && f.found.get(f.at) != Some(&sel) {
+            return self.step(false, cx);
+        }
+        let found = f.found.clone();
         self.state.update(cx, |s, cx| {
             if all {
-                s.replace_all_search_matches(&with, window, cx);
+                // One edit, one step to undo.
+                let (text, mut out, mut at) = (s.text().slice(first..last).to_string(), String::new(), first);
+                for r in &found {
+                    out += &text[at - first..r.start - first];
+                    out += &with;
+                    at = r.end;
+                }
+                let top = s.scroll_y_f64();
+                s.set_selected_range(first..last, cx);
+                s.replace(out, window, cx);
+                s.set_selected_range(first..first, cx);
+                s.set_scroll_y_f64(top, cx);
             } else {
-                s.replace_current_search_match(&with, window, cx);
+                s.replace(with, window, cx);
             }
         });
-        cx.notify();
+        self.search(!all, cx);
     }
 
     pub fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -490,19 +565,16 @@ impl FileView {
     fn shut_bars(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.goto = None;
         self.find = None;
-        self.state.update(cx, |s, cx| {
-            s.close_search(cx);
-            s.focus(window, cx);
-        });
+        self.marks.clear(cx);
+        self.state.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
 
     fn find_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let f = self.find.as_ref()?;
-        let session = self.state.read(cx).search_session();
-        let none = session.matcher.is_empty();
+        let none = f.found.is_empty();
         let empty = f.query.read(cx).value().is_empty();
-        let label = if empty { String::new() } else if none { t("chat.find.noMatch") } else { session.matcher.label() };
+        let label = if empty { String::new() } else if none { t("chat.find.noMatch") } else { format!("{}/{}", f.at + 1, f.found.len()) };
         let field = |input: &Entity<InputState>, bad: bool| {
             div()
                 .flex()
@@ -525,7 +597,7 @@ impl FileView {
                 if let Some(f) = &mut this.find {
                     f.case = !f.case;
                 }
-                this.search(cx);
+                this.search(true, cx);
             }))
             .child(al("prev", "arrow-up", t("chat.find.prev")).act(cx, |this, _, _, cx| this.step(true, cx)))
             .child(al("next", "arrow-down", t("chat.find.next")).act(cx, |this, _, _, cx| this.step(false, cx)))
@@ -675,8 +747,7 @@ impl FileView {
     fn code(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (font, size, line_h) = (look::code_font(), look::code_size(), line_height());
         let focused = self.state.read(cx).presentation().focus_handle().is_focused(window);
-        let finding = self.find.is_some();
-        self.state.update(cx, |s, _| s.set_editor_style(editor_style(finding, focused)));
+        self.state.update(cx, |s, _| s.set_editor_style(editor_style(focused)));
         self.place(line_h as f64, cx);
         // VS Code's ruler, 120 characters in.
         let ruler = text_left(self.state.read(cx)).map(|x| x + s120(&font, size, window));
@@ -697,7 +768,12 @@ impl FileView {
             .children(ruler.map(|x| div().absolute().top_0().bottom_0().left(x).w(px(1.0)).bg(look::code_fg().opacity(0.1))))
             .child(EditorView::new(&self.state))
             .children(self.sticky(cx))
-            .children(self.popover(cx).map(deferred))
+            .children(self.popover(cx).filter(|_| !self.typed).map(deferred))
+            .on_mouse_move(cx.listener(|this, _, _, cx| {
+                if std::mem::take(&mut this.typed) {
+                    cx.notify();
+                }
+            }))
             .children(self.find_bar(cx).map(deferred))
             .children(goto.map(deferred))
             .into_any_element()
@@ -750,7 +826,7 @@ impl FileView {
             let this = cx.weak_entity();
             let dir = Path::new(&path).parent().map(|p| p.to_path_buf()).unwrap_or_default();
             let view = TextView::new(&p.state)
-                .style(markdown_style())
+                .style(markdown_style(&text))
                 .selectable(true)
                 .scrollable(true)
                 .markdown_raw_html(true)
@@ -802,6 +878,8 @@ impl FileView {
         let Some(at) = headings(&p.text).into_iter().find(|(n, _)| *n == name.to_lowercase()).map(|h| h.1) else { return };
         p.state.update(cx, |s, cx| {
             if let Some(range) = s.rendered_text().range_for_source(at) {
+                // From below, so that it comes to the top.
+                s.list_state().scroll_to_end();
                 let _ = s.reveal_range(range, cx);
             }
         });
@@ -847,12 +925,17 @@ fn code_runs(code: &str, lang: Option<&str>) -> Vec<(Range<usize>, HighlightStyl
         .collect()
 }
 
-fn markdown_style() -> TextViewStyle {
+fn markdown_style(text: &str) -> TextViewStyle {
     let hi = c("txt");
     let mut cell = StyleRefinement::default().px(u(12.0)).py(u(5.0));
     cell.border_color = Some(hair());
-    // Wider than the page, it scrolls. Its columns are measured with its own text style.
-    let mut table = StyleRefinement::default().bg(transparent_black()).text_size(u(14.0)).font_family(shape::family_of("system"));
+    // A column is given the width its longest cell is drawn with, and gpui breaks lines by the letters' own widths, a little
+    // more than that: without long rows nothing is broken.
+    if !text.lines().any(|l| l.trim_start().starts_with('|') && l.len() > 110) {
+        cell = cell.whitespace_nowrap();
+    }
+    // Wider than the page, it scrolls.
+    let mut table = StyleRefinement::default().bg(transparent_black());
     table.overflow.x = Some(Overflow::Scroll);
     TextViewStyle::default()
         .with_foreground(look::code_fg())
@@ -872,7 +955,7 @@ fn markdown_style() -> TextViewStyle {
         .with_blockquote_style(StyleRefinement::default().border_l(px(3.0)).border_color(hair()).pl(u(14.0)).text_color(c("dim")))
         .with_table(table)
         .with_table_cell(cell)
-        .with_table_head(StyleRefinement::default().bg(transparent_black()).font_weight(FontWeight::SEMIBOLD).text_color(hi))
+        .with_table_head(StyleRefinement::default().bg(transparent_black()).whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_color(hi))
 }
 
 /// A Markdown text's headings: the name GitHub links them by, and where each is in the source.

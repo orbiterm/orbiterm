@@ -50,7 +50,7 @@ for ARCH in $ARCHS; do
     *) echo "mac.sh: unknown architecture $ARCH" >&2; exit 1 ;;
   esac
   echo "mac.sh: building $T"
-  cargo build --release --locked --offline -p orbiterm --target "$T"
+  cargo build --release --offline -p orbiterm --target "$T"
   BINS+=("$TARGET_DIR/$T/release/orbiterm")
 done
 

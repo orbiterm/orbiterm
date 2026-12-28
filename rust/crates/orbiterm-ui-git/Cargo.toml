@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 orbiterm-base.workspace = true
+orbiterm-cloud.workspace = true
 orbiterm-git.workspace = true
 orbiterm-model.workspace = true
 orbiterm-engine.workspace = true

@@ -8,6 +8,7 @@ pub mod fileedit;
 pub mod fileview;
 mod graph;
 mod highlight;
+mod languages;
 mod look;
 mod parts;
 mod parts_sheet;

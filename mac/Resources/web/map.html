@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbiterm</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="orbit.css">
+<link rel="stylesheet" href="themes/mur47.css">
+<link rel="stylesheet" href="themes/hk416.css">
+<link rel="stylesheet" href="themes/emir.css">
+<link rel="stylesheet" href="map.css">
+</head>
+<body>
+<main id="mapwrap">
+  <div id="space"></div>
+  <div class="maptag"><span data-i18n="app.panel.map">orbit.map</span><em id="m-map"></em></div>
+  <div class="mapsw">
+    <div class="mapsw-row">
+      <button id="party" type="button" role="switch" aria-checked="false" aria-label="party mode" data-i18n-aria-label="app.map.party" data-i18n-title="app.map.party.title" title="Party mode"><span data-i18n="app.map.party.label">party</span><i class="pwr-sw"><i></i></i></button>
+      <button id="pwr" type="button" role="switch" aria-checked="false" aria-label="power save" data-i18n-aria-label="app.map.pwr" hidden><span data-i18n="app.map.pwr">power save</span><em></em><i class="pwr-sw"><i></i></i></button>
+    </div>
+    <button id="strm" type="button" role="switch" aria-checked="false" aria-label="streamer mode" data-i18n-aria-label="app.map.streamer" data-i18n-title="app.map.streamer.title" title="Streamer mode"><span data-i18n="app.map.streamer.label">streamer</span><i class="pwr-sw"><i></i></i></button>
+  </div>
+  <div id="pwr-tip"></div>
+  <div class="legend">
+    <span><i style="background:#f88008"></i><span data-i18n="app.legend.working">working</span></span>
+    <span><i style="background:#00e5ff"></i><span data-i18n="app.legend.turn">your turn</span></span>
+    <span><i style="background:#ff2e63"></i><span data-i18n="app.legend.needs">needs you</span></span>
+    <span><i style="background:#9d6bff"></i><span data-i18n="app.legend.sub">subagent</span></span>
+    <span class="hint" data-i18n="app.legend.hint">click = open · drag a session = move · drag space = rotate · right-drag = pan · scroll = zoom · double-click = reset</span>
+  </div>
+  <div id="viewctl"><button type="button" data-v="in" title="Zoom in" data-i18n-title="app.view.in">+</button><button type="button" data-v="out" title="Zoom out" data-i18n-title="app.view.out">−</button><button type="button" data-v="reset" title="Reset view" data-i18n-title="app.view.reset">⟲</button><button type="button" data-v="cine" title="Cinematic camera" data-i18n-title="app.view.cine"><svg viewBox="0 0 16 16"><rect x="1.5" y="4.5" width="9" height="7" rx="1.6"/><path d="M10.5 7.3 14.5 5.2v5.6l-4-2.1z"/><path class="slash" d="M2.5 13.5 13.5 2.5"/></svg></button></div>
+  <canvas id="minimap" title="Top view · click to move there" data-i18n-title="app.minimap"></canvas>
+  <div id="tip"></div>
+</main>
+<script src="i18n.js"></script>
+<script src="map.js"></script>
+<script src="orbit.js"></script>
+</body>
+</html>

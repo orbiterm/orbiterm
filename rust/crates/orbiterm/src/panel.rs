@@ -12,6 +12,8 @@ pub enum Spot {
     BottomRight,
     TopLeft,
     Middle,
+    /// All that the menu bar and the Dock leave.
+    Room,
     /// All of it, the menu bar and the Dock too.
     Whole,
 }
@@ -94,7 +96,7 @@ fn spot_in(spot: Spot, area: (f64, f64), size: (f64, f64), margin: f64) -> (f64,
         Spot::BottomRight => (area.0 - size.0 - margin, area.1 - size.1 - margin),
         Spot::TopLeft => (margin, margin),
         Spot::Middle => ((area.0 - size.0) / 2.0, (area.1 - size.1) / 2.0),
-        Spot::Whole => (0.0, 0.0),
+        Spot::Whole | Spot::Room => (0.0, 0.0),
     }
 }
 
@@ -165,7 +167,7 @@ mod system {
                     return;
                 }
                 let area: Rect = if spot == Spot::Whole { msg_send![screen, frame] } else { msg_send![screen, visibleFrame] };
-                let size = if spot == Spot::Whole { area.1 } else { Extent(f64::from(size.width).ceil(), f64::from(size.height).ceil()) };
+                let size = if matches!(spot, Spot::Whole | Spot::Room) { area.1 } else { Extent(f64::from(size.width).ceil(), f64::from(size.height).ceil()) };
                 let (x, y) = spot_in(spot, (area.1.0, area.1.1), (size.0, size.1), MARGIN);
                 let frame = Rect(Pair((area.0.0 + x).round(), (area.0.1 + area.1.1 - y - size.1).round()), size);
                 let level = if spot == Spot::Whole { SCREEN_SAVER } else { FLOATING };
@@ -227,7 +229,7 @@ mod system {
                 let scale = f64::from(dpi) / 96.0;
                 let area = if spot == Spot::Whole { info.rcMonitor } else { info.rcWork };
                 let (w, h) = (f64::from(area.right - area.left), f64::from(area.bottom - area.top));
-                let (width, height) = if spot == Spot::Whole { (w, h) } else { ((f64::from(size.width) * scale).ceil(), (f64::from(size.height) * scale).ceil()) };
+                let (width, height) = if matches!(spot, Spot::Whole | Spot::Room) { (w, h) } else { ((f64::from(size.width) * scale).ceil(), (f64::from(size.height) * scale).ceil()) };
                 let (x, y) = spot_in(spot, (w, h), (width, height), MARGIN * scale);
                 let show = if hidden() { 0 } else { SWP_SHOWWINDOW };
                 SetWindowPos(self.0, HWND_TOPMOST, area.left + x as i32, area.top + y as i32, width as i32, height as i32, SWP_NOACTIVATE | show);

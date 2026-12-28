@@ -38,7 +38,8 @@ impl Kept {
     }
 
     fn open(&self, tip: &Tip) -> bool {
-        !self.used.iter().chain(&self.gone).any(|id| id == tip.id)
+        // The Ring keeps its own mark, as the app before this one did.
+        !self.used.iter().chain(&self.gone).any(|id| id == tip.id) && !(tip.id == "wheel" && prefs::bool("tipUsedWheel", false))
     }
 }
 

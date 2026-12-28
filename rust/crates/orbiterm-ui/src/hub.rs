@@ -29,6 +29,10 @@ pub enum HubEvent {
     Chats,
     /// A chat got a new name by hand.
     Renamed(String),
+    /// Every record the engine had, the ones no log line is made of too (the map's page draws them all), with the show's.
+    Feed(Arc<Vec<Event>>),
+    /// The sessions' calls and results as they came.
+    Calls(Arc<Vec<NativeEvent>>),
 }
 
 /// What the engine asks the app: the chats' names and the Claude accounts.
@@ -190,9 +194,10 @@ impl Hub {
                     (state, chats) = (true, true);
                 }
                 EngineEvent::Events { events: new, .. } => {
-                    for e in new {
+                    for e in &new {
                         self.log_event(e);
                     }
+                    cx.emit(HubEvent::Feed(Arc::new(new)));
                     events = true;
                 }
                 EngineEvent::History(items) => {
@@ -200,13 +205,14 @@ impl Hub {
                     chats = true;
                 }
                 EngineEvent::NativeEvents(new) => {
-                    for e in new.into_iter().filter(|e| e.kind != "usage" && e.kind != "result") {
+                    for e in new.iter().filter(|e| e.kind != "usage" && e.kind != "result") {
                         let calls = self.calls.entry(e.sid.clone()).or_default();
-                        calls.push_back((now_ms(), e));
+                        calls.push_back((now_ms(), e.clone()));
                         while calls.len() > CALLS_EACH {
                             calls.pop_front();
                         }
                     }
+                    cx.emit(HubEvent::Calls(Arc::new(new)));
                     events = true;
                 }
             }
@@ -231,7 +237,7 @@ impl Hub {
     }
 
     /// A call's result goes to the line of its call.
-    fn log_event(&mut self, e: Event) {
+    fn log_event(&mut self, e: &Event) {
         if e.k == "result" {
             for log in [&mut self.raw_log, &mut self.log] {
                 if let Some(line) = log.iter_mut().rev().find(|l| l.k == "tool" && l.id == e.id) {
@@ -240,7 +246,7 @@ impl Hub {
             }
         } else if e.is_logged() {
             self.raw_log.push_back(e.clone());
-            self.log.push_back(e);
+            self.log.push_back(e.clone());
         }
     }
 
@@ -304,12 +310,13 @@ impl Hub {
         let Some(show) = self.show.as_mut().filter(|_| run == self.show_run) else { return false };
         let lines = show.step(now_ms());
         let news = !lines.is_empty();
-        for e in lines {
-            self.show_line(e);
+        for e in &lines {
+            self.show_line(e.clone());
         }
         self.show_ticks += 1;
         if news {
             self.trim_log();
+            cx.emit(HubEvent::Feed(Arc::new(lines)));
             cx.emit(HubEvent::Events);
         }
         if self.show_ticks.is_multiple_of(2) {
@@ -443,6 +450,11 @@ impl Hub {
         self.shells.iter().map(|s| s.cwd.clone()).filter(|d| !d.is_empty()).collect()
     }
 
+    /// One of the app's terminals by its session's name.
+    pub fn shell(&self, name: &str) -> Option<&Shell> {
+        self.shells.iter().find(|s| s.name == name)
+    }
+
     pub fn shell_pids(&self) -> Vec<Pid> {
         self.shells.iter().filter_map(|s| s.pid).collect()
     }
@@ -472,11 +484,7 @@ impl Hub {
 
 /// The program in front in a shell, if it isn't the shell itself.
 fn job(shell: Pid) -> Option<String> {
-    #[cfg(target_os = "macos")]
-    let front = proc::foreground_group(shell).filter(|p| *p != shell)?;
-    #[cfg(not(target_os = "macos"))]
-    let front = proc::children(shell).into_iter().last()?;
-    proc::name(front)
+    proc::name(proc::foreground_group(shell).filter(|p| *p != shell)?)
 }
 
 /// A setting that is a list of texts.

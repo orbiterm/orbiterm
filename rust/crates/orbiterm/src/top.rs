@@ -3,7 +3,7 @@
 use crate::home::layout::{Area, Layout};
 use crate::hub::{Hub, HubEvent};
 use crate::look;
-use crate::ui::{self, c, ca, controls, em, fmt, icons, layer, one_line};
+use crate::ui::{self, c, ca, controls, em, fmt, icons, layer};
 use crate::{me, pages, sync};
 use gpui::prelude::*;
 use gpui::*;
@@ -16,7 +16,7 @@ use orbiterm_ui::sound;
 use orbiterm_ui_community::feedback::restrictions::{self, Tone};
 use orbiterm_ui_community::welcome::tips;
 use orbiterm_ui_community::welcome::update::{OpenUpdate, UpdateButton, open_update};
-use orbiterm_ui_messages::store::{Messages, MessagesEvent};
+use orbiterm_ui_messages::store::Messages;
 use orbiterm_ui_profile::account::{AccountMenu, MenuEvent, MenuOptions, account_menu, err_text};
 use orbiterm_ui_profile::level::{Clicked, LevelChip};
 use orbiterm_ui_profile::orb::OrbChip;
@@ -52,21 +52,10 @@ impl TopBar {
         if let Some(online) = Online::global(cx) {
             subs.push(cx.observe(&online, |_, _, cx| cx.notify()));
         }
+        // The chip follows your friends' store: it has to be there first.
+        Messages::init(cx);
         let chip = cx.new(LevelChip::new);
-        let account = me::global(cx);
-        let picture = |bar: &Self, account: &Entity<me::Me>, cx: &mut Context<Self>| {
-            let url = account.read(cx).account.as_ref().filter(|a| a.signed_in).and_then(|a| a.avatar.clone());
-            bar.me.update(cx, |chip, cx| chip.set_avatar(url, cx));
-        };
-        subs.push(cx.observe(&account, move |this, account, cx| picture(this, &account, cx)));
         subs.push(cx.subscribe_in(&chip, window, |this, _, clicked: &Clicked, window, cx| this.account_menu(clicked.at, window, cx)));
-        let friends = Messages::init(cx);
-        subs.push(cx.subscribe(&friends, |this, friends, event: &MessagesEvent, cx| {
-            if matches!(event, MessagesEvent::Friends) {
-                let status = friends.read(cx).me.status.clone();
-                this.me.update(cx, |chip, cx| chip.set_status(&status, cx));
-            }
-        }));
         let limits = restrictions::model(cx);
         subs.push(cx.subscribe(&limits, |_, _, _: &restrictions::Changed, cx| cx.notify()));
         cx.spawn_in(window, async move |this, cx| {
@@ -87,22 +76,27 @@ impl TopBar {
         TopBar { hub, layout, me: chip, orb: cx.new(OrbChip::new), update, panels: false, accounts: None, menu: None, _subs: subs }
     }
 
-    fn counters(&self, cx: &App) -> Div {
+    fn counters(&self, narrow: bool, cx: &App) -> Div {
         let state = self.hub.read(cx).state.clone();
-        let row = div().flex().flex_initial().min_w_0().gap(px(16.0)).overflow_hidden();
+        // One that doesn't fit whole goes under the row, out of sight.
+        let row = div().flex().flex_wrap().flex_initial().min_w_0().h(em(3.35)).gap_x(px(16.0)).gap_y(px(20.0)).overflow_hidden();
         let Some(s) = state else { return row };
         let k = &s.totals;
         let today = |n: i64| tp("app.kpi.today", &[("n", &n.to_string())]);
+        // The track theme (Emir): small capitals and a hairline in the gap before each number but the first.
+        let tracks = ui::shape::current().ruler;
         let one = |label: &str, value: String, note: String, hot: bool| {
             div()
+                .relative()
+                .when(tracks && label != "app.kpi.sessions", |d| d.child(div().absolute().left(px(-8.0)).top(px(2.0)).bottom(px(2.0)).w(px(1.0)).bg(ui::hair())))
                 .flex()
                 .flex_col()
                 .flex_none()
                 .min_w(px(58.0))
                 .line_height(relative(1.15))
                 .whitespace_nowrap()
-                .child(div().text_color(c("dim")).text_size(em(0.78)).child(t(label)))
-                .child(div().text_color(c(if hot { "amber" } else { "hi" })).text_size(em(1.28)).font_weight(FontWeight::BOLD).child(value))
+                .child(if tracks { ui::shape::spaced(&ui::shape::upper(&t(label)), 0.12, em(0.66)).text_size(em(0.66)).text_color(c("dim")) } else { div().text_color(c("dim")).text_size(em(0.78)).child(t(label)) })
+                .child(div().text_color(c(if hot && tracks { "accent" } else if hot { "amber" } else { "hi" })).text_size(em(1.28)).font_weight(FontWeight::BOLD).child(value))
                 .child(div().text_color(c("dim")).text_size(em(0.74)).child(note))
         };
         row.child(one("app.kpi.sessions", k.live.to_string(), today(k.sessions_today), false))
@@ -111,8 +105,10 @@ impl TopBar {
             .child(one("app.kpi.tokens", fmt::tokens(k.tok_per_min), t("app.kpi.inclCache"), false))
             .child(one("app.kpi.cost", fmt::usd(k.cost), tp("app.kpi.burn", &[("usd", &fmt::usd(k.cost_per_hour))]), true))
             .child(one("app.kpi.cache", fmt::percent(k.cache_hit, 1), tp("app.kpi.saved", &[("usd", &fmt::usd(k.saved))]), false))
-            .child(one("app.kpi.web", k.web.to_string(), t("app.kpi.todaySub"), false))
-            .child(one("app.kpi.ok", fmt::percent(k.ok_rate, 1), tp("app.kpi.failed", &[("n", &k.errors.to_string())]), false))
+            .when(!narrow, |d| {
+                d.child(one("app.kpi.web", k.web.to_string(), t("app.kpi.todaySub"), false))
+                    .child(one("app.kpi.ok", fmt::percent(k.ok_rate, 1), tp("app.kpi.failed", &[("n", &k.errors.to_string())]), false))
+            })
     }
 
     /// What is left of every AI's limits, all at once: a column for each, its 5 hours over its week.
@@ -272,7 +268,7 @@ impl TopBar {
         if texts.is_empty() {
             texts.push(t("app.marquee.wait"));
         }
-        one_line(texts.join("   ·   ")).flex_1().text_color(c("dim"))
+        div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(texts.join("   ·   "))
     }
 
     fn panels_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -363,6 +359,7 @@ impl Render for TopBar {
         let waiting = self.hub.read(cx).sessions().iter().any(|s| s.status == "waiting");
         let named = Online::global(cx).is_some_and(|o| o.read(cx).state.hacker_name.is_some());
         let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { px(LIGHTS) } else { px(10.0) };
+        let width = f32::from(window.viewport_size().width) / look::ui_scale();
         let button = |id: &'static str, svg: &'static str, tip: String| {
             ui::icon_button(id, svg, tip).border_1().border_color(ui::line()).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
@@ -389,9 +386,10 @@ impl Render for TopBar {
                 div().flex_none().font_weight(FontWeight::BOLD).text_size(em(1.15)).text_color(c("hi")).child("ORBITERM")
             })
             .child(div().flex_none().text_color(c("accent-soft")).text_size(em(1.15)).child(fmt::time(now_ms())))
-            .child(self.counters(cx))
+            .child(self.counters(width < 1250.0, cx))
             .children(self.limits(cx).map(|l| self.with_accounts(l, cx)))
-            .child(self.goes_by(cx))
+            // A few letters of what goes by say nothing.
+            .child(if width < 1520.0 { div().flex_1() } else { self.goes_by(cx) })
             .child(
                 div()
                     .flex()
@@ -417,7 +415,13 @@ impl Render for TopBar {
                         orbiterm_ui_settings::changed(orbiterm_ui_settings::Changed::Pref("soundOn"), cx);
                         cx.notify();
                     })))
-                    .child(button("settings", icons::GEAR, t("app.settings")).on_click(|_, window, cx| orbiterm_ui_settings::open_settings(None, window, cx))),
+                    .child(button("settings", icons::GEAR, t("app.settings")).relative().children(crate::companion::mark("settings:open")).on_click(|_, window, cx| {
+                        orbiterm_ui_settings::open_settings(None, window, cx);
+                        // Settings opens on the category used last: her switch lives in Appearance.
+                        if orbiterm_base::prefs::string("settings.pane").is_none_or(|p| p == "appearance") {
+                            orbiterm_web::mascot::theme_chooser_opened(cx);
+                        }
+                    })),
             )
     }
 }

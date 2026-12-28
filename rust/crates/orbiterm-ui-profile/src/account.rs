@@ -1,63 +1,99 @@
-//! The account: signed out, signing in (GitHub in the browser, or a code by e-mail), the name, devices, signing out, deleting
-//! the account with its reasons, the Terms question and the merge question. Ports account.js.
+//! The account (account.js): signing in (GitHub in the browser, or a code by e-mail), the account's computers, signing out,
+//! deleting it with its reasons, and the questions it asks: the Terms, and which name stays when two accounts merge.
 //!
-//! - `AccountPane`: the Settings section "ACCOUNT" (an entity the settings page embeds); `DangerPane`: the DANGER ZONE section.
-//! - `open_sheet`: the same pane as a sheet over the window (for the top bar's sign-in).
-//! - `account_menu`: the small menu under the identity card.
-//! - `sign_out`, `delete_data`, `ask_terms_once`, `merge_sheet`: the questions, for the pane, the menu and the app.
+//! - `AccountPane`: Settings > Account; `open_sheet`: its middle part as a sheet over the window.
+//! - `account_menu`: the menu under you in the top bar.
+//! - `sign_out`, `delete_data`, `ask_terms_once`: the questions, for the pane, the menu and the app.
+//!
+//! Who you are signed in as is `mine::Mine::account`, the one of the program.
 
-use crate::common::{Load, error_text};
+use crate::common::{self, b, int, opt, rich, s, sans, text_if, u};
+use crate::mine::{self, Mine, mine};
+use crate::privacy::{group, hint as small, note, row};
+use crate::profile;
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use orbiterm_base::{t, tp};
+use gpui_base::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
+use orbiterm_base::{prefs, t, tp};
 use orbiterm_cloud::account::{self, AccountInfo, Device, Pending};
-use orbiterm_ui::controls::{self, Look, button};
-use orbiterm_ui::{self as ui, c, ca, em, hair, icon, layer, line, one_line, online};
-use serde_json::Value;
+use orbiterm_cloud::xp;
+use orbiterm_ui::controls::{self, Look};
+use orbiterm_ui::online::{self, Online};
+use orbiterm_ui::shape::pointer;
+use orbiterm_ui::{self as ui, c, ca, icon, layer, mono, one_line, tip};
+use orbiterm_ui_messages::{parts, store::Messages};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-// The marks, in one colour (the element colours them).
 const GITHUB: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#000" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>"##;
 const MAIL: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.6"/><path d="m2.4 4.4 5.6 4.4 5.6-4.4"/></svg>"##;
 const COPY: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.5"/><path d="M10.75 5.25V3.75a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5"/></svg>"##;
 const USER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="5.4" r="2.6"/><path d="M2.8 13.6c.4-2.6 2.5-4 5.2-4s4.8 1.4 5.2 4"/></svg>"##;
+const ACCOUNT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.4"/><circle cx="8" cy="6.4" r="2.2"/><path d="M3.8 12.7c.6-1.8 2.2-2.8 4.2-2.8s3.6 1 4.2 2.8"/></svg>"##;
 const SYNC: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 6.2A5.4 5.4 0 0 0 3 5.4M2.8 2.6v3h3M2.8 9.8A5.4 5.4 0 0 0 13 10.6M13.2 13.4v-3h-3"/></svg>"##;
 const SIGNOUT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 2.6H3.8a1 1 0 0 0-1 1v8.8a1 1 0 0 0 1 1h2.6M10 5l3 3-3 3M13 8H6.4"/></svg>"##;
-const WINDOWS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#000" d="M1.5 2.7 6.9 2v5.2H1.5zM7.6 1.9 14.5 1v6.2H7.6zM1.5 8H6.9v5.2l-5.4-.7zM7.6 8h6.9v6.1l-6.9-1z"/></svg>"##;
+const WINDOWS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2"><path d="M2 2h12v12H2zM8 2v12M2 8h12"/></svg>"##;
+const LAPTOP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="10" height="7" rx="1"/><path d="M1.5 12.8h13"/></svg>"##;
 
 /// The API's error code in words: the shared `errors.<code>`, else this page's own line, else "something went wrong".
 pub fn err_text(code: &str) -> String {
-    let shared = format!("errors.{code}");
-    if !code.is_empty() && t(&shared) != shared {
-        return t(&shared);
-    }
-    let own = format!("account.err.{code}");
-    if !code.is_empty() && t(&own) != own {
-        return t(&own);
-    }
-    t("account.err.generic")
+    text_if(&format!("errors.{code}")).or_else(|| text_if(&format!("account.err.{code}"))).unwrap_or_else(|| t("account.err.generic"))
 }
 
-fn is_windows(os: &str) -> bool {
-    os.to_lowercase().contains("windows")
+fn is_windows(os: Option<&str>) -> bool {
+    os.is_some_and(|os| os.to_lowercase().contains("windows"))
 }
 
-fn tag_text(tag: i64) -> String {
-    format!("#{tag:04}")
+fn handle(a: &AccountInfo) -> String {
+    format!("{}{}", a.name.as_deref().unwrap_or_default(), xp::tag_text(a.tag))
 }
 
-/// "3 min ago" for an ISO time.
-fn ago(iso: &str) -> String {
-    match chrono::DateTime::parse_from_rfc3339(iso) {
-        Ok(d) => ui::fmt::ago(d.timestamp_millis() as f64),
-        Err(_) => String::new(),
+/// The state of the program has the name and the level of the account it is in now.
+fn refresh_cloud(cx: &App) {
+    if let Some(o) = Online::global(cx) {
+        o.read(cx).cloud.kick();
     }
+}
+
+/// Runs `then` with the account, asked for when it isn't known yet; a word when it can't be.
+fn with_account(window: &mut Window, cx: &mut App, then: impl FnOnce(AccountInfo, &mut Window, &mut App) + 'static) {
+    if let Some(a) = mine(cx).read(cx).account.clone() {
+        return then(a, window, cx);
+    }
+    let task = online::ask(cx, account::get);
+    window
+        .spawn(cx, async move |cx| {
+            let got = task.await;
+            let _ = cx.update(|window, cx| match got {
+                Ok(a) => {
+                    mine(cx).update(cx, |m, cx| m.set_account(a.clone(), cx));
+                    then(a, window, cx);
+                }
+                Err(e) => layer::toast_error(err_text(&e.code), cx),
+            });
+        })
+        .detach();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The pane
+// The settings sync's switch (the sync itself is the app's)
+
+struct SyncSwitch(Rc<dyn Fn(bool, &mut App)>);
+impl Global for SyncSwitch {}
+
+/// What a click on "sync settings across your computers" does. Without it the row isn't there.
+pub fn set_sync(change: impl Fn(bool, &mut App) + 'static, cx: &mut App) {
+    cx.set_global(SyncSwitch(Rc::new(change)));
+}
+
+fn sync_on() -> bool {
+    prefs::string("sync.on").as_deref() != Some("0")
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Signing in: it goes on while Settings is closed
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -66,210 +102,99 @@ enum Mode {
     Code,
 }
 
-pub struct AccountPane {
-    info: Load<AccountInfo>,
+struct Flow {
     mode: Mode,
     email: String,
-    email_input: Entity<InputState>,
-    code_input: Entity<InputState>,
     msg: String,
     bad: bool,
     busy: bool,
-    /// The GitHub wait: bumped to stop an older one.
-    waiting: u64,
-    /// Whether settings sync is on, and the app's way to switch it (the sync engine is the settings page's).
-    sync: Option<(bool, Rc<dyn Fn(bool, &mut Window, &mut App)>)>,
-    /// A picture of one screen (no server): never asks.
-    seeded: bool,
-    focus: FocusHandle,
-    _subs: Vec<Subscription>,
+    /// Waiting for the browser; a new one ends it.
+    wait: Option<Task<()>>,
+    /// The merge that was asked about.
+    asked: Option<String>,
 }
 
-impl AccountPane {
-    /// Asks the server for the account at once.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = Self::make(Load::Loading, false, window, cx);
-        this.load(window, cx);
-        this
-    }
+struct FlowGlobal(Entity<Flow>);
+impl Global for FlowGlobal {}
 
-    /// With the account given (for pictures and tests of one screen); nothing is asked.
-    pub fn with_data(info: AccountInfo, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::make(Load::Ready(info), true, window, cx)
+fn flow(cx: &mut App) -> Entity<Flow> {
+    if let Some(f) = cx.try_global::<FlowGlobal>() {
+        return f.0.clone();
     }
+    let f = cx.new(|_| Flow { mode: Mode::None, email: String::new(), msg: String::new(), bad: false, busy: false, wait: None, asked: None });
+    cx.set_global(FlowGlobal(f.clone()));
+    f
+}
 
-    fn make(info: Load<AccountInfo>, seeded: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let email_input = cx.new(|cx| InputState::new(window, cx).placeholder("you@example.com"));
-        let code_input = cx.new(|cx| InputState::new(window, cx).placeholder(""));
-        let subs = vec![
-            cx.subscribe_in(&email_input, window, |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.send_code(window, cx);
-                }
-            }),
-            cx.subscribe_in(&code_input, window, |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.verify(window, cx);
-                }
-            }),
-        ];
-        AccountPane { info, mode: Mode::None, email: String::new(), email_input, code_input, msg: String::new(), bad: false, busy: false, waiting: 0, sync: None, seeded, focus: cx.focus_handle(), _subs: subs }
-    }
+/// Signs in with GitHub: the browser does it, and this program follows for ten minutes.
+pub fn github(cx: &mut App) {
+    flow(cx).update(cx, Flow::github);
+}
 
-    /// Shows the "sync settings across your computers" row, and says what a click on it does.
-    pub fn with_sync(mut self, on: bool, change: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
-        self.sync = Some((on, Rc::new(change)));
-        self
-    }
-
-    pub fn set_sync(&mut self, on: bool, cx: &mut Context<Self>) {
-        if let Some((now, _)) = self.sync.as_mut() {
-            *now = on;
-            cx.notify();
-        }
-    }
-
-    /// Opens the e-mail form (the menu's "Sign in with e-mail…").
-    pub fn show_email(&mut self, cx: &mut Context<Self>) {
-        self.mode = Mode::Email;
-        cx.notify();
-    }
-
-    pub fn account(&self) -> Option<&AccountInfo> {
-        self.info.ready()
-    }
-
+impl Flow {
     fn say(&mut self, msg: impl Into<String>, bad: bool, cx: &mut Context<Self>) {
         self.msg = msg.into();
         self.bad = bad;
         cx.notify();
     }
 
-    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.seeded {
-            return;
-        }
-        let task = online::ask(cx, account::get);
-        cx.spawn_in(window, async move |this, cx| {
-            let got = task.await;
-            let _ = this.update_in(cx, |this, window, cx| this.loaded(got, window, cx));
-        })
-        .detach();
+    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.mode = mode;
+        self.say("", false, cx);
     }
 
-    fn loaded(&mut self, got: Result<AccountInfo, orbiterm_cloud::ApiError>, window: &mut Window, cx: &mut Context<Self>) {
-        match got {
-            Ok(info) => {
-                let new_pending = info.pending.as_ref().is_some_and(|p| self.info.ready().and_then(|a| a.pending.as_ref()).is_none_or(|w| w.id != p.id));
-                if new_pending && let Some(p) = info.pending.clone() {
-                    merge_sheet(p, Some(cx.weak_entity()), window, cx);
-                }
-                ask_terms_once(&info, window, cx);
-                self.info = Load::Ready(info);
-            }
-            Err(e) => {
-                if self.info.ready().is_none() {
-                    self.info = Load::Failed(e.code.as_str().to_owned());
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    /// The account came back from a call that carries it.
-    fn took(&mut self, info: AccountInfo, window: &mut Window, cx: &mut Context<Self>) {
-        let new_pending = info.pending.as_ref().is_some_and(|p| self.info.ready().and_then(|a| a.pending.as_ref()).is_none_or(|w| w.id != p.id));
-        if new_pending && let Some(p) = info.pending.clone() {
-            merge_sheet(p, Some(cx.weak_entity()), window, cx);
-        }
-        self.info = Load::Ready(info);
-        cx.notify();
-    }
-
-    // ----- GitHub -----
-
-    fn github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn github(&mut self, cx: &mut Context<Self>) {
         self.say(t("account.github.opening"), false, cx);
-        let task = online::ask(cx, account::github_start);
-        let was = self.info.ready().map(|a| (a.signed_in, a.github.clone()));
-        self.waiting += 1;
-        let ticket = self.waiting;
-        cx.spawn_in(window, async move |this, cx| {
-            let url = match task.await {
-                Ok(url) => url,
+        let was = mine(cx).read(cx).account.as_ref().map(|a| (a.signed_in, a.github.clone()));
+        let start = online::ask(cx, account::github_start);
+        self.wait = Some(cx.spawn(async move |this, cx| {
+            match start.await {
+                Ok(url) => _ = this.update(cx, |this, cx| {
+                    cx.open_url(&url);
+                    this.say(t("account.github.finish"), false, cx);
+                }),
                 Err(e) => {
-                    let _ = this.update(cx, |this, cx| this.say(err_text(e.code.as_str()), true, cx));
+                    let _ = this.update(cx, |this, cx| this.say(err_text(&e.code), true, cx));
                     return;
                 }
-            };
-            let opened = this.update(cx, |this, cx| {
-                cx.open_url(&url);
-                this.say(t("account.github.finish"), false, cx);
-            });
-            if opened.is_err() {
-                return;
             }
-            let mut waited = std::time::Duration::ZERO;
-            loop {
+            let until = Instant::now() + account::POLL_FOR;
+            while Instant::now() < until {
                 cx.background_executor().timer(account::POLL_EVERY).await;
-                waited += account::POLL_EVERY;
-                let mut stop = waited > account::POLL_FOR;
-                let got = cx.update(|_, cx| online::ask(cx, account::get)).ok();
-                let Some(got) = got else { return };
-                let got = got.await;
-                let live = this.update_in(cx, |this, window, cx| {
-                    if this.waiting != ticket {
-                        return false;
+                let Ok(ask) = this.update(cx, |_, cx| online::ask(cx, account::get)) else { return };
+                let Ok(info) = ask.await else { continue };
+                let done = this.update(cx, |this, cx| {
+                    let failed = info.github_failed.clone();
+                    let changed = info.pending.is_some() || was.as_ref().is_none_or(|(signed, github)| *signed != info.signed_in || *github != info.github);
+                    if failed.is_some() || changed {
+                        mine(cx).update(cx, |m, cx| m.set_account(info, cx));
                     }
-                    if stop {
-                        this.say("", false, cx);
-                        return false;
-                    }
-                    if let Ok(info) = got {
-                        if let Some(why) = info.github_failed.clone() {
-                            this.took(info, window, cx);
-                            this.say(err_text(&why), true, cx);
-                            return false;
-                        }
-                        let changed = was.as_ref().is_none_or(|(s, g)| *s != info.signed_in || *g != info.github) || info.pending.is_some();
-                        if changed {
-                            this.took(info, window, cx);
-                            this.signed_in(window, cx);
-                            return false;
-                        }
+                    match failed {
+                        Some(why) => this.say(err_text(&why), true, cx),
+                        None if changed => this.signed_in(cx),
+                        None => return false,
                     }
                     true
                 });
-                stop = !matches!(live, Ok(true));
-                if stop {
+                if !matches!(done, Ok(false)) {
                     return;
                 }
             }
-        })
-        .detach();
+            let _ = this.update(cx, |this, cx| this.say("", false, cx));
+        }));
     }
 
-    fn signed_in(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.mode = Mode::None;
-        self.say("", false, cx);
-        let Some(a) = self.info.ready() else { return };
-        if a.pending.is_some() {
-            return;
-        }
-        let who = a.github.clone().or_else(|| a.email.clone());
-        layer::toast(who.map_or_else(|| t("account.toast.signedIn"), |w| tp("account.toast.signedInAs", &[("who", &w)])), cx);
+    fn signed_in(&mut self, cx: &mut Context<Self>) {
+        self.set_mode(Mode::None, cx);
+        let Some(a) = mine(cx).read(cx).account.clone().filter(|a| a.pending.is_none()) else { return };
+        layer::toast(a.github.or(a.email).map_or_else(|| t("account.toast.signedIn"), |who| tp("account.toast.signedInAs", &[("who", &who)])), cx);
+        refresh_cloud(cx);
     }
 
-    // ----- the e-mail code -----
-
-    fn send_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        if self.mode == Mode::Email {
-            self.email = self.email_input.read(cx).value().trim().to_owned();
-        }
-        if self.email.is_empty() {
+    /// Sends a code to `email`; the one typed before when it is empty.
+    fn send_code(&mut self, email: &str, cx: &mut Context<Self>) {
+        self.email = email.trim().to_owned();
+        if self.busy || self.email.is_empty() {
             return;
         }
         if !account::email_ok(&self.email) {
@@ -279,20 +204,15 @@ impl AccountPane {
         self.say(t("account.code.sending"), false, cx);
         let email = self.email.clone();
         let task = online::ask(cx, move |c| account::email_start(c, &email));
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let got = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match got {
-                    Err(e) => this.say(err_text(e.code.as_str()), true, cx),
+                    Err(e) => this.say(err_text(&e.code), true, cx),
                     Ok(()) => {
                         this.mode = Mode::Code;
-                        let email = this.email.clone();
-                        this.code_input.update(cx, |s, cx| {
-                            s.set_placeholder(tp("account.code.placeholder", &[("email", &email)]), window, cx);
-                            s.focus(window, cx);
-                        });
-                        this.say(tp("account.code.sent", &[("email", &email)]), false, cx);
+                        this.say(tp("account.code.sent", &[("email", &this.email)]), false, cx);
                     }
                 }
             });
@@ -300,206 +220,336 @@ impl AccountPane {
         .detach();
     }
 
-    fn verify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let Some(code) = account::clean_code(&self.code_input.read(cx).value()) else { return };
+    fn verify(&mut self, code: &str, cx: &mut Context<Self>) {
+        let Some(code) = account::clean_code(code).filter(|_| !self.busy) else { return };
         self.busy = true;
         self.say(t("account.code.checking"), false, cx);
         let email = self.email.clone();
         let task = online::ask(cx, move |c| account::email_verify(c, &email, &code));
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let got = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match got {
-                    Err(e) => this.say(err_text(e.code.as_str()), true, cx),
-                    Ok((result, info)) => {
-                        this.took(info, window, cx);
-                        this.mode = Mode::None;
-                        if result == "merge" {
-                            this.say("", false, cx);
-                        } else {
-                            this.signed_in(window, cx);
-                        }
+                    Err(e) => this.say(err_text(&e.code), true, cx),
+                    Ok((_, info)) => {
+                        mine(cx).update(cx, |m, cx| m.set_account(info, cx));
+                        this.signed_in(cx);
                     }
                 }
             });
         })
         .detach();
     }
+}
 
-    fn remove(&mut self, id: String, os: String, window: &mut Window, cx: &mut Context<Self>) {
-        let task = online::ask(cx, move |c| account::remove_device(c, &id));
-        cx.spawn_in(window, async move |this, cx| {
-            let got = task.await;
-            let _ = this.update_in(cx, |this, window, cx| match got {
-                Ok(info) => {
-                    this.took(info, window, cx);
-                    let device = t(if is_windows(&os) { "account.dev.win" } else { "account.dev.mac" });
-                    layer::toast(tp("account.dev.removed", &[("device", &device)]), cx);
+/// A sign-in met another account and nobody was asked yet which name stays.
+pub(crate) fn to_ask(cx: &mut App) -> Option<Pending> {
+    let p = mine(cx).read(cx).account.as_ref()?.pending.clone()?;
+    (flow(cx).read(cx).asked.as_ref() != Some(&p.id) && p.mine.is_object() && p.theirs.is_object()).then_some(p)
+}
+
+pub(crate) fn ask_pending(window: &mut Window, cx: &mut App) {
+    if let Some(p) = to_ask(cx) {
+        flow(cx).update(cx, |f, _| f.asked = Some(p.id.clone()));
+        merge_sheet(p, window, cx);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Settings > Account
+
+pub struct AccountPane {
+    mine: Entity<Mine>,
+    flow: Entity<Flow>,
+    email: Entity<InputState>,
+    code: Entity<InputState>,
+    /// Only how you sign in, for the sheet: no profile row, no danger zone.
+    short: bool,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+}
+
+impl AccountPane {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (mine, flow) = (mine(cx), flow(cx));
+        mine.update(cx, |m, cx| m.load_account(true, cx));
+        let email = cx.new(|cx| InputState::new(window, cx).placeholder("you@example.com"));
+        let code = cx.new(|cx| InputState::new(window, cx));
+        let mut mode = Mode::None;
+        let subs = vec![
+            cx.observe_in(&mine, window, |_, _, window, cx| {
+                ask_pending(window, cx);
+                if let Some(a) = crate::mine::mine(cx).read(cx).account.clone().filter(|_| !layer::has_sheet(window, cx)) {
+                    ask_terms_once(&a, window, cx);
                 }
-                Err(e) => layer::toast(err_text(e.code.as_str()), cx),
-            });
-        })
-        .detach();
+                cx.notify();
+            }),
+            cx.observe_in(&flow, window, move |this, flow, window, cx| {
+                let now = flow.read(cx).mode;
+                if std::mem::replace(&mut mode, now) != now {
+                    this.show_field(window, cx);
+                }
+                cx.notify();
+            }),
+            cx.subscribe_in(&email, window, |this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.send_code(cx);
+                }
+            }),
+            cx.subscribe_in(&code, window, |this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.verify(cx);
+                }
+            }),
+        ];
+        let mut this = AccountPane { mine, flow, email, code, short: false, focus: cx.focus_handle(), _subs: subs };
+        this.show_field(window, cx);
+        this
     }
 
-    fn hint_no(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let task = online::ask(cx, account::clear_hint);
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(info) = task.await {
-                let _ = this.update_in(cx, |this, window, cx| this.took(info, window, cx));
-            }
+    /// The field that is asked for now takes the keyboard.
+    fn show_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (mode, email) = {
+            let f = self.flow.read(cx);
+            (f.mode, f.email.clone())
+        };
+        match mode {
+            Mode::None => {}
+            Mode::Email => self.email.update(cx, |s, cx| {
+                s.set_value(email, window, cx);
+                s.focus(window, cx);
+            }),
+            Mode::Code => self.code.update(cx, |s, cx| {
+                s.set_value("", window, cx);
+                s.set_placeholder(tp("account.code.placeholder", &[("email", &email)]), window, cx);
+                s.focus(window, cx);
+            }),
+        }
+    }
+
+    fn send_code(&mut self, cx: &mut Context<Self>) {
+        let email = self.email.read(cx).value();
+        self.flow.update(cx, |f, cx| f.send_code(&email, cx));
+    }
+
+    fn verify(&mut self, cx: &mut Context<Self>) {
+        let code = self.code.read(cx).value();
+        self.flow.update(cx, |f, cx| f.verify(&code, cx));
+    }
+
+    /// A call that answers with the account as it is now.
+    fn change(&mut self, call: impl FnOnce(&orbiterm_cloud::client::Client) -> orbiterm_cloud::client::ApiResult<AccountInfo> + Send + 'static, done: Option<String>, cx: &mut Context<Self>) {
+        let task = online::ask(cx, call);
+        cx.spawn(async move |this, cx| {
+            let got = task.await;
+            let _ = this.update(cx, |this, cx| match got {
+                Ok(info) => {
+                    this.mine.update(cx, |m, cx| m.set_account(info, cx));
+                    if let Some(done) = done {
+                        layer::toast(done, cx);
+                    }
+                }
+                Err(e) => layer::toast_error(err_text(&e.code), cx),
+            });
         })
         .detach();
     }
 
     // ----- drawing -----
 
-    fn ghost(&self, id: &'static str, label: String, mark: Option<&'static str>) -> Stateful<Div> {
-        let b = button(id, label, Look::Plain);
-        match mark {
-            Some(m) => b.child(icon(m, 1.0, c("txt2"))),
-            None => b,
-        }
+    /// "Sign in with …", or the smaller "add …" once signed in.
+    fn way(&self, id: &'static str, label: String, mark: &'static str, big: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let b = outline(id, "").when(big, |d| d.h(u(38.4)).text_size(u(14.0))).gap(u(if big { 9.0 } else { 6.0 })).child(icon(mark, 1.2, c("accent-pale"))).child(label.clone()).aria_label(label);
+        b.on_click(cx.listener(move |this, _, _, cx| {
+            this.flow.update(cx, |f, cx| if id == "github" { f.github(cx) } else { f.set_mode(if f.mode == Mode::Email { Mode::None } else { Mode::Email }, cx) });
+        }))
     }
 
-    fn status_line(&self) -> Option<Div> {
-        (!self.msg.is_empty()).then(|| div().mt(em(0.6)).text_color(if self.bad { c("red") } else { c("accent-soft") }).text_size(em(0.95)).child(self.msg.clone()))
-    }
-
-    fn mail_form(&self) -> Option<Div> {
-        let (prompt, input) = match self.mode {
+    fn form(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let f = self.flow.read(cx);
+        let (busy, code) = (f.busy, f.mode == Mode::Code);
+        let (prompt, field, label) = match f.mode {
             Mode::None => return None,
-            Mode::Email => ("@", &self.email_input),
-            Mode::Code => ("#", &self.code_input),
+            Mode::Email => ("@", &self.email, t("account.sendCode")),
+            Mode::Code => ("#", &self.code, t("account.signIn")),
         };
-        let go = if self.mode == Mode::Email { t("account.sendCode") } else { t("account.signIn") };
-        let (id, busy) = (if self.mode == Mode::Email { "send" } else { "verify" }, self.busy);
-        let mut b = button(id, go, Look::Main);
-        b = if busy { controls::off(b) } else { b };
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(em(0.6))
-                .mt(em(0.8))
-                .child(div().flex_1().child(ui::field(Input::new(input)).child(div().absolute().left(em(0.7)).text_color(c("accent")).child(prompt))))
-                .child(b),
-        )
-    }
-
-    fn signed_out(&self, a: &AccountInfo, cx: &mut Context<Self>) -> Div {
-        let mut buttons = div().flex().flex_wrap().gap(em(0.6)).mt(em(0.9));
-        if a.methods.github {
-            buttons = buttons.child(self.ghost("github", t("account.signInGithub"), Some(GITHUB)).on_click(cx.listener(|this, _, window, cx| this.github(window, cx))));
-        }
-        if a.methods.email {
-            buttons = buttons.child(self.ghost("email", t("account.signInEmail"), Some(MAIL)).on_click(cx.listener(|this, _, _, cx| {
-                this.mode = if this.mode == Mode::Email { Mode::None } else { Mode::Email };
-                this.say("", false, cx);
-            })));
-        }
-        div()
-            .child(div().text_color(c("txt3")).child(t("account.why")))
-            .child(buttons)
-            .children(self.mail_form())
-            .children(self.status_line())
-            .child(div().mt(em(1.0)).text_color(c("dim")).text_size(em(0.9)).child(t("account.msgs")))
+        let field = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(u(9.0))
+            .h(u(38.4))
+            .px(u(12.0))
+            .border_1()
+            .border_color(ca("accent", 0.4))
+            .bg(black().opacity(0.42))
+            .font_family(mono())
+            .child(div().text_color(c("accent")).font_weight(FontWeight::BOLD).child(prompt))
+            .child(div().flex_1().min_w_0().child(Input::new(field)));
+        let go = outline(if code { "verify" } else { "send" }, label);
+        let go = if busy { controls::off(go) } else { go.on_click(cx.listener(move |this, _, _, cx| if code { this.verify(cx) } else { this.send_code(cx) })) };
+        Some(div().flex().items_center().gap(u(8.0)).child(field).child(go))
     }
 
     fn device(&self, d: &Device, cx: &mut Context<Self>) -> Div {
-        let os = d.os.clone().unwrap_or_default();
-        let name = t(if d.current { "account.dev.this" } else if is_windows(&os) { "account.dev.win" } else { "account.dev.mac" });
-        let mut sub = if os.is_empty() { t("account.dev.unknown") } else { os.clone() };
+        let windows = is_windows(d.os.as_deref());
+        let kind = t(if windows { "account.dev.win" } else { "account.dev.mac" });
+        let name = if d.current { t("account.dev.this") } else { kind.clone() };
+        let mut about = d.os.clone().filter(|o| !o.is_empty()).unwrap_or_else(|| t("account.dev.unknown"));
         if let Some(app) = d.app.as_deref().filter(|a| !a.is_empty()) {
-            sub = format!("{sub} · {}", tp("account.dev.app", &[("version", app)]));
+            about = format!("{about} · {}", tp("account.dev.app", &[("version", app)]));
         }
-        let seen = if d.current { t("account.dev.inUse") } else { d.last_seen.as_deref().map(ago).unwrap_or_default() };
+        let seen = if d.current { t("account.dev.inUse") } else { d.last_seen.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| orbiterm_ui_community::common::since(at.timestamp_millis() as f64)).unwrap_or_default() };
         let id = d.id.clone();
-        let row = div()
+        div()
             .flex()
             .items_center()
-            .gap(em(0.8))
-            .px(em(0.8))
-            .py(em(0.6))
-            .rounded(em(0.4))
+            .gap(u(10.0))
+            .px(u(12.0))
+            .py(u(8.0))
+            .rounded(u(8.0))
             .border_1()
-            .border_color(if d.current { ca("accent", 0.5) } else { hair() })
-            .bg(if d.current { ca("accent", 0.07) } else { black().opacity(0.18) })
-            .child(div().w(em(1.4)).flex().justify_center().text_color(c("txt3")).child(icon(if is_windows(&os) { WINDOWS } else { USER }, 1.1, c("txt3"))))
-            .child(div().flex_1().min_w_0().child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(name)).child(one_line(sub).text_color(c("txt3")).text_size(em(0.88))))
-            .child(div().text_color(if d.current { c("accent-soft") } else { c("dim") }).text_size(em(0.88)).child(seen));
-        if d.current {
-            row
-        } else {
-            row.child(button(SharedString::from(format!("rm-{id}")), t("common.remove"), Look::Danger).tooltip(ui::tip(t("account.dev.removeTitle"))).on_click(cx.listener(move |this, _, window, cx| this.remove(id.clone(), os.clone(), window, cx))))
-        }
+            .border_color(ca("accent", if d.current { 0.4 } else { 0.14 }))
+            .child(icon(if windows { WINDOWS } else { LAPTOP }, 1.12, c("accent-soft")))
+            .child(div().flex_1().min_w_0().child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(name)).child(one_line(about).text_color(c("dim")).text_size(u(12.0))))
+            .child(div().flex_none().text_color(c("dim")).text_size(u(12.0)).child(seen))
+            .when(!d.current, |r| {
+                r.child(outline(SharedString::from(format!("rm-{id}")), t("common.remove")).tooltip(tip(t("account.dev.removeTitle"))).on_click(cx.listener(move |this, _, _, cx| {
+                    let id = id.clone();
+                    this.change(move |c| account::remove_device(c, &id), Some(tp("account.dev.removed", &[("device", &kind)])), cx);
+                })))
+            })
     }
 
-    fn signed_in_view(&self, a: &AccountInfo, cx: &mut Context<Self>) -> Div {
-        let mut who = div().flex().flex_wrap().items_center().gap(em(0.6)).child(div().text_color(c("green")).font_weight(FontWeight::BOLD).child(format!("✓ {}", t("account.signedIn"))));
-        if let Some(g) = &a.github {
-            who = who.child(icon(GITHUB, 1.0, c("txt2"))).child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(g.clone()));
-        }
-        if let (Some(_), Some(_)) = (&a.github, &a.email) {
-            who = who.child(div().text_color(c("dim")).child("·"));
-        }
-        if let Some(e) = &a.email {
-            who = who.child(icon(MAIL, 1.0, c("txt2"))).child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(e.clone()));
-        }
-        let hint = a.email_hint.clone().filter(|_| self.mode == Mode::None).map(|email| {
-            let mail = email.clone();
+    fn signed_out(&self, a: &AccountInfo, cx: &mut Context<Self>) -> Div {
+        let github = a.methods.github.then(|| self.way("github", t("account.signInGithub"), GITHUB, true, cx));
+        let email = a.methods.email.then(|| self.way("email", t("account.signInEmail"), MAIL, true, cx));
+        body().child(div().text_color(c("txt2")).line_height(relative(1.5)).child(t("account.why"))).child(div().flex().flex_wrap().gap(u(8.0)).children(github).children(email)).children(self.form(cx))
+    }
+
+    fn signed_in(&self, a: &AccountInfo, cx: &mut Context<Self>) -> Div {
+        let name = |mark, text: &String| div().flex().items_center().gap(u(6.0)).min_w_0().child(icon(mark, 1.2, c("txt"))).child(one_line(text.clone()).text_color(c("hi")).font_weight(FontWeight::BOLD));
+        let who = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(u(8.0))
+            .child(div().px(u(8.0)).py(u(1.0)).rounded_full().bg(ca("green", 0.14)).text_color(c("green")).font_weight(FontWeight::BOLD).child(format!("✓ {}", t("account.signedIn"))))
+            .children(a.github.as_ref().map(|g| name(GITHUB, g)))
+            .when(a.github.is_some() && a.email.is_some(), |d| d.child(div().text_color(c("dim")).child("·")))
+            .children(a.email.as_ref().map(|e| name(MAIL, e)));
+        let mode = self.flow.read(cx).mode;
+        // GitHub says an address of theirs is another account's: joined once a code to that address proves it.
+        let hint = a.email_hint.clone().filter(|_| mode == Mode::None).map(|email| {
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(em(0.6))
-                .mt(em(0.8))
-                .p(em(0.8))
-                .rounded(em(0.4))
+                .gap(u(8.0))
+                .p(u(10.0))
+                .rounded(u(8.0))
                 .border_1()
                 .border_color(ca("accent", 0.4))
-                .child(div().flex_1().min_w(em(14.0)).text_color(c("txt2")).child(tp("account.hint", &[("email", &email)]).replace("<b>", "").replace("</b>", "")))
-                .child(button("hintsend", t("account.sendCode"), Look::Main).on_click(cx.listener(move |this, _, window, cx| {
-                    this.email = mail.clone();
-                    this.mode = Mode::Email;
-                    this.send_code(window, cx);
-                })))
-                .child(button("hintno", t("account.hint.no"), Look::Plain).on_click(cx.listener(|this, _, window, cx| this.hint_no(window, cx))))
+                .child(div().flex_1().min_w(u(200.0)).text_color(c("txt2")).child(rich(&tp("account.hint", &[("email", &email)]), FontWeight::BOLD)))
+                .child(outline("hintsend", t("account.sendCode")).on_click(cx.listener(move |this, _, _, cx| this.flow.update(cx, |f, cx| f.send_code(&email, cx)))))
+                .child(outline("hintno", t("account.hint.no")).on_click(cx.listener(|this, _, _, cx| this.change(account::clear_hint, None, cx))))
         });
-        let mut add = div().flex().flex_wrap().gap(em(0.6)).mt(em(0.8));
-        let mut any = false;
-        if a.email.is_none() && a.email_hint.is_none() {
-            any = true;
-            add = add.child(self.ghost("email", t("account.addEmail"), Some(MAIL)).on_click(cx.listener(|this, _, _, cx| {
-                this.mode = if this.mode == Mode::Email { Mode::None } else { Mode::Email };
-                this.say("", false, cx);
-            })));
-        }
-        if a.github.is_none() && a.methods.github {
-            any = true;
-            add = add.child(self.ghost("github", t("account.addGithub"), Some(GITHUB)).on_click(cx.listener(|this, _, window, cx| this.github(window, cx))));
-        }
-        let mut devices: Vec<&Device> = a.devices.iter().filter(|d| d.current).collect();
-        devices.extend(a.devices.iter().filter(|d| !d.current));
-        let sync = self.sync.as_ref().map(|(on, change)| {
-            let change = change.clone();
-            controls::row(t("account.sync.title"), t("account.sync.hint"), controls::switch("sync", *on, t("account.sync.switchTitle"), move |v, window, cx| change(v, window, cx)))
+        let email = (a.email.is_none() && a.email_hint.is_none()).then(|| self.way("email", t("account.addEmail"), MAIL, false, cx));
+        let github = (a.github.is_none() && a.methods.github).then(|| self.way("github", t("account.addGithub"), GITHUB, false, cx));
+        let add = (email.is_some() || github.is_some()).then(|| div().flex().flex_wrap().gap(u(8.0)).children(email).children(github));
+        let devices: Vec<Div> = a.devices.iter().filter(|d| d.current).chain(a.devices.iter().filter(|d| !d.current)).map(|d| self.device(d, cx)).collect();
+        let this = cx.weak_entity();
+        let sync = cx.try_global::<SyncSwitch>().map(|s| s.0.clone()).map(|change| {
+            let switch = common::switch("sync", sync_on(), true, t("account.sync.switchTitle"), move |on, cx| {
+                change(on, cx);
+                let _ = this.update(cx, |_, cx| cx.notify());
+            });
+            row(t("account.sync.title"), small(t("account.sync.hint")), false, switch)
         });
-        div()
-            .child(who)
-            .children(hint)
-            .children(any.then_some(add))
-            .children(self.mail_form())
-            .child(div().flex().flex_col().gap(em(0.45)).mt(em(0.9)).children(devices.into_iter().map(|d| self.device(d, cx))))
-            .children(sync)
-            .children(self.status_line())
-            .child(div().mt(em(1.0)).text_color(c("dim")).text_size(em(0.9)).child(t("account.msgs")))
-            .child(div().flex().justify_end().mt(em(1.0)).child(button("signout", t("account.signOutHere"), Look::Plain).on_click(cx.listener(|_, _, window, cx| sign_out(window, cx)))))
+        body().child(who).children(hint).children(add).children(self.form(cx)).child(div().flex().flex_col().gap(u(4.0)).children(devices)).children(sync)
     }
+
+    /// The box of how you sign in, whoever you are now.
+    fn account(&self, cx: &mut Context<Self>) -> Div {
+        let m = self.mine.read(cx);
+        let a = match (&m.account, &m.account_failed) {
+            (Some(a), _) => a.clone(),
+            (None, Some(code)) => return body().child(div().text_color(c("red")).child(err_text(code))),
+            (None, None) => return body().child(div().text_color(c("txt2")).child(t("account.loading"))),
+        };
+        let f = self.flow.read(cx);
+        let status = (!f.msg.is_empty()).then(|| div().text_color(c(if f.bad { "red" } else { "accent-soft" })).child(f.msg.clone()));
+        let main = if a.signed_in { self.signed_in(&a, cx) } else { self.signed_out(&a, cx) };
+        main.children(status)
+            .child(div().text_color(c("txt3")).text_size(u(12.5)).line_height(relative(1.5)).child(t("account.msgs")))
+            .when(a.signed_in, |d| d.child(div().flex().child(outline("signout", t("account.signOutHere")).on_click(|_, window, cx| sign_out(window, cx)))))
+    }
+
+    /// Deleting has its own place at the very end, apart from what is used every day.
+    fn danger(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let all = self.mine.read(cx).account.as_ref()?.signed_in;
+        let about = format!("{} · {}", t(if all { "account.danger.whatAccount" } else { "account.danger.whatData" }), t("account.danger.chatsStay"));
+        let size = u(11.0);
+        let go = outline_in("red", "delete", t(if all { "account.danger.deleteAccountBtn" } else { "account.danger.deleteDataBtn" })).on_click(|_, window, cx| delete_data(window, cx));
+        Some(
+            div()
+                .mt(u(30.0))
+                .child(ui::shape::spaced(&common::upper(&t("account.danger.title")), 0.16, size).mb(u(8.0)).ml(u(2.0)).text_color(c("red")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(size).line_height(relative(1.2)))
+                .child(div().px(u(16.0)).rounded(u(10.0)).border_1().border_color(ca("red", 0.4)).bg(ca("red", 0.05)).child(row(t(if all { "account.danger.deleteAccount" } else { "account.danger.deleteData" }), small(about), false, go)))
+                .child(note(String::new()).flex().gap(u(5.0)).child(web("privacy")).child("·").child(web("terms"))),
+        )
+    }
+}
+
+fn body() -> Div {
+    div().flex().flex_col().gap(u(12.0)).font_family(sans()).text_size(u(14.0)).text_color(c("txt"))
+}
+
+/// Settings' button: one quiet outline.
+fn outline(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    outline_in("accent", id, label)
+}
+
+fn outline_in(color: &'static str, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label = label.into();
+    let (ink, lit) = if color == "red" { (c("red"), c("red")) } else { (c("accent-pale"), c("hi")) };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(u(32.0))
+        .px(u(14.0))
+        .rounded(u(7.0))
+        .border_1()
+        .border_color(ca(color, 0.5))
+        .bg(ca(color, 0.06))
+        .text_color(ink)
+        .text_size(u(13.0))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .cursor(pointer())
+        .role(Role::Button)
+        .tab_index(0)
+        .hover(move |s| s.border_color(c(color)).bg(ca(color, 0.18)).text_color(lit))
+        .focus_visible(move |s| s.border_color(ink).text_color(lit))
+        .when(!label.is_empty(), |d| d.aria_label(label.clone()).child(label))
+}
+
+/// The Privacy Notice or the Terms of Use, on the web.
+fn web(page: &'static str) -> Stateful<Div> {
+    div()
+        .id(page)
+        .role(Role::Link)
+        .tab_index(0)
+        .cursor(pointer())
+        .text_color(c("accent-soft"))
+        .hover(|s| s.text_color(c("hi")).underline())
+        .focus_visible(|s| s.text_color(c("hi")).underline())
+        .child(t(&format!("account.{page}")))
+        .on_click(move |_, _, cx| cx.open_url(&format!("{}/{page}/", mine::SITE)))
 }
 
 impl Focusable for AccountPane {
@@ -510,145 +560,113 @@ impl Focusable for AccountPane {
 
 impl Render for AccountPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match self.info.clone() {
-            Load::Loading => div().text_color(c("dim")).child(t("account.loading")),
-            Load::Failed(code) => div().text_color(c("red")).child(err_text(&code)),
-            Load::Ready(a) if !a.signed_in => self.signed_out(&a, cx),
-            Load::Ready(a) => self.signed_in_view(&a, cx),
-        };
-        div().track_focus(&self.focus).w_full().child(body)
+        let account = self.account(cx);
+        if self.short {
+            return div().track_focus(&self.focus).w_full().child(account);
+        }
+        let edit = outline("edit", t("settings.profile.edit")).on_click(|_, window, cx| profile::open_with("me", profile::Opts { edit: true, ..Default::default() }, window, cx));
+        div()
+            .track_focus(&self.focus)
+            .w_full()
+            .child(group("settings.g.profile", vec![row(t("settings.profile.name"), small(t("settings.profile.hint")), false, edit)]))
+            .child(group("settings.g.account", vec![div().py(u(14.0)).child(account).into_any_element()]))
+            .children(self.danger(cx))
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The account as a sheet
+// Signing in over the window
 
 struct Sheet {
     pane: Entity<AccountPane>,
-    focus: FocusHandle,
 }
 
-/// The account pane in a sheet over the window (the top bar's sign-in).
+/// How you sign in, in a sheet over the window.
 pub fn open_sheet(window: &mut Window, cx: &mut App) {
-    let pane = cx.new(|cx| AccountPane::new(window, cx));
-    open_sheet_with(pane, window, cx);
-}
-
-/// The same, over a pane that is made already (a picture of one screen).
-pub fn open_sheet_with(pane: Entity<AccountPane>, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| Sheet { pane, focus: cx.focus_handle() });
+    let pane = cx.new(|cx| AccountPane { short: true, ..AccountPane::new(window, cx) });
+    let view = cx.new(|_| Sheet { pane });
     layer::sheet(view, window, cx);
 }
 
 impl Focusable for Sheet {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.pane.focus_handle(cx)
     }
 }
 
 impl Render for Sheet {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        layer::frame(t("settings.pane.account"), 38.0).track_focus(&self.focus).child(self.pane.clone()).child(
-            div().flex().justify_end().child(button("close", t("common.close"), Look::Plain).on_click(|_, window, cx| layer::close_sheet(window, cx))),
-        )
+        layer::frame(t("settings.pane.account"), 41.0)
+            .on_action(|_: &Escape, window, cx| layer::close_sheet(window, cx))
+            .child(self.pane.clone())
+            .child(div().flex().justify_end().child(answer("close", t("common.close"), Look::Plain).on_click(|_, window, cx| layer::close_sheet(window, cx))))
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// The danger zone
-
-pub struct DangerPane {
-    all: Option<bool>,
-}
-
-impl DangerPane {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let task = online::ask(cx, account::get);
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(info) = task.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.all = Some(info.signed_in);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-        DangerPane { all: None }
-    }
-
-    /// For pictures: signed in or a guest, nothing asked.
-    pub fn with_data(signed_in: bool) -> Self {
-        DangerPane { all: Some(signed_in) }
-    }
-}
-
-impl Render for DangerPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(all) = self.all else { return div() };
-        let what = format!("{} · {}", t(if all { "account.danger.whatAccount" } else { "account.danger.whatData" }), t("account.danger.chatsStay"));
-        div()
-            .child(div().pt(em(1.6)).pb(em(0.5)).text_color(c("red")).font_weight(FontWeight::BOLD).child(t("account.danger.title")))
-            .child(
-                div().rounded(em(0.5)).border_1().border_color(ca("red", 0.5)).px(em(1.0)).child(controls::row(
-                    t(if all { "account.danger.deleteAccount" } else { "account.danger.deleteData" }),
-                    what,
-                    button("delete", t(if all { "account.danger.deleteAccountBtn" } else { "account.danger.deleteDataBtn" }), Look::Danger).on_click(cx.listener(|_, _, window, cx| delete_data(window, cx))),
-                )),
-            )
-            .child(
-                div()
-                    .mt(em(0.6))
-                    .flex()
-                    .gap(em(0.5))
-                    .text_color(c("txt3"))
-                    .text_size(em(0.9))
-                    .child(div().id("privacy").cursor_pointer().text_color(c("accent-soft")).child(t("account.privacy")).on_click(|_, _, cx| cx.open_url("https://orbiterm.dev/privacy/")))
-                    .child("·")
-                    .child(div().id("terms").cursor_pointer().text_color(c("accent-soft")).child(t("account.terms")).on_click(|_, _, cx| cx.open_url("https://orbiterm.dev/terms/"))),
-            )
-    }
+/// A button of a question.
+fn answer(id: &'static str, label: String, look: Look) -> Stateful<Div> {
+    common::act(id, label, look).font_family(mono())
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Signing out
 
-/// "Sign out on this computer?", then the sign-out. This computer goes on as a guest.
+struct SignOut {
+    name: String,
+    many: bool,
+    /// Cancel has the keyboard: a stray Enter doesn't sign out.
+    focus: FocusHandle,
+}
+
+/// "Sign out on this computer?", then the sign-out: this computer goes on as a guest.
 pub fn sign_out(window: &mut Window, cx: &mut App) {
-    let task = online::ask(cx, account::get);
-    window.spawn(cx, async move |cx| {
-        let Ok(info) = task.await else {
-            let _ = cx.update(|_, cx| layer::toast_error(err_text("offline"), cx));
-            return;
-        };
-        if !info.signed_in {
-            return;
+    with_account(window, cx, |a, window, cx| {
+        if a.signed_in {
+            let view = cx.new(|cx| SignOut { name: a.name.clone().unwrap_or_default(), many: a.devices.len() > 1, focus: cx.focus_handle() });
+            layer::sheet(view, window, cx);
         }
-        let many = info.devices.len() > 1;
-        let name = info.name.clone().unwrap_or_default();
-        let _ = cx.update(|window, cx| {
-            let text = format!("{} {}", t(if many { "account.signOut.bodyMany" } else { "account.signOut.body" }), tp("account.signOut.guest", &[("name", &name)]));
-            ui::ask::confirm(t("account.signOut.title"), text, t("account.signOut.btn"), window, cx, move |_, cx| do_sign_out(cx));
-        });
-    })
-    .detach();
+    });
+}
+
+impl Focusable for SignOut {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for SignOut {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let text = format!("{} {}", t(if self.many { "account.signOut.bodyMany" } else { "account.signOut.body" }), tp("account.signOut.guest", &[("name", &self.name)]));
+        layer::frame(t("account.signOut.title"), 38.4)
+            .child(div().text_color(c("dim")).line_height(relative(1.5)).child(text))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(u(8.0))
+                    .child(answer("no", t("common.cancel"), Look::Plain).track_focus(&self.focus).on_click(|_, window, cx| layer::close_sheet(window, cx)))
+                    .child(answer("yes", t("account.signOut.btn"), Look::Main).on_click(|_, window, cx| {
+                        layer::close_sheet(window, cx);
+                        do_sign_out(cx);
+                    })),
+            )
+    }
 }
 
 fn do_sign_out(cx: &mut App) {
-    let Some(on) = online::Online::global(cx) else { return layer::toast_error(err_text("offline"), cx) };
-    let cloud = on.read(cx).cloud.clone();
+    let Some(online) = Online::global(cx) else { return layer::toast_error(err_text("offline"), cx) };
+    let cloud = online.read(cx).cloud.clone();
     cx.spawn(async move |cx| {
         let run = cloud.clone();
         let got = cx.background_spawn(async move { run.sign_out() }).await;
         cx.update(|cx| match got {
             Ok(()) => {
                 let s = cloud.state();
-                let name = match (&s.hacker_name, s.tag) {
-                    (Some(n), Some(t)) => format!("{n}{}", tag_text(t)),
-                    _ => t("account.guest"),
-                };
+                let name = s.hacker_name.as_ref().map_or_else(|| t("account.guest"), |n| format!("{n}{}", xp::tag_text(s.tag)));
+                mine(cx).update(cx, |m, cx| m.renew(cx));
                 layer::toast(tp("account.toast.signedOut", &[("name", &name)]), cx);
             }
-            Err(e) => layer::toast_error(err_text(e.code.as_str()), cx),
+            Err(e) => layer::toast_error(err_text(&e.code), cx),
         });
     })
     .detach();
@@ -657,12 +675,10 @@ fn do_sign_out(cx: &mut App) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Deleting the account (or a guest's data)
 
-struct LeaveSheet {
-    all: bool,
-    devices: usize,
-    github: Option<String>,
-    email: Option<String>,
+struct Leave {
+    a: AccountInfo,
     days: i64,
+    /// (id, words); the server's when they come before one was picked.
     reasons: Vec<(String, String)>,
     picked: Option<String>,
     words: Entity<TextareaState>,
@@ -670,294 +686,326 @@ struct LeaveSheet {
     focus: FocusHandle,
 }
 
-/// "Delete your account?" with what happens, an optional reason, and the delete button.
+/// "Delete your account?": what happens, why you leave (optional), and the button that does it.
 pub fn delete_data(window: &mut Window, cx: &mut App) {
-    let task = online::ask(cx, account::get);
-    let reasons = online::ask(cx, account::leave_reasons);
-    window.spawn(cx, async move |cx| {
-        let info = task.await.unwrap_or_default();
-        let _ = cx.update(|window, cx| {
-            let sheet = cx.new(|cx| LeaveSheet::new(&info, window, cx));
-            layer::sheet(sheet.clone(), window, cx);
-            let weak = sheet.downgrade();
-            cx.spawn(async move |cx| {
-                if let Ok(v) = reasons.await {
-                    let _ = weak.update(cx, |s, cx| s.take_reasons(&v, cx));
-                }
-            })
-            .detach();
-        });
-    })
-    .detach();
+    with_account(window, cx, |a, window, cx| {
+        let view = cx.new(|cx| Leave::new(a, window, cx));
+        layer::sheet(view, window, cx);
+    });
 }
 
-/// The sheet for an account that is already known (pictures, tests of one screen).
-pub fn leave_sheet_with(info: &AccountInfo, window: &mut Window, cx: &mut App) {
-    let sheet = cx.new(|cx| LeaveSheet::new(info, window, cx));
-    layer::sheet(sheet, window, cx);
-}
-
-impl LeaveSheet {
-    fn new(info: &AccountInfo, window: &mut Window, cx: &mut Context<Self>) -> Self {
+impl Leave {
+    fn new(a: AccountInfo, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let words = cx.new(|cx| TextareaState::new(window, cx));
-        let defaults = ["not_using", "broken", "missing", "privacy", "other_account"].map(|id| (id.to_owned(), t(&format!("account.reason.{id}"))));
-        LeaveSheet {
-            all: info.signed_in,
-            devices: info.devices.len(),
-            github: info.github.clone(),
-            email: info.email.clone(),
-            days: 30,
-            reasons: defaults.into(),
-            picked: None,
-            words,
-            busy: false,
-            focus: cx.focus_handle(),
-        }
+        let task = online::ask(cx, account::leave_reasons);
+        cx.spawn(async move |this, cx| {
+            if let Ok(v) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.days = Some(int(&v, "days")).filter(|d| *d > 0).unwrap_or(this.days);
+                    let theirs: Vec<(String, String)> = common::list(&v, "reasons").iter().map(|r| (s(r, "id"), s(r, "label"))).filter(|(id, _)| !id.is_empty()).collect();
+                    if this.picked.is_none() && !theirs.is_empty() {
+                        this.reasons = theirs;
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        let reasons = ["not_using", "broken", "missing", "privacy", "other_account"].map(|id| (id.to_owned(), t(&format!("account.reason.{id}")))).into();
+        Leave { a, days: 30, reasons, picked: None, words, busy: false, focus: cx.focus_handle() }
     }
 
-    fn take_reasons(&mut self, v: &Value, cx: &mut Context<Self>) {
-        if let Some(d) = v.get("days").and_then(Value::as_i64).filter(|d| *d > 0) {
-            self.days = d;
-        }
-        if self.picked.is_none() {
-            let got: Vec<(String, String)> = crate::common::list(v, "reasons").iter().map(|r| (crate::common::s(r, "id"), crate::common::s(r, "label"))).filter(|(i, _)| !i.is_empty()).collect();
-            if !got.is_empty() {
-                self.reasons = got;
-            }
+    fn pick(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // The question is optional: a second click takes the answer back.
+        self.picked = (self.picked.as_deref() != Some(id)).then(|| id.to_owned());
+        if self.picked.as_deref() == Some("other") {
+            self.words.update(cx, |w, cx| w.focus(window, cx));
         }
         cx.notify();
     }
 
-    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let Some(on) = online::Online::global(cx) else { return layer::toast_error(err_text("offline"), cx) };
+    fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(online) = Online::global(cx).filter(|_| !self.busy) else { return };
         self.busy = true;
         cx.notify();
         let reason = self.picked.clone().unwrap_or_default();
         let text = if reason == "other" { self.words.read(cx).value().trim().chars().take(1000).collect() } else { String::new() };
-        let (all, days) = (self.all, self.days);
-        let cloud = on.read(cx).cloud.clone();
+        let (all, days) = (self.a.signed_in, self.days);
+        let cloud = online.read(cx).cloud.clone();
         cx.spawn_in(window, async move |this, cx| {
             let got = cx.background_spawn(async move { cloud.delete_account(&reason, &text) }).await;
+            let gone = got.is_ok();
+            let _ = cx.update(|_, cx| match got {
+                Ok(()) => {
+                    mine(cx).update(cx, |m, cx| m.forget(cx));
+                    layer::toast(if all { tp("account.toast.accountDeleted", &[("days", &days.to_string())]) } else { t("account.toast.dataDeleted") }, cx);
+                }
+                Err(e) => layer::toast_error(err_text(&e.code), cx),
+            });
+            // Not when it was closed meanwhile.
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                match got {
-                    Ok(()) => {
-                        layer::close_sheet(window, cx);
-                        layer::toast(if all { tp("account.toast.accountDeleted", &[("days", &days.to_string())]) } else { t("account.toast.dataDeleted") }, cx);
-                    }
-                    Err(e) => {
-                        let text = if e.code.as_str() == "last_admin" { t("account.err.last_admin") } else { err_text(e.code.as_str()) };
-                        layer::toast_error(text, cx);
-                        cx.notify();
-                    }
+                cx.notify();
+                if gone {
+                    layer::close_sheet(window, cx);
                 }
             });
         })
         .detach();
     }
 
-    fn fact(head: String, body: String) -> Div {
-        div().child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(head)).child(div().text_color(c("txt2")).child(body))
+    fn fact(head: String, text: String, end: bool) -> Div {
+        let (edge, words) = if end { ("red", "red-soft") } else { ("accent", "accent-soft") };
+        div()
+            .py(u(8.0))
+            .pl(u(13.0))
+            .pr(u(12.0))
+            .border_l_3()
+            .border_color(ca(edge, if end { 1.0 } else { 0.75 }))
+            .rounded_r(u(6.0))
+            .bg(ca(edge, 0.085))
+            .child(div().text_color(c(words)).font_weight(FontWeight::BOLD).child(head))
+            .child(div().text_color(c("txt")).child(text))
+    }
+
+    fn reason(&self, i: usize, id: String, label: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = self.picked.as_deref() == Some(id.as_str());
+        let dot = div().size(u(16.0)).flex_none().flex().items_center().justify_center().rounded_full().border(px(1.5)).border_color(if on { c("accent") } else { ca("accent", 0.6) }).when(on, |d| d.child(div().size(u(7.0)).rounded_full().bg(c("accent"))));
+        div()
+            .id(("reason", i))
+            .flex()
+            .items_center()
+            .gap(u(10.0))
+            .min_h(u(32.0))
+            .px(u(8.0))
+            .py(u(4.0))
+            .rounded(u(6.0))
+            .border_1()
+            .cursor(pointer())
+            .role(Role::RadioButton)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .aria_label(label.clone())
+            .tab_index(0)
+            .map(|d| if on { d.border_color(ca("accent", 0.75)).bg(ca("accent", 0.14)).text_color(c("hi")) } else { d.border_color(transparent_black()).hover(|s| s.bg(ca("accent", 0.09))) })
+            .focus_visible(|s| s.border_color(c("accent-soft")))
+            .child(dot)
+            .child(div().flex_1().min_w_0().child(label))
+            .on_click(cx.listener(move |this, _, window, cx| this.pick(&id, window, cx)))
     }
 }
 
-impl Focusable for LeaveSheet {
+impl Focusable for Leave {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl Render for LeaveSheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let days = self.days.to_string();
-        let n = self.devices;
-        let back = [self.github.as_ref().map(|g| tp("account.leave.viaGithub", &[("name", g)])), self.email.as_ref().map(|e| tp("account.leave.viaEmail", &[("email", e)]))].into_iter().flatten().collect::<Vec<_>>().join(&t("account.leave.or"));
-        let facts = if self.all {
-            let r#where = tp(if n > 2 { "account.leave.where.many" } else if n == 2 { "account.leave.where.two" } else { "account.leave.where.one" }, &[("n", &n.to_string())]);
+impl Render for Leave {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (a, all, days) = (&self.a, self.a.signed_in, self.days.to_string());
+        let n = a.devices.len();
+        let back = [a.github.as_ref().map(|g| tp("account.leave.viaGithub", &[("name", g)])), a.email.as_ref().map(|e| tp("account.leave.viaEmail", &[("email", e)]))].into_iter().flatten().collect::<Vec<_>>().join(&t("account.leave.or"));
+        let after = |text: &str| Self::fact(tp("account.leave.afterHead", &[("days", &days)]), t(text), true);
+        let facts = if all {
+            let place = tp(if n > 2 { "account.leave.where.many" } else if n == 2 { "account.leave.where.two" } else { "account.leave.where.one" }, &[("n", &n.to_string())]);
             vec![
-                Self::fact(t("account.leave.now"), tp("account.leave.nowAll", &[("where", &r#where)])),
-                Self::fact(t("account.leave.changed"), tp("account.leave.changedBody", &[("back", &back), ("days", &days)])),
-                Self::fact(tp("account.leave.afterHead", &[("days", &days)]), t("account.leave.afterAll")),
+                Self::fact(t("account.leave.now"), tp("account.leave.nowAll", &[("where", &place)]), false),
+                Self::fact(t("account.leave.changed"), tp("account.leave.changedBody", &[("back", &back), ("days", &days)]), false),
+                after("account.leave.afterAll"),
             ]
         } else {
-            vec![Self::fact(t("account.leave.now"), t("account.leave.nowGuest")), Self::fact(tp("account.leave.afterHead", &[("days", &days)]), t("account.leave.afterGuest"))]
+            vec![Self::fact(t("account.leave.now"), t("account.leave.nowGuest"), false), after("account.leave.afterGuest")]
         };
-        let mut options: Vec<(String, String)> = self.reasons.clone();
-        options.push(("other".into(), t("account.reason.other")));
-        let rows = options.into_iter().enumerate().map(|(i, (id, label))| {
-            let on = self.picked.as_deref() == Some(id.as_str());
+        let options = self.reasons.clone().into_iter().chain([("other".to_owned(), t("account.reason.other"))]).enumerate().map(|(i, (id, label))| self.reason(i, id, label, cx)).collect::<Vec<_>>();
+        let words = (self.picked.as_deref() == Some("other")).then(|| {
             div()
-                .id(("reason", i))
                 .flex()
-                .items_center()
-                .gap(em(0.6))
-                .py(em(0.2))
-                .cursor_pointer()
-                .aria_label(label.clone())
-                .child(div().size(em(1.0)).flex_none().rounded_full().border_1().border_color(if on { c("accent") } else { ca("accent", 0.5) }).flex().items_center().justify_center().child(div().when(on, |d| d.size(em(0.5)).rounded_full().bg(c("accent")))))
-                .child(div().text_color(if on { c("hi") } else { c("txt2") }).child(label))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    // A second click on the picked reason takes it back.
-                    this.picked = if this.picked.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
-                    cx.notify();
-                }))
+                .flex_col()
+                .gap(u(5.0))
+                .mt(u(4.0))
+                .ml(u(34.0))
+                .child(div().text_color(c("txt2")).text_size(u(12.9)).child(t("account.leave.words")))
+                .child(div().h(u(76.0)).px(u(10.0)).py(u(8.0)).rounded(u(6.0)).border_1().border_color(ca("accent", 0.45)).bg(black().opacity(0.35)).text_color(c("hi")).child(Textarea::new(&self.words)))
         });
-        let other = self.picked.as_deref() == Some("other");
-        let mut go = button("go", t(if self.all { "account.leave.btnAccount" } else { "account.leave.btnData" }), Look::Danger);
-        go = if self.busy { controls::off(go) } else { go.on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))) };
-        layer::frame(t(if self.all { "account.leave.titleAccount" } else { "account.leave.titleData" }), 40.0)
-            .track_focus(&self.focus)
-            .child(div().flex().flex_col().gap(em(0.6)).children(facts))
+        let why = div()
+            .px(u(10.0))
+            .pt(u(10.0))
+            .pb(u(8.0))
+            .rounded(u(8.0))
+            .border_1()
+            .border_color(ca("accent", 0.25))
+            .bg(black().opacity(0.22))
             .child(
                 div()
-                    .mt(em(0.4))
-                    .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(format!("{} ({})", t("account.leave.why"), t("account.leave.optional"))))
-                    .children(rows)
-                    .when(other, |d| {
-                        d.child(div().mt(em(0.5)).child(div().text_color(c("txt3")).text_size(em(0.9)).child(t("account.leave.words"))).child(
-                            div().h(em(6.0)).p(em(0.5)).border_1().border_color(hair()).rounded(em(0.35)).bg(black().opacity(0.22)).child(Textarea::new(&self.words)),
-                        ))
-                    })
-                    .child(div().mt(em(0.4)).text_color(c("dim")).text_size(em(0.88)).child(t(if self.all { "account.leave.noteAccount" } else { "account.leave.noteData" }))),
+                    .flex()
+                    .items_center()
+                    .gap(u(8.0))
+                    .px(u(6.0))
+                    .pb(u(6.0))
+                    .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(t("account.leave.why")))
+                    .child(div().px(u(8.0)).py(u(1.0)).rounded_full().bg(ca("accent", 0.15)).text_color(c("accent-soft")).text_size(u(11.5)).font_weight(FontWeight::SEMIBOLD).child(t("account.leave.optional"))),
             )
-            .child(div().text_color(c("txt3")).text_size(em(0.92)).child(t("account.leave.keep")))
-            .child(div().flex().justify_end().gap(em(0.6)).child(button("no", t("common.cancel"), Look::Plain).on_click(|_, window, cx| layer::close_sheet(window, cx))).child(go))
+            .child(div().id("reasons").role(Role::RadioGroup).aria_label(t("account.leave.why")).children(options))
+            .children(words)
+            .child(div().mt(u(8.0)).mx(u(8.0)).text_color(c("txt3")).text_size(u(12.6)).child(t(if all { "account.leave.noteAccount" } else { "account.leave.noteData" })));
+        let mut go = common::act("go", t(if all { "account.leave.btnAccount" } else { "account.leave.btnData" }), Look::Danger);
+        go = if self.busy { controls::off(go) } else { go.on_click(cx.listener(|this, _, window, cx| this.go(window, cx))) };
+        let buttons = div().flex().justify_end().gap(u(8.0)).child(common::act("no", t("common.cancel"), Look::Plain).track_focus(&self.focus).on_click(|_, window, cx| layer::close_sheet(window, cx))).child(go);
+        div()
+            .id("leave")
+            .w(u(500.0))
+            .max_h(window.viewport_size().height - px(48.0))
+            .overflow_y_scroll()
+            .px(u(18.0))
+            .pt(u(16.0))
+            .pb(u(14.0))
+            .rounded(u(8.0))
+            .border_1()
+            .border_color(ca("red", 0.6))
+            .bg(c("panel"))
+            .shadow_lg()
+            .font_family(sans())
+            .text_size(u(14.0))
+            .line_height(relative(1.5))
+            .on_action(|_: &Escape, window, cx| layer::close_sheet(window, cx))
+            .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(18.2)).line_height(relative(1.3)).child(t(if all { "account.leave.titleAccount" } else { "account.leave.titleData" })))
+            .child(div().flex().flex_col().gap(u(8.0)).mt(u(12.0)).mb(u(16.0)).children(facts))
+            .child(why)
+            .child(div().mt(u(12.0)).mb(u(14.0)).text_color(c("txt3")).child(t("account.leave.keep")))
+            .child(buttons)
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Merging: which name stays
 
-struct MergeSheet {
+struct Merge {
     p: Pending,
+    /// This computer's name stays; None until one is picked.
     keep: Option<bool>,
     busy: bool,
-    pane: Option<WeakEntity<AccountPane>>,
     focus: FocusHandle,
 }
 
-/// The question a sign-in that met another account asks: which name and settings stay. `pane` is told the answer.
-pub fn merge_sheet(p: Pending, pane: Option<WeakEntity<AccountPane>>, window: &mut Window, cx: &mut App) {
-    if p.mine.is_null() || p.theirs.is_null() {
-        return;
-    }
-    let back = crate::common::b(&p.theirs, "deleted");
-    let sheet = cx.new(|cx| MergeSheet { keep: back.then_some(false), p, busy: false, pane, focus: cx.focus_handle() });
-    layer::sheet(sheet, window, cx);
+/// The question a sign-in that met another account asks: whose name and settings stay.
+fn merge_sheet(p: Pending, window: &mut Window, cx: &mut App) {
+    let keep = b(&p.theirs, "deleted").then_some(false);
+    let view = cx.new(|cx| Merge { keep, p, busy: false, focus: cx.focus_handle() });
+    // Bare: Esc and a click beside it decide nothing. Only signing in again would bring the question back.
+    layer::sheet_bare(view, window, cx);
 }
 
-impl MergeSheet {
-    fn back(&self) -> bool {
-        crate::common::b(&self.p.theirs, "deleted")
-    }
-
-    fn side(&self, who: &Value, mine: bool, label: String, cx: &mut Context<Self>) -> Stateful<Div> {
+impl Merge {
+    fn side(&self, mine: bool, label: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        let who = if mine { &self.p.mine } else { &self.p.theirs };
         let on = self.keep == Some(mine);
-        let tag = crate::common::int(who, "tag");
+        let count = |key: &str, field: &str| tp(key, &[("count", &int(who, field).to_string())]);
+        let hours = tp("account.merge.hours", &[("hours", &orbiterm_base::i18n::grouped(common::n(who, "hours").round() as i64))]);
+        let size = u(10.0);
         div()
             .id(if mine { "keep-mine" } else { "keep-theirs" })
+            .flex()
+            .flex_col()
+            .gap(u(3.0))
             .flex_1()
             .min_w_0()
-            .p(em(0.9))
-            .rounded(em(0.5))
+            .px(u(14.0))
+            .py(u(12.0))
+            .rounded(u(8.0))
             .border_1()
-            .border_color(if on { c("accent") } else { line() })
-            .bg(if on { ca("accent", 0.12) } else { black().opacity(0.18) })
-            .cursor_pointer()
-            .aria_label(format!("{label}: {}", crate::common::s(who, "name")))
-            .child(div().text_color(c("dim")).text_size(em(0.85)).child(label))
-            .child(div().flex().items_baseline().gap(em(0.3)).child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(em(1.15)).child(crate::common::s(who, "name"))).child(div().text_color(c("dim")).child(tag_text(tag))))
-            .child(div().text_color(c("txt2")).child(format!("{} · {}", tp("account.merge.level", &[("level", &crate::common::int(who, "level").to_string())]), crate::common::s(who, "rank"))))
-            .child(div().text_color(c("txt3")).text_size(em(0.88)).child(format!(
-                "{} · {} · {}",
-                tp("account.merge.hours", &[("hours", &orbiterm_base::i18n::grouped(crate::common::n(who, "hours").round() as i64))]),
-                tp("account.merge.friends", &[("count", &crate::common::int(who, "friends").to_string())]),
-                tp("account.merge.computers", &[("count", &crate::common::int(who, "devices").to_string())]),
-            )))
+            .cursor(pointer())
+            .role(Role::RadioButton)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .aria_label(format!("{label}: {}", s(who, "name")))
+            .tab_index(0)
+            .map(|d| if on { d.border_color(c("accent")).bg(ca("accent", 0.14)) } else { d.border_color(ca("accent", 0.25)).bg(black().opacity(0.25)).hover(|s| s.border_color(ca("accent", 0.6))) })
+            .focus_visible(|s| s.border_color(c("accent-pale")))
+            .child(ui::shape::spaced(&common::upper(&label), 0.08, size).text_color(c("dim")).text_size(size))
+            .child(div().flex().items_baseline().min_w_0().text_size(u(14.4)).child(one_line(s(who, "name")).text_color(c("hi")).font_weight(FontWeight::BOLD)).child(div().flex_none().text_color(c("accent-soft")).child(common::tag(int(who, "tag")))))
+            .child(div().text_color(c("accent-soft")).child(format!("{} · {}", tp("account.merge.level", &[("level", &int(who, "level").to_string())]), s(who, "rank"))))
+            .child(div().text_color(c("dim")).child(format!("{hours} · {} · {}", count("account.merge.friends", "friends"), count("account.merge.computers", "devices"))))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.keep = Some(mine);
                 cx.notify();
             }))
     }
 
-    fn merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(keep_mine) = self.keep else { return };
-        self.busy = true;
+    /// "merge" with what is picked, or "not now", which drops the question.
+    fn answer(&mut self, merge: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let keep = self.keep;
+        if self.busy || merge && keep.is_none() {
+            return;
+        }
+        self.busy = merge;
         cx.notify();
-        let (id, back) = (self.p.id.clone(), self.back());
-        let task = online::ask(cx, move |c| account::merge(c, &id, keep_mine));
-        cx.spawn_in(window, async move |this, cx| {
-            let got = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                layer::close_sheet(window, cx);
-                match got {
-                    Ok(info) => {
-                        let name = format!("{}{}", info.name.clone().unwrap_or_default(), tag_text(info.tag.unwrap_or(0)));
-                        layer::toast(tp(if back { "account.toast.back" } else { "account.toast.merged" }, &[("name", &name)]), cx);
-                        if let Some(p) = this.pane.as_ref().and_then(WeakEntity::upgrade) {
-                            p.update(cx, |p, cx| p.took(info, window, cx));
-                        }
+        let (id, back) = (self.p.id.clone(), b(&self.p.theirs, "deleted"));
+        let task = online::ask(cx, move |c| if merge { account::merge(c, &id, keep == Some(true)) } else { account::merge_cancel(c, &id) });
+        if !merge {
+            layer::close_sheet(window, cx);
+        }
+        window
+            .spawn(cx, async move |cx| {
+                let got = task.await;
+                let _ = cx.update(|window, cx| {
+                    if merge {
+                        layer::close_sheet(window, cx);
                     }
-                    Err(e) => layer::toast(err_text(e.code.as_str()), cx),
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn not_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.p.id.clone();
-        let task = online::ask(cx, move |c| account::merge_cancel(c, &id));
-        let pane = self.pane.clone();
-        layer::close_sheet(window, cx);
-        cx.spawn_in(window, async move |_, cx| {
-            if let (Ok(info), Some(p)) = (task.await, pane.and_then(|p| p.upgrade())) {
-                let _ = cx.update(|window, cx| p.update(cx, |p, cx| p.took(info, window, cx)));
-            }
-        })
-        .detach();
+                    match got {
+                        Ok(info) => {
+                            let name = handle(&info);
+                            mine(cx).update(cx, |m, cx| m.set_account(info, cx));
+                            if merge {
+                                layer::toast(tp(if back { "account.toast.back" } else { "account.toast.merged" }, &[("name", &name)]), cx);
+                                refresh_cloud(cx);
+                                if let Some(m) = Messages::global(cx) {
+                                    m.update(cx, |m, cx| m.load(cx));
+                                }
+                            }
+                        }
+                        Err(e) if merge => layer::toast_error(err_text(&e.code), cx),
+                        Err(_) => {}
+                    }
+                });
+            })
+            .detach();
     }
 }
 
-impl Focusable for MergeSheet {
+impl Focusable for Merge {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl Render for MergeSheet {
+impl Render for Merge {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let back = self.back();
+        let back = b(&self.p.theirs, "deleted");
         let via = if self.p.kind == "github" { "github" } else { "email" };
-        let until = crate::common::opt(&self.p.theirs, "keptUntil").map(|s| crate::common::date_of(&s)).unwrap_or_default();
-        let (mine, theirs) = (self.p.mine.clone(), self.p.theirs.clone());
-        let (title, body, fine, go_label) = if back {
+        let until = opt(&self.p.theirs, "keptUntil").map(|at| common::long_date(&at, false)).filter(|d| !d.is_empty());
+        let here = self.side(true, t("account.dev.this"), cx);
+        let (title, text, sides, facts, go) = if back {
             (
-                t("account.merge.back.title"),
-                if until.is_empty() { t(&format!("account.merge.back.body.{via}")) } else { tp(&format!("account.merge.back.body.{via}.until"), &[("until", &until)]) },
-                vec![t("account.merge.back.f1"), t("account.merge.f.hours"), t("account.merge.f.freed")],
-                t("account.merge.back.btn"),
+                "account.merge.back.title",
+                match &until {
+                    Some(until) => tp(&format!("account.merge.back.body.{via}.until"), &[("until", until)]),
+                    None => t(&format!("account.merge.back.body.{via}")),
+                },
+                [self.side(false, t("account.merge.deleted"), cx), here],
+                ["account.merge.back.f1", "account.merge.f.hours", "account.merge.f.freed"],
+                "account.merge.back.btn",
             )
         } else {
-            (t("account.merge.join.title"), t(&format!("account.merge.join.body.{via}")), vec![t("account.merge.f.hours"), t("account.merge.join.f1"), t("account.merge.f.freed")], t("account.merge.btn"))
+            ("account.merge.join.title", t(&format!("account.merge.join.body.{via}")), [here, self.side(false, t("account.merge.other"), cx)], ["account.merge.f.hours", "account.merge.join.f1", "account.merge.f.freed"], "account.merge.btn")
         };
-        let sides = if back {
-            div().flex().gap(em(0.8)).child(self.side(&theirs, false, t("account.merge.deleted"), cx)).child(self.side(&mine, true, t("account.dev.this"), cx))
-        } else {
-            div().flex().gap(em(0.8)).child(self.side(&mine, true, t("account.dev.this"), cx)).child(self.side(&theirs, false, t("account.merge.other"), cx))
-        };
-        let mut go = button("merge", if self.busy { t("account.merge.merging") } else { go_label }, Look::Main);
-        go = if self.keep.is_none() || self.busy { controls::off(go) } else { go.on_click(cx.listener(|this, _, window, cx| this.merge(window, cx))) };
-        // Esc does nothing here: "not now" drops the merge, a stray key must not decide.
-        layer::frame(title, 40.0)
+        let go = answer("merge", t(if self.busy { "account.merge.merging" } else { go }), Look::Main);
+        let go = if self.keep.is_none() || self.busy { controls::off(go) } else { go.on_click(cx.listener(|this, _, window, cx| this.answer(true, window, cx))) };
+        let frame = layer::frame(t(title), 38.4)
             .track_focus(&self.focus)
-            .child(div().text_color(c("txt2")).child(body))
-            .child(sides)
-            .child(div().flex().flex_col().gap(em(0.2)).text_color(c("txt3")).text_size(em(0.92)).children(fine.into_iter().map(|f| div().child(format!("· {f}")))))
-            .child(div().flex().justify_end().gap(em(0.6)).child(button("notnow", t("account.notNow"), Look::Plain).on_click(cx.listener(|this, _, window, cx| this.not_now(window, cx)))).child(go))
+            .child(div().text_color(c("dim")).line_height(relative(1.5)).child(text))
+            .child(div().id("sides").role(Role::RadioGroup).aria_label(t(title)).flex().gap(u(10.0)).children(sides))
+            .child(div().flex().flex_col().text_color(c("txt2")).line_height(relative(1.6)).children(facts.map(|f| div().flex().gap(u(8.0)).child("•").child(div().flex_1().min_w_0().child(t(f))))))
+            .child(div().flex().justify_end().gap(u(8.0)).child(answer("notnow", t("account.notNow"), Look::Plain).on_click(cx.listener(|this, _, window, cx| this.answer(false, window, cx)))).child(go));
+        div().size_full().flex().items_center().justify_center().bg(black().opacity(0.62)).child(frame)
     }
 }
 
@@ -966,110 +1014,123 @@ impl Render for MergeSheet {
 
 static TERMS_SHOWN: AtomicBool = AtomicBool::new(false);
 
-/// Once per launch: an account with a name that hasn't agreed to the current Terms is asked ("not now" asks again at the next
-/// launch). Call it after the account is loaded; the pane does it itself.
+/// Once per launch: an account with a name that hasn't agreed to the Terms of now is asked ("not now" asks again at the next
+/// launch and takes nothing away). Call it when the account is known and nothing else is asked.
 pub fn ask_terms_once(info: &AccountInfo, window: &mut Window, cx: &mut App) {
-    if info.name.as_deref().is_none_or(str::is_empty) || info.terms.current == 0 || info.terms.accepted >= info.terms.current {
+    if info.name.as_deref().is_none_or(str::is_empty) || info.terms.accepted >= info.terms.current || TERMS_SHOWN.swap(true, Ordering::Relaxed) {
         return;
     }
-    if TERMS_SHOWN.swap(true, Ordering::Relaxed) {
-        return;
-    }
-    terms_sheet(info.terms.current, window, cx);
-}
-
-/// The question itself, whatever was asked before (pictures).
-pub fn terms_sheet(version: i64, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| TermsSheet { version, busy: false, focus: cx.focus_handle() });
+    let version = info.terms.current;
+    let view = cx.new(|cx| Terms { version, busy: false, focus: cx.focus_handle() });
     layer::sheet(view, window, cx);
 }
 
-struct TermsSheet {
+struct Terms {
+    /// The one the server says is of now.
     version: i64,
     busy: bool,
+    /// "Not now" has the keyboard: the question comes by itself, and a stray Enter mustn't agree.
     focus: FocusHandle,
 }
 
-impl Focusable for TermsSheet {
+impl Terms {
+    fn agree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = true;
+        cx.notify();
+        let version = self.version;
+        let task = online::ask(cx, move |c| account::accept_terms(c, version));
+        cx.spawn_in(window, async move |this, cx| {
+            let got = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match got {
+                Ok(info) => {
+                    mine(cx).update(cx, |m, cx| m.set_account(info, cx));
+                    layer::close_sheet(window, cx);
+                }
+                Err(e) => {
+                    this.busy = false;
+                    cx.notify();
+                    layer::toast_error(err_text(&e.code), cx);
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+impl Focusable for Terms {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl Render for TermsSheet {
+impl Render for Terms {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let version = self.version;
-        let mut agree = button("agree", t("account.terms.agree"), Look::Main);
-        agree = if self.busy {
-            controls::off(agree)
-        } else {
-            agree.on_click(cx.listener(move |this, _, window, cx| {
-                this.busy = true;
-                cx.notify();
-                let task = online::ask(cx, move |c| account::accept_terms(c, version));
-                cx.spawn_in(window, async move |this, cx| {
-                    let got = task.await;
-                    let _ = this.update_in(cx, |this, window, cx| match got {
-                        Ok(_) => layer::close_sheet(window, cx),
-                        Err(e) => {
-                            this.busy = false;
-                            layer::toast_error(err_text(e.code.as_str()), cx);
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            }))
-        };
-        layer::frame(t("account.terms.title"), 38.0)
-            .track_focus(&self.focus)
-            .child(div().text_color(c("txt2")).child(format!("{} {}", t("account.terms.p1"), t("account.terms.p2"))))
+        let agree = answer("agree", t("account.terms.agree"), Look::Main);
+        let agree = if self.busy { controls::off(agree) } else { agree.on_click(cx.listener(|this, _, window, cx| this.agree(window, cx))) };
+        let delete = div()
+            .id("delete")
+            .role(Role::Button)
+            .tab_index(0)
+            .cursor(pointer())
+            .text_color(c("txt3"))
+            .text_size(u(11.3))
+            .underline()
+            .hover(|s| s.text_color(c("red")))
+            .focus_visible(|s| s.text_color(c("red")))
+            .child(t("account.terms.delete"))
+            .on_click(|_, window, cx| {
+                layer::close_sheet(window, cx);
+                delete_data(window, cx);
+            });
+        layer::frame(t("account.terms.title"), 38.4)
+            .child(div().text_color(c("dim")).line_height(relative(1.5)).child(format!("{} {}", t("account.terms.p1"), t("account.terms.p2"))))
+            .child(div().flex().gap(u(6.0)).text_color(c("txt3")).text_size(u(11.5)).child(web("privacy")).child("·").child(web("terms")))
             .child(
                 div()
                     .flex()
-                    .gap(em(0.5))
-                    .text_color(c("accent-soft"))
-                    .child(div().id("privacy").cursor_pointer().child(t("account.privacy")).on_click(|_, _, cx| cx.open_url("https://orbiterm.dev/privacy/")))
-                    .child(div().text_color(c("dim")).child("·"))
-                    .child(div().id("terms").cursor_pointer().child(t("account.terms")).on_click(|_, _, cx| cx.open_url("https://orbiterm.dev/terms/"))),
-            )
-            .child(
-                div()
-                    .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(em(0.6))
-                    .child(div().id("delete").cursor_pointer().text_color(c("red")).text_size(em(0.92)).child(t("account.terms.delete")).on_click(|_, window, cx| {
-                        layer::close_sheet(window, cx);
-                        delete_data(window, cx);
-                    }))
-                    .child(div().flex_1())
-                    // "Not now" is what Esc does too, and what has the focus: a stray Enter mustn't agree.
-                    .child(button("later", t("account.notNow"), Look::Plain).on_click(|_, window, cx| layer::close_sheet(window, cx)))
-                    .child(agree),
+                    .gap(u(8.0))
+                    .child(delete)
+                    .child(div().flex().ml_auto().gap(u(8.0)).child(answer("later", t("account.notNow"), Look::Plain).track_focus(&self.focus).on_click(|_, window, cx| layer::close_sheet(window, cx))).child(agree)),
             )
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The account menu, under the identity card
+// The menu under you in the top bar
 
-/// What the menu asks of the app (Settings and the sync are the app's).
+/// What was picked and is the app's: Settings, the sync and your status.
 pub enum MenuEvent {
     Settings,
-    /// Settings sync switched to this.
+    /// Settings sync on or off.
     Sync(bool),
-    /// "Sign in with GitHub": the pane's flow, or the app's.
+    /// Not sent any more: the menu signs in with GitHub itself.
     Github,
-    /// "Sign in with e-mail…": opens Settings on the e-mail form.
+    /// Settings > Account, where the e-mail form is open.
     Email,
+    /// online, idle, dnd or invisible.
     Status(String),
 }
 
 pub struct MenuOptions {
-    /// Your status ("online", "idle", "dnd", "invisible"), when the app knows it; None leaves the row out.
+    /// Your status; None leaves the row out.
     pub status: Option<String>,
     /// Settings sync on or off; None leaves the row out.
     pub sync: Option<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    Me,
+    Copy,
+    Status,
+    Profile,
+    Settings,
+    Sync,
+    SignOut,
+    Github,
+    Email,
 }
 
 pub struct AccountMenu {
@@ -1077,42 +1138,215 @@ pub struct AccountMenu {
     opts: MenuOptions,
     at: Point<Pixels>,
     focus: FocusHandle,
-    status_open: bool,
+    /// Where the keyboard was.
+    before: Option<FocusHandle>,
+    picked: Option<Pick>,
+    /// The statuses are open beside their row; the one under the pointer or the keys.
+    sub: Option<Option<usize>>,
+    sub_at: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl EventEmitter<DismissEvent> for AccountMenu {}
 impl EventEmitter<MenuEvent> for AccountMenu {}
 
-/// Opens the menu at `at` (under the card). The caller keeps it and drops it on `DismissEvent`; the account is read from the
-/// server by the caller (`account::get`) or given.
+/// The open menu, for the chip it hangs under.
+#[derive(Default)]
+struct OpenMenu {
+    menu: Option<WeakEntity<AccountMenu>>,
+    /// When a click beside it closed it.
+    shut: Option<Instant>,
+}
+impl Global for OpenMenu {}
+
+pub(crate) fn menu_open(cx: &App) -> bool {
+    cx.try_global::<OpenMenu>().is_some_and(|o| o.menu.as_ref().is_some_and(|m| m.upgrade().is_some()))
+}
+
+/// The press that is on its way closed the menu.
+pub(crate) fn menu_just_shut(cx: &App) -> bool {
+    cx.try_global::<OpenMenu>().and_then(|o| o.shut).is_some_and(|at| at.elapsed() < Duration::from_millis(60))
+}
+
+/// Draws a view again when the menu opens or closes.
+pub(crate) fn on_menu<T: 'static>(cx: &mut Context<T>) -> Subscription {
+    cx.observe_global::<OpenMenu>(|_, cx| cx.notify())
+}
+
+/// Opens the menu at `at`. The caller keeps it, draws it, and drops it on `DismissEvent`.
 pub fn account_menu(a: AccountInfo, opts: MenuOptions, at: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<AccountMenu> {
-    let menu = cx.new(|cx| AccountMenu { a, opts, at, focus: cx.focus_handle(), status_open: false });
+    // From the keys its first row has them.
+    let picked = window.last_input_was_keyboard().then_some(Pick::Me);
+    let before = window.focused(cx);
+    let menu = cx.new(|cx| AccountMenu { a, opts, at, focus: cx.focus_handle(), before, picked, sub: None, sub_at: Rc::default() });
     window.focus(&menu.read(cx).focus.clone(), cx);
+    cx.default_global::<OpenMenu>().menu = Some(menu.downgrade());
+    cx.observe_release(&menu, |_, cx| _ = cx.global_mut::<OpenMenu>()).detach();
     menu
 }
 
 impl AccountMenu {
-    fn item(&self, id: &'static str, mark: &'static str, label: String, tail: Option<String>, cx: &mut Context<Self>, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
+    fn rows(&self) -> Vec<Pick> {
+        let (a, o) = (&self.a, &self.opts);
+        [
+            (Pick::Me, true),
+            (Pick::Copy, true),
+            (Pick::Status, o.status.is_some()),
+            (Pick::Profile, true),
+            (Pick::Settings, true),
+            (Pick::Sync, a.signed_in && o.sync.is_some()),
+            (Pick::SignOut, a.signed_in),
+            (Pick::Github, !a.signed_in && a.methods.github),
+            (Pick::Email, !a.signed_in && a.methods.email),
+        ]
+        .into_iter()
+        .filter_map(|(p, there)| there.then_some(p))
+        .collect()
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(before) = self.before.take() {
+            window.focus(&before, cx);
+        }
+        cx.emit(DismissEvent);
+    }
+
+    fn run(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        if pick == Pick::Status {
+            self.sub = Some(window.last_input_was_keyboard().then_some(0));
+            return cx.notify();
+        }
+        // The pick goes out before the menu's own end: its owner lets go of it then, and hears nothing more.
+        match pick {
+            Pick::Me | Pick::Profile => window.defer(cx, |window, cx| profile::open("me", window, cx)),
+            Pick::Copy => {
+                let text = handle(&self.a);
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                layer::toast(tp("cloud.friends.copied", &[("text", &text)]), cx);
+            }
+            Pick::Settings => cx.emit(MenuEvent::Settings),
+            Pick::Sync => cx.emit(MenuEvent::Sync(self.opts.sync != Some(true))),
+            Pick::SignOut => window.defer(cx, sign_out),
+            Pick::Github => github(cx),
+            Pick::Email => {
+                flow(cx).update(cx, |f, cx| f.set_mode(Mode::Email, cx));
+                cx.emit(MenuEvent::Email);
+            }
+            Pick::Status => {}
+        }
+        self.close(window, cx);
+    }
+
+    fn set_status(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(MenuEvent::Status(orbiterm_cloud::leaderboard::STATUSES[i].to_owned()));
+        self.close(window, cx);
+    }
+
+    fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let by = |at: Option<usize>, down: bool, n: usize| match (at, down) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+        };
+        match (ev.keystroke.key.as_str(), self.sub) {
+            (key @ ("down" | "up"), Some(at)) => self.sub = Some(Some(by(at, key == "down", orbiterm_cloud::leaderboard::STATUSES.len()))),
+            (key @ ("down" | "up"), None) => {
+                let rows = self.rows();
+                self.picked = Some(rows[by(rows.iter().position(|r| Some(*r) == self.picked), key == "down", rows.len())]);
+            }
+            ("enter" | "space", Some(Some(i))) => self.set_status(i, window, cx),
+            ("enter" | "space", None) => {
+                if let Some(p) = self.picked {
+                    self.run(p, window, cx);
+                }
+            }
+            ("right", None) if self.picked == Some(Pick::Status) => self.sub = Some(Some(0)),
+            ("escape" | "left", Some(_)) => (self.sub, self.picked) = (None, Some(Pick::Status)),
+            ("escape", None) => self.close(window, cx),
+            ("tab", _) => {}
+            _ => return,
+        }
+        // The page behind it must not take a step back too.
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// A place to click: the pointer over another one closes the statuses.
+    fn spot(&self, pick: Pick, label: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = self.picked == Some(pick) || pick == Pick::Status && self.sub.is_some();
         div()
-            .id(id)
+            .id(pick as usize)
             .flex()
             .items_center()
-            .gap(em(0.6))
-            .px(em(0.8))
-            .py(em(0.4))
-            .rounded(em(0.3))
-            .cursor_pointer()
-            .text_color(c("txt"))
-            .hover(|s| s.bg(ca("accent", 0.22)).text_color(c("hi")))
-            .aria_label(label.clone())
-            .child(icon(mark, 1.0, c("txt3")))
-            .child(div().flex_1().child(label))
-            .children(tail.map(|t| div().text_color(c("dim")).child(t)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.emit(DismissEvent);
-                act(this, window, cx);
+            .gap(u(10.0))
+            .rounded(u(5.0))
+            .cursor(pointer())
+            .role(Role::MenuItem)
+            .aria_label(label)
+            .when(on, |d| d.bg(ca("accent", 0.14)).text_color(c("hi")))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                if *over {
+                    this.picked = Some(pick);
+                    this.sub = (pick == Pick::Status).then_some(this.sub.flatten());
+                } else if this.picked == Some(pick) {
+                    this.picked = None;
+                }
+                cx.notify();
             }))
+            .on_click(cx.listener(move |this, _, window, cx| this.run(pick, window, cx)))
     }
+
+    fn item(&self, pick: Pick, mark: &'static str, label: String, end: Option<String>, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.spot(pick, label.clone(), cx).px(u(10.0)).py(u(8.0)).child(icon(mark, 1.28, c("accent-soft"))).child(div().flex_1().min_w_0().child(label)).children(end.map(|e| div().flex_none().text_color(c("dim")).child(e)))
+    }
+
+    fn statuses(&self, now: &str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let at = self.sub.flatten();
+        let rows = orbiterm_cloud::leaderboard::STATUSES.iter().enumerate().map(|(i, st)| {
+            let label = t(&format!("social.presence.{st}"));
+            let on = *st == now;
+            div()
+                .id(("status", i))
+                .flex()
+                .items_center()
+                .gap(u(10.0))
+                .px(u(8.0))
+                .py(u(7.0))
+                .rounded(u(5.0))
+                .cursor(pointer())
+                .role(Role::MenuItemRadio)
+                .aria_label(label.clone())
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .when(on || at == Some(i), |d| d.bg(ca("accent", if at == Some(i) { 0.24 } else { 0.16 })))
+                .child(parts::dot(st, 9.0, c("panel")))
+                .child(div().flex_1().min_w_0().child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(label)).child(div().text_color(c("dim")).text_size(u(11.5)).child(t(&format!("social.presence.{st}.hint")))))
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    if *over {
+                        this.sub = Some(Some(i));
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| this.set_status(i, window, cx)))
+        });
+        let seen = self.sub_at.clone();
+        frame(280.0).id("statuses").role(Role::Menu).aria_label(t("cloud.status.yours")).child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| {}).absolute().inset_0()).children(rows)
+    }
+}
+
+/// A small floating panel, `width` CSS pixels wide.
+fn frame(width: f32) -> Div {
+    div()
+        .relative()
+        .occlude()
+        .flex()
+        .flex_col()
+        .w(u(width))
+        .p(u(6.0))
+        .rounded(u(8.0))
+        .border_1()
+        .border_color(ca("accent", 0.55))
+        .bg(c("panel"))
+        .shadow(vec![BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), px(14.0)), blur_radius: px(40.0), spread_radius: px(0.0), inset: false }])
 }
 
 impl Focusable for AccountMenu {
@@ -1122,160 +1356,101 @@ impl Focusable for AccountMenu {
 }
 
 impl Render for AccountMenu {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let a = self.a.clone();
         let name = a.name.clone().unwrap_or_default();
-        let handle = format!("{name}{}", tag_text(a.tag.unwrap_or(0)));
-        let line_text = if a.signed_in {
-            let who = a.github.as_ref().map_or_else(|| a.email.clone().unwrap_or_default(), |g| format!("GitHub · {g}"));
-            let mut s = format!("✓ {} · {who}", t("account.signedIn"));
+        let about = if a.signed_in {
+            let mut who = a.github.as_ref().map_or_else(|| a.email.clone().unwrap_or_default(), |g| format!("GitHub · {g}"));
             if a.devices.len() > 1 {
-                s = format!("{s} · {}", tp("account.menu.computers", &[("count", &a.devices.len().to_string())]));
+                who = format!("{who} · {}", tp("account.menu.computers", &[("count", &a.devices.len().to_string())]));
             }
-            s
+            let ok = format!("✓ {}", t("account.signedIn"));
+            let bold = vec![(0..ok.len(), HighlightStyle { color: Some(c("green")), font_weight: Some(FontWeight::BOLD), ..Default::default() })];
+            div().child(StyledText::new(format!("{ok} · {who}")).with_highlights(bold))
         } else {
-            t("account.menu.guest")
+            div().child(t("account.menu.guest"))
         };
-        let avatar = ui::controls::avatar(if a.signed_in { a.avatar.as_deref() } else { None }, &name, 2.6, cx);
-        let copy = handle.clone();
+        let picture = a.avatar.as_deref().filter(|_| a.signed_in).and_then(|url| ui::pictures::picture(url, 108, cx));
+        let face = div().flex_none().size(u(36.0)).rounded(u(2.0)).border_1().border_color(ca("accent", 0.6)).overflow_hidden();
+        let face = match picture {
+            Some(p) => face.child(img(p).size_full().object_fit(ObjectFit::Cover)),
+            None => face
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(ca("accent", 0.16))
+                .text_color(c("accent"))
+                .text_size(u(16.0))
+                .font_weight(FontWeight::BOLD)
+                .child(name.trim().chars().next().map_or("?".to_owned(), |l| l.to_uppercase().to_string())),
+        };
+        let words = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(u(3.0))
+            .child(div().flex().min_w_0().child(one_line(name).text_color(c("hi")).font_weight(FontWeight::BOLD)).child(div().flex_none().text_color(c("accent-soft")).child(xp::tag_text(a.tag))))
+            .child(about.text_color(c("dim")).text_size(u(11.0)).line_height(relative(1.35)));
         let head = div()
             .flex()
             .items_center()
-            .gap(em(0.4))
-            .child(
-                div()
-                    .id("me")
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap(em(0.7))
-                    .px(em(0.6))
-                    .py(em(0.5))
-                    .rounded(em(0.3))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca("accent", 0.14)))
-                    .tooltip(ui::tip(t("account.menu.yourProfile")))
-                    .aria_label(t("account.menu.yourProfile"))
-                    .child(avatar)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .child(div().flex().items_baseline().gap(em(0.3)).child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(name.clone())).child(div().text_color(c("dim")).child(tag_text(a.tag.unwrap_or(0)))))
-                            .child(one_line(line_text).text_color(c("txt3")).text_size(em(0.85))),
-                    )
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        cx.emit(DismissEvent);
-                        crate::open_profile("me", window, cx);
-                    })),
-            )
-            .child(ui::icon_button("copy", COPY, t("account.menu.copyLabel")).on_click(cx.listener(move |_, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                cx.emit(DismissEvent);
-            })));
-        let sep = || div().h(px(1.0)).my(em(0.3)).bg(ca("accent", 0.18));
+            .gap(u(4.0))
+            .mb(u(4.0))
+            .pb(u(4.0))
+            .border_b_1()
+            .border_color(ca("accent", 0.2))
+            .child(self.spot(Pick::Me, format!("{}. {}", handle(&a), t("account.menu.yourProfile")), cx).flex_1().min_w_0().p(u(8.0)).tooltip(tip(t("account.menu.yourProfile"))).child(face).child(words))
+            .child(self.spot(Pick::Copy, t("account.menu.copyLabel"), cx).flex_none().justify_center().size(u(30.0)).border_1().border_color(ca("accent", 0.35)).tooltip(tip(t("account.menu.copyTitle"))).child(icon(COPY, 1.12, c("txt"))));
+        let rule = || div().h(px(1.0)).mx(u(2.0)).my(u(4.0)).bg(ca("accent", 0.2));
         let status = self.opts.status.clone().map(|now| {
-            let label = |s: &str| t(&format!("social.presence.{s}"));
-            let mut col = div().child(
-                div()
-                    .id("status")
-                    .flex()
-                    .items_center()
-                    .gap(em(0.6))
-                    .px(em(0.8))
-                    .py(em(0.4))
-                    .rounded(em(0.3))
-                    .cursor_pointer()
-                    .text_color(c("txt"))
-                    .hover(|s| s.bg(ca("accent", 0.22)))
-                    .tooltip(ui::tip(t("account.menu.statusTitle")))
-                    .aria_label(t("account.menu.statusTitle"))
-                    .child(div().size(em(0.7)).rounded_full().bg(status_color(&now)))
-                    .child(div().flex_1().child(label(&now)))
-                    .child(div().text_color(c("dim")).child(if self.status_open { "▾" } else { "▸" }))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.status_open = !this.status_open;
-                        cx.notify();
-                    })),
-            );
-            if self.status_open {
-                col = col.children(orbiterm_cloud::leaderboard::STATUSES.iter().map(|s| {
-                    let id = (*s).to_owned();
-                    div()
-                        .id(SharedString::from(format!("st-{s}")))
-                        .flex()
-                        .items_center()
-                        .gap(em(0.6))
-                        .pl(em(2.0))
-                        .pr(em(0.8))
-                        .py(em(0.3))
-                        .rounded(em(0.3))
-                        .cursor_pointer()
-                        .text_color(if *s == now { c("hi") } else { c("txt2") })
-                        .hover(|d| d.bg(ca("accent", 0.22)))
-                        .child(div().size(em(0.6)).rounded_full().bg(status_color(s)))
-                        .child(div().flex_1().child(label(s)))
-                        .child(div().text_color(c("accent")).child(if *s == now { "✓" } else { "" }))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(MenuEvent::Status(id.clone()));
-                            cx.emit(DismissEvent);
-                        }))
-                }));
-            }
-            col.child(sep())
+            let label = t(&format!("social.presence.{now}"));
+            let row = self
+                .spot(Pick::Status, format!("{}: {label}", t("account.menu.statusTitle")), cx)
+                .px(u(10.0))
+                .py(u(8.0))
+                .aria_expanded(self.sub.is_some())
+                .tooltip(tip(t("account.menu.statusTitle")))
+                .child(div().px(u(3.5)).child(parts::dot(&now, 9.0, c("panel"))))
+                .child(div().flex_1().child(label))
+                .child(div().text_color(c("dim")).child("▸"));
+            // Beside the row, or over the menu's right part where the window ends.
+            let room = window.viewport_size().width - self.at.x > u(300.0 + 11.0 + 280.0 + 8.0).to_pixels(window.rem_size());
+            let sub = self.sub.is_some().then(|| div().absolute().top(u(if room { -7.0 } else { 34.0 })).left(u(if room { 300.0 } else { 10.0 })).child(self.statuses(&now, cx)));
+            div().relative().child(row).children(sub.map(|s| deferred(s).with_priority(3)))
         });
-        let mut list = div().flex().flex_col().child(head).child(sep()).children(status);
-        list = list.child(self.item("profile", USER, t("account.menu.profile"), None, cx, |_, window, cx| crate::open_profile("me", window, cx)));
-        list = list.child(self.item("settings", ui::icons::GEAR, t("account.menu.settings"), None, cx, |_, _, cx| cx.emit(MenuEvent::Settings)));
+        let mut list = frame(300.0).child(head);
+        if let Some(status) = status {
+            list = list.child(status).child(rule());
+        }
+        list = list.child(self.item(Pick::Profile, USER, t("account.menu.profile"), None, cx)).child(self.item(Pick::Settings, ACCOUNT, t("account.menu.settings"), None, cx));
         if a.signed_in {
             if let Some(on) = self.opts.sync {
-                list = list.child(self.item("sync", SYNC, t("account.menu.sync"), Some(t(if on { "common.on" } else { "common.off" })), cx, move |_, _, cx| cx.emit(MenuEvent::Sync(!on))));
+                list = list.child(self.item(Pick::Sync, SYNC, t("account.menu.sync"), Some(t(if on { "common.on" } else { "common.off" })), cx));
             }
-            list = list.child(self.item("signout", SIGNOUT, t("account.signOutHere"), None, cx, |_, window, cx| sign_out(window, cx)));
+            list = list.child(self.item(Pick::SignOut, SIGNOUT, t("account.signOutHere"), None, cx));
         } else {
-            if a.methods.github || a.methods.email {
-                list = list.child(sep());
-            }
-            if a.methods.github {
-                list = list.child(self.item("github", GITHUB, t("account.signInGithub"), None, cx, |_, _, cx| cx.emit(MenuEvent::Github)));
-            }
-            if a.methods.email {
-                list = list.child(self.item("email", MAIL, t("account.menu.email"), None, cx, |_, _, cx| cx.emit(MenuEvent::Email)));
-            }
+            list = list.when(a.methods.github || a.methods.email, |d| d.child(rule()));
+            list = list.when(a.methods.github, |d| d.child(self.item(Pick::Github, GITHUB, t("account.signInGithub"), None, cx)));
+            list = list.when(a.methods.email, |d| d.child(self.item(Pick::Email, MAIL, t("account.menu.email"), None, cx)));
         }
         let list = list
+            .id("account-menu")
+            .role(Role::Menu)
             .track_focus(&self.focus)
             .key_context("Menu")
-            .on_key_down(cx.listener(|_, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" {
-                    cx.emit(DismissEvent);
-                    cx.stop_propagation();
+            .text_color(c("txt"))
+            .font_family(mono())
+            .text_size(u(13.0))
+            .line_height(relative(1.35))
+            .on_key_down(cx.listener(|this, ev, window, cx| this.key(ev, window, cx)))
+            .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                if this.sub.is_some() && this.sub_at.get().contains(&ev.position) {
+                    return;
                 }
-            }))
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
-            .occlude()
-            .w(em(23.0))
-            .p(em(0.35))
-            .rounded(em(0.5))
-            .border_1()
-            .border_color(line())
-            .bg(c("panel"))
-            .shadow_lg()
-            .font_family(ui::mono());
+                cx.default_global::<OpenMenu>().shut = Some(Instant::now());
+                this.close(window, cx);
+            }));
         deferred(anchored().position(self.at).snap_to_window_with_margin(px(8.0)).child(list)).with_priority(2)
     }
-}
-
-fn status_color(status: &str) -> Hsla {
-    match status {
-        "online" => c("green"),
-        "idle" => c("warn"),
-        "dnd" => c("red"),
-        _ => c("dim"),
-    }
-}
-
-/// Used by the pictures: the error text of a code is read from `common` too.
-pub fn _error_text(code: &str) -> String {
-    error_text(code)
 }

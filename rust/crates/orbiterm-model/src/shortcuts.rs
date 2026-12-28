@@ -10,6 +10,9 @@
 use orbiterm_base::{prefs, t, tp};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static RECORDING: AtomicBool = AtomicBool::new(false);
 
 /// Whose keys: the Mac's (Cmd, Opt) or Windows' (Ctrl, Alt).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,6 +416,15 @@ impl Shortcuts {
     }
 
     // ---------- the Ring ----------
+
+    /// While Settings waits for a shortcut's new keys or mouse button, a press is that and opens nothing.
+    pub fn set_recording(on: bool) {
+        RECORDING.store(on, Ordering::Relaxed);
+    }
+
+    pub fn recording() -> bool {
+        RECORDING.load(Ordering::Relaxed)
+    }
 
     /// The fingers that open the Ring with a trackpad click (Mac): 4 (it came so), 3, or 0 for none.
     pub fn ring_fingers() -> i64 {

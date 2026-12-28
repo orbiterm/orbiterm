@@ -1,12 +1,15 @@
-//! Quitting: asked about while terminals run, then every one of them ends with all it started.
+//! Quitting: asked about while terminals run, then every one of them ends with all it started. On Windows they live in the
+//! session host and go on, unless the user wants them ended with the app.
 
 use crate::ui::ask::{self, Kind};
 use crate::ui::layer;
+use crate::restore::Back;
 use crate::window::{self, MainWindow};
 use crate::{mcp, server};
 use gpui::*;
-use orbiterm_base::{t, tp};
-use orbiterm_term::session;
+use crate::hub::Hub;
+use orbiterm_base::{prefs, t, tp};
+use orbiterm_term::{host, session};
 use orbiterm_ui_env as env;
 use orbiterm_ui_git::fileedit as files;
 use std::sync::OnceLock;
@@ -17,6 +20,8 @@ use std::time::{Duration, Instant};
 static MAY_GO: AtomicBool = AtomicBool::new(false);
 /// A quit is being asked about or carried out.
 static LEAVING: AtomicBool = AtomicBool::new(false);
+/// This quit ends the session host's terminals too (Quit and End All Sessions).
+static ENDING_ALL: AtomicBool = AtomicBool::new(false);
 static ASKED: OnceLock<async_channel::Sender<()>> = OnceLock::new();
 
 /// The Dock's Quit, a logout and the like come here as well as ⌘Q.
@@ -39,6 +44,21 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Whether a quit ends every terminal: asked for, or always (Settings), or nothing but the app keeps them.
+fn ends_all() -> bool {
+    ENDING_ALL.load(Ordering::Relaxed) || end_on_quit() || !host::persistent()
+}
+
+/// Settings' "end the background sessions when the app closes".
+pub fn end_on_quit() -> bool {
+    prefs::bool("endSessionsOnQuit", false)
+}
+
+pub fn quit_ending_all(cx: &mut App) {
+    ENDING_ALL.store(true, Ordering::Relaxed);
+    quit(false, cx);
 }
 
 /// `for_update`: the terminals come back with the next build, so it only asks when the restart would cut something off.
@@ -66,6 +86,7 @@ pub fn quit(for_update: bool, cx: &mut App) {
         } else {
             cx.update(|cx| {
                 LEAVING.store(false, Ordering::Relaxed);
+                ENDING_ALL.store(false, Ordering::Relaxed);
                 server::stays(cx);
             });
         }
@@ -109,14 +130,19 @@ async fn agreed(for_update: bool, cx: &mut AsyncApp) -> bool {
         if for_update && server::overdue(cx) {
             return false;
         }
-        let running = session::live().len();
-        let lost = if for_update { window::interrupted(cx) } else { Vec::new() };
+        let live = session::live();
+        // With the session host only the chats that end are asked about.
+        let kept = host::persistent();
+        let hub = Hub::global(cx).read(cx);
+        let running = if kept { live.iter().filter(|s| (ends_all() || !s.in_host()) && hub.brief_in(&s.name()).is_some()).count() } else { live.len() };
+        let lost = if for_update && !kept { window::interrupted(cx) } else { Vec::new() };
         let (title, text, yes) = if !lost.is_empty() {
             let shown = lost.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
             let shown = if lost.len() > 3 { tp("dialog.quit.andMore", &[("list", &shown), ("count", &(lost.len() - 3).to_string())]) } else { shown };
             (t("dialog.quit.restart.title"), tp("dialog.quit.restart.body", &[("shown", &shown)]), t("dialog.quit.restart"))
         } else if running > 0 && !for_update {
-            (tp("dialog.quit.running", &[("count", &running.to_string())]), t("dialog.quit.running.body"), t("dialog.quit.quit"))
+            let (title, text) = if kept { ("dialog.quit.chatsRunning", "dialog.quit.chatsRunning.body") } else { ("dialog.quit.running", "dialog.quit.running.body") };
+            (tp(title, &[("count", &running.to_string())]), t(text), t("dialog.quit.quit"))
         } else {
             return false;
         };
@@ -129,7 +155,12 @@ async fn agreed(for_update: bool, cx: &mut AsyncApp) -> bool {
 }
 
 fn leave(for_update: bool, cx: &mut App) {
-    window::with_main_app(cx, |main: &mut MainWindow, cx| main.leave(for_update, cx));
+    let back = match (for_update, ends_all()) {
+        (true, _) => Back::AfterUpdate,
+        (_, false) => Back::Attached,
+        _ => Back::No,
+    };
+    window::with_main_app(cx, |main: &mut MainWindow, cx| main.leave(back, cx));
     mcp::stop(cx);
     orbiterm_ui_notes::close(cx);
     // Gone from the screen at once: ending everything takes up to three seconds.
@@ -137,7 +168,7 @@ fn leave(for_update: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let cloud = cx.update(|cx| server::cloud(cx));
         cx.background_spawn(async move {
-            session::end_all();
+            if back == Back::No { session::end_all() } else { session::detach_all() }
             // The last step: a build that is in place takes over once this process is gone.
             if let Some(cloud) = cloud {
                 cloud.install_on_quit();

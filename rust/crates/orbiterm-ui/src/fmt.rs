@@ -107,13 +107,27 @@ pub fn weekday(ms: f64) -> &'static str {
     (if i18n::lang() == "tr" { DAYS_TR } else { DAYS_EN })[local(ms).weekday().num_days_from_monday() as usize]
 }
 
-/// "5 Nov"
+/// "Nov 5", "5 Kas".
 pub fn day(d: NaiveDate) -> String {
-    format!("{} {}", d.day(), month(d))
+    if i18n::lang() == "tr" { format!("{} {}", d.day(), month(d)) } else { format!("{} {}", month(d), d.day()) }
 }
 
-/// "5 Nov", with the year when it isn't this one's.
+/// "Nov 5, 2026", "5 Kas 2026".
+pub fn day_year(d: NaiveDate) -> String {
+    format!("{}{} {}", day(d), if i18n::lang() == "tr" { "" } else { "," }, d.year())
+}
+
+/// "Nov 9 – 15", "9 – 15 Kas"; both months when they differ.
+pub fn range(a: NaiveDate, b: NaiveDate) -> String {
+    match (a.month() == b.month(), i18n::lang() == "tr") {
+        (true, true) => format!("{} – {}", a.day(), day(b)),
+        (true, false) => format!("{} – {}", day(a), b.day()),
+        _ => format!("{} – {}", day(a), day(b)),
+    }
+}
+
+/// "Nov 5", with the year when it isn't this one's.
 pub fn date(ms: f64) -> String {
     let d = local(ms).date_naive();
-    if d.year() == Local::now().year() { day(d) } else { format!("{} {}", day(d), d.year()) }
+    if d.year() == Local::now().year() { day(d) } else { day_year(d) }
 }

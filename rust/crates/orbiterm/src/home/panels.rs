@@ -8,6 +8,7 @@ use gpui::*;
 use orbiterm_base::{now_ms, t, tp};
 use orbiterm_engine::view::{Event, ModelView, StateView};
 use orbiterm_model::streamer;
+use orbiterm_ui::shape;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -37,9 +38,8 @@ pub fn cat_label(cat: &str) -> String {
     if CATS.contains(&cat) { t(&format!("app.cat.{cat}")) } else { cat.to_owned() }
 }
 
-/// A panel's empty frame, with its lit corners.
+/// A panel's empty frame, with the theme's marks at its corners.
 pub fn box_() -> Div {
-    let corner = || div().absolute().size(px(8.0)).border_color(c("accent"));
     div()
         .relative()
         .flex()
@@ -47,18 +47,18 @@ pub fn box_() -> Div {
         .min_w_0()
         .min_h_0()
         .border_1()
-        .border_color(ui::line())
+        .border_color(shape::frame())
         .bg(c("panel"))
-        .child(corner().top(px(-1.0)).left(px(-1.0)).border_t_2().border_l_2())
-        .child(corner().bottom(px(-1.0)).right(px(-1.0)).border_b_2().border_r_2())
+        .children(shape::corner_marks())
 }
 
-pub fn tag(text: impl Into<SharedString>) -> Div {
-    div().flex().flex_none().items_center().h(px(19.0)).px(px(8.0)).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD).child(text.into())
+/// A panel's name; `n` is its number, for a theme that numbers them.
+pub fn tag(text: impl Into<SharedString>, n: Option<usize>) -> Div {
+    shape::tag(text, n).h(px(19.0))
 }
 
 fn meta(text: String) -> AnyElement {
-    one_line(text).text_color(c("dim")).text_size(em(0.86)).into_any_element()
+    one_line(text).text_color(shape::meta_color().unwrap_or_else(|| c("dim"))).text_size(em(0.86)).into_any_element()
 }
 
 fn list(id: &'static str) -> Stateful<Div> {
@@ -333,6 +333,8 @@ impl Home {
                 let _ = this.update(cx, |h, _| h.follow = !up && (h.follow || near));
                 window.refresh();
             })
+            .relative()
+            .children(crate::companion::mark("scroll:log"))
             .child(rows);
         (meta(t("app.log.m.live")), body.into_any_element())
     }
@@ -351,7 +353,20 @@ impl Home {
         let rows = all.into_iter().take(12).enumerate().map(|(i, (a, s))| {
             let name = if streamer::on() && !TOOLS.contains(&s.name.as_str()) { streamer::project(&s.name) } else { s.name.clone() };
             let kind: Vec<&str> = [a.kind.as_str(), name.as_str()].into_iter().filter(|x| !x.is_empty()).collect();
-            let call = a.pending.first().or(a.last.as_ref());
+            let (mut text, mut colors) = (String::new(), Vec::new());
+            if let Some(p) = a.pending.first().or(a.last.as_ref()) {
+                let label = if streamer::on() { streamer::call(&p.c, &p.l) } else { p.l.clone() };
+                text = format!("▸ {}", p.n);
+                colors.push((0..text.len(), HighlightStyle::color(cat_color(&p.c))));
+                text += &format!(" {} · ", fmt::clip(&label, 50));
+            }
+            text += &tp("app.workers.l2", &[("tools", &a.tools.to_string()), ("cost", &fmt::usd(a.cost))]);
+            if a.errors > 0 {
+                let from = text.len() + 1;
+                text += &format!(" · {}", tp("app.workers.err", &[("n", &a.errors.to_string())]));
+                colors.push((from..text.len(), HighlightStyle::color(c("red"))));
+            }
+            let line = StyledText::new(text).with_highlights(colors);
             underline(div())
                 .id(("worker", i))
                 .py(px(4.0))
@@ -363,22 +378,10 @@ impl Home {
                         .flex()
                         .gap(px(6.0))
                         .child(one_line(shown("agent", &a.desc)).font_weight(FontWeight::BOLD).text_color(c(if a.running { "hi" } else { "dim" })))
-                        .child(one_line(kind.join(" · ")).flex_1().text_color(c("violet")).text_size(em(0.86)))
-                        .child(div().flex_none().text_color(c("accent-soft")).child(if a.running { fmt::clock(now_ms() - a.first_ts) } else { format!("✓ {}", fmt::ago(a.last_ts)) })),
+                        .child(div().flex_none().whitespace_nowrap().text_color(c("violet")).text_size(em(0.86)).child(kind.join(" · ")))
+                        .child(div().flex_none().ml_auto().text_color(c("accent-soft")).child(if a.running { fmt::clock(now_ms() - a.first_ts) } else { format!("✓ {}", fmt::ago(a.last_ts)) })),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(5.0))
-                        .text_size(em(0.88))
-                        .text_color(c("dim"))
-                        .when_some(call, |d, p| {
-                            let label = if streamer::on() { streamer::call(&p.c, &p.l) } else { p.l.clone() };
-                            d.child(div().flex_none().text_color(cat_color(&p.c)).child(format!("▸ {}", p.n))).child(one_line(format!("{} ·", fmt::clip(&label, 50))))
-                        })
-                        .child(div().flex_none().child(tp("app.workers.l2", &[("tools", &a.tools.to_string()), ("cost", &fmt::usd(a.cost))])))
-                        .when(a.errors > 0, |d| d.child(div().flex_none().text_color(c("red")).child(format!("· {}", tp("app.workers.err", &[("n", &a.errors.to_string())]))))),
-                )
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(line).text_color(c("dim")).text_size(em(0.88)))
                 .child(div().mt(px(3.0)).h(px(3.0)).bg(if a.running { ca("violet", 0.55) } else { ca("green", 0.45) }))
         });
         (meta(head), list("workers").children(rows).into_any_element())
@@ -453,6 +456,8 @@ impl Home {
                 .text_size(em(0.86))
                 .cursor_pointer()
                 .map(|d| if on { d.bg(ca("accent", 0.25)).text_color(c("hi")) } else { d.text_color(c("dim")).hover(|s| s.text_color(c("hi"))) })
+                .relative()
+                .children(crate::companion::mark(format!("spend:{r}")))
                 .child(if r == "today" { t("app.spend.tab.today") } else { t(&format!("app.spend.tab.{r}")) })
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_range(r, cx)))
         }));

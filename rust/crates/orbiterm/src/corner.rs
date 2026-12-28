@@ -19,6 +19,8 @@ pub struct Corner {
     builds: Entity<Notices>,
     moments: Option<Entity<Cards>>,
     native: Option<Native>,
+    /// The widest card in it now, in em.
+    wide: f32,
     /// The height on the screen; 0 while it is off it.
     height: Pixels,
     _subs: Vec<Subscription>,
@@ -101,12 +103,15 @@ impl Corner {
         ];
         if let Some(m) = &cards {
             subs.push(cx.subscribe(m, |this, _, event: &MomentEvent, cx| {
-                if matches!(event, MomentEvent::Show { .. } | MomentEvent::Hide) {
-                    this.changed(cx);
+                match event {
+                    MomentEvent::Show { size } => this.wide = size.0,
+                    MomentEvent::Hide => this.wide = 0.0,
+                    _ => return,
                 }
+                this.changed(cx);
             }));
         }
-        Corner { messages, builds, moments, native: Native::of(window), height: px(0.0), _subs: subs }
+        Corner { messages, builds, moments, native: Native::of(window), wide: 0.0, height: px(0.0), _subs: subs }
     }
 
     /// Something in it changed: on the screen it is drawn, and so measured, again; off it, it comes up as a line to be drawn.
@@ -129,7 +134,7 @@ impl Corner {
     }
 
     fn width(&self) -> Pixels {
-        px((ui::TEXT * look::ui_scale() * WIDTH_EM).ceil())
+        px((ui::TEXT * look::ui_scale() * WIDTH_EM.max(self.wide)).ceil())
     }
 }
 

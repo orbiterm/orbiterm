@@ -117,6 +117,30 @@ pub fn children(pid: Pid) -> Vec<Pid> {
         .collect()
 }
 
+/// What runs in front in a shell, or the shell itself. Windows doesn't say: from the shell down it is the newest program at each
+/// level, through the shells and launchers a program is started by (claude.cmd runs cmd.exe, which runs Node).
+pub fn foreground_group(shell: Pid) -> Option<Pid> {
+    let base = |pid: Pid| name(pid).map(|n| n.to_lowercase().trim_end_matches(".exe").to_owned()).unwrap_or_default();
+    let newest = |pid: Pid| {
+        let mut all: Vec<(u64, Pid)> = children(pid).into_iter().filter(|p| !["conhost", "openconsole"].contains(&base(*p).as_str())).filter_map(|p| Some((info(p)?.started, p))).collect();
+        all.sort_unstable();
+        all.last().map(|p| p.1)
+    };
+    info(shell)?;
+    let mut front = shell;
+    for _ in 0..6 {
+        let Some(next) = newest(front) else { break };
+        front = next;
+        let own = base(next);
+        // A program that starts itself again by its own name is passed through as a shell is.
+        let launcher = ["cmd", "pwsh", "powershell", "bash", "sh", "zsh", "wsl"].contains(&own.as_str()) || newest(next).is_some_and(|p| base(p) == own);
+        if !launcher {
+            break;
+        }
+    }
+    Some(front)
+}
+
 /// The TCP ports `pid` listens on.
 pub fn listening_ports(pid: Pid) -> Vec<u16> {
     fn rows<T: Copy>(family: u32) -> Vec<T> {

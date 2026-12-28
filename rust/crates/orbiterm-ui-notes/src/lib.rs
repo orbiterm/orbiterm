@@ -1,5 +1,8 @@
 //! Orbiterm's notes screens and editor: the board of notes, the note page (panel and window of its own), sharing and AI.
 
+// (The cloud crate's error is a big one.)
+#![allow(clippy::result_large_err)]
+
 mod ai;
 mod aibar;
 mod board;

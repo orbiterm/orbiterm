@@ -6,30 +6,36 @@
 
 // The server's error type is big; every call that returns it is on a background task, not a hot path.
 #![allow(clippy::result_large_err)]
-// Fields kept for the app crate and for fork-written helpers that mirror the JS one for one.
-#![allow(dead_code, clippy::type_complexity, clippy::too_many_arguments)]
 
 pub mod account;
 pub mod badge_art;
-pub mod board_week;
+mod board_rank;
+mod board_week;
 pub mod badges;
 pub mod comments;
 pub mod common;
 pub mod edit;
 pub mod flame;
 pub mod ghcal;
+mod hero;
 pub mod leaderboard;
 pub mod level;
+pub mod mine;
 pub mod orb;
+mod privacy;
 pub mod profile;
 pub mod sharecard;
 pub mod stats;
+mod wrap;
 pub mod wrapped;
 
 use gpui::*;
 
 /// What the screens here need once, before the first window.
-pub fn init(_cx: &mut App) {}
+pub fn init(cx: &mut App) {
+    badge_art::hook();
+    privacy::init(cx);
+}
 
 /// Opens the profile page of a person (`"me"` for your own) in a tab.
 pub fn open_profile(id: &str, window: &mut Window, cx: &mut App) {

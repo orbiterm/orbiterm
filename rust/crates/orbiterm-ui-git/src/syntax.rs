@@ -67,7 +67,7 @@ impl Syntax {
         let (runs, next) = self.lang.map_or((vec![], State::Code), |l| lex_line(line, l, state));
         let tag = better(line, &runs);
         let mut out = Line::default();
-        let brackets = self.lang.is_none_or(|l| !l.markup && l.id != "markdown");
+        let brackets = self.lang.is_none_or(Lang::brackets);
         let mut gap = |text: Range<usize>, out: &mut Line| {
             for (i, b) in line.as_bytes()[text.clone()].iter().enumerate().filter(|_| brackets) {
                 let level = match b {

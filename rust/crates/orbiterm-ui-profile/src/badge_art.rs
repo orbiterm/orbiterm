@@ -2,12 +2,14 @@
 //! a few one-offs with colours of their own), or the picture from the API's catalog when it has one. Also the catalog: names,
 //! "how", tier names.
 
-use crate::common;
+use crate::common::{self, text_if};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, t, tp};
-use orbiterm_ui::pictures;
+use orbiterm_ui::{em, pictures};
 use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -95,6 +97,18 @@ pub fn glow(id: &str, tier: i64) -> Hsla {
     common::hex(&m[1]).unwrap_or_else(|| rgb(0x5a5f66).into())
 }
 
+/// The same a third brighter, for words in it on a dark ground.
+pub fn bright(q: Hsla) -> Hsla {
+    let c = Rgba::from(q);
+    Rgba { r: (c.r * 1.35).min(1.0), g: (c.g * 1.35).min(1.0), b: (c.b * 1.35).min(1.0), a: c.a }.into()
+}
+
+/// A grand reveal: gold and up, a Service Medal, the Founder's, and the ones the catalog names (the hidden ones).
+pub fn grand(id: &str, tier: i64) -> bool {
+    let id = clean_id(id);
+    tier >= 3 || id.starts_with("service-") || id == "founder" || names("grand", &id)
+}
+
 /// The grey of a badge that isn't earned.
 pub fn grey() -> Hsla {
     rgb(0x5a5f66).into()
@@ -130,19 +144,26 @@ fn coin(emblem: &str, id: &str, sparkle: bool) -> String {
     )
 }
 
-/// A medal on a ribbon. The label (Q1, the level) is text, and the picture is drawn without fonts: a star stands for it.
-fn medal(ribbon: [&str; 2], id: &str, veiled: bool) -> String {
+/// A medal on a ribbon. Its label (Q1, the level) and the year are text, which `art_view` puts over it.
+fn medal(ribbon: [&str; 2], id: &str) -> String {
     format!(
         "<path d=\"M30 2h16l6 30-14 6z\" fill=\"{0}\"/><path d=\"M54 2h16L62 38l-14-6z\" fill=\"{1}\"/>\
          <path d=\"M30 2h16l2 9H32z\" fill=\"rgba(0,0,0,.25)\"/><path d=\"M54 2h16l-2 9H52z\" fill=\"rgba(0,0,0,.25)\"/>\
          <circle cx=\"50\" cy=\"62\" r=\"34\" fill=\"url(#{id}r)\"/>\
          <circle cx=\"50\" cy=\"62\" r=\"27\" fill=\"url(#{id}f)\" stroke=\"url(#{id}e)\" stroke-width=\"2.5\"/>\
-         <path d=\"M50 41l4.6 9.4 10.4 1.5-7.5 7.3 1.8 10.3L50 64.6l-9.3 4.9 1.8-10.3-7.5-7.3 10.4-1.5z\" fill=\"url(#{id}e)\" opacity=\"{2}\"/>\
+         <path d=\"M50 41l4.6 9.4 10.4 1.5-7.5 7.3 1.8 10.3L50 64.6l-9.3 4.9 1.8-10.3-7.5-7.3 10.4-1.5z\" fill=\"url(#{id}e)\" opacity=\".22\"/>\
          <path d=\"M24 52 A28 28 0 0 1 76 52 A32 22 0 0 0 24 52z\" fill=\"rgba(255,255,255,.12)\"/>",
-        ribbon[0],
-        ribbon[1],
-        if veiled { ".0" } else { ".85" }
+        ribbon[0], ribbon[1]
     )
+}
+
+/// What a drawn medal says: its level or quarter, and its year.
+fn medal_text(id: &str, tier: i64) -> Option<(String, String)> {
+    if let Some(year) = id.strip_prefix("service-") {
+        return Some((tier.max(1).to_string(), year.to_owned()));
+    }
+    let (year, quarter) = id.strip_prefix("season-")?.split_once('-')?;
+    Some((format!("Q{quarter}"), year.to_owned()))
 }
 
 /// The badge drawn as SVG (no text). `veiled`: a tier nobody holds yet, a dark coin without emblem.
@@ -151,9 +172,9 @@ pub fn draw(id: &str, tier: i64, veiled: bool) -> String {
     let m = metal(&id, tier);
     let uid = "g";
     let body = if id.starts_with("service-") {
-        medal([&shade(&m[1], -0.15), &shade(&m[1], -0.4)], uid, veiled)
+        medal([&shade(&m[1], -0.15), &shade(&m[1], -0.4)], uid)
     } else if id.starts_with("season-") {
-        medal(["#c2410c", "#7c2d12"], uid, veiled)
+        medal(["#c2410c", "#7c2d12"], uid)
     } else if veiled {
         coin("", uid, false)
     } else {
@@ -170,11 +191,14 @@ pub fn draw(id: &str, tier: i64, veiled: bool) -> String {
 
 #[derive(Default)]
 struct Catalog {
-    value: Option<Value>,
+    value: Option<Arc<Value>>,
     asked: Option<Instant>,
     read_disk: bool,
+    /// The drawn ones, by badge, tier, pixels and veil.
+    drawn: HashMap<(String, i64, u32, bool), Option<Arc<RenderImage>>>,
 }
-impl Global for Catalog {}
+
+thread_local!(static CATALOG: RefCell<Catalog> = RefCell::default());
 
 const ART_BASE: &str = "https://orbiterm-files.s3.eu-central-1.amazonaws.com/public/badges/";
 
@@ -182,13 +206,15 @@ fn file() -> std::path::PathBuf {
     orbiterm_base::paths::data().join("badgeCatalog2.json")
 }
 
-fn catalog(cx: &mut App) -> &mut Catalog {
-    let c = cx.default_global::<Catalog>();
-    if !c.read_disk {
-        c.read_disk = true;
-        c.value = std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    }
-    c
+/// The catalog the last start left, or the one fetched since. Only the windows' thread asks.
+fn cat() -> Option<Arc<Value>> {
+    CATALOG.with_borrow_mut(|c| {
+        if !c.read_disk {
+            c.read_disk = true;
+            c.value = std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).map(Arc::new);
+        }
+        c.value.clone()
+    })
 }
 
 /// Takes the API's catalog (`GET v1/badges/catalog`); kept for the next start.
@@ -200,17 +226,22 @@ pub fn set_catalog(value: Value, cx: &mut App) {
         let _ = std::fs::create_dir_all(orbiterm_base::paths::data());
         let _ = std::fs::write(file(), bytes);
     }
-    catalog(cx).value = Some(value);
+    CATALOG.with_borrow_mut(|c| (c.read_disk, c.value) = (true, Some(Arc::new(value))));
     cx.refresh_windows();
 }
 
 /// Asks for the catalog (at most once a minute), when a badge is not in the one kept.
 pub fn refresh(cx: &mut App) {
-    let c = catalog(cx);
-    if c.asked.is_some_and(|a| a.elapsed() < Duration::from_secs(60)) {
+    let due = CATALOG.with_borrow_mut(|c| {
+        let due = c.asked.is_none_or(|a| a.elapsed() > Duration::from_secs(60));
+        if due {
+            c.asked = Some(Instant::now());
+        }
+        due
+    });
+    if !due {
         return;
     }
-    c.asked = Some(Instant::now());
     let task = orbiterm_ui::online::ask(cx, orbiterm_cloud::badges::catalog);
     cx.spawn(async move |cx| {
         if let Ok(v) = task.await {
@@ -220,8 +251,15 @@ pub fn refresh(cx: &mut App) {
     .detach();
 }
 
-fn cat_value(cx: &mut App) -> Option<Value> {
-    catalog(cx).value.clone()
+/// Whether the catalog's list `key` names the badge.
+fn names(key: &str, id: &str) -> bool {
+    cat().is_some_and(|c| c.get(key).and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| x.as_str() == Some(id))))
+}
+
+/// Whether the catalog knows the badge (its name, its pictures).
+pub fn known(id: &str) -> bool {
+    let id = clean_id(id);
+    cat().is_some_and(|c| id.starts_with("season-") || id.starts_with("service-") || c.get("names").and_then(|n| n.get(&id)).is_some())
 }
 
 fn art_key(id: &str, cat: &Value) -> String {
@@ -238,16 +276,16 @@ fn art_key(id: &str, cat: &Value) -> String {
 }
 
 /// Whether somebody holds this tier, so its picture may show (tier 0 always).
-pub fn revealed(id: &str, tier: i64, cx: &mut App) -> bool {
+pub fn revealed(id: &str, tier: i64) -> bool {
     let id = clean_id(id);
-    match cat_value(cx) {
+    match cat() {
         Some(cat) => tier <= cat.get("reached").and_then(|r| r.get(art_key(&id, &cat))).and_then(Value::as_i64).unwrap_or(0),
         None => false,
     }
 }
 
-fn catalog_url(id: &str, tier: i64, cx: &mut App) -> Option<String> {
-    let cat = cat_value(cx)?;
+fn catalog_url(id: &str, tier: i64) -> Option<String> {
+    let cat = cat()?;
     let key = art_key(id, &cat);
     let t = tier.max(1);
     let art = cat.get("art")?;
@@ -256,31 +294,34 @@ fn catalog_url(id: &str, tier: i64, cx: &mut App) -> Option<String> {
     (ok && cat.get("base")?.as_str()? == ART_BASE).then(|| format!("{ART_BASE}{file}"))
 }
 
-/// The badge `id` at `tier` (0: not earned, drawn grey), `side` points wide, as something to draw: the catalog's picture, else
-/// the vector coin. `veil`: a tier nobody holds is a dark silhouette. None only while a catalog picture is on its way and
-/// nothing can be drawn (never: the coin is drawn meanwhile).
-pub fn picture(id: &str, tier: i64, side: u32, cx: &mut App) -> Option<Arc<RenderImage>> {
-    art(id, tier, side, false, cx)
+fn drawn(id: &str, tier: i64, px: u32, veil: bool, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let key = (id.to_owned(), tier, px, veil);
+    if let Some(p) = CATALOG.with_borrow(|c| c.drawn.get(&key).cloned()) {
+        return p;
+    }
+    let made = common::svg_picture(&draw(id, tier, veil), px, cx);
+    CATALOG.with_borrow_mut(|c| c.drawn.insert(key, made.clone()));
+    made
 }
 
-pub fn art(id: &str, tier: i64, side: u32, veil: bool, cx: &mut App) -> Option<Arc<RenderImage>> {
+/// The badge `id` at `tier` (0: not earned), `side` points wide, as something to draw: the catalog's picture, else the vector
+/// coin. `veil`: a tier nobody holds yet is a dark silhouette. The bool: it is drawn here (a medal then lacks its words).
+pub fn art(id: &str, tier: i64, side: u32, veil: bool, cx: &mut App) -> (Option<Arc<RenderImage>>, bool) {
     let id = clean_id(id);
     let tier = tier.clamp(0, 99);
-    let known = cat_value(cx).is_some_and(|c| id.starts_with("season-") || id.starts_with("service-") || c.get("names").and_then(|n| n.get(&id)).is_some());
-    if !known || !revealed(&id, tier, cx) && tier > 0 {
+    let out = revealed(&id, tier);
+    if !known(&id) || !out && !veil && tier > 0 {
         refresh(cx);
     }
     // Twice the points, for a sharp edge on a retina screen.
     let px = side * 2;
-    if veil && !revealed(&id, tier, cx) {
-        return common::svg_picture(&draw(&id, tier, true), px, cx);
+    if veil && !out {
+        return (drawn(&id, tier, px, true, cx), false);
     }
-    if let Some(url) = catalog_url(&id, tier, cx)
-        && let Some(p) = pictures::picture(&url, px, cx)
-    {
-        return Some(p);
+    match catalog_url(&id, tier).and_then(|url| pictures::picture(&url, px, cx)) {
+        Some(p) => (Some(p), false),
+        None => (drawn(&id, tier, px, false, cx), true),
     }
-    common::svg_picture(&draw(&id, tier, false), px, cx)
 }
 
 /// An element showing the badge, `side` em wide; grey when `tier` is 0.
@@ -290,19 +331,19 @@ pub fn view(id: &str, tier: i64, side: f32, cx: &mut App) -> Div {
 
 /// The same; with `veil` a tier nobody holds yet is a dark silhouette.
 pub fn art_view(id: &str, tier: i64, side: f32, veil: bool, cx: &mut App) -> Div {
-    let pic = art(id, tier, (side * 14.0).ceil() as u32, veil, cx);
-    let frame = div().flex_none().size(orbiterm_ui::em(side));
-    match pic {
-        Some(p) => frame.child(img(p).size_full().when(tier == 0, |i| i.opacity(0.45).grayscale(true))),
-        None => frame,
-    }
+    let (picture, here) = art(id, tier, (side * 14.0).ceil() as u32, veil, cx);
+    let frame = div().relative().flex_none().size(em(side));
+    let Some(picture) = picture else { return frame };
+    let words = here.then(|| medal_text(&clean_id(id), tier)).flatten().map(|(label, year)| {
+        let shine = common::hex(&metal(&clean_id(id), tier)[2]).unwrap_or_else(white);
+        let line = |text: String, top: f32, size: f32| div().absolute().left_0().right_0().top(em(side * top)).flex().justify_center().text_color(shine).font_weight(FontWeight::EXTRA_BOLD).text_size(em(side * size)).line_height(relative(1.0)).child(text);
+        let size = if label.chars().count() > 2 { 0.17 } else { 0.22 };
+        div().absolute().inset_0().child(line(label, 0.66 - size * 0.86, size).font_family(common::sans())).child(line(year, 0.72, 0.09).font_family(orbiterm_ui::mono()))
+    });
+    frame.child(img(picture).size_full()).children(words).when(tier == 0, |d| d.opacity(0.45))
 }
 
 // ---------- names and texts ----------
-
-fn has(key: &str) -> bool {
-    t(key) != key
-}
 
 fn key_of(id: &str) -> &str {
     if id.starts_with("season-") {
@@ -315,16 +356,19 @@ fn key_of(id: &str) -> &str {
 }
 
 /// A badge's name in the app's language; the API's English one when there is no translation.
-pub fn name(id: &str, fallback: &str, cx: &mut App) -> String {
+pub fn name(id: &str, fallback: &str, _: &mut App) -> String {
+    name_of(id, fallback)
+}
+
+fn name_of(id: &str, fallback: &str) -> String {
     let id = clean_id(id);
-    let k = format!("badges.{}.name", key_of(&id));
-    if has(&k) {
-        return t(&k);
+    if let Some(name) = text_if(&format!("badges.{}.name", key_of(&id))) {
+        return name;
     }
     if !fallback.is_empty() {
         return fallback.to_owned();
     }
-    cat_value(cx).and_then(|c| c.get("names").and_then(|n| n.get(&id)).and_then(Value::as_str).map(str::to_owned)).unwrap_or_default()
+    cat().and_then(|c| c.get("names").and_then(|n| n.get(&id)).and_then(Value::as_str).map(str::to_owned)).unwrap_or_default()
 }
 
 fn total() -> String {
@@ -344,29 +388,29 @@ pub fn how(id: &str, text: &str) -> String {
         if rest.starts_with('#')
             && rest.contains(" of")
             && let Some(no) = first_number(rest)
-            && has("badges.founder.how_me")
+            && text_if("badges.founder.how_me").is_some()
         {
             let k = if text.starts_with("You") { "badges.founder.how_me" } else { "badges.founder.how_them" };
             return tp(k, &[("no", &no.to_string()), ("total", &total())]);
         }
         if text.ends_with(" left")
             && let Some(left) = text.rsplit(": ").next().and_then(first_number)
-            && has("badges.founder.how_left")
+            && text_if("badges.founder.how_left").is_some()
         {
             return tp("badges.founder.how_left", &[("left", &i18n::grouped(left)), ("total", &total())]);
         }
-        if text.starts_with("All ") && has("badges.founder.how_all") {
+        if text.starts_with("All ") && text_if("badges.founder.how_all").is_some() {
             return tp("badges.founder.how_all", &[("total", &total())]);
         }
     }
     if (id == "shark" || id == "reaper") && (text.contains("pull request") || text.contains("security report")) && let Some(n) = first_number(text) {
         let base = format!("badges.{id}.how_{}", if text.contains(" of yours ") { "me" } else { "them" });
-        if has(&format!("{base}_other")) {
+        if text_if(&base).is_some() {
             return tp(&base, &[("count", &n.to_string())]);
         }
     }
     let k = format!("badges.{}.how", key_of(&id));
-    if has(&k) { tp(&k, &[("total", &total())]) } else { text.to_owned() }
+    if text_if(&k).is_some() { tp(&k, &[("total", &total())]) } else { text.to_owned() }
 }
 
 /// A metal's name ("Gold"), for a tier of the badges that go by metals.
@@ -375,13 +419,17 @@ pub fn metal_name(tier: i64) -> String {
 }
 
 /// Whether the badge has more than one tier: the catalog's list, or what the caller knows.
-pub fn is_tiered(id: &str, hint: Option<bool>, cx: &mut App) -> bool {
+pub fn is_tiered(id: &str, hint: Option<bool>) -> bool {
     let id = clean_id(id);
-    hint == Some(true) || cat_value(cx).is_some_and(|c| c.get("tiered").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| x.as_str() == Some(&id))) || c.get("tiers").and_then(|t| t.get(&id)).and_then(Value::as_i64).unwrap_or(0) > 1)
+    hint == Some(true) || names("tiered", &id) || cat().is_some_and(|c| c.get("tiers").and_then(|t| t.get(&id)).and_then(Value::as_i64).unwrap_or(0) > 1)
 }
 
 /// "Gold", a medal's level, a named step ("1 year"), or nothing for a one-off.
-pub fn tier_name(id: &str, tier: i64, tiered: Option<bool>, cx: &mut App) -> String {
+pub fn tier_name(id: &str, tier: i64, tiered: Option<bool>, _: &mut App) -> String {
+    tier_of(id, tier, tiered)
+}
+
+fn tier_of(id: &str, tier: i64, tiered: Option<bool>) -> String {
     let id = clean_id(id);
     let tier = tier.clamp(0, 99);
     if let Some(year) = id.strip_prefix("service-") {
@@ -392,17 +440,67 @@ pub fn tier_name(id: &str, tier: i64, tiered: Option<bool>, cx: &mut App) -> Str
         return format!("{} · {}", metal_name(tier), tp("badges.season.period", &[("year", year), ("quarter", quarter)]));
     }
     if id == "tenure" || id == "idea" {
-        let k = format!("badges.{id}.tier.{tier}");
-        if has(&k) {
-            return t(&k);
-        }
-        return cat_value(cx)
-            .and_then(|c| c.get("tierNames")?.get(&id)?.get((tier - 1).max(0) as usize)?.as_str().map(str::to_owned))
+        return text_if(&format!("badges.{id}.tier.{tier}"))
+            .or_else(|| cat()?.get("tierNames")?.get(&id)?.get((tier - 1).max(0) as usize)?.as_str().map(str::to_owned))
             .unwrap_or_default();
     }
-    if !is_tiered(&id, tiered, cx) {
+    if !is_tiered(&id, tiered) {
         return String::new();
     }
     let m = metal_name(tier);
     if m.is_empty() { tp("badges.tier.n", &[("n", &tier.to_string())]) } else { m }
+}
+
+// ---------- the badge moments (the reveal, the strip in the corner) ----------
+
+/// This art for `orbiterm_ui_moments`.
+struct Moments;
+
+#[derive(IntoElement)]
+struct Art {
+    id: String,
+    tier: i64,
+    size: Pixels,
+}
+
+impl RenderOnce for Art {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        view(&self.id, self.tier, self.size / em(1.0).to_pixels(window.rem_size()), cx)
+    }
+}
+
+impl orbiterm_ui_moments::Badges for Moments {
+    fn name(&self, id: &str) -> String {
+        name_of(id, "")
+    }
+
+    fn tier_name(&self, id: &str, tier: i64, tiers: i64) -> String {
+        tier_of(id, tier, Some(tiers > 1))
+    }
+
+    fn grand(&self, id: &str, tier: i64) -> bool {
+        grand(id, tier)
+    }
+
+    fn glow(&self, id: &str, tier: i64) -> ((u8, u8, u8), (u8, u8, u8)) {
+        let m = metal(&clean_id(id), tier);
+        let of = |hex: &str| orbiterm_base::color::Rgb::parse(hex).map_or((201, 138, 85), |c| {
+            let v = c.to_u32();
+            ((v >> 16) as u8, (v >> 8) as u8, v as u8)
+        });
+        (of(&m[1]), of(&m[2]))
+    }
+
+    fn known(&self, id: &str) -> bool {
+        known(id)
+    }
+
+    fn art(&self, id: &str, tier: i64, size: Pixels) -> AnyElement {
+        Art { id: id.to_owned(), tier, size }.into_any_element()
+    }
+}
+
+/// Gives the badge moments this art.
+pub fn hook() {
+    orbiterm_ui_moments::set_hooks(Arc::new(Moments));
 }

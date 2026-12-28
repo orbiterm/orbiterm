@@ -8,7 +8,7 @@ use orbiterm_cloud::social;
 use orbiterm_notes::library::{Event, Library};
 use orbiterm_notes::store::Store;
 use orbiterm_notes::sync::Sharing;
-use orbiterm_ui::layer;
+use orbiterm_ui::{layer, modes};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -83,7 +83,7 @@ impl Global for Handle {}
 struct Streamer(bool);
 impl Global for Streamer {}
 
-/// Streamer mode: the notes' names and lines are not on the screen.
+/// Streamer mode: the notes' names and lines are not on the screen. Follows the app's own switch (`modes`) by itself.
 pub fn set_streamer(on: bool, cx: &mut App) {
     if streamer(cx) != on {
         cx.set_global(Streamer(on));
@@ -137,6 +137,9 @@ pub fn install(lib: Arc<Library>, sharing: Option<Arc<Sharing>>, cx: &mut App) -
         Notes { lib, sharing: None, files: None, me: None, invites: Vec::new(), ai: None, asked: None, asked_ends: None, seen: None, ai_ends: None, _subs: Vec::new() }
     });
     cx.set_global(Handle(notes.clone()));
+    set_streamer(modes::names_on(), cx);
+    let modes = modes::global(cx);
+    cx.subscribe(&modes, |_, m: &modes::ModesChanged, cx| set_streamer(m.streamer, cx)).detach();
     if let Some(s) = sharing {
         set_sharing(s, cx);
     }

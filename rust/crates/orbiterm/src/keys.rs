@@ -14,7 +14,7 @@ use std::rc::Rc;
 actions!(
     app,
     [
-        Quit, Hide, HideOthers, Minimize, Zoom, ToggleFullScreen, CloseWindow, MergeAllWindows, Dashboard, ReloadDashboard, Settings, CleanUp, NewTerminal, NewWorktree,
+        Quit, QuitEndAll, Hide, HideOthers, Minimize, Zoom, ToggleFullScreen, CloseWindow, MergeAllWindows, Dashboard, ReloadDashboard, Settings, CleanUp, NewTerminal, NewWorktree,
         MoveToWorktree, CreatePr, MergeWorktree, DeleteWorktree, ClaudeAccount, NewFile, ShortcutsWheel, EnvFiles, ShowViktoria, KeyboardShortcuts, WhatsNew, Tips
     ]
 );
@@ -27,6 +27,7 @@ impl Global for Theirs {}
 pub fn init(cx: &mut App) {
     // A window that is being updated can't be asked for something else at the same time.
     cx.on_action(|_: &Quit, cx| cx.defer(|cx| crate::quit::quit(false, cx)));
+    cx.on_action(|_: &QuitEndAll, cx| cx.defer(crate::quit::quit_ending_all));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &Dashboard, cx| cx.defer(show_main));
@@ -42,7 +43,11 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &CreatePr, cx| in_main(cx, |window, cx| worktrees::ship_front("create", window, cx)));
     cx.on_action(|_: &MergeWorktree, cx| in_main(cx, |window, cx| worktrees::ship_front("merge", window, cx)));
     cx.on_action(|_: &DeleteWorktree, cx| in_main(cx, |window, cx| worktrees::ship_front("delete", window, cx)));
-    cx.on_action(|_: &ReloadDashboard, cx| cx.refresh_windows());
+    cx.on_action(|_: &ReloadDashboard, cx| {
+        cx.refresh_windows();
+        orbiterm_web::mascot::reload(cx);
+    });
+    cx.on_action(|_: &ShowViktoria, cx| crate::window::in_main(cx, crate::companion::toggle));
     let on_window = |cx: &mut App, act: fn(&mut Window, &mut App)| {
         cx.defer(move |cx| {
             if let Some(w) = cx.active_window() {
@@ -204,10 +209,10 @@ pub fn bind(cx: &mut App) {
     cx.clear_key_bindings();
     cx.bind_keys(theirs);
     cx.bind_keys(bindings);
-    cx.set_menus(menus());
+    cx.set_menus(menus(cx));
 }
 
-fn menus() -> Vec<Menu> {
+fn menus(cx: &App) -> Vec<Menu> {
     let m = |key: &str| SharedString::from(t(&format!("menu.{key}")));
     let menu = |name: SharedString, items: Vec<MenuItem>| Menu { name, items, disabled: false };
     // The items named after a shortcut's action; "-" is a line.
@@ -228,7 +233,9 @@ fn menus() -> Vec<Menu> {
     edit.extend(of(&["-", "find", "findNext", "findPrevious", "findSelection", "-", "clearBuffer"]));
     let mut view = vec![MenuItem::action(m("dashboard"), Dashboard)];
     view.extend(of(&["reloadDashboard", "chatsList"]));
-    view.push(MenuItem::action(m("showViktoria"), ShowViktoria));
+    // Not downloaded yet, it leads to her card, which has the button.
+    let here = crate::companion::asset(cx).is_none_or(|a| a == orbiterm_ui_settings::MascotAsset::Ready);
+    view.push(MenuItem::action(m(if here { "showViktoria" } else { "getViktoria" }), ShowViktoria).checked(here && orbiterm_web::mascot::stored_enabled()));
     view.extend(of(&["-", "biggerText", "smallerText", "defaultText", "-", "fullScreen", "-", "scrollLineUp", "scrollLineDown", "scrollPageUp", "scrollPageDown", "scrollTop", "scrollBottom"]));
     let mut window = vec![MenuItem::action(m("minimize"), Minimize), MenuItem::action(m("zoom"), Zoom)];
     window.extend(of(&[
@@ -247,7 +254,11 @@ fn menus() -> Vec<Menu> {
             MenuItem::action(m("hideOthers"), HideOthers),
             MenuItem::separator(),
             MenuItem::action(m("quit"), Quit),
-        ]),
+        ]
+        .into_iter()
+        // The terminals go on in the session host after a quit: this one ends them too. No key: it ends running work.
+        .chain(cfg!(windows).then(|| MenuItem::action(m("quitEndAll"), QuitEndAll)))
+        .collect()),
         menu(m("title.chat"), chat),
         menu(m("title.edit"), edit),
         menu(m("title.view"), view),

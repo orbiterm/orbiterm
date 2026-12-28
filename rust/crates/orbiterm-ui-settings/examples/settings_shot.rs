@@ -49,7 +49,7 @@ impl ui::Host for Made {
     fn discord(&self) -> Option<bool> {
         Some(true)
     }
-    fn mascot_asset(&self) -> Option<ui::MascotAsset> {
+    fn mascot_asset(&self, _: &App) -> Option<ui::MascotAsset> {
         Some(match std::env::var("MASCOT").as_deref() {
             Ok("ready") => ui::MascotAsset::Ready,
             Ok("loading") => ui::MascotAsset::Downloading { got: 12_000_000, total: 35_000_000 },

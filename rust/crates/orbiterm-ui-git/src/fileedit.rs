@@ -313,7 +313,8 @@ impl Files {
             Event::SaveAs { id, name } => self.save_as(id, &name, win, cx),
             Event::AskClose { id, name } => {
                 let this = cx.weak_entity();
-                let buttons = vec![(t("common.cancel"), Kind::Plain), (t("editor.dontSave"), Kind::Danger), (t("editor.save"), Kind::Main)];
+                // Enter takes the first that isn't plain: Save.
+                let buttons = vec![(t("common.cancel"), Kind::Plain), (t("editor.dontSave"), Kind::Plain), (t("editor.save"), Kind::Main)];
                 ask::ask(tp("editor.saveAsk.title", &[("name", &name)]), t("editor.saveAsk.detail"), buttons, window, cx, move |answer, _, cx| {
                     let answer = match answer {
                         Some(1) => CloseAnswer::DontSave,
@@ -334,7 +335,7 @@ impl Files {
                 }
             }
             // An app or a script is shown in its folder: a click on a path never starts one.
-            Event::Outside(path) if disk::runs(&path) => cx.reveal_path(Path::new(&path)),
+            Event::Outside(path) if orbiterm_cloud::safeopen::runs(Path::new(&path)) => cx.reveal_path(Path::new(&path)),
             Event::Outside(path) => cx.open_with_system(Path::new(&path)),
         }
         cx.notify();

@@ -29,6 +29,7 @@ pub struct Settings {
     pub copy_on_select: bool,
     /// The cursor until a program picks another.
     pub cursor: CursorShape,
+    pub cursor_blink: bool,
     /// Text never fades into its background: 4.5 is WCAG AA.
     pub minimum_contrast: f32,
 }
@@ -52,6 +53,7 @@ impl Default for Settings {
             clipboard_write: true,
             copy_on_select: false,
             cursor: CursorShape::Block,
+            cursor_blink: true,
             minimum_contrast: 4.5,
         }
     }

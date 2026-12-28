@@ -13,7 +13,7 @@ use gpui::*;
 use layout::{Area, Layout};
 use orbiterm_base::{now_ms, prefs, t, tp};
 use orbiterm_model::streamer;
-use orbiterm_ui::{modes, party};
+use orbiterm_ui::{modes, party, shape};
 use orbiterm_ui_community::welcome::tips;
 use orbiterm_ui_notes::NotePanel;
 use serde_json::Value;
@@ -56,7 +56,7 @@ enum LineDrag {
 struct Ghost(SharedString);
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w(px(220.0)).h(px(90.0)).border_1().border_color(c("accent")).bg(ca("panel", 0.85)).font_family(ui::mono()).child(panels::tag(self.0.clone()))
+        div().w(px(220.0)).h(px(90.0)).border_1().border_color(c("accent")).bg(ca("panel", 0.85)).font_family(ui::mono()).child(panels::tag(self.0.clone(), None))
     }
 }
 
@@ -91,6 +91,35 @@ pub struct Home {
     _subs: Vec<Subscription>,
 }
 
+/// The page, for what acts on it from outside.
+struct Here(WeakEntity<Home>);
+impl Global for Here {}
+
+fn with_home(cx: &mut App, f: impl FnOnce(&mut Home, &mut Context<Home>)) {
+    if let Some(home) = cx.try_global::<Here>().and_then(|h| h.0.upgrade()) {
+        home.update(cx, f);
+    }
+}
+
+/// The spend's range, as its buttons choose it.
+pub fn pick_spend(range: &str, cx: &mut App) {
+    if panels::RANGES.contains(&range) {
+        with_home(cx, |h, cx| h.pick_range(range, cx));
+    }
+}
+
+/// The log, a little way up from its end, or down to it.
+pub fn scroll_log(cx: &mut App) {
+    with_home(cx, |h, cx| {
+        h.follow = !h.follow;
+        let lines = h.hub.read(cx).log.len();
+        if !h.follow && lines > 0 {
+            h.log.scroll_to_item(lines.saturating_sub(12), ScrollStrategy::Bottom);
+        }
+        cx.notify();
+    });
+}
+
 impl Focusable for Home {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -112,7 +141,16 @@ impl Home {
         crate::pages::show(HOME, window, cx, |_, cx| cx.new(Home::new));
     }
 
+    /// The panels and where each was drawn last.
+    pub fn drawn(cx: &mut App) -> Vec<(&'static str, Bounds<Pixels>)> {
+        let Some(home) = cx.try_global::<Here>().and_then(|h| h.0.upgrade()) else { return Vec::new() };
+        let layout = Layout::global(cx);
+        let layout = layout.read(cx);
+        home.read(cx).drawn.iter().filter(|(id, _)| !layout.hidden(id)).map(|(id, b)| (*id, *b)).collect()
+    }
+
     pub fn new(cx: &mut Context<Self>) -> Self {
+        cx.set_global(Here(cx.weak_entity()));
         let hub = Hub::global(cx);
         let layout = Layout::global(cx);
         let subs = vec![cx.subscribe(&hub, |_, _, _: &HubEvent, cx| cx.notify()), cx.observe(&layout, |_, _, cx| cx.notify())];
@@ -293,6 +331,9 @@ impl Home {
     fn frame(&self, id: &'static str, area: Area, tag: String, meta: impl IntoElement, body: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
         let name = SharedString::from(tag.clone());
         let hot = self.drop.is_some_and(|(a, before)| a == area && before == Some(id));
+        // Its number for a theme of numbered tracks: the map is 00, the chats 01, a note's strip has its writer's words.
+        let layout = self.layout.read(cx);
+        let track = [Area::Right, Area::Bottom].into_iter().flat_map(|a| layout.shown(a)).filter(|p| *p != "p-notes").position(|p| p == id).map(|at| at + 2);
         let panel = panels::box_()
             .id(id)
             .group(id)
@@ -309,12 +350,16 @@ impl Home {
                     .gap(px(8.0))
                     .overflow_hidden()
                     .border_b_1()
-                    .border_color(ui::hair())
+                    .border_color(shape::header_rule())
+                    .children(shape::header_ground())
                     .cursor_grab()
                     .tooltip(ui::tip(t("layout.move.title")))
                     .on_drag(PanelDrag(id), move |_, _, _, cx| cx.new(|_| Ghost(name.clone())))
-                    .child(panels::tag(tag))
-                    .child(div().flex().flex_1().min_w_0().justify_end().pr(px(7.0)).child(meta))
+                    // In a narrow panel the note gives way to the name; the spend's range is there to be clicked, its name gives way.
+                    .map(|d| {
+                        let (name, note) = (panels::tag(tag, track), div().flex().ml_auto().pr(px(7.0)).child(meta));
+                        if id == "p-spend" { d.child(name.flex_initial().min_w_0().overflow_hidden()).child(note.flex_none()) } else { d.child(name).child(note.min_w_0().overflow_hidden()) }
+                    })
                     .child(
                         div()
                             .id("hide")
@@ -484,7 +529,8 @@ impl Home {
                     .flex()
                     .items_center()
                     .text_size(em(0.86))
-                    .child(panels::tag(t("app.panel.map")))
+                    .children(shape::header_ground())
+                    .child(panels::tag(t("app.panel.map"), Some(0)))
                     .children(count.map(|n| one_line(n).pl(em(0.7)).text_color(c("dim"))))
                     .child(div().flex_1())
                     .child(party)

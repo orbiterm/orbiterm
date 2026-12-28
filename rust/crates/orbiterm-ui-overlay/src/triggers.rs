@@ -264,7 +264,7 @@ mod sys {
                     fingers_open()
                 };
                 let window: *mut AnyObject = msg_send![event, window];
-                if !opens || window.is_null() {
+                if !opens || window.is_null() || Shortcuts::recording() {
                     return event;
                 }
                 let at: Pair = msg_send![event, locationInWindow];
@@ -334,6 +334,7 @@ mod sys {
                         "plain" => true,
                         _ => false,
                     };
+                    let opens = opens && !Shortcuts::recording();
                     OURS.set(opens);
                     if opens {
                         let m = unsafe { &*(info as *const MOUSEHOOKSTRUCT) };

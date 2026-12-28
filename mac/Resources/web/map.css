@@ -1,0 +1,2 @@
+/* The orbit map as a window of its own: the dashboard's #mapwrap, filling the page. */
+#mapwrap { position: fixed; inset: 0; grid-row: auto; grid-column: auto; }

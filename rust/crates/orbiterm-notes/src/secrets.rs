@@ -4,6 +4,10 @@
 
 use crate::util::{len16, u16_of};
 use fancy_regex::Regex;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 /// A masked run: `s` to `e`; `man`: hidden by hand (dots with the cursor in it too, until someone shows it).
@@ -31,7 +35,6 @@ static KEYS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r"-----BEGIN [A-Z ]{0,64}(?:PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]*?(?:-----END [A-Z ]{0,64}-----|$)",
         r"(\b[a-zA-Z][a-zA-Z0-9+.-]{0,30}://[^\s:/@?#]{1,256}:)([^\s@/?#]{1,4096})@",
-        r"(\b[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+)((?=[A-Za-z0-9._~+/=-]{20}|[A-Za-z]*(?:[0-9]|[._~+/=-][A-Za-z0-9._~+/=-])|[A-Za-z]*[a-z][A-Za-z]*[A-Z]|[A-Za-z]+[A-Z][A-Za-z]*[a-z])[A-Za-z0-9._~+/=-]{8,})",
         r"sk-ant-[A-Za-z0-9_-]{10,}",
         r"\bsk-[A-Za-z0-9_-]{20,}",
         r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}",
@@ -54,14 +57,49 @@ static KEYS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .into()
 });
 
+static BEARER: LazyLock<Regex> = LazyLock::new(|| {
+    rx(r"(\b[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+)((?=[A-Za-z0-9._~+/=-]{20}|[A-Za-z]*(?:[0-9]|[._~+/=-][A-Za-z0-9._~+/=-])|[A-Za-z]*[a-z][A-Za-z]*[A-Z]|[A-Za-z]+[A-Z][A-Za-z]*[a-z])[A-Za-z0-9._~+/=-]{8,})")
+});
+
+type Found = Rc<Vec<(usize, usize)>>;
+type Seen = RefCell<HashMap<(u64, usize), Found>>;
+
+thread_local! {
+    /// What was found in the texts seen last, by the text's hash (never the text): the screen asks several times a frame.
+    static SEEN: (RandomState, Seen) = Default::default();
+}
+
 /// The secrets found in a text, as (start, end) in UTF-16 units.
-pub fn secrets_in(text: &str) -> Vec<(usize, usize)> {
-    let mut all: Vec<(usize, usize)> = Vec::new();
-    for c in NAMED.captures_iter(text).map_while(Result::ok) {
-        let Some(v) = c.get(3).or_else(|| c.get(4)).or_else(|| c.get(5)).or_else(|| c.get(6)) else { continue };
-        all.push((u16_of(text, v.start()), u16_of(text, v.end())));
+pub fn secrets_in(text: &str) -> Found {
+    if text.is_empty() {
+        return Found::default();
     }
-    for re in KEYS.iter() {
+    SEEN.with(|(state, seen)| {
+        let key = (state.hash_one(text), text.len());
+        if let Some(f) = seen.borrow().get(&key) {
+            return f.clone();
+        }
+        let f = Rc::new(look(text));
+        let mut seen = seen.borrow_mut();
+        if seen.len() >= 4096 {
+            seen.clear();
+        }
+        seen.insert(key, f.clone());
+        f
+    })
+}
+
+fn look(text: &str) -> Vec<(usize, usize)> {
+    let mut all: Vec<(usize, usize)> = Vec::new();
+    // (The two patterns that look ahead are slow: only for a text that can have what they need.)
+    if text.contains([':', '=']) {
+        for c in NAMED.captures_iter(text).map_while(Result::ok) {
+            let Some(v) = c.get(3).or_else(|| c.get(4)).or_else(|| c.get(5)).or_else(|| c.get(6)) else { continue };
+            all.push((u16_of(text, v.start()), u16_of(text, v.end())));
+        }
+    }
+    let bearer = text.as_bytes().windows(6).any(|w| w.eq_ignore_ascii_case(b"bearer"));
+    for re in KEYS.iter().chain(bearer.then_some(&*BEARER)) {
         for c in re.captures_iter(text).map_while(Result::ok) {
             let Some(whole) = c.get(0) else { continue };
             let (start, end) = match c.get(2) {
@@ -85,7 +123,7 @@ pub fn secrets_in(text: &str) -> Vec<(usize, usize)> {
 pub fn veil(text: &str) -> String {
     let mut out = String::new();
     let mut at = 0;
-    for (s, e) in secrets_in(text) {
+    for &(s, e) in secrets_in(text).iter() {
         out.push_str(crate::util::slice16(text, at, s));
         out.push_str("••••••••");
         at = e;
@@ -101,11 +139,11 @@ pub type Runs = [(usize, usize)];
 pub fn masks(text: &str, hide: &Runs, show: &Runs) -> Vec<Run> {
     let found = secrets_in(text);
     if hide.is_empty() && show.is_empty() {
-        return found.into_iter().map(|(s, e)| Run { s, e, man: false }).collect();
+        return found.iter().map(|&(s, e)| Run { s, e, man: false }).collect();
     }
     let n = len16(text);
     let mut f = vec![0u8; n]; // 1: found, 2: hidden by hand
-    for (s, e) in found {
+    for &(s, e) in found.iter() {
         f[s.min(n)..e.min(n)].fill(1);
     }
     for &(a, z) in show {

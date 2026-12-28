@@ -22,7 +22,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use yrs::types::text::YChange;
-use yrs::types::Attrs;
+use yrs::types::{Attrs, DeepObservable as _, Event, PathSegment};
 use yrs::undo::{Options as UndoOptions, UndoManager};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -420,6 +420,17 @@ pub mod origin {
 
 type FocusMeta = Option<Focus>;
 
+/// The blocks in order as they were read last, and the ids of those that changed since.
+#[derive(Default)]
+struct Kept {
+    list: Option<Arc<Vec<Block>>>,
+    changed: HashSet<String>,
+}
+
+fn in_order(a: &Block, b: &Block) -> std::cmp::Ordering {
+    a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id))
+}
+
 /// One thread at a time works on it, the live line's too (yrs' undo and its observers panic or race otherwise): the library's
 /// lock sees to that.
 pub struct NoteDoc {
@@ -441,12 +452,15 @@ pub struct NoteDoc {
     /// Where the cursor was just before the change being made: undo brings it back there.
     pending_focus: Arc<parking_lot::Mutex<FocusMeta>>,
     popped: Arc<parking_lot::Mutex<Option<FocusMeta>>>,
+    kept: Arc<parking_lot::Mutex<Kept>>,
 }
 
 impl NoteDoc {
     /// A document of `blocks` (as the editor holds them).
     pub fn new(blocks: Vec<Block>) -> Self {
-        let doc = Doc::with_options(Options { offset_kind: OffsetKind::Utf16, ..Options::default() });
+        // Deleted letters stay in the document: when yrs (0.25 to 0.27.4) clears them away, a block two people changed at once
+        // comes back in the kept state, and an undo after that panics.
+        let doc = Doc::with_options(Options { offset_kind: OffsetKind::Utf16, skip_gc: true, ..Options::default() });
         let map = doc.get_or_insert_map("blocks");
         let edits = doc.get_or_insert_map("edits");
         let pending_focus = Arc::new(parking_lot::Mutex::new(None));
@@ -463,7 +477,22 @@ impl NoteDoc {
                 counted.fetch_add(1, Ordering::Relaxed);
             }
         }));
-        let mut me = Self { _subs: subs, doc, map, edits, origin: origin::LOCAL, ai_by: String::new(), account: String::new(), shared: false, changes, um, ai_um, pending_focus, popped };
+        let kept = Arc::new(parking_lot::Mutex::new(Kept::default()));
+        let told = kept.clone();
+        // (Whoever changed it: an undo, a friend. A block that is new, moved or gone is a key of the map itself.)
+        subs.push(map.observe_deep(move |txn, events| {
+            let mut kept = told.lock();
+            for e in events.iter() {
+                match (e.path().front(), e) {
+                    (Some(PathSegment::Key(id)), _) => {
+                        kept.changed.insert(id.to_string());
+                    }
+                    (None, Event::Map(m)) => kept.changed.extend(m.keys(txn).keys().map(|id| id.to_string())),
+                    _ => kept.list = None,
+                }
+            }
+        }));
+        let mut me = Self { _subs: subs, doc, map, edits, origin: origin::LOCAL, ai_by: String::new(), account: String::new(), shared: false, changes, um, ai_um, pending_focus, popped, kept };
         if !blocks.is_empty() {
             me.load(blocks);
         }
@@ -528,13 +557,31 @@ impl NoteDoc {
 
     // ---------- reading ----------
 
-    /// The blocks in order.
-    pub fn list(&self) -> Vec<Block> {
+    /// The blocks in order. Only those that changed since the last time are read again: a note may have thousands.
+    pub fn sorted(&self) -> Arc<Vec<Block>> {
         let txn = self.doc.transact();
-        let mut out: Vec<Block> = self.map.iter(&txn).filter_map(|(id, v)| if let Out::YMap(m) = v { Some(derive(&txn, id, &m)) } else { None }).collect();
-        drop(txn);
-        out.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
-        out
+        let mut kept = self.kept.lock();
+        let changed = std::mem::take(&mut kept.changed);
+        let Some(list) = kept.list.as_mut().filter(|_| changed.len() < 500) else {
+            let mut all: Vec<Block> = self.map.iter(&txn).filter_map(|(id, v)| if let Out::YMap(m) = v { Some(derive(&txn, id, &m)) } else { None }).collect();
+            all.sort_by(in_order);
+            return kept.list.insert(Arc::new(all)).clone();
+        };
+        if !changed.is_empty() {
+            let list = Arc::make_mut(list);
+            list.retain(|b| !changed.contains(&b.id));
+            for id in &changed {
+                if let Some(m) = self.block_map(&txn, id) {
+                    let b = derive(&txn, id, &m);
+                    list.insert(list.partition_point(|x| in_order(x, &b).is_lt()), b);
+                }
+            }
+        }
+        list.clone()
+    }
+
+    pub fn list(&self) -> Vec<Block> {
+        self.sorted().to_vec()
     }
 
     /// One block as it is now.
@@ -545,7 +592,7 @@ impl NoteDoc {
 
     /// The blocks kept as JSON, the way notes are written to disk.
     pub fn to_plain(&self) -> Vec<Value> {
-        self.list().iter().map(Block::plain).collect()
+        self.sorted().iter().map(Block::plain).collect()
     }
 
     /// How often it changed: the same number, the same document.
@@ -757,16 +804,15 @@ impl NoteDoc {
 
     /// `n` places after block `after` (None: first), or None when there is no such block (it went meanwhile).
     fn keys<T: ReadTxn>(&self, txn: &T, after: Option<&str>, n: usize, skip: Option<&HashSet<String>>) -> Option<Vec<String>> {
-        let mut list: Vec<Block> = self.map.iter(txn).filter_map(|(id, v)| if let Out::YMap(m) = v { Some(derive(txn, id, &m)) } else { None }).collect();
-        list.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
-        list.retain(|b| skip.is_none_or(|s| !s.contains(&b.id)));
-        let i: i64 = match after {
-            None => -1,
-            Some(a) => list.iter().position(|b| b.id == a)? as i64,
+        let left = |id: &str| skip.is_none_or(|s| !s.contains(id));
+        let place = |m: &MapRef| if let Some(Out::Any(Any::String(o))) = m.get(txn, "o") { o } else { "".into() };
+        let a = match after {
+            None => None,
+            Some(id) => Some(place(&self.block_map(txn, id).filter(|_| left(id))?)),
         };
-        let a = (i >= 0).then(|| list[i as usize].order.clone());
         // The next place that is really after: two blocks with one place (made at once) don't leave no room.
-        let z = list.iter().skip((i + 1) as usize).find(|b| a.as_ref().is_none_or(|a| b.order > *a)).map(|b| b.order.clone());
+        let others = self.map.iter(txn).filter_map(|(id, v)| if let Out::YMap(m) = v { left(id).then(|| place(&m)) } else { None });
+        let z = others.filter(|o| a.as_ref().is_none_or(|a| o > a)).min();
         n_keys_between(a.as_deref(), z.as_deref(), n).ok()
     }
 

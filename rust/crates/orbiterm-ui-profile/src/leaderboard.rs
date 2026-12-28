@@ -1,24 +1,25 @@
 //! The leaderboard page (cloud.js "the leaderboard", leaderboard.css): two panes under one floating bar. On the left the
-//! ranking (a podium for the first three, then rows as a virtual list), on the right the week day by day (`board_week`).
-//! The bar holds the three questions: what it ranks by (XP or tokens), when (a week, stepped back and forth, or all time) and
-//! who (everyone or friends).
+//! ranking (`board_rank`), on the right the week day by day (`board_week`). The bar holds the three questions: what it ranks by
+//! (XP or tokens), when (a week, stepped back and forth, or all time) and who (everyone or friends).
 //!
 //! Loading follows today's rules: a board kept less than 30 s is shown at once, an older one is shown and then refreshed in
 //! the background; this week's board refreshes every minute while the page is in front; once it is on the screen the week
 //! before it is fetched quietly so stepping back is instant. Nothing runs while the page isn't in front.
 
-use crate::common::{self as cm, error_text, rank_color};
-use crate::flame;
+use crate::common::{self as cm, r, u};
 use chrono::{Datelike, NaiveDate};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{t, tp};
+use orbiterm_base::{prefs, t, tp};
 use orbiterm_cloud::client::ApiError;
+use orbiterm_cloud::cloud::Link;
 use orbiterm_cloud::leaderboard::{self as lb, BoardQuery};
 use orbiterm_cloud::xp;
+use orbiterm_ui::controls::{Picked, Select};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use orbiterm_ui::pages::{self, Page};
-use orbiterm_ui::{c, ca, em, hair, icon, icons, line, one_line};
+use orbiterm_ui::shape::pointer;
+use orbiterm_ui::{c, ca, icon, icons, layer, tip};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -26,13 +27,30 @@ use std::time::{Duration, Instant};
 pub const KEY: &str = "leaderboard";
 /// A board kept this long is shown and not asked for again.
 const STALE: Duration = Duration::from_secs(30);
-
-pub(crate) const GOLD: u32 = 0xf2b93b;
-pub(crate) const SILVER: u32 = 0xc7d0d8;
-pub(crate) const BRONZE: u32 = 0xc98a55;
+const REFRESH: Duration = Duration::from_secs(60);
+/// The first week there is, until the server says it.
+const FIRST_WEEK: &str = "2026-10-26";
 
 pub fn open(window: &mut Window, cx: &mut App) {
-    pages::show(KEY, window, cx, |window, cx| cx.new(|cx| Leaderboard::new(window, cx)));
+    pages::show(KEY, window, cx, |_, cx| cx.new(Leaderboard::new));
+}
+
+/// Kept between visits: the boards by what was asked, the place you were last seen at on each, and the open page.
+#[derive(Default)]
+struct Kept {
+    boards: HashMap<String, (Instant, Value)>,
+    places: HashMap<String, i64>,
+    page: Option<WeakEntity<Leaderboard>>,
+}
+impl Global for Kept {}
+
+/// Something of yours changed that the boards show (your name on them, what friends see of your tokens): they are asked again.
+pub(crate) fn forget(cx: &mut App) {
+    let kept = cx.default_global::<Kept>();
+    kept.boards.clear();
+    if let Some(page) = kept.page.as_ref().and_then(WeakEntity::upgrade) {
+        page.update(cx, |p, cx| p.load(false, false, cx));
+    }
 }
 
 /// One person on the board, read once from the API's row.
@@ -53,16 +71,19 @@ pub(crate) struct Row {
     pub friend: bool,
     pub me: bool,
     pub anon: bool,
+    pub admin: bool,
     pub working: bool,
     pub top: Option<(String, String)>,
     pub prev: Option<i64>,
     pub avatar: Option<String>,
     pub badge: Option<(String, i64)>,
+    /// As it came, for the profile opened from it.
+    pub raw: Value,
 }
 
 impl Row {
     fn from(v: &Value) -> Row {
-        let days = v.get("days").and_then(Value::as_array).map(|a| a.iter().map(|d| d.as_i64().or_else(|| d.as_f64().map(|f| f as i64))).collect());
+        let whole = |d: &Value| d.as_i64().or_else(|| d.as_f64().map(|f| f as i64));
         Row {
             pos: cm::int(v, "pos"),
             id: cm::s(v, "id"),
@@ -72,26 +93,26 @@ impl Row {
             xp: cm::int(v, "xp"),
             week: cm::int(v, "week"),
             tokens: cm::int(v, "tokens"),
-            days,
+            days: v.get("days").and_then(Value::as_array).map(|a| a.iter().map(whole).collect()),
             days_end: cm::opt(v, "daysEnd"),
             active: v.get("active").and_then(Value::as_i64),
             fire: cm::int(v, "fire"),
             friend: cm::b(v, "friend"),
             me: cm::b(v, "me"),
             anon: cm::b(v, "anon"),
+            admin: cm::b(v, "admin"),
             working: cm::b(v, "working"),
             top: v.get("top").filter(|t| t.is_object()).map(|t| (cm::s(t, "tool"), cm::s(t, "model"))),
             prev: v.get("prev").and_then(Value::as_i64),
             avatar: cm::opt(v, "avatar"),
-            badge: v.get("badge").and_then(|b| b.as_object().map(|_| (cm::s(b, "id"), cm::int(b, "tier"))).or_else(|| b.as_str().map(|s| (s.to_owned(), 0)))),
+            badge: v.get("badge").filter(|b| b.is_object()).map(|b| (cm::s(b, "id"), cm::int(b, "tier"))),
+            raw: v.clone(),
         }
     }
 }
 
 /// What the page shows for the ranking.
 pub(crate) enum Shown {
-    /// Nothing asked yet (a picture of the page before it loads).
-    Nothing,
     Loading,
     Ready,
     Failed(String),
@@ -107,44 +128,64 @@ pub(crate) enum Item {
     Foot,
 }
 
+/// How far each person moved, in rows, and when.
+type Slide = (Instant, HashMap<String, f32>);
+
 pub struct Leaderboard {
     focus: FocusHandle,
     pub(crate) tokens: bool,
     pub(crate) by_all: bool,
     friends_pref: bool,
-    whole: bool,
+    pub(crate) whole: bool,
+    /// The Monday of a past week, none for this one.
     pub(crate) week: Option<String>,
     pub(crate) week_open: bool,
     /// The tokens board's picks: tool, model, effort.
     pub(crate) pick: [String; 3],
+    /// The menus of a model and an effort.
+    pub(crate) menus: [Entity<Select>; 2],
+    /// There is an effort to pick.
+    pub(crate) efforts: bool,
     pub(crate) shown: Shown,
     /// The board as the API answered it.
     pub(crate) board: Value,
     pub(crate) weeks: Option<Value>,
     pub(crate) all: Vec<Row>,
     pub(crate) items: Vec<Item>,
-    pub(crate) me_item: Option<usize>,
+    me_item: Option<usize>,
     pub(crate) list: ListState,
-    dock: bool,
-    pub(crate) limits: Vec<Value>,
-    /// People coding now: the heartbeat's number.
+    /// Your own row is out of sight.
+    away: bool,
+    /// People coding now, the heartbeat's number; `silent`: a server that doesn't send it.
     pub(crate) working: Option<i64>,
-    cache: HashMap<String, (Instant, Value)>,
-    weeks_cache: HashMap<String, Value>,
+    pub(crate) silent: bool,
+    live_wait: Option<Task<()>>,
+    /// The live dot sends out rings.
+    pub(crate) pinging: Option<Task<()>>,
+    pub(crate) offline: bool,
+    weeks_kept: HashMap<String, Value>,
     prefetching: HashSet<String>,
     seq: u64,
     loaded_at: Option<Instant>,
     timer: Option<Task<()>>,
-    pub(crate) width: Pixels,
-    pub(crate) week_scroll: ScrollHandle,
-    offline: bool,
-    seeded: bool,
+    width: Pixels,
+    week_scroll: ScrollHandle,
+    pub(crate) rows_focus: HashMap<String, FocusHandle>,
+    // When each movement began: people coming in, bars growing, the hours counting up, a new live number, rows sliding, the
+    // week's goal reached.
+    pub(crate) entered: Option<Instant>,
+    pub(crate) grown: Option<Instant>,
+    pub(crate) counting: Option<Instant>,
+    counted: bool,
+    pub(crate) ticked: Option<Instant>,
+    pub(crate) slide: Option<Slide>,
+    pub(crate) goal: Option<Instant>,
     _subs: Vec<Subscription>,
 }
 
 impl Page for Leaderboard {
     fn title(&self, _: &App) -> SharedString {
-        t("profile.back.board").into()
+        t("cloud.view.leaderboard").into()
     }
 
     fn icon(&self) -> &'static str {
@@ -170,148 +211,161 @@ fn local_monday() -> String {
     lb::week_start(chrono::Local::now().date_naive()).format("%Y-%m-%d").to_string()
 }
 
+fn some(s: &str) -> Option<&str> {
+    Some(s).filter(|s| !s.is_empty())
+}
+
+/// Seconds since a movement began, a very long time when it never did.
+pub(crate) fn since(at: Option<Instant>) -> f32 {
+    at.map_or(f32::MAX, |t| t.elapsed().as_secs_f32())
+}
+
 impl Leaderboard {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = Self::blank(cx);
-        this.tokens = orbiterm_base::prefs::string("lb-metric").as_deref() == Some("tokens");
-        this.by_all = orbiterm_base::prefs::string("lb-by").as_deref() == Some("all");
-        this.friends_pref = orbiterm_base::prefs::string("lb-who").as_deref() == Some("friends");
-        if let Some(online) = Online::global(cx) {
-            this.working = online.read(cx).state.working;
-            this._subs.push(cx.subscribe(&online, |this, o, ev: &OnlineEvent, cx| {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let pref = |key: &str, is: &str| prefs::string(key).as_deref() == Some(is);
+        let menus = [t("leaderboard.model"), t("leaderboard.effort")].map(|label| cx.new(|_| Select::new(Vec::new(), "", label)));
+        let mut subs: Vec<Subscription> = menus.iter().enumerate().map(|(i, m)| cx.subscribe(m, move |this: &mut Self, _, p: &Picked, cx| this.set_pick(i + 1, p.0.to_string(), cx))).collect();
+        let online = Online::global(cx);
+        let (mut working, mut offline) = (None, false);
+        if let Some(o) = &online {
+            let state = &o.read(cx).state;
+            (working, offline) = (state.working, state.link == Link::Unreachable);
+            subs.push(cx.subscribe(o, |this, o, ev: &OnlineEvent, cx| {
                 if matches!(ev, OnlineEvent::State) {
-                    let st = &o.read(cx).state;
-                    let (working, off) = (st.working, st.link == orbiterm_cloud::cloud::Link::Unreachable);
-                    if working != this.working || off != this.offline {
-                        this.working = working;
-                        this.offline = off;
-                        cx.notify();
-                    }
+                    this.heard(o, cx);
                 }
             }));
-            this.offline = online.read(cx).state.link == orbiterm_cloud::cloud::Link::Unreachable;
-            this.limits = orbiterm_ui::hub::Hub::global(cx).read(cx).state.as_ref().map(|s| s.limits_by_ai.clone()).unwrap_or_default();
-            this.load(false, true, cx);
         }
-        this
-    }
-
-    fn blank(cx: &mut Context<Self>) -> Self {
-        let list = ListState::new(0, ListAlignment::Top, px(600.0));
-        let this = cx.weak_entity();
-        // Whether your own row is on the screen: the dock at the foot brings you back to it when it isn't.
-        list.set_scroll_handler(move |ev, _, cx| {
-            let _ = this.update(cx, |t, cx| {
-                let away = t.me_item.is_some_and(|ix| !ev.visible_range.contains(&ix));
-                if away != t.dock {
-                    t.dock = away;
-                    cx.notify();
-                }
-            });
-        });
-        Leaderboard {
+        let mut this = Leaderboard {
             focus: cx.focus_handle(),
-            tokens: false,
-            by_all: false,
-            friends_pref: false,
+            tokens: pref("lb-metric", "tokens"),
+            by_all: pref("lb-by", "all"),
+            friends_pref: pref("lb-who", "friends"),
             whole: false,
             week: None,
             week_open: false,
             pick: Default::default(),
-            shown: Shown::Nothing,
+            menus,
+            efforts: false,
+            shown: Shown::Loading,
             board: Value::Null,
             weeks: None,
             all: Vec::new(),
             items: Vec::new(),
             me_item: None,
-            list,
-            dock: false,
-            limits: Vec::new(),
-            working: None,
-            cache: HashMap::new(),
-            weeks_cache: HashMap::new(),
+            list: ListState::new(0, ListAlignment::Top, px(600.0)),
+            away: false,
+            working,
+            silent: false,
+            live_wait: None,
+            pinging: None,
+            offline,
+            weeks_kept: HashMap::new(),
             prefetching: HashSet::new(),
             seq: 0,
             loaded_at: None,
             timer: None,
-            width: px(1240.0),
+            width: px(0.0),
             week_scroll: ScrollHandle::new(),
-            offline: false,
-            seeded: false,
-            _subs: Vec::new(),
+            rows_focus: HashMap::new(),
+            entered: None,
+            grown: None,
+            counting: None,
+            counted: false,
+            ticked: None,
+            slide: None,
+            goal: None,
+            _subs: subs,
+        };
+        if working.is_some() {
+            this.ping(3, cx);
+        }
+        if let Some(o) = online {
+            this.wait_for_number(&o, cx);
+        }
+        cx.default_global::<Kept>().page = Some(cx.weak_entity());
+        this.load(false, true, cx);
+        this
+    }
+
+    // ---------- people coding now ----------
+
+    /// A heartbeat answered, or the connection came or went.
+    fn heard(&mut self, online: Entity<Online>, cx: &mut Context<Self>) {
+        let state = &online.read(cx).state;
+        let (working, off, there) = (state.working, state.link == Link::Unreachable, state.link == Link::Online && state.registered == Some(true));
+        let back = self.offline && !off;
+        if working.is_some() && working != self.working {
+            // The first number of a visit is greeted three times, a change once.
+            self.ping(if self.working.is_none() { 3 } else { 1 }, cx);
+            self.ticked = self.working.map(|_| Instant::now());
+        }
+        if off != self.offline || working != self.working && (working.is_some() || there) {
+            self.offline = off;
+            if working.is_some() || there {
+                self.working = working;
+            }
+            cx.notify();
+        }
+        if working.is_some() {
+            (self.silent, self.live_wait) = (false, None);
+        }
+        self.wait_for_number(&online, cx);
+        if back && matches!(self.shown, Shown::Failed(_)) {
+            self.load(false, true, cx);
         }
     }
 
-    /// A page with made-up data, for a picture: `board` as the API answers `v1/leaderboard`, `weeks` as `v1/leaderboard/weeks`.
-    pub fn seed(board: Value, weeks: Option<Value>, limits: Vec<Value>, cx: &mut Context<Self>) -> Self {
-        let mut this = Self::blank(cx);
-        this.seeded = true;
-        this.working = board.get("working").and_then(Value::as_i64);
-        this.limits = limits;
-        this.weeks = weeks;
-        this.set_board(board, cx);
-        this
+    /// An older server doesn't send the number: the card goes after more than a heartbeat without it.
+    fn wait_for_number(&mut self, online: &Entity<Online>, cx: &mut Context<Self>) {
+        let state = &online.read(cx).state;
+        if self.working.is_some() || self.silent || self.live_wait.is_some() || state.link != Link::Online || state.registered != Some(true) {
+            return;
+        }
+        self.live_wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(70)).await;
+            let _ = this.update(cx, |this, cx| {
+                (this.live_wait, this.silent) = (None, true);
+                cx.notify();
+            });
+        }));
     }
 
-    /// The states without data: loading, offline, error.
-    pub fn seed_state(shown: &str, cx: &mut Context<Self>) -> Self {
-        let mut this = Self::blank(cx);
-        this.seeded = true;
-        this.shown = match shown {
-            "loading" => Shown::Loading,
-            "offline" => Shown::Failed("offline".into()),
-            other => Shown::Failed(other.into()),
-        };
-        this
-    }
-
-    /// For a picture: the metric and the span of a seeded page, without asking.
-    pub fn set_metric_for_seed(&mut self, tokens: bool) {
-        self.tokens = tokens;
-    }
-
-    pub fn set_all_for_seed(&mut self, all: bool) {
-        self.by_all = all;
-    }
-
-    pub fn set_metric(&mut self, tokens: bool, cx: &mut Context<Self>) {
-        self.tokens = tokens;
-        self.changed(cx);
-    }
-
-    pub fn set_all_time(&mut self, all: bool, cx: &mut Context<Self>) {
-        self.by_all = all;
-        self.changed(cx);
-    }
-
-    pub fn set_friends(&mut self, friends: bool, cx: &mut Context<Self>) {
-        self.friends_pref = friends;
-        self.changed(cx);
+    fn ping(&mut self, times: u64, cx: &mut Context<Self>) {
+        self.pinging = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1600 * times)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.pinging = None;
+                cx.notify();
+            });
+        }));
     }
 
     // ---------- what is asked ----------
 
+    /// A picked model or effort: the server then shows only you and your friends (picking one by one would give away a
+    /// stranger's numbers), so the board is the friends one whatever the control was left on.
     pub(crate) fn picked(&self) -> bool {
-        self.tokens && (!self.pick[1].is_empty() || !self.pick[2].is_empty())
+        self.tokens && self.pick[1..].iter().any(|p| !p.is_empty())
     }
 
     pub(crate) fn friends(&self) -> bool {
         self.friends_pref || self.picked()
     }
 
-    pub(crate) fn weeks_bounds(&self) -> (Option<String>, String) {
+    /// The first week there is a board for, and this one.
+    pub(crate) fn bounds(&self) -> (String, String) {
         let w = self.board.get("weeks").or(self.weeks.as_ref());
-        let first = w.and_then(|w| cm::opt(w, "first"));
-        let current = w.and_then(|w| cm::opt(w, "current")).unwrap_or_else(local_monday);
-        (first, current)
+        let of = |key: &str| w.and_then(|w| cm::opt(w, key));
+        (of("first").unwrap_or_else(|| FIRST_WEEK.into()), of("current").unwrap_or_else(local_monday))
     }
 
     pub(crate) fn active_week(&self) -> String {
-        self.week.clone().unwrap_or_else(|| self.weeks_bounds().1)
+        self.week.clone().unwrap_or_else(|| self.bounds().1)
     }
 
-    pub(crate) fn is_current_week(&self) -> bool {
-        self.week.as_ref().is_none_or(|w| *w >= self.weeks_bounds().1)
+    fn is_current_week(&self) -> bool {
+        self.week.as_ref().is_none_or(|w| *w >= self.bounds().1)
     }
 
     pub(crate) fn is_live_week(&self) -> bool {
@@ -319,99 +373,105 @@ impl Leaderboard {
     }
 
     fn query(&self) -> BoardQuery {
-        BoardQuery { all_time: self.by_all, friends: self.friends(), week: if self.by_all { None } else { self.week.clone() } }
+        BoardQuery { all_time: self.by_all, friends: self.friends(), week: self.week.clone().filter(|_| !self.by_all) }
     }
 
-    fn key_of(&self, q: &BoardQuery, pick: &[String; 3]) -> String {
-        format!("{}|{}|{}", q.path(), self.tokens, if self.tokens { pick.join(",") } else { String::new() })
+    fn key_of(&self, q: &BoardQuery) -> String {
+        format!("{}|{}", q.path(), if self.tokens { format!("tokens|{}", self.pick.join("|")) } else { "xp".into() })
     }
 
-    fn weeks_key(&self) -> String {
-        format!("{}|{}", if self.tokens { "tokens" } else { "xp" }, self.friends())
+    /// Asks for a board as the page stands.
+    fn ask(&self, q: BoardQuery, cx: &mut Context<Self>) -> Task<Result<Value, ApiError>> {
+        let (tokens, pick) = (self.tokens, self.pick.clone());
+        online::ask(cx, move |client| if tokens { lb::tokens(client, &q, some(&pick[0]), some(&pick[1]), some(&pick[2])) } else { client.get::<Value>(&q.path()) })
     }
 
-    /// A control changed: keep the choices, show what is kept at once, ask again when it is old.
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        use orbiterm_base::prefs;
+    /// A control changed: what is kept is shown at once, and asked for again when it is old. `enter`: people come in anew.
+    fn changed(&mut self, enter: bool, cx: &mut Context<Self>) {
         prefs::set("lb-metric", if self.tokens { "tokens" } else { "xp" });
         prefs::set("lb-by", if self.by_all { "all" } else { "week" });
         prefs::set("lb-who", if self.friends_pref { "friends" } else { "everyone" });
         self.whole = false;
-        self.load(false, false, cx);
+        self.load(false, enter, cx);
     }
 
-    /// `live`: the minute's refresh. It keeps what is shown when it fails.
-    pub(crate) fn load(&mut self, live: bool, enter: bool, cx: &mut Context<Self>) {
-        let _ = enter;
-        if self.seeded || (live && !self.is_live_week()) {
-            return;
-        }
+    /// `live`: the minute's refresh. It keeps what is shown when it fails, and whoever moved slides.
+    fn load(&mut self, live: bool, enter: bool, cx: &mut Context<Self>) {
         self.seq += 1;
         let seq = self.seq;
         let q = self.query();
-        let pick = self.pick.clone();
-        let key = self.key_of(&q, &pick);
-        let wkey = self.weeks_key();
-        if let Some(w) = self.weeks_cache.get(&wkey) {
+        let key = self.key_of(&q);
+        let (metric, friends) = (if self.tokens { "tokens" } else { "xp" }, self.friends());
+        let weeks_key = format!("{metric}|{friends}");
+        if let Some(w) = self.weeks_kept.get(&weeks_key) {
             self.weeks = Some(w.clone());
         }
         let mut quiet = live;
         if !live {
-            if let Some((at, data)) = self.cache.get(&key).cloned() {
-                self.board = data;
-                self.rebuild();
-                self.shown = Shown::Ready;
-                cx.notify();
-                self.prefetch(cx);
-                let past_final = !self.by_all && !self.is_current_week();
-                if (past_final || at.elapsed() < STALE) && self.weeks_cache.contains_key(&wkey) {
-                    self.loaded_at = Some(at);
+            if let Some((at, data)) = cx.default_global::<Kept>().boards.get(&key).cloned() {
+                self.show(data, at, enter, cx);
+                let fresh = !self.by_all && !self.is_current_week() || at.elapsed() < STALE;
+                if fresh && self.weeks_kept.contains_key(&weeks_key) {
                     return;
                 }
                 quiet = true;
             } else {
+                // The week pane keeps the bounds it knows while the new board is on its way.
+                self.board = Value::Null;
+                self.all.clear();
                 self.shown = Shown::Loading;
                 cx.notify();
             }
         }
-        let need_weeks = !self.weeks_cache.contains_key(&wkey);
-        let (tokens, friends, metric) = (self.tokens, self.friends(), if self.tokens { "tokens" } else { "xp" });
-        let ask = online::ask(cx, move |client| {
-            let r: Result<Value, ApiError> = if tokens {
-                let nz = nonempty;
-                lb::tokens(client, &q, nz(&pick[0]), nz(&pick[1]), nz(&pick[2]))
-            } else {
-                client.get::<Value>(&q.path())
-            };
-            let w = need_weeks.then(|| lb::weeks(client, metric, friends));
-            Ok((r, w))
-        });
+        let board = self.ask(q, cx);
+        let weeks = (!self.weeks_kept.contains_key(&weeks_key)).then(|| online::ask(cx, move |c| lb::weeks(c, metric, friends)));
         cx.spawn(async move |this, cx| {
-            let Ok((r, w)) = ask.await else { return };
+            let r = board.await;
+            let w = match weeks {
+                Some(w) => w.await.ok(),
+                None => None,
+            };
             let _ = this.update(cx, |this, cx| {
                 if seq != this.seq {
                     return;
                 }
-                if let Some(Ok(w)) = w {
-                    this.weeks_cache.insert(wkey, w.clone());
+                let more = w.is_some();
+                if let Some(w) = w {
+                    this.weeks_kept.insert(weeks_key, w.clone());
                     this.weeks = Some(w);
                 }
                 match r {
                     Ok(data) => {
-                        this.cache.insert(key, (Instant::now(), data.clone()));
-                        while this.cache.len() > 8 {
-                            let Some(old) = this.cache.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) else { break };
-                            this.cache.remove(&old);
+                        let now = Instant::now();
+                        let boards = &mut cx.default_global::<Kept>().boards;
+                        boards.insert(key, (now, data.clone()));
+                        // A walk back through the weeks isn't all held.
+                        while boards.len() > 8 {
+                            let Some(old) = boards.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) else { break };
+                            boards.remove(&old);
                         }
-                        this.set_board(data, cx);
-                        this.prefetch(cx);
+                        let before = quiet.then(|| this.places());
+                        if quiet {
+                            this.take(data, now, cx);
+                        } else {
+                            this.show(data, now, enter, cx);
+                        }
+                        if let Some(before) = before {
+                            this.slide_from(before);
+                        }
+                        this.announce(cx);
+                        this.goal_moment(cx);
                     }
                     Err(e) if quiet && !matches!(this.shown, Shown::Failed(_)) => {
                         tracing::debug!("the board's refresh failed: {}", e.code);
-                        cx.notify();
+                        this.loaded_at = Some(Instant::now());
+                        if more {
+                            cx.notify();
+                        }
                     }
                     Err(e) => {
                         this.shown = Shown::Failed(e.code);
+                        this.loaded_at = Some(Instant::now());
                         cx.notify();
                     }
                 }
@@ -420,76 +480,88 @@ impl Leaderboard {
         .detach();
     }
 
-    fn set_board(&mut self, data: Value, cx: &mut Context<Self>) {
+    /// A board comes on the screen: its bars grow, its people come in, and everyone's hours count up the first time.
+    fn show(&mut self, data: Value, at: Instant, enter: bool, cx: &mut Context<Self>) {
+        self.take(data, at, cx);
+        let now = Some(Instant::now());
+        self.grown = now;
+        self.entered = now.filter(|_| enter);
+        self.slide = None;
+        if !self.counted && !self.tokens && self.is_live_week() {
+            self.counted = true;
+            self.counting = now;
+        }
+        self.prefetch(cx);
+    }
+
+    fn take(&mut self, data: Value, at: Instant, cx: &mut Context<Self>) {
         self.board = data;
-        self.loaded_at = Some(Instant::now());
-        self.rebuild();
+        self.loaded_at = Some(at);
+        // Everyone on the board as it came: the top 100, the ones around you further down, and you, by place.
+        let mut seen: HashMap<i64, Row> = HashMap::new();
+        for v in cm::list(&self.board, "rows").iter().chain(cm::list(&self.board, "around")).chain(self.board.get("me").filter(|m| m.is_object())) {
+            let row = Row::from(v);
+            seen.entry(row.pos).or_insert(row);
+        }
+        self.all = seen.into_values().collect();
+        self.all.sort_by_key(|r| r.pos);
         self.shown = Shown::Ready;
+        self.lay_out();
+        self.fill_menus(cx);
         cx.notify();
     }
 
     /// Warms the week before the one shown, once, so stepping back is instant.
     fn prefetch(&mut self, cx: &mut Context<Self>) {
-        if self.by_all || self.seeded {
-            return;
-        }
-        let (first, _) = self.weeks_bounds();
         let prev = add_days(&self.active_week(), -7);
-        if first.as_ref().is_some_and(|f| prev < *f) {
+        if self.by_all || prev < self.bounds().0 {
             return;
         }
         let q = BoardQuery { all_time: false, friends: self.friends(), week: Some(prev) };
-        let pick = self.pick.clone();
-        let key = self.key_of(&q, &pick);
-        if self.cache.contains_key(&key) || !self.prefetching.insert(key.clone()) {
+        let key = self.key_of(&q);
+        if cx.default_global::<Kept>().boards.contains_key(&key) || !self.prefetching.insert(key.clone()) {
             return;
         }
-        let tokens = self.tokens;
-        let ask = online::ask(cx, move |client| {
-            let nz = nonempty;
-            Ok(if tokens { lb::tokens(client, &q, nz(&pick[0]), nz(&pick[1]), nz(&pick[2])) } else { client.get::<Value>(&q.path()) })
-        });
+        let ask = self.ask(q, cx);
         cx.spawn(async move |this, cx| {
             let got = ask.await;
-            let _ = this.update(cx, |this, _| {
+            let _ = this.update(cx, |this, cx| {
                 this.prefetching.remove(&key);
-                if let Ok(Ok(data)) = got {
-                    this.cache.insert(key, (Instant::now(), data));
+                if let Ok(data) = got {
+                    cx.default_global::<Kept>().boards.insert(key, (Instant::now(), data));
                 }
             });
         })
         .detach();
     }
 
-    /// Everyone on the board as it came: the top 100, the ones around you further down, and you, by place.
-    fn rebuild(&mut self) {
-        let mut seen: HashMap<i64, Row> = HashMap::new();
-        let rows = self.board.get("rows").and_then(Value::as_array).into_iter().flatten();
-        let around = self.board.get("around").and_then(Value::as_array).into_iter().flatten();
-        for v in rows.chain(around).chain(self.board.get("me").filter(|m| m.is_object())) {
-            let r = Row::from(v);
-            seen.entry(r.pos).or_insert(r);
-        }
-        let mut all: Vec<Row> = seen.into_values().collect();
-        all.sort_by_key(|r| r.pos);
-        self.all = all;
-        self.layout_items();
-    }
-
     pub(crate) fn me(&self) -> Option<Row> {
-        self.board.get("me").filter(|m| m.is_object()).map(Row::from).or_else(|| self.all.iter().find(|r| r.me).cloned())
+        self.all.iter().find(|r| r.me).cloned()
     }
 
-    /// The list's items: the head, the rows (the middle folded away when you are far down), the foot.
-    fn layout_items(&mut self) {
-        let top = if self.all.len() > 3 { 3 } else { 0 };
-        let me = self.me();
-        let far = me.as_ref().is_some_and(|m| m.pos > 10) && top > 0;
-        let fold = far && !self.whole;
+    pub(crate) fn total(&self) -> i64 {
+        Some(cm::int(&self.board, "total")).filter(|t| *t > 0).unwrap_or(self.all.len() as i64)
+    }
+
+    /// How many stand on the podium instead of in the rows.
+    pub(crate) fn podium(&self) -> usize {
+        if self.all.len() > 3 { 3 } else { 0 }
+    }
+
+    /// You are far down: the middle of the board folds away.
+    pub(crate) fn far(&self) -> bool {
+        self.podium() > 0 && self.all.iter().any(|r| r.me && r.pos > 10)
+    }
+
+    /// The list's items: the head, the rows, the foot.
+    fn lay_out(&mut self) {
+        let top = self.podium();
+        let mine = self.all.iter().position(|r| r.me);
+        let fold = (self.far() && !self.whole).then(|| mine.map_or(0, |i| self.all[i].pos));
         let mut items = vec![Item::Head];
         let mut last = top as i64;
         for (i, r) in self.all.iter().enumerate().skip(top) {
-            if fold && !(r.pos <= 5 || me.as_ref().is_some_and(|m| (r.pos - m.pos).abs() <= 2)) {
+            if fold.is_some_and(|me| r.pos > 5 && (r.pos - me).abs() > 2) {
                 continue;
             }
             if r.pos != last + 1 {
@@ -499,13 +571,79 @@ impl Leaderboard {
             last = r.pos;
         }
         items.push(Item::Foot);
-        self.me_item = self.all.iter().position(|r| r.me).and_then(|i| if i < top { Some(0) } else { items.iter().position(|it| *it == Item::Row(i)) });
+        self.me_item = mine.and_then(|i| if i < top { Some(0) } else { items.iter().position(|it| *it == Item::Row(i)) });
         let scroll = self.list.logical_scroll_top();
         self.list.reset(items.len());
         if scroll.item_ix < items.len() {
             self.list.scroll_to(scroll);
         }
         self.items = items;
+    }
+
+    // ---------- who moved ----------
+
+    fn places(&self) -> HashMap<String, usize> {
+        self.items.iter().enumerate().filter_map(|(at, it)| if let Item::Row(i) = it { Some((self.all[*i].id.clone(), at)) } else { None }).filter(|(id, _)| !id.is_empty()).collect()
+    }
+
+    fn slide_from(&mut self, before: HashMap<String, usize>) {
+        let moved: HashMap<String, f32> = self.places().into_iter().filter_map(|(id, at)| before.get(&id).map(|was| *was as f32 - at as f32).filter(|d| *d != 0.0).map(|d| (id, d))).collect();
+        self.slide = (!moved.is_empty()).then(|| (Instant::now(), moved));
+    }
+
+    /// Mondays start from nothing: a place against Sunday's says nothing.
+    pub(crate) fn week_just_began(&self) -> bool {
+        !self.by_all && chrono::Local::now().weekday() == chrono::Weekday::Mon
+    }
+
+    /// Says it when your place changed: since the last look, or once a day since yesterday.
+    fn announce(&mut self, cx: &mut Context<Self>) {
+        let Some(me) = self.me().filter(|m| m.pos > 0) else { return };
+        if !self.is_live_week() || self.tokens && self.pick.iter().any(|p| !p.is_empty()) {
+            return;
+        }
+        let (who, what) = (if self.friends() { "friends" } else { "all" }, if self.tokens { "tokens" } else { "xp" });
+        let board = format!("{what}-{who}");
+        let where_ = t(&format!("leaderboard.where.{who}.week.{what}"));
+        let pos = me.pos.to_string();
+        let was = cx.default_global::<Kept>().places.insert(board.clone(), me.pos);
+        if let Some(was) = was.filter(|w| *w != me.pos) {
+            let key = if me.pos < was { "leaderboard.climbed" } else { "leaderboard.dropped" };
+            return layer::toast(tp(key, &[("pos", &pos), ("where", &where_)]), cx);
+        }
+        let Some(prev) = me.prev.filter(|p| *p != me.pos && was.is_none() && !self.week_just_began()) else { return };
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let key = format!("lb-told-{board}");
+        if prefs::string(&key).as_deref() == Some(&today) {
+            return;
+        }
+        prefs::set(&key, today);
+        let key = if prev > me.pos { "leaderboard.up" } else { "leaderboard.down" };
+        layer::toast(tp(key, &[("count", &(prev - me.pos).abs().to_string()), ("pos", &pos), ("where", &where_)]), cx);
+    }
+
+    /// Everyone's goal of the week reached: once a week the bar fills with flame, with a short sound.
+    fn goal_moment(&mut self, cx: &mut Context<Self>) {
+        let c = self.board.get("community").cloned().unwrap_or_default();
+        let goal = cm::n(&c, "goal");
+        if self.tokens || self.friends() || !self.is_live_week() || goal <= 0.0 || cm::n(&c, "seconds") < goal {
+            return;
+        }
+        let week = cm::opt(&c, "week").unwrap_or_else(local_monday);
+        if prefs::string("lb-goal-moment").as_deref() == Some(&week) {
+            return;
+        }
+        prefs::set("lb-goal-moment", week);
+        orbiterm_ui::sound::play("accept");
+        self.goal = Some(Instant::now());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(4600)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.goal = None;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // ---------- the numbers ----------
@@ -535,65 +673,93 @@ impl Leaderboard {
     }
 
     fn gap_text(&self, n: i64) -> String {
-        if self.tokens { format!("{} {}", cm::tokens(n as f64), self.unit()) } else { format!("{} XP", xp::num(n)) }
+        format!("{} {}", if self.tokens { cm::tokens(n as f64) } else { xp::num(n) }, self.unit())
     }
 
-    /// "5 – 11 Nov": the week as a range of days.
+    /// "120 XP behind #3".
+    pub(crate) fn behind(&self, me: &Row) -> Option<String> {
+        let above = self.all.iter().find(|x| x.pos == me.pos - 1)?;
+        let (gap, pos) = (self.score(above) - self.score(me), above.pos.to_string());
+        Some(if gap > 0 { tp("leaderboard.behind", &[("gap", &self.gap_text(gap)), ("pos", &pos)]) } else { tp("leaderboard.level", &[("pos", &pos)]) })
+    }
+
+    pub(crate) fn ahead(&self, me: &Row) -> Option<String> {
+        let below = self.all.iter().find(|x| me.pos == 1 && x.pos == 2)?;
+        Some(tp("leaderboard.ahead", &[("gap", &self.gap_text(self.score(me) - self.score(below)))]))
+    }
+
+    /// "5–11 Nov": the week as a range of days.
     pub(crate) fn range_text(&self, start: &str) -> String {
-        let (Some(a), Some(b)) = (parse_day(start), parse_day(&add_days(start, 6))) else { return String::new() };
+        let Some(a) = parse_day(start) else { return String::new() };
+        let b = a + chrono::Duration::days(6);
+        let (from, to) = (a.day().to_string(), b.day().to_string());
         let (m1, m2) = (orbiterm_ui::fmt::month(a), orbiterm_ui::fmt::month(b));
         if a.month() == b.month() {
-            tp("leaderboard.rangeSame", &[("from", &a.day().to_string()), ("to", &b.day().to_string()), ("month", m2)])
+            tp("leaderboard.rangeSame", &[("from", &from), ("to", &to), ("month", m2)])
         } else {
-            tp("leaderboard.rangeDiff", &[("from", &a.day().to_string()), ("fromMonth", m1), ("to", &b.day().to_string()), ("toMonth", m2)])
+            tp("leaderboard.rangeDiff", &[("from", &from), ("fromMonth", m1), ("to", &to), ("toMonth", m2)])
         }
     }
 
-    pub(crate) fn week_name(&self, start: &str, cur: &str) -> String {
+    /// "This week" and its days, or only the days of an older one.
+    pub(crate) fn week_name(&self, start: &str) -> (String, String) {
+        let cur = self.bounds().1;
         if start == cur {
-            t("leaderboard.thisWeek")
-        } else if start == add_days(cur, -7) {
-            t("leaderboard.lastWeek")
+            (t("leaderboard.thisWeek"), self.range_text(start))
+        } else if start == add_days(&cur, -7) {
+            (t("leaderboard.lastWeek"), self.range_text(start))
         } else {
-            self.range_text(start)
+            (self.range_text(start), String::new())
         }
     }
 
-    pub(crate) fn week_sub(&self, start: &str, cur: &str) -> String {
-        if start == cur || start == add_days(cur, -7) { self.range_text(start) } else { String::new() }
-    }
+    // ---------- the choices ----------
 
-    /// Their active time this week, as the board counts its XP.
-    fn week_active(&self, u: &Row) -> Option<i64> {
-        let days = u.days.as_ref()?;
-        if self.week.is_some() && !self.is_current_week() {
-            return Some(days.iter().map(|d| d.unwrap_or(0)).sum());
+    fn set_metric(&mut self, tokens: bool, cx: &mut Context<Self>) {
+        if tokens != self.tokens {
+            self.tokens = tokens;
+            self.pick = Default::default();
+            self.changed(true, cx);
         }
-        let since = since_monday(u.days_end.as_deref());
-        Some(days.iter().rev().take(since).map(|d| d.unwrap_or(0)).sum())
     }
 
-    // ---------- the changes of the choices ----------
+    fn set_all_time(&mut self, all: bool, cx: &mut Context<Self>) {
+        if all != self.by_all {
+            self.by_all = all;
+            self.changed(true, cx);
+        }
+    }
+
+    fn set_friends(&mut self, friends: bool, cx: &mut Context<Self>) {
+        if !self.picked() && friends != self.friends_pref {
+            self.friends_pref = friends;
+            self.changed(true, cx);
+        }
+    }
 
     pub(crate) fn go_week(&mut self, week: Option<String>, cx: &mut Context<Self>) {
-        let cur = self.weeks_bounds().1;
+        let cur = self.bounds().1;
         self.by_all = false;
         self.week = week.filter(|w| *w < cur);
-        self.changed(cx);
+        self.changed(true, cx);
     }
 
     fn step(&mut self, by: i64, cx: &mut Context<Self>) {
-        let (first, cur) = self.weeks_bounds();
-        let next = add_days(&self.active_week(), 7 * by);
-        if by < 0 && first.as_ref().is_some_and(|f| next < *f) {
-            return;
-        }
-        self.go_week(Some(next).filter(|n| *n < cur), cx);
+        let next = add_days(&self.active_week(), 7 * by).max(self.bounds().0);
+        self.go_week(Some(next), cx);
     }
 
-    fn set_tool(&mut self, tool: &str, cx: &mut Context<Self>) {
-        self.pick = [tool.to_owned(), String::new(), String::new()];
-        self.changed(cx);
+    pub(crate) fn toggle_whole(&mut self, cx: &mut Context<Self>) {
+        self.whole = !self.whole;
+        self.lay_out();
+        cx.notify();
+    }
+
+    pub(crate) fn set_tool(&mut self, tool: &str, cx: &mut Context<Self>) {
+        if self.pick[0] != tool {
+            self.pick = [tool.to_owned(), String::new(), String::new()];
+            self.changed(false, cx);
+        }
     }
 
     fn set_pick(&mut self, which: usize, value: String, cx: &mut Context<Self>) {
@@ -601,413 +767,125 @@ impl Leaderboard {
         if which == 1 {
             self.pick[2].clear();
         }
-        self.changed(cx);
+        self.changed(false, cx);
     }
 
-    fn open_person(&self, id: &str, window: &mut Window, cx: &mut App) {
-        if !id.is_empty() {
-            crate::profile::open(id, window, cx);
-        }
-    }
-
-    fn go_to_me(&mut self) {
-        if let Some(ix) = self.me_item {
-            self.list.scroll_to_reveal_item(ix);
-        }
-    }
-
-    // ---------- pieces ----------
-
-    /// The picture or the first letter, on the rank's colour (cloud.js `bdAvatar`).
-    fn avatar(&self, u: &Row, side: f32, radius: f32, cx: &mut App) -> Div {
-        let rc = rank_color(u.level);
-        let anon = u.id.is_empty();
-        let letter = if anon { "?".to_owned() } else { u.name.trim().chars().next().map(|l| l.to_uppercase().to_string()).unwrap_or_default() };
-        let pic = u.avatar.as_deref().and_then(|url| orbiterm_ui::pictures::picture(url, (side * 40.0) as u32, cx));
-        div()
-            .relative()
-            .flex_none()
-            .size(em(side))
-            .rounded(em(radius))
-            .overflow_hidden()
-            .map(|d| {
-                if anon {
-                    d.bg(white().opacity(0.05)).border_1().border_color(hair())
-                } else {
-                    d.bg(linear_gradient(135.0, linear_color_stop(rc.opacity(0.7), 0.0), linear_color_stop(rc.opacity(0.25), 1.0)))
+    /// The models and efforts there are numbers for.
+    fn fill_menus(&mut self, cx: &mut Context<Self>) {
+        let [tool, model, effort] = self.pick.clone();
+        let options = cm::list(&self.board, "options");
+        let of = |key: &str, now: &str, fits: &dyn Fn(&Value) -> bool| {
+            let mut found: Vec<String> = Vec::new();
+            for v in options.iter().filter(|o| fits(o)).map(|o| cm::s(o, key)).filter(|v| !v.is_empty()) {
+                if !found.contains(&v) {
+                    found.push(v);
                 }
-            })
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(if anon { c("txt3") } else { c("hi") })
-                    .text_size(em(side * 0.4))
-                    .font_weight(FontWeight::BOLD)
-                    .child(letter),
-            )
-            .when_some(pic, |d, p| d.child(img(p).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)))
-            .when(u.working && self.is_live_week(), |d| {
-                d.child(div().absolute().right(em(-0.19)).bottom(em(-0.19)).size(em(0.69)).rounded_full().bg(c("green")).border_2().border_color(c("panel")))
-            })
-    }
-
-    /// The badge beside a name, from the shared badge art.
-    fn badge(&self, u: &Row, side: f32, cx: &mut App) -> Option<AnyElement> {
-        let (id, tier) = u.badge.clone()?;
-        Some(crate::badge_art::view(&id, tier.max(1), side, cx).into_any_element())
-    }
-
-    /// The little bars of a week in a row: one bar a day, a dotted line for the days to come.
-    fn spark(&self, u: &Row) -> AnyElement {
-        if self.by_all {
-            return div().w(em(5.25)).flex_none().into_any_element();
-        }
-        let Some(days) = u.days.as_ref() else {
-            return div().w(em(5.25)).flex_none().text_center().text_color(c("faint")).text_size(em(0.92)).child("\u{2014}").into_any_element();
-        };
-        let live = self.is_live_week();
-        let vals = week_days(days, u.days_end.as_deref(), live);
-        let today = if live { since_monday(u.days_end.as_deref()) as i64 - 1 } else { -1 };
-        let top = if self.tokens { vals.iter().flatten().copied().max().unwrap_or(1).max(1) as f32 } else { 28_800.0 };
-        div()
-            .flex()
-            .flex_none()
-            .items_end()
-            .gap(em(0.125))
-            .w(em(5.25))
-            .h(em(1.375))
-            .children(vals.iter().enumerate().map(|(i, v)| match v {
-                None => div().flex_1().h(px(2.0)).border_t_2().border_dashed().border_color(ca("accent", 0.3)),
-                Some(v) if *v > 0 => div()
-                    .flex_1()
-                    .h(relative(((100.0 * *v as f32 / top).clamp(14.0, 100.0)) / 100.0))
-                    .rounded(px(1.0))
-                    .bg(if i as i64 == today { c("amber") } else { ca("accent", 0.85) }),
-                Some(_) => div().flex_1().h(relative(0.09)).min_h(px(2.0)).rounded(px(1.0)).bg(ca("accent", 0.22)),
-            }))
-            .into_any_element()
-    }
-
-    fn row_el(&self, ix: usize, tight: bool, cx: &mut Context<Self>) -> AnyElement {
-        let u = self.all[ix].clone();
-        let rank = xp::rank(u.level);
-        if u.id.is_empty() {
-            return div()
-                .flex()
-                .items_center()
-                .gap(em(0.75))
-                .w_full()
-                .min_h(em(3.5))
-                .px(em(0.75))
-                .py(em(0.4375))
-                .mt(em(0.125))
-                .child(div().w(em(if tight { 2.25 } else { 2.75 })).flex_none().text_right().text_color(c("txt3")).font_weight(FontWeight::BOLD).child(u.pos.to_string()))
-                .child(self.avatar(&u, 2.5, 0.5, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().italic().text_color(c("txt3")).child(t("leaderboard.anon")))
-                        .child(one_line(format!("{} · {} · {}", tp("cloud.id.lv", &[("level", &u.level.to_string())]), rank.name(), t("leaderboard.anonNote"))).text_color(c("txt3")).text_size(em(0.87))),
-                )
-                .child(self.score_el(&u))
-                .child(div().w(em(1.0)).flex_none())
-                .into_any_element();
-        }
-        let live = self.is_live_week();
-        let fire = if live && !self.tokens { u.fire } else { 0 };
-        let active = if self.tokens { None } else { self.week_active(&u) };
-        let what = if self.tokens {
-            u.top.as_ref().map(|(tool, model)| tp("leaderboard.mostly", &[("tool", &ai_name(tool)), ("model", model)]))
-        } else if self.by_all {
-            u.active.map(|a| tp("leaderboard.hoursInAll", &[("n", &xp::num((a as f64 / 3600.0).round() as i64))]))
-        } else {
-            active.map(|a| tp(if live { "leaderboard.durThisWeek" } else { "leaderboard.durThatWeek" }, &[("dur", &xp::dur(a))]))
-        };
-        let gap = if u.me { self.gap_line(&u) } else { None };
-        let mut move_el = None;
-        if u.me && live && u.pos > 3 && let Some(prev) = u.prev {
-            let weekly_reset = chrono::Local::now().weekday() == chrono::Weekday::Mon;
-            let d = prev - u.pos;
-            if d != 0 && !weekly_reset {
-                let text = format!("{} {}", if d > 0 { "\u{25b2}" } else { "\u{25bc}" }, d.abs());
-                move_el = Some(div().mt(px(1.0)).text_color(if d > 0 { c("green") } else { c("txt3") }).text_size(em(0.625)).font_weight(FontWeight::BOLD).child(text));
             }
-        }
-        let id = u.id.clone();
-        let badge = self.badge(&u, 1.375, cx);
-        let l2 = {
-            let mut s = String::new();
-            if let Some(g) = &gap {
-                s.push_str(g);
-                s.push_str(" · ");
+            if !now.is_empty() && !found.iter().any(|v| v == now) {
+                found.insert(0, now.to_owned());
             }
-            s.push_str(&format!("{} · {}", tp("cloud.id.lv", &[("level", &u.level.to_string())]), rank.name()));
-            if let Some(w) = what {
-                s.push_str(&format!(" · {w}"));
-            }
-            s
+            found
         };
-        div()
-            .id(("row", ix))
-            .relative()
-            .flex()
-            .items_center()
-            .gap(em(0.75))
-            .w_full()
-            .min_h(em(3.5))
-            .px(em(0.75))
-            .py(em(0.4375))
-            .mt(em(0.125))
-            .rounded(em(0.875))
-            .overflow_hidden()
-            .cursor_pointer()
-            .map(|d| if u.me { d.bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.22), 0.0), linear_color_stop(ca("accent", 0.11), 1.0))).border_1().border_color(ca("accent", 0.4)) } else { d.hover(|s| s.bg(ca("accent", 0.07))) })
-            .role(Role::Button)
-            .aria_label(format!(
-                "{}{}",
-                tp(
-                    "leaderboard.rowAria",
-                    &[
-                        ("pos", &u.pos.to_string()),
-                        ("name", &u.name),
-                        ("who", &if u.me { t("leaderboard.youAria") } else if u.friend { t("leaderboard.friendAria") } else { String::new() }),
-                        ("level", &u.level.to_string()),
-                        ("rank", &rank.name()),
-                        ("score", &format!("{} {}", self.score_text(&u), self.unit())),
-                    ]
-                ),
-                if fire > 0 { format!(". {}", t(if fire == 2 { "leaderboard.fire.hottestShort" } else { "leaderboard.fire.todayLong" })) } else { String::new() }
-            ))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_person(&id, window, cx)))
-            .when(fire > 0, |d| d.child(div().absolute().inset_0().child(flame::tongues(fire, 1.625, ix as u32, 0.9))))
-            .child(
-                div()
-                    .relative()
-                    .w(em(if tight { 2.25 } else { 2.75 }))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .child(div().text_color(if u.me { c("hi") } else if u.pos <= 10 { c("txt2") } else { c("txt3") }).font_weight(FontWeight::BOLD).text_size(em(0.94)).child(u.pos.to_string()))
-                    .children(move_el),
-            )
-            .child(self.avatar(&u, 2.5, 0.5, cx))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(em(0.375))
-                            .min_w_0()
-                            .child(one_line(u.name.clone()).text_color(if u.me { c("hi") } else { c("txt") }).font_weight(FontWeight::SEMIBOLD).text_size(em(0.94)))
-                            .child(div().flex_none().text_color(c("txt3")).text_size(em(0.75)).child(xp::tag_text(u.tag)))
-                            .when(u.me, |d| d.child(you_pill()))
-                            .when(u.friend, |d| d.child(icon(icons::PEOPLE, 0.875, c("accent-soft"))))
-                            .children(badge)
-                            .when(fire > 0, |d| d.child(flame::flame(fire, 0.875)))
-                            .when(u.me && u.anon, |d| d.child(div().flex_none().text_color(c("txt3")).text_size(em(0.8)).child(t("leaderboard.hidden")))),
-                    )
-                    .child(one_line(l2).mt(px(1.0)).text_color(c("txt3")).text_size(em(0.87))),
-            )
-            .when(!tight, |d| d.child(div().relative().child(self.spark(&u))))
-            .child(div().relative().child(self.score_el(&u)))
-            .child(div().relative().w(em(1.0)).flex_none().child(icon(icons::CHEVRON_RIGHT, 0.6, c("txt3"))))
-            .into_any_element()
-    }
-
-    fn score_el(&self, u: &Row) -> Div {
-        div()
-            .flex()
-            .flex_none()
-            .justify_end()
-            .items_baseline()
-            .w(em(7.0))
-            .whitespace_nowrap()
-            .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(em(1.0)).child(self.score_text(u)))
-            .child(div().ml(em(0.25)).text_color(c("txt3")).text_size(em(0.69)).child(self.unit().to_uppercase()))
-    }
-
-    /// "5 behind #3" and the like, on your own row.
-    fn gap_line(&self, u: &Row) -> Option<String> {
-        let above = self.all.iter().find(|x| x.pos == u.pos - 1);
-        let below = self.all.iter().find(|x| x.pos == u.pos + 1);
-        if let Some(a) = above {
-            let g = self.score(a) - self.score(u);
-            return Some(if g > 0 { tp("leaderboard.behind", &[("gap", &self.gap_text(g)), ("pos", &a.pos.to_string())]) } else { tp("leaderboard.level", &[("pos", &a.pos.to_string())]) });
+        let by_tool = |o: &Value| tool.is_empty() || cm::s(o, "tool") == tool;
+        let models = of("model", &model, &by_tool);
+        let efforts = of("effort", &effort, &|o| by_tool(o) && (model.is_empty() || cm::s(o, "model") == model));
+        self.efforts = !efforts.is_empty();
+        let any = [tp("leaderboard.anyModel", &[("ai", ai_name(&tool))]), t("leaderboard.anyEffort")];
+        for (((menu, any), list), now) in self.menus.iter().zip(any).zip([models, efforts]).zip([model, effort]) {
+            let all = std::iter::once((SharedString::default(), any.into())).chain(list.into_iter().map(|v| (v.clone().into(), v.into()))).collect();
+            menu.update(cx, |m, cx| m.set(all, now, cx));
         }
-        if u.pos == 1 && let Some(b) = below {
-            return Some(tp("leaderboard.ahead", &[("gap", &self.gap_text(self.score(u) - self.score(b)))]));
-        }
-        None
     }
 
-    /// One of the first three on the podium.
-    fn champ(&self, place: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(u) = self.all.get(place - 1).cloned() else { return div().flex_1().into_any_element() };
-        let anon = u.id.is_empty();
-        let rank = xp::rank(u.level);
-        let rc = rank_color(u.level);
-        let metal: Hsla = rgb(match place {
-            1 => GOLD,
-            2 => SILVER,
-            _ => BRONZE,
-        })
-        .into();
-        let fire = if self.is_live_week() && !self.tokens && !anon { u.fire } else { 0 };
-        let (av, radius) = if place == 1 { (5.0, 1.1875) } else { (3.75, 0.9375) };
-        let step_h = match place {
-            1 => 3.5,
-            2 => 2.5,
-            _ => 1.75,
+    pub(crate) fn open_person(&self, id: &str, window: &mut Window, cx: &mut App) {
+        let seed = self.all.iter().find(|r| r.id == id).map(|r| r.raw.clone());
+        let opts = crate::profile::Opts { from: Some("board".into()), list: self.all.iter().map(|r| r.raw.clone()).collect(), seed, edit: false };
+        crate::profile::open_with(id, opts, window, cx);
+    }
+
+    /// Your own row to the middle of the list.
+    fn go_to_me(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.me_item else { return };
+        let fits = (self.list.viewport_bounds().size.height / r(ROW).to_pixels(window.rem_size()) / 2.0) as usize;
+        self.list.scroll_to(ListOffset { item_ix: ix.saturating_sub(fits), offset_in_item: px(0.0) });
+        cx.notify();
+    }
+
+    /// Up and down go through the people, the podium's first place first.
+    fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = ev.keystroke.key.as_str();
+        if ev.keystroke.modifiers.modified() || !matches!(key, "up" | "down" | "home" | "end") {
+            return;
+        }
+        let podium = (0..self.podium()).map(|i| (0, i));
+        let rows = self.items.iter().enumerate().filter_map(|(at, it)| if let Item::Row(i) = it { Some((at, *i)) } else { None });
+        let people: Vec<(usize, String)> = podium.chain(rows).map(|(at, i)| (at, self.all[i].id.clone())).filter(|(_, id)| !id.is_empty()).collect();
+        let Some(last) = people.len().checked_sub(1) else { return };
+        let now = people.iter().position(|(_, id)| self.rows_focus.get(id).is_some_and(|f| f.is_focused(window)));
+        if now.is_none() && matches!(key, "home" | "end") {
+            return;
+        }
+        let next = match (key, now) {
+            ("home", _) | (_, None) => 0,
+            ("end", _) => last,
+            ("down", Some(i)) => (i + 1).min(last),
+            (_, Some(i)) => i.saturating_sub(1),
         };
-        let id = u.id.clone();
-        let badge = self.badge(&u, if place == 1 { 2.375 } else { 1.875 }, cx);
-        let name = if anon { t("leaderboard.anon") } else { u.name.clone() };
-        let score = div()
-            .mt(em(0.31))
-            .flex()
-            .items_baseline()
-            .justify_center()
-            .whitespace_nowrap()
-            .child(div().text_color(if place == 1 { c("amber") } else { c("hi") }).font_weight(FontWeight::EXTRA_BOLD).text_size(em(if place == 1 { 1.625 } else { 1.125 })).child(self.score_text(&u)))
-            .child(div().ml(em(0.25)).text_color(c("txt3")).text_size(em(0.69)).child(self.unit().to_uppercase()));
-        let label = format!(
-            "{}. {}",
-            tp(
-                "leaderboard.champAria",
-                &[
-                    ("place", &t(match place {
-                        1 => "leaderboard.first",
-                        2 => "leaderboard.second",
-                        _ => "leaderboard.third",
-                    })),
-                    ("name", &name),
-                    ("you", &if u.me { t("leaderboard.youAria") } else { String::new() }),
-                    ("level", &u.level.to_string()),
-                    ("rank", &rank.name()),
-                    ("score", &format!("{} {}", self.score_text(&u), self.unit())),
-                ]
-            ),
-            if anon { String::new() } else { t("leaderboard.opens") }
-        );
-        div()
-            .id(("champ", place))
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .map(|d| if place == 1 { d.flex_grow(1.0) } else { d })
-            .when(!anon, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.open_person(&id, window, cx))))
-            .role(Role::Button)
-            .aria_label(label)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .w_full()
-                    .min_w_0()
-                    .px(em(0.5))
-                    .pt(em(0.5))
-                    .pb(em(0.625))
-                    .when(place == 1, |d| d.child(icon(CROWN, 1.5, rgb(GOLD).into()).mb(em(0.25))))
-                    .child(
-                        div()
-                            .relative()
-                            .size(em(av))
-                            .p(em(0.125))
-                            .rounded(em(radius))
-                            .bg(linear_gradient(155.0, linear_color_stop(metal, 0.0), linear_color_stop(metal.opacity(0.3), 1.0)))
-                            .child(self.avatar(&u, av - 0.25, radius - 0.125, cx))
-                            .children(badge.map(|b| div().absolute().right(em(-0.56)).bottom(em(-0.5)).child(b))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .justify_center()
-                            .gap(em(0.31))
-                            .max_w_full()
-                            .mt(em(0.625))
-                            .child(one_line(name).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(em(if place == 1 { 1.06 } else { 0.94 })))
-                            .when(!anon, |d| d.child(div().flex_none().text_color(c("txt3")).text_size(em(0.75)).child(xp::tag_text(u.tag))))
-                            .when(u.friend, |d| d.child(icon(icons::PEOPLE, 0.875, c("accent-soft"))))
-                            .when(fire > 0, |d| d.child(flame::flame(fire, 0.875))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(em(0.375))
-                            .text_color(rc)
-                            .text_size(em(0.75))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .whitespace_nowrap()
-                            .child(format!("{} · {}", tp("cloud.id.lv", &[("level", &u.level.to_string())]), rank.name()))
-                            .when(u.me, |d| d.child(you_pill())),
-                    )
-                    .child(score),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w_full()
-                    .h(em(step_h))
-                    .rounded_t(em(0.75))
-                    .overflow_hidden()
-                    .bg(linear_gradient(180.0, linear_color_stop(metal.opacity(0.3), 0.0), linear_color_stop(metal.opacity(0.05), 1.0)))
-                    .border_1()
-                    .border_color(metal.opacity(0.3))
-                    .when(fire > 0, |d| d.child(flame::tongues(fire, step_h * 0.9, place as u32, 0.85)))
-                    .child(
-                        div()
-                            .relative()
-                            .text_color(if fire > 0 { white() } else { metal })
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .text_size(em(match place {
-                                1 => 1.625,
-                                2 => 1.25,
-                                _ => 1.06,
-                            }))
-                            .child(place.to_string()),
-                    ),
-            )
-            .into_any_element()
+        let (at, id) = &people[next];
+        self.list.scroll_to_reveal_item(*at);
+        self.focus_of(id, cx).focus(window, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(crate) fn focus_of(&mut self, id: &str, cx: &mut App) -> FocusHandle {
+        self.rows_focus.entry(id.to_owned()).or_insert_with(|| cx.focus_handle()).clone()
+    }
+
+    fn in_front(cx: &App) -> bool {
+        pages::frame(cx).is_none_or(|f| f.front_page(cx).is_some_and(|k| k == KEY))
+    }
+
+    /// This week's board refreshes every minute while the page is in front; one that comes back after longer at once.
+    fn keep_fresh(&mut self, cx: &mut Context<Self>) {
+        if !self.is_live_week() || !Self::in_front(cx) {
+            self.timer = None;
+            return;
+        }
+        if self.timer.is_some() || matches!(self.shown, Shown::Loading) {
+            return;
+        }
+        let left = REFRESH.saturating_sub(self.loaded_at.map_or(REFRESH, |at| at.elapsed()));
+        self.timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(left).await;
+            let _ = this.update(cx, |this, cx| {
+                this.timer = None;
+                if this.is_live_week() && Self::in_front(cx) {
+                    // The answer draws the page, which arms this again.
+                    this.loaded_at = Some(Instant::now());
+                    this.load(true, false, cx);
+                    this.keep_fresh(cx);
+                }
+            });
+        }));
+    }
+
+    /// Something on the page moves right now.
+    fn moving(&self) -> bool {
+        since(self.entered) < 0.8 || since(self.grown) < 0.8 || since(self.counting) < 0.7 || since(self.ticked) < 0.3 || since(self.slide.as_ref().map(|s| s.0)) < 0.32 || since(self.goal) < 1.4
     }
 }
 
-pub(crate) const PREV: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8 10 12.5"/></svg>"##;
-pub(crate) const NEXT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>"##;
-fn nonempty(s: &str) -> Option<&str> {
-    if s.is_empty() { None } else { Some(s) }
-}
+/// A row and the space above it, in the pages' rem.
+pub(crate) const ROW: f32 = 3.625;
 
-const CROWN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 18"><path fill="#000" d="M2 16h20l1.2-11-5.6 4.6L12 1 6.4 9.6.8 5z"/></svg>"##;
-
-fn you_pill() -> Div {
-    div().flex_none().px(em(0.44)).py(px(1.0)).rounded_full().bg(c("accent")).text_color(c("ink")).text_size(em(0.625)).font_weight(FontWeight::EXTRA_BOLD).child(t("leaderboard.you").to_uppercase())
-}
-
-pub(crate) fn ai_name(tool: &str) -> String {
+pub(crate) fn ai_name(tool: &str) -> &str {
     match tool {
-        "claude" => "Claude".into(),
-        "codex" => "Codex".into(),
-        "antigravity" => "Antigravity".into(),
-        "cursor" => "Cursor".into(),
-        other => other.to_owned(),
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        "cursor" => "Cursor",
+        other => other,
     }
 }
 
@@ -1028,815 +906,265 @@ pub(crate) fn since_monday(days_end: Option<&str>) -> usize {
 
 /// A person's seven days as the week shows them: this week's so far, the days to come as None.
 pub(crate) fn week_days(days: &[Option<i64>], days_end: Option<&str>, live: bool) -> Vec<Option<i64>> {
-    if !live {
-        let mut v: Vec<Option<i64>> = days.iter().take(7).copied().collect();
-        v.resize(7, Some(0));
-        return v;
-    }
-    let since = since_monday(days_end);
-    let mut v: Vec<Option<i64>> = days.iter().rev().take(since).rev().map(|d| Some(d.unwrap_or(0))).collect();
-    v.resize(7, None);
+    let started = if live { since_monday(days_end) } else { 7 };
+    let from = if live { days.len().saturating_sub(started) } else { 0 };
+    let mut v: Vec<Option<i64>> = days.iter().skip(from).take(7).map(|d| Some(d.unwrap_or(0))).collect();
+    v.resize(7, if live { None } else { Some(0) });
     v
 }
 
 // ---------- drawing ----------
 
-impl Render for Leaderboard {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.weak_entity();
-        let in_front = pages::frame(cx).is_none_or(|f| f.front_page(cx).is_none_or(|k| k == KEY));
-        // This week's board refreshes every minute while the page is in front; a page that comes back to the front after a while
-        // refreshes at once.
-        if in_front && self.is_live_week() && !self.seeded {
-            if self.timer.is_none() {
-                let stale = self.loaded_at.is_some_and(|at| at.elapsed() > STALE);
-                self.timer = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_secs(if stale { 1 } else { 60 })).await;
+/// The glass of what floats over the page: the bar's controls and the dock.
+fn glass(d: Div) -> Div {
+    d.rounded_full().border_1().border_color(ca("accent", 0.16)).bg(ca("glass-top", 0.55)).shadow(vec![BoxShadow { color: black().opacity(0.35), offset: point(px(0.0), px(6.0)), blur_radius: px(20.0), spread_radius: px(0.0), inset: false }])
+}
+
+/// The picked one of a control.
+fn lit<T: Styled>(d: T) -> T {
+    d.border_color(ca("accent", 0.5)).bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.46), 0.0), linear_color_stop(ca("accent", 0.28), 1.0))).text_color(c("hi"))
+}
+
+/// A button inside one of the bar's controls.
+fn part(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(r(1.875))
+        .rounded_full()
+        .border_1()
+        .border_color(transparent_black())
+        .whitespace_nowrap()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c("txt2"))
+        .cursor(pointer())
+        .role(Role::Button)
+        .tab_index(0)
+        .hover(|s| s.text_color(c("hi")))
+        .focus_visible(|s| s.border_color(c("accent-soft")))
+        .when(on, lit)
+}
+
+const PREV: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3 5 8l5 5"/></svg>"##;
+const NEXT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 3 5 5-5 5"/></svg>"##;
+
+impl Leaderboard {
+    /// A pill of two choices with the picked one lit; the arrow keys change it too.
+    fn choice(&self, id: &'static str, label: String, options: [(String, String); 2], second: bool, pick: fn(&mut Self, bool, &mut Context<Self>), cx: &mut Context<Self>) -> Stateful<Div> {
+        glass(div().flex().flex_none().p(r(0.1875)))
+            .id(id)
+            .role(Role::RadioGroup)
+            .aria_label(label)
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                if matches!(ev.keystroke.key.as_str(), "left" | "right") {
+                    cx.stop_propagation();
+                    pick(this, !second, cx);
+                }
+            }))
+            .children(options.into_iter().enumerate().map(|(i, (text, hint))| {
+                let on = (i == 1) == second;
+                part((id, i), on)
+                    .min_w(r(4.75))
+                    .px(r(0.875))
+                    .role(Role::RadioButton)
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                    .aria_label(text.clone())
+                    .tooltip(tip(hint))
+                    .on_click(cx.listener(move |this, _, _, cx| pick(this, i == 1, cx)))
+                    .child(text)
+            }))
+    }
+
+    /// The floating bar: what, when, who. In one column the middle has a line of its own.
+    fn bar(&self, one: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let (first, cur) = self.bounds();
+        let wk = self.active_week();
+        let is_week = !self.by_all;
+        let (at_first, at_last) = (is_week && wk <= first, self.week.is_none() || wk >= cur);
+        let (name, sub) = self.week_name(&wk);
+        let what = self.choice("lb-what", t("leaderboard.rankBy"), [("XP".into(), t("leaderboard.tipXp")), (t("leaderboard.tokens"), t("leaderboard.tipTokens"))], self.tokens, Self::set_metric, cx);
+        let everyone = t(if self.picked() { "leaderboard.everyonePicked" } else { "leaderboard.everyoneTip" });
+        let who = self.choice("lb-who", t("leaderboard.who"), [(t("leaderboard.everyone"), everyone), (t("leaderboard.friends"), t("leaderboard.friendsTip"))], self.friends(), Self::set_friends, cx);
+        let step = |id: &'static str, by: i64, glyph: &'static str, off: bool, hint: &str, cx: &mut Context<Self>| {
+            let hint = t(hint);
+            let b = div().id(id).group(id).flex().items_center().justify_center().size(r(1.875)).rounded_full().border_1().border_color(transparent_black()).role(Role::Button).aria_label(hint.clone()).tooltip(tip(hint));
+            let icon = icon(glyph, 14.0 / 12.5, c("txt2"));
+            if off {
+                b.opacity(0.35).child(icon)
+            } else {
+                b.cursor(pointer()).tab_index(0).focus_visible(|s| s.border_color(c("accent-soft"))).on_click(cx.listener(move |this, _, _, cx| this.step(by, cx))).child(icon.group_hover(id, |s| s.text_color(c("hi"))))
+            }
+        };
+        let ends = is_week && at_last;
+        let week = div()
+            .flex()
+            .items_center()
+            .rounded_full()
+            .border_1()
+            .border_color(transparent_black())
+            .my(px(-1.0))
+            .when(is_week, lit)
+            .child(step("lb-prev", -1, PREV, at_first, if at_first { "leaderboard.firstWeek" } else { "leaderboard.prevWeek" }, cx))
+            .child(
+                part("lb-week", false)
+                    .min_w(r(10.5))
+                    .px(r(0.375))
+                    .gap(r(0.375))
+                    .aria_label(format!("{name} {sub}"))
+                    .aria_toggled(if is_week { Toggled::True } else { Toggled::False })
+                    .when(is_week, |d| d.text_color(c("hi")))
+                    .on_click(cx.listener(|this, _, _, cx| this.set_all_time(false, cx)))
+                    .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| match ev.keystroke.key.as_str() {
+                        "left" if !at_first => this.step(-1, cx),
+                        "right" if !ends => this.step(1, cx),
+                        _ => {}
+                    }))
+                    .child(name)
+                    .when(!sub.is_empty(), |d| d.child(div().text_size(u(12.0)).font_weight(FontWeight::MEDIUM).text_color(c(if is_week { "accent-pale" } else { "txt2" })).child(sub))),
+            )
+            .child(step("lb-next", 1, NEXT, ends, if ends { "leaderboard.newestWeek" } else { "leaderboard.nextWeek" }, cx));
+        let when = glass(div().flex().flex_none().items_center().gap(r(0.125)).p(r(0.1875))).child(week).child(
+            part("lb-all", self.by_all)
+                .px(r(0.875))
+                .aria_toggled(if self.by_all { Toggled::True } else { Toggled::False })
+                .aria_label(t("leaderboard.allTime"))
+                .tooltip(tip(t("leaderboard.sinceTip")))
+                .on_click(cx.listener(|this, _, _, cx| this.set_all_time(true, cx)))
+                .child(t("leaderboard.allTime")),
+        );
+        let now = (is_week && !at_last).then(|| cm::round_button("lb-now", None, t("leaderboard.backNow"), false).h(r(1.875)).px(r(0.75)).text_size(u(12.0)).on_click(cx.listener(|this, _, _, cx| this.go_week(None, cx))));
+        let mid = div().flex().flex_1().items_center().justify_center().gap(r(0.5)).min_w_0().child(when).children(now);
+        let bar = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .flex()
+            .gap_x(r(0.75))
+            .gap_y(r(0.5))
+            .px(r(1.0))
+            .pt(r(0.75))
+            .pb(r(1.5))
+            .bg(linear_gradient(180.0, linear_color_stop(ca("panel", 0.94), 0.6), linear_color_stop(ca("panel", 0.0), 1.0)));
+        if one {
+            bar.flex_col().child(div().flex().items_center().justify_between().child(what).child(who)).child(div().flex().child(mid))
+        } else {
+            bar.items_center().justify_between().child(what).child(mid).child(who)
+        }
+    }
+
+    /// "#14 You": your row is out of sight, a pill at the foot brings you back to it.
+    fn dock(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let me = self.me().filter(|_| self.away)?;
+        let gap = self.behind(&me).map_or_else(String::new, |g| format!(" · {g}"));
+        let face = self.avatar(&me, 32.0, 16.0, cx);
+        let pill = glass(div().flex().items_center().gap(r(0.625)).max_w_full().h(r(2.75)).pl(r(0.375)).pr(r(0.875)))
+            .id("lb-dock")
+            .bg(c("panel").blend(ca("accent", 0.23)))
+            .border_color(ca("accent", 0.5))
+            .cursor(pointer())
+            .text_color(c("hi"))
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .role(Role::Button)
+            .tab_index(0)
+            .aria_label(format!("#{} {}", me.pos, t("leaderboard.youDock")))
+            .focus_visible(|s| s.border_color(c("hi")))
+            .on_click(cx.listener(|this, _, window, cx| this.go_to_me(window, cx)))
+            .child(face)
+            .child(div().font_family(orbiterm_ui::mono()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(15.0)).child(format!("#{}", me.pos)))
+            .child(t("leaderboard.youDock"))
+            .child(orbiterm_ui::one_line(format!("{} {}{gap}", self.score_text(&me), self.unit())).text_color(c("accent-pale")).font_weight(FontWeight::MEDIUM))
+            .child(icon(icons::CHEVRON_UP, 0.9, c("hi")));
+        let rise = Animation::new(Duration::from_millis(300)).with_easing(cm::ease);
+        Some(div().absolute().left_0().right_0().bottom(r(0.875)).px(r(1.0)).flex().justify_center().child(pill).with_animation("lb-dock-in", rise, |d, k| d.opacity(k).bottom(r(0.125 + 0.75 * k))))
+    }
+
+    /// Both panes: the ranking and the week.
+    fn main(&mut self, one: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let rem = r(1.0).to_pixels(window.rem_size());
+        let week_w = (self.width * 0.34).clamp(rem * 21.0, rem * 28.0);
+        let tight = if one { self.width } else { self.width - week_w } < rem * 44.0;
+        // Whether your own row is on the screen is known once the list has laid itself out.
+        let look = {
+            let this = cx.weak_entity();
+            canvas(|_, _, _| (), move |_, _, _, cx| {
+                let this = this.clone();
+                cx.defer(move |cx| {
                     let _ = this.update(cx, |this, cx| {
-                        this.timer = None;
-                        let front = pages::frame(cx).is_none_or(|f| f.front_page(cx).is_none_or(|k| k == KEY));
-                        if front {
-                            this.load(true, false, cx);
-                            // Re-arms itself on the next draw.
+                        let view = this.list.viewport_bounds();
+                        let away = this.me_item.is_some_and(|ix| this.list.bounds_for_item(ix).is_none_or(|b| b.bottom() <= view.top() + px(60.0) || b.top() >= view.bottom() - px(8.0)));
+                        if away != this.away {
+                            this.away = away;
                             cx.notify();
                         }
                     });
-                }));
-            }
-        } else {
-            self.timer = None;
-        }
-        let rem = window.rem_size();
-        let one = self.width < rem * 56.0;
-        let body: AnyElement = match &self.shown {
-            Shown::Nothing => div().into_any_element(),
-            Shown::Loading => self.skeleton(one, cx),
-            Shown::Failed(code) if code == "offline" || self.offline => self.empty_state("offline", cx),
-            Shown::Failed(code) => {
-                let code = code.clone();
-                self.error_state(&code, cx)
-            }
-            Shown::Ready => {
-                let all = &self.all;
-                let none = all.is_empty() || (all.len() == 1 && all[0].me);
-                if none && (self.friends() && self.is_live_week() || all.is_empty()) {
-                    self.empty_state("empty", cx)
-                } else {
-                    self.main(one, window, cx)
-                }
-            }
+                });
+            })
+            .absolute()
+            .size_0()
         };
+        let ranking = list(self.list.clone(), cx.processor(move |this, ix: usize, window, cx| this.item(ix, one, tight, window, cx))).size_full();
+        let rank = div().relative().flex_1().min_w_0().min_h_0().child(ranking).child(look).children(self.dock(cx));
+        let week = self.week_pane(one, if one { self.width } else { week_w }, window, cx);
+        let pane = div().id("lb-week-pane").flex_none().overflow_y_scroll().track_scroll(&self.week_scroll).child(week);
+        if one {
+            div().size_full().flex().flex_col().child(pane.w_full().max_h(relative(0.62)).border_b_1().border_color(orbiterm_ui::hair())).child(rank).into_any_element()
+        } else {
+            let ground = linear_gradient(180.0, linear_color_stop(ca("accent", 0.08), 0.0), linear_color_stop(ca("accent", 0.0), 0.42));
+            div().size_full().flex().child(rank).child(pane.w(week_w).h_full().border_l_1().border_color(orbiterm_ui::hair()).bg(ground)).into_any_element()
+        }
+    }
+}
+
+impl Render for Leaderboard {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_fresh(cx);
+        if self.moving() && !cx.reduce_motion() {
+            window.request_animation_frame();
+        }
+        let one = self.width > px(0.0) && self.width < r(56.0).to_pixels(window.rem_size());
+        let alone = self.all.is_empty() || self.friends() && self.is_live_week() && self.all.len() == 1 && self.all[0].me;
+        let off = self.offline || matches!(&self.shown, Shown::Failed(c) if c == "offline");
+        let (body, meta) = match &self.shown {
+            Shown::Loading => (self.skeleton(one, cx), t("common.loading")),
+            Shown::Failed(_) if off => (self.message("offline", one, cx), t("leaderboard.metaOffline")),
+            Shown::Failed(_) => (self.message("error", one, cx), t("leaderboard.metaError")),
+            Shown::Ready if alone => (self.message(if self.friends() { "friends" } else { "empty" }, one, cx), t("leaderboard.metaNone")),
+            Shown::Ready => (self.main(one, window, cx), tp(if self.friends() { "leaderboard.metaFriends" } else { "leaderboard.metaAll" }, &[("n", &xp::num(self.total()))])),
+        };
+        let this = cx.weak_entity();
         let measure = canvas(
             move |bounds, _, cx| {
-                let _ = this.update(cx, |s, cx| {
-                    if (s.width - bounds.size.width).abs() > px(1.0) {
-                        s.width = bounds.size.width;
-                        cx.notify();
-                    }
+                let this = this.clone();
+                cx.defer(move |cx| {
+                    let _ = this.update(cx, |s, cx| {
+                        if (s.width - bounds.size.width).abs() > px(1.0) {
+                            s.width = bounds.size.width;
+                            cx.notify();
+                        }
+                    });
                 });
             },
             |_, _, _, _| {},
         )
         .absolute()
         .size_full();
-        div()
-            .id("board")
-            .track_focus(&self.focus)
-            .key_context("Leaderboard")
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .bg(c("panel"))
-            .text_color(c("txt"))
-            .child(measure)
-            .child(body)
-            .child(self.bar(one, cx))
-            .children(self.dock_el(cx))
-    }
-}
-
-impl Leaderboard {
-    /// The floating bar: what · when · who.
-    fn bar(&self, one: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let (first, cur) = self.weeks_bounds();
-        let wk = self.active_week();
-        let is_week = !self.by_all;
-        let at_first = first.as_ref().is_none_or(|f| wk <= *f);
-        let at_last = self.week.is_none() || wk >= cur;
-        let sub = self.week_sub(&wk, &cur);
-        let label = format!("{}{}", self.week_name(&wk, &cur), if sub.is_empty() { String::new() } else { format!("  {sub}") });
-        let this = cx.weak_entity();
-        let who = {
-            let this = this.clone();
-            seg(
-                "who",
-                vec![
-                    ("everyone", t("leaderboard.everyone"), if self.picked() { t("leaderboard.everyonePicked") } else { t("leaderboard.everyoneTip") }),
-                    ("friends", t("leaderboard.friends"), t("leaderboard.friendsTip")),
-                ],
-                if self.friends() { "friends" } else { "everyone" },
-                move |v, _, cx| {
-                    let friends = v == "friends";
-                    let _ = this.update(cx, |t, cx| t.set_friends(friends, cx));
-                },
-            )
-        };
-        let what = {
-            let this = this.clone();
-            seg(
-                "tab",
-                vec![("xp", "XP".into(), t("leaderboard.tipXp")), ("tokens", t("leaderboard.tokens"), t("leaderboard.tipTokens"))],
-                if self.tokens { "tokens" } else { "xp" },
-                move |v, _, cx| {
-                    let tokens = v == "tokens";
-                    let _ = this.update(cx, |t, cx| t.set_metric(tokens, cx));
-                },
-            )
-        };
-        let step = |id: &'static str, by: i64, glyph: &'static str, off: bool, tip: String, cx: &mut Context<Self>| {
-            let b = div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(em(1.875))
-                .rounded_full()
-                .aria_label(tip.clone())
-                .tooltip(orbiterm_ui::tip(tip))
-                .child(icon(glyph, 0.8, if off { ca("txt3", 0.35) } else { c("txt2") }));
-            if off { b } else { b.cursor_pointer().hover(|s| s.bg(ca("accent", 0.14))).on_click(cx.listener(move |t, _, _, cx| t.step(by, cx))) }
-        };
-        let on_bg = || linear_gradient(180.0, linear_color_stop(ca("accent", 0.46), 0.0), linear_color_stop(ca("accent", 0.28), 1.0));
-        let when = div()
-            .flex()
-            .items_center()
-            .gap(em(0.125))
-            .p(em(0.1875))
-            .rounded_full()
-            .bg(ca("panel", 0.8))
-            .border_1()
-            .border_color(ca("accent", 0.16))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .when(is_week, |d| d.bg(on_bg()).border_1().border_color(ca("accent", 0.5)))
-                    .child(step("prev-week", -1, PREV, is_week && at_first, if is_week && at_first { t("leaderboard.firstWeek") } else { t("leaderboard.prevWeek") }, cx))
-                    .child(
-                        div()
-                            .id("this-week")
-                            .min_w(em(10.5))
-                            .px(em(0.375))
-                            .h(em(1.875))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(em(0.375))
-                            .cursor_pointer()
-                            .whitespace_nowrap()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if is_week { c("hi") } else { c("txt2") })
-                            .on_click(cx.listener(|t, _, _, cx| {
-                                t.by_all = false;
-                                t.changed(cx);
-                            }))
-                            .child(self.week_name(&wk, &cur))
-                            .children((!sub.is_empty()).then(|| div().text_size(em(0.92)).font_weight(FontWeight::NORMAL).text_color(if is_week { c("accent-pale") } else { c("txt2") }).child(sub.clone()))),
-                    )
-                    .child(step("next-week", 1, NEXT, is_week && at_last, if is_week && at_last { t("leaderboard.newestWeek") } else { t("leaderboard.nextWeek") }, cx)),
-            )
-            .child(
-                div()
-                    .id("all-time")
-                    .flex()
-                    .items_center()
-                    .h(em(1.875))
-                    .px(em(0.875))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .whitespace_nowrap()
-                    .tooltip(orbiterm_ui::tip(t("leaderboard.sinceTip")))
-                    .text_color(if !is_week { c("hi") } else { c("txt2") })
-                    .when(!is_week, |d| d.bg(on_bg()).border_1().border_color(ca("accent", 0.5)))
-                    .on_click(cx.listener(|t, _, _, cx| {
-                        t.by_all = true;
-                        t.changed(cx);
-                    }))
-                    .child(t("leaderboard.allTime")),
-            );
-        let _ = label;
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_x(em(0.75))
-            .gap_y(em(0.5))
-            .px(em(1.0))
-            .pt(em(0.75))
-            .pb(em(1.5))
-            .bg(linear_gradient(180.0, linear_color_stop(ca("panel", 0.92), 0.55), linear_color_stop(ca("panel", 0.0), 1.0)))
-            .child(what)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap(em(0.5))
-                    .min_w_0()
-                    .when(one, |d| d.flex_basis(relative(1.0)))
-                    .child(when)
-                    .when(is_week && !at_last, |d| {
-                        d.child(
-                            div()
-                                .id("back-now")
-                                .flex()
-                                .items_center()
-                                .h(em(1.875))
-                                .px(em(0.75))
-                                .rounded_full()
-                                .cursor_pointer()
-                                .bg(ca("panel", 0.8))
-                                .border_1()
-                                .border_color(ca("accent", 0.16))
-                                .text_size(em(0.92))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .hover(|s| s.border_color(ca("accent", 0.4)).text_color(c("hi")))
-                                .on_click(cx.listener(|t, _, _, cx| t.go_week(None, cx)))
-                                .child(t("leaderboard.backNow")),
-                        )
-                    }),
-            )
-            .child(who)
-    }
-
-    /// "You are #14": your row out of sight, a pill at the foot brings you back to it.
-    fn dock_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let me = self.me()?;
-        if !self.dock || !matches!(self.shown, Shown::Ready) {
-            return None;
-        }
-        let above = (me.pos > 1).then(|| self.all.iter().find(|x| x.pos == me.pos - 1)).flatten();
-        let gap = above.map(|a| {
-            let g = self.score(a) - self.score(&me);
-            format!(" · {}", if g > 0 { tp("leaderboard.behind", &[("gap", &self.gap_text(g)), ("pos", &a.pos.to_string())]) } else { tp("leaderboard.level", &[("pos", &a.pos.to_string())]) })
-        });
-        let av = self.avatar(&me, 2.0, 1.0, cx);
-        Some(
+        orbiterm_ui::panel(t("cloud.view.leaderboard"), meta).size_full().track_focus(&self.focus).on_key_down(cx.listener(Self::key)).child(
             div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(em(0.875))
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id("dock")
-                        .flex()
-                        .items_center()
-                        .gap(em(0.625))
-                        .max_w_full()
-                        .h(em(2.75))
-                        .pl(em(0.375))
-                        .pr(em(0.875))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .bg(c("panel"))
-                        .border_1()
-                        .border_color(ca("accent", 0.5))
-                        .shadow_lg()
-                        .text_color(c("hi"))
-                        .aria_label(t("leaderboard.youDock"))
-                        .on_click(cx.listener(|t, _, _, cx| {
-                            t.go_to_me();
-                            cx.notify();
-                        }))
-                        .child(av)
-                        .child(div().font_weight(FontWeight::EXTRA_BOLD).child(format!("#{}", me.pos)))
-                        .child(div().child(t("leaderboard.youDock")))
-                        .child(one_line(format!("{} {}{}", self.score_text(&me), self.unit(), gap.unwrap_or_default())).text_color(c("accent-pale")))
-                        .child(icon(icons::CHEVRON_UP, 0.8, c("hi"))),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// Both panes: the ranking and the week.
-    fn main(&mut self, one: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let rem = window.rem_size();
-        let total_w = self.width;
-        let week_w = if one { total_w } else { (total_w * 0.34).clamp(rem * 21.0, rem * 28.0) };
-        let rank_w = if one { total_w } else { total_w - week_w };
-        let tight = rank_w < rem * 44.0;
-        let rank = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .child(list(self.list.clone(), cx.processor(move |this, ix: usize, _, cx| this.item(ix, tight, cx))).size_full())
-            .into_any_element();
-        let week = self.week_pane(one, week_w, cx);
-        if one {
-            div().size_full().flex().flex_col().child(week).child(rank).into_any_element()
-        } else {
-            div().size_full().flex().flex_row().child(rank).child(week).into_any_element()
-        }
-    }
-
-    fn item(&mut self, ix: usize, tight: bool, cx: &mut Context<Self>) -> AnyElement {
-        let col = |child: AnyElement| div().w_full().flex().justify_center().child(div().w_full().max_w(em(52.0)).px(em(1.0)).child(child)).into_any_element();
-        match self.items.get(ix).copied() {
-            Some(Item::Head) => col(self.head(tight, cx)),
-            Some(Item::Gap(n)) => col(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(em(0.75))
-                    .mx(em(0.75))
-                    .my(em(0.375))
-                    .text_color(c("txt3"))
-                    .text_size(em(0.92))
-                    .child(div().flex_1().h(px(1.0)).bg(hair()))
-                    .child(tp("leaderboard.more", &[("n", &n.to_string())]))
-                    .child(div().flex_1().h(px(1.0)).bg(hair()))
-                    .into_any_element(),
-            ),
-            Some(Item::Row(i)) => col(self.row_el(i, tight, cx)),
-            Some(Item::Foot) => col(self.foot(cx)),
-            None => div().into_any_element(),
-        }
-    }
-
-    /// The tokens picker, the podium and the column heads.
-    fn head(&mut self, tight: bool, cx: &mut Context<Self>) -> AnyElement {
-        let top = self.all.len() > 3;
-        let span = if self.tokens {
-            t(if self.by_all { "leaderboard.tokensEver" } else { "leaderboard.tokens" })
-        } else if self.by_all {
-            t("leaderboard.xpEver")
-        } else {
-            "XP".into()
-        };
-        let cols = div()
-            .flex()
-            .items_center()
-            .gap(em(0.75))
-            .px(em(0.75))
-            .pb(em(0.375))
-            .mb(em(0.25))
-            .border_b_1()
-            .border_color(hair())
-            .text_color(c("txt3"))
-            .text_size(em(0.6875))
-            .font_weight(FontWeight::BOLD)
-            .whitespace_nowrap()
-            .child(div().w(em(if tight { 2.25 } else { 2.75 })).flex_none().text_right().child("#"))
-            .child(div().w(em(2.5)).flex_none())
-            .child(div().flex_1().child(t("leaderboard.hacker").to_uppercase()))
-            .when(!tight, |d| d.child(div().w(em(5.25)).flex_none().text_center().child(if self.by_all { String::new() } else { t("leaderboard.monSun").to_uppercase() })))
-            .child(div().w(em(7.0)).flex_none().text_right().child(span.to_uppercase()))
-            .child(div().w(em(1.0)).flex_none());
-        div()
-            .pt(em(4.25))
-            .when(self.tokens, |d| d.child(self.tokens_picker(cx)))
-            .when(top, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_end()
-                        .gap(em(0.375))
-                        .max_w(em(44.0))
-                        .mx_auto()
-                        .mb(em(1.25))
-                        .px(em(0.75))
-                        .border_b_1()
-                        .border_color(ca("accent-soft", 0.5))
-                        .child(self.champ(2, cx))
-                        .child(self.champ(1, cx))
-                        .child(self.champ(3, cx)),
-                )
-            })
-            .child(cols)
-            .into_any_element()
-    }
-
-    fn foot(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let me = self.me();
-        let total = self.board.get("total").and_then(Value::as_i64).filter(|t| *t > 0).unwrap_or(self.all.len() as i64);
-        let far = me.as_ref().is_some_and(|m| m.pos > 10) && self.all.len() > 3;
-        let live = self.is_live_week();
-        let more = if far {
-            let label = if self.whole { t("leaderboard.showTop5") } else if total > 100 { t("leaderboard.showTop100") } else { tp("leaderboard.showAll", &[("n", &xp::num(total))]) };
-            Some(
-                div().flex().justify_center().mt(em(1.0)).child(
-                    div()
-                        .id("show-all")
-                        .flex()
-                        .items_center()
-                        .h(em(2.25))
-                        .px(em(0.875))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .bg(ca("panel", 0.8))
-                        .border_1()
-                        .border_color(ca("accent", 0.16))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .hover(|s| s.text_color(c("hi")).border_color(ca("accent", 0.4)))
-                        .on_click(cx.listener(|t, _, _, cx| {
-                            t.whole = !t.whole;
-                            t.layout_items();
-                            cx.notify();
-                        }))
-                        .child(label),
-                ),
-            )
-        } else {
-            None
-        };
-        let absent = if me.is_none() {
-            Some(if self.tokens {
-                t(if self.pick.iter().any(|p| !p.is_empty()) { "leaderboard.absentTokensPick" } else { "leaderboard.absentTokens" })
-            } else {
-                t("leaderboard.absentXp")
-            })
-        } else {
-            None
-        };
-        let note = t(if self.tokens { "leaderboard.noteTokens" } else { "leaderboard.noteXp" });
-        let tail = if live { format!(" · {}", t("leaderboard.weekResets")) } else if !self.by_all { format!(" · {}", t("leaderboard.final")) } else { String::new() };
-        let foot = if self.friends() && self.all.len() < 2 {
-            t("leaderboard.addFriends")
-        } else {
-            format!("{}: {note}{tail}", if self.tokens { t("leaderboard.tokens") } else { "XP".into() })
-        };
-        let p = |s: String| div().mt(em(1.0)).text_center().text_color(c("txt3")).child(s);
-        div().pb(em(5.0)).children(more).children(absent.filter(|_| !(self.friends() && self.all.len() < 2)).map(p)).child(p(foot)).into_any_element()
-    }
-
-    /// Which AI the tokens board ranks: all, one, and a model or effort once one is picked.
-    fn tokens_picker(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let comm = self.board.get("community");
-        let tools: Vec<(String, i64)> = ["claude", "codex", "antigravity", "cursor"].iter().map(|k| (k.to_string(), comm.and_then(|c| c.get("tools")).map_or(0, |t| cm::int(t, k)))).collect();
-        let all: i64 = tools.iter().map(|(_, n)| n).sum();
-        let opts: &[Value] = self.board.get("options").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
-        let uniq = |key: &str, pred: &dyn Fn(&Value) -> bool| -> Vec<String> {
-            let mut v: Vec<String> = Vec::new();
-            for o in opts.iter().filter(|o| pred(o)) {
-                let s = cm::s(o, key);
-                if !s.is_empty() && !v.contains(&s) {
-                    v.push(s);
-                }
-            }
-            v
-        };
-        let tool = self.pick[0].clone();
-        let mut models = uniq("model", &|o| tool.is_empty() || cm::s(o, "tool") == tool);
-        let model = self.pick[1].clone();
-        if !model.is_empty() && !models.contains(&model) {
-            models.insert(0, model.clone());
-        }
-        let mut efforts = uniq("effort", &|o| (tool.is_empty() || cm::s(o, "tool") == tool) && (model.is_empty() || cm::s(o, "model") == model));
-        if !self.pick[2].is_empty() && !efforts.contains(&self.pick[2]) {
-            efforts.insert(0, self.pick[2].clone());
-        }
-        let chip = |id: &str, label: String, used: Option<i64>, cx: &mut Context<Self>| {
-            let on = self.pick[0] == id;
-            let key = id.to_owned();
-            div()
-                .id(SharedString::from(format!("ai-{id}")))
-                .flex()
-                .items_center()
-                .gap(em(0.375))
-                .h(em(1.75))
-                .px(em(0.75))
-                .rounded_full()
-                .cursor_pointer()
-                .whitespace_nowrap()
-                .text_size(em(0.92))
-                .font_weight(FontWeight::SEMIBOLD)
-                .map(|d| if on { d.bg(ca("accent", 0.16)).border_1().border_color(ca("accent", 0.55)).text_color(c("hi")) } else { d.bg(white().opacity(0.035)).border_1().border_color(hair()).text_color(c("txt2")).hover(|s| s.text_color(c("hi"))) })
-                .role(Role::RadioButton)
-                .aria_label(label.clone())
-                .on_click(cx.listener(move |t, _, _, cx| t.set_tool(&key, cx)))
-                .when(!id.is_empty(), |d| d.child(div().size(em(0.5)).rounded_full().bg(ai_color(id))))
-                .child(label)
-                .children(used.filter(|u| *u > 0 && all > 0).map(|u| {
-                    let pct = ((100 * u) as f64 / all as f64).round() as i64;
-                    div().text_color(if on { c("accent-pale") } else { c("txt3") }).font_weight(FontWeight::NORMAL).child(format!("{}%", pct))
-                }))
-        };
-        let mut row = div().flex().flex_wrap().items_center().gap(em(0.375)).mb(em(0.75)).child(chip("", t("leaderboard.allAis"), None, cx));
-        for (id, used) in tools {
-            let name = ai_name(&id);
-            row = row.child(chip(&id, name, Some(used), cx));
-        }
-        let this = cx.weak_entity();
-        let pick = |which: usize, any: String, list: Vec<String>, cx: &mut Context<Self>| {
-            let cur = self.pick[which].clone();
-            let this = this.clone();
-            let mut options: Vec<(SharedString, SharedString)> = vec![("".into(), any.into())];
-            options.extend(list.into_iter().map(|v| (v.clone().into(), v.into())));
-            let key = if which == 1 { "pick-model" } else { "pick-effort" };
-            let sel = cx.new(|_| orbiterm_ui::controls::Select::new(options, cur, if which == 1 { t("leaderboard.model") } else { t("leaderboard.effort") }));
-            cx.subscribe(&sel, move |_, _, p: &orbiterm_ui::controls::Picked, cx| {
-                let v = p.0.to_string();
-                let _ = this.update(cx, |t, cx| t.set_pick(which, v, cx));
-            })
-            .detach();
-            div().id(key).child(sel)
-        };
-        if !tool.is_empty() {
-            row = row.child(pick(1, tp("leaderboard.anyModel", &[("ai", &ai_name(&tool))]), models, cx));
-            if (!model.is_empty() || !self.pick[2].is_empty()) && !efforts.is_empty() {
-                row = row.child(pick(2, t("leaderboard.anyEffort"), efforts, cx));
-            }
-        }
-        if self.picked() {
-            row = row.child(div().ml(em(0.5)).text_color(c("txt3")).text_size(em(0.92)).child(t("leaderboard.pickNote")));
-        }
-        row.into_any_element()
-    }
-}
-
-/// A pill of choices with the picked one lit.
-pub(crate) fn seg(id: &'static str, opts: Vec<(&'static str, String, String)>, on: &str, pick: impl Fn(&str, &mut Window, &mut App) + 'static) -> Div {
-    let pick = std::rc::Rc::new(pick);
-    div().flex().flex_none().p(em(0.1875)).rounded_full().bg(ca("panel", 0.8)).border_1().border_color(ca("accent", 0.16)).children(opts.into_iter().enumerate().map(|(i, (value, label, tip))| {
-        let pick = pick.clone();
-        let is_on = value == on;
-        div()
-            .id((id, i))
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(em(1.875))
-            .min_w(em(4.75))
-            .px(em(0.875))
-            .rounded_full()
-            .cursor_pointer()
-            .whitespace_nowrap()
-            .font_weight(FontWeight::SEMIBOLD)
-            .role(Role::RadioButton)
-            .aria_label(label.clone())
-            .tooltip(orbiterm_ui::tip(tip))
-            .map(|d| {
-                if is_on {
-                    d.bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.46), 0.0), linear_color_stop(ca("accent", 0.28), 1.0))).border_1().border_color(ca("accent", 0.5)).text_color(c("hi"))
-                } else {
-                    d.text_color(c("txt2")).hover(|s| s.text_color(c("hi")))
-                }
-            })
-            .on_click(move |_, window, cx| pick(value, window, cx))
-            .child(label)
-    }))
-}
-
-// ---------- the states without a ranking ----------
-
-impl Leaderboard {
-    fn ghost(&self, off: bool) -> Div {
-        let pod = |n: &'static str, h: f32, metal: u32| {
-            let m: Hsla = rgb(metal).into();
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(em(5.5))
-                .h(em(h))
-                .rounded_t(em(0.75))
-                .border_1()
-                .border_color(m.opacity(0.22))
-                .bg(linear_gradient(180.0, linear_color_stop(m.opacity(0.2), 0.0), linear_color_stop(m.opacity(0.03), 1.0)))
-                .text_color(m.opacity(0.7))
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .text_size(em(1.25))
-                .child(n)
-        };
-        div()
-            .relative()
-            .flex()
-            .items_end()
-            .gap(em(0.375))
-            .h(em(9.5))
-            .pb_0()
-            .border_b_1()
-            .border_color(ca("accent-soft", 0.5))
-            .when(off, |d| d.opacity(0.6))
-            .child(pod("2", 3.25, SILVER))
-            .child(pod("1", 4.75, GOLD))
-            .child(pod("3", 2.25, BRONZE))
-    }
-
-    fn big_message(&self, ghost: Option<Div>, title: String, text: String, button: Option<AnyElement>, live: Option<AnyElement>) -> AnyElement {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(em(0.375))
-            .px(em(1.5))
-            .pt(em(5.0))
-            .pb(em(2.0))
-            .text_center()
-            .children(live)
-            .children(ghost)
-            .child(div().mt(em(1.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(em(1.375)).child(title))
-            .child(div().max_w(em(30.0)).mb(em(0.875)).text_color(c("txt2")).text_size(em(1.0)).child(text))
-            .children(button)
-            .into_any_element()
-    }
-
-    fn primary(&self, id: &'static str, label: String, cx: &mut Context<Self>, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> AnyElement {
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(em(2.25))
-            .px(em(1.125))
-            .rounded_full()
-            .cursor_pointer()
-            .bg(linear_gradient(180.0, linear_color_stop(c("accent-soft"), 0.0), linear_color_stop(c("accent"), 1.0)))
-            .text_color(c("ink"))
-            .font_weight(FontWeight::BOLD)
-            .hover(|s| s.opacity(0.9))
-            .on_click(cx.listener(move |t, _, window, cx| act(t, window, cx)))
-            .child(label)
-            .into_any_element()
-    }
-
-    fn empty_state(&self, mode: &str, cx: &mut Context<Self>) -> AnyElement {
-        if mode == "offline" {
-            return self.big_message(Some(self.ghost(true)), t("leaderboard.offline1"), t("leaderboard.offline2"), None, None);
-        }
-        let live = self.live_card(false);
-        if self.friends() {
-            let btn = self.primary("add-friends", t("leaderboard.addFriendsBtn"), cx, |_, _, _| {
-                // The friends screen is the messages/community area's: the app crate opens it.
-            });
-            self.big_message(Some(self.ghost(false)), t("leaderboard.raceTitle"), t("leaderboard.raceBody"), Some(btn), live)
-        } else {
-            let btn = self.primary("new-terminal", t("leaderboard.newTerminal"), cx, |_, window, cx| {
-                if let Some(f) = pages::frame(cx) {
-                    let dir = f.front_dir(cx);
-                    f.open_terminal(&dir, None, window, cx);
-                }
-            });
-            self.big_message(Some(self.ghost(false)), t("leaderboard.openTitle"), t("leaderboard.openBody"), Some(btn), live)
-        }
-    }
-
-    fn error_state(&self, code: &str, _cx: &mut Context<Self>) -> AnyElement {
-        self.big_message(None, t("leaderboard.loadFailed"), error_text(code), None, self.live_card(false))
-    }
-
-    /// "N people coding right now" (the heartbeat's number; no request of its own).
-    pub(crate) fn live_card(&self, in_week: bool) -> Option<AnyElement> {
-        let _ = in_week;
-        let off = self.offline || matches!(&self.shown, Shown::Failed(c) if c == "offline");
-        let n = self.working;
-        let (green, big, word, l2): (bool, Option<String>, String, Option<String>) = if off {
-            (false, None, t("leaderboard.liveOff1"), Some(t("leaderboard.liveOff2")))
-        } else {
-            match n {
-                None => return Some(live_skeleton()),
-                Some(0) => (false, None, t("leaderboard.liveZero1"), Some(t("leaderboard.liveZero2"))),
-                Some(n) => (true, Some(orbiterm_base::i18n::grouped(n)), tp("leaderboard.coding", &[("count", &n.to_string())]), None),
-            }
-        };
-        Some(
-            div()
-                .id("live")
-                .flex()
-                .items_center()
-                .gap(em(0.875))
-                .w_full()
-                .min_h(em(3.5))
-                .mb(em(1.0))
-                .px(em(1.0))
-                .py(em(0.875))
-                .rounded(em(1.0))
-                .bg(white().opacity(0.035))
-                .border_1()
-                .border_color(hair())
-                .tooltip(orbiterm_ui::tip(t("leaderboard.liveTip")))
-                .child(if green { div().flex_none().size(em(0.75)).ml(em(0.125)).rounded_full().bg(c("green")) } else { div().flex_none().size(em(0.75)).ml(em(0.125)).rounded_full().border_2().border_color(c("txt3")) })
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap(em(0.5))
-                                .whitespace_nowrap()
-                                .children(big.map(|b| div().text_color(c("hi")).font_weight(FontWeight::EXTRA_BOLD).text_size(em(1.75)).child(b)))
-                                .child(div().text_color(if green { c("txt2") } else { c("txt") }).font_weight(if green { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD }).child(word)),
-                        )
-                        .children(l2.map(|l| div().mt(em(0.25)).text_color(c("txt3")).text_size(em(0.92)).child(l))),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn skeleton(&self, one: bool, cx: &mut Context<Self>) -> AnyElement {
-        let _ = (one, cx);
-        let sk = |w: f32, h: f32| div().w(em(w)).h(em(h)).rounded(em(0.5)).bg(ca("accent", 0.1));
-        let pod = |av: f32, step: f32| {
-            div()
+                .relative()
                 .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(div().pt(em(0.5)).pb(em(0.625)).flex().flex_col().items_center().gap(em(0.4)).child(sk(av, av)).child(sk(6.0, 0.8)).child(sk(4.25, 0.7)).child(sk(4.75, 1.0)))
-                .child(div().w_full().h(em(step)).rounded_t(em(0.75)).bg(ca("accent", 0.06)))
-        };
-        let row = || {
-            div()
-                .flex()
-                .items_center()
-                .gap(em(0.75))
-                .min_h(em(3.5))
-                .px(em(0.75))
-                .child(div().w(em(2.75)).flex().justify_end().child(sk(1.5, 0.75)))
-                .child(sk(2.5, 2.5))
-                .child(div().flex_1().flex().flex_col().gap(em(0.375)).child(sk(12.0, 0.875)).child(sk(8.0, 0.69)))
-                .child(div().w(em(7.0)).flex().justify_end().child(sk(4.5, 0.75)))
-        };
-        let card = |bars: &[f32]| {
-            div()
-                .mb(em(0.75))
-                .p(em(1.0))
-                .rounded(em(1.0))
-                .bg(white().opacity(0.035))
-                .border_1()
-                .border_color(hair())
-                .child(sk(5.5, 0.69))
-                .child(div().mt(em(0.5)).child(sk(9.0, 2.25)))
-                .child(div().mt(em(1.0)).flex().items_end().gap(em(0.375)).h(em(4.75)).children(bars.iter().map(|h| div().flex_1().h(relative(*h / 100.0)).mx(em(0.4)).rounded_t(em(0.3)).bg(ca("accent", 0.1)))))
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_row()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pt(em(4.25))
-                    .px(em(1.0))
-                    .child(div().max_w(em(44.0)).mx_auto().flex().items_end().gap(em(0.375)).mb(em(1.25)).child(pod(3.75, 2.5)).child(pod(5.0, 3.5)).child(pod(3.75, 1.75)))
-                    .children((0..7).map(|_| row())),
-            )
-            .when(!one, |d| {
-                d.child(
-                    div()
-                        .w(em(26.0))
-                        .flex_none()
-                        .pt(em(4.25))
-                        .px(em(1.25))
-                        .border_l_1()
-                        .border_color(hair())
-                        .children(self.live_card(false))
-                        .child(card(&[45.0, 72.0, 58.0, 92.0, 66.0, 38.0, 80.0]))
-                        .child(card(&[35.0, 62.0, 48.0, 84.0, 52.0, 24.0, 68.0])),
-                )
-            })
-            .into_any_element()
+                .min_h_0()
+                .overflow_hidden()
+                .font_family(cm::sans())
+                .text_size(u(13.0))
+                .line_height(relative(1.4))
+                .text_color(c("txt"))
+                .child(measure)
+                .child(body)
+                .child(self.bar(one, cx)),
+        )
     }
-}
-
-fn live_skeleton() -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(em(0.875))
-        .w_full()
-        .min_h(em(3.5))
-        .mb(em(1.0))
-        .px(em(1.0))
-        .py(em(0.875))
-        .rounded(em(1.0))
-        .bg(white().opacity(0.035))
-        .border_1()
-        .border_color(hair())
-        .child(div().flex_none().size(em(0.75)).rounded_full().bg(ca("accent", 0.16)))
-        .child(div().w(em(12.5)).h(em(1.25)).rounded(em(0.5)).bg(ca("accent", 0.1)))
-        .into_any_element()
-}
-
-#[allow(dead_code)]
-fn unused(_: f32) -> Hsla {
-    line()
 }

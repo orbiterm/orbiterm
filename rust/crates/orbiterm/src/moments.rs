@@ -34,6 +34,8 @@ enum Kind {
 #[derive(Default)]
 struct Stage {
     open: HashMap<Kind, AnyWindowHandle>,
+    /// When what they show now came: whatever goes wrong in it, the screen is the user's again soon.
+    since: HashMap<Kind, Instant>,
     /// Keys do nothing until then.
     locked: Option<Instant>,
     /// The files two chats write, as last seen; None before the first look: what was so at the start is no news.
@@ -53,7 +55,13 @@ pub fn init(cx: &mut App) {
         MomentEvent::Flames { on } => show(Kind::Flames, on.then_some((0.0, 0.0)), &moments, cx),
         MomentEvent::Attack { on } => show(Kind::Ship, on.then_some((0.0, 0.0)), &moments, cx),
         MomentEvent::Alarm { size } => show(Kind::Alarm, size, &moments, cx),
-        MomentEvent::Lock { ms } => cx.global_mut::<Stage>().locked = (ms > 0).then(|| Instant::now() + Duration::from_millis(ms.min(4000))),
+        MomentEvent::Lock { ms } => {
+            let (stage, now) = (cx.global_mut::<Stage>(), Instant::now());
+            stage.locked = (ms > 0).then(|| now + Duration::from_millis(ms.min(4000)));
+            if ms > 0 {
+                stage.since.insert(Kind::Takeover, now);
+            }
+        }
         MomentEvent::Open(what) => open(what, cx),
         MomentEvent::Orb(orb) => {
             if let Some(online) = Online::global(cx) {
@@ -166,11 +174,15 @@ fn show(kind: Kind, size: Option<(f32, f32)>, moments: &Entity<Moments>, cx: &mu
         return;
     };
     let through = matches!(kind, Kind::Flames | Kind::Ship);
-    let spot = if kind == Kind::Alarm { Spot::Middle } else { Spot::Whole };
+    let spot = match kind {
+        Kind::Alarm => Spot::Middle,
+        Kind::Flames => Spot::Room,
+        _ => Spot::Whole,
+    };
     if let Some(handle) = cx.global::<Stage>().open.get(&kind).copied() {
         return panel::stand(handle, spot, size, through, cx);
     }
-    let moments = moments.clone();
+    let (moments, gone) = (moments.clone(), moments.clone());
     let made = panel::open(spot, size, through, cx, move |_, cx| match kind {
         Kind::Takeover | Kind::Flames => cx.new(|cx| Screen::new(moments, cx)).into(),
         Kind::Alarm => cx.new(|cx| Alarm::new(moments, cx)).into(),
@@ -179,6 +191,33 @@ fn show(kind: Kind, size: Option<(f32, f32)>, moments: &Entity<Moments>, cx: &mu
     if let Some(handle) = made {
         cx.global_mut::<Stage>().open.insert(kind, handle);
         held(cx);
+        let most = Duration::from_secs(match kind {
+            Kind::Takeover => 16,
+            Kind::Ship => 26,
+            _ => return,
+        });
+        cx.global_mut::<Stage>().since.insert(kind, Instant::now());
+        cx.spawn(async move |cx| {
+            let mut left = most;
+            loop {
+                cx.background_executor().timer(left).await;
+                let on = cx.update(|cx| {
+                    let stage = cx.global::<Stage>();
+                    if stage.open.get(&kind) != Some(&handle) {
+                        return None;
+                    }
+                    let more = stage.since.get(&kind).and_then(|t| most.checked_sub(t.elapsed())).filter(|d| !d.is_zero());
+                    if more.is_none() {
+                        tracing::warn!("a show stayed over the screen too long");
+                        show(kind, None, &gone, cx);
+                    }
+                    more
+                });
+                let Some(more) = on else { break };
+                left = more;
+            }
+        })
+        .detach();
     }
 }
 

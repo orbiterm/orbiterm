@@ -168,16 +168,6 @@ pub fn is_markdown(p: &str) -> bool {
     Path::new(p).extension().is_some_and(|e| MD.contains(&e.to_string_lossy().to_lowercase().as_str()))
 }
 
-/// Files Windows would run rather than show when opened in "their app" (files.js's list): shown in the file manager instead,
-/// so a click on a path in a terminal never starts a program. On the Mac `orbiterm_cloud::safeopen` decides.
-pub fn runs(p: &str) -> bool {
-    const RUNS: &[&str] = &[
-        "exe", "com", "scr", "pif", "msi", "msp", "msix", "appx", "appxbundle", "lnk", "url", "cpl", "hta", "jar", "reg", "application", "gadget", "scf", "inf", "sys", "dll", "ocx", "appref-ms", "settingcontent-ms",
-        "library-ms", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msc", "chm", "py", "rb", "sh",
-    ];
-    Path::new(p).extension().is_some_and(|e| RUNS.contains(&e.to_string_lossy().to_lowercase().as_str()))
-}
-
 fn fold(s: &str) -> String {
     if cfg!(windows) { s.to_lowercase() } else { s.to_string() }
 }

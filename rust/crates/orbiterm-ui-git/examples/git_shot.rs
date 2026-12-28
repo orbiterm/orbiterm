@@ -142,7 +142,11 @@ impl Run {
             "key" => {
                 for k in rest.split_whitespace() {
                     let k = Keystroke::parse(k.to_string().leak()).expect("a key");
+                    let up = k.clone();
                     self.in_window(cx, |window, cx| window.dispatch_keystroke(k, cx));
+                    self.draw(cx);
+                    // A button is pressed when the key goes up.
+                    self.event(cx, PlatformInput::KeyUp(KeyUpEvent { keystroke: up }));
                     self.draw(cx);
                 }
                 self.wait(cx, 50).await;
@@ -169,10 +173,14 @@ impl Run {
             "open" | "ask" => {
                 let (path, line) = rest.rsplit_once(':').and_then(|(p, l)| Some((p, Some(l.parse().ok()?)))).unwrap_or((rest, None));
                 let roots = std::env::args().skip(2).collect::<Vec<_>>();
+                // Anything else opens in its app or the file manager, on the user's screen.
+                if !orbiterm_git::files::can_open(path) {
+                    return println!("{word} {path}: not tried, it would open a window");
+                }
                 self.in_window(cx, |window, cx| git::fileedit::open_file(path, line, &roots, word == "open", "", window, cx));
                 self.wait(cx, 300).await;
             }
-            "new" => self.in_window(cx, |window, cx| git::fileedit::new_file(window, cx)),
+            "new" => self.in_window(cx, git::fileedit::new_file),
             "repo" => self.in_window(cx, |window, cx| self.page.update(cx, |p, cx| p.show_repo(rest, window, cx))),
             // dir [ai]
             "worktree" => {
@@ -186,10 +194,10 @@ impl Run {
                 self.in_window(cx, |window, cx| git::ship_action(id, top, window, cx));
             }
             "quit" => {
-                let task = self.in_window(cx, |window, cx| git::fileedit::quit(window, cx));
+                let task = self.in_window(cx, git::fileedit::quit);
                 println!("quit: would lose {:?} after {:?}", task.await, started.elapsed());
             }
-            "badge" => println!("badge {:?} dirty {}", cx.update(|cx| git::badge(cx)), cx.update(|cx| git::fileedit::dirty(cx))),
+            "badge" => println!("badge {:?} dirty {}", cx.update(git::badge), cx.update(|cx| git::fileedit::dirty(cx))),
             _ => panic!("what is {line}?"),
         }
     }

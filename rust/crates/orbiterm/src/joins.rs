@@ -4,7 +4,7 @@ use crate::{desk, pages};
 use crate::ui::{icons, sound};
 use crate::watch::Watch;
 use crate::window;
-use crate::{TRIAL, accounts, chats, cleanup, corner, discord, feed, keys, look, mcp, me, moments, sharing, start, watchdog, worktrees};
+use crate::{TRIAL, accounts, chats, cleanup, companion, corner, discord, feed, keys, look, mcp, me, moments, sharing, start, watchdog, worktrees};
 use gpui::*;
 use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::aicolors;
@@ -95,6 +95,22 @@ impl settings::Host for ForSettings {
         whats_new(window, cx);
     }
 
+    fn mascot_asset(&self, cx: &App) -> Option<settings::MascotAsset> {
+        companion::asset(cx)
+    }
+
+    fn mascot_get(&self, cx: &mut App) {
+        orbiterm_web::mascot::mascot_get(cx);
+    }
+
+    fn mascot_cancel(&self, cx: &mut App) {
+        orbiterm_web::mascot::mascot_cancel(cx);
+    }
+
+    fn mascot_remove(&self, cx: &mut App) {
+        orbiterm_web::mascot::mascot_remove(cx);
+    }
+
     fn open_url(&self, url: &str, cx: &mut App) {
         cx.open_url(url);
     }
@@ -183,6 +199,8 @@ pub fn init(cx: &mut App) {
         Changed::Theme | Changed::InterfaceFont => look::apply(),
         Changed::Shortcuts | Changed::Language => keys::bind(cx),
         Changed::Pref("mcpMode") => mcp::refresh(cx),
+        Changed::Pref("endSessionsOnQuit") => orbiterm_term::host::set_end_on_drop(crate::quit::end_on_quit()),
+        Changed::Pref("cleanupSuggest" | "cleanupSwapGB" | "cleanupIdleHours") => orbiterm_ui_overlay::watch::look_now(),
         Changed::Pref("claudeAccounts" | "soundOn") | Changed::InterfaceSize => cx.refresh_windows(),
         _ => {}
     })
@@ -218,6 +236,10 @@ pub fn init(cx: &mut App) {
             })),
             note_sign_in: Some(Rc::new(|_, window, cx| settings::open_settings(Some("account"), window, cx))),
             env_sign_in: Some(Rc::new(|_, window, cx| settings::open_settings(Some("account"), window, cx))),
+            guest: Some({
+                let mine = orbiterm_ui_profile::mine::mine(cx);
+                Rc::new(move |cx| mine.read(cx).account.as_ref().is_some_and(|a| !a.signed_in))
+            }),
             ..Default::default()
         },
         cx,
@@ -271,6 +293,8 @@ pub fn online(window: &mut Window, cx: &mut App) {
     chats::empty_trash(cx);
     moments::init(cx);
     corner::init(cx);
+    crate::map::init(cx);
+    companion::init(window, cx);
     feed::init(cx);
     start::init(window, cx);
     me::init(cx);

@@ -9,12 +9,27 @@ use orbiterm_base::{now_ms, paths};
 use orbiterm_engine::support::{is_claude, other_ai};
 use orbiterm_model::launch::{self, Tool};
 use orbiterm_model::session::{self, LiveSession, NearestBrief, Restored, SessionSnapshot, SessionState};
+use orbiterm_term::host::{self, Survivor};
 use orbiterm_term::session::Session;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// What the next start finds of the terminals of this run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Back {
+    /// Nothing: they end.
+    No,
+    /// They start again as they were (or are still there, in the session host).
+    AfterUpdate,
+    /// The session host keeps them running until then.
+    Attached,
+}
+
+/// The snapshot's reason for a quit that left the terminals in the session host.
+const HOSTED: &str = "hosted";
 
 /// Writes down what runs, whenever it changes.
 #[derive(Default)]
@@ -72,20 +87,22 @@ impl Keeper {
         })
     }
 
-    /// The app is on its way out. For an update everything is written once more, with what each terminal showed; else nothing
-    /// comes back.
-    pub fn leave(&mut self, for_update: bool, desk: &Entity<Desk>, hub: &Entity<Hub>, cx: &App) {
+    /// The app is on its way out: what comes back is written once more, before an update with what each terminal showed.
+    pub fn leave(&mut self, back: Back, desk: &Entity<Desk>, hub: &Entity<Hub>, cx: &App) {
         // Before this launch has read what the last one left, the files are that one's.
         if !std::mem::take(&mut self.ready) {
             return;
         }
         session::end_restore_mark();
-        if !for_update {
-            SessionSnapshot::delete();
-            let _ = std::fs::remove_file(layout_path());
-            return;
+        match back {
+            Back::No => {
+                SessionSnapshot::delete();
+                let _ = std::fs::remove_file(layout_path());
+                return;
+            }
+            Back::Attached => return self.write(HOSTED, desk, hub, cx),
+            Back::AfterUpdate => self.write("update", desk, hub, cx),
         }
-        self.write("update", desk, hub, cx);
         let all = desk.read(cx).workspaces();
         for pane in all.iter().map(|w| w.read(cx)).flat_map(|w| w.panes.iter().chain(&w.parked)) {
             let view = pane.view.read(cx);
@@ -135,22 +152,56 @@ fn layout_path() -> PathBuf {
 pub fn read(cx: &mut App, done: impl FnOnce(Vec<Restored>, Option<Value>, &mut App) + 'static) {
     let snapshot = SessionSnapshot::read();
     let looping = session::begin_restore(snapshot.is_some());
-    let Some(snapshot) = snapshot else { return done(Vec::new(), None, cx) };
+    if snapshot.is_none() && !cfg!(windows) {
+        return done(Vec::new(), None, cx);
+    }
     cx.spawn(async move |cx| {
-        let (snapshot, elsewhere, layout) = cx
+        let (back, layout) = cx
             .background_spawn(async move {
-                let registry = paths::claude().join("sessions");
-                let elsewhere = session::running_elsewhere(&snapshot, &registry);
+                let survivors = host::survivors();
+                let mut back = snapshot.map_or_else(Vec::new, |snapshot| {
+                    let elsewhere = session::running_elsewhere(&snapshot, &paths::claude().join("sessions"));
+                    let mut plan = session::plan_restore(&snapshot, &elsewhere, looping, &Default::default());
+                    // Left in the host by a quit: what it doesn't have any more (the computer was off) is over.
+                    plan.retain(|r| snapshot.reason != HOSTED || survivors.iter().any(|s| s.name == r.name));
+                    plan
+                });
+                for s in survivors {
+                    match back.iter_mut().find(|r| r.name == s.name) {
+                        Some(r) => r.args = args_of(&s),
+                        None => back.push(attached(s)),
+                    }
+                }
                 let layout = std::fs::read(layout_path()).ok().and_then(|b| serde_json::from_slice(&b).ok());
-                (snapshot, elsewhere, layout)
+                (back, layout)
             })
             .await;
-        cx.update(|cx| done(session::plan_restore(&snapshot, &elsewhere, looping, &Default::default()), layout, cx));
+        cx.update(|cx| done(back, layout, cx));
+        cx.background_spawn(async { host::end_unclaimed() }).await;
         // A run that lives this long isn't one that dies of what it restored.
         cx.background_executor().timer(Duration::from_secs(60)).await;
         session::end_restore_mark();
     })
     .detach();
+}
+
+/// What a terminal still running in the session host was started with, as a snapshot says it.
+fn args_of(s: &Survivor) -> Option<Vec<String>> {
+    s.launch.command.as_ref().map(|c| if c.first().is_some_and(|p| p == "claude") { c[1..].to_vec() } else { c.clone() })
+}
+
+/// A terminal the host kept that no snapshot knows (the app was killed before it wrote one).
+fn attached(s: Survivor) -> Restored {
+    Restored {
+        args: args_of(&s),
+        cwd: s.launch.cwd.to_string_lossy().into_owned(),
+        resumed: None,
+        notice: String::new(),
+        title: String::new(),
+        account: s.launch.account_dir.as_deref().and_then(account_in),
+        claude_session_id: None,
+        name: s.name,
+    }
 }
 
 impl Keeper {

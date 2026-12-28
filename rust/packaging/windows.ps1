@@ -49,7 +49,7 @@ if (-not $Out) { $Out = Join-Path ($(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TAR
 $Stage = Join-Path $Out 'stage'
 
 Write-Host "windows.ps1: building $Name $Version ($Target)"
-cargo build --release --locked -p orbiterm --target $Target
+cargo build --release -p orbiterm --target $Target
 if ($LASTEXITCODE -ne 0) { throw 'the build failed' }
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root 'target' }
 $Exe = Join-Path $TargetDir "$Target\release\orbiterm.exe"

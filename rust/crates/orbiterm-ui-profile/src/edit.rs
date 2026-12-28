@@ -3,7 +3,9 @@
 //!
 //! The sites (what a link may be) and the way an address is read live here too: `normalize`, `detect`, `safe`, `short_text`.
 
-use crate::common::{self, error_text, sans, u};
+use crate::badges::{Store, store};
+use crate::common::{self, act, sans, u};
+use crate::profile::error_text;
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
@@ -12,13 +14,16 @@ use orbiterm_base::{t, tp};
 use orbiterm_cloud::account::{self, AccountInfo};
 use orbiterm_cloud::cloud::Outcome;
 use orbiterm_cloud::{badges, profile as api};
-use orbiterm_ui::controls::{Look, button, off};
-use orbiterm_ui::online::{self, Online};
-use orbiterm_ui::{c, ca, hair, icon, icon_button, layer, line, mono};
+use orbiterm_ui::controls::{Look, off};
+use orbiterm_ui::online::Online;
+use orbiterm_ui::shape::pointer;
+use orbiterm_ui::{c, ca, hair, icon, icon_button, layer, line, mono, tip};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 // ---------- the sites ----------
 
@@ -273,6 +278,8 @@ pub enum EditEvent {
     Draft,
     /// Something was sent: the page asks the server again.
     Saved,
+    /// "Keep editing" to the question whether to discard.
+    Kept,
 }
 
 impl EventEmitter<EditEvent> for Edit {}
@@ -283,10 +290,14 @@ pub struct Edit {
     d: Draft,
     name_in: Entity<InputState>,
     add_in: Entity<InputState>,
-    /// Your badges, once asked.
-    badges: Option<Value>,
+    store: Entity<Store>,
     ask: bool,
+    /// A picture is being read.
+    reading: bool,
     focus: FocusHandle,
+    first: FocusHandle,
+    keep: FocusHandle,
+    badge_focus: FocusHandle,
     scroll: ScrollHandle,
     crop: Option<Subscription>,
     _subs: Vec<Subscription>,
@@ -309,7 +320,10 @@ impl Edit {
         let links = saved_links(account.as_ref());
         let name_in = cx.new(|cx| InputState::new(window, cx).default_value(who.name.clone()));
         let add_in = cx.new(|cx| InputState::new(window, cx));
+        let store = store(cx);
+        store.update(cx, |s, cx| s.want_mine(cx));
         let subs = vec![
+            cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe_in(&name_in, window, |this, input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => this.name_typed(input, window, cx),
                 InputEvent::PressEnter { .. } => this.save(window, cx),
@@ -332,40 +346,45 @@ impl Edit {
                 _ => {}
             }),
         ];
-        let mut this = Edit {
+        Edit {
             who,
             account,
             d: Draft { pic: Pic::Same, small: false, base: links.clone(), links, featured: None, name: None, name_err: String::new(), pic_err: String::new(), link_err: String::new(), show_err: false, no_suggest: false, busy: false, status: String::new() },
             name_in,
             add_in,
-            badges: None,
+            store,
             ask: false,
+            reading: false,
             focus: cx.focus_handle(),
+            first: cx.focus_handle(),
+            keep: cx.focus_handle(),
+            badge_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             crop: None,
             _subs: subs,
-        };
-        this.load_badges(cx);
-        this
+        }
     }
 
-    /// With what the page already knows (a picture of the panel without a server).
-    pub fn with_badges(mut self, badges: Value) -> Self {
-        self.badges = Some(badges);
-        self
+    /// Once the panel is on the page: its first control has the keys, and a badge picked on the page goes into the draft.
+    pub fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(if self.takes() || !self.signed_in() { &self.first } else { &self.focus }, cx);
+        self.show_badge(cx);
     }
 
-    fn load_badges(&mut self, cx: &mut Context<Self>) {
-        let ask = online::ask(cx, badges::mine);
-        cx.spawn(async move |this, cx| {
-            if let Ok(v) = ask.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.badges = Some(v);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+    fn show_badge(&mut self, cx: &mut Context<Self>) {
+        let (this, draft) = (cx.weak_entity(), self.d.featured.clone());
+        let pick = Rc::new(move |id: Option<String>, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |e, cx| e.pick_badge(id, cx));
+        });
+        self.store.update(cx, |s, cx| s.set_preview(draft, Some(pick), cx));
+    }
+
+    fn pick_badge(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if !self.d.busy {
+            self.d.featured = Some(id);
+            self.show_badge(cx);
+            self.changed(cx);
+        }
     }
 
     /// The picture and links as they are being edited.
@@ -390,32 +409,8 @@ impl Edit {
         cx.notify();
     }
 
-    pub fn set_who(&mut self, who: Who, cx: &mut Context<Self>) {
-        self.who = who;
-        cx.notify();
-    }
-
-    /// What a picture of the panel does: a drawn picture in the sheet ("crop"), the question ("discard").
-    pub fn demo(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match what {
-            "discard" => {
-                self.d.name = Some("owen".into());
-                self.ask = true;
-            }
-            _ => {
-                let w = if what == "small" { 180 } else { 640 };
-                let img = image::RgbImage::from_fn(w, w * 3 / 4, |x, y| image::Rgb([(x * 255 / w) as u8, (y * 255 / (w * 3 / 4)) as u8, 150]));
-                let mut bytes = Vec::new();
-                if image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).is_ok() {
-                    self.account.get_or_insert_with(Default::default).signed_in = true;
-                    if let Some(a) = self.account.as_mut() {
-                        a.methods.profile = true;
-                    }
-                    self.pick_bytes(Ok(bytes), window, cx);
-                }
-            }
-        }
-        cx.notify();
+    fn signed_in(&self) -> bool {
+        self.account.as_ref().is_some_and(|a| a.signed_in)
     }
 
     fn takes(&self) -> bool {
@@ -426,16 +421,16 @@ impl Edit {
         self.d.name.as_ref().is_some_and(|n| n.trim() != self.who.name)
     }
 
-    fn saved_featured(&self) -> Option<String> {
-        self.badges.as_ref().and_then(|b| common::opt(b, "featured"))
+    fn saved_featured(&self, cx: &App) -> Option<String> {
+        self.store.read(cx).mine().and_then(|b| common::opt(b, "featured"))
     }
 
     fn typed(&self, cx: &App) -> bool {
         !self.add_in.read(cx).value().trim().is_empty()
     }
 
-    pub fn dirty(&self) -> bool {
-        self.d.links != self.d.base || !matches!(self.d.pic, Pic::Same) || self.name_changed() || self.d.featured.as_ref().is_some_and(|f| *f != self.saved_featured())
+    pub fn dirty(&self, cx: &App) -> bool {
+        self.d.links != self.d.base || !matches!(self.d.pic, Pic::Same) || self.name_changed() || self.typed(cx) || self.d.featured.as_ref().is_some_and(|f| *f != self.saved_featured(cx))
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -447,15 +442,28 @@ impl Edit {
     // ---------- close ----------
 
     /// Closed: at once with nothing changed, else after "Discard changes?".
-    pub fn close(&mut self, force: bool, cx: &mut Context<Self>) {
+    pub fn close(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.d.busy {
             return;
         }
-        if !force && (self.dirty() || self.typed(cx)) {
+        if !force && self.dirty(cx) {
             self.ask = true;
+            window.focus(&self.keep, cx);
             return cx.notify();
         }
+        self.done(cx);
+    }
+
+    fn done(&mut self, cx: &mut Context<Self>) {
+        self.store.update(cx, |s, cx| s.set_preview(None, None, cx));
         cx.emit(EditEvent::Closed);
+    }
+
+    fn keep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask = false;
+        window.focus(&self.focus, cx);
+        cx.emit(EditEvent::Kept);
+        cx.notify();
     }
 
     // ---------- the name ----------
@@ -518,65 +526,68 @@ impl Edit {
             if let Ok(Ok(Some(paths))) = paths.await
                 && let Some(path) = paths.into_iter().next()
             {
-                let read = cx.background_spawn(async move { std::fs::read(&path).map_err(|_| "bad_image".to_owned()).map(heic_to_jpeg) }).await;
-                let _ = this.update_in(cx, |this, window, cx| this.pick_bytes(read, window, cx));
+                let _ = this.update_in(cx, |this, window, cx| this.take(move || read_file(&path), window, cx));
             }
         })
         .detach();
+    }
+
+    fn dropped(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = paths.paths().first().cloned() {
+            self.take(move || read_file(&path), window, cx);
+        }
     }
 
     fn paste_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
         for entry in item.entries() {
             if let ClipboardEntry::Image(image) = entry {
-                return self.pick_bytes(Ok(image.bytes.clone()), window, cx);
+                let bytes = image.bytes.clone();
+                return self.take(move || Ok(bytes), window, cx);
             }
         }
     }
 
-    /// A picture's bytes (a file, a drop, the clipboard): checked, then the sheet to adjust it.
-    fn pick_bytes(&mut self, bytes: Result<Vec<u8>, String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.d.busy || !self.takes() {
+    /// A picture (a file, a drop, the clipboard), read and checked in the background, then the sheet to adjust it.
+    fn take(&mut self, read: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        if self.d.busy || self.reading || !self.takes() {
             return;
         }
-        let bytes = match bytes {
-            Ok(b) if b.is_empty() => Err("bad_image".to_owned()),
-            Ok(b) if b.len() > api::AVATAR_FILE_MAX => Err("too_large".to_owned()),
-            other => other,
-        };
-        let decoded = bytes.and_then(|b| {
-            let kind = image::guess_format(&b).map_err(|_| "bad_type".to_owned())?;
-            if !matches!(kind, image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP | image::ImageFormat::Gif) {
-                return Err("bad_type".to_owned());
-            }
-            // A GIF's first frame: a picture moving on every card is too much.
-            let img = image::load_from_memory(&b).map_err(|_| "bad_image".to_owned())?;
-            let preview = common::picture_of(&b, 900).ok_or_else(|| "bad_image".to_owned())?;
-            Ok((img, preview))
-        });
-        match decoded {
-            Err(code) => {
-                self.d.pic_err = pic_error(&code);
-                self.d.small = false;
-                cx.notify();
-            }
-            Ok((img, preview)) => {
-                self.d.pic_err.clear();
-                let crop = cx.new(|cx| Crop::new(img, preview, self.who.rc, cx));
-                self.crop = Some(cx.subscribe_in(&crop, window, |this, _, ev: &CropEvent, window, cx| {
-                    this.crop = None;
-                    layer::close_sheet(window, cx);
-                    if let CropEvent::Apply { jpeg, small, preview } = ev {
-                        this.d.pic = Pic::New { jpeg: jpeg.clone(), preview: preview.clone() };
-                        this.d.small = *small;
-                        this.d.pic_err.clear();
-                        this.changed(cx);
+        self.reading = true;
+        let work = cx.background_spawn(async move { read().and_then(open_picture) });
+        cx.spawn_in(window, async move |this, cx| {
+            let got = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.reading = false;
+                match got {
+                    Err(code) => {
+                        this.d.pic_err = error_text(&code);
+                        this.d.small = false;
                     }
-                }));
-                layer::sheet(crop, window, cx);
+                    Ok((img, preview)) => {
+                        this.d.pic_err.clear();
+                        this.adjust(img, preview, window, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn adjust(&mut self, img: DynamicImage, preview: Arc<RenderImage>, window: &mut Window, cx: &mut Context<Self>) {
+        let crop = cx.new(|cx| Crop::new(img, preview, self.who.rc, cx));
+        self.crop = Some(cx.subscribe_in(&crop, window, |this, _, ev: &CropEvent, window, cx| {
+            this.crop = None;
+            layer::close_sheet(window, cx);
+            if let CropEvent::Apply { jpeg, small, preview } = ev {
+                this.d.pic = Pic::New { jpeg: jpeg.clone(), preview: preview.clone() };
+                this.d.small = *small;
+                this.d.pic_err.clear();
+                this.changed(cx);
             }
-        }
-        cx.notify();
+        }));
+        layer::sheet(crop, window, cx);
     }
 
     // ---------- save ----------
@@ -590,10 +601,11 @@ impl Edit {
         }
         if self.name_changed() && self.d.name.as_deref().unwrap_or_default().trim().chars().count() < 2 {
             self.d.name_err = t("profile.edit.nameShort");
+            self.name_in.update(cx, |i, cx| i.focus(window, cx));
             return cx.notify();
         }
-        if !self.dirty() {
-            return self.close(true, cx);
+        if !self.dirty(cx) {
+            return self.done(cx);
         }
         self.d.busy = true;
         self.d.status = t("profile.edit.saving");
@@ -604,7 +616,7 @@ impl Edit {
         let name = self.name_changed().then(|| self.d.name.clone().unwrap_or_default().trim().to_owned());
         let pic = self.d.pic.clone();
         let links = (self.d.links != self.d.base).then(|| self.d.links.clone());
-        let featured = self.d.featured.clone().filter(|f| *f != self.saved_featured());
+        let featured = self.d.featured.clone().filter(|f| *f != self.saved_featured(cx));
         let online_ = Online::global(cx);
         let cloud = online_.as_ref().map(|o| o.read(cx).cloud.clone());
         let work = cx.background_spawn(async move {
@@ -668,7 +680,7 @@ impl Edit {
                 Err((code, removing)) => {
                     failed = true;
                     self.d.pic_err = match code.as_str() {
-                        "offline" | "rate_limited" | "sign_in" => error_text_pic(&code),
+                        "offline" | "rate_limited" | "sign_in" | "signed_out" => error_text(&code),
                         _ => t(if removing { "profile.edit.removeFailed" } else { "profile.err.upload" }),
                     };
                 }
@@ -680,20 +692,23 @@ impl Edit {
             failed = true;
             self.d.link_err = if code == "bad_link" { t("profile.edit.badLink") } else { error_text(&code) };
         }
-        if let Some(res) = r.badge
-            && let Err(code) = res
-        {
-            failed = true;
-            self.d.status = if code == "not_yours" { t("profile.edit.notEarned") } else { t("profile.edit.badgeFailed") };
+        match r.badge {
+            Some(Err(code)) => {
+                failed = true;
+                self.d.status = if code == "not_yours" { t("profile.edit.notEarned") } else { t("profile.edit.badgeFailed") };
+            }
+            Some(Ok(())) => self.store.update(cx, |s, cx| s.load_mine(cx)),
+            None => {}
         }
         if let Some(a) = r.account {
-            self.account = Some(a);
-            self.d.base = saved_links(self.account.as_ref());
+            self.d.base = saved_links(Some(&a));
+            self.account = Some(a.clone());
+            crate::mine::mine(cx).update(cx, |m, cx| m.set_account(a, cx));
         }
         if !failed {
             orbiterm_ui::layer::toast(t("profile.edit.saved"), cx);
             cx.emit(EditEvent::Saved);
-            return cx.emit(EditEvent::Closed);
+            return self.done(cx);
         }
         if self.d.status.is_empty() {
             self.d.status = t("profile.edit.partial");
@@ -713,21 +728,57 @@ struct Report {
     account: Option<AccountInfo>,
 }
 
-fn pic_error(code: &str) -> String {
-    match code {
-        "bad_type" => t("profile.err.badType"),
-        "too_large" => t("profile.err.tooLarge"),
-        "bad_image" => t("profile.err.badImage"),
-        other => error_text(other),
+type Opened = (DynamicImage, Arc<RenderImage>);
+
+fn read_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let size = std::fs::metadata(path).map_err(|_| "bad_image")?.len();
+    if size > api::AVATAR_FILE_MAX as u64 {
+        return Err("too_large".into());
     }
+    std::fs::read(path).map_err(|_| "bad_image".into())
 }
 
-fn error_text_pic(code: &str) -> String {
-    match code {
-        "offline" => t("profile.err.offline"),
-        "rate_limited" => t("profile.err.rateLimited"),
-        _ => t("profile.err.signIn"),
+fn open_picture(bytes: Vec<u8>) -> Result<Opened, String> {
+    if bytes.is_empty() {
+        return Err("bad_image".into());
     }
+    if bytes.len() > api::AVATAR_FILE_MAX {
+        return Err("too_large".into());
+    }
+    let bytes = heic_to_jpeg(bytes);
+    let kind = image::guess_format(&bytes).map_err(|_| "bad_type")?;
+    if !matches!(kind, image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP | image::ImageFormat::Gif) {
+        return Err("bad_type".into());
+    }
+    // A GIF's first frame: a picture moving on every card is too much.
+    let img = image::load_from_memory(&bytes).map_err(|_| "bad_image")?;
+    let preview = common::picture_of(&bytes, 900).ok_or("bad_image")?;
+    Ok((img, preview))
+}
+
+/// Over the picture of the page while it is edited: one dropped there is taken.
+pub fn drop_here(edit: Entity<Edit>, radius: f32) -> impl IntoElement {
+    div()
+        .id("pe-over")
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(u(4.0))
+        .rounded(u(radius))
+        .border_2()
+        .border_dashed()
+        .border_color(c("accent"))
+        .bg(ca("ink", 0.86))
+        .text_color(c("hi"))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(u(12.0))
+        .text_center()
+        .opacity(0.0)
+        .drag_over::<ExternalPaths>(|s, _, _, _| s.opacity(1.0))
+        .on_drop(move |paths: &ExternalPaths, window, cx| edit.update(cx, |e, cx| e.dropped(paths, window, cx)))
+        .child(t("profile.dropPicture"))
 }
 
 impl Focusable for Edit {
@@ -739,7 +790,7 @@ impl Focusable for Edit {
 // ---------- drawing the panel ----------
 
 fn section_head(text: String) -> Div {
-    div().mb(u(12.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).child(text)
+    orbiterm_ui::shape::spaced(&common::upper(&text), 0.14, u(11.0)).mb(u(12.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0))
 }
 
 fn hint(text: String) -> Div {
@@ -762,14 +813,11 @@ impl Edit {
         };
         let pic = pic_square(look.picture, look.avatar_url.as_deref(), &self.who.name, 72.0, self.who.rc, cx);
         let github = self.account.as_ref().is_some_and(|a| a.github.is_some());
-        let this = cx.weak_entity();
-        let this2 = this.clone();
-        let choose = button("pe-choose", t("profile.edit.choose"), Look::Plain).on_click(move |_, window, cx| {
-            let _ = this.update(cx, |e, cx| e.choose(window, cx));
-        });
-        let choose = if self.d.busy { off(button("pe-choose", t("profile.edit.choose"), Look::Plain)) } else { choose };
+        let this2 = cx.weak_entity();
+        let choose = act("pe-choose", t("profile.edit.choose"), Look::Plain).track_focus(&self.first);
+        let choose = if self.d.busy { off(choose) } else { choose.on_click(cx.listener(|e, _, window, cx| e.choose(window, cx))) };
         let remove = own.then(|| {
-            let b = button("pe-remove", if github { t("profile.edit.useGithub") } else { t("common.remove") }, Look::Plain);
+            let b = act("pe-remove", if github { t("profile.edit.useGithub") } else { t("common.remove") }, Look::Plain);
             if self.d.busy {
                 return off(b);
             }
@@ -798,22 +846,22 @@ impl Edit {
                     .rounded(u(4.0))
                     .bg(black().opacity(0.2))
                     .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(c("accent")).bg(ca("accent", 0.1)))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                        if let Some(p) = paths.paths().first().cloned() {
-                            let read = cx.background_spawn(async move { std::fs::read(&p).map_err(|_| "bad_image".to_owned()).map(heic_to_jpeg) });
-                            cx.spawn_in(window, async move |this, cx| {
-                                let read = read.await;
-                                let _ = this.update_in(cx, |this, window, cx| this.pick_bytes(read, window, cx));
-                            })
-                            .detach();
-                        }
-                    }))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.dropped(paths, window, cx)))
                     .child(pic)
                     .child(div().flex().flex_col().gap(u(8.0)).child(div().text_color(c("txt2")).child(t("profile.edit.drop"))).child(div().flex().flex_wrap().gap(u(8.0)).child(choose).children(remove))),
             )
             .child(hint(t("profile.edit.formats")))
             .when(!self.d.pic_err.is_empty(), |d| d.child(warn_line(self.d.pic_err.clone(), rgb(ERR).into())))
             .when(self.d.pic_err.is_empty() && self.d.small, |d| d.child(warn_line(t("profile.edit.small"), c("amber"))))
+    }
+
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.crop.is_some() {
+        } else if self.ask {
+            self.keep(window, cx);
+        } else {
+            self.close(false, window, cx);
+        }
     }
 
     fn name(&self, cx: &App) -> Div {
@@ -835,7 +883,7 @@ impl Edit {
                     .border_color(if self.d.name_err.is_empty() { ca("accent", 0.4) } else { rgb(ERR).into() })
                     .bg(black().opacity(0.35))
                     .child(div().flex_1().min_w_0().text_color(c("hi")).child(Input::new(&self.name_in)))
-                    .child(div().flex_none().text_color(c("txt3")).child(self.who.tag.clone()))
+                    .child(div().id("pe-tag").flex_none().text_color(c("txt3")).tooltip(tip(t("profile.edit.tagTitle"))).child(self.who.tag.clone()))
                     .child(div().flex_none().pr(u(6.0)).text_color(c("txt3")).text_size(u(11.0)).child(format!("{shown}/{}", account::NAME_MAX))),
             )
             .when(!self.d.name_err.is_empty(), |d| d.child(warn_line(self.d.name_err.clone(), rgb(ERR).into())))
@@ -860,7 +908,7 @@ impl Edit {
                 .border_color(ca("accent", 0.16))
                 .bg(black().opacity(0.22))
                 .child(icon(s.glyph, 1.2, c("accent-soft")))
-                .child(div().flex().flex_col().flex_1().min_w_0().child(div().text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD).text_size(u(11.0)).child(s.label)).child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("hi")).child(short_text(s.id, &url))))
+                .child(div().flex().flex_col().flex_1().min_w_0().child(div().text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD).text_size(u(11.0)).child(s.label)).child(div().id(SharedString::from(format!("pe-url-{id}"))).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("hi")).tooltip(tip(url.clone())).child(short_text(s.id, &url))))
                 .child(
                     icon_button(SharedString::from(format!("pe-del-{id}")), orbiterm_ui::icons::CLOSE, tp("profile.edit.removeLink", &[("site", s.label)])).on_click(cx.listener(move |this, _, window, cx| {
                         if this.d.busy {
@@ -905,7 +953,7 @@ impl Edit {
                             .rounded(u(14.0))
                             .border_1()
                             .border_color(ca("accent", 0.4))
-                            .cursor_pointer()
+                            .cursor(pointer())
                             .text_size(u(12.0))
                             .hover(|d| d.border_color(c("accent")).bg(ca("accent", 0.14)))
                             .aria_label(s.label)
@@ -950,7 +998,7 @@ impl Edit {
             _ => None,
         };
         let this = cx.weak_entity();
-        let add = button("pe-add", t("profile.edit.add"), Look::Plain);
+        let add = act("pe-add", t("profile.edit.add"), Look::Plain);
         let add = if det.is_none() || self.d.busy {
             off(add)
         } else {
@@ -980,8 +1028,8 @@ impl Edit {
                     .bg(ca("accent", 0.06))
                     .text_color(c("txt2"))
                     .child(icon(GITHUB_SVG, 1.2, c("accent-soft")))
-                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::stats::rich(&tp("profile.edit.suggest", &[("url", gh.trim_start_matches("https://"))]), 13.0)))
-                    .child(button("pe-suggest", t("profile.edit.add"), Look::Plain).on_click(cx.listener(move |this, _, _, cx| this.put("github", gh.clone(), cx))))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(common::rich(&tp("profile.edit.suggest", &[("url", gh.trim_start_matches("https://"))]), FontWeight::SEMIBOLD)))
+                    .child(act("pe-suggest", t("profile.edit.add"), Look::Plain).on_click(cx.listener(move |this, _, _, cx| this.put("github", gh.clone(), cx))))
             }))
             .when(!full, |d| {
                 d.child(div().mb(u(6.0)).text_color(c("txt")).font_weight(FontWeight::SEMIBOLD).child(t("profile.edit.addLink"))).child(
@@ -1008,13 +1056,13 @@ impl Edit {
     }
 
     fn badge_pick(&self, cx: &mut Context<Self>) -> Div {
-        let Some(m) = &self.badges else { return div().text_color(c("txt3")).text_size(u(12.0)).child(t("common.loading")) };
-        let mut list: Vec<&Value> = common::list(m, "badges").iter().filter(|b| common::int(b, "tier") > 0).collect();
+        let Some(m) = self.store.read(cx).mine().cloned() else { return div().text_color(c("txt3")).text_size(u(12.0)).child(t("common.loading")) };
+        let mut list: Vec<&Value> = common::list(&m, "badges").iter().filter(|b| common::int(b, "tier") > 0).collect();
         list.sort_by(|a, b| common::n(a, "rare").partial_cmp(&common::n(b, "rare")).unwrap_or(std::cmp::Ordering::Equal));
         if list.is_empty() {
             return div().text_color(c("txt3")).text_size(u(12.0)).child(t("profile.edit.noBadges"));
         }
-        let cur = self.d.featured.clone().unwrap_or_else(|| self.saved_featured());
+        let cur = self.d.featured.clone().unwrap_or_else(|| self.saved_featured(cx));
         let mut cells: Vec<AnyElement> = Vec::new();
         let opt = |id: String, art: AnyElement, name: String, selected: bool, cx: &mut Context<Self>| {
             let pick = id.clone();
@@ -1031,30 +1079,49 @@ impl Edit {
                 .px(u(4.0))
                 .rounded(u(4.0))
                 .border_1()
-                .cursor_pointer()
+                .cursor(pointer())
                 .text_size(u(11.0))
+                .role(Role::RadioButton)
                 .aria_label(name.clone())
+                .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                .tooltip(tip(name.clone()))
+                // One stop for Tab: the arrows go on from there.
+                .when(selected, |d| d.track_focus(&self.badge_focus).tab_index(0).focus_visible(|s| s.border_color(c("accent-pale"))))
                 .map(|d| if selected { d.border_color(c("accent")).bg(ca("accent", 0.16)).text_color(c("hi")) } else { d.border_color(ca("accent", 0.16)).bg(black().opacity(0.22)).text_color(c("txt2")).hover(|s| s.border_color(ca("accent", 0.5)).text_color(c("hi"))) })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.d.featured = Some((!pick.is_empty()).then(|| pick.clone()));
-                    this.changed(cx);
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_badge((!pick.is_empty()).then(|| pick.clone()), cx)))
                 .child(art)
                 .child(div().max_w_full().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
                 .into_any_element()
         };
         cells.push(opt(String::new(), div().size(u(30.0)).rounded_full().border_1().border_dashed().border_color(ca("accent", 0.45)).into_any_element(), t("profile.edit.noneBadge"), cur.is_none(), cx));
+        let mut ids: Vec<Option<String>> = vec![None];
         for b in list {
             let id = common::s(b, "id");
-            let art = crate::badge_art::picture(&id, common::int(b, "tier"), 60, cx);
-            let art = match art {
-                Some(p) => img(p).size(u(30.0)).into_any_element(),
-                None => div().size(u(30.0)).into_any_element(),
-            };
+            ids.push(Some(id.clone()));
+            let art = crate::badge_art::view(&id, common::int(b, "tier"), 30.0 / 12.5, cx).into_any_element();
             let name = crate::badge_art::name(&id, &common::s(b, "name"), cx);
             cells.push(opt(id.clone(), art, name, cur.as_deref() == Some(id.as_str()), cx));
         }
-        div().flex().flex_col().child(div().flex().flex_wrap().gap(u(6.0)).children(cells.into_iter().map(|c| div().w(u(72.0)).child(c)))).child(hint(t("profile.edit.badgeHint")))
+        let at = ids.iter().position(|i| *i == cur).unwrap_or(0);
+        let grid = div()
+            .id("pe-badges")
+            .flex()
+            .flex_wrap()
+            .gap(u(6.0))
+            .role(Role::RadioGroup)
+            .aria_label(t("profile.edit.badge"))
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                let to = match ev.keystroke.key.as_str() {
+                    "right" | "down" => (at + 1) % ids.len(),
+                    "left" | "up" => (at + ids.len() - 1) % ids.len(),
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.pick_badge(ids[to].clone(), cx);
+                window.focus(&this.badge_focus, cx);
+            }))
+            .children(cells.into_iter().map(|c| div().w(u(72.0)).child(c)));
+        div().flex().flex_col().child(grid).child(hint(t("profile.edit.badgeHint")))
     }
 }
 
@@ -1062,27 +1129,18 @@ impl Render for Edit {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Until the name was typed, the saved one shows.
         let can = self.takes();
-        let a = self.account.clone();
         let signin: Option<Div> = (!can).then(|| {
-            if a.as_ref().is_some_and(|a| a.signed_in) {
+            if self.signed_in() {
                 div().py(u(16.0)).text_color(c("txt2")).child(t("profile.edit.noServer"))
             } else {
-                div().flex().flex_col().items_start().gap(u(12.0)).py(u(16.0)).child(div().text_color(c("txt2")).child(t("profile.edit.signInNote"))).child(button("pe-signin", t("profile.edit.signIn"), Look::Main).on_click(|_, window, cx| crate::account::open_sheet(window, cx)))
+                div().flex().flex_col().items_start().gap(u(12.0)).py(u(16.0)).child(div().text_color(c("txt2")).child(t("profile.edit.signInNote"))).child(act("pe-signin", t("profile.edit.signIn"), Look::Main).track_focus(&self.first).on_click(|_, window, cx| crate::account::open_sheet(window, cx)))
             }
         });
         let sec = |first: bool, d: Div| d.py(u(16.0)).when(!first, |d| d.border_t_1().border_color(hair()));
-        let this = cx.weak_entity();
-        let save_label = if self.d.busy { t("profile.edit.saving") } else { t("common.save") };
-        let save_off = self.d.busy || !(self.dirty() || self.typed(cx));
-        let save = button("pe-save", save_label, Look::Main).on_click({
-            let this = this.clone();
-            move |_, window, cx| {
-                let _ = this.update(cx, |e, cx| e.save(window, cx));
-            }
-        });
-        let save = if save_off { off(button("pe-save", t(if self.d.busy { "profile.edit.saving" } else { "common.save" }), Look::Main)) } else { save };
-        let cancel = button("pe-cancel", t("common.cancel"), Look::Plain).on_click(cx.listener(|this, _, _, cx| this.close(false, cx)));
-        let cancel = if self.d.busy { off(button("pe-cancel", t("common.cancel"), Look::Plain)) } else { cancel };
+        let save = act("pe-save", t(if self.d.busy { "profile.edit.saving" } else { "common.save" }), Look::Main);
+        let save = if self.d.busy || !self.dirty(cx) { off(save) } else { save.on_click(cx.listener(|this, _, window, cx| this.save(window, cx))) };
+        let cancel = act("pe-cancel", t("common.cancel"), Look::Plain);
+        let cancel = if self.d.busy { off(cancel) } else { cancel.on_click(cx.listener(|this, _, window, cx| this.close(false, window, cx))) };
         let ask = self.ask.then(|| {
             div()
                 .absolute()
@@ -1091,7 +1149,7 @@ impl Render for Edit {
                 .items_center()
                 .justify_center()
                 .p(u(20.0))
-                .bg(black().opacity(0.55))
+                .bg(ca("surface", 0.78))
                 .occlude()
                 .child(
                     div()
@@ -1109,13 +1167,10 @@ impl Render for Edit {
                                 .flex()
                                 .justify_end()
                                 .gap(u(8.0))
-                                .child(button("pe-keep", t("profile.edit.discard.keep"), Look::Plain).on_click(cx.listener(|this, _, _, cx| {
+                                .child(act("pe-keep", t("profile.edit.discard.keep"), Look::Plain).track_focus(&self.keep).on_click(cx.listener(|this, _, window, cx| this.keep(window, cx))))
+                                .child(act("pe-discard", t("profile.edit.discard.go"), Look::Danger).on_click(cx.listener(|this, _, _, cx| {
                                     this.ask = false;
-                                    cx.notify();
-                                })))
-                                .child(button("pe-discard", t("profile.edit.discard.go"), Look::Danger).on_click(cx.listener(|this, _, _, cx| {
-                                    this.ask = false;
-                                    this.close(true, cx)
+                                    this.done(cx)
                                 }))),
                         ),
                 )
@@ -1124,17 +1179,14 @@ impl Render for Edit {
             .id("pe")
             .track_focus(&self.focus)
             .key_context("ProfileEdit")
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" && this.crop.is_none() {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
                     cx.stop_propagation();
-                    if this.ask {
-                        this.ask = false;
-                        cx.notify();
-                    } else {
-                        this.close(false, cx);
-                    }
+                    this.escape(window, cx);
                 }
             }))
+            // A field with the keys says it with its own action.
+            .on_action(cx.listener(|this, _: &gpui_base::input::Escape, window, cx| this.escape(window, cx)))
             .relative()
             .flex()
             .flex_col()
@@ -1161,7 +1213,7 @@ impl Render for Edit {
                     .border_b_1()
                     .border_color(hair())
                     .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(15.0)).child(t("profile.edit")))
-                    .child(icon_button("pe-x", orbiterm_ui::icons::CLOSE, t("profile.edit.closeEsc")).on_click(cx.listener(|this, _, _, cx| this.close(false, cx)))),
+                    .child(icon_button("pe-x", orbiterm_ui::icons::CLOSE, t("profile.edit.closeEsc")).on_click(cx.listener(|this, _, window, cx| this.close(false, window, cx)))),
             )
             .child(
                 div()
@@ -1195,6 +1247,7 @@ impl Render for Edit {
                     .child(save),
             )
             .children(ask)
+            .with_animation("pe-in", Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()), |d, k| d.opacity(k).left(u(24.0 * (1.0 - k))))
     }
 }
 
@@ -1229,7 +1282,7 @@ const STAGE: f32 = 288.0;
 const FRAME: f32 = 224.0;
 
 pub struct Crop {
-    img: DynamicImage,
+    img: Arc<DynamicImage>,
     preview: Arc<RenderImage>,
     w: f32,
     h: f32,
@@ -1238,7 +1291,11 @@ pub struct Crop {
     cx: f32,
     cy: f32,
     rc: Hsla,
+    /// Where the drag began, and the centre then.
     drag: Option<(Point<Pixels>, f32, f32)>,
+    /// The zoom's knob is held.
+    sliding: bool,
+    busy: bool,
     err: String,
     track: Bounds<Pixels>,
     focus: FocusHandle,
@@ -1247,7 +1304,7 @@ pub struct Crop {
 impl Crop {
     fn new(img: DynamicImage, preview: Arc<RenderImage>, rc: Hsla, cx: &mut Context<Self>) -> Self {
         let (w, h) = (img.width() as f32, img.height() as f32);
-        Crop { img, preview, w, h, z: 1.0, cx: w / 2.0, cy: h / 2.0, rc, drag: None, err: String::new(), track: Bounds::default(), focus: cx.focus_handle() }
+        Crop { img: Arc::new(img), preview, w, h, z: 1.0, cx: w / 2.0, cy: h / 2.0, rc, drag: None, sliding: false, busy: false, err: String::new(), track: Bounds::default(), focus: cx.focus_handle() }
     }
 
     fn base(&self) -> f32 {
@@ -1281,26 +1338,59 @@ impl Crop {
         cx.notify();
     }
 
-    fn apply(&mut self, cx: &mut Context<Self>) {
-        let side = self.side();
-        let x = (self.cx - side / 2.0).max(0.0);
-        let y = (self.cy - side / 2.0).max(0.0);
-        let crop = self.img.crop_imm(x.round() as u32, y.round() as u32, (side.round() as u32).max(1), (side.round() as u32).max(1));
-        let out = crop.width().min(crop.height()).clamp(1, api::AVATAR_PX);
-        let sized = crop.resize_exact(out, out, image::imageops::FilterType::Lanczos3).to_rgb8();
-        for q in [88u8, 78, 65] {
-            let mut bytes = Vec::new();
-            if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, q).encode_image(&sized).is_err() {
-                continue;
-            }
-            if bytes.len() <= api::AVATAR_MAX_BYTES {
-                let Some(preview) = common::picture_of(&bytes, 256) else { break };
-                return cx.emit(CropEvent::Apply { jpeg: bytes, small: side < 256.0, preview });
-            }
+    /// The pointer while something is held: the picture follows it, or the zoom.
+    fn dragged(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        if self.sliding {
+            let k = f32::from(at.x - self.track.left()) / f32::from(self.track.size.width).max(1.0);
+            return self.zoom_to(1.0 + k.clamp(0.0, 1.0) * 3.0, false, cx);
         }
-        self.err = t("profile.crop.tooBig");
+        let Some((from, cx0, cy0)) = self.drag else { return };
+        let k = self.base() * self.z * f32::from(u(1.0).to_pixels(window.rem_size()));
+        self.cx = cx0 - f32::from(at.x - from.x) / k;
+        self.cy = cy0 - f32::from(at.y - from.y) / k;
+        self.fit();
         cx.notify();
     }
+
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.busy, true) {
+            return;
+        }
+        let (img, side, x, y) = (self.img.clone(), self.side(), self.cx, self.cy);
+        let work = cx.background_spawn(async move { cut(&img, side, x, y) });
+        cx.spawn(async move |this, cx| {
+            let made = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match made {
+                    Some((jpeg, preview)) => cx.emit(CropEvent::Apply { jpeg, small: side < 256.0, preview }),
+                    None => {
+                        this.err = t("profile.crop.tooBig");
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+/// The square around (x, y) as the JPEG that is sent, and its picture.
+fn cut(img: &DynamicImage, side: f32, x: f32, y: f32) -> Option<(Vec<u8>, Arc<RenderImage>)> {
+    let (left, top) = ((x - side / 2.0).max(0.0), (y - side / 2.0).max(0.0));
+    let px = (side.round() as u32).max(1);
+    let crop = img.crop_imm(left.round() as u32, top.round() as u32, px, px);
+    let out = crop.width().min(crop.height()).clamp(1, api::AVATAR_PX);
+    // On black, as a JPEG has no see-through parts.
+    let mut flat = image::RgbaImage::from_pixel(out, out, image::Rgba([0, 0, 0, 255]));
+    image::imageops::overlay(&mut flat, &crop.resize_exact(out, out, image::imageops::FilterType::Lanczos3).to_rgba8(), 0, 0);
+    let sized = DynamicImage::ImageRgba8(flat).to_rgb8();
+    [88u8, 78, 65].into_iter().find_map(|q| {
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, q).encode_image(&sized).ok()?;
+        let preview = (bytes.len() <= api::AVATAR_MAX_BYTES).then(|| common::picture_of(&bytes, 256)).flatten()?;
+        Some((bytes, preview))
+    })
 }
 
 impl Focusable for Crop {
@@ -1324,25 +1414,13 @@ impl Render for Crop {
             .overflow_hidden()
             .rounded(u(4.0))
             .bg(black())
-            .cursor_grab()
+            .cursor(if self.drag.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
             .aria_label(t("profile.crop.label"))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                 this.drag = Some((ev.position, this.cx, this.cy));
                 window.focus(&this.focus, cx);
+                cx.notify();
             }))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if let Some((from, cx0, cy0)) = this.drag {
-                    // The scale is in em: 1em is the app's text size in pixels.
-                    let k = this.base() * this.z * (ev_scale() );
-                    let (dx, dy) = (f32::from(ev.position.x - from.x), f32::from(ev.position.y - from.y));
-                    this.cx = cx0 - dx / k;
-                    this.cy = cy0 - dy / k;
-                    this.fit();
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                 let dy = f32::from(ev.delta.pixel_delta(px(16.0)).y);
                 this.zoom_to(this.z * (dy * 0.0025).exp(), false, cx);
@@ -1360,22 +1438,21 @@ impl Render for Crop {
             .relative()
             .flex_1()
             .h(u(28.0))
-            .cursor_pointer()
+            .cursor(pointer())
+            .role(Role::Slider)
             .aria_label(t("profile.crop.zoom"))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                let t = (f32::from(ev.position.x - this.track.left()) / f32::from(this.track.size.width).max(1.0)).clamp(0.0, 1.0);
-                this.zoom_to(1.0 + t * 3.0, false, cx);
-                this.drag = None;
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                this.sliding = true;
+                this.dragged(ev.position, window, cx);
             }))
             .child(div().absolute().top(u(12.0)).left_0().right_0().h(u(4.0)).rounded(u(2.0)).bg(ca("accent", 0.25)))
             .child(div().absolute().top(u(12.0)).left_0().w(relative(frac)).h(u(4.0)).rounded(u(2.0)).bg(c("accent")))
             .child(div().absolute().top(u(6.0)).left(relative(frac)).ml(u(-8.0)).size(u(16.0)).rounded_full().border_2().border_color(c("ink")).bg(c("accent-soft")))
             .child(canvas(move |b, _, cx| { let _ = me.update(cx, |s, _| s.track = b); }, |_, _, _, _| {}).absolute().size_full());
-        let thumb = |css: f32, label: String, cx: &mut Context<Self>| {
+        let thumb = |css: f32, label: String| {
             let (bx, by) = (self.cx - side / 2.0, self.cy - side / 2.0);
             let f = css / side;
-            let _ = cx;
-            div()
+                        div()
                 .flex()
                 .flex_col()
                 .items_center()
@@ -1383,9 +1460,35 @@ impl Render for Crop {
                 .child(div().relative().size(u(css)).overflow_hidden().rounded(u(2.0)).bg(black()).shadow(vec![BoxShadow { color: self.rc.opacity(0.7), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: false }]).child(img(self.preview.clone()).absolute().left(u(-bx * f)).top(u(-by * f)).w(u(self.w * f)).h(u(self.h * f))))
                 .child(div().text_color(c("txt3")).text_size(u(11.0)).whitespace_nowrap().child(label))
         };
-        let sizes = div().flex().items_end().gap(u(24.0)).mt(u(16.0)).child(thumb(96.0, t("profile.crop.sizeCard"), cx)).child(thumb(40.0, t("profile.crop.sizeList"), cx)).child(thumb(24.0, t("profile.crop.sizeBar"), cx));
+        let sizes = div().flex().items_end().gap(u(24.0)).mt(u(16.0)).child(thumb(96.0, t("profile.crop.sizeCard"))).child(thumb(40.0, t("profile.crop.sizeList"))).child(thumb(24.0, t("profile.crop.sizeBar")));
+        // While held, the pointer counts wherever it goes.
+        let held = (self.drag.is_some() || self.sliding).then(|| {
+            let me = cx.weak_entity();
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let moved = me.clone();
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                        if phase.capture() {
+                            let _ = moved.update(cx, |s, cx| s.dragged(ev.position, window, cx));
+                        }
+                    });
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                        if phase.capture() {
+                            let _ = me.update(cx, |s, cx| {
+                                (s.drag, s.sliding) = (None, false);
+                                cx.notify();
+                            });
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
         div()
             .id("pe-crop")
+            .children(held)
             .track_focus(&self.focus)
             .key_context("ProfileCrop")
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -1427,23 +1530,17 @@ impl Render for Crop {
                     .items_center()
                     .gap(u(8.0))
                     .mt(u(12.0))
-                    .child(button("z-out", "−", Look::Plain).w(u(28.0)).px_0().on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.z - 0.25, false, cx))))
+                    .child(act("z-out", "−", Look::Plain).w(u(28.0)).px_0().on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.z - 0.25, false, cx))))
                     .child(track)
-                    .child(button("z-in", "+", Look::Plain).w(u(28.0)).px_0().on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.z + 0.25, false, cx))))
-                    .child(button("z-reset", t("profile.crop.reset"), Look::Plain).on_click(cx.listener(|this, _, _, cx| this.zoom_to(1.0, true, cx)))),
+                    .child(act("z-in", "+", Look::Plain).w(u(28.0)).px_0().on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.z + 0.25, false, cx))))
+                    .child(act("z-reset", t("profile.crop.reset"), Look::Plain).on_click(cx.listener(|this, _, _, cx| this.zoom_to(1.0, true, cx)))),
             )
             .child(sizes)
             .when(side < 256.0, |d| d.child(warn_line(t("profile.edit.small"), c("amber"))))
             .when(!self.err.is_empty(), |d| d.child(warn_line(self.err.clone(), rgb(ERR).into())))
-            .child(div().flex().justify_end().gap(u(8.0)).mt(u(20.0)).child(button("c-cancel", t("common.cancel"), Look::Plain).on_click(cx.listener(|_, _, _, cx| cx.emit(CropEvent::Cancel)))).child(button("c-apply", t("profile.crop.apply"), Look::Main).on_click(cx.listener(|this, _, _, cx| this.apply(cx)))))
+            .child(div().flex().justify_end().gap(u(8.0)).mt(u(20.0)).child(act("c-cancel", t("common.cancel"), Look::Plain).on_click(cx.listener(|_, _, _, cx| cx.emit(CropEvent::Cancel)))).child(act("c-apply", t("profile.crop.apply"), Look::Main).on_click(cx.listener(|this, _, _, cx| this.apply(cx)))))
     }
 }
-
-/// Pixels in one em of the app's text (the stage is sized in em).
-fn ev_scale() -> f32 {
-    orbiterm_ui::TEXT
-}
-
 
 /// An iPhone's HEIC/HEIF as a JPEG: today's Mac app opens it through WebKit, so here the system's `sips` does (a temporary
 /// file, then gone). Windows has no decoder in the app today (Chromium can't open HEIC): the file reaches the check as it is and

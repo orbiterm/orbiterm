@@ -1,5 +1,6 @@
 //! The bar of icons at the far left: the app's screens, each opened as a tab.
 
+use crate::companion;
 use crate::home::Home;
 use crate::joins;
 use crate::pages;
@@ -26,6 +27,13 @@ pub struct Place {
     pub badge: fn(&mut App) -> usize,
     /// At the bar's foot.
     pub foot: bool,
+}
+
+impl Place {
+    /// The screen's short name ("dash", "git", "board"…).
+    pub fn view(&self) -> &'static str {
+        self.tip.rsplit('.').next().unwrap_or(self.tip)
+    }
 }
 
 /// The icons a tip of the day sits beside.
@@ -80,7 +88,7 @@ impl Render for Activity {
             let tip = p.keys.map_or_else(|| t(p.tip), |(mac, win)| tp(p.tip, &[("keys", if cfg!(target_os = "macos") { mac } else { win })]));
             let on = front.as_deref().is_some_and(|f| f == p.key || f.strip_prefix(p.key).is_some_and(|r| r.starts_with(':')));
             let badge = (p.badge)(cx);
-            let open = p.open;
+            let (open, view) = (p.open, p.view());
             div()
                 .id(p.key)
                 .relative()
@@ -99,9 +107,13 @@ impl Render for Activity {
                     if TIPS.contains(&p.key) {
                         tips::used(p.key, cx);
                     }
+                    if p.key == "themes" {
+                        orbiterm_web::mascot::theme_chooser_opened(cx);
+                    }
                     open(window, cx);
                 })
                 .when(TIPS.contains(&p.key), |d| d.child(tips::anchor(p.key)))
+                .when(!p.foot, |d| d.children(companion::mark(format!("view:{view}"))))
                 .child(icon(p.icon, 1.55, c(if on { "accent" } else { "txt3" })))
                 .when(badge > 0, |d| {
                     d.child(

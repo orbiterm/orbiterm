@@ -12,11 +12,13 @@ use orbiterm_notes::store::{KeyFile, Store};
 use orbiterm_notes::sync::Sharing;
 use orbiterm_ui_notes as notes;
 use room::{Room, Seat};
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const DRIVEN: [&str; 14] = ["ai", "out", "streamer", "gone-win", "write", "mouse", "ime", "find", "files", "wide", "board-drag", "board-invites", "win-share", "win-together"];
+const DRIVEN: [&str; 16] = ["idle", "board-idle", "ai", "out", "streamer", "gone-win", "write", "mouse", "ime", "find", "files", "wide", "board-drag", "board-invites", "win-share", "win-together"];
 /// The scenes with the made-up server.
 const SHARED: [&str; 4] = ["gone-win", "board-invites", "win-share", "win-together"];
 const INVITE: &str = "11111111-1111-4111-8111-111111111111";
@@ -46,11 +48,13 @@ fn main() {
         }
         let bounds = Bounds::new(Point::default(), size(px(w), px(h)));
         let options = WindowOptions { show: false, focus: false, window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let mut panel = None;
+        let (mut panel, mut board) = (None, None);
         let window = cx
             .open_window(options, |window, cx| {
                 let page: AnyView = if scene.starts_with("board") {
-                    cx.new(|cx| notes::NotesBoard::new(window, cx)).into()
+                    let b = cx.new(|cx| notes::NotesBoard::new(window, cx));
+                    board = Some(b.clone());
+                    b.into()
                 } else {
                     let p = if scene.starts_with("win") {
                         let id = lib.pinned();
@@ -66,7 +70,7 @@ fn main() {
             })
             .expect("window");
         cx.spawn(async move |cx| {
-            let mut d = Drive { window: window.into(), panel, cx: cx.clone(), bad: 0 };
+            let mut d = Drive { window: window.into(), panel, board, cx: cx.clone(), bad: 0 };
             d.rest(700).await;
             play(&mut d, &scene, &lib, &room).await;
             d.rest(250).await;
@@ -109,6 +113,7 @@ fn key(name: &'static str) -> Keystroke {
 struct Drive {
     window: AnyWindowHandle,
     panel: Option<Entity<notes::NotePanel>>,
+    board: Option<Entity<notes::NotesBoard>>,
     cx: AsyncApp,
     bad: usize,
 }
@@ -202,6 +207,31 @@ impl Drive {
         self.lift(to, 1, MouseButton::Left);
     }
 
+    /// Nothing happens for a while: no view may ask to be drawn, and the app may do no work.
+    async fn still(&mut self, what: &str, secs: u64) {
+        // (What was written is saved first.)
+        self.rest(7000).await;
+        let asked = Rc::new(Cell::new(0));
+        let subs: Vec<Subscription> = self.cx.update(|cx| {
+            let mut subs = Vec::new();
+            if let Some(p) = &self.panel {
+                let (a, b) = (asked.clone(), asked.clone());
+                subs.push(cx.observe(p, move |_, _| a.set(a.get() + 1)));
+                subs.extend(p.read(cx).editor().cloned().map(|e| cx.observe(&e, move |_, _| b.set(b.get() + 1))));
+            }
+            if let Some(p) = &self.board {
+                let a = asked.clone();
+                subs.push(cx.observe(p, move |_, _| a.set(a.get() + 1)));
+            }
+            subs
+        });
+        let was = busy();
+        self.cx.background_executor().timer(Duration::from_secs(secs)).await;
+        println!("       {what}: {:.2?} of work in {secs} s", busy() - was);
+        self.expect(&format!("{what} asks for no drawing"), asked.get().to_string(), "0");
+        drop(subs);
+    }
+
     // ---------- the note ----------
 
     fn editor(&mut self) -> Entity<NoteEditor> {
@@ -292,9 +322,14 @@ async fn play(d: &mut Drive, scene: &str, lib: &Arc<Library>, room: &Arc<Room>) 
         "ai" => ai(d, lib).await,
         "out" => out(d, lib).await,
         "streamer" => {
-            d.cx.update(|cx| notes::set_streamer(true, cx));
+            d.cx.update(|cx| orbiterm_ui::modes::set_streamer(true, cx));
             d.rest(300).await;
         }
+        "idle" => {
+            d.start("# Head\nsome text\nsk-live-4f9a8c2b71d0e5aa93");
+            d.still("the note in the dashboard, being written in", 5).await;
+        }
+        "board-idle" => d.still("the board", 5).await,
         "write" => write(d),
         "mouse" => mouse(d).await,
         "ime" => ime(d),
@@ -329,7 +364,7 @@ async fn play(d: &mut Drive, scene: &str, lib: &Arc<Library>, room: &Arc<Room>) 
         }
         "others" => others(d),
         "board-ai" => {
-            d.on(|window, cx| notes::open_ai(window, cx));
+            d.on(notes::open_ai);
         }
         _ => {}
     }
@@ -582,23 +617,23 @@ async fn files(d: &mut Drive) {
 /// Whole blocks: copied as text, indented, moved, cleared.
 fn wide(d: &mut Drive) {
     d.start("# Head\n- a\n- b\n\n---\nend");
-    let n = d.note();
-    println!("       pasted: {n}");
+    d.is("Markdown comes in as blocks", "h1 Head | bullet a | bullet b | p  | divider  | p end");
     d.keys("cmd-a cmd-a");
-    let s = d.ed(|e, _, _| format!("{:?}", e.selected_text()));
-    println!("       copied: {s}");
+    let s = d.ed(|e, _, _| e.selected_text());
+    d.expect("the whole note is selected", s.replace('\n', "/"), "# Head/- a/- b//---/end");
     d.keys("escape");
     d.start("- a\n- b\n- c");
-    let (a, z) = (d.at(1, 0) - point(px(33.0), px(0.0)), d.at(1, 0));
-    d.click(a, 1);
-    let _ = z;
-    let s = d.ed(|e, _, _| format!("{:?}", e.bsel));
-    d.expect("the grip takes the second", s, "Some((1, 1))");
+    d.keys("up");
     d.keys("tab");
-    d.is("Tab indents it", "bullet a | bullet1 b | bullet c");
-    d.keys("shift-tab backspace");
-    let n = d.note();
-    println!("       ⇧Tab ⌫: {n}");
+    d.is("Tab indents the line", "bullet a | bullet1 b | bullet c");
+    d.keys("shift-tab");
+    d.is("Shift-Tab brings it back", "bullet a | bullet b | bullet c");
+    d.keys("cmd-a cmd-a tab");
+    d.is("Tab indents all that is selected", "bullet1 a | bullet1 b | bullet1 c");
+    d.keys("backspace");
+    d.is("Backspace takes them all", "p ");
+    d.keys("cmd-z");
+    d.is("and undo brings them back", "bullet1 a | bullet1 b | bullet1 c");
 }
 
 fn others(d: &mut Drive) {
@@ -862,6 +897,7 @@ async fn together(d: &mut Drive, lib: &Arc<Library>, room: &Arc<Room>) {
     let first = first(&theirs);
     d.expect("typed while offline, there when back", first, "Our Launch checklist");
     d.picture("together-back.png");
+    d.still("a shared note with a friend in it", 17).await;
     // Ada leaves; the owner sees her go. Then the note is ended for all.
     drop(line);
     let a = ada.clone();
@@ -884,26 +920,45 @@ fn scratch_picture() -> PathBuf {
     at
 }
 
+/// The time this thread worked, without what it waited for: the clock says little on a busy computer.
+#[cfg(target_os = "macos")]
+fn busy() -> Duration {
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock: u32) -> u64;
+    }
+    const THREAD: u32 = 16;
+    Duration::from_nanos(unsafe { clock_gettime_nsec_np(THREAD) })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn busy() -> Duration {
+    Duration::ZERO
+}
+
 /// How long a key takes, drawing included, in a note of 5,000 lines.
 fn keys(d: &mut Drive, lib: &Arc<Library>) {
     let _ = lib;
     d.ed(|e, window, cx| e.focus(window, cx));
     let run = |d: &mut Drive, what: &str, keys: &[&'static str], times: usize| {
         let mut all: Vec<Duration> = Vec::new();
+        let mut own: Vec<Duration> = Vec::new();
         for i in 0..times {
             let k = key(keys[i % keys.len()]);
-            let t0 = Instant::now();
+            let (t0, c0) = (Instant::now(), busy());
             d.on(|window, cx| {
                 window.dispatch_keystroke(k, cx);
                 window.draw(cx).clear(cx);
             });
             all.push(t0.elapsed());
+            own.push(busy() - c0);
             // (The other tasks of the app get their turn, as between two real keys.)
             std::thread::sleep(Duration::from_millis(2));
         }
-        all.sort();
-        let sum: Duration = all.iter().sum();
-        println!("  {what}: average {:.2?}, 99 of 100 under {:.2?}, worst {:.2?} ({times} keys)", sum / times as u32, all[times * 99 / 100], all[times - 1]);
+        let say = |mut v: Vec<Duration>| {
+            v.sort();
+            format!("median {:.2?}, 99 of 100 under {:.2?}, worst {:.2?}", v[times / 2], v[times * 99 / 100], v[times - 1])
+        };
+        println!("  {what} ({times} keys)\n     clock: {}\n     cpu:   {}", say(all), say(own));
     };
     let middle = d.ed(|e, _, _| e.blocks()[2500].id.clone());
     d.ed(|e, window, cx| e.jump_to(&middle, window, cx));

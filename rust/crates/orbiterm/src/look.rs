@@ -11,16 +11,20 @@ const SIZE_KEY: &str = "terminalFontSize";
 /// Hands the user's choices to the terminals: at launch and after a change in Settings.
 pub fn apply() {
     let iterm = ITermLook::current();
+    let theme = orbiterm_ui::shape::current();
     let family = iterm.as_ref().and_then(|l| l.font_name.as_deref()).and_then(family_of);
     let family = TerminalFont::current(family, &has_font);
     let look = settings::Settings {
         font_family: if has_font(&family) { family } else { crate::ui::mono().into() },
         font_size: size(iterm.as_ref()),
+        // The theme's cursor when it asks for one, else the user's own of iTerm2.
         cursor: match iterm.as_ref().map(|l| l.cursor.shape) {
+            _ if theme.cursor_bar => CursorShape::Bar,
             Some(termlook::CursorShape::Bar) => CursorShape::Bar,
             Some(termlook::CursorShape::Underline) => CursorShape::Underline,
             _ => CursorShape::Block,
         },
+        cursor_blink: theme.cursor_blink.unwrap_or_else(|| iterm.as_ref().is_none_or(|l| l.cursor.blink)),
         ..(*settings::get()).clone()
     };
     settings::set(look);

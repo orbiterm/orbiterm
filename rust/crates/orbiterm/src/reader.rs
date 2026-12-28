@@ -515,7 +515,7 @@ impl Reader {
                 cx.notify();
             });
         });
-        self.hint = Some((text.to_uppercase().into(), gone));
+        self.hint = Some((orbiterm_ui::shape::upper(&text).into(), gone));
         cx.notify();
     }
 

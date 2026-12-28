@@ -6,8 +6,10 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::xp;
-use orbiterm_ui::{c, ca, fmt, mono};
+use orbiterm_ui::{c, ca, fmt, mono, tip};
 use serde_json::Value;
+use std::cell::Cell;
+use std::rc::Rc;
 
 const H: i64 = 3600;
 const WEEKS: usize = 5;
@@ -51,10 +53,21 @@ fn short(day: &str) -> String {
     day_ms(day).map(fmt::day).unwrap_or_default()
 }
 
-fn dow_long(i: usize) -> &'static str {
+fn dow(i: usize) -> &'static str {
     const EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
     const TR: [&str; 7] = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
     if common::lang() == "tr" { TR[i] } else { EN[i] }
+}
+
+/// "Fri 5 Nov"
+fn dated(day: &str) -> String {
+    let Some(d) = day_ms(day) else { return String::new() };
+    let noon = d.and_hms_opt(12, 0, 0).and_then(|d| d.and_local_timezone(chrono::Local).single());
+    format!("{} {}", noon.map(|n| fmt::weekday(n.timestamp_millis() as f64)).unwrap_or_default(), fmt::day(d))
+}
+
+fn range(from: &str, to: &str) -> String {
+    day_ms(from).zip(day_ms(to)).map(|(a, b)| fmt::range(a, b)).unwrap_or_default()
 }
 
 fn letter(i: usize) -> &'static str {
@@ -81,255 +94,290 @@ fn week_text(sec: i64) -> String {
     if sec < H { tp("xp.dur.m", &[("m", &(sec as f64 / 60.0).round().to_string())]) } else { tp("xp.dur.h", &[("h", &one_dec(sec as f64 / H as f64))]) }
 }
 
-/// A text whose `<b>…</b>` parts are bold and bright; the rest is as it is.
-pub fn rich(text: &str, size: f32) -> Div {
-    let mut row = div().flex().flex_wrap().items_baseline().text_size(u(size));
-    let mut rest = text;
-    while let Some(open) = rest.find("<b>") {
-        if open > 0 {
-            row = row.child(div().child(rest[..open].to_owned()));
-        }
-        let after = &rest[open + 3..];
-        let Some(close) = after.find("</b>") else { break };
-        row = row.child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(after[..close].to_owned()));
-        rest = &after[close + 4..];
-    }
-    if !rest.is_empty() {
-        row = row.child(div().child(rest.to_owned()));
-    }
-    row
+/// Parts joined by a dot, each kept whole. Every line's first dot hangs out on the left, where it is cut off.
+pub(crate) fn dots<E: IntoElement>(parts: Vec<E>, wide: f32) -> Div {
+    div().overflow_hidden().child(div().flex().flex_wrap().gap_y(u(4.0)).ml(u(-wide)).children(parts.into_iter().map(|p| div().flex().child(div().w(u(wide)).flex().justify_center().text_color(c("dim")).child("·")).child(div().whitespace_nowrap().child(p)))))
 }
 
-/// Parts joined by a dot, each kept whole.
-fn dots(parts: Vec<String>) -> Div {
-    div().flex().flex_wrap().gap_y(u(4.0)).children(parts.into_iter().enumerate().map(|(i, p)| {
-        div().flex().child(div().when(i > 0, |d| d.w(u(17.0)).text_color(c("dim")).text_center().child("·"))).child(div().whitespace_nowrap().child(p))
+/// Where the hours box stands: its width decides which numbers and lines have room.
+pub struct Hours<'a> {
+    /// The xp-like object (yours: from the app's state; theirs: the profile's `strip`).
+    pub x: Option<&'a Value>,
+    /// The profile answer (days, records, weekdays, joined); none while it loads or when it `failed`.
+    pub data: Option<&'a Value>,
+    pub failed: bool,
+    pub is_self: bool,
+    pub rc: Hsla,
+    pub width: &'a Rc<Cell<f32>>,
+    /// Who sees these hours, at the end of the heading's line.
+    pub who: Option<AnyElement>,
+    /// Only you see them: the content is dimmed.
+    pub dim: bool,
+}
+
+fn skeleton(w: f32, h: f32) -> Div {
+    div().w(u(w)).h(u(h)).bg(ca("accent", 0.1)).rounded(u(3.0))
+}
+
+/// Four boxes side by side, two by two in a narrow box.
+fn four(cells: [Div; 4], rc: Hsla, wide: f32) -> Div {
+    let narrow = wide <= 520.0;
+    let edge = rc.opacity(0.2);
+    div().grid().grid_cols(if narrow { 2 } else { 4 }).border_b_1().border_color(edge).children(cells.into_iter().enumerate().map(|(i, cell)| {
+        cell.flex()
+            .flex_col()
+            .gap(u(2.0))
+            .min_w_0()
+            .overflow_hidden()
+            .border_color(edge)
+            .when(i > 0 && !(narrow && i == 2), |d| d.border_l_1())
+            .when(narrow && i > 1, |d| d.border_t_1())
+            .map(|d| if wide <= 760.0 { d.px(u(16.0)).py(u(12.0)) } else { d.px(u(20.0)).pt(u(14.0)).pb(u(12.0)) })
     }))
 }
 
-fn cell(label_text: String, value: String, note: Div, rc: Hsla, first: bool, narrow: bool) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .gap(u(2.0))
-        .min_w_0()
-        .overflow_hidden()
-        .px(u(if narrow { 16.0 } else { 20.0 }))
-        .pt(u(14.0))
-        .pb(u(12.0))
-        .when(!first, |d| d.border_l_1().border_color(rc.opacity(0.2)))
-        .child(label(label_text))
-        .child(div().text_color(c("hi")).font_family(sans()).font_weight(FontWeight::SEMIBOLD).text_size(u(22.0)).whitespace_nowrap().child(value))
-        .child(div().text_color(c("txt3")).font_family(sans()).text_size(u(13.0)).child(note))
-}
+impl Hours<'_> {
+    fn wide(&self) -> f32 {
+        self.width.get()
+    }
 
-fn note(text: String) -> Div {
-    div().whitespace_nowrap().text_ellipsis().overflow_hidden().child(text)
-}
-
-/// TODAY, THIS WEEK, STREAK, TOTAL. `x`: the xp-like object (yours: from the app's state; theirs: the profile's `strip`).
-fn strip(x: &Value, data: Option<&Value>, is_self: bool, rc: Hsla, narrow: bool) -> Div {
-    let goal_n = if int(x, "goal") > 0 { int(x, "goal") } else { 3 };
-    let weeks_text = int(x, "week") >= goal_n;
-    let week = if weeks_text { plural("profile.stats.days", int(x, "week")) } else { tp("profile.stats.ofDays", &[("n", &int(x, "week").to_string()), ("goal", &goal_n.to_string())]) };
-    let week_note = if weeks_text {
-        div().text_color(c("accent-soft")).font_weight(FontWeight::SEMIBOLD).child(note(t(if narrow { "profile.stats.goalShort" } else { "profile.stats.goalReached" })))
-    } else {
-        note(t("profile.stats.minPerDay"))
-    };
-    let longest = data.and_then(|d| d.get("records")).map(|r| int(r, "streak").max(int(x, "streak"))).unwrap_or(0);
-    let streak_extra = |first: String| {
-        let mut parts = vec![first];
-        if longest > 0 {
-            parts.push(tp("profile.stats.longest", &[("weeks", &plural("profile.stats.weeks", longest))]));
-        }
-        dots(parts)
-    };
-    let (today_note, streak_note) = if is_self {
-        let sh = |long: &str, short: &str| t(if narrow { short } else { long });
-        let today = if s(x, "full") == "day" {
-            note(sh("profile.stats.dayFull", "profile.stats.dayFullShort"))
-        } else if s(x, "full") == "week" {
-            note(sh("profile.stats.weekFull", "profile.stats.weekFullShort"))
-        } else if int(x, "rested") > 0 {
-            note(tp(if narrow { "profile.stats.restedShort" } else { "profile.stats.rested" }, &[("dur", &dur(int(x, "rested")))]))
-        } else if int(x, "today") >= 8 * H {
-            note(format!("{} · {}", sh("profile.stats.halfXp", "profile.stats.halfXpShort"), t("profile.stats.breakNow")))
+    /// TODAY, THIS WEEK, STREAK, TOTAL, a line under each.
+    fn strip(&self, x: &Value) -> Div {
+        let short = self.wide() <= 760.0;
+        let line = |long: &str, alt: &str| t(if short { alt } else { long });
+        let goal = if int(x, "goal") > 0 { int(x, "goal") } else { 3 };
+        let days = int(x, "week");
+        let (week, week_note) = if days >= goal {
+            (plural("profile.stats.days", days), div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(line("profile.stats.goalReached", "profile.stats.goalShort")))
         } else {
-            note(sh("profile.stats.doubleTomorrow", "profile.stats.doubleTomorrowShort"))
+            (tp("profile.stats.ofDays", &[("n", &days.to_string()), ("goal", &goal.to_string())]), div().child(t("profile.stats.minPerDay")))
         };
-        let first = if int(x, "bonus") > 0 { format!("+{}% XP", int(x, "bonus")) } else { tp("profile.stats.daysAWeek", &[("n", &goal_n.to_string())]) };
-        (today, streak_extra(first))
-    } else {
-        (note(tp("profile.stats.last24", &[("dur", &dur(int(x, "last24")))])), streak_extra(tp("profile.stats.daysAWeek", &[("n", &goal_n.to_string())])))
-    };
-    div()
-        .flex()
-        .border_b_1()
-        .border_color(rc.opacity(0.2))
-        .child(cell(t("profile.stats.today"), dur(int(x, "today")), today_note, rc, true, narrow))
-        .child(cell(t("profile.thisWeek"), week, week_note, rc, false, narrow))
-        .child(cell(t("profile.stats.streak"), plural("profile.stats.weeks", int(x, "streak")), streak_note, rc, false, narrow))
-        .child(cell(t("profile.stats.total"), xp::hours(int(x, "total")), note(format!("{} XP", xp::num(int(x, "xp")))), rc, false, narrow))
-}
-
-/// The hours box: the strip and your weeks day by day. `data`: the profile answer (days, records, weekdays, joined); None while
-/// it loads (skeleton) or `failed` (the line that says so).
-pub fn hours_box(x: Option<&Value>, data: Option<&Value>, failed: bool, is_self: bool, rc: Hsla, narrow: bool) -> Div {
-    let head_title = t(if is_self { "profile.stats.yourWeeks" } else { "profile.stats.weeks.title" });
-    let hours_a_day = t("profile.stats.hoursADay");
-    let mut inner = div().flex().flex_col().px(u(20.0)).py(u(14.0));
-    let days = data.and_then(|d| d.get("days")).filter(|d| d.get("seconds").is_some());
-    match (days, data) {
-        (Some(_), Some(data)) => inner = inner.child(weeks(x, data, is_self, rc, narrow)),
-        _ if failed => {
-            inner = inner
-                .child(heading(head_title, Some(hours_a_day)))
-                .child(div().flex().items_center().justify_center().min_h(u(196.0)).text_color(c("txt3")).font_family(sans()).child(t(if is_self { "profile.stats.waitYour" } else { "profile.stats.waitTheir" })))
-        }
-        _ => {
-            let skel = |w: f32, h: f32| div().w(u(w)).h(u(h)).bg(ca("accent", 0.1)).rounded(u(3.0));
-            inner = inner.child(heading(head_title, Some(hours_a_day))).child(div().flex().items_end().gap(u(16.0)).h(u(124.0)).mt(u(8.0)).children([48.0, 72.0, 60.0, 88.0, 64.0].map(|p| div().flex_1().h(relative(p / 100.0)).bg(ca("accent", 0.08)).rounded(u(3.0))))).child(skel(0.0, 0.0));
-        }
-    }
-    let strip_el = x.map(|x| strip(x, data, is_self, rc, narrow));
-    boxed(rc).font_family(sans()).text_size(u(13.0)).children(strip_el).child(inner)
-}
-
-fn weeks(x: Option<&Value>, data: &Value, is_self: bool, rc: Hsla, narrow: bool) -> Div {
-    let d = &data["days"];
-    let start = s(d, "start");
-    let end = s(d, "end");
-    let mut secs: Vec<Option<i64>> = list(d, "seconds").iter().map(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))).collect();
-    let ti = match (day_ms(&start), day_ms(&end)) {
-        (Some(a), Some(b)) => (b - a).num_days(),
-        _ => 0,
-    };
-    // Your own today follows your XP between two loads.
-    let local_today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    if is_self && end == local_today && ti >= 0 && (ti as usize) < secs.len() {
-        let today = x.map(|x| int(x, "today")).unwrap_or(0);
-        secs[ti as usize] = Some(secs[ti as usize].unwrap_or(0).max(today));
-    }
-    let joined = s(data, "joined");
-    // The first week drawn.
-    let mut w0 = 0usize;
-    while w0 < WEEKS - 1 {
-        let monday = add_days(&start, w0 as i64 * 7);
-        let week: Vec<Option<i64>> = secs.iter().skip(w0 * 7).take(7).cloned().collect();
-        let worked = week.iter().any(|v| v.unwrap_or(0) > 0);
-        let before = week.iter().enumerate().any(|(i, v)| v.is_none() && (w0 * 7 + i) as i64 <= ti) || (!joined.is_empty() && joined >= monday && joined <= add_days(&monday, 6));
-        if worked || !before {
-            break;
-        }
-        w0 += 1;
-    }
-    let n_weeks = WEEKS - w0;
-    let goal = x.map(|x| int(x, "goal")).filter(|g| *g > 0).unwrap_or(3);
-    let shown: Vec<Option<i64>> = secs.iter().skip(w0 * 7).cloned().collect();
-    let max = shown.iter().flatten().copied().max().unwrap_or(0).max(4 * H);
-    let zone = 96.0_f32;
-    let px = |sec: i64| (sec as f32 / max as f32 * zone).round();
-    let lines: Vec<i64> = [4 * H, 8 * H].into_iter().filter(|s| *s <= max).collect();
-    let title = if n_weeks == 1 { t("profile.thisWeek") } else { tp("profile.stats.lastWeeks", &[("n", &n_weeks.to_string())]) };
-    let axis = div().relative().w(u(24.0)).flex_none().h(u(124.0)).children(lines.iter().map(|s| {
-        div().absolute().right_0().bottom(u(px(*s) - 7.0)).text_color(c("txt3")).text_size(u(11.0)).child(tp("xp.dur.h", &[("h", &(s / H).to_string())]))
-    }));
-    let mut plot = div().flex().flex_1().min_w_0().gap(u(if narrow { 8.0 } else { 16.0 }));
-    for w in w0..WEEKS {
-        let monday = add_days(&start, w as i64 * 7);
-        let week: Vec<Option<i64>> = (0..7).map(|i| secs.get(w * 7 + i).cloned().flatten()).collect();
-        let real: Vec<i64> = week.iter().flatten().copied().collect();
-        let top = real.iter().copied().max().unwrap_or(0);
-        let pre = week.iter().enumerate().position(|(i, v)| v.is_some() || (w * 7 + i) as i64 >= ti).unwrap_or(7);
-        let hide_sub = match n_weeks {
-            5 => narrow,
-            4 | 3 => narrow,
-            _ => false,
+        let today = if !self.is_self {
+            div().child(tp("profile.stats.last24", &[("dur", &dur(int(x, "last24")))]))
+        } else if s(x, "full") == "day" {
+            div().child(line("profile.stats.dayFull", "profile.stats.dayFullShort"))
+        } else if s(x, "full") == "week" {
+            div().child(line("profile.stats.weekFull", "profile.stats.weekFullShort"))
+        } else if int(x, "rested") > 0 {
+            div().child(tp(if short { "profile.stats.restedShort" } else { "profile.stats.rested" }, &[("dur", &dur(int(x, "rested")))]))
+        } else if int(x, "today") >= 8 * H {
+            dots(vec![line("profile.stats.halfXp", "profile.stats.halfXpShort"), t("profile.stats.breakNow")], 17.0)
+        } else {
+            div().child(line("profile.stats.doubleTomorrow", "profile.stats.doubleTomorrowShort"))
         };
-        let mut zone_el = div().relative().flex().gap(u(4.0)).h(u(124.0));
-        for (i, v) in week.iter().enumerate() {
-            let idx = (w * 7 + i) as i64;
-            let day = add_days(&monday, i as i64);
-            let mut slot = div().relative().flex().flex_col().items_center().justify_end().flex_1().min_w_0();
-            if idx > ti {
-                slot = slot.child(div().size(u(3.0)).rounded_full().bg(c("txt3")).mb(u(-1.0)));
-            } else if let Some(sec) = v.filter(|s| *s > 0) {
-                let today = idx == ti;
-                let sub = !today && sec != top;
-                let _ = day;
-                slot = slot
-                    .when(sec >= FIRE, |d| d.child(div().h(u(12.0)).child(orbiterm_ui::icon(FLAME_ICON, 0.75, c("accent-soft")))))
-                    .child(div().mb(u(2.0)).text_size(u(11.0)).whitespace_nowrap().text_color(if today { c("hi") } else { c("txt2") }).when(today, |d| d.font_weight(FontWeight::BOLD)).when(sub && hide_sub, |d| d.opacity(0.0)).child(bar_text(sec)))
-                    .child(div().w_full().max_w(u(22.0)).h(u(px(sec).max(3.0))).rounded_tl(u(3.0)).rounded_tr(u(3.0)).bg(rc.opacity(if today { 0.85 } else { 0.62 })).when(today, |d| d.shadow(vec![BoxShadow { color: rc.opacity(0.5), offset: point(px_(0.0), px_(0.0)), blur_radius: px_(8.0), spread_radius: px_(0.0), inset: false }])));
-            }
-            zone_el = zone_el.child(slot);
+        let longest = self.data.and_then(|d| d.get("records")).map_or(0, |r| int(r, "streak").max(int(x, "streak")));
+        let mut streak = vec![if self.is_self && int(x, "bonus") > 0 { format!("+{}% XP", int(x, "bonus")) } else { tp("profile.stats.daysAWeek", &[("n", &goal.to_string())]) }];
+        if longest > 0 {
+            streak.push(tp("profile.stats.longest", &[("weeks", &plural("profile.stats.weeks", longest))]));
         }
-        // The baseline and the 4h / 8h lines start at the first day you had.
-        if pre < 7 {
-            let left = relative(pre as f32 / 7.0);
-            zone_el = zone_el.child(div().absolute().right_0().left(left).bottom_0().h(px_(1.0)).bg(rc.opacity(0.35)));
-            for s in &lines {
-                zone_el = zone_el.child(div().absolute().right_0().left(left).bottom(u(px(*s))).h(px_(1.0)).bg(ca("accent", 0.2)));
-            }
-        }
-        let letters = div().flex().gap(u(4.0)).mt(u(4.0)).children((0..7).map(|i| div().flex_1().text_center().text_size(u(11.0)).when(w * 7 + i == ti as usize, |d| d.text_color(c("hi")).font_weight(FontWeight::BOLD)).when(w * 7 + i != ti as usize, |d| d.text_color(c("txt3"))).child(letter(i))));
-        let today_row = div().flex().gap(u(4.0)).h(u(14.0)).children((0..7).map(|i| div().flex_1().flex().justify_center().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(10.0)).whitespace_nowrap().child(if w == WEEKS - 1 && w * 7 + i == ti as usize { t("xp.today") } else { String::new() })));
-        let joined_here = !joined.is_empty() && joined > monday && joined <= add_days(&monday, 6);
-        let label_text = if w == WEEKS - 1 { t("profile.stats.thisWeekLower") } else if joined_here { tp("profile.stats.joinedOn", &[("date", &short(&joined))]) } else { short(&monday) };
-        let total: i64 = real.iter().sum();
-        let good = real.iter().filter(|s| **s >= GOOD_DAY).count() as i64;
-        let mark = if good >= goal { Some(t("profile.stats.goalMark")) } else if joined_here { None } else { Some(tp("profile.stats.ofDays", &[("n", &good.to_string()), ("goal", &goal.to_string())])) };
-        let sum = if real.is_empty() { String::new() } else { [Some(week_text(total)), mark].into_iter().flatten().collect::<Vec<_>>().join(" · ") };
-        plot = plot.child(
+        let cell = |name: String, value: String, note: Div| {
             div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(zone_el)
-                .child(letters)
-                .child(today_row)
-                .child(div().flex().flex_col().mt(u(2.0)).pl(u(4.0)).child(div().text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD).text_size(u(12.0)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(label_text)).child(div().text_color(c("txt3")).text_size(u(12.0)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(if sum.is_empty() { " ".to_owned() } else { sum }))),
-        );
+                .child(label(name).whitespace_nowrap())
+                .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(22.0)).line_height(u(26.0)).whitespace_nowrap().child(value))
+                .child(note.text_size(u(13.0)).line_height(u(18.0)))
+        };
+        let quiet = |d: Div| div().text_color(c("txt3")).child(d);
+        four(
+            [
+                cell(t("profile.stats.today"), dur(int(x, "today")), quiet(today)),
+                cell(t("profile.thisWeek"), week, quiet(week_note)),
+                cell(t("profile.stats.streak"), plural("profile.stats.weeks", int(x, "streak")), quiet(dots(streak, 17.0))),
+                cell(t("profile.stats.total"), xp::hours(int(x, "total")), quiet(div().child(format!("{} XP", xp::num(int(x, "xp")))))),
+            ],
+            self.rc,
+            self.wide(),
+        )
+        .font_family(sans())
     }
-    div()
-        .flex()
-        .flex_col()
-        .child(div().mb(u(8.0)).child(heading(title, Some(t("profile.stats.hoursADay")))))
-        .child(div().flex().gap(u(8.0)).child(axis).child(plot))
-        .child(records(&shown, data, is_self))
+
+    /// The hours box: the strip and the weeks day by day.
+    pub fn draw(mut self) -> Div {
+        let who = self.who.take();
+        let data = self.data.filter(|d| d.get("days").is_some_and(|d| d.get("seconds").is_some()));
+        let strip = match self.x {
+            Some(x) => Some(self.strip(x)),
+            None if self.failed || data.is_some() => None,
+            None => Some(four(std::array::from_fn(|_| div().child(skeleton(56.0, 10.0).my(u(2.0))).child(skeleton(80.0, 22.0).my(u(2.0))).child(skeleton(104.0, 10.0).my(u(4.0)))), self.rc, self.wide())),
+        };
+        let (title, body) = match data {
+            Some(data) => self.weeks(data),
+            None => {
+                let body = if self.failed {
+                    div().flex().items_center().justify_center().min_h(u(196.0)).text_center().text_color(c("txt3")).child(t(if self.is_self { "profile.stats.waitYour" } else { "profile.stats.waitTheir" }))
+                } else {
+                    div().flex().items_end().gap(u(16.0)).h(u(196.0)).pb(u(72.0)).children([48.0, 72.0, 60.0, 88.0, 64.0].map(|p| div().flex_1().h(relative(p / 100.0)).bg(ca("accent", 0.08)).rounded(u(3.0))))
+                };
+                (t(if self.is_self { "profile.stats.yourWeeks" } else { "profile.stats.weeks.title" }), body)
+            }
+        };
+        let dim = |d: Div| d.when(self.dim, |d| d.opacity(0.42));
+        boxed(self.rc)
+            .relative()
+            .font_family(sans())
+            .text_size(u(13.0))
+            .line_height(u(18.0))
+            .child(common::measure(self.width))
+            .children(strip.map(dim))
+            .child(div().px(u(20.0)).py(u(14.0)).child(div().flex().items_center().gap(u(8.0)).mb(u(8.0)).child(heading(title, Some(t("profile.stats.hoursADay"))).flex_1()).children(who)).child(dim(body)))
+    }
+
+    /// The heading and the chart: each week's days as bars, with the records under them.
+    fn weeks(&self, data: &Value) -> (String, Div) {
+        let (rc, wide) = (self.rc, self.wide());
+        let d = &data["days"];
+        let (start, end) = (s(d, "start"), s(d, "end"));
+        let mut secs: Vec<Option<i64>> = list(d, "seconds").iter().map(|v| v.as_f64().map(|f| f as i64)).collect();
+        let today_at = match (day_ms(&start), day_ms(&end)) {
+            (Some(a), Some(b)) => (b - a).num_days(),
+            _ => 0,
+        };
+        // Your own today follows your XP between two loads.
+        if self.is_self && end == chrono::Local::now().format("%Y-%m-%d").to_string() && let Some(day) = usize::try_from(today_at).ok().and_then(|i| secs.get_mut(i)) {
+            *day = Some(day.unwrap_or(0).max(self.x.map_or(0, |x| int(x, "today"))));
+        }
+        let joined = s(data, "joined");
+        let joined_in = |monday: &str| !joined.is_empty() && joined.as_str() >= monday && joined <= add_days(monday, 6);
+        // The first week drawn: one without work that is before they joined, or the one they joined in, isn't.
+        let mut first = 0;
+        while first < WEEKS - 1 {
+            let week = secs.iter().skip(first * 7).take(7);
+            let worked = week.clone().any(|v| v.unwrap_or(0) > 0);
+            let before = week.enumerate().any(|(i, v)| v.is_none() && (first * 7 + i) as i64 <= today_at) || joined_in(&add_days(&start, first as i64 * 7));
+            if worked || !before {
+                break;
+            }
+            first += 1;
+        }
+        let shown_weeks = WEEKS - first;
+        let goal = self.x.map(|x| int(x, "goal")).filter(|g| *g > 0).unwrap_or(3);
+        let shown = secs.get(first * 7..).unwrap_or_default();
+        let max = shown.iter().flatten().copied().max().unwrap_or(0).max(4 * H);
+        let high = |sec: i64| (sec as f32 / max as f32 * 96.0).round();
+        let lines: Vec<i64> = [4 * H, 8 * H].into_iter().filter(|s| *s <= max).collect();
+        // The numbers over today and each week's top day only, once the days are too narrow for one on every bar.
+        let room = wide > match shown_weeks {
+            5 => 1050.0,
+            4 => 850.0,
+            3 => 650.0,
+            2 => 455.0,
+            _ => 0.0,
+        };
+        let flames = wide > 455.0 || shown_weeks < 4;
+        let axis = div().relative().w(u(24.0)).flex_none().h(u(124.0)).children(lines.iter().map(|s| div().absolute().right_0().bottom(u(high(*s) - 7.0)).text_color(c("txt3")).text_size(u(11.0)).line_height(u(14.0)).child(tp("xp.dur.h", &[("h", &(s / H).to_string())]))));
+        let mut plot = div().flex().flex_1().min_w_0().gap(u(if wide <= 650.0 { 8.0 } else { 16.0 }));
+        for w in first..WEEKS {
+            let monday = add_days(&start, w as i64 * 7);
+            let at = |i: usize| (w * 7 + i) as i64;
+            let week: Vec<Option<i64>> = (0..7).map(|i| secs.get(w * 7 + i).copied().flatten()).collect();
+            let top = week.iter().flatten().copied().max().unwrap_or(0);
+            // Days before they joined have nothing, not even the baseline.
+            let pre = (0..7).find(|i| week[*i].is_some() || at(*i) >= today_at).unwrap_or(7);
+            let slots = week.iter().enumerate().map(|(i, v)| {
+                let (today, name) = (at(i) == today_at, dated(&add_days(&monday, i as i64)));
+                let slot = div().id(at(i) as usize).relative().flex().flex_col().items_center().justify_end().flex_1().min_w_0().h_full();
+                if at(i) > today_at {
+                    return slot.child(div().size(u(3.0)).rounded_full().bg(c("txt3")).mb(u(-1.0))).tooltip(tip(format!("{name} · {}", t("profile.stats.future"))));
+                }
+                let Some(sec) = *v else {
+                    return slot.tooltip(tip(if i < pre { format!("{name} · {}", t("profile.stats.beforeJoining")) } else { name }));
+                };
+                let said = format!("{} · {}", if today { t("profile.stats.todayCap") } else { name }, if sec > 0 { dur(sec) } else { t("profile.stats.noTime") });
+                let slot = slot.tooltip(tip(said));
+                if sec <= 0 {
+                    return slot;
+                }
+                let numbered = room || today || sec == top;
+                slot.when(sec >= FIRE && (flames || numbered), |d| d.child(div().id("five").flex_none().h(u(12.0)).aria_label(t("profile.stats.fiveHours")).child(orbiterm_ui::icon(FLAME_ICON, 0.8, c("accent-soft")))))
+                    .when(numbered, |d| {
+                        d.child(div().flex_none().mb(u(2.0)).text_size(u(11.0)).line_height(u(14.0)).whitespace_nowrap().font_weight(if today { FontWeight::BOLD } else { FontWeight::MEDIUM }).text_color(c(if today { "hi" } else { "txt2" })).child(bar_text(sec)))
+                    })
+                    .child({
+                        let (a, b) = if today { (1.0, 0.55) } else { (0.85, 0.35) };
+                        div()
+                            .flex_none()
+                            .w_full()
+                            .max_w(u(22.0))
+                            .h(u(high(sec).max(3.0)))
+                            .rounded_t(u(3.0))
+                            .bg(linear_gradient(180.0, linear_color_stop(rc.opacity(a), 0.0), linear_color_stop(rc.opacity(b), 1.0)))
+                            .when(today, |d| d.shadow(vec![BoxShadow { color: rc.opacity(0.5), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]))
+                    })
+            });
+            let rules = (pre < 7).then(|| {
+                let left = relative(pre as f32 / 7.0);
+                let rule = move |bottom: f32| div().absolute().right_0().left(left).bottom(u(bottom));
+                div()
+                    .absolute()
+                    .inset_0()
+                    .children(lines.iter().map(|s| rule(high(*s)).border_t_1().border_dashed().border_color(ca("accent", 0.24))))
+                    .child(rule(0.0).h(px(1.0)).bg(rc.opacity(0.35)))
+            });
+            let letters = div().flex().gap(u(4.0)).mt(u(4.0)).text_size(u(11.0)).line_height(u(14.0)).children((0..7).map(|i| {
+                let today = at(i) == today_at;
+                div().flex_1().min_w_0().flex().justify_center().text_color(c(if today { "hi" } else { "txt3" })).when(today, |d| d.font_weight(FontWeight::BOLD)).child(letter(i))
+            }));
+            let now = div().flex().gap(u(4.0)).h(u(14.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(10.0)).line_height(u(14.0)).children((0..7).map(|i| div().flex_1().min_w_0().flex().justify_center().whitespace_nowrap().when(at(i) == today_at, |d| d.child(t("xp.today")))));
+            let joined_here = joined_in(&monday) && joined != monday;
+            let name = if w == WEEKS - 1 { t("profile.stats.thisWeekLower") } else if joined_here { tp("profile.stats.joinedOn", &[("date", &short(&joined))]) } else { short(&monday) };
+            let total: i64 = week.iter().flatten().sum();
+            let good = week.iter().flatten().filter(|s| **s >= GOOD_DAY).count() as i64;
+            let sum = if week.iter().all(Option::is_none) {
+                String::new()
+            } else if good >= goal {
+                format!("{} · <b>{}</b>", week_text(total), t("profile.stats.goalMark"))
+            } else if joined_here {
+                week_text(total)
+            } else {
+                format!("{} · {}", week_text(total), tp("profile.stats.ofDays", &[("n", &good.to_string()), ("goal", &goal.to_string())]))
+            };
+            plot = plot.child(
+                div().id(("ps-wk", w)).flex().flex_col().flex_1().min_w_0().child(div().relative().flex().gap(u(4.0)).h(u(124.0)).children(rules).children(slots)).child(letters).child(now).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .mt(u(2.0))
+                        .pl(u(4.0))
+                        .text_size(u(12.0))
+                        .line_height(u(16.0))
+                        .child(orbiterm_ui::one_line(name).text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD))
+                        .child(div().h(u(16.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("txt3")).child(common::rich(&sum, FontWeight::SEMIBOLD))),
+                ),
+            );
+        }
+        let title = if shown_weeks == 1 { t("profile.thisWeek") } else { tp("profile.stats.lastWeeks", &[("n", &shown_weeks.to_string())]) };
+        (title, div().child(div().flex().gap(u(8.0)).child(axis).child(plot)).child(records(shown, data, self.is_self)))
+    }
 }
 
-/// Adapts `px` to the name `px_` used in this file for hairlines.
-fn px_(v: f32) -> Pixels {
-    px(v)
-}
-
+/// One line under the chart: the active days, the daily average, the best week, the busiest day.
 fn records(seconds: &[Option<i64>], data: &Value, is_self: bool) -> Div {
     let active: Vec<i64> = seconds.iter().flatten().copied().filter(|s| *s >= GOOD_DAY).collect();
-    let mut parts: Vec<Div> = Vec::new();
+    let mut parts: Vec<Stateful<Div>> = Vec::new();
+    let mut part = |html: String| {
+        let id = parts.len();
+        parts.push(div().id(("ps-rec", id)).child(common::rich(&html, FontWeight::SEMIBOLD)));
+    };
     if !active.is_empty() {
-        parts.push(rich(&plural("profile.stats.activeDays", active.len() as i64), 13.0));
-        parts.push(rich(&tp("profile.stats.avgDay", &[("dur", &dur(active.iter().sum::<i64>() / active.len() as i64))]), 13.0));
+        part(plural("profile.stats.activeDays", active.len() as i64));
+        part(tp("profile.stats.avgDay", &[("dur", &dur(active.iter().sum::<i64>() / active.len() as i64))]));
     }
     if let Some(best) = data.get("records").and_then(|r| r.get("bestWeek")).filter(|b| b.get("seconds").is_some()) {
         let from = s(best, "start");
-        let range = format!("{} – {}", short(&from), short(&add_days(&from, 6)));
-        parts.push(rich(&tp("profile.stats.bestWeek", &[("dur", &dur(int(best, "seconds"))), ("range", &range)]), 13.0));
+        part(tp("profile.stats.bestWeek", &[("dur", &dur(int(best, "seconds"))), ("range", &range(&from, &add_days(&from, 6)))]));
     }
-    let wd: Vec<i64> = list(data, "weekdays").iter().map(|v| v.as_i64().unwrap_or(0)).collect();
-    if let Some((top, best)) = wd.iter().enumerate().max_by_key(|(_, v)| **v).filter(|(_, v)| **v > 0) {
-        let _ = best;
-        parts.push(rich(&tp("profile.stats.busiest", &[("day", dow_long(top))]), 13.0));
+    let weekdays: Vec<i64> = list(data, "weekdays").iter().take(7).map(|v| v.as_f64().unwrap_or(0.0) as i64).collect();
+    let most = weekdays.iter().copied().max().unwrap_or(0);
+    if let Some(top) = weekdays.iter().position(|v| *v == most).filter(|_| most > 0) {
+        part(tp("profile.stats.busiest", &[("day", dow(top))]));
+        let joined = s(data, "joined");
+        let span = if !joined.is_empty() && joined > add_days(&s(&data["days"], "end"), -56) { if is_self { "profile.stats.sinceYouJoined" } else { "profile.stats.sinceTheyJoined" } } else { "profile.stats.last8Weeks" };
+        let said = tp("profile.stats.busiestTip", &[("dur", &dur(most)), ("day", dow(top)), ("span", &t(span))]);
+        if let Some(last) = parts.pop() {
+            parts.push(last.tooltip(tip(said)));
+        }
     }
-    let body = if parts.is_empty() {
-        div().child(t(if is_self { "profile.stats.recordsSelf" } else { "profile.stats.recordsNone" }))
-    } else {
-        div().flex().flex_wrap().gap_y(u(4.0)).children(parts.into_iter().enumerate().map(|(i, p)| div().flex().when(i > 0, |d| d.child(div().w(u(21.0)).text_center().text_color(c("dim")).child("·"))).child(p)))
-    };
-    div().mt(u(10.0)).pt(u(10.0)).border_t_1().border_color(orbiterm_ui::hair()).text_color(c("txt2")).text_size(u(13.0)).child(body)
+    let body = if parts.is_empty() { div().child(t(if is_self { "profile.stats.recordsSelf" } else { "profile.stats.recordsNone" })) } else { dots(parts, 21.0) };
+    div().mt(u(10.0)).pt(u(10.0)).border_t_1().border_color(orbiterm_ui::hair()).text_color(c("txt2")).child(body)
 }
 
 // ---------- MOST USED AI ----------
@@ -353,8 +401,8 @@ fn percents(list: &[(f64, usize)]) -> Vec<i64> {
     out
 }
 
-/// MOST USED AI for the identity card.
-pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool) -> Div {
+/// MOST USED AI for the identity card. `who`: who sees it, at the end of the heading's line; `dim`: only you do.
+pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool, who: Option<AnyElement>, dim: bool) -> Div {
     let span = data.map(|d| {
         if let Some(since) = d.get("toolsSince").and_then(Value::as_str) {
             if !s(d, "joined").is_empty() && since <= s(d, "joined").as_str() { t(if is_self { "profile.stats.sinceYouJoined" } else { "profile.stats.sinceTheyJoined" }) } else { tp("profile.stats.since", &[("date", &short(since))]) }
@@ -365,8 +413,8 @@ pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool) -> Div {
         }
     });
     let head = heading(t("profile.stats.mostUsedAi"), span.filter(|s| !s.is_empty()).map(|s| format!("· {s}")));
-    let wrap = |inner: Div| div().flex().flex_col().gap(u(12.0)).child(head).child(inner);
-    let empty = |text: String| div().text_color(c("txt3")).text_size(u(13.0)).font_family(sans()).child(text);
+    let wrap = |inner: Div| div().flex().flex_col().gap(u(12.0)).font_family(sans()).child(div().flex().flex_wrap().items_center().justify_between().gap_x(u(8.0)).gap_y(u(4.0)).child(head).children(who.map(|w| div().ml_auto().child(w)))).child(inner.when(dim, |d| d.opacity(0.42)));
+    let empty = |text: String| div().text_color(c("txt3")).text_size(u(13.0)).line_height(u(18.0)).child(text);
     let Some(data) = data else {
         return wrap(if failed { empty(t("profile.stats.offline")) } else { div().flex().flex_col().gap(u(6.0)).child(div().h(u(10.0)).bg(ca("accent", 0.1)).rounded(u(3.0))).child(div().w(relative(0.72)).h(u(12.0)).bg(ca("accent", 0.08)).rounded(u(3.0))) });
     };
@@ -382,24 +430,23 @@ pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool) -> Div {
     let pct = percents(&items.iter().map(|(a, s)| (*s, *a)).collect::<Vec<_>>());
     let pct_text = |p: i64| if p > 0 { fmt::percent(p as f64 / 100.0, 0) } else { "<1%".to_owned() };
     let sum: f64 = items.iter().map(|(_, s)| s).sum();
-    let stack = div().flex().gap(px(2.0)).h(u(10.0)).children(items.iter().map(|(a, s)| div().h_full().min_w(px(3.0)).rounded(u(3.0)).bg(c(AIS[*a].2)).w(relative((*s / sum) as f32)))).mb(u(2.0));
+    let stack = div().flex().gap(px(2.0)).h(u(10.0)).mb(u(10.0)).children(items.iter().map(|(a, s)| {
+        div().id(AIS[*a].0).h_full().min_w(px(3.0)).rounded(u(3.0)).bg(c(AIS[*a].2)).w(relative((*s / sum) as f32)).tooltip(tip(format!("{} · {}", AIS[*a].1, xp::hours(*s as i64))))
+    }));
     let rows = div().flex().flex_col().gap(u(6.0)).children(items.iter().enumerate().map(|(i, (a, s))| {
         div()
             .flex()
             .items_center()
             .gap(u(10.0))
             .text_size(u(13.0))
+            .line_height(u(18.0))
             .child(div().size(u(10.0)).rounded(u(2.0)).bg(c(AIS[*a].2)).flex_none())
-            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(AIS[*a].1))
+            .child(orbiterm_ui::one_line(AIS[*a].1).flex_1().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD))
             .child(div().w(u(44.0)).text_right().text_color(c("hi")).child(pct_text(pct[i])))
-            .child(div().w(u(56.0)).text_right().text_color(c("txt3")).child(xp::hours(*s as i64)))
+            .child(div().min_w(u(56.0)).whitespace_nowrap().text_right().text_color(c("txt3")).child(xp::hours(*s as i64)))
     }));
-    let model = opt_model(data);
-    wrap(div().flex().flex_col().font_family(sans()).child(stack).child(rows).children(model.map(|m| div().mt(u(10.0)).child(rich(&tp("profile.stats.mostUsedModel", &[("model", &m)]), 12.0).text_color(c("txt3"))))))
-}
-
-fn opt_model(data: &Value) -> Option<String> {
-    common::opt(data, "model")
+    let model = common::opt(data, "model").map(|m| div().mt(u(10.0)).text_size(u(12.0)).line_height(u(18.0)).text_color(c("txt3")).child(common::rich(&tp("profile.stats.mostUsedModel", &[("model", &m)]), FontWeight::MEDIUM)));
+    wrap(div().flex().flex_col().child(stack).child(rows).children(model))
 }
 
 // ---------- tokens ----------
@@ -419,14 +466,18 @@ fn tk_bar(share: f64, rc: Hsla) -> Div {
 }
 
 /// TOKENS: this week and ever, then by AI and model. None when there is nothing to show; `loading` draws the skeleton.
-pub fn tokens_box(tok: Option<&Value>, loading: bool, rc: Hsla) -> Option<Div> {
-    let head = div().flex().items_baseline().gap(u(8.0)).child(div().text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).child(t("profile.tokens.title"))).child(div().text_color(c("txt3")).text_size(u(13.0)).font_family(sans()).child(t("profile.tokens.sub")));
+/// `narrow`: the numbers stand over the list.
+pub fn tokens_box(tok: Option<&Value>, loading: bool, rc: Hsla, narrow: bool, who: Option<AnyElement>, dim: bool) -> Option<Div> {
+    let head = div().flex().items_center().gap(u(8.0)).child(heading(t("profile.tokens.title"), Some(t("profile.tokens.sub"))).flex_1().min_w_0()).children(who);
+    let frame = |body: Div| boxed(rc).px(u(20.0)).py(u(14.0)).gap(u(14.0)).font_family(sans()).text_size(u(13.0)).line_height(u(18.0)).child(head).child(body.when(dim, |d| d.opacity(0.42)));
+    let two = |a: Div, b: Div| div().flex().map(|d| if narrow { d.flex_col().gap(u(16.0)) } else { d.gap(u(28.0)) }).child(if narrow { a } else { a.flex_1().min_w_0() }).child(if narrow { b } else { b.flex_1().min_w_0() });
     let Some(tok) = tok.filter(|t| !b(t, "hidden") && t.get("error").is_none() && t.get("week").is_some()) else {
         if !loading {
             return None;
         }
-        let skel = |w: f32, h: f32| div().w(u(w)).h(u(h)).bg(ca("accent", 0.1)).rounded(u(3.0));
-        return Some(boxed(rc).px(u(20.0)).py(u(14.0)).gap(u(14.0)).child(head).child(div().flex().gap(u(24.0)).children((0..4).map(|_| div().flex().flex_col().gap(u(6.0)).child(skel(72.0, 10.0)).child(skel(88.0, 20.0))))));
+        let stats = div().grid().grid_cols(2).gap(u(12.0)).children((0..4).map(|_| div().flex().flex_col().gap(u(6.0)).child(skeleton(72.0, 10.0)).child(skeleton(88.0, 18.0))));
+        let rows = div().flex().flex_col().gap(u(10.0)).children([0.9, 0.7, 0.8, 0.5].map(|w| div().h(u(12.0)).w(relative(w)).bg(ca("accent", 0.08)).rounded(u(3.0))));
+        return Some(frame(two(stats, rows)));
     };
     let week = &tok["week"];
     let all_t = tok.get("all").map(|a| n(a, "tokens")).unwrap_or(0.0);
@@ -435,28 +486,40 @@ pub fn tokens_box(tok: Option<&Value>, loading: bool, rc: Hsla) -> Option<Div> {
         return None;
     }
     let total = n(week, "tokens").max(1.0);
-    let stat = |lb: String, v: String| div().flex().flex_col().gap(u(2.0)).child(label(lb)).child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(15.0)).child(v));
-    let stats = div().grid().grid_cols(2).gap(u(12.0)).child(stat(t("profile.thisWeek"), common::tokens(n(week, "tokens")))).child(stat(t("profile.allTime"), common::tokens(all_t))).child(stat(t("profile.tokens.cacheReads"), common::tokens(n(week, "cache_read")))).child(stat(t("profile.tokens.reasoning"), common::tokens(n(week, "reasoning"))));
+    let stat = |lb: String, v: f64| {
+        let exact = orbiterm_base::i18n::grouped(v as i64);
+        div().id(SharedString::from(lb.clone())).flex().flex_col().gap(u(2.0)).child(label(lb)).child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(15.0)).line_height(u(20.0)).child(common::tokens(v))).tooltip(tip(exact))
+    };
+    let stats = div().grid().grid_cols(2).gap(u(12.0)).child(stat(t("profile.thisWeek"), n(week, "tokens"))).child(stat(t("profile.allTime"), all_t)).child(stat(t("profile.tokens.cacheReads"), n(week, "cache_read"))).child(stat(t("profile.tokens.reasoning"), n(week, "reasoning")));
+    let number = |v: f64| div().w(u(56.0)).flex_none().text_right().child(common::tokens(v));
     let mut rows = div().flex().flex_col().gap(u(6.0));
     for tool in tools {
-        let tw = n(tool, "tokens") / total;
-        rows = rows.child(div().flex().items_center().gap(u(8.0)).child(div().w(u(80.0)).flex_none().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(tool_label(&s(tool, "tool")))).child(tk_bar(tw, rc)).child(div().w(u(48.0)).text_right().text_color(c("txt2")).child(common::tokens(n(tool, "tokens")))));
+        rows = rows.child(div().flex().items_center().gap(u(8.0)).child(div().w(u(88.0)).flex_none().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(tool_label(&s(tool, "tool")))).child(tk_bar(n(tool, "tokens") / total, rc)).child(number(n(tool, "tokens")).text_color(c("txt2"))));
         for m in list(tool, "models").iter().filter(|m| n(m, "tokens") > 0.0) {
-            let mw = n(m, "tokens") / total;
-            rows = rows.child(div().flex().items_center().gap(u(8.0)).pl(u(16.0)).text_size(u(12.0)).child(div().w(u(100.0)).flex_none().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("txt2")).font_family(mono()).child(s(m, "model"))).child(tk_bar(mw, rc.opacity(0.7))).child(div().w(u(48.0)).text_right().text_color(c("txt3")).child(common::tokens(n(m, "tokens")))));
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.0))
+                    .pl(u(16.0))
+                    .text_size(u(12.0))
+                    .child(orbiterm_ui::one_line(s(m, "model")).w(u(150.0)).flex_none().text_color(c("txt2")))
+                    .child(tk_bar(n(m, "tokens") / total, rc.opacity(0.7)))
+                    .child(number(n(m, "tokens")).text_color(c("txt3"))),
+            );
             let efforts: Vec<&Value> = list(m, "efforts").iter().filter(|e| n(e, "tokens") > 0.0 && !s(e, "effort").is_empty() && s(e, "effort") != "none").collect();
             if efforts.len() > 1 {
-                rows = rows.child(div().flex().flex_wrap().gap(u(4.0)).ml(u(28.0)).text_size(u(11.0)).text_color(c("txt3")).children(efforts.iter().map(|e| div().child(format!("{} {}", s(e, "effort"), common::tokens(n(e, "tokens")))))));
+                rows = rows.child(div().flex().flex_wrap().gap_x(u(10.0)).pl(u(16.0)).text_size(u(11.0)).text_color(c("txt3")).children(efforts.iter().map(|e| div().child(format!("{} {}", s(e, "effort"), common::tokens(n(e, "tokens")))))));
             }
         }
     }
-    Some(boxed(rc).px(u(20.0)).py(u(14.0)).gap(u(14.0)).font_family(sans()).text_size(u(13.0)).child(head).child(div().flex().gap(u(24.0)).child(div().flex_1().child(stats)).child(div().flex_1().child(rows))))
+    Some(frame(two(stats, rows)))
 }
 
 // ---------- How XP and ranks work ----------
 
 /// Folded; `open` is its state.
-pub fn how_xp(level: i64, goal: i64, open: bool, toggle: impl Fn(&mut Window, &mut App) + 'static) -> Div {
+pub fn how_xp(level: i64, goal: i64, open: bool, narrow: bool, toggle: impl Fn(&mut Window, &mut App) + 'static) -> Div {
     let head = div()
         .id("how-xp")
         .flex()
@@ -467,6 +530,9 @@ pub fn how_xp(level: i64, goal: i64, open: bool, toggle: impl Fn(&mut Window, &m
         .text_color(c("txt2"))
         .font_weight(FontWeight::SEMIBOLD)
         .hover(|s| s.text_color(c("hi")))
+        .role(Role::Button)
+        .tab_index(0)
+        .focus_visible(|s| s.text_color(c("hi")))
         .aria_label(t("profile.how.title"))
         .on_click(move |_, window, cx| toggle(window, cx))
         .child(div().text_color(c("accent")).child(if open { "▾" } else { "▸" }))
@@ -489,7 +555,7 @@ pub fn how_xp(level: i64, goal: i64, open: bool, toggle: impl Fn(&mut Window, &m
                 .child(div().flex_1().text_color(c("txt3")).child(tp("profile.how.levels", &[("from", &k.from.to_string()), ("to", &k.to.to_string())])))
                 .child(div().text_color(c("hi")).child(match state { 0 => "✓".to_owned(), 1 => t("profile.how.you"), _ => String::new() }))
         }));
-        let rule = |text: String| div().flex().gap(u(8.0)).child(div().text_color(c("accent")).child("•")).child(div().flex_1().text_color(c("txt2")).child(text));
+        let rule = |text: String| div().flex().gap(u(8.0)).line_height(u(20.0)).child(div().text_color(c("accent")).child("•")).child(div().flex_1().text_color(c("txt2")).child(text));
         let rules = div()
             .flex()
             .flex_col()
@@ -499,14 +565,16 @@ pub fn how_xp(level: i64, goal: i64, open: bool, toggle: impl Fn(&mut Window, &m
             .child(rule(t("profile.how.r3")))
             .child(rule(tp("profile.how.r4", &[("goal", &goal.to_string())])))
             .child(rule(t("profile.how.r5")));
-        col = col.child(div().flex().gap(u(32.0)).mt(u(16.0)).child(div().flex_1().flex().flex_col().gap(u(12.0)).child(heading(t("profile.how.ranks"), None)).child(ranks)).child(div().flex_1().flex().flex_col().gap(u(12.0)).child(heading("XP", None)).child(rules)));
+        let part = |head: Div, body: Div| div().flex().flex_col().min_w_0().when(!narrow, |d| d.flex_1()).gap(u(12.0)).child(head).child(body);
+        col = col.child(div().flex().mt(u(16.0)).map(|d| if narrow { d.flex_col().gap(u(24.0)) } else { d.gap(u(32.0)) }).child(part(heading(t("profile.how.ranks"), None), ranks)).child(part(heading("XP", None), rules)));
     }
     col
 }
 
 /// UP NEXT (profile-stats.js `next`): the badges nearest their first tier, as three small rows with a bar. `mine` is your
 /// badges answer; nothing while it is unknown or you are signed out. On Fire, Week of Work, Veteran and Founder are left out.
-pub fn up_next(mine: Option<&Value>, rc: Hsla, narrow: bool, cx: &mut App) -> Option<Div> {
+/// `wide`: the width of the box it stands in.
+pub fn up_next(mine: Option<&Value>, wide: f32, cx: &mut App) -> Option<Div> {
     let m = mine?;
     if m.get("signedIn").and_then(Value::as_bool) == Some(false) {
         return None;
@@ -529,46 +597,52 @@ pub fn up_next(mine: Option<&Value>, rc: Hsla, narrow: bool, cx: &mut App) -> Op
     list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then((n(&a.0["progress"], "next") - n(&a.0["progress"], "value")).partial_cmp(&(n(&b.0["progress"], "next") - n(&b.0["progress"], "value"))).unwrap_or(std::cmp::Ordering::Equal)));
     list.truncate(3);
     let head = label(t("profile.stats.upNext"));
+    // Beside the three when there is room, over them when not.
+    let (beside, stacked) = (wide > 820.0, wide <= 520.0);
+    let root = div().flex().mb(u(18.0)).map(|d| if beside { d.items_center().gap(u(20.0)) } else { d.flex_col().gap(u(10.0)) });
+    let head = head.flex_none().when(beside, |d| d.w(u(88.0)));
     if list.is_empty() {
-        return Some(div().flex().flex_col().gap(u(6.0)).mb(u(18.0)).child(head).child(div().text_color(c("txt3")).text_size(u(13.0)).child(t("profile.stats.noNext"))));
+        return Some(root.child(head).child(div().text_color(c("txt3")).text_size(u(13.0)).child(t("profile.stats.noNext"))));
     }
-    let rows = list.into_iter().map(|(bd, pct)| {
-        let id = s(bd, "id");
-        let tier = int(bd, "tier");
-        let tiered = bd.get("tiered").and_then(Value::as_bool).unwrap_or(int(bd, "tiers") > 1);
-        let q = crate::badge_art::glow(&id, tier + 1);
-        let name = crate::badge_art::name(&id, &s(bd, "name"), cx);
-        let tname = crate::badge_art::tier_name(&id, tier + 1, Some(tiered), cx);
-        let how = crate::badge_art::how(&id, &s(bd, "how"));
-        let amount = crate::badges::amount(&bd["progress"]);
-        div()
-            .id(SharedString::from(format!("ps-nx-{id}")))
-            .flex()
-            .items_center()
-            .gap(u(12.0))
-            .flex_1()
-            .min_w_0()
-            .tooltip(orbiterm_ui::tip(how))
-            .child(crate::badge_art::art_view(&id, tier + 1, 32.0 / 12.5, true, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(u(6.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(u(8.0))
-                            .text_size(u(13.0))
-                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("txt2")).child(div().flex().gap(u(4.0)).child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(name)).when(!tname.is_empty(), |d| d.child(format!("· {tname}")))))
-                            .child(div().flex_none().text_color(c("txt2")).text_size(u(12.0)).child(amount)),
-                    )
-                    .child(div().h(u(6.0)).w_full().rounded(u(3.0)).bg(q.opacity(0.16)).child(div().h_full().w(relative(pct as f32)).rounded(u(3.0)).bg(q))),
-            )
-    });
-    let _ = rc;
-    Some(div().flex().flex_col().gap(u(12.0)).mb(u(18.0)).child(head).child(div().flex().when(narrow, |d| d.flex_col()).gap(u(12.0)).gap_x(u(28.0)).children(rows)))
+    let rows: Vec<_> = list
+        .into_iter()
+        .map(|(bd, pct)| {
+            let id = s(bd, "id");
+            let tier = int(bd, "tier") + 1;
+            let tiered = bd.get("tiered").and_then(Value::as_bool).unwrap_or(int(bd, "tiers") > 1);
+            let q = crate::badge_art::glow(&id, tier);
+            let name = crate::badge_art::name(&id, &s(bd, "name"), cx);
+            let step = crate::badge_art::tier_name(&id, tier, Some(tiered), cx);
+            let how = crate::badge_art::how(&id, &s(bd, "how"));
+            let bold = 0..name.len();
+            let text = if step.is_empty() { name } else { format!("{name} · {step}") };
+            div()
+                .id(SharedString::from(format!("ps-nx-{id}")))
+                .flex()
+                .items_center()
+                .gap(u(12.0))
+                .min_w_0()
+                .tooltip(orbiterm_ui::tip(how))
+                .child(crate::badge_art::art_view(&id, tier, 32.0 / 12.5, true, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(u(6.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(u(8.0))
+                                .text_size(u(13.0))
+                                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("txt2")).child(StyledText::new(text).with_highlights([(bold, HighlightStyle { color: Some(c("hi")), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })])))
+                                .child(div().flex_none().text_color(c("txt2")).text_size(u(12.0)).child(crate::badges::amount(&bd["progress"]))),
+                        )
+                        .child(div().h(u(6.0)).w_full().rounded(u(3.0)).bg(q.opacity(0.16)).child(div().h_full().w(relative(pct as f32)).rounded(u(3.0)).bg(q))),
+                )
+        })
+        .collect();
+    Some(root.child(head).child(div().flex_1().min_w_0().grid().grid_cols(if stacked { 1 } else { 3 }).gap_x(u(28.0)).gap_y(u(12.0)).children(rows)))
 }

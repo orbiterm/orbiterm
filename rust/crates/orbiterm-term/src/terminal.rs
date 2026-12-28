@@ -52,7 +52,7 @@ fn pad() -> (f32, f32) {
     (p[0] * zoom, p[1] * zoom)
 }
 
-pub(crate) fn grid_size(bounds: Size<Pixels>, cell: Size<Pixels>) -> (u16, u16) {
+pub fn grid_size(bounds: Size<Pixels>, cell: Size<Pixels>) -> (u16, u16) {
     let (px_, py_) = pad();
     let cols = ((f32::from(bounds.width) - 2.0 * px_) / f32::from(cell.width)).floor().max(2.0) as u16;
     let rows = ((f32::from(bounds.height) - 2.0 * py_) / f32::from(cell.height)).floor().max(1.0) as u16;
@@ -129,6 +129,9 @@ struct Grid {
     painted: Vec<PaintedRow>,
     /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and `terminal_rtl` used to draw.
     painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
+    /// The cursor drawn last blinks, and it is in its dark half now.
+    blinks: bool,
+    dark: bool,
 }
 
 pub struct TerminalView {
@@ -159,6 +162,8 @@ pub struct TerminalView {
     shown_in: Cell<u64>,
     /// When the person last typed or sent an active pointer event here.
     typed_at: Cell<Option<Instant>>,
+    /// The cursor's beat, and the key it began after.
+    beat: Option<(Option<Instant>, Task<()>)>,
     /// Scrolled this gesture, in lines, toward the next whole one.
     scrolled: Point<f32>,
     /// Search UI and query belong to this terminal view, not the window. Each
@@ -173,6 +178,10 @@ pub struct TerminalView {
     _render_hold: Option<(Instant, Task<()>)>,
     _reader: Option<Task<()>>,
 }
+
+/// Half of the cursor's beat, and how many halves it goes on for (an even number: it ends shown).
+const BLINK: Duration = Duration::from_millis(530);
+const BLINKS: usize = 24;
 
 thread_local! {
     /// Terminals with output waiting for the next tick of the output clock.
@@ -312,11 +321,14 @@ impl TerminalView {
                 track: None,
                 painted: Vec::new(),
                 painted_with: (0, Size::default(), font(""), 0, 0, false, false),
+                blinks: false,
+                dark: false,
             })),
             focus: cx.focus_handle(),
             was_focused: false,
             shown_in: Cell::new(0),
             typed_at: Cell::new(None),
+            beat: None,
             scrolled: point(0.0, 0.0),
             search_open: false,
             search_keys: false,
@@ -501,6 +513,33 @@ impl TerminalView {
         }
     }
 
+    /// The cursor blinks for a while after a key or a click, then it stands: a window left alone draws nothing.
+    fn blink(&mut self, active: bool, cx: &mut Context<Self>) {
+        if !active || !self.grid.borrow().blinks {
+            self.beat = None;
+            self.grid.borrow_mut().dark = false;
+            return;
+        }
+        let typed = self.typed_at.get();
+        if self.beat.as_ref().is_some_and(|(since, _)| *since == typed) {
+            return;
+        }
+        self.grid.borrow_mut().dark = false;
+        let beat = cx.spawn(async move |this, cx| {
+            for n in 0..BLINKS {
+                cx.background_executor().timer(BLINK).await;
+                let gone = this.update(cx, |this, cx| {
+                    this.grid.borrow_mut().dark = n % 2 == 0;
+                    cx.notify();
+                });
+                if gone.is_err() {
+                    return;
+                }
+            }
+        });
+        self.beat = Some((typed, beat));
+    }
+
     /// Sizes a terminal that isn't on screen as its pane would be (`AppWindow::fit_hidden_tabs`).
     pub fn fit(&self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
         self.grid.borrow_mut().fit(cols, rows, cell, scale);
@@ -516,6 +555,7 @@ impl TerminalView {
         }
         self.typed_at.set(Some(Instant::now()));
         let mut g = self.grid.borrow_mut();
+        g.session.note_typed();
         g.vt.scroll_to_bottom();
         g.session.input(bytes);
     }
@@ -2418,7 +2458,12 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
 
     paint_images(ImageLayer::AboveText, window);
 
-    if let Some(cur) = frame.cursor {
+    let dark = {
+        let mut g = grid.borrow_mut();
+        g.blinks = frame.cursor.is_some_and(|c| c.blink);
+        focused && g.blinks && g.dark
+    };
+    if let Some(cur) = frame.cursor.filter(|_| !dark) {
         let (x, y) = (cur.x as usize, cur.y as usize);
         // The cursor stays on its logical cell, wherever that shows.
         let shown = visual_row(y);
@@ -2579,6 +2624,7 @@ impl Render for TerminalView {
         // owns keyboard input.
         let focused = terminal_focused || search_focused;
         self.set_focused(focused);
+        self.blink(focused && window.is_window_active(), cx);
         let cell = cell_size(window);
         let hover = self.grid.borrow().hover;
         let found = hover.filter(|_| link_mods(&window.modifiers())).and_then(|pos| self.link_at(pos));

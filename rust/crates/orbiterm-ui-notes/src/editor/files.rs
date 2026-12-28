@@ -63,8 +63,8 @@ impl Given {
 pub fn size_text(n: u64) -> String {
     let mb = n as f64 / 1_048_576.0;
     match n {
-        ..1_048_576 => format!("{} KB", ((n as f64 / 1024.0).round() as u64).max(1)),
-        ..10_485_760 => format!("{mb:.1} MB"),
+        0..1_048_576 => format!("{} KB", ((n as f64 / 1024.0).round() as u64).max(1)),
+        1_048_576..10_485_760 => format!("{mb:.1} MB"),
         _ => format!("{mb:.0} MB"),
     }
 }
@@ -374,7 +374,7 @@ impl NoteEditor {
         if let Some(p) = self.pictures.get(sha) {
             return p.clone();
         }
-        if matches!(self.file_state.get(sha), Some(_)) || !self.have_file(sha) && str_in(f, "id").is_empty() {
+        if self.file_state.contains_key(sha) || !self.have_file(sha) && str_in(f, "id").is_empty() {
             return None;
         }
         self.drop_pictures(cx);

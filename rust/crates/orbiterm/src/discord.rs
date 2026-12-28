@@ -9,7 +9,7 @@ use orbiterm_base::{paths, prefs, t, tp};
 use orbiterm_engine::view::SessionBrief;
 use orbiterm_ui_settings::{self as settings, Changed};
 use serde_json::{Value, json};
-use std::path::{MAIN_SEPARATOR, Path};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
@@ -315,7 +315,7 @@ mod system {
     pub type Pipe = UnixStream;
 
     pub fn open(n: usize) -> Option<Pipe> {
-        let mut dirs = vec![std::env::temp_dir().to_string_lossy().trim_end_matches(MAIN_SEPARATOR).to_owned(), "/tmp".into()];
+        let mut dirs = vec![std::env::temp_dir().to_string_lossy().trim_end_matches('/').to_owned(), "/tmp".into()];
         dirs.dedup();
         dirs.iter().find_map(|d| UnixStream::connect(format!("{d}/discord-ipc-{n}")).ok())
     }

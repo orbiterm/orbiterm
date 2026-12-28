@@ -4,6 +4,10 @@ use gpui::*;
 use orbiterm_app::{init, joins, server, window, window::MainWindow, window_options};
 
 fn main() {
+    // Started as the host of the terminals (Windows): they go on in it while the app is closed.
+    if orbiterm_term::host::serve_if_asked() {
+        return;
+    }
     // Started by an AI: only the line between it and the running app's notes.
     if orbiterm_app::mcp::bridge() {
         return;
@@ -11,6 +15,11 @@ fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("ORBITERM_LOG").unwrap_or_else(|_| "warn,orbiterm=info".into()))
         .init();
+    #[cfg(windows)]
+    {
+        orbiterm_term::host::warm_up(&orbiterm_model::session::prefix());
+        orbiterm_term::host::set_end_on_drop(orbiterm_app::quit::end_on_quit());
+    }
     let app = gpui_platform::application();
     // The Dock's icon, with the window closed or behind.
     app.on_reopen(window::show_main);

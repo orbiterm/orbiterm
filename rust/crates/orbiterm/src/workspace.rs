@@ -16,11 +16,14 @@ use orbiterm_model::launch::{self, AccountPick};
 use orbiterm_model::session::{self, Restored};
 use orbiterm_model::streamer;
 use orbiterm_term::session::Launch;
+use orbiterm_term::terminal::{cell_size, grid_size};
 use orbiterm_term::{Session, TerminalEvent, TerminalView};
 use orbiterm_ui_env::{self as env, EnvEditor};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -228,6 +231,8 @@ pub struct Workspace {
     zone: Option<(EntityId, Side)>,
     /// What is being dragged and where on the screen it is: a terminal, or its whole tab.
     carried: Option<(EntityId, bool, Point<Pixels>)>,
+    /// How large what a tab shows is, from the last frame.
+    room: Rc<Cell<Option<Size<Pixels>>>>,
 }
 
 /// A tab, or one terminal of it, on its way to another window.
@@ -306,7 +311,17 @@ impl Workspace {
             tick: None,
             zone: None,
             carried: None,
+            room: Rc::default(),
         }
+    }
+
+    /// The size a terminal in a tab of its own starts at, in cells: the one it is drawn at a moment later. A shell that starts at
+    /// another draws its prompt twice.
+    fn grid(&self, window: &Window) -> (u16, u16) {
+        let Some(room) = self.room.get() else { return (100, 30) };
+        // The bar over the terminal and the line under it.
+        let taken = em(4.4).to_pixels(window.rem_size());
+        grid_size(size(room.width, room.height - taken), cell_size(window))
     }
 
     pub fn pane(&self, id: EntityId) -> Option<&Pane> {
@@ -329,8 +344,7 @@ impl Workspace {
 
     fn start(&mut self, launch: Launch, history: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
         let name = format!("{}{}", session::prefix(), uuid::Uuid::new_v4());
-        // The size of the terminal in front, so the shell (and the AI in it) starts at about its size instead of drawing twice.
-        let (cols, rows) = self.front().map_or((100, 30), |p| p.view.read(cx).session().size());
+        let (cols, rows) = self.front().map_or_else(|| self.grid(window), |p| p.view.read(cx).session().size());
         match Session::start(&name, launch, cols, rows) {
             Ok(session) => Some(self.adopt(session, history, window, cx)),
             Err(e) => {
@@ -446,6 +460,11 @@ impl Workspace {
         cx.emit(WorkspaceEvent::Changed);
         cx.notify();
         Some(pane)
+    }
+
+    /// The terminals on the screen in this window, and where.
+    pub fn shown(&self) -> &[(EntityId, Bounds<Pixels>)] {
+        if self.front_page().is_some() { &[] } else { &self.drawn }
     }
 
     /// The key of the page in front, if a page is.
@@ -1307,6 +1326,7 @@ impl Workspace {
                             .invisible()
                             .group_hover("tab", |s| s.visible())
                             .when(front, |d| d.visible())
+                            .when(front && tab.page.is_none(), |d| d.relative().children(crate::companion::mark("x")))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.close_tab(i, window, cx);
@@ -1358,13 +1378,17 @@ impl Workspace {
     pub fn restore(&mut self, restored: Vec<Restored>, layout: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
         let mut ids: HashMap<String, EntityId> = HashMap::new();
         let mut order = Vec::new();
+        let (cols, rows) = self.grid(window);
         for r in restored {
             let command = r.args.clone().map(|a| if orbiterm_model::launch::is_other_ai(&a) { a } else { std::iter::once("claude".to_owned()).chain(a).collect() });
             let account = r.account.as_deref().and_then(|id| ClaudeAccounts::account(Some(id)));
             let launch = Launch { cwd: PathBuf::from(&r.cwd), command, account_dir: account.and_then(|a| a.env_dir().map(PathBuf::from)) };
-            match Session::start(&r.name, launch, 100, 30) {
+            match Session::start(&r.name, launch, cols, rows) {
                 Ok(s) => {
-                    let id = self.adopt(s, &crate::restore::first_text(&r), window, cx);
+                    // Kept for a shell that starts anew: one that never stopped shows its own screen.
+                    let first = crate::restore::first_text(&r);
+                    let first = if s.replayed() { "" } else { &first };
+                    let id = self.adopt(s, first, window, cx);
                     order.push(id);
                     ids.insert(r.name, id);
                 }
@@ -1641,6 +1665,13 @@ impl Render for Workspace {
                 )
                 .into_any_element(),
         };
+        // An env view that isn't on screen leaves its file alone.
+        for p in self.panes.iter().chain(&self.parked) {
+            if let Some((env, _)) = &p.env {
+                env.read(cx).set_visible(shown.contains(&p.view.entity_id()));
+            }
+        }
+        let room = self.room.clone();
         let front = self.tabs.get(self.active).filter(|t| t.page.is_none()).and_then(|t| self.facts(t.active, true, window, cx));
         let foot = front.as_ref().map(|f| head::foot(f, self.hub.read(cx)));
         // The clocks go on only while they are drawn: a window that isn't shown doesn't ask for the next second.
@@ -1721,7 +1752,7 @@ impl Render for Workspace {
             }))
             .capture_any_mouse_up(cx.listener(|this, ev: &MouseUpEvent, window, cx| this.put_down(ev.position, window, cx)))
             .child(self.tab_strip(cx))
-            .child(div().flex_1().min_h_0().bg(c(if self.tabs.get(self.active).is_some_and(|t| t.page.is_some()) { "bg" } else { "code-bg" })).child(body))
+            .child(div().relative().flex_1().min_h_0().bg(c(if self.tabs.get(self.active).is_some_and(|t| t.page.is_some()) { "bg" } else { "code-bg" })).child(body).child(canvas(move |b, _, _| room.set(Some(b.size)), |_, _, _, _| {}).absolute().size_full()))
             .children(foot)
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
     }

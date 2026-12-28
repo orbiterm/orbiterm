@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod activity;
 pub mod chats;
 pub mod cleanup;
+mod companion;
 pub mod corner;
 pub mod desk;
 pub mod discord;

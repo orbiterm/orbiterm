@@ -96,7 +96,7 @@ pub fn set_mischief(level: &i64, _: &mut Window, cx: &mut App) {
 
 /// Whether she can be switched on: her model is here.
 pub fn mascot_ready(cx: &App) -> bool {
-    matches!(host(cx).mascot_asset(), None | Some(MascotAsset::Ready))
+    matches!(host(cx).mascot_asset(cx), None | Some(MascotAsset::Ready))
 }
 
 /// What stands where her switch goes while her model isn't here. Settings and the Themes page both show it.
@@ -107,7 +107,7 @@ pub fn mascot_slot(cx: &App) -> Option<AnyElement> {
             crate::redraw(cx);
         })
     };
-    Some(match host(cx).mascot_asset()? {
+    Some(match host(cx).mascot_asset(cx)? {
         MascotAsset::Ready => return None,
         MascotAsset::Missing => get(tp("cloud.mascot.get", &[("mb", &MASCOT_MB.to_string())])).into_any_element(),
         MascotAsset::Failed => {
@@ -156,7 +156,7 @@ fn mascot(cx: &App) -> Div {
         let level = kit::segments("mischief", Some(&mischief()), &mischief_names(), true, set_mischief);
         rows.push(kit::line(t("settings.mascot.mischief"), t("settings.mascot.mischiefHint"), level).into_any_element());
     }
-    if host(cx).mascot_asset() == Some(MascotAsset::Ready) {
+    if host(cx).mascot_asset(cx) == Some(MascotAsset::Ready) {
         rows.push(
             div()
                 .flex()

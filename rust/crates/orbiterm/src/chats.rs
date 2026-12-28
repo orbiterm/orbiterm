@@ -121,6 +121,13 @@ impl ChatsView {
         self.fold_saved(self.saved_shown, cx);
     }
 
+    /// Folds or opens one folder, by its key.
+    pub fn fold_folder(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(cwd) = self.list.folders.iter().find(|f| f.key == key).map(|f| f.cwd.clone()).filter(|_| self.saved_shown) {
+            self.edit(cx, |m| m.toggle_fold(&cwd));
+        }
+    }
+
     pub fn fold_saved(&mut self, folded: bool, cx: &mut Context<Self>) {
         self.saved_shown = !folded;
         prefs::set("sidebarHidden", folded);
@@ -330,7 +337,7 @@ impl ChatsView {
             .pr(px(8.0))
             .py(px(7.0))
             .border_1()
-            .border_color(if waiting { c("warn") } else if front { ca("accent", 0.6) } else { ui::line() })
+            .border_color(if waiting { c("warn") } else if front { ca("accent", 0.6) } else { ui::shape::frame() })
             .bg(c("panel"))
             .when(s.status == "ended", |d| d.opacity(0.55))
             .cursor_pointer()
@@ -341,7 +348,7 @@ impl ChatsView {
                     this.row_menu(row, true, ev.position, window, cx);
                 }
             }))
-            .child(div().absolute().left_0().top_0().bottom_0().w(px(3.0)).bg(stripe))
+            .child(div().absolute().left_0().top_0().bottom_0().w(px(if ui::shape::current().soft_lines { 2.0 } else { 3.0 })).bg(stripe))
             .child(head)
             .when(!folded, |d| d.children(self.card_body(s, hub)))
     }
@@ -415,7 +422,8 @@ impl ChatsView {
             }
             _ if pending.is_some() => {
                 let p = pending.expect("checked");
-                line.child(div().flex_none().text_color(category(&p.c)).child(format!("▸ {}", p.n))).child(one_line(p.l.clone())).child(dim(fmt::duration(now_ms() - p.t)))
+                // A long name (an MCP tool's) gives way too, but keeps most of the line.
+                line.child(one_line(format!("▸ {}", p.n)).flex_shrink_0().max_w(relative(0.8)).text_color(category(&p.c))).child(one_line(p.l.clone())).child(dim(fmt::duration(now_ms() - p.t)))
             }
             "busy" => line.child(div().flex_none().text_color(c("accent")).child(t("app.act.thinking"))).when_some(s.last.as_ref(), |d, last| {
                 d.child(one_line(tp("app.act.last", &[("n", &last.n), ("what", &fmt::clip(&last.l, 36))])).text_color(c("dim")))
@@ -440,7 +448,7 @@ impl ChatsView {
             .text_size(em(0.78))
             .text_color(c("txt3"))
             .when_some(svg_text, |d, s| d.child(icon(s, 0.9, c("amber"))))
-            .child(div().flex_none().font_weight(FontWeight::BOLD).child(label.to_uppercase()))
+            .child(div().flex_none().font_weight(FontWeight::BOLD).child(ui::shape::upper(&label)))
             .when_some(count, |d, n| d.child(div().flex_none().text_color(c("dim")).child(n.to_string())))
             .child(div().flex_1().h(px(1.0)).bg(ui::hair()))
     }
@@ -508,7 +516,7 @@ impl ChatsView {
                     "idle" => "cyan",
                     _ => "warn",
                 });
-                d.child(div().flex_none().px(em(0.4)).border_1().border_color(color).text_color(color).text_size(em(0.8)).child(word.to_uppercase()))
+                d.child(div().flex_none().px(em(0.4)).border_1().border_color(color).text_color(color).text_size(em(0.8)).child(ui::shape::upper(&word)))
             })
             .child(
                 div()
@@ -591,6 +599,8 @@ impl ChatsView {
                 this.folder_menu(key.clone(), cwd.clone(), pinned, ev.position, window, cx)
             }))
             .child(icon(if f.shut { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }, 0.8, c("txt3")))
+            .relative()
+            .children(crate::companion::mark(format!("side:{}", f.key)))
             .when(f.worktree.is_some(), |d| d.child(icon(icons::BRANCH, 0.95, c("accent-soft"))))
             .child(one_line(f.name.clone()).font_weight(FontWeight::BOLD))
             .when(f.total > 0, |d| d.child(div().flex_none().text_color(c("txt3")).text_size(em(0.9)).child(f.total.to_string())))
@@ -681,7 +691,7 @@ impl ChatsView {
                 .pt(em(0.9))
                 .pb(em(0.35))
                 .pl(em(0.5))
-                .child(div().flex_none().text_color(c("txt3")).text_size(em(0.78)).font_weight(FontWeight::BOLD).child(t("chats.fold.saved").to_uppercase()))
+                .child(div().flex_none().text_color(c("txt3")).text_size(em(0.78)).font_weight(FontWeight::BOLD).child(ui::shape::upper(&t("chats.fold.saved"))))
                 .child(div().flex_none().text_color(c("dim")).text_size(em(0.78)).child(self.list.saved.to_string()))
                 .child(div().flex_1().h(px(1.0)).bg(ui::hair()))
                 .child(
@@ -822,6 +832,7 @@ pub fn bars(values: &[i64], color: Hsla) -> Div {
 
 impl Render for ChatsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::companion::unmark("side:");
         let hub = self.hub.read(cx);
         let live = hub.sessions().iter().filter(|s| s.live).count();
         let cards: Vec<_> = hub.sessions().iter().map(|s| self.card(s, cx)).collect();
@@ -859,7 +870,7 @@ impl Render for ChatsView {
             .children(envs)
             .when(!self.list.fold_hidden, |d| d.child(self.fold_bar(cx)))
             .children(saved);
-        ui::panel(t("chats.tag"), meta)
+        ui::panel_numbered(t("chats.tag"), meta, Some(1))
             .size_full()
             .child(body)
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))

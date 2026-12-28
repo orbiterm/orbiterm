@@ -120,7 +120,7 @@ pub trait Host {
     fn notes_ai_changed(&self, _cx: &mut App) {}
     /// The Viktoria companion's download: where it is (None: nothing has to be downloaded here), start, cancel, remove it.
     /// Call `redraw` when it moved.
-    fn mascot_asset(&self) -> Option<MascotAsset> {
+    fn mascot_asset(&self, _cx: &App) -> Option<MascotAsset> {
         None
     }
     fn mascot_get(&self, _cx: &mut App) {}

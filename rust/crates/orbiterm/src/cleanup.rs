@@ -10,7 +10,7 @@ use orbiterm_engine::cleanup::{
     ChatBrief, ChatCandidate, Cleanup, CleanupHost, GitWorktree, Leftover, MemState, RunawayItem, SessionRoot, TrashResult, Tree, WorktreeInfoLite, WorktreeProof,
 };
 use orbiterm_engine::memory;
-use orbiterm_engine::runaways::Item as RunawayFound;
+use orbiterm_engine::runaways::{Item as RunawayFound, Left as LeftFound};
 use orbiterm_engine::view::SessionBrief;
 use orbiterm_git::{model_source, nudge, repos, run, ship, ship_ops, worktrees as trees};
 use orbiterm_model::streamer;
@@ -215,21 +215,34 @@ impl overlay::Host for ForOverlay {
         all
     }
 
-    fn ais_in(&self, dir: &str) -> Vec<String> {
-        let Some(top) = trees::info(dir).map(|i| i.top) else { return Vec::new() };
-        let briefs = self.facts.lock().briefs.clone();
-        let mut names = Vec::new();
-        for b in briefs.into_iter().filter(|b| trees::info(&b.cwd).is_some_and(|i| i.top == top)) {
-            if !names.contains(&b.display_name) {
-                names.push(b.display_name);
-            }
-        }
-        names
+    fn ais(&self) -> Option<overlay::AskAis> {
+        let facts = self.facts.clone();
+        Some(Arc::new(move |dir| ais_in(&facts, dir)))
     }
 
     fn cleanup(&self) -> Option<Arc<Cleanup>> {
         Some(self.cleanup.clone())
     }
+
+    fn event(&self, event: overlay::Event, cx: &mut App) {
+        match event {
+            overlay::Event::BlowUp(pid) => orbiterm_web::map::blow_up(pid, cx),
+            overlay::Event::TerminalGone(id) => orbiterm_web::map::terminal_gone(&id, cx),
+        }
+    }
+}
+
+/// The AIs at work in the repo `dir` is in. It reads files: not for the main thread.
+fn ais_in(facts: &Mutex<Facts>, dir: &str) -> Vec<String> {
+    let Some(top) = trees::info(dir).map(|i| i.top) else { return Vec::new() };
+    let briefs = facts.lock().briefs.clone();
+    let mut names = Vec::new();
+    for b in briefs.into_iter().filter(|b| trees::info(&b.cwd).is_some_and(|i| i.top == top)) {
+        if !names.contains(&b.display_name) {
+            names.push(b.display_name);
+        }
+    }
+    names
 }
 
 struct Running {
@@ -278,6 +291,21 @@ pub fn on_runaways(tell: impl Fn(&[RunawayFound], &mut App) + 'static, cx: &mut 
             tell(&found, cx);
         })
         .detach();
+    }
+}
+
+/// The runaways and the leftovers of the last look.
+pub fn found(cx: &App) -> (Vec<RunawayFound>, Vec<LeftFound>) {
+    cx.try_global::<Running>().map_or_else(Default::default, |r| {
+        let found = r.found.lock();
+        (found.runaways.clone(), found.left.clone())
+    })
+}
+
+/// What a closed terminal left running, by its program: the card that offers to end it.
+pub fn open_left(pid: i32, cx: &mut App) {
+    if let (Some(left), Some(alarm)) = (found(cx).1.into_iter().find(|l| l.pid == pid), alarm(cx)) {
+        alarm.update(cx, |a, cx| a.open_left(left, cx));
     }
 }
 

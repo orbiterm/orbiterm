@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-type Shared = Rc<RefCell<Option<AnyView>>>;
+type Shared = Rc<RefCell<Option<Handle>>>;
 
 struct Stage {
     page: Shared,
@@ -33,7 +33,7 @@ impl Render for Stage {
             .text_color(c("txt"))
             .text_size(em(1.0))
             .font_family(mono())
-            .child(div().size_full().children(self.page.borrow().clone()))
+            .child(div().size_full().children(self.page.borrow().as_ref().map(|p| p.view.clone())))
             .child(self.alarm.clone())
             .children(layer::layers(window, cx))
             .children(ask::layer(window, cx))
@@ -46,7 +46,7 @@ impl Frame for Fake {
         false
     }
     fn open_page(&self, page: Handle, _: &mut Window, _: &mut App) {
-        *self.0.borrow_mut() = Some(page.view);
+        *self.0.borrow_mut() = Some(page);
     }
     fn drop_page(&self, _: &str, _: &mut Window, _: &mut App) {
         *self.0.borrow_mut() = None;
@@ -262,7 +262,7 @@ fn main() {
         let watch = (screen == "watch").then(|| ov::Watch::start(Some(cleanup.clone()), found.clone(), |_| false, cx));
         let alarm = watch.as_ref().map_or_else(|| cx.new(|_| ov::Alarm::default()), |w| w.view());
         let options = WindowOptions { show: false, focus: false, window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.0), px(0.0)), size: size(px(ww), px(hh)) })), ..Default::default() };
-        let stage = Stage { page: shared, alarm: alarm.clone() };
+        let stage = Stage { page: shared.clone(), alarm: alarm.clone() };
         let window = cx.open_window(options, move |window, cx| cx.new(|cx| gpui_base::Root::new(cx.new(|_| stage), window, cx))).expect("window");
         let window: AnyWindowHandle = window.into();
         cx.spawn(async move |cx| {
@@ -356,8 +356,12 @@ fn main() {
                         ov::push(name, &std::fs::read_to_string(file).expect("json"));
                     }
                     ("close", _) => {
+                        // As the app's tab does.
+                        let page = shared.borrow().clone();
                         let _ = window.update(cx, |_, window, cx| {
-                            pages::close("cleanup", window, cx);
+                            if page.is_some_and(|p| p.may_close(window, cx)) {
+                                pages::close("cleanup", window, cx);
+                            }
                         });
                     }
                     ("open", _) => {
@@ -388,15 +392,15 @@ fn main() {
                         eprintln!("left behind: {pid} {arg}");
                     }
                     ("burn", _) => {
-                        // A busy loop, looked at three times; the clock is told that two minutes went by.
-                        let pid = leave("nice -n 19 node -e 'for (;;);'", None);
+                        // Two busy loops, one inside the other, looked at three times; the clock is told that two minutes went by.
+                        let pid = leave("nice -n 19 node -e 'require(\"child_process\").spawn(process.execPath, [\"-e\", \"for (;;);\"]); for (;;);'", None);
                         let mut r = orbiterm_engine::runaways::Runaways::new(orbiterm_model::session::prefix());
                         for later in [0.0, 1e3, 125e3] {
                             cx.background_executor().timer(Duration::from_millis(1500)).await;
                             let mut snap = proc::snapshot();
                             snap.wall += later;
                             r.sample(&snap, &|_| false);
-                            eprintln!("burning {pid}: {:?}", r.found.iter().find(|i| i.pid == pid).map(|i| (&i.name, i.cpu)));
+                            eprintln!("burning {pid}, {:.2} s so far: {:?}", snap.infos.get(&pid).map_or(0.0, |i| i.cpu_time as f64 / 1e9), r.found.iter().find(|i| i.pid == pid).map(|i| (&i.name, i.cpu)));
                         }
                         r.found.retain(|i| i.pid == pid);
                         alarm.update(cx, |a, cx| {

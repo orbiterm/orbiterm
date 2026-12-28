@@ -36,12 +36,16 @@ pub fn names(kind: &str) -> &'static [String] {
     NAMES.get(kind).map_or(&[], |l| l.as_slice())
 }
 
-/// A made-up one of `kind` for `real` (FNV-1a over its UTF-16 units, as app.js picks).
+/// A made-up one of `kind` for `real` (FNV-1a over its UTF-16 units, as app.js picks). One that is made up already, as party
+/// mode's are, stays: every screen then has the same name for it.
 pub fn fake(kind: &str, real: &str) -> String {
     if real.is_empty() {
         return real.to_owned();
     }
     let Some(list) = NAMES.get(kind).or_else(|| NAMES.get("title")).filter(|l| !l.is_empty()) else { return real.to_owned() };
+    if list.iter().any(|name| name == real) {
+        return real.to_owned();
+    }
     let mut h: u32 = 0x811c_9dc5;
     for unit in real.encode_utf16() {
         h ^= u32::from(unit);

@@ -279,7 +279,7 @@ impl NoteEditor {
                 let r = bx(mark_x + 1.0, y + g.top + (g.line_h - side) / 2.0, side, side);
                 window.paint_quad(quad(r, 2.0 * u, if b.checked { dim(c("accent")) } else { transparent_black() }, 1.0, dim(c("accent")), BorderStyle::Solid));
                 if b.checked {
-                    paint_icon(glyph::CHECK, r.dilate(px(-1.0 * u)), dim(c("ink")), window, cx);
+                    paint_icon(glyph::CHECK, r.dilate(px(-u)), dim(c("ink")), window, cx);
                 }
             }
             "bullet" => {

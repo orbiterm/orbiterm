@@ -24,6 +24,12 @@ struct Record {
     _end: Task<()>,
 }
 
+impl Drop for Record {
+    fn drop(&mut self) {
+        Shortcuts::set_recording(false);
+    }
+}
+
 pub struct State {
     sc: Shortcuts,
     search: Entity<InputState>,
@@ -138,6 +144,7 @@ impl SettingsPage {
                 cx.notify();
             });
         });
+        Shortcuts::set_recording(true);
         self.keys.recording = Some(Record { id: id.to_owned(), _keys: keys, _end: end });
         cx.notify();
     }
