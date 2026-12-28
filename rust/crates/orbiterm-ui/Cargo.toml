@@ -7,11 +7,13 @@ publish.workspace = true
 
 [dependencies]
 orbiterm-base.workspace = true
+orbiterm-cloud.workspace = true
 orbiterm-engine.workspace = true
 orbiterm-model.workspace = true
 orbiterm-term.workspace = true
 gpui.workspace = true
 gpui-base.workspace = true
+async-channel.workspace = true
 chrono.workspace = true
 image.workspace = true
 parking_lot.workspace = true

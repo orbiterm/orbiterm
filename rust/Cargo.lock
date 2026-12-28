@@ -4295,11 +4295,13 @@ dependencies = [
 name = "orbiterm-ui"
 version = "0.40.0"
 dependencies = [
+ "async-channel",
  "chrono",
  "gpui-base",
  "gpui-pre",
  "image",
  "orbiterm-base",
+ "orbiterm-cloud",
  "orbiterm-engine",
  "orbiterm-model",
  "orbiterm-term",

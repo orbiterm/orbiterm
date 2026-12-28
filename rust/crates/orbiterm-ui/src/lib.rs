@@ -9,6 +9,7 @@ pub mod hub;
 pub mod icons;
 pub mod layer;
 pub mod menu;
+pub mod online;
 pub mod pages;
 pub mod pictures;
 

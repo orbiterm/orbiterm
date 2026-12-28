@@ -293,6 +293,8 @@ pub struct EnvRowInfo {
     pub by: String,
     pub undo: bool,
     pub unwritable: bool,
+    /// The last 4 characters of the value the friend set, for a conflict's "Theirs".
+    pub tail: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
