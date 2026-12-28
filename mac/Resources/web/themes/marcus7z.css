@@ -50,7 +50,12 @@
 .panel > header::after { height: 0; }
 .panel > header .tag, #app #chats > header .tag, .maptag span { color: var(--hi); letter-spacing: 0.3em; text-shadow: none; }
 #bottom .panel > header .tag { letter-spacing: 0.06em; }
-#p-spend .spend-tabs button { padding: 0 3px; }
+/* the wide title leaves no room beside it: the ranges are a row of their own */
+#p-spend > header { flex-wrap: wrap; align-content: flex-start; gap: 2px 9px; height: 46px; }
+#p-spend > header .tag { height: 20px; }
+#p-spend > header::after { display: none; }
+#p-spend .spend-tabs { flex: 0 0 100%; justify-content: space-between; padding: 0; }
+#p-spend .spend-tabs button { flex: 1 1 auto; padding: 0 2px; opacity: 1; }
 .panel > header .meta { color: var(--dim); }
 #p-research, #p-spend { --t: var(--cyan); }
 #p-notes { --t: var(--green); }
