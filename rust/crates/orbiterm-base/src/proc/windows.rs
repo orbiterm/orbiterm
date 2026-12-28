@@ -1,0 +1,270 @@
+use super::{Info, Pid};
+use std::ffi::c_void;
+use std::mem::{size_of, zeroed};
+use std::path::PathBuf;
+use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+};
+use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcessId, GetProcessTimes, OpenProcess, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ, QueryFullProcessImageNameW, TerminateProcess,
+};
+
+struct Handle(HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn open(pid: Pid, access: u32) -> Option<Handle> {
+    let h = unsafe { OpenProcess(access, 0, pid as u32) };
+    (!h.is_null()).then_some(Handle(h))
+}
+
+fn wide(s: &[u16]) -> String {
+    String::from_utf16_lossy(&s[..s.iter().position(|c| *c == 0).unwrap_or(s.len())])
+}
+
+/// Every process: its number, its parent's and the name of its file.
+fn table() -> Vec<(Pid, Pid, String)> {
+    let mut out = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let snap = Handle(snap);
+        let mut e: PROCESSENTRY32W = zeroed();
+        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snap.0, &mut e);
+        while more != 0 {
+            out.push((e.th32ProcessID as Pid, e.th32ParentProcessID as Pid, wide(&e.szExeFile)));
+            more = Process32NextW(snap.0, &mut e);
+        }
+    }
+    out
+}
+
+fn ticks(t: FILETIME) -> u64 {
+    u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)
+}
+
+/// When it started (microseconds since 1970) and the CPU time it used (nanoseconds).
+fn times(h: &Handle) -> Option<(u64, u64)> {
+    unsafe {
+        let (mut created, mut exited, mut kernel, mut user) = (zeroed(), zeroed(), zeroed(), zeroed());
+        if GetProcessTimes(h.0, &mut created, &mut exited, &mut kernel, &mut user) == 0 {
+            return None;
+        }
+        // File times are 100 ns steps since 1601.
+        let started = ticks(created).saturating_sub(116_444_736_000_000_000) / 10;
+        Some((started, (ticks(kernel) + ticks(user)) * 100))
+    }
+}
+
+fn basic(h: &Handle) -> Option<PROCESS_BASIC_INFORMATION> {
+    unsafe {
+        let mut b: PROCESS_BASIC_INFORMATION = zeroed();
+        let size = size_of::<PROCESS_BASIC_INFORMATION>() as u32;
+        (NtQueryInformationProcess(h.0, ProcessBasicInformation, (&raw mut b).cast(), size, std::ptr::null_mut()) >= 0).then_some(b)
+    }
+}
+
+fn session(pid: u32) -> Option<u32> {
+    let mut s = 0;
+    (unsafe { ProcessIdToSessionId(pid, &mut s) } != 0).then_some(s)
+}
+
+pub fn info(pid: Pid) -> Option<Info> {
+    let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let (started, cpu_time) = times(&h)?;
+    let mut mem: PROCESS_MEMORY_COUNTERS = unsafe { zeroed() };
+    unsafe { GetProcessMemoryInfo(h.0, &mut mem, size_of::<PROCESS_MEMORY_COUNTERS>() as u32) };
+    let ppid = basic(&h)?.InheritedFromUniqueProcessId as Pid;
+    // Ours: one this user may end, in the same sign-in.
+    let mine = session(pid as u32) == session(unsafe { GetCurrentProcessId() }) && open(pid, PROCESS_TERMINATE).is_some();
+    // A parent's number can belong to a later process by now: one that started after this one isn't its parent.
+    let ppid = if open(ppid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|p| times(&p)).is_some_and(|(at, _)| at > started) { 0 } else { ppid };
+    Some(Info { ppid, tty: None, cpu_time, rss: mem.WorkingSetSize as u64, mine, started })
+}
+
+pub fn parent(pid: Pid) -> Option<Pid> {
+    info(pid).map(|i| i.ppid)
+}
+
+pub fn all() -> Vec<Pid> {
+    table().into_iter().map(|p| p.0).filter(|p| *p > 4).collect()
+}
+
+pub fn children(pid: Pid) -> Vec<Pid> {
+    let Some(started) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| times(&h)).map(|t| t.0) else { return Vec::new() };
+    table()
+        .into_iter()
+        .filter(|p| p.1 == pid && p.0 != pid)
+        .filter(|p| open(p.0, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| times(&h)).is_some_and(|t| t.0 >= started))
+        .map(|p| p.0)
+        .collect()
+}
+
+/// The TCP ports `pid` listens on.
+pub fn listening_ports(pid: Pid) -> Vec<u16> {
+    fn rows<T: Copy>(family: u32) -> Vec<T> {
+        unsafe {
+            let mut size = 0u32;
+            GetExtendedTcpTable(std::ptr::null_mut(), &mut size, 0, family, TCP_TABLE_OWNER_PID_LISTENER, 0);
+            let mut buf = vec![0u64; size as usize / 8 + 64];
+            size = (buf.len() * 8) as u32;
+            if GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut size, 0, family, TCP_TABLE_OWNER_PID_LISTENER, 0) != 0 {
+                return Vec::new();
+            }
+            let base = buf.as_ptr().cast::<u8>();
+            let count = *base.cast::<u32>() as usize;
+            let first = base.add(size_of::<u32>().next_multiple_of(align_of::<T>())).cast::<T>();
+            (0..count).map(|i| first.add(i).read_unaligned()).collect()
+        }
+    }
+    let port = |p: u32| u16::from_be(p as u16);
+    let mut ports: Vec<u16> = rows::<MIB_TCPROW_OWNER_PID>(u32::from(AF_INET)).iter().filter(|r| r.dwOwningPid == pid as u32).map(|r| port(r.dwLocalPort)).collect();
+    ports.extend(rows::<MIB_TCP6ROW_OWNER_PID>(u32::from(AF_INET6)).iter().filter(|r| r.dwOwningPid == pid as u32).map(|r| port(r.dwLocalPort)));
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
+/// The memory only this process holds, in bytes.
+pub fn footprint(pid: Pid) -> Option<u64> {
+    let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    unsafe {
+        let mut mem: PROCESS_MEMORY_COUNTERS_EX = zeroed();
+        let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        (GetProcessMemoryInfo(h.0, (&raw mut mem).cast(), size) != 0).then_some(mem.PrivateUsage as u64)
+    }
+}
+
+/// The file's name without ".exe".
+pub fn name(pid: Pid) -> Option<String> {
+    let path = path(pid)?;
+    let file = path.rsplit('\\').next()?;
+    Some(file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(file).to_owned())
+}
+
+pub fn path(pid: Pid) -> Option<String> {
+    let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    (unsafe { QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } != 0).then(|| wide(&buf[..len as usize]))
+}
+
+fn read<T: Copy>(h: &Handle, at: usize) -> Option<T> {
+    unsafe {
+        let mut out: T = zeroed();
+        let mut got = 0usize;
+        (ReadProcessMemory(h.0, at as *const c_void, (&raw mut out).cast(), size_of::<T>(), &mut got) != 0 && got == size_of::<T>()).then_some(out)
+    }
+}
+
+fn read_wide(h: &Handle, at: usize, bytes: usize) -> Option<Vec<u16>> {
+    let mut buf = vec![0u16; bytes.min(1 << 20) / 2];
+    let mut got = 0usize;
+    let ok = unsafe { ReadProcessMemory(h.0, at as *const c_void, buf.as_mut_ptr().cast(), buf.len() * 2, &mut got) } != 0;
+    buf.truncate(got / 2);
+    ok.then_some(buf)
+}
+
+/// A 64-bit process's parameters block (PEB.ProcessParameters), opened for reading.
+fn parameters(pid: Pid) -> Option<(Handle, usize)> {
+    let h = open(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
+    let peb = basic(&h)?.PebBaseAddress as usize;
+    let at: usize = read(&h, peb + 0x20)?;
+    Some((h, at))
+}
+
+/// A UNICODE_STRING of that block.
+fn string_at(h: &Handle, at: usize) -> Option<String> {
+    let len: u16 = read(h, at)?;
+    let ptr: usize = read(h, at + 8)?;
+    read_wide(h, ptr, usize::from(len)).map(|w| String::from_utf16_lossy(&w))
+}
+
+pub fn cwd(pid: Pid) -> Option<PathBuf> {
+    let (h, p) = parameters(pid)?;
+    let dir = string_at(&h, p + 0x38)?;
+    // "C:\work\" is "C:\work", but "C:\" stays.
+    let dir = if dir.len() > 3 { dir.trim_end_matches('\\') } else { &dir };
+    (!dir.is_empty()).then(|| PathBuf::from(dir))
+}
+
+pub fn arguments(pid: Pid) -> Option<Vec<String>> {
+    let (h, p) = parameters(pid)?;
+    Some(split_command_line(&string_at(&h, p + 0x70)?))
+}
+
+pub fn environment_variable(pid: Pid, name: &str) -> Option<String> {
+    let (h, p) = parameters(pid)?;
+    let env: usize = read(&h, p + 0x80)?;
+    let size: usize = read(&h, p + 0x3F0)?;
+    let block = read_wide(&h, env, size)?;
+    block.split(|c| *c == 0).take_while(|e| !e.is_empty()).find_map(|e| {
+        let e = String::from_utf16_lossy(e);
+        let (k, v) = e.split_once('=')?;
+        k.eq_ignore_ascii_case(name).then(|| v.to_owned())
+    })
+}
+
+/// A command line in its arguments, as CommandLineToArgvW does it.
+fn split_command_line(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = line.chars().peekable();
+    loop {
+        while chars.next_if(|c| *c == ' ' || *c == '\t').is_some() {}
+        if chars.peek().is_none() {
+            return out;
+        }
+        let (mut arg, mut quoted) = (String::new(), false);
+        while let Some(&c) = chars.peek() {
+            if !quoted && (c == ' ' || c == '\t') {
+                break;
+            }
+            chars.next();
+            match c {
+                '\\' => {
+                    let mut n = 1;
+                    while chars.next_if_eq(&'\\').is_some() {
+                        n += 1;
+                    }
+                    let quote = chars.peek() == Some(&'"');
+                    arg.extend(std::iter::repeat_n('\\', if quote { n / 2 } else { n }));
+                    if quote && n % 2 == 1 {
+                        chars.next();
+                        arg.push('"');
+                    }
+                }
+                '"' => quoted = !quoted,
+                c => arg.push(c),
+            }
+        }
+        out.push(arg);
+    }
+}
+
+/// Windows has no gentle way to end a console process from outside: its console's closing is that (the session's).
+pub(super) fn ask_to_end(_pid: Pid) {}
+
+pub(super) fn hang_up_one(_pid: Pid) {}
+
+pub(super) fn kill(pid: Pid) {
+    if let Some(h) = open(pid, PROCESS_TERMINATE) {
+        unsafe { TerminateProcess(h.0, 1) };
+    }
+}
