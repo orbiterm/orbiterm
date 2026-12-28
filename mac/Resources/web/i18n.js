@@ -64,7 +64,14 @@
 
   function toDate(d) { return d instanceof Date ? d : new Date(d); }
   function fmtDate(d, opts) { return new Intl.DateTimeFormat(localeOf(lang), opts).format(toDate(d)); }
-  function fmtNumber(n, opts) { return new Intl.NumberFormat(localeOf(lang), opts).format(n); }
+  // Kept by language and options: making one is slow, and the top bar's rolling numbers ask on every frame.
+  const numFormats = new Map();
+  function fmtNumber(n, opts) {
+    const key = opts ? lang + JSON.stringify(opts) : lang;
+    let f = numFormats.get(key);
+    if (!f) numFormats.set(key, (f = new Intl.NumberFormat(localeOf(lang), opts)));
+    return f.format(n);
+  }
   function fmtRelative(d) {
     const date = toDate(d), now = new Date();
     const sec = Math.max(0, Math.round((now - date) / 1000));

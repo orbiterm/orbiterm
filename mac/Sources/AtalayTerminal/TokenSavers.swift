@@ -690,14 +690,15 @@ enum TokenSavers {
 
     // MARK: Settings
 
-    /// For Settings: each saver's state, and what rtk saved so far (its `gain`).
-    static func state() -> [String: Any] {
+    /// For Settings: each saver's state, and what rtk saved so far (its `gain`). `brief`: the switches alone, for the
+    /// settings sync, which asks every 5 s: `gain` starts rtk, which reads its whole history.
+    static func state(brief: Bool = false) -> [String: Any] {
         var out: [String: Any] = [:]
         for kind in Kind.allCases {
             let theirs = theirs(kind)
             let on = theirs != nil || installed(kind)
             var s: [String: Any] = ["available": available(kind), "on": on]
-            if kind == .rtk, on {
+            if kind == .rtk, on, !brief {
                 let bin = theirs.flatMap(rtkBinary) ?? (FileManager.default.isExecutableFile(atPath: ourRtk.path) ? ourRtk.path : nil)
                 if let bin, let j = try? JSONSerialization.jsonObject(with: run(["gain", "--format", "json"], bin: bin)) as? [String: Any],
                    let sum = j["summary"] as? [String: Any] {
@@ -717,9 +718,10 @@ final class SaversBridge: NSObject, WKScriptMessageHandlerWithReply {
     func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
         let body = message.body as? [String: Any] ?? [:]
+        let brief = body["brief"] as? Bool == true
         let answer: @Sendable () -> Void = {
             TokenSavers.queue.async {
-                let s = TokenSavers.state()
+                let s = TokenSavers.state(brief: brief)
                 DispatchQueue.main.async { MainActor.assumeIsolated { replyHandler(s, nil) } }
             }
         }

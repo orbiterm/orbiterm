@@ -728,15 +728,16 @@ function createSavers({ settings, ownDir, bundled, claudeDir, codexDir, home = o
     return serial(() => turn(kind, on));
   }
 
-  /** For Settings: each saver's state, and what rtk saved so far (its `gain`). */
-  function state() {
+  /** For Settings: each saver's state, and what rtk saved so far (its `gain`). `brief`: the switches alone, for the
+   *  settings sync, which asks every 5 s: `gain` starts rtk, which reads its whole history. */
+  function state(brief = false) {
     return serial(async () => {
       const out = {};
       for (const kind of KINDS) {
         const own = theirs(kind);
         const on = !!own || installed(kind);
         const s = { available: available(kind), on };
-        if (kind === 'rtk' && on) {
+        if (kind === 'rtk' && on && !brief) {
           const bin = (own && rtkBinary(own)) || (exists(ourRtk) ? ourRtk : null);
           try {
             const sum = bin && JSON.parse(await run(['gain', '--format', 'json'], bin)).summary;

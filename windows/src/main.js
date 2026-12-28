@@ -5948,7 +5948,7 @@ ipcMain.handle('atl:post', async (e, name, body) => {
         return await handleTrash(body);
       // Settings' token savers: their state with what rtk saved, and the switches.
       case 'savers':
-        if (body.type === 'state') return await savers.state();
+        if (body.type === 'state') return await savers.state(body.brief === true);
         if (body.type === 'set' && savers.known(body.which)) {
           await savers.set(body.which, body.on === true);
           return await savers.state();

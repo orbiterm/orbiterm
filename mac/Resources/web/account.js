@@ -894,7 +894,7 @@ window.Account = (() => {
     const [ui, list, sav, font, st, keys, nai, rd] = await Promise.all([
       themeCall({ type: 'ui' }),
       themeCall({ type: 'list' }),
-      saversCall({ type: 'state' }),
+      saversCall({ type: 'state', brief: true }),
       cloud({ type: 'terminalFont' }),
       cloud({ type: 'state' }),
       keysCall({ type: 'list' }),

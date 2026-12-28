@@ -1054,7 +1054,7 @@ function setNum(id, value, fmt) {
   }
   n.fmt = fmt;
   if (n.to === value) {
-    el.textContent = fmt(n.cur);
+    setText(el, fmt(n.cur));
     return;
   }
   n.from = n.cur;
@@ -1074,7 +1074,7 @@ function tickNums(now) {
     if (n.cur === n.to) continue;
     const u = Math.min(1, (now - n.t0) / 800);
     n.cur = u >= 1 ? n.to : n.from + (n.to - n.from) * (1 - Math.pow(1 - u, 3));
-    n.el.textContent = n.fmt(n.cur);
+    setText(n.el, n.fmt(n.cur));
     if (n.cur !== n.to) moving = true;
   }
   if (moving) numFrame = requestAnimationFrame(tickNums);

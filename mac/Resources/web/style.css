@@ -508,8 +508,8 @@ body::after {
 html.paused *, html.paused *::before, html.paused *::after { animation-play-state: paused !important; }
 /* Behind a chat window (or another app) the dashboard is in the corner of your eye: its decorations rest, as the map draws
    less (orbit QUALITY). The signals go on: a session running or waiting, an alarm, a station live. */
-html.behind #marquee, html.behind .panel > header::after,
-html.behind #activity .vs-ab.vs-ab-foot::before { animation-play-state: paused !important; }
+html:is(.behind, .covered) #marquee, html:is(.behind, .covered) .panel > header::after,
+html:is(.behind, .covered) #activity .vs-ab.vs-ab-foot::before { animation-play-state: paused !important; }
 
 /* A panel's right-click menu (app.js panelMenu): clear what it shows, show it again, hide the panel. */
 .pn-ctx { position: fixed; z-index: 80; display: flex; flex-direction: column; min-width: 190px; padding: 5px; border: 1px solid var(--line); border-radius: 7px; background: rgba(var(--surface-rgb), 0.92); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6), 0 0 18px rgba(var(--accent-rgb), 0.2); }
