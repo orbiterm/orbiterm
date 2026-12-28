@@ -330,9 +330,10 @@ impl ClaudeAccounts {
 
     // ---------- the limits files (the status line script writes one per account) ----------
 
-    /// The limits file of the default account (`limits.json` in the app's data folder, as the status line script writes it).
+    /// The limits file of the default account, in the folder the status line's script writes to: the installed app's while its script
+    /// is the one Claude Code runs, else this app's own.
     pub fn limits_file() -> PathBuf {
-        paths::data().join("limits.json")
+        orbiterm_usage::limits::path()
     }
 
     /// First 8 hex digits of the sha256 of the folder's path, as the status line script computes them.
@@ -462,8 +463,9 @@ impl ClaudeAccounts {
             if !shared {
                 run_claude("auth logout", Some(&dir), 25);
                 delete_folder(&dir);
+                // Named after the folder that is gone, so nobody else's. The installed app still reads the one of an account it has too.
+                let _ = std::fs::remove_file(limits);
             }
-            let _ = std::fs::remove_file(limits);
         });
         None
     }

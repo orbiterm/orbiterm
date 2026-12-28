@@ -1,0 +1,22 @@
+[package]
+name = "orbiterm-ui"
+description = "What Orbiterm's screens are made of: colours, controls, sheets, pages, and the news they show"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiterm-base.workspace = true
+orbiterm-engine.workspace = true
+orbiterm-model.workspace = true
+orbiterm-term.workspace = true
+gpui.workspace = true
+gpui-base.workspace = true
+chrono.workspace = true
+image.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+smallvec.workspace = true
+tracing.workspace = true
+ureq.workspace = true

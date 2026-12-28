@@ -209,7 +209,9 @@ pub fn meter(share: f32, color: Hsla) -> Div {
 }
 
 /// A picture from the web in a circle, the first letter of the name until it is there.
-pub fn avatar(url: Option<&str>, name: &str, size: f32) -> Div {
+pub fn avatar(url: Option<&str>, name: &str, size: f32, cx: &mut App) -> Div {
+    // Twice the size on the screen's points, at the app's largest text.
+    let picture = url.and_then(|u| crate::pictures::picture(u, (size * 32.0) as u32, cx));
     let letter = name.chars().next().map(|l| l.to_uppercase().to_string()).unwrap_or_default();
     let first = div()
         .absolute()
@@ -229,7 +231,7 @@ pub fn avatar(url: Option<&str>, name: &str, size: f32) -> Div {
         .overflow_hidden()
         .bg(ca("accent", 0.16))
         .child(first)
-        .when_some(url.filter(|u| u.starts_with("https://")), |d, url| d.child(img(url.to_owned()).absolute().inset_0().size_full().rounded_full()))
+        .when_some(picture, |d, p| d.child(img(p).absolute().inset_0().size_full().rounded_full().object_fit(ObjectFit::Cover)))
 }
 
 /// What stands where a list has nothing: an icon, a title, a sentence.

@@ -259,7 +259,7 @@ impl Hub {
         const HUES: [&str; 10] = ["hue0", "hue1", "hue2", "hue3", "hue4", "hue5", "hue6", "hue7", "hue8", "hue9"];
         let mut colors = self.colors.borrow_mut();
         let next = colors.len();
-        crate::ui::c(HUES[*colors.entry(id.to_owned()).or_insert(next) % HUES.len()])
+        crate::c(HUES[*colors.entry(id.to_owned()).or_insert(next) % HUES.len()])
     }
 
     /// How long a session has had its status.

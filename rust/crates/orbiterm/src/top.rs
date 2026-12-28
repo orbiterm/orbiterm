@@ -274,8 +274,8 @@ impl Render for TopBar {
                     .gap(px(6.0))
                     .child(
                         ui::icon_main("new", icons::PLUS, t("app.newTerminal")).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(|_, window, cx| {
-                            if let Some(w) = pages::workspace(cx) {
-                                w.update(cx, |w, cx| w.new_tab(false, window, cx));
+                            if let Some(f) = pages::frame(cx) {
+                                f.open_terminal(&f.front_dir(cx), None, window, cx);
                             }
                         }),
                     )

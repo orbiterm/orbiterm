@@ -6,17 +6,18 @@ use crate::home::Home;
 use crate::home::layout::Layout;
 use crate::hub::{Hub, HubEvent, Shell};
 use crate::look;
+use crate::pages::{Frame, Handle};
 use crate::top::{self, TopBar};
 use crate::ui::{self, ask, ask::Kind, c, ca, em, fmt, mono};
 use crate::workspace::{PaneInfo, Workspace, WorkspaceEvent};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{proc, t, tp};
+use orbiterm_base::{paths, proc, t, tp};
 use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::launch::{self, AccountPick, Hosting, OpenFacts, OpenPlan};
 use orbiterm_model::trash::Roots;
 use orbiterm_term::session::{self, Launch};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 actions!(app, [ToggleChats, BiggerText, SmallerText, DefaultText]);
@@ -25,14 +26,60 @@ actions!(app, [ToggleChats, BiggerText, SmallerText, DefaultText]);
 struct Main(WeakEntity<MainWindow>);
 impl Global for Main {}
 
-/// Shows a chat: where it runs, or in a new terminal.
-pub fn open_chat(id: &str, window: &mut Window, cx: &mut App) {
-    with_main(window, cx, |w, window, cx| w.open_chat(id, false, window, cx));
-}
-
+/// Something for the main window to do.
 pub fn with_main(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>)) {
     if let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) {
         main.update(cx, |w, cx| f(w, window, cx));
+    }
+}
+
+/// What the screens reach of this window. They ask while something of theirs is being updated, so the answer waits its turn
+/// where it changes the window itself.
+struct Tabs(WeakEntity<Workspace>);
+
+impl Tabs {
+    fn with<R>(&self, cx: &mut App, f: impl FnOnce(&mut Workspace, &mut Context<Workspace>) -> R) -> Option<R> {
+        self.0.update(cx, f).ok()
+    }
+}
+
+impl Frame for Tabs {
+    fn show_page(&self, key: &str, window: &mut Window, cx: &mut App) -> bool {
+        self.with(cx, |w, cx| w.show_page(key, window, cx)).unwrap_or(false)
+    }
+
+    fn open_page(&self, page: Handle, window: &mut Window, cx: &mut App) {
+        self.with(cx, |w, cx| w.open_page(page, window, cx));
+    }
+
+    fn drop_page(&self, key: &str, window: &mut Window, cx: &mut App) {
+        self.with(cx, |w, cx| w.drop_page(key, window, cx));
+    }
+
+    fn front_page(&self, cx: &App) -> Option<SharedString> {
+        self.0.upgrade()?.read(cx).front_page()
+    }
+
+    fn open_chat(&self, id: &str, window: &mut Window, cx: &mut App) {
+        let id = id.to_owned();
+        window.defer(cx, move |window, cx| with_main(window, cx, |w, window, cx| w.open_chat(&id, false, window, cx)));
+    }
+
+    fn open_terminal(&self, cwd: &Path, command: Option<Vec<String>>, window: &mut Window, cx: &mut App) {
+        let cwd = cwd.to_path_buf();
+        window.defer(cx, move |window, cx| {
+            with_main(window, cx, |w, window, cx| {
+                w.workspace.update(cx, |w, cx| w.open(Launch { cwd, command, account_dir: None }, false, window, cx));
+            });
+        });
+    }
+
+    fn front_dir(&self, cx: &App) -> PathBuf {
+        self.0.upgrade().map_or_else(|| paths::home().to_path_buf(), |w| w.read(cx).front_dir(cx))
+    }
+
+    fn open_file(&self, path: &Path, _: &mut Window, cx: &mut App) {
+        cx.open_with_system(path);
     }
 }
 
@@ -59,7 +106,7 @@ impl MainWindow {
         let hub = Hub::global(cx);
         let workspace = cx.new(Workspace::new);
         let chats = cx.new(|cx| ChatsView::new(window, cx));
-        crate::pages::set_workspace(&workspace, cx);
+        crate::pages::set_frame(std::rc::Rc::new(Tabs(workspace.downgrade())), cx);
         cx.set_global(Main(cx.weak_entity()));
         let (top, activity) = (cx.new(|cx| TopBar::new(window, cx)), cx.new(|cx| Activity::new(&workspace, cx)));
         let layout = Layout::global(cx);

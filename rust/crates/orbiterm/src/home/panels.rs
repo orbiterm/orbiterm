@@ -127,7 +127,7 @@ impl Home {
     }
 
     fn open_row(&self, id: String) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-        move |_, window, cx| crate::window::open_chat(&id, window, cx)
+        move |_, window, cx| crate::pages::open_chat(&id, window, cx)
     }
 
     fn research(&self, s: &StateView, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
@@ -731,7 +731,7 @@ fn log_line(hub: &crate::hub::Hub, i: usize, e: &Event) -> AnyElement {
         .cursor_pointer()
         .when(e.k == "prompt", |d| d.bg(ca("accent", 0.09)))
         .hover(|s| s.bg(ca("accent", 0.07)))
-        .on_click(move |_, window, cx| crate::window::open_chat(&session, window, cx))
+        .on_click(move |_, window, cx| crate::pages::open_chat(&session, window, cx))
         .child(div().flex_none().w(em(5.2)).text_color(c("dim2")).child(fmt::time(e.t)))
         .child(who(hub, &e.s, e.a.is_some()).flex_none().w(em(7.2)))
         .child(one_line(cat).flex_none().w(em(4.6)).font_weight(FontWeight::BOLD).text_color(color))

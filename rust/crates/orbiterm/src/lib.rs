@@ -3,16 +3,15 @@
 pub mod activity;
 pub mod chats;
 pub mod home;
-pub mod hub;
 pub mod keys;
 pub mod look;
-pub mod pages;
 pub mod top;
-pub mod ui;
 pub mod window;
 pub mod workspace;
 
 use gpui::*;
+pub(crate) use orbiterm_ui as ui;
+pub(crate) use orbiterm_ui::{hub, pages};
 
 /// What every start of the app does before its first window: fonts, keys, menus, the engine. `read_only`: the engine only
 /// looks, it installs nothing in the AIs' settings.
@@ -24,8 +23,7 @@ pub fn init(read_only: bool, cx: &mut App) {
     }
     look::apply();
     hub::Hub::init(read_only, cx);
-    ui::ask::init(cx);
-    ui::layer::init(cx);
+    ui::init(cx);
     keys::init(cx);
 }
 

@@ -9,7 +9,6 @@
 use crate::client::Client;
 use orbiterm_base::{now_ms, paths, prefs, proc};
 use serde_json::Value;
-use std::path::PathBuf;
 
 /// Set once the old app's settings of this crate were looked at.
 const SETTINGS_DONE: &str = "cloudTookOver";
@@ -78,7 +77,7 @@ fn old_settings() -> Vec<(String, Value)> {
 #[cfg(not(target_os = "macos"))]
 fn old_settings() -> Vec<(String, Value)> {
     const KEYS: [&str; 8] = ["hackerName", "hackerTag", "pendingHackerName", "xp", "updateRightAway", "shareTokens", "shareTokensFrom", "fallbackDeviceID"];
-    let file: Option<PathBuf> = paths::legacy_data().map(|d| d.join("cloud.json"));
+    let file = paths::legacy_data().map(|d| d.join("cloud.json"));
     let all = file.and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<Value>(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&b)).ok());
     let Some(Value::Object(mut all)) = all else { return Vec::new() };
     KEYS.iter()

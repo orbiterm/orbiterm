@@ -3,11 +3,13 @@
 
 pub mod actions;
 pub mod api;
+mod clock;
 pub mod editor;
 pub mod files;
 pub mod git;
 pub mod history;
 pub mod hub;
+mod installed;
 pub mod kit;
 pub mod link;
 pub mod people;

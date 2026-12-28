@@ -10,6 +10,7 @@ use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
 use hkdf::Hkdf;
+use orbiterm_base::{now_ms, paths, prefs};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -54,16 +55,44 @@ pub fn run(client: &Client) {
         }
         m.running = true;
     }
-    let vault = keyfile::load(&file).and_then(|d| serde_json::from_slice::<Vault>(&d).ok());
-    let ok = match vault {
-        Some(v) => pass(client, &v, &file),
-        None => false,
-    };
+    let own = keyfile::load(&file);
+    let kept = Kept { name: &file, own: own.is_some() };
+    let vault = own.or_else(|| kept.old()).and_then(|d| serde_json::from_slice::<Vault>(&d).ok());
+    let ok = vault.is_some_and(|v| pass(client, &v, &kept));
     let mut m = memory().lock();
     if ok {
         m.passed_at = Some(Instant::now());
     }
     m.running = false;
+}
+
+/// Where the keys are: this app's own file, or the old app's, which is only read, so what became of it is kept here.
+struct Kept<'a> {
+    name: &'a str,
+    own: bool,
+}
+
+impl Kept<'_> {
+    fn mark(&self) -> String {
+        format!("oldMessagesOpened.{}", self.name)
+    }
+
+    /// The Swift app's file; the Electron app's is another kind of file.
+    fn old(&self) -> Option<Vec<u8>> {
+        if !cfg!(target_os = "macos") || prefs::get(&self.mark()).is_some() {
+            return None;
+        }
+        keyfile::load_from(&paths::legacy_data()?.join("Keys").join(self.name))
+    }
+
+    /// Nothing is left that these keys open.
+    fn finish(&self) {
+        if !self.own {
+            prefs::set(&self.mark(), now_ms());
+        } else if keyfile::remove(self.name) {
+            tracing::info!("no sealed message is left, so the old message keys were deleted");
+        }
+    }
 }
 
 fn call(c: &Client, method: &str, path: &str, body: Option<&Value>) -> Option<Value> {
@@ -74,7 +103,7 @@ fn b64(v: &Value, k: &str) -> Option<Vec<u8>> {
     v.get(k).and_then(Value::as_str).and_then(unb64)
 }
 
-fn pass(c: &Client, vault: &Vault, file: &str) -> bool {
+fn pass(c: &Client, vault: &Vault, kept: &Kept) -> bool {
     let mut seeds: HashMap<String, Vec<u8>> = vault.seeds.iter().filter_map(|(k, v)| Some((k.clone(), unb64(v)?))).collect();
     let me = call(c, "GET", "v1/e2ee/me", None);
     if let Some(me) = &me {
@@ -82,7 +111,7 @@ fn pass(c: &Client, vault: &Vault, file: &str) -> bool {
     }
     let mut clean = me.as_ref().is_some_and(|m| ours(vault, m));
     if seeds.is_empty() {
-        done(c, clean, file);
+        done(c, clean, kept);
         return true;
     }
     let mut after = 0i64;
@@ -123,7 +152,7 @@ fn pass(c: &Client, vault: &Vault, file: &str) -> bool {
             }
         }
         if page.get("more").and_then(Value::as_bool) != Some(true) {
-            done(c, clean, file);
+            done(c, clean, kept);
             return true;
         }
         if after == was {
@@ -134,14 +163,14 @@ fn pass(c: &Client, vault: &Vault, file: &str) -> bool {
 }
 
 /// After a pass that opened every sealed message it met: once the server has none left, the key file is deleted.
-fn done(c: &Client, clean: bool, file: &str) {
+fn done(c: &Client, clean: bool, kept: &Kept) {
     if !clean {
         return;
     }
     let Some(left) = call(c, "GET", "v1/messages/sealed?after=0", None) else { return };
     let empty = left.get("messages").and_then(Value::as_array).is_some_and(Vec::is_empty);
-    if empty && left.get("more").and_then(Value::as_bool) != Some(true) && keyfile::remove(file) {
-        tracing::info!("no sealed message is left, so the old message keys were deleted");
+    if empty && left.get("more").and_then(Value::as_bool) != Some(true) {
+        kept.finish();
     }
 }
 

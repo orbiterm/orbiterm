@@ -408,6 +408,9 @@ fn bare(dir: &str, args: &[String], opts: &Opts, over: &[Setting]) -> Option<Out
         a.extend(strs(&["-c", "log.showSignature=false"]));
         // Reads don't take the index lock (VS Code's way), and a path is that path, never a pattern.
         env.extend([("GIT_OPTIONAL_LOCKS".into(), "0".into()), ("GIT_LITERAL_PATHSPECS".into(), "1".into())]);
+        // Nobody asked for a look: it opens no password window, whatever askpass program the user has. (Only a partial
+        // clone goes to the network on a read, for what it is missing.)
+        env.extend([("GIT_ASKPASS", ""), ("SSH_ASKPASS_REQUIRE", "never"), ("GCM_INTERACTIVE", "never")].map(|(k, v)| (k.into(), v.into())));
     }
     // `-c` cuts at the first "=": a name with one in it ([filter "a=b"]) has to go through the environment.
     let (plain, odd): (Vec<&Setting>, Vec<&Setting>) = over.iter().filter(|s| s.0 != NO_FETCH).partition(|s| !s.0.contains('='));

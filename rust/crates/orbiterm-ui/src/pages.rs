@@ -3,9 +3,9 @@
 //! A screen is an entity that draws itself and implements `Page`. `pages::show(key, …)` opens it, or brings its tab to the
 //! front when one with that key is open already.
 
-use crate::workspace::Workspace;
 use gpui::prelude::*;
 use gpui::*;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub trait Page: Render + Focusable {
@@ -71,33 +71,59 @@ impl Handle {
     }
 }
 
-/// The main window's tabs, for whoever opens a page.
-struct Tabs(WeakEntity<Workspace>);
-impl Global for Tabs {}
-
-pub(crate) fn set_workspace(workspace: &Entity<Workspace>, cx: &mut App) {
-    cx.set_global(Tabs(workspace.downgrade()));
+/// What a screen can ask of the main window around it.
+pub trait Frame {
+    /// Brings an open page's tab to the front. False: there is none with this key.
+    fn show_page(&self, key: &str, window: &mut Window, cx: &mut App) -> bool;
+    fn open_page(&self, page: Handle, window: &mut Window, cx: &mut App);
+    /// Takes a page's tab away, without a question.
+    fn drop_page(&self, key: &str, window: &mut Window, cx: &mut App);
+    /// The key of the page in front, if a page is.
+    fn front_page(&self, cx: &App) -> Option<SharedString>;
+    /// Shows a chat: where it runs, or in a new terminal.
+    fn open_chat(&self, id: &str, window: &mut Window, cx: &mut App);
+    /// A new terminal in a folder, with a command line in it (`["claude", "--resume", …]`) or only the shell.
+    fn open_terminal(&self, cwd: &Path, command: Option<Vec<String>>, window: &mut Window, cx: &mut App);
+    /// The folder of the terminal in front, else the home folder.
+    fn front_dir(&self, cx: &App) -> PathBuf;
+    /// Opens a file in the app's own editor.
+    fn open_file(&self, path: &Path, window: &mut Window, cx: &mut App);
 }
 
-pub fn workspace(cx: &App) -> Option<Entity<Workspace>> {
-    cx.try_global::<Tabs>()?.0.upgrade()
+struct Main(Rc<dyn Frame>);
+impl Global for Main {}
+
+pub fn set_frame(frame: Rc<dyn Frame>, cx: &mut App) {
+    cx.set_global(Main(frame));
+}
+
+/// The main window. None only before its first one is made.
+pub fn frame(cx: &App) -> Option<Rc<dyn Frame>> {
+    Some(cx.try_global::<Main>()?.0.clone())
 }
 
 /// Opens a page in a tab, made by `make` unless one with this key is open.
 pub fn show<P: Page>(key: impl Into<SharedString>, window: &mut Window, cx: &mut App, make: impl FnOnce(&mut Window, &mut App) -> Entity<P>) {
-    let Some(tabs) = workspace(cx) else { return };
+    let Some(frame) = frame(cx) else { return };
     let key = key.into();
-    if tabs.update(cx, |w, cx| w.show_page(&key, window, cx)) {
+    if frame.show_page(&key, window, cx) {
         return;
     }
     let page = make(window, cx);
     let handle = Handle::new(key, page, cx);
-    tabs.update(cx, |w, cx| w.open_page(handle, window, cx));
+    frame.open_page(handle, window, cx);
 }
 
 /// Closes a page's tab without asking.
 pub fn close(key: &str, window: &mut Window, cx: &mut App) {
-    if let Some(tabs) = workspace(cx) {
-        tabs.update(cx, |w, cx| w.drop_page(key, window, cx));
+    if let Some(frame) = frame(cx) {
+        frame.drop_page(key, window, cx);
+    }
+}
+
+/// Shows a chat: where it runs, or in a new terminal.
+pub fn open_chat(id: &str, window: &mut Window, cx: &mut App) {
+    if let Some(frame) = frame(cx) {
+        frame.open_chat(id, window, cx);
     }
 }

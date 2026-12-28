@@ -56,9 +56,10 @@ impl Clock {
         self.inner.watch.wake();
     }
 
-    /// The same, but a timer that waits already under the key stays as it is.
-    pub fn set_once(&self, key: Key, wait: Duration, f: impl FnOnce() + Send + 'static) {
-        if !self.waits(key) {
+    /// The same, but a timer under the key that is due sooner stays as it is.
+    pub fn set_sooner(&self, key: Key, wait: Duration, f: impl FnOnce() + Send + 'static) {
+        let due = Instant::now() + wait;
+        if self.inner.timers.lock().get(&key).is_none_or(|t| t.0 > due) {
             self.set(key, wait, f);
         }
     }

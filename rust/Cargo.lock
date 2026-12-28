@@ -4106,6 +4106,7 @@ dependencies = [
  "orbiterm-engine",
  "orbiterm-model",
  "orbiterm-term",
+ "orbiterm-ui",
  "parking_lot",
  "serde",
  "serde_json",
@@ -4229,6 +4230,7 @@ dependencies = [
  "libc",
  "orbiterm-base",
  "orbiterm-engine",
+ "orbiterm-usage",
  "parking_lot",
  "rusqlite",
  "serde",
@@ -4287,6 +4289,26 @@ dependencies = [
  "ttf-parser",
  "unicode-bidi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "orbiterm-ui"
+version = "0.40.0"
+dependencies = [
+ "chrono",
+ "gpui-base",
+ "gpui-pre",
+ "image",
+ "orbiterm-base",
+ "orbiterm-engine",
+ "orbiterm-model",
+ "orbiterm-term",
+ "parking_lot",
+ "serde_json",
+ "sha2",
+ "smallvec",
+ "tracing",
+ "ureq",
 ]
 
 [[package]]

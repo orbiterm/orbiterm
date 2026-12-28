@@ -41,7 +41,7 @@ impl Activity {
 
 impl Render for Activity {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let front = pages::workspace(cx).and_then(|w| w.read(cx).front_page());
+        let front = pages::frame(cx).and_then(|f| f.front_page(cx));
         let place = |p: Place| {
             let on = front.as_deref().is_some_and(|f| f == p.key || f.strip_prefix(p.key).is_some_and(|r| r.starts_with(':')));
             let badge = (p.badge)(cx);

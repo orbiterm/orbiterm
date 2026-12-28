@@ -183,6 +183,21 @@ impl EnvLink {
     pub fn new(root: &str, files: FileStates) -> Self {
         EnvLink { root: root.to_owned(), files, missing: None, ignored: None, inodes: None }
     }
+
+    /// The folder was told to stop syncing this file.
+    pub fn ignores(&self, path: &str) -> bool {
+        self.ignored.iter().flatten().any(|p| p == path)
+    }
+
+    /// Whether the folder syncs this file, from now on.
+    pub fn set_ignored(&mut self, path: &str, on: bool) {
+        let mut list = self.ignored.take().unwrap_or_default();
+        list.retain(|p| p != path);
+        if on {
+            list.push(path.to_owned());
+        }
+        self.ignored = (!list.is_empty()).then_some(list);
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

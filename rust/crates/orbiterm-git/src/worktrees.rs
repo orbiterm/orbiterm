@@ -558,8 +558,9 @@ pub fn copy_list(top: &str) -> (Vec<String>, bool) {
         input.extend_from_slice(f.as_bytes());
         input.push(0);
     }
-    // Exit 1 is "none of them is ignored".
-    let Some(kept) = git(top, &["check-ignore", "--stdin", "-z"], &Opts::read(20).input(input)).filter(|r| r.ok()) else { return (vec![], include_file) };
+    // Exit 1 is "none of them is ignored". (The only command that refuses to take paths literally; it does so anyway.)
+    let literal = vec![("GIT_LITERAL_PATHSPECS".into(), "0".into())];
+    let Some(kept) = git(top, &["check-ignore", "--stdin", "-z"], &Opts::read(20).input(input).env(literal)).filter(|r| r.ok()) else { return (vec![], include_file) };
     let ignored: HashSet<String> = kept.out_str().split('\0').filter(|s| !s.is_empty()).map(String::from).collect();
     // Only plain files and directories (a link isn't copied, so it isn't offered).
     let dirs: Vec<&String> = found.iter().filter(|f| f.ends_with('/') && ignored.contains(*f)).collect();

@@ -26,6 +26,7 @@ orbiterm-git = { path = "crates/orbiterm-git" }
 orbiterm-model = { path = "crates/orbiterm-model" }
 orbiterm-notes = { path = "crates/orbiterm-notes" }
 orbiterm-term = { path = "crates/orbiterm-term" }
+orbiterm-ui = { path = "crates/orbiterm-ui" }
 orbiterm-usage = { path = "crates/orbiterm-usage" }
 # Shared
 anyhow = "1"

@@ -5,13 +5,23 @@ pub mod ask;
 pub mod chart;
 pub mod controls;
 pub mod fmt;
+pub mod hub;
 pub mod icons;
 pub mod layer;
 pub mod menu;
+pub mod pages;
+pub mod pictures;
 
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::themes;
+
+/// What the kit needs before the first window.
+pub fn init(cx: &mut App) {
+    ask::init(cx);
+    layer::init(cx);
+    cx.background_executor().spawn(async { pictures::clean() }).detach();
+}
 
 /// A theme colour by its token ("accent", "txt2", "panel").
 pub fn c(token: &str) -> Hsla {

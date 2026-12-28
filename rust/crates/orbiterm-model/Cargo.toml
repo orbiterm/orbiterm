@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 orbiterm-base.workspace = true
 orbiterm-engine.workspace = true
+orbiterm-usage.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 libc.workspace = true

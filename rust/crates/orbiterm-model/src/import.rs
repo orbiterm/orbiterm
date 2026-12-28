@@ -38,8 +38,27 @@ const CHAT_LIST: [(&str, &str); 9] = [
 /// The old app's own bookkeeping: its updates, and the panes and tabs of its own sessions.
 const ITS_OWN: [&str; 6] = ["lastRunBuild", "whatsNewUnread", "standalonePanes", "parkedPanes", "tabNames", "aiColors"];
 
-/// Settings never copied: system noise, window frames, the old app's bookkeeping and anything that looks like a secret.
-/// (`shareTokens` is the "share my token counts" switch, not a secret: left behind, sharing would be on again.)
+/// Names a secret would have, whole and in small letters. The old app keeps none in its settings (the device token is a file of its own,
+/// `orbiterm_cloud::takeover` brings it over): these are left out should one ever be there. Whole names only: `shareTokens` is the
+/// "share my token counts" switch, and left behind, sharing would be on again.
+const SECRETS: [&str; 14] = [
+    "token",
+    "devicetoken",
+    "authtoken",
+    "accesstoken",
+    "refreshtoken",
+    "sessiontoken",
+    "admintoken",
+    "idtoken",
+    "apikey",
+    "clientkey",
+    "secret",
+    "password",
+    "anthropic_api_key",
+    "anthropic_auth_token",
+];
+
+/// Settings never copied: system noise, window frames, the old app's bookkeeping and secrets.
 fn skip(key: &str) -> bool {
     let k = key.to_lowercase();
     k == DONE_KEY.to_lowercase()
@@ -49,15 +68,7 @@ fn skip(key: &str) -> bool {
         || key.starts_with("restoreStartedAt")
         || k.starts_with("com.apple.")
         || ITS_OWN.contains(&key)
-        || k.ends_with("token")
-        || ["accesstoken", "authtoken", "refreshtoken", "sessiontoken"].iter().any(|t| k.contains(t))
-        || k.contains("secret")
-        || k.contains("password")
-        || k.contains("credential")
-        || k.contains("apikey")
-        || k.contains("api_key")
-        || k.contains("accesskey")
-        || k.contains("privatekey")
+        || SECRETS.contains(&k.as_str())
 }
 
 /// The old app's settings as JSON, read-only. Dates and data (which no setting of ours is) are left out.
@@ -142,7 +153,7 @@ pub struct Report {
     pub copied: Vec<String>,
     /// Settings this app already had, left as they were.
     pub kept: Vec<String>,
-    /// Settings not copied on purpose (system noise, anything secret-looking).
+    /// Settings not copied on purpose (system noise, bookkeeping, secrets).
     pub skipped: Vec<String>,
     /// The old app's files brought over.
     pub files: Vec<String>,

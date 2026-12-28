@@ -18,6 +18,7 @@ orbiterm-base.workspace = true
 orbiterm-engine.workspace = true
 orbiterm-model.workspace = true
 orbiterm-term.workspace = true
+orbiterm-ui.workspace = true
 gpui.workspace = true
 gpui-base.workspace = true
 gpui_platform.workspace = true
