@@ -1,6 +1,7 @@
 //! What the console is drawn with: its fixed colours (the admin plate's: terminal black, cream, orange, like the plate and
 //! DANGER, not themed), its icons, the plate and the choice of a few.
 
+use crate::common::read_font;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_ui::{em, mono};
@@ -51,11 +52,6 @@ pub fn rem(n: f32) -> Rems {
 /// CSS pixels of text to the kit's em.
 pub fn fs(px_: f32) -> Rems {
     em(px_ / 12.5)
-}
-
-/// The system's sans, which the console uses where the app's mono would show otherwise.
-pub fn sans() -> SharedString {
-    if cfg!(windows) { "Segoe UI".into() } else { ".SystemUIFont".into() }
 }
 
 macro_rules! ic {
@@ -173,18 +169,34 @@ pub fn plate(h_rem: f32, fs_px: f32) -> Div {
         .child(div().flex().items_center().justify_center().w(rem(h_rem * 0.68)).bg(orange()).text_color(ink()).font_family(mono()).font_weight(FontWeight::BOLD).text_size(fs(fs_px)).child("#"))
 }
 
-/// A choice of a few in the console's colours: the picked one on an orange thumb, red when it is the heavy one.
+/// A choice of a few in the console's colours: the picked one on an orange thumb, red when it is the heavy one. ← → go on to
+/// the next one while it has the focus, which a click gives it.
 pub fn choice<T: Clone + PartialEq + 'static>(
     id: &'static str,
     label: SharedString,
     now: &T,
     all: Vec<(T, SharedString)>,
     heavy: bool,
+    focus: &FocusHandle,
     pick: impl Fn(&T, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let pick = Rc::new(pick);
+    let at = all.iter().position(|(v, _)| v == now).unwrap_or(0);
+    let (next, before) = (all[(at + 1) % all.len()].0.clone(), all[(at + all.len() - 1) % all.len()].0.clone());
+    let (step, focused) = (pick.clone(), focus.clone());
     div()
         .id(id)
+        .track_focus(focus)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&focused, cx))
+        .on_key_down(move |ev, window, cx| {
+            let to = match ev.keystroke.key.as_str() {
+                "right" => &next,
+                "left" => &before,
+                _ => return,
+            };
+            cx.stop_propagation();
+            step(to, window, cx);
+        })
         .flex()
         .flex_none()
         .p(px(2.0))
@@ -208,7 +220,7 @@ pub fn choice<T: Clone + PartialEq + 'static>(
                 .rounded(rem(0.4))
                 .cursor_pointer()
                 .whitespace_nowrap()
-                .font_family(sans())
+                .font_family(read_font())
                 .text_size(fs(13.0))
                 .aria_label(text.clone())
                 .map(|d| {
@@ -221,10 +233,4 @@ pub fn choice<T: Clone + PartialEq + 'static>(
                 .child(text)
                 .on_click(move |_, window, cx| pick(&v, window, cx))
         }))
-}
-
-/// A text with one stretch in other colours: "{by} gave a rocket ban" with the name bold and cream.
-pub fn marked(text: String, base: Hsla, marks: Vec<(std::ops::Range<usize>, HighlightStyle)>) -> StyledText {
-    let _ = base;
-    StyledText::new(text).with_highlights(marks)
 }

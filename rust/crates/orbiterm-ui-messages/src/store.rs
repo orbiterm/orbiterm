@@ -1,20 +1,24 @@
 //! What the friends and messages screens know: the friends, the requests, every conversation, the drafts, and how the live
 //! line changes them. One of it for the whole app; the screens read it and listen to its events.
 
-use crate::data::{self, Friend, Me, Request, count, flag, millis, text};
+use crate::data::{self, Friend, Me, Request, Who, WhoXp, flag, millis, text};
+use crate::sfx;
 use gpui::*;
 use orbiterm_base::{prefs, t, tp};
 use orbiterm_cloud::client::ApiError;
 use orbiterm_cloud::messages::{self, Chat, Message, Quote};
 use orbiterm_cloud::social::{self, Friends};
-use orbiterm_ui::layer;
+use orbiterm_cloud::{account, orbs};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
+use orbiterm_ui::{layer, sound};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
+use std::time::{Duration, Instant};
 
-/// A notice stays this long (PEEK_MS), a thin strip this long (STRIP_MS).
-pub const PEEK_SECS: u64 = 12;
-pub const STRIP_SECS: u64 = 6;
+/// A friend back after less than this offline isn't news: a dropped connection, a short sleep, the app restarting (BACK_MS).
+const BACK_MS: i64 = 10 * 60_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sent {
@@ -36,12 +40,24 @@ pub struct Msg {
     pub state: Sent,
 }
 
+impl Msg {
+    /// Whether a click sends it again.
+    pub fn can_retry(&self) -> bool {
+        matches!(&self.state, Sent::Failed(code) if code != "not_friends" && code != "too_long")
+    }
+
+    pub fn can_reply(&self) -> bool {
+        self.state == Sent::Sent && !self.sealed
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Entry {
     Msg(Msg),
     /// A rocket, kept in the history.
     Attack { id: String, mine: bool, at: i64 },
-    Nudge { id: String, mine: bool, at: i64 },
+    /// `key` is its row's: the one just sent keeps it when the API gives its id (None: not yet).
+    Nudge { id: Option<String>, key: String, mine: bool, at: i64 },
 }
 
 impl Entry {
@@ -63,17 +79,24 @@ impl Entry {
         match self {
             Entry::Msg(m) => m.uuid.clone(),
             Entry::Attack { id, .. } => format!("atk:{id}"),
-            Entry::Nudge { id, .. } => format!("ndg:{id}"),
+            Entry::Nudge { key, .. } => format!("ndg:{key}"),
+        }
+    }
+
+    pub fn msg(&self) -> Option<&Msg> {
+        match self {
+            Entry::Msg(m) => Some(m),
+            _ => None,
         }
     }
 
     fn is_msg(&self) -> bool {
-        matches!(self, Entry::Msg(_))
+        self.msg().is_some()
     }
 }
 
 /// How a line sits with the one before it (messages.js: a block starts on a new speaker, a gap, a new day).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Hash)]
 pub struct Meta {
     pub day: bool,
     pub gap: bool,
@@ -88,13 +111,18 @@ pub struct Conv {
     pub more: bool,
     pub loaded: bool,
     pub loading: bool,
+    /// An older page is on its way.
     pub older: bool,
     pub failed: bool,
     /// Where the unread lines start: the key of the first one.
     pub new_from: Option<String>,
+    /// How many were unread when it was opened, until its lines are here to mark them.
+    unread: i64,
+    /// What each line looks like, to tell which ones changed.
+    looks: Vec<u64>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Draft {
     pub text: String,
     pub code: bool,
@@ -102,43 +130,56 @@ pub struct Draft {
 }
 
 /// How a conversation changed, for the list that draws it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Change {
-    /// Everything: opened, reloaded.
+    /// Opened or loaded: the newest line in view.
     Reset,
-    /// Lines at the end.
-    Tail,
-    /// This many older lines at the start.
-    Head(usize),
-    /// A line changed where it is.
-    Edit,
+    /// The lines `at` are `now` lines now. `fresh`: the one that just came, which slides in.
+    Lines { at: Range<usize>, now: usize, fresh: Option<String> },
+    /// Older lines came in above (this many), or none did.
+    Older(usize),
 }
 
 #[derive(Clone, Debug)]
 pub enum NoticeKind {
-    Message { friend: String, body: String, sealed: bool },
-    Request { id: String, who: data::Person },
-    Friend { friend: String },
-    Nudge { friend: String, said: Option<(String, i64)> },
+    Message { friend: String, who: Who, body: String },
+    Request(Request),
+    Friend { friend: String, who: Who },
     Online { friend: String },
 }
 
 #[derive(Clone, Debug)]
 pub struct Notice {
-    pub n: u64,
     pub kind: NoticeKind,
+    /// When it happened (a message's own time), in milliseconds.
+    pub at: i64,
+}
+
+/// Where a request was answered, or a friend renamed: each place has its own words for how it went.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    Friends,
+    Banner,
+    Notice,
+    Chat,
 }
 
 pub enum MessagesEvent {
-    /// The friends, the requests or the unread counts.
+    /// The friends, the requests, the tabs or the unread counts.
     Friends,
     Conv(String, Change),
-    Notice(Notice),
-    /// A nudge came in: the window of that chat shakes.
+    Notice(Box<Notice>),
+    /// A request was answered or taken back: its notice goes.
+    RequestGone(String),
+    /// A request was answered here, or that failed.
+    Answered { request: String, ok: bool },
+    /// A friend nudged you with their chat open: the chat window shakes, or their tab does.
     Shake(String),
-    /// Somebody asked for this chat to be shown (a notice's "open").
+    /// Yours went out.
+    Nudged(String),
+    /// A chat was opened, this friend's: the chat window comes to the front (`chat_window` does it once it has started).
     Open(String),
-    /// Somebody asked for this person's profile.
+    /// Somebody asked for this person's page ("me": yours). The app shows it.
     Profile(String),
 }
 
@@ -151,19 +192,39 @@ pub struct Messages {
     pub loaded: bool,
     pub loading: bool,
     pub offline: bool,
-    pub blocked: Vec<String>,
     pub convs: HashMap<String, Conv>,
     pub drafts: HashMap<String, Draft>,
-    /// The chats open as tabs, in order, and the one in front.
+    /// The chats open as tabs, in order, and the one in front. None open: the chat window is closed.
     pub tabs: Vec<String>,
     pub front: Option<String>,
-    /// Whether the chat window is the one the person looks at (a chat open in a hidden window isn't read).
-    pub window_active: bool,
+    /// Tabs whose friend nudged while another one was in front.
+    pub nudged: HashSet<String>,
+    /// Requests that came while the app was open, until the friends page showed them.
+    pub fresh: HashSet<String>,
+    /// Requests whose answer is on its way.
+    pub answering: HashSet<String>,
+    /// Friends made just now, for the tint their card comes in with.
+    pub joined: HashMap<String, Instant>,
+    /// Something of the app holds the whole screen (a level-up, a ship attack): no nudge sounds or shakes then.
+    pub held: bool,
+    /// Your picture and what the server says of your level, for your own lines.
+    avatar: Option<String>,
+    /// What an open chat called its friend, for when they aren't one any more.
+    names: HashMap<String, String>,
+    offline_at: HashMap<String, i64>,
+    /// The chat window is really on the screen.
+    seen: bool,
     /// The API's clock minus this computer's, in milliseconds.
     skew: i64,
-    notice_n: u64,
     /// Nudges on their way, one at a time.
     nudging: bool,
+    /// The open chats the API was told of.
+    told: Option<Vec<String>>,
+    telling: bool,
+    tell: Option<Task<()>>,
+    /// What came before the friends did.
+    late: Vec<Value>,
+    hello: bool,
     online: Option<Subscription>,
 }
 
@@ -188,15 +249,26 @@ impl Messages {
                 loaded: false,
                 loading: false,
                 offline: false,
-                blocked: Vec::new(),
                 convs: HashMap::new(),
                 drafts: HashMap::new(),
                 tabs: Vec::new(),
                 front: None,
-                window_active: true,
+                nudged: HashSet::new(),
+                fresh: HashSet::new(),
+                answering: HashSet::new(),
+                joined: HashMap::new(),
+                held: false,
+                avatar: None,
+                names: HashMap::new(),
+                offline_at: HashMap::new(),
+                seen: false,
                 skew: 0,
-                notice_n: 0,
                 nudging: false,
+                told: None,
+                telling: false,
+                tell: None,
+                late: Vec::new(),
+                hello: false,
                 online: None,
             };
             if let Some(o) = Online::global(cx) {
@@ -205,6 +277,7 @@ impl Messages {
                     OnlineEvent::State => this.state_changed(cx),
                     _ => {}
                 }));
+                store.state_changed(cx);
             }
             store
         });
@@ -218,23 +291,50 @@ impl Messages {
 
     fn state_changed(&mut self, cx: &mut Context<Self>) {
         let Some(o) = Online::global(cx) else { return };
-        let signed = o.read(cx).state.registered == Some(true);
-        if signed && !self.loaded && !self.loading {
-            self.load(cx);
+        match o.read(cx).state.registered {
+            Some(true) if !self.loaded && !self.loading && !self.offline => self.load(cx),
+            Some(false) if self.loaded => {
+                self.forget();
+                self.friends.clear();
+                self.apply(Value::Null);
+                self.loaded = false;
+                self.changed(cx);
+            }
+            _ => {}
         }
-        if !signed && self.loaded {
-            self.friends.clear();
-            self.convs.clear();
-            self.apply(Value::Null);
-            self.loaded = false;
-            cx.emit(MessagesEvent::Friends);
-            cx.notify();
+    }
+
+    /// Signed out, or into another account: nothing kept belongs to who is here now.
+    fn forget(&mut self) {
+        self.convs.clear();
+        self.drafts.clear();
+        self.tabs.clear();
+        self.front = None;
+        self.nudged.clear();
+        self.names.clear();
+        self.fresh.clear();
+        self.avatar = None;
+    }
+
+    fn changed(&self, cx: &mut Context<Self>) {
+        cx.emit(MessagesEvent::Friends);
+        cx.notify();
+    }
+
+    /// The app this one replaces runs beside it: what others do sounds and shows there.
+    fn beside(cx: &App) -> bool {
+        Online::global(cx).is_some_and(|o| o.read(cx).state.beside)
+    }
+
+    fn heard(name: &'static str, cx: &App) {
+        if !Self::beside(cx) {
+            sfx(name);
         }
     }
 
     // ----- the snapshot -----
 
-    /// Fills the store from a snapshot, as the API answers `GET v1/social`.
+    /// Fills the store from a snapshot, as the API answers `GET v1/social`. Null: from what the live line changed in it.
     pub fn apply(&mut self, snap: Value) {
         if let Some(now) = snap.get("now").and_then(Value::as_f64) {
             self.skew = now as i64 - data::now();
@@ -242,11 +342,23 @@ impl Messages {
         if !snap.is_null() {
             self.friends.set(snap);
         }
-        let s = self.friends.get().cloned().unwrap_or(Value::Null);
+        let s = self.friends.get().unwrap_or(&Value::Null);
         self.me = Me::from(&s["me"]);
         self.list = s["friends"].as_array().into_iter().flatten().map(Friend::from).collect();
         self.incoming = s["incoming"].as_array().into_iter().flatten().map(|r| Request::from(r, "from")).collect();
         self.outgoing = s["outgoing"].as_array().into_iter().flatten().map(|r| Request::from(r, "to")).collect();
+        for id in &self.tabs {
+            if let Some(f) = self.list.iter().find(|f| f.id == *id) {
+                self.names.insert(id.clone(), f.short());
+            }
+        }
+        sound::set_quiet(self.dnd());
+    }
+
+    /// The snapshot as the API gave it, with what the live line changed since. Null before the first and when signed out.
+    /// `MessagesEvent::Friends` comes after each change of it.
+    pub fn raw(&self) -> &Value {
+        self.friends.get().unwrap_or(&Value::Null)
     }
 
     /// Loads the snapshot again from the server.
@@ -255,58 +367,166 @@ impl Messages {
             return;
         }
         self.loading = true;
-        cx.notify();
         let task = online::ask(cx, social::snapshot);
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |m, cx| {
                 m.loading = false;
                 match r {
-                    Ok(v) => {
-                        m.loaded = true;
-                        m.offline = false;
-                        m.apply(v);
-                        m.after_snapshot(cx);
-                    }
+                    Ok(v) => m.snapshot(v, cx),
                     Err(e) => {
-                        m.offline = e.is_offline() || m.list.is_empty();
+                        m.offline = true;
                         tracing::debug!("friends: {}", e.code);
                     }
                 }
-                cx.emit(MessagesEvent::Friends);
-                cx.notify();
+                for ev in std::mem::take(&mut m.late) {
+                    m.happened(&ev, false, true, cx);
+                }
+                m.changed(cx);
             });
+        })
+        .detach();
+        self.changed(cx);
+    }
+
+    /// A snapshot came.
+    pub fn snapshot(&mut self, snap: Value, cx: &mut Context<Self>) {
+        let was = std::mem::take(&mut self.me.id);
+        let now = text(&snap["me"], "id");
+        if !was.is_empty() && was != now {
+            self.forget();
+        }
+        self.loaded = true;
+        self.offline = false;
+        self.apply(snap);
+        // A chat asked for before the friends were here, of somebody who isn't one.
+        let list = &self.list;
+        let kept = &self.convs;
+        self.tabs.retain(|t| list.iter().any(|f| f.id == *t) || kept.get(t).is_some_and(|c| c.loaded || !c.entries.is_empty()));
+        if self.front.as_ref().is_some_and(|f| !self.tabs.contains(f)) {
+            self.front = self.tabs.first().cloned();
+        }
+        if std::mem::take(&mut self.hello) {
+            self.retry_offline(cx);
+            // Anything missed is in a fresh copy of each conversation: the one in front now, the others when they are opened.
+            self.convs.values_mut().for_each(|c| c.loaded = false);
+            self.announce(true, cx);
+        }
+        if let Some(id) = self.front.clone().filter(|id| self.friend(id).is_some()) {
+            self.load_chat(&id, cx);
+        }
+    }
+
+    /// Your picture, for your own lines (asked for when a chat window opens).
+    pub fn load_me(&self, cx: &mut Context<Self>) {
+        let task = online::ask(cx, account::get);
+        cx.spawn(async move |this, cx| {
+            if let Ok(a) = task.await {
+                let _ = this.update(cx, |m, cx| {
+                    if m.avatar != a.avatar {
+                        m.avatar = a.avatar;
+                        m.changed(cx);
+                    }
+                });
+            }
         })
         .detach();
     }
 
-    fn after_snapshot(&mut self, cx: &mut Context<Self>) {
-        // Chats of people who are not friends any more stay (their tab says so); the rest keep what they have.
-        let ids: Vec<String> = self.tabs.clone();
-        for id in ids {
-            let has = self.convs.get(&id).is_some_and(|c| c.loaded);
-            if !has {
-                self.load_chat(&id, cx);
-            }
+    // ----- which chats are open -----
+
+    /// The chat window came on the screen, or went (covered, minimized, the app hidden).
+    pub fn set_seen(&mut self, seen: bool, cx: &mut Context<Self>) {
+        if self.seen != seen {
+            self.seen = seen;
+            self.announce(false, cx);
         }
-        self.announce_open(cx);
     }
 
-    /// Tells the server which chats are open, so a nudge works only for those.
-    pub fn announce_open(&self, cx: &App) {
-        let ids = self.tabs.clone();
-        online::ask(cx, move |c| social::open_chats(c, &ids)).detach();
+    /// Tells the API which chats are open on the screen, so a friend's nudge only works while you are in their chat: a little
+    /// after the last change, only when it changed, and again on every connect (the API forgets it with the connection).
+    fn announce(&mut self, force: bool, cx: &mut Context<Self>) {
+        if force {
+            self.told = None;
+        }
+        // The one on its way looks again when it is done.
+        if self.telling {
+            return;
+        }
+        self.tell = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            loop {
+                let ask = this.update(cx, |m, cx| {
+                    let mut ids = if m.seen { m.tabs.clone() } else { Vec::new() };
+                    ids.sort();
+                    ids.truncate(32);
+                    if m.told.as_ref() == Some(&ids) {
+                        return None;
+                    }
+                    m.told = Some(ids.clone());
+                    m.telling = true;
+                    Some(online::ask(cx, move |c| social::open_chats(c, &ids)))
+                });
+                let Ok(Some(ask)) = ask else { return };
+                let ok = ask.await.is_ok();
+                let again = this.update(cx, |m, _| {
+                    m.telling = false;
+                    // Sent again with the next change.
+                    if !ok {
+                        m.told = None;
+                    }
+                    ok
+                });
+                if !matches!(again, Ok(true)) {
+                    return;
+                }
+            }
+        }));
     }
 
     pub fn friend(&self, id: &str) -> Option<&Friend> {
         self.list.iter().find(|f| f.id == id)
     }
 
-    /// Who a line is by: the name you call them, or yours.
-    pub fn name_of(&self, id: &str) -> String {
-        self.friend(id).map(Friend::short).unwrap_or_else(|| t("messages.chat.them"))
+    /// Who a line, a tab or a card is about: a friend, you ("me"), or someone who isn't a friend any more.
+    pub fn who(&self, id: &str, cx: &App) -> Who {
+        if id == "me" {
+            let xp = Online::global(cx).and_then(|o| o.read(cx).state.xp.clone());
+            return Who {
+                id: "me".into(),
+                me: true,
+                short: self.me.name.clone(),
+                handle: format!("{}{}", self.me.name, data::tag4(self.me.tag)),
+                tag: self.me.tag,
+                presence: self.me.status.clone(),
+                avatar: self.avatar.clone(),
+                admin: self.me.admin,
+                xp: xp.map(|x| WhoXp { level: x.level, today: x.today, total: Some(x.total), ..Default::default() }),
+                ..Default::default()
+            };
+        }
+        match self.friend(id) {
+            Some(f) => Who::from(f),
+            None => Who { id: id.into(), gone: true, short: self.name_of(id), presence: "offline".into(), ..Default::default() },
+        }
     }
 
+    /// What you call them: the nickname, else their name without its tag.
+    pub fn name_of(&self, id: &str) -> String {
+        self.friend(id).map(Friend::short).or_else(|| self.names.get(id).cloned()).unwrap_or_else(|| t("messages.chat.them"))
+    }
+
+    /// Whose chats are open, as tabs of the chat window: what they do is seen there, and shows no card (messages.js
+    /// `showing`). `MessagesEvent::Friends` comes when it changes.
+    pub fn showing(&self) -> Vec<String> {
+        self.tabs.clone()
+    }
+
+    fn unread_of(&self, id: &str) -> i64 {
+        self.friend(id).map_or(0, Friend::unread_all)
+    }
+
+    /// Unread messages, unseen rockets and unread nudges of all friends (the Friends badge; requests are `incoming`).
     pub fn unread(&self) -> i64 {
         self.friends.unread()
     }
@@ -322,107 +542,133 @@ impl Messages {
 
     // ----- the live line -----
 
-    fn notice(&mut self, kind: NoticeKind, cx: &mut Context<Self>) {
-        if self.dnd() {
-            return;
+    /// A notice in the corner; none on do not disturb.
+    fn notice(&mut self, kind: NoticeKind, at: i64, cx: &mut Context<Self>) {
+        if !self.dnd() && !Self::beside(cx) {
+            cx.emit(MessagesEvent::Notice(Box::new(Notice { kind, at })));
         }
-        self.notice_n += 1;
-        cx.emit(MessagesEvent::Notice(Notice { n: self.notice_n, kind }));
-    }
-
-    /// Whether somebody is looking at this chat right now.
-    pub fn reading(&self, id: &str) -> bool {
-        self.window_active && self.front.as_deref() == Some(id)
     }
 
     /// One thing the live line said.
     pub fn live(&mut self, ev: &Value, cx: &mut Context<Self>) {
-        let kind = text(ev, "type").to_owned();
-        let before: HashMap<String, String> = self.list.iter().map(|f| (f.id.clone(), f.presence.clone())).collect();
+        let kind = text(ev, "type");
+        let was_offline = kind == "presence" && self.friend(text(ev, "id")).is_some_and(|f| f.presence == "offline");
         let after = self.friends.event(ev);
         if after.reload {
-            if kind == "hello" || kind == "unsealed" {
-                self.convs.values_mut().for_each(|c| c.loaded = false);
-            }
-            self.apply(Value::Null);
-            self.load(cx);
-            if kind == "hello" {
-                self.retry_offline(cx);
-            }
-            if kind == "unsealed" {
-                for id in self.tabs.clone() {
-                    self.load_chat(&id, cx);
+            match kind {
+                "hello" => self.hello = true,
+                "unsealed" => {
+                    if let Some(c) = self.convs.get_mut(text(ev, "with")) {
+                        c.loaded = false;
+                    }
                 }
+                "orb_settings" | "attack_seen" => {}
+                // Before the friends are here: heard once they are.
+                _ => self.late.push(ev.clone()),
             }
+            return self.load(cx);
+        }
+        self.happened(ev, after.floored, was_offline, cx);
+    }
+
+    fn happened(&mut self, ev: &Value, floored: bool, was_offline: bool, cx: &mut Context<Self>) {
+        const SHOWN: [&str; 20] = [
+            "request", "outgoing", "request_gone", "friend", "unfriended", "presence", "status", "attack_state", "attack_curbs", "attack_landed",
+            "attack_seen", "nudge", "nudge_reset", "caps", "nudge_chat", "nudge_state", "message", "read", "nickname", "friend_xp",
+        ];
+        let kind = text(ev, "type");
+        // The rest of the line (the feed, notes, XP) isn't on these screens: nothing is drawn again for it.
+        if !SHOWN.contains(&kind) && !matches!(kind, "settings" | "orb") {
             return;
         }
         self.apply(Value::Null);
-        match kind.as_str() {
-            "message" => self.live_message(ev, cx),
+        match kind {
+            "message" => self.message(ev, cx),
+            "nudge" => self.nudge_came(&ev["nudge"], floored, cx),
             "attack_landed" => {
                 let a = &ev["attack"];
-                let who = text(a, "with").to_owned();
-                self.push_entry(&who, Entry::Attack { id: text(a, "id").into(), mine: flag(a, "mine"), at: millis(a.get("at")) }, cx);
-            }
-            "nudge" => self.live_nudge(ev, after.floored, cx),
-            "request" => {
-                if let Some(r) = ev.get("request") {
-                    let req = Request::from(r, "from");
-                    self.notice(NoticeKind::Request { id: req.id.clone(), who: req.who.clone() }, cx);
+                let (who, mine) = (text(a, "with"), flag(a, "mine"));
+                self.put(who, Entry::Attack { id: id_text(a), mine, at: millis(a.get("at")) }, cx);
+                if !mine && self.front.as_deref() == Some(who) {
+                    self.read(who, cx);
                 }
             }
+            "request" => {
+                let r = Request::from(&ev["request"], "from");
+                self.fresh.insert(r.id.clone());
+                Self::heard("request", cx);
+                let at = r.at;
+                self.notice(NoticeKind::Request(r), at, cx);
+            }
+            "request_gone" => cx.emit(MessagesEvent::RequestGone(text(ev, "id").into())),
             "friend" => {
-                let id = text(&ev["friend"], "id").to_owned();
-                self.notice(NoticeKind::Friend { friend: id }, cx);
+                if let Some(id) = ev.get("requestId").and_then(Value::as_str) {
+                    cx.emit(MessagesEvent::RequestGone(id.into()));
+                }
+                if flag(ev, "accepted") {
+                    Self::heard("friend", cx);
+                    let f = Friend::from(&ev["friend"]);
+                    self.notice(NoticeKind::Friend { friend: f.id.clone(), who: Who::from(&f) }, self.now(), cx);
+                }
             }
             "presence" => {
                 let id = text(ev, "id");
-                let was = before.get(id).map(String::as_str).unwrap_or("offline");
-                if was == "offline" && text(ev, "presence") == "online" && self.friend(id).is_some() {
-                    self.notice(NoticeKind::Online { friend: id.to_owned() }, cx);
+                if text(ev, "presence") == "offline" {
+                    self.offline_at.insert(id.into(), data::now());
+                } else if was_offline
+                    && self.friend(id).is_some_and(Friend::on)
+                    && data::now() - self.offline_at.get(id).copied().unwrap_or(0) >= BACK_MS
+                    && !self.tabs.iter().any(|t| t == id)
+                {
+                    self.notice(NoticeKind::Online { friend: id.into() }, self.now(), cx);
                 }
             }
-            "nickname" | "unfriended" | "read" => {}
             _ => {}
         }
-        cx.emit(MessagesEvent::Friends);
-        cx.notify();
+        self.changed(cx);
     }
 
-    fn live_message(&mut self, ev: &Value, cx: &mut Context<Self>) {
-        let who = text(ev, "with").to_owned();
+    fn message(&mut self, ev: &Value, cx: &mut Context<Self>) {
+        let who = text(ev, "with");
         let Ok(m) = serde_json::from_value::<Message>(ev["message"].clone()) else { return };
-        let mine = m.mine;
-        let (body, sealed) = (m.body.clone(), m.sealed == Some(true));
-        self.push_entry(&who, Entry::Msg(msg_from(&m)), cx);
+        let m = msg_from(&m);
+        let (mine, at, body) = (m.mine, m.at, data::preview(&m.body, m.sealed));
+        self.put(who, Entry::Msg(m), cx);
         if mine {
             return;
         }
-        if self.reading(&who) {
-            self.read(&who, cx);
-        } else {
-            self.notice(NoticeKind::Message { friend: who, body, sealed }, cx);
+        // In front it is read; another tab lights up. No notice for either.
+        Self::heard("message", cx);
+        if self.front.as_deref() == Some(who) {
+            self.read(who, cx);
+        } else if !self.tabs.iter().any(|t| t == who) {
+            let from = match self.friend(who) {
+                Some(f) => Who::from(f),
+                None => Who::from(&Friend::from(&ev["from"])),
+            };
+            self.notice(NoticeKind::Message { friend: who.into(), who: from, body }, at, cx);
         }
     }
 
-    fn live_nudge(&mut self, ev: &Value, floored: bool, cx: &mut Context<Self>) {
-        let n = &ev["nudge"];
-        let who = text(n, "with").to_owned();
-        let mine = flag(n, "mine");
-        let id = n.get("id").map(|i| i.to_string().trim_matches('"').to_owned()).unwrap_or_default();
-        // The echo of one sent here is the line that is there already.
-        let at = millis(n.get("at"));
-        self.push_entry(&who, Entry::Nudge { id, mine, at }, cx);
-        if mine || floored {
+    /// A friend's nudge shows only in their open chat: its line, a buzz and a shake. `floored`: a second one within a minute has
+    /// only its line. With the chat closed nothing is said of it (their app was told that it is closed).
+    fn nudge_came(&mut self, n: &Value, floored: bool, cx: &mut Context<Self>) {
+        let (who, mine) = (text(n, "with"), flag(n, "mine"));
+        let id = id_text(n);
+        self.put(who, Entry::Nudge { key: id.clone(), id: Some(id), mine, at: millis(n.get("at")) }, cx);
+        if mine || !self.tabs.iter().any(|t| t == who) {
             return;
         }
-        let said = self.friend(&who).and_then(|f| f.last.clone()).filter(|l| !l.mine && !l.sealed).map(|l| (l.body, l.at));
-        if self.reading(&who) {
-            cx.emit(MessagesEvent::Shake(who.clone()));
-            self.read(&who, cx);
+        if self.front.as_deref() == Some(who) {
+            self.read(who, cx);
         } else {
-            cx.emit(MessagesEvent::Shake(who.clone()));
-            self.notice(NoticeKind::Nudge { friend: who, said }, cx);
+            self.nudged.insert(who.into());
+        }
+        if !floored {
+            if self.seen && !self.held {
+                Self::heard("nudge", cx);
+            }
+            cx.emit(MessagesEvent::Shake(who.into()));
         }
     }
 
@@ -432,158 +678,195 @@ impl Messages {
         self.convs.entry(id.to_owned()).or_default()
     }
 
-    /// Puts a line in its place by time, unless it is there (the live echo of a message sent here).
-    fn push_entry(&mut self, who: &str, e: Entry, cx: &mut Context<Self>) {
+    /// Puts a line that came live in its place, unless it is there (the echo of one sent here).
+    fn put(&mut self, who: &str, e: Entry, cx: &mut Context<Self>) {
         let Some(c) = self.convs.get_mut(who).filter(|c| c.loaded) else { return };
-        let key = e.key();
-        if let Entry::Msg(new) = &e
-            && let Some(Entry::Msg(old)) = c.entries.iter_mut().rev().find(|x| matches!(x, Entry::Msg(m) if m.uuid == new.uuid || (m.id == new.id && new.id > 0)))
-        {
-            *old = new.clone();
-            Self::rebuild(c);
-            cx.emit(MessagesEvent::Conv(who.to_owned(), Change::Edit));
-            return;
-        }
-        if c.entries.iter().any(|x| x.key() == key) {
-            return;
-        }
-        let at = e.at();
-        let i = c.entries.iter().rposition(|x| x.at() <= at).map_or(0, |p| p + 1);
-        c.entries.insert(i, e);
-        Self::rebuild(c);
-        cx.emit(MessagesEvent::Conv(who.to_owned(), if i + 1 == c.entries.len() { Change::Tail } else { Change::Reset }));
-    }
-
-    /// Works out how each line sits with the one before it.
-    pub fn rebuild(c: &mut Conv) {
-        let mut meta = Vec::with_capacity(c.entries.len());
-        let mut prev: Option<&Entry> = None;
-        for e in &c.entries {
-            let mut m = Meta::default();
-            match prev {
-                None => {
-                    m.day = true;
-                    m.head = true;
-                }
-                Some(p) => {
-                    m.day = data::day_of(p.at()) != data::day_of(e.at());
-                    m.gap = !m.day && messages::needs_time_line(p.at(), e.at());
-                    m.head = m.day || m.gap || !p.is_msg() || !e.is_msg() || !messages::groups_with(p.mine(), p.at(), e.mine(), e.at());
-                }
+        let had = match &e {
+            Entry::Msg(new) => c.entries.iter_mut().rev().find(|x| x.msg().is_some_and(|m| m.uuid == new.uuid || (m.id == new.id && new.id > 0))),
+            Entry::Attack { id: new, .. } => c.entries.iter_mut().find(|x| matches!(x, Entry::Attack { id, .. } if id == new)),
+            Entry::Nudge { id: new, mine, .. } => {
+                let there = c.entries.iter().any(|x| matches!(x, Entry::Nudge { id, .. } if id == new));
+                // Yours on its way takes the id its echo brings.
+                c.entries.iter_mut().find(|x| matches!(x, Entry::Nudge { id, .. } if if there { id == new } else { *mine && id.is_none() }))
             }
-            meta.push(m);
-            prev = Some(e);
+        };
+        let mut fresh = None;
+        match (had, e) {
+            (Some(Entry::Nudge { id, at, .. }), Entry::Nudge { id: new, at: when, .. }) => (*id, *at) = (new, when),
+            (Some(old), e) => *old = e,
+            (None, e) => {
+                fresh = Some(e.key());
+                c.entries.push(e);
+            }
         }
-        if let Some(key) = &c.new_from
-            && let Some(i) = c.entries.iter().position(|e| &e.key() == key)
-        {
-            meta[i].new_marker = true;
-            meta[i].head = true;
-        }
-        c.meta = meta;
+        self.settle(who, fresh, cx);
     }
 
-    /// Opens a chat as a tab and brings it to the front; loads it when it isn't.
-    pub fn open(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// After any change of the lines: their order, how each sits with the one before it, and what the list has to draw again.
+    fn settle(&mut self, who: &str, fresh: Option<String>, cx: &mut Context<Self>) {
+        let Some(c) = self.convs.get_mut(who) else { return };
+        let (old, now) = c.arrange();
+        if old.is_empty() && now == 0 {
+            return;
+        }
+        cx.emit(MessagesEvent::Conv(who.to_owned(), Change::Lines { at: old, now, fresh }));
+        cx.notify();
+    }
+
+    /// Opens a chat as a tab and brings it to the front. Without an id: the one that was, else the first friend with something
+    /// unread, else the first friend. False when that is nobody's.
+    pub fn open(&mut self, id: Option<&str>, cx: &mut Context<Self>) -> bool {
+        let pick = || self.list.iter().find(|f| f.unread_all() > 0).or(self.list.first()).map(|f| f.id.clone());
+        let Some(id) = id.map(str::to_owned).or_else(|| self.front.clone()).or_else(pick) else { return false };
+        if self.loaded && self.friend(&id).is_none() && !self.tabs.contains(&id) {
+            return false;
+        }
+        self.show(&id, cx);
+        cx.emit(MessagesEvent::Open(id));
+        true
+    }
+
+    /// A chat to the front, as a tab: its unread lines get the "new messages" line above them, and count as read once they are
+    /// here.
+    pub fn show(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.tabs.iter().any(|t| t == id) {
             self.tabs.push(id.to_owned());
-            self.announce_open(cx);
         }
-        self.front = Some(id.to_owned());
-        if !self.convs.get(id).is_some_and(|c| c.loaded || c.loading) {
+        if self.front.as_deref() != Some(id) {
+            self.unmark(cx);
+            self.front = Some(id.to_owned());
+        }
+        self.nudged.remove(id);
+        let unread = self.unread_of(id);
+        if unread > 0 {
+            self.conv(id).unread = unread;
+        }
+        if self.convs.get(id).is_some_and(|c| c.loaded) {
+            self.look_at(id, cx);
+        } else {
             self.load_chat(id, cx);
-        } else if self.friend(id).is_some_and(|f| f.unread_all() > 0) {
-            self.read(id, cx);
         }
-        cx.emit(MessagesEvent::Friends);
-        cx.notify();
+        self.apply(Value::Null);
+        self.announce(false, cx);
+        self.changed(cx);
     }
 
+    /// The lines of the chat in front are here.
+    fn look_at(&mut self, id: &str, cx: &mut Context<Self>) {
+        let c = self.conv(id);
+        let n = std::mem::take(&mut c.unread);
+        if n > 0 {
+            c.new_from = c.entries.iter().rev().filter(|e| !e.mine()).nth(n as usize - 1).map(Entry::key);
+            self.settle(id, None, cx);
+        }
+        if self.unread_of(id) > 0 {
+            self.read(id, cx);
+        }
+    }
+
+    /// The "new messages" line of the chat in front has done its job.
+    fn unmark(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.front.clone()
+            && self.convs.get_mut(&id).is_some_and(|c| c.new_from.take().is_some())
+        {
+            self.settle(&id, None, cx);
+        }
+    }
+
+    /// Closes a tab; the last one closes the window.
     pub fn close(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(at) = self.tabs.iter().position(|t| t == id) else { return };
-        self.tabs.remove(at);
-        if self.front.as_deref() == Some(id) {
-            self.front = self.tabs.get(at.min(self.tabs.len().saturating_sub(1))).cloned();
-            if let Some(f) = self.front.clone() {
-                if self.friend(&f).is_some_and(|f| f.unread_all() > 0) {
-                    self.read(&f, cx);
-                }
-            }
+        if self.tabs.len() == 1 {
+            return self.close_all(cx);
         }
-        self.announce_open(cx);
-        cx.emit(MessagesEvent::Friends);
-        cx.notify();
+        if self.front.as_deref() == Some(id) {
+            self.unmark(cx);
+            self.front = None;
+        }
+        self.tabs.remove(at);
+        self.nudged.remove(id);
+        if self.front.is_none() {
+            let next = self.tabs[at.min(self.tabs.len() - 1)].clone();
+            return self.show(&next, cx);
+        }
+        self.announce(false, cx);
+        self.changed(cx);
     }
 
-    pub fn show(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.front.as_deref() == Some(id) {
+    /// Closes the chat window with all its tabs. What was being written stays for next time.
+    pub fn close_all(&mut self, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
             return;
         }
-        self.front = Some(id.to_owned());
-        if self.friend(id).is_some_and(|f| f.unread_all() > 0) {
-            self.read(id, cx);
-        }
-        cx.emit(MessagesEvent::Friends);
-        cx.notify();
+        self.unmark(cx);
+        self.tabs.clear();
+        self.nudged.clear();
+        self.front = None;
+        self.announce(false, cx);
+        self.changed(cx);
     }
 
-    /// The first page of a conversation.
+    /// The first page of a conversation, unless it is here or on its way.
     pub fn load_chat(&mut self, id: &str, cx: &mut Context<Self>) {
-        let unread = self.friend(id).map_or(0, |f| f.unread);
         let c = self.conv(id);
-        c.loading = true;
-        c.failed = false;
+        if c.loaded || c.loading {
+            return;
+        }
+        (c.loading, c.failed) = (true, false);
+        // The grey shapes of a conversation that isn't here; one kept from before stays on the screen meanwhile.
+        if c.entries.is_empty() {
+            cx.emit(MessagesEvent::Conv(id.to_owned(), Change::Reset));
+        }
         let who = id.to_owned();
         let task = {
             let who = who.clone();
             online::ask(cx, move |cl| messages::chat(cl, &who, None))
         };
-        cx.emit(MessagesEvent::Conv(id.to_owned(), Change::Reset));
         cx.spawn(async move |this, cx| {
             let r = task.await;
-            let _ = this.update(cx, |m, cx| {
-                match r {
-                    Ok(chat) => m.fill(&who, chat, unread, cx),
-                    Err(e) => {
-                        let c = m.conv(&who);
-                        c.loading = false;
-                        c.failed = true;
-                        tracing::debug!("chat: {}", e.code);
-                        cx.emit(MessagesEvent::Conv(who.clone(), Change::Reset));
-                    }
+            let _ = this.update(cx, |m, cx| match r {
+                Ok(chat) => m.fill(&who, chat, cx),
+                Err(e) => {
+                    let Some(c) = m.convs.get_mut(&who) else { return };
+                    (c.loading, c.failed) = (false, true);
+                    tracing::debug!("chat: {}", e.code);
+                    cx.emit(MessagesEvent::Conv(who.clone(), Change::Older(0)));
+                    cx.notify();
                 }
-                cx.notify();
             });
         })
         .detach();
     }
 
-    /// A first page, from the server or made up: the lines in time order, the marker above the first unread.
-    pub fn fill(&mut self, who: &str, chat: Chat, unread: i64, cx: &mut Context<Self>) {
-        let keep: Vec<Entry> = self.convs.get(who).map(|c| c.entries.iter().filter(|e| matches!(e, Entry::Msg(m) if m.state != Sent::Sent)).cloned().collect()).unwrap_or_default();
+    /// A first page, from the server or made up: what is being sent, or failed, stays after it.
+    pub fn fill(&mut self, who: &str, chat: Chat, cx: &mut Context<Self>) {
+        let c = self.conv(who);
+        let first = c.entries.is_empty();
         let mut entries = entries_of(&chat);
-        for k in keep {
-            if !entries.iter().any(|e| e.key() == k.key()) {
+        for k in c.entries.drain(..) {
+            let keep = match &k {
+                Entry::Msg(m) => m.state != Sent::Sent && !entries.iter().any(|e| e.key() == m.uuid),
+                Entry::Nudge { id, .. } => id.is_none(),
+                Entry::Attack { .. } => false,
+            };
+            if keep {
                 entries.push(k);
             }
         }
-        entries.sort_by_key(Entry::at);
-        // The n-th last message that isn't yours is the first unread one.
-        let new_from = (unread > 0)
-            .then(|| entries.iter().rev().filter(|e| e.is_msg() && !e.mine()).nth(unread as usize - 1).map(Entry::key))
-            .flatten();
-        let c = self.conv(who);
         c.entries = entries;
         c.more = chat.more;
-        c.loaded = true;
-        c.loading = false;
-        c.failed = false;
-        c.new_from = new_from;
-        Self::rebuild(c);
-        cx.emit(MessagesEvent::Conv(who.to_owned(), Change::Reset));
-        if self.reading(who) && self.friend(who).is_some_and(|f| f.unread_all() > 0) {
-            self.read(who, cx);
+        (c.loaded, c.loading, c.failed) = (true, false, false);
+        let front = self.front.as_deref() == Some(who);
+        if first {
+            self.conv(who).arrange();
+            cx.emit(MessagesEvent::Conv(who.to_owned(), Change::Reset));
+        } else {
+            self.settle(who, None, cx);
         }
+        if front {
+            self.look_at(who, cx);
+        }
+        cx.notify();
     }
 
     /// An older page, above what is there.
@@ -592,53 +875,43 @@ impl Messages {
         if !c.more || c.loading || c.older {
             return;
         }
-        let Some(first) = c.entries.iter().find_map(|e| if let Entry::Msg(m) = e { (m.id > 0).then_some(m.id) } else { None }) else { return };
+        let Some(first) = c.entries.iter().find_map(|e| e.msg().filter(|m| m.id > 0).map(|m| m.id)) else { return };
         c.older = true;
         let who = id.to_owned();
         let task = {
             let who = who.clone();
             online::ask(cx, move |cl| messages::chat(cl, &who, Some(first)))
         };
-        cx.emit(MessagesEvent::Conv(who.clone(), Change::Edit));
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let r = task.await;
-            let _ = this.update(cx, |m, cx| m.older_page(&who, r.map_err(|e| e.code), cx));
+            let _ = this.update(cx, |m, cx| {
+                let Some(c) = m.convs.get_mut(&who) else { return };
+                c.older = false;
+                let had = c.entries.len();
+                if let Ok(chat) = r {
+                    let mut all = entries_of(&chat);
+                    all.retain(|e| !c.entries.iter().any(|x| x.key() == e.key()));
+                    all.append(&mut c.entries);
+                    c.entries = all;
+                    c.more = chat.more;
+                    c.arrange();
+                }
+                let came = c.entries.len() - had;
+                cx.emit(MessagesEvent::Conv(who.clone(), Change::Older(came)));
+                cx.notify();
+            });
         })
         .detach();
     }
 
-    pub fn older_page(&mut self, who: &str, r: Result<Chat, String>, cx: &mut Context<Self>) {
-        let c = self.conv(who);
-        c.older = false;
-        match r {
-            Ok(chat) => {
-                let mut fresh = entries_of(&chat);
-                fresh.retain(|e| !c.entries.iter().any(|x| x.key() == e.key()));
-                let added = fresh.len();
-                fresh.sort_by_key(Entry::at);
-                fresh.append(&mut c.entries);
-                c.entries = fresh;
-                c.more = chat.more;
-                Self::rebuild(c);
-                cx.emit(MessagesEvent::Conv(who.to_owned(), Change::Head(added)));
-            }
-            Err(_) => cx.emit(MessagesEvent::Conv(who.to_owned(), Change::Edit)),
-        }
-        cx.notify();
-    }
-
     /// Marks a chat read, here and on the server.
     pub fn read(&mut self, id: &str, cx: &mut Context<Self>) {
-        let ev = json!({ "type": "read", "with": id });
-        self.friends.event(&ev);
+        self.friends.event(&json!({ "type": "read", "with": id }));
         self.apply(Value::Null);
-        if let Some(c) = self.convs.get_mut(id) {
-            c.new_from = c.new_from.clone();
-        }
         let who = id.to_owned();
         online::ask(cx, move |cl| messages::mark_read(cl, &who)).detach();
-        cx.emit(MessagesEvent::Friends);
-        cx.notify();
+        self.changed(cx);
     }
 
     // ----- sending -----
@@ -656,25 +929,26 @@ impl Messages {
     }
 
     /// Sends a text: a line at once, then the server.
-    pub fn send(&mut self, id: &str, body: String, reply: Option<(Quote, bool)>, cx: &mut Context<Self>) {
+    pub fn send(&mut self, id: &str, body: String, reply: Option<Quote>, cx: &mut Context<Self>) {
         let uuid = uuid::Uuid::new_v4().to_string();
-        let quote = reply.as_ref().map(|(q, _)| q.clone());
-        let m = Msg { id: 0, uuid: uuid.clone(), mine: true, at: data::now(), body: body.clone(), sealed: false, reply: quote, state: Sent::Sending };
+        let m = Msg { id: 0, uuid: uuid.clone(), mine: true, at: self.now(), body, sealed: false, reply, state: Sent::Sending };
         let c = self.conv(id);
+        // Answered: the "new messages" line has done its job.
+        c.new_from = None;
         c.entries.push(Entry::Msg(m));
-        Self::rebuild(c);
-        cx.emit(MessagesEvent::Conv(id.to_owned(), Change::Tail));
+        sfx("send");
+        self.settle(id, Some(uuid.clone()), cx);
         self.transmit(id, &uuid, cx);
     }
 
     fn transmit(&mut self, id: &str, uuid: &str, cx: &mut Context<Self>) {
-        let Some(Entry::Msg(m)) = self.convs.get(id).and_then(|c| c.entries.iter().find(|e| matches!(e, Entry::Msg(m) if m.uuid == uuid))).cloned() else { return };
+        let Some(m) = self.line(id, uuid).cloned() else { return };
         let (who, uuid) = (id.to_owned(), uuid.to_owned());
         let task = {
-            let (who, uuid, body, reply) = (who.clone(), uuid.clone(), m.body.clone(), m.reply.clone());
+            let (who, uuid) = (who.clone(), uuid.clone());
             online::ask(cx, move |cl| {
-                let r = reply.as_ref().map(|q| messages::Reply { uuid: q.uuid.as_deref().unwrap_or(""), mine: q.who == "me", text: &q.text });
-                messages::send(cl, &who, &uuid, &body, r.as_ref())
+                let r = m.reply.as_ref().map(|q| messages::Reply { uuid: q.uuid.as_deref().unwrap_or(""), mine: q.who == "me", text: &q.text });
+                messages::send(cl, &who, &uuid, &m.body, r.as_ref())
             })
         };
         cx.spawn(async move |this, cx| {
@@ -684,75 +958,73 @@ impl Messages {
         .detach();
     }
 
-    pub fn sent(&mut self, who: &str, uuid: &str, r: Result<Message, String>, cx: &mut Context<Self>) {
-        let Some(c) = self.convs.get_mut(who) else { return };
+    fn line(&mut self, id: &str, uuid: &str) -> Option<&mut Msg> {
+        self.convs.get_mut(id)?.entries.iter_mut().find_map(|e| match e {
+            Entry::Msg(m) if m.uuid == uuid => Some(m),
+            _ => None,
+        })
+    }
+
+    fn sent(&mut self, who: &str, uuid: &str, r: Result<Message, String>, cx: &mut Context<Self>) {
+        let Some(m) = self.line(who, uuid) else { return };
         match r {
-            Ok(m) => {
-                let new = msg_from(&m);
-                // The live echo may have put it there already.
-                if c.entries.iter().filter(|e| matches!(e, Entry::Msg(x) if x.uuid == new.uuid)).count() > 1 {
-                    if let Some(at) = c.entries.iter().position(|e| matches!(e, Entry::Msg(x) if x.uuid == new.uuid && x.state != Sent::Sent)) {
-                        c.entries.remove(at);
-                    }
-                } else if let Some(Entry::Msg(old)) = c.entries.iter_mut().find(|e| matches!(e, Entry::Msg(x) if x.uuid == uuid)) {
-                    *old = new;
-                }
-            }
-            Err(code) => {
-                if let Some(Entry::Msg(old)) = c.entries.iter_mut().find(|e| matches!(e, Entry::Msg(x) if x.uuid == uuid)) {
-                    old.state = Sent::Failed(code);
-                }
-            }
+            Ok(new) => *m = msg_from(&new),
+            // Its live echo may have come although the answer didn't: then it is there.
+            Err(code) if m.state == Sent::Sending => m.state = Sent::Failed(code),
+            Err(_) => return,
         }
-        Self::rebuild(c);
-        cx.emit(MessagesEvent::Conv(who.to_owned(), Change::Edit));
-        cx.notify();
+        self.settle(who, None, cx);
     }
 
     /// Sends a failed message again (with the same uuid, so it can't arrive twice).
     pub fn retry(&mut self, id: &str, uuid: &str, cx: &mut Context<Self>) {
-        let Some(c) = self.convs.get_mut(id) else { return };
-        let Some(Entry::Msg(m)) = c.entries.iter_mut().find(|e| matches!(e, Entry::Msg(x) if x.uuid == uuid)) else { return };
-        if !matches!(&m.state, Sent::Failed(code) if code != "not_friends" && code != "too_long") {
-            return;
-        }
+        let Some(m) = self.line(id, uuid).filter(|m| m.can_retry()) else { return };
         m.state = Sent::Sending;
-        cx.emit(MessagesEvent::Conv(id.to_owned(), Change::Edit));
+        self.settle(id, None, cx);
         self.transmit(id, uuid, cx);
     }
 
     /// The line is back: what failed for want of it goes again.
     fn retry_offline(&mut self, cx: &mut Context<Self>) {
-        let mut again: Vec<(String, String)> = Vec::new();
-        for (id, c) in &self.convs {
-            for e in &c.entries {
-                if let Entry::Msg(m) = e
-                    && m.state == Sent::Failed("offline".into())
-                {
-                    again.push((id.clone(), m.uuid.clone()));
-                }
-            }
-        }
+        let failed = |e: &Entry| e.msg().filter(|m| m.state == Sent::Failed("offline".into())).map(|m| m.uuid.clone());
+        let again: Vec<(String, String)> = self.convs.iter().flat_map(|(id, c)| c.entries.iter().filter_map(failed).map(|u| (id.clone(), u))).collect();
         for (id, uuid) in again {
             self.retry(&id, &uuid, cx);
         }
+    }
+
+    /// A reply written in a notice: it goes out without its chat being opened. When it can't, a word says so.
+    pub fn reply(&mut self, id: &str, body: String, cx: &mut Context<Self>) {
+        sfx("send");
+        // Answering it means it was read.
+        if self.unread_of(id) > 0 {
+            self.read(id, cx);
+        }
+        let who = id.to_owned();
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let task = online::ask(cx, move |cl| messages::send(cl, &who, &uuid, &body, None));
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = task.await {
+                let _ = this.update(cx, |_, cx| layer::toast_error(t(if e.is_offline() { "messages.notSent.offline" } else { "messages.notSent.notFriends" }), cx));
+            }
+        })
+        .detach();
     }
 
     // ----- the nudge -----
 
     /// What the nudge button can do now.
     pub fn nudge_state(&self, f: &Friend) -> Nudge {
-        if !self.loaded && self.list.is_empty() {
+        if !self.loaded {
             return Nudge::Down;
         }
         if !self.me.nudges {
             return Nudge::MineOff;
         }
-        if f.presence == "offline" || f.presence.is_empty() {
-            return Nudge::Offline;
-        }
-        if f.presence == "dnd" {
-            return Nudge::Dnd;
+        match f.presence.as_str() {
+            "offline" | "" => return Nudge::Offline,
+            "dnd" => return Nudge::Dnd,
+            _ => {}
         }
         if f.nudge.off {
             return Nudge::Off;
@@ -760,39 +1032,35 @@ impl Messages {
         if f.nudge.outdated {
             return Nudge::Outdated;
         }
-        let left = ((f.nudge.ready_at - self.now()) as f64 / 1000.0).ceil() as i64;
-        if f.nudge.ready_at > 0 && left > 0 {
+        let left = (f.nudge.ready_at - self.now() + 999).div_euclid(1000);
+        if left > 0 {
             return if f.nudge.why == "unanswered" { Nudge::Streak(left) } else { Nudge::Wait(left) };
         }
         if f.nudge.away {
             return Nudge::Away;
         }
-        if let (Some(price), Some(balance)) = (self.me.nudge_price, self.me.balance)
-            && balance < price
-        {
-            return Nudge::Orb;
+        match (self.me.nudge_price, self.me.balance) {
+            (Some(price), Some(balance)) if balance < price => Nudge::Orb,
+            _ => Nudge::Ready,
         }
-        Nudge::Ready
     }
 
-    /// Sends a nudge: the line at once, then the server. Says why when it doesn't go.
+    /// Sends a nudge: the line at once, then the server. Says why when it doesn't go; `Nudged` when it does.
     pub fn nudge(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(f) = self.friend(id).cloned() else { return };
-        let state = self.nudge_state(&f);
+        let Some(f) = self.friend(id) else { return };
+        let state = self.nudge_state(f);
         if state != Nudge::Ready {
-            layer::toast(state.text(&self.name_of(id), self), cx);
+            return layer::toast(state.text(&self.name_of(id), self), cx);
+        }
+        // One at a time: a double click sends one and sounds once.
+        if std::mem::replace(&mut self.nudging, true) {
             return;
         }
-        if self.nudging {
-            return;
-        }
-        self.nudging = true;
-        let temp = format!("tmp{}", data::now());
-        if let Some(c) = self.convs.get_mut(id) {
-            c.entries.push(Entry::Nudge { id: temp.clone(), mine: true, at: data::now() });
-            Self::rebuild(c);
-            cx.emit(MessagesEvent::Conv(id.to_owned(), Change::Tail));
-        }
+        let key = format!("tmp{}", uuid::Uuid::new_v4());
+        let at = self.now();
+        self.conv(id).entries.push(Entry::Nudge { id: None, key: key.clone(), mine: true, at });
+        self.settle(id, Some(format!("ndg:{key}")), cx);
+        sfx("nudgeOut");
         let who = id.to_owned();
         let task = {
             let who = who.clone();
@@ -800,150 +1068,179 @@ impl Messages {
         };
         cx.spawn(async move |this, cx| {
             let r = task.await;
-            let _ = this.update(cx, |m, cx| m.nudged(&who, &temp, r.map_err(|e| e.code), cx));
+            let _ = this.update(cx, |m, cx| m.nudge_answered(&who, &key, r.map_err(|e| e.code), cx));
         })
         .detach();
     }
 
-    pub fn nudged(&mut self, who: &str, temp: &str, r: Result<Value, String>, cx: &mut Context<Self>) {
+    fn nudge_answered(&mut self, who: &str, key: &str, r: Result<Value, String>, cx: &mut Context<Self>) {
         self.nudging = false;
-        let undo = |m: &mut Messages, cx: &mut Context<Self>| {
-            if let Some(c) = m.convs.get_mut(who) {
-                c.entries.retain(|e| e.key() != format!("ndg:{temp}"));
-                Self::rebuild(c);
-                cx.emit(MessagesEvent::Conv(who.to_owned(), Change::Reset));
-            }
-        };
         let why = match &r {
-            Err(code) => Some(if code == "not_friends" { "not_friends".to_owned() } else { "down".to_owned() }),
-            Ok(v) if v.get("sent") == Some(&Value::Bool(false)) => Some(text(v, "why").to_owned()),
-            Ok(_) => None,
+            Err(code) if code == "not_friends" => "not_friends",
+            Err(_) => "down",
+            Ok(v) if v.get("sent") == Some(&Value::Bool(false)) => text(v, "why"),
+            Ok(_) => "",
         };
-        if let Some(why) = why {
-            undo(self, cx);
-            let name = self.name_of(who);
-            let n = match why.as_str() {
+        if let Ok(v) = &r {
+            if let Some(now) = v.get("now").and_then(Value::as_i64) {
+                self.skew = now - data::now();
+            }
+            self.friends.nudge_answer(who, v);
+            self.apply(Value::Null);
+        }
+        let went = r.is_ok() && why.is_empty();
+        if let Some(c) = self.convs.get_mut(who) {
+            let ours = |e: &Entry| matches!(e, Entry::Nudge { key: k, .. } if k == key);
+            let id = r.as_ref().map(|v| id_text(&v["nudge"])).unwrap_or_default();
+            // The live echo may have come first, as a line of its own: that one stays.
+            let twice = c.entries.iter().any(|e| !ours(e) && matches!(e, Entry::Nudge { id: Some(i), .. } if *i == id));
+            if !went || twice {
+                c.entries.retain(|e| !ours(e));
+            } else if let (Some(Entry::Nudge { id: old, at, .. }), Ok(v)) = (c.entries.iter_mut().find(|e| ours(e)), &r) {
+                *old = Some(id);
+                *at = millis(v["nudge"].get("at"));
+            }
+            self.settle(who, None, cx);
+        }
+        if went {
+            cx.emit(MessagesEvent::Nudged(who.to_owned()));
+        } else if self.front.as_deref() == Some(who) {
+            let now = self.friend(who).map(|f| self.nudge_state(f)).filter(|n| *n != Nudge::Ready).unwrap_or(match why {
                 "not_friends" => Nudge::NotFriends,
                 "off" => Nudge::Off,
                 "outdated" => Nudge::Outdated,
                 "away" => Nudge::Away,
                 "mine_off" => Nudge::MineOff,
                 "orb" => Nudge::Orb,
-                "cooldown" => Nudge::Wait(60),
-                "unanswered" => Nudge::Streak(600),
-                _ => Nudge::Down,
-            };
-            let said = n.text(&name, self);
+                "offline" => Nudge::Offline,
+                "dnd" => Nudge::Dnd,
+                "down" => Nudge::Down,
+                _ => Nudge::Ready,
+            });
+            let said = now.text(&self.name_of(who), self);
             layer::toast(if said.is_empty() { t("messages.ndg.fail") } else { said }, cx);
-            return;
         }
-        if let Ok(v) = r {
-            let ready = millis(v.get("readyAt"));
-            let mut ev = json!({ "type": "nudge", "nudge": { "with": who, "mine": true, "at": v["nudge"]["at"], "id": v["nudge"]["id"], "readyAt": v["readyAt"], "why": v["why"] } });
-            if ready == 0 {
-                ev["nudge"]["readyAt"] = Value::Null;
-            }
-            // The line the server made replaces the one made here.
-            undo(self, cx);
-            self.friends.event(&ev);
-            self.apply(Value::Null);
-            let id = v["nudge"]["id"].to_string().trim_matches('"').to_owned();
-            self.push_entry(who, Entry::Nudge { id, mine: true, at: millis(v["nudge"].get("at")).max(1) }, cx);
-        }
-        cx.emit(MessagesEvent::Friends);
-        cx.notify();
+        self.changed(cx);
     }
 
     // ----- people -----
 
-    fn fail(e: &ApiError, cx: &mut App) {
-        layer::toast_error(e.message(), cx);
-    }
-
-    /// An answer to a call that changes the friends: the snapshot after it, and a word when it failed.
-    fn changed(&mut self, r: Result<Value, ApiError>, done: Option<String>, cx: &mut Context<Self>) {
-        match r {
-            Ok(_) => {
-                if let Some(d) = done {
-                    layer::toast(d, cx);
-                }
-                self.load(cx);
-            }
-            Err(e) => Self::fail(&e, cx),
+    /// Accepts or declines a request (or takes back one you sent).
+    pub fn answer(&mut self, request: &str, yes: bool, place: Place, cx: &mut Context<Self>) {
+        if !self.answering.insert(request.to_owned()) {
+            return;
         }
-    }
-
-    pub fn accept(&mut self, id: &str, cx: &mut Context<Self>) {
-        let (task, req) = {
-            let who = self.incoming.iter().find(|r| r.id == id).map(|r| r.who.name.clone());
-            let id = id.to_owned();
-            (online::ask(cx, move |c| social::accept(c, &id)), who)
-        };
-        cx.spawn(async move |this, cx| {
-            let r = task.await;
-            let _ = this.update(cx, |m, cx| m.changed(r, req.map(|n| tp("leaderboard.nowFriends", &[("name", &n)])), cx));
-        })
-        .detach();
-    }
-
-    pub fn decline(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id = request.to_owned();
         let task = {
-            let id = id.to_owned();
-            online::ask(cx, move |c| social::decline_request(c, &id))
+            let id = id.clone();
+            online::ask(cx, move |c| if yes { social::accept(c, &id) } else { social::decline_request(c, &id) })
         };
-        cx.spawn(async move |this, cx| {
-            let r = task.await;
-            let _ = this.update(cx, |m, cx| m.changed(r, None, cx));
-        })
-        .detach();
-    }
-
-    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
-        let name = self.name_of(id);
-        let task = {
-            let id = id.to_owned();
-            online::ask(cx, move |c| social::remove_friend(c, &id))
-        };
-        let id = id.to_owned();
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |m, cx| {
-                if r.is_ok() {
-                    m.list.retain(|f| f.id != id);
+                m.answering.remove(&id);
+                let ok = r.is_ok();
+                match r {
+                    Ok(v) => {
+                        sfx(if yes { "accept" } else { "decline" });
+                        let friend = v.get("friend").filter(|f| yes && f.is_object());
+                        match friend {
+                            Some(f) => {
+                                let who = Friend::from(f);
+                                m.live(&json!({ "type": "friend", "requestId": id, "friend": f, "accepted": false }), cx);
+                                match place {
+                                    Place::Friends => m.join(&who.id, cx),
+                                    Place::Banner => layer::toast(tp("leaderboard.nowFriends", &[("handle", &who.handle())]), cx),
+                                    _ => _ = m.open(Some(&who.id), cx),
+                                }
+                                // Their picture and level come with the list.
+                                m.load(cx);
+                            }
+                            None => m.live(&json!({ "type": "request_gone", "id": id }), cx),
+                        }
+                    }
+                    Err(e) if place != Place::Notice => layer::toast_error(e.message(), cx),
+                    Err(_) => {}
                 }
-                m.changed(r, Some(tp("messages.remove.done", &[("name", &name)])), cx);
+                cx.emit(MessagesEvent::Answered { request: id, ok });
+                m.changed(cx);
+            });
+        })
+        .detach();
+        self.changed(cx);
+    }
+
+    /// The tint a new friend's card comes in with goes after a moment.
+    fn join(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.joined.insert(id.to_owned(), Instant::now());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1600)).await;
+            let _ = this.update(cx, |m, cx| {
+                m.joined.retain(|_, at| at.elapsed() < Duration::from_millis(1500));
+                m.changed(cx);
             });
         })
         .detach();
     }
 
-    pub fn nickname(&mut self, id: &str, nick: &str, cx: &mut Context<Self>) {
+    pub fn remove(&mut self, id: &str, place: Place, cx: &mut Context<Self>) {
+        let Some(name) = self.friend(id).map(Friend::handle) else { return };
+        let id = id.to_owned();
         let task = {
-            let (id, nick) = (id.to_owned(), nick.to_owned());
+            let id = id.clone();
+            online::ask(cx, move |c| social::remove_friend(c, &id))
+        };
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            let _ = this.update(cx, |m, cx| match r {
+                Ok(_) => {
+                    m.live(&json!({ "type": "unfriended", "id": id }), cx);
+                    sfx("decline");
+                    layer::toast(if place == Place::Chat { tp("messages.remove.done", &[("name", &name)]) } else { tp("cloud.remove.done", &[("handle", &name)]) }, cx);
+                }
+                Err(e) => Self::refused(&e, place, "messages.remove.fail", cx),
+            });
+        })
+        .detach();
+    }
+
+    fn refused(e: &ApiError, place: Place, chat: &str, cx: &mut App) {
+        let text = match place {
+            Place::Chat if e.is_offline() => t("messages.remove.offline"),
+            Place::Chat => t(chat),
+            _ => e.message(),
+        };
+        layer::toast_error(text, cx);
+    }
+
+    /// What you call a friend, on your screens only; empty takes it off.
+    pub fn nickname(&mut self, id: &str, nick: &str, place: Place, cx: &mut Context<Self>) {
+        let nick = nick.trim().to_owned();
+        let Some(f) = self.friend(id).filter(|f| f.nick.as_deref().unwrap_or("") != nick) else { return };
+        let (id, name) = (f.id.clone(), f.handle());
+        let task = {
+            let (id, nick) = (id.clone(), nick.clone());
             online::ask(cx, move |c| social::set_nickname(c, &id, &nick))
         };
-        let (id, set) = (id.to_owned(), !nick.trim().is_empty());
-        let (who_name, nick_text) = (self.friend(&id).map(|f| f.name.clone()).unwrap_or_default(), nick.trim().to_owned());
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |m, cx| match r {
                 Ok(n) => {
-                    m.friends.event(&json!({ "type": "nickname", "id": id, "nick": n }));
-                    m.apply(Value::Null);
-                    if set {
-                        layer::toast(tp("messages.nick.set", &[("name", &who_name), ("nick", &nick_text)]), cx);
-                    }
-                    cx.emit(MessagesEvent::Friends);
-                    cx.notify();
+                    m.live(&json!({ "type": "nickname", "id": id, "nick": n }), cx);
+                    let (group, who) = if place == Place::Chat { ("messages", "name") } else { ("cloud", "handle") };
+                    layer::toast(
+                        if nick.is_empty() { tp(&format!("{group}.nick.removed"), &[(who, &name)]) } else { tp(&format!("{group}.nick.set"), &[(who, &name), ("nick", &nick)]) },
+                        cx,
+                    );
                 }
-                Err(e) => Self::fail(&e, cx),
+                Err(e) => Self::refused(&e, place, if nick.is_empty() { "messages.nick.removeFail" } else { "messages.nick.fail" }, cx),
             });
         })
         .detach();
     }
 
-    /// Asks someone to be friends: the handle as name#0427. The answer comes back to `done`.
-    pub fn request(&mut self, handle: &str, done: impl FnOnce(&mut Self, Result<(), ApiError>, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
+    /// Asks someone to be friends: the handle as name#0427. `done` gets the friend's name#tag when they had asked you already.
+    pub fn request(&mut self, handle: &str, done: impl FnOnce(&mut Self, Result<Option<String>, ApiError>, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
         let task = {
             let h = handle.to_owned();
             online::ask(cx, move |c| social::request_friend(c, &h))
@@ -951,36 +1248,17 @@ impl Messages {
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |m, cx| {
-                let out = r.map(|_| ());
-                if out.is_ok() {
-                    m.load(cx);
-                }
-                done(m, out, cx);
-            });
-        })
-        .detach();
-    }
-
-    pub fn block(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
-        let task = {
-            let id = id.to_owned();
-            online::ask(cx, move |c| if on { social::block(c, &id) } else { social::unblock(c, &id) })
-        };
-        let id = id.to_owned();
-        let name = self.name_of(&id);
-        cx.spawn(async move |this, cx| {
-            let r = task.await;
-            let _ = this.update(cx, |m, cx| match r {
-                Ok(_) => {
-                    if on {
-                        m.blocked.push(id);
-                    } else {
-                        m.blocked.retain(|b| b != &id);
+                let out = r.map(|v| {
+                    if let Some(r) = v.get("request").filter(|r| r.is_object()) {
+                        m.fresh.insert(id_text(r));
+                        m.live(&json!({ "type": "outgoing", "request": r }), cx);
                     }
-                    layer::toast(tp(if on { "comments.toast.blocked" } else { "comments.toast.unblocked" }, &[("name", &name)]), cx);
-                    m.load(cx);
-                }
-                Err(e) => Self::fail(&e, cx),
+                    v.get("friend").filter(|f| f.is_object()).map(|f| {
+                        m.live(&json!({ "type": "friend", "requestId": null, "friend": f, "accepted": false }), cx);
+                        Friend::from(f).handle()
+                    })
+                });
+                done(m, out, cx);
             });
         })
         .detach();
@@ -1001,6 +1279,60 @@ impl Messages {
     }
 }
 
+impl Conv {
+    /// Puts the lines in their order and says how each sits with the one before it: the messages as the server ordered them, a
+    /// rocket or a nudge before the first message later than it. Gives the lines that look different, and how many they are now.
+    fn arrange(&mut self) -> (Range<usize>, usize) {
+        let (msgs, mut lines): (Vec<Entry>, Vec<Entry>) = self.entries.drain(..).partition(Entry::is_msg);
+        lines.sort_by_key(Entry::at);
+        let mut lines = lines.into_iter().peekable();
+        for m in msgs {
+            while let Some(l) = lines.next_if(|l| l.at() <= m.at()) {
+                self.entries.push(l);
+            }
+            self.entries.push(m);
+        }
+        self.entries.extend(lines);
+
+        self.meta.clear();
+        let mut prev: Option<&Entry> = None;
+        for e in &self.entries {
+            let mut m = Meta { day: prev.is_none_or(|p| data::day_of(p.at()) != data::day_of(e.at())), ..Default::default() };
+            m.new_marker = self.new_from.as_ref().is_some_and(|k| *k == e.key());
+            if e.is_msg() {
+                let before = prev.filter(|p| p.is_msg());
+                m.gap = !m.day && before.is_some_and(|p| messages::needs_time_line(p.at(), e.at()));
+                m.head = m.day || m.new_marker || before.is_none_or(|p| !messages::groups_with(p.mine(), p.at(), e.mine(), e.at()));
+            }
+            self.meta.push(m);
+            prev = Some(e);
+        }
+
+        let looks: Vec<u64> = self.entries.iter().zip(&self.meta).map(|(e, m)| look(e, m)).collect();
+        let old = std::mem::replace(&mut self.looks, looks);
+        let new = &self.looks;
+        let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+        (head..old.len() - tail, new.len() - tail - head)
+    }
+}
+
+fn look(e: &Entry, m: &Meta) -> u64 {
+    let mut h = DefaultHasher::new();
+    m.hash(&mut h);
+    e.key().hash(&mut h);
+    e.at().hash(&mut h);
+    if let Entry::Msg(m) = e {
+        (&m.body, m.sealed, m.reply.as_ref().map(|q| &q.text)).hash(&mut h);
+        match &m.state {
+            Sent::Sent => 0.hash(&mut h),
+            Sent::Sending => 1.hash(&mut h),
+            Sent::Failed(why) => why.hash(&mut h),
+        }
+    }
+    h.finish()
+}
+
 fn msg_from(m: &Message) -> Msg {
     Msg {
         id: m.id,
@@ -1014,16 +1346,15 @@ fn msg_from(m: &Message) -> Msg {
     }
 }
 
-/// A page's lines: its messages, the rockets and the nudges, all by time.
-pub fn entries_of(chat: &Chat) -> Vec<Entry> {
+/// A page's lines: its messages, the rockets and the nudges.
+fn entries_of(chat: &Chat) -> Vec<Entry> {
     let mut v: Vec<Entry> = chat.messages.iter().map(|m| Entry::Msg(msg_from(m))).collect();
     for a in &chat.attacks {
         v.push(Entry::Attack { id: id_text(a), mine: flag(a, "mine"), at: millis(a.get("at")) });
     }
     for n in &chat.nudges {
-        v.push(Entry::Nudge { id: id_text(n), mine: flag(n, "mine"), at: millis(n.get("at")) });
+        v.push(Entry::Nudge { id: Some(id_text(n)), key: id_text(n), mine: flag(n, "mine"), at: millis(n.get("at")) });
     }
-    v.sort_by_key(Entry::at);
     v
 }
 
@@ -1075,28 +1406,9 @@ impl Nudge {
             Nudge::Down => t("messages.ndg.down"),
             Nudge::NotFriends => t("messages.ndg.not_friends"),
             Nudge::Orb => match (store.me.nudge_price, store.me.balance) {
-                (Some(p), Some(b)) => tp("messages.ndg.orb", &[("price", &data::orb_text(p)), ("balance", &data::orb_text(b))]),
+                (Some(p), Some(b)) => tp("messages.ndg.orb", &[("price", &orbs::orb_text(p, false)), ("balance", &orbs::orb_text(b, false))]),
                 _ => t("messages.ndg.orb.plain"),
             },
         }
     }
-}
-
-/// Whether a friend's counts need a mention: how many things wait.
-pub fn waiting(f: &Friend) -> i64 {
-    f.unread + f.atk_unseen + count_i(f.nudge.unread)
-}
-
-fn count_i(n: i64) -> i64 {
-    n.max(0)
-}
-
-/// The text of the unread tally for a tab: "9+" past nine.
-pub fn tally(n: i64) -> String {
-    if n > 99 { "99+".into() } else { n.to_string() }
-}
-
-/// The friend's `count` read off a snapshot, for a view that has only the JSON.
-pub fn unread_in(v: &Value) -> i64 {
-    count(v, "unread")
 }

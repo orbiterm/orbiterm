@@ -4,14 +4,16 @@ use super::hooks;
 use super::items::{self, Filter, Item, Kind, collect, find, flat};
 use super::model::{Model, ModelEvent};
 use super::parts::*;
+use crate::common::{app_version, arrive, in_front, read_font, upper};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
-use orbiterm_cloud::cloud::State;
+use orbiterm_cloud::cloud::{Link, State};
 use orbiterm_ui::online::{Online, OnlineEvent};
 use orbiterm_ui::pages::Page;
 use orbiterm_ui::{c, ca, em, icon, icons, mono, one_line};
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 /// One line of the list.
 #[derive(Clone, Debug)]
@@ -36,8 +38,13 @@ pub struct InboxPage {
     entries: Vec<Entry>,
     list: ListState,
     pub(super) detail: ScrollHandle,
+    /// Came while you were scrolled down: the pill's number.
     waiting: usize,
-    bounds: Bounds<Pixels>,
+    /// When the page was made, and what came in since and when: their rows move in once.
+    born: Instant,
+    came: Option<(Instant, HashSet<String>)>,
+    /// One pane at a time: the list, or what is read.
+    pub(super) narrow: bool,
     pub(super) busy: HashSet<String>,
     pub(super) st: State,
     _subs: Vec<Subscription>,
@@ -51,7 +58,10 @@ impl InboxPage {
             ModelEvent::Arrived(ids) => {
                 if this.list.logical_scroll_top().item_ix > 0 {
                     this.waiting += ids.len();
+                } else {
+                    this.came = Some((Instant::now(), ids.iter().cloned().collect()));
                 }
+                cx.notify();
             }
             ModelEvent::WhatsNewRead => {}
         })];
@@ -65,6 +75,17 @@ impl InboxPage {
         let m = model.clone();
         cx.on_release(move |_, cx| m.update(cx, |m, cx| m.closed(cx))).detach();
         model.update(cx, |m, cx| m.opened(cx));
+        let list = ListState::new(0, ListAlignment::Top, px(400.0));
+        let this = cx.weak_entity();
+        list.set_scroll_handler(move |ev, _, cx| {
+            if ev.visible_range.start == 0 {
+                let _ = this.update(cx, |this, cx| {
+                    if std::mem::take(&mut this.waiting) > 0 {
+                        cx.notify();
+                    }
+                });
+            }
+        });
         let mut this = InboxPage {
             model,
             focus: cx.focus_handle(),
@@ -74,10 +95,12 @@ impl InboxPage {
             reading: false,
             items: Vec::new(),
             entries: Vec::new(),
-            list: ListState::new(0, ListAlignment::Top, px(400.0)),
+            list,
             detail: ScrollHandle::new(),
             waiting: 0,
-            bounds: Bounds::default(),
+            born: Instant::now(),
+            came: None,
+            narrow: false,
             busy: HashSet::new(),
             st: State::default(),
             _subs: subs,
@@ -86,17 +109,14 @@ impl InboxPage {
         this
     }
 
-    fn narrow(&self, window: &Window) -> bool {
-        self.bounds.size.width > px(0.0) && self.bounds.size.width <= window.rem_size() * 52.0
-    }
-
     fn filters(&self, cx: &App) -> Vec<Filter> {
         if self.model.read(cx).feed_on { Filter::ALL.to_vec() } else { Filter::ALL[..3].to_vec() }
     }
 
     /// Reads the model again and builds the list.
     pub(super) fn rebuild(&mut self, cx: &mut Context<Self>) {
-        let (build, version) = Online::global(cx).map(|o| (o.read(cx).cloud.build() as i64, o.read(cx).cloud.client().about().app_version.clone())).unwrap_or((0, String::new()));
+        let build = Online::global(cx).map_or(0, |o| i64::from(o.read(cx).cloud.build()));
+        let version = app_version(cx);
         self.st = Online::global(cx).map(|o| o.read(cx).state.clone()).unwrap_or_default();
         let m = self.model.read(cx);
         self.items = collect(m, &self.st, build, &version);
@@ -106,7 +126,7 @@ impl InboxPage {
         let m = self.model.read(cx);
         let shown: Vec<&Item> = self.items.iter().filter(|i| self.filter == Filter::All || i.f == self.filter || i.pinned).collect();
         let mut entries = Vec::new();
-        if m.notes.is_none() && !m.unreachable && self.items.is_empty() {
+        if m.notes.is_none() && !self.offline(cx) && self.items.is_empty() {
             entries.push(Entry::Skeleton);
         } else if shown.is_empty() {
             entries.push(Entry::Plain(t(&format!("inbox.none.{}", self.filter.key()))));
@@ -145,6 +165,10 @@ impl InboxPage {
             self.list.scroll_to(at);
         }
         cx.notify();
+    }
+
+    fn offline(&self, cx: &App) -> bool {
+        self.model.read(cx).unreachable || self.st.link == Link::Unreachable
     }
 
     /// Shows one item in the reading pane (by its id, as the list knows it).
@@ -187,7 +211,7 @@ impl InboxPage {
             }
             return;
         }
-        if self.narrow(window) {
+        if self.narrow {
             self.reading = true;
             cx.notify();
         }
@@ -206,8 +230,22 @@ impl InboxPage {
         let rows: Vec<&String> = self.entries.iter().filter_map(|e| if let Entry::Row(i) | Entry::Closed(i) | Entry::Head(i) | Entry::Kid(i) = e { Some(i) } else { None }).collect();
         let at = self.sel.as_ref().and_then(|s| rows.iter().position(|r| *r == s)).map_or(0, |i| (i as isize + by).clamp(0, rows.len() as isize - 1) as usize);
         if let Some(id) = rows.get(at).map(|s| (*s).clone()) {
+            if let Some(ix) = self.entries.iter().position(|e| matches!(e, Entry::Row(i) | Entry::Closed(i) | Entry::Head(i) | Entry::Kid(i) if *i == id)) {
+                self.list.scroll_to_reveal_item(ix);
+            }
             self.select(&id, cx);
         }
+    }
+
+    /// Folds an open stack; what was picked in it becomes the stack itself.
+    fn fold(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.open.remove(id);
+        if let Some(g) = find(&self.items, id)
+            && self.sel.as_ref().is_some_and(|s| g.kids.iter().any(|k| k.id == *s))
+        {
+            self.sel = Some(id.to_owned());
+        }
+        self.rebuild(cx);
     }
 
     // ----- drawing -----
@@ -254,6 +292,7 @@ impl InboxPage {
     fn icon_in(m: &Model, it: &Item, kid: bool, cx: &mut App) -> AnyElement {
         let size = if kid { 2.25 } else { 2.5 };
         let dark: Hsla = rgb(0x1a0d00).into();
+        let warm_tile = |k: Hsla| tile(2.5, 0.75, k, k.opacity(0.55)).text_color(dark).font_weight(FontWeight::EXTRA_BOLD);
         let k = items::accent_of(it, m, cx);
         match it.kind {
             Kind::Release | Kind::Update => {
@@ -262,28 +301,24 @@ impl InboxPage {
             }
             Kind::Dev => tile(2.5, 1.25, rgb(0x3a1d08).into(), rgb(0x140a03).into()).border_1().border_color(ca("accent", 0.45)).child(icon(icons::HEX, 1.4, c("accent"))).into_any_element(),
             Kind::Comment => {
-                let w = items::who(m, &it.v["params"]["by"]);
-                let w = if w.name == "?" { items::who(m, &serde_json::json!({ "name": it.v["params"]["name"], "avatar": it.v["params"]["by"]["avatar"] })) } else { w };
-                let w = if w.avatar.is_none() { super::items::Who { avatar: it.v["params"]["by"]["avatar"].as_str().map(str::to_owned), ..w } } else { w };
+                let w = items::comment_who(m, &it.v);
                 div().relative().size(em(2.5)).child(av_tile(&w, 2.5, cx)).child(sub(icon(icons::FEEDBACK, 0.8, c("accent")))).into_any_element()
             }
             Kind::Badge => div().flex().items_center().justify_center().size(em(2.5)).child(art(it.v["id"].as_str().unwrap_or_default(), it.v["tier"].as_i64().unwrap_or(1), 2.875, cx)).into_any_element(),
-            Kind::Level => tile(2.5, 0.75, k, k.opacity(0.55)).text_color(dark).text_size(em(0.9375)).font_weight(FontWeight::EXTRA_BOLD).child(it.v["level"].as_i64().unwrap_or(1).to_string()).into_any_element(),
-            Kind::Week => tile(2.5, 0.75, k, k.opacity(0.55)).text_color(dark).text_size(em(0.875)).font_weight(FontWeight::EXTRA_BOLD).child(format!("#{}", it.v["place"].as_i64().unwrap_or(0))).into_any_element(),
-            Kind::Goal => tile(2.5, 0.75, k, k.opacity(0.55)).child(icon(icons::TROPHY, 1.3, dark)).into_any_element(),
+            Kind::Level => warm_tile(k).text_size(em(0.9375)).child(it.v["level"].as_i64().unwrap_or(1).to_string()).into_any_element(),
+            Kind::Week => warm_tile(k).text_size(em(0.875)).child(format!("#{}", it.v["place"].as_i64().unwrap_or(0))).into_any_element(),
+            Kind::Goal => warm_tile(k).child(icon(icons::TROPHY, 1.3, dark)).into_any_element(),
             Kind::NoteInvite => {
                 let w = items::who(m, &it.v["owner"]);
                 div().relative().size(em(2.5)).child(av_tile(&w, 2.5, cx)).child(sub("✎")).into_any_element()
             }
             Kind::EnvInvite => {
-                let title = it.v["title"].as_str().unwrap_or_default();
-                let hue = env_hue(it.v["id"].as_str().unwrap_or_default());
                 let from = if it.v["invitedBy"].is_object() { &it.v["invitedBy"] } else { &it.v["owner"] };
                 let w = items::who(m, from);
                 div()
                     .relative()
                     .size(em(2.5))
-                    .child(tile(2.5, 0.6, hue, hue.opacity(0.5)).border_1().border_color(ca("accent", 0.4)).text_color(c("hi")).font_weight(FontWeight::BOLD).child(title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into())))
+                    .child(env_tile(it.v["id"].as_str().unwrap_or_default(), it.v["title"].as_str().unwrap_or_default(), 2.5, false))
                     .child(sub(div().size(em(1.1)).rounded_full().overflow_hidden().child(av_tile(&w, 1.1, cx))))
                     .into_any_element()
             }
@@ -315,13 +350,13 @@ impl InboxPage {
             let title = items::title_of(m, it, cx);
             let prev = items::prev_of(m, it, cx);
             let r = it.rel.as_ref();
-            let voted = it.kind == Kind::Release && items::arrange(r.map_or("", |r| r.notes.as_str()), &m.votes_for(r.map_or("", |r| r.version.as_str()))).0.iter().any(|l| l.voted);
+            let voted = it.kind == Kind::Release && crate::notes::arrange(r.map_or("", |r| r.notes.as_str()), &m.votes_for(r.map_or("", |r| r.version.as_str()))).0.iter().any(|l| l.voted);
             (title, prev, voted, items::accent_of(it, m, cx))
         });
         let on = self.sel.as_deref() == Some(it.id.as_str());
         let more = if it.kind == Kind::Comment { items::comment_more(it) } else { String::new() };
         let label = format!("{}{title}. {prev}{}{}", if it.unread { format!("{}. ", t("inbox.unread")) } else { String::new() }, if more.is_empty() { String::new() } else { format!(". {more}") }, if it.at > 0.0 { format!(". {}", items::full_time(it.at)) } else { String::new() });
-        let id = it.id.clone();
+        let (id, narrow) = (it.id.clone(), self.narrow);
         let icon_el = self.icon_of(it, kid, cx);
         let quote = it.kind == Kind::Comment;
         div()
@@ -338,7 +373,7 @@ impl InboxPage {
             .cursor_pointer()
             .role(Role::ListItem)
             .aria_label(label)
-            .map(|d| if on { d.bg(linear_gradient(180.0, linear_color_stop(k.opacity(0.22), 0.0), linear_color_stop(k.opacity(0.11), 1.0))).border_1().border_color(k.opacity(0.4)) } else { d.border_1().border_color(transparent_black()).hover(|s| s.bg(ca("accent", 0.07))) })
+            .map(|d| if on && (kid || !narrow) { d.bg(linear_gradient(180.0, linear_color_stop(k.opacity(0.22), 0.0), linear_color_stop(k.opacity(0.11), 1.0))).border_1().border_color(k.opacity(0.4)) } else { d.border_1().border_color(transparent_black()).hover(|s| s.bg(ca("accent", 0.07))) })
             .child(div().flex_none().size(em(0.5)).mt(em(1.0)).rounded_full().when(it.unread, |d| d.bg(c("accent")).shadow(vec![BoxShadow { color: ca("accent", 0.85), offset: point(px(0.0), px(0.0)), blur_radius: px(6.0), spread_radius: px(0.0), inset: false }])))
             .child(div().flex_none().size(em(if kid { 2.25 } else { 2.5 })).child(icon_el))
             .child(
@@ -361,6 +396,16 @@ impl InboxPage {
             .on_click(cx.listener(move |this, _, window, cx| this.click_row(id.clone(), window, cx)))
     }
 
+    /// A row that moves in: the first ones as the page opens, one after the other, and what comes while you look.
+    fn moving(&self, it: &Item, ix: usize, row: Div) -> AnyElement {
+        let new = self.came.as_ref().is_some_and(|(at, ids)| at.elapsed() < Duration::from_secs(1) && (ids.contains(&it.id) || it.kids.iter().any(|k| ids.contains(&k.id))));
+        let first = ix < 12 && self.born.elapsed() < Duration::from_millis(600);
+        if !new && !first {
+            return row.into_any_element();
+        }
+        arrive(SharedString::from(format!("nf-in-{new}-{}", it.id)), if new { 0 } else { ix as u64 * 24 }, row).into_any_element()
+    }
+
     fn render_entry(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(e) = self.entries.get(ix).cloned() else { return div().into_any_element() };
         let pad = |d: Div| d.px(em(0.5));
@@ -377,21 +422,25 @@ impl InboxPage {
                 .text_color(c("accent-soft"))
                 .text_size(em(0.6875))
                 .font_weight(FontWeight::BOLD)
-                .child(t(&format!("inbox.sec.{s}")).to_uppercase())
+                .child(upper(&t(&format!("inbox.sec.{s}"))))
                 .when(n > 0, |d| d.child(div().text_color(c("txt3")).font_weight(FontWeight::SEMIBOLD).child(tp("inbox.newCount", &[("n", &n.to_string())]))))
                 .into_any_element(),
             Entry::Row(id) | Entry::Kid(id) => {
                 let kid = matches!(self.entries[ix], Entry::Kid(_));
                 let it = find(&self.items, &id).cloned();
                 match it {
-                    Some(it) => pad(div()).pt(em(0.125)).child(self.row(&it, kid, ix, cx)).into_any_element(),
+                    Some(it) => {
+                        let row = pad(div()).pt(em(0.125)).child(self.row(&it, kid, ix, cx));
+                        self.moving(&it, ix, row)
+                    }
                     None => div().into_any_element(),
                 }
             }
             Entry::Closed(id) => {
                 let Some(it) = find(&self.items, &id).cloned() else { return div().into_any_element() };
                 let plate = |l: f32, bottom: f32, op: f32| div().absolute().left(em(l)).right(em(l)).bottom(em(bottom)).h(em(1.5)).rounded_b(em(0.75)).opacity(op).bg(c("glass-top")).border_1().border_color(ca("accent", 0.1));
-                pad(div()).pt(em(0.125)).child(div().relative().pb(em(0.875)).child(plate(0.5, 0.4375, 1.0)).child(plate(1.125, 0.0, 0.55)).child(self.row(&it, false, ix, cx).relative().bg(c("panel")))).into_any_element()
+                let row = pad(div()).pt(em(0.125)).child(div().relative().pb(em(0.875)).child(plate(0.5, 0.4375, 1.0)).child(plate(1.125, 0.0, 0.55)).child(self.row(&it, false, ix, cx).relative().bg(c("panel"))));
+                self.moving(&it, ix, row)
             }
             Entry::Head(id) => {
                 let Some(it) = find(&self.items, &id).cloned() else { return div().into_any_element() };
@@ -438,10 +487,7 @@ impl InboxPage {
                             .hover(|s| s.bg(rgba(0xfff4e624)).text_color(c("hi")))
                             .aria_label(t("inbox.stack.less"))
                             .child(t("inbox.stack.less"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open.remove(&b);
-                                this.rebuild(cx);
-                            })),
+                            .on_click(cx.listener(move |this, _, _, cx| this.fold(&b, cx))),
                     )
                     .into_any_element()
             }
@@ -457,9 +503,8 @@ impl InboxPage {
     }
 
     fn empty(&self, offline: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let whatsnew = !offline && !cfg!(windows) && !self.st_version().is_empty();
-        let version = self.st_version();
-        let planet = tile(4.4, 2.2, rgb(0xffa53a).into(), rgb(0xb8420a).into()).child(icon(if offline { icons::CLOSE } else { icons::BELL }, 2.0, rgb(0x1a0d00).into()));
+        let version = app_version(cx);
+        let whatsnew = !offline && !cfg!(windows) && !version.is_empty();
         div()
             .flex_1()
             .flex()
@@ -468,18 +513,7 @@ impl InboxPage {
             .justify_center()
             .p(em(2.0))
             .text_center()
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(em(16.0))
-                    .h(em(8.0))
-                    .child(div().absolute().w(em(15.5)).h(em(4.2)).rounded_full().border_1().border_color(ca("accent", 0.16)))
-                    .child(div().absolute().w(em(14.4)).h(em(4.8)).rounded_full().border_1().border_color(ca("accent", 0.4)))
-                    .child(planet),
-            )
+            .child(orbit(offline))
             .child(div().mt(em(1.25)).mb(em(0.5)).text_color(c("hi")).text_size(em(1.375)).font_weight(FontWeight::BOLD).child(t(if offline { "inbox.offline.title" } else { "inbox.empty.title" })))
             .child(div().max_w(em(26.0)).text_color(c("txt2")).text_size(em(0.9375)).child(t(if offline { "inbox.offline.text" } else { "inbox.empty.text" })))
             .when(whatsnew, |d| {
@@ -489,10 +523,6 @@ impl InboxPage {
                         .on_click(cx.listener(|this, _, window, cx| this.whats_new(window, cx))),
                 )
             })
-    }
-
-    fn st_version(&self) -> String {
-        self.st.update.as_ref().map(|u| u.version.clone()).filter(|v| !v.is_empty()).or_else(|| self.items.iter().find(|i| i.current).and_then(|i| i.rel.as_ref().map(|r| r.version.clone()))).unwrap_or_default()
     }
 
     /// "See what's new in …": the version you have, in the list; else the app's window.
@@ -533,15 +563,6 @@ fn chip(text: &str, star: bool) -> Div {
         .child(text.to_owned())
 }
 
-/// A shared env's tile colour, from its id (one of five hues), as the app draws it.
-pub(super) fn env_hue(id: &str) -> Hsla {
-    let mut h: u32 = 2166136261;
-    for b in id.bytes() {
-        h = (h ^ b as u32).wrapping_mul(16777619);
-    }
-    c(["accent", "cyan", "violet", "green", "orange"][(h % 5) as usize])
-}
-
 impl Focusable for InboxPage {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -560,14 +581,19 @@ impl Page for InboxPage {
 
 impl Render for InboxPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let narrow = self.narrow(window);
+        let narrow = self.narrow;
         let this = cx.weak_entity();
+        // The tab is in front again after something came behind it: a new reading.
+        if !self.model.read(cx).is_open && in_front(super::KEY, cx) {
+            self.waiting = 0;
+            let model = self.model.clone();
+            cx.defer(move |cx| model.update(cx, |m, cx| m.opened(cx)));
+        }
         let m = self.model.read(cx);
-        let (offline, none) = (m.unreachable && m.notes.is_none(), self.items.is_empty() && m.notes.is_some());
-        let k = items::flat(&self.items).iter().filter(|i| i.unread && !i.pinned).count();
+        let new = items::flat(&self.items).iter().filter(|i| i.unread && !i.pinned).count();
         let n = items::flat(&self.items).iter().filter(|i| !i.pinned).count();
-        let meta = if n > 0 { tp(if k > 0 { "inbox.meta.new" } else { "inbox.meta.read" }, &[("k", &k.to_string()), ("n", &n.to_string())]) } else if m.notes.is_some() { t("inbox.meta.allRead") } else { String::new() };
-        let sel_kind_color = self.sel.as_ref().and_then(|s| find(&self.items, s)).map(|it| items::accent_of(it, self.model.read(cx), cx));
+        let meta = if n > 0 { tp(if new > 0 { "inbox.meta.new" } else { "inbox.meta.read" }, &[("k", &new.to_string()), ("n", &n.to_string())]) } else if m.notes.is_some() { t("inbox.meta.allRead") } else { String::new() };
+        let k = self.sel.as_ref().and_then(|s| find(&self.items, s)).map(|it| items::accent_of(it, self.model.read(cx), cx));
         let header = div()
             .flex()
             .flex_none()
@@ -579,19 +605,21 @@ impl Render for InboxPage {
             .child(div().text_color(c("accent-soft")).font_weight(FontWeight::BOLD).child(t("inbox.title")))
             .child(div().flex_1())
             .child(div().text_color(c("dim")).text_size(em(0.9)).child(meta));
-        let body: AnyElement = if (offline || (none && self.items.is_empty() && !self.model.read(cx).unreachable)) && self.entries.iter().all(|e| !matches!(e, Entry::Row(_) | Entry::Closed(_))) && !matches!(self.entries.first(), Some(Entry::Skeleton)) {
+        let body: AnyElement = if self.items.is_empty() && !matches!(self.entries.first(), Some(Entry::Skeleton)) {
+            let offline = self.model.read(cx).notes.is_none();
             self.empty(offline, cx).into_any_element()
         } else {
             let show_list = !(narrow && self.reading);
             let show_detail = !narrow || self.reading;
             let list = list(self.list.clone(), cx.processor(|this, ix, _, cx| this.render_entry(ix, cx))).flex_1().min_h_0();
             let pill = (self.waiting > 0).then(|| {
-                pill_btn("nf-fresh", format!("↑ {}", tp("inbox.newCount", &[("n", &self.waiting.to_string())])), true).absolute().top(em(3.5)).left(em(8.0)).h(em(1.75)).text_size(em(0.75)).on_click(cx.listener(|this, _, _, cx| {
+                pill_btn("nf-fresh", format!("↑ {}", tp("inbox.newCount", &[("n", &self.waiting.to_string())])), true).h(em(1.75)).text_size(em(0.75)).on_click(cx.listener(|this, _, _, cx| {
                     this.waiting = 0;
                     this.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.0) });
                     cx.notify();
                 }))
             });
+            let pill = pill.map(|p| div().absolute().top(em(3.5)).left_0().right_0().flex().justify_center().child(p));
             div()
                 .flex()
                 .flex_1()
@@ -611,7 +639,7 @@ impl Render for InboxPage {
                             .children(pill),
                     )
                 })
-                .when(show_detail, |d| d.child(self.detail_pane(narrow, sel_kind_color, window, cx)))
+                .when(show_detail, |d| d.child(self.detail_pane(narrow, k, window, cx)))
                 .into_any_element()
         };
         div()
@@ -624,7 +652,7 @@ impl Render for InboxPage {
             .bg(c("panel"))
             .text_color(c("txt"))
             .font_family(mono())
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| match ev.keystroke.key.as_str() {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| match ev.keystroke.key.as_str() {
                 "down" => this.step(1, cx),
                 "up" => this.step(-1, cx),
                 "left" | "right" => {
@@ -634,7 +662,7 @@ impl Render for InboxPage {
                         this.set_filter(*f, cx);
                     }
                 }
-                "escape" if this.reading && this.narrow(window) => {
+                "escape" if this.reading && this.narrow => {
                     this.reading = false;
                     cx.notify();
                     cx.stop_propagation();
@@ -642,13 +670,14 @@ impl Render for InboxPage {
                 _ => {}
             }))
             .child(header)
-            .child(body)
+            .child(div().flex().flex_col().flex_1().min_h_0().font_family(read_font()).child(body))
             .child(
                 canvas(
-                    move |bounds, _, cx| {
+                    move |bounds, window, cx| {
+                        let narrow = bounds.size.width <= window.rem_size() * 52.0;
                         let _ = this.update(cx, |s, cx| {
-                            if s.bounds != bounds {
-                                s.bounds = bounds;
+                            if s.narrow != narrow {
+                                s.narrow = narrow;
                                 cx.notify();
                             }
                         });

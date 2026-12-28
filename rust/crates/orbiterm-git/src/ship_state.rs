@@ -365,17 +365,40 @@ impl Ship {
         });
     }
 
-    fn look(&self, top: &str, due: bool, known: Option<WorktreeStatus>) {
-        let mut s = worktree_status(top, known.as_ref(), false);
-        if let Some(fresh) = s.as_mut() {
-            if due && !fresh.gone {
-                let r = pr_status(fresh);
-                fresh.pr = if r.ok { r.pr } else { known.as_ref().and_then(|k| k.pr.clone()) };
-            } else {
-                fresh.pr = known.as_ref().and_then(|k| k.pr.clone());
+    /// Git's answer now, and the PR's when it is due (else the one known).
+    fn fresh(top: &str, due: bool, known: Option<&WorktreeStatus>) -> Option<WorktreeStatus> {
+        let mut s = worktree_status(top, known, false)?;
+        s.pr = known.and_then(|k| k.pr.clone());
+        if due && !s.gone {
+            let r = pr_status(&s);
+            if r.ok {
+                s.pr = r.pr;
             }
-            *fresh = revalidate(fresh.clone());
         }
+        Some(revalidate(s))
+    }
+
+    /// The status read again, for a sheet that opens; call it on a thread. None: the folder isn't a worktree any more.
+    pub fn read(&self, top: &str) -> Option<WorktreeStatus> {
+        let s = Self::fresh(top, true, self.status(top).as_ref())?;
+        let now = now_ms() as f64;
+        let old = {
+            let mut g = self.inner.lock();
+            if g.deleted.contains(top) {
+                return Some(s);
+            }
+            g.git_at.insert(top.to_string(), now);
+            g.pr_at.insert(top.to_string(), now);
+            g.status.insert(top.to_string(), s.clone())
+        };
+        if old.as_ref() != Some(&s) {
+            let _ = self.tx.try_send(ShipEvent::Status(top.to_string(), Some(Box::new(s.clone()))));
+        }
+        Some(s)
+    }
+
+    fn look(&self, top: &str, due: bool, known: Option<WorktreeStatus>) {
+        let s = Self::fresh(top, due, known.as_ref());
         let (old, again) = {
             let mut g = self.inner.lock();
             g.inflight.remove(top);

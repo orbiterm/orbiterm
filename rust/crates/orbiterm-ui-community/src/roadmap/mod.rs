@@ -15,7 +15,7 @@ mod view;
 pub use model::*;
 pub use store::{Store, StoreEvent, badge, store};
 
-use crate::common::error_text;
+use crate::common::{error_text, in_front};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{InputEvent, TextareaState};
@@ -24,9 +24,10 @@ use orbiterm_cloud::client::ApiError;
 use orbiterm_cloud::roadmap as api;
 use orbiterm_ui::online;
 use orbiterm_ui::pages::{self, Page};
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The tab's key.
 pub const KEY: &str = "roadmap";
@@ -35,7 +36,7 @@ const REFRESH: Duration = Duration::from_secs(30);
 /// An update's longest text.
 pub const MAX: usize = api::UPDATE_MAX;
 
-/// What the page asks of the app around it.
+/// What the page asks of the app around it. (The reward's badge is drawn by the inbox's `badge_art` hook.)
 #[derive(Clone)]
 pub struct Hooks {
     /// "Send an idea": the feedback window.
@@ -69,17 +70,31 @@ pub enum Ups {
 pub struct Roadmap {
     pub(crate) store: Entity<Store>,
     pub(crate) focus: FocusHandle,
+    /// The three statuses of the composer, for the arrow keys.
+    pub(crate) segs: FocusHandle,
+    /// A window as narrow as a phone (520).
+    pub(crate) phone: bool,
     pub(crate) scroll: ScrollHandle,
     pub(crate) sheet_scroll: ScrollHandle,
+    /// Where the columns and the poll's line were drawn, for the page to scroll to one.
+    pub(crate) spots: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    /// The column that lights up, and since when.
+    pub(crate) flash: Option<(&'static str, Instant)>,
     /// The task whose sheet is open.
     pub(crate) sel: i64,
     /// The merged task whose reward is on screen.
     pub(crate) reward: i64,
     /// A fourth tap: the line says what to do.
     pub(crate) nudge: bool,
+    /// How many there were: each one shakes the line again.
+    pub(crate) nudges: usize,
+    nudge_off: Option<Task<()>>,
+    /// When the results came in for the first time: their bars grow.
+    pub(crate) celebrate: Option<Instant>,
     pub(crate) busy: HashSet<i64>,
     /// "Give it back" was tapped once.
     pub(crate) sure_back: bool,
+    sure_back_off: Option<Task<()>>,
     /// A request of the sheet is on its way.
     pub(crate) working: bool,
     pub(crate) ups: (i64, Ups),
@@ -89,10 +104,12 @@ pub struct Roadmap {
     pub(crate) draft_status: String,
     pub(crate) posting: bool,
     pub(crate) sure_del: i64,
+    sure_del_off: Option<Task<()>>,
     pub(crate) deleting: i64,
     /// The next sheet that opens puts the cursor in the composer.
     pub(crate) focus_compose: bool,
     armed: bool,
+    asked: Instant,
     watching_github: bool,
     _subs: Vec<Subscription>,
 }
@@ -108,7 +125,16 @@ impl Roadmap {
         let subs = vec![
             cx.observe(&store, |this, _, cx| {
                 this.track(cx);
+                if in_front(KEY, cx) {
+                    this.mark_seen(cx);
+                }
                 cx.notify();
+            }),
+            cx.subscribe(&store, |this, _, event, cx| {
+                // The board changed under an open sheet: its updates may have too, or the task just went into Building.
+                if matches!(event, StoreEvent::Board) && this.sel != 0 && !this.posting && this.building(cx) {
+                    this.load_updates(this.sel, true, cx);
+                }
             }),
             cx.subscribe_in(&composer, window, |this, input, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -126,13 +152,21 @@ impl Roadmap {
         let mut this = Roadmap {
             store,
             focus: cx.focus_handle(),
+            segs: cx.focus_handle(),
+            phone: false,
             scroll: ScrollHandle::new(),
             sheet_scroll: ScrollHandle::new(),
+            spots: Rc::default(),
+            flash: None,
             sel: 0,
             reward: 0,
             nudge: false,
+            nudges: 0,
+            nudge_off: None,
+            celebrate: None,
             busy: HashSet::new(),
             sure_back: false,
+            sure_back_off: None,
             working: false,
             ups: (0, Ups::Loading),
             up_seq: 0,
@@ -141,20 +175,27 @@ impl Roadmap {
             draft_status: "on_track".into(),
             posting: false,
             sure_del: 0,
+            sure_del_off: None,
             deleting: 0,
             focus_compose: false,
             armed: false,
+            asked: Instant::now(),
             watching_github: false,
             _subs: subs,
         };
         // The page is looked at: this round counts as seen, and the poll and the board come fresh.
-        this.store.update(cx, |s, cx| {
+        this.refresh(cx);
+        this.track(cx);
+        this
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.asked = Instant::now();
+        self.store.update(cx, |s, cx| {
             s.load(cx);
             s.load_board(cx);
         });
-        this.mark_seen(cx);
-        this.track(cx);
-        this
+        self.mark_seen(cx);
     }
 
     fn mark_seen(&self, cx: &App) {
@@ -163,27 +204,39 @@ impl Roadmap {
         }
     }
 
-    /// While the page is drawn it asks again every 30 s; one that isn't drawn (another tab in front) lets it lapse, and the
-    /// next draw arms it again.
+    /// While the page is drawn it asks again every 30 s. One that isn't drawn (another tab in front) lets it lapse; the next
+    /// draw asks at once and arms it again.
     pub(crate) fn arm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.armed {
             return;
         }
         self.armed = true;
-        cx.spawn_in(window, async move |this, cx| {
+        if self.asked.elapsed() > REFRESH {
+            cx.defer_in(window, |this, _, cx| this.refresh(cx));
+        }
+        cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REFRESH).await;
             let _ = this.update(cx, |this, cx| {
                 this.armed = false;
-                this.store.update(cx, |s, cx| {
-                    s.load(cx);
-                    s.load_board(cx);
-                });
-                this.mark_seen(cx);
+                if in_front(KEY, cx) {
+                    this.refresh(cx);
+                }
                 // The "2 min ago"s move on, and a draw arms the next round.
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Sets a flag back after a while; dropping the task (another one in its place) forgets it.
+    fn later(&self, ms: u64, back: impl FnOnce(&mut Self) + 'static, cx: &mut Context<Self>) -> Option<Task<()>> {
+        Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(ms)).await;
+            let _ = this.update(cx, |this, cx| {
+                back(this);
+                cx.notify();
+            });
+        }))
     }
 
     // ----- your task and its reward -----
@@ -230,28 +283,31 @@ impl Roadmap {
         if add && poll.left() <= 0 {
             // A fourth: the line says what to do, for a moment.
             self.nudge = true;
-            cx.notify();
-            cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(2600)).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.nudge = false;
-                    cx.notify();
-                });
-            })
-            .detach();
-            return;
+            self.nudges += 1;
+            self.nudge_off = self.later(2600, |this| this.nudge = false, cx);
+            self.reveal("status");
+            return cx.notify();
         }
         self.nudge = false;
         self.busy.insert(id);
+        if add {
+            orbiterm_ui::sound::play("accept");
+        }
+        let shown = poll.revealed;
         self.store.update(cx, |s, cx| s.set_mine(id, add, cx));
         let ask = online::ask(cx, move |c| api::vote(c, &id.to_string(), add));
         cx.spawn_in(window, async move |this, cx| {
             let r = ask.await;
             let _ = this.update_in(cx, |this, _, cx| {
                 this.busy.remove(&id);
-                let poll = r.clone().ok().and_then(|v| orbiterm_cloud::client::decode::<Poll>(v).ok());
+                let poll = r.as_ref().ok().and_then(|v| orbiterm_cloud::client::decode::<Poll>(v.clone()).ok());
                 match (r, poll) {
-                    (Ok(_), Some(p)) => this.store.update(cx, |s, cx| s.take_poll(p, cx)),
+                    (Ok(_), Some(p)) => {
+                        if p.revealed && !shown {
+                            this.celebrate = Some(Instant::now());
+                        }
+                        this.store.update(cx, |s, cx| s.take_poll(p, cx));
+                    }
                     (r, _) => {
                         let msg = match r {
                             Err(e) if e.code == "closed" => t("roadmap.toast.closed"),
@@ -284,7 +340,7 @@ impl Roadmap {
         self.reward = id;
     }
 
-    /// Whether the nudge line is showing, the sheet open, and so on, for a picture: sets the poll's 4th tap line.
+    /// Shows the line of a fourth tap.
     pub fn preview_nudge(&mut self) {
         self.nudge = true;
     }
@@ -300,8 +356,7 @@ impl Roadmap {
         if id != 0 {
             self.sheet_scroll.set_offset(point(px(0.0), px(0.0)));
             self.load_draft(id, window, cx);
-            let building = self.store.read(cx).board.as_ref().and_then(|b| b.find(id)).map(|(_, k)| matches!(k, Col::Build | Col::Review)).unwrap_or(false);
-            if building {
+            if self.building(cx) {
                 self.load_updates(id, true, cx);
             }
             if self.focus_compose {
@@ -315,6 +370,11 @@ impl Roadmap {
             window.focus(&self.focus, cx);
         }
         cx.notify();
+    }
+
+    /// Whether the open sheet's task is being built or reviewed (it has updates).
+    fn building(&self, cx: &App) -> bool {
+        self.store.read(cx).board.as_ref().and_then(|b| b.find(self.sel)).is_some_and(|(_, k)| matches!(k, Col::Build | Col::Review))
     }
 
     /// `quiet`: the list on screen stays while the new one comes; without one yet, it loads.
@@ -396,21 +456,16 @@ impl Roadmap {
         self.call("build.toast.followFail", None, move |c| api::follow(c, &id, !following), cx);
     }
 
-    /// A first tap asks again, a second one gives it back: it can't be undone.
-    pub(crate) fn give_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// A first tap asks again, a second one gives it back: it can't be undone. A double click is one tap.
+    pub(crate) fn give_back(&mut self, ev: &ClickEvent, cx: &mut Context<Self>) {
+        if ev.click_count() > 1 {
+            return;
+        }
         let Some(id) = self.store.read(cx).board.as_ref().and_then(|b| b.me.task.as_ref().map(|t| t.id)) else { return };
         if !self.sure_back {
             self.sure_back = true;
-            cx.notify();
-            cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(3500)).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.sure_back = false;
-                    cx.notify();
-                });
-            })
-            .detach();
-            return;
+            self.sure_back_off = self.later(3500, |this| this.sure_back = false, cx);
+            return cx.notify();
         }
         self.sure_back = false;
         self.sel = 0;
@@ -429,11 +484,13 @@ impl Roadmap {
         }
         self.watching_github = true;
         cx.spawn_in(window, async move |this, cx| {
-            // Every 3 s for up to 10 minutes, and only while this page is open.
+            // Every 3 s for up to 10 minutes, and only while this page is in front.
             for _ in 0..200 {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
                 let Ok(connected) = this.update(cx, |this, cx| {
-                    this.store.update(cx, |s, cx| s.load_board(cx));
+                    if in_front(KEY, cx) {
+                        this.store.update(cx, |s, cx| s.load_board(cx));
+                    }
                     this.store.read(cx).board.as_ref().is_some_and(|b| b.me.github)
                 }) else {
                     return;
@@ -449,6 +506,23 @@ impl Roadmap {
             let _ = this.update(cx, |this, _| this.watching_github = false);
         })
         .detach();
+    }
+
+    /// Scrolls the page just as far as one of its `spots` needs to be seen.
+    pub(crate) fn reveal(&self, spot: &str) {
+        let Some(at) = self.spots.borrow().get(spot).copied() else { return };
+        let view = self.scroll.bounds();
+        let by = if at.top() < view.top() { at.top() - view.top() } else { (at.bottom() - view.bottom()).max(px(0.0)).min(at.top() - view.top()) };
+        let mut to = self.scroll.offset();
+        to.y = (to.y - by).min(px(0.0));
+        self.scroll.set_offset(to);
+    }
+
+    /// A press on the people box (or "Vote on what's next"): the column comes into view and says it's the one.
+    pub(crate) fn jump(&mut self, column: &'static str, cx: &mut Context<Self>) {
+        self.reveal(column);
+        self.flash = Some((column, Instant::now()));
+        cx.notify();
     }
 
     pub(crate) fn copy(&self, text: String, cx: &mut Context<Self>) {
@@ -534,6 +608,7 @@ impl Roadmap {
         }
         let status = self.draft_status.clone();
         self.posting = true;
+        window.focus(&self.focus, cx);
         cx.notify();
         let st = status.clone();
         let ask = online::ask(cx, move |c| api::post_update(c, &id.to_string(), &st, &text));
@@ -548,11 +623,20 @@ impl Roadmap {
                         Ok(_) => t("build.toast.postFail"),
                     };
                     orbiterm_ui::layer::toast_error(msg, cx);
+                    if this.sel == id {
+                        window.focus(&this.composer.focus_handle(cx), cx);
+                    }
                     return cx.notify();
                 };
-                this.draft_status = "on_track".into();
-                this.composer.update(cx, |s, cx| s.set_value("", window, cx));
                 prefs::remove(&Self::draft_key(id));
+                // Another task's sheet may be open by now, with its own draft in the field.
+                if this.draft_for == id {
+                    this.draft_status = "on_track".into();
+                    this.composer.update(cx, |s, cx| s.set_value("", window, cx));
+                    if this.sel == id {
+                        window.focus(&this.composer.focus_handle(cx), cx);
+                    }
+                }
                 let (s2, b2, a2) = (u.status.clone(), u.body.clone(), u.at.clone());
                 this.store.update(cx, |s, cx| {
                     s.edit_task(
@@ -570,34 +654,23 @@ impl Roadmap {
                     list.retain(|x| x.id != u.id);
                     list.insert(0, u);
                 }
+                // The changed board has the open sheet ask for the list again: one asked for before the post may come without it.
                 orbiterm_ui::layer::toast(t("build.toast.posted"), cx);
-                // A list asked for before the post may come back without it: the server's list again.
-                this.load_updates(id, true, cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// A first tap asks again; a second one deletes.
-    pub(crate) fn delete_update(&mut self, uid: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if uid == 0 || self.deleting != 0 {
+    /// A first tap asks again; a second one deletes. A double click is one tap.
+    pub(crate) fn delete_update(&mut self, uid: i64, ev: &ClickEvent, cx: &mut Context<Self>) {
+        if ev.click_count() > 1 || uid == 0 || self.deleting != 0 {
             return;
         }
         if self.sure_del != uid {
             self.sure_del = uid;
-            cx.notify();
-            cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(3500)).await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.sure_del == uid {
-                        this.sure_del = 0;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-            return;
+            self.sure_del_off = self.later(3500, |this| this.sure_del = 0, cx);
+            return cx.notify();
         }
         self.sure_del = 0;
         self.deleting = uid;

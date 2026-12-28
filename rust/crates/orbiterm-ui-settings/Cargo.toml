@@ -21,6 +21,10 @@ gpui-base.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 
+# Which families are monospaced (Settings' list for the terminals).
+[target.'cfg(target_os = "macos")'.dependencies]
+core-text = "21"
+
 [dev-dependencies]
 gpui_platform.workspace = true
 tracing-subscriber.workspace = true

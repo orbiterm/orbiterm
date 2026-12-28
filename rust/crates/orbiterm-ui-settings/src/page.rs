@@ -1,18 +1,18 @@
 //! The Settings page: the list of categories at the left, the one shown at the right.
 
-use crate::{appearance, chats, claude, general, icons as mine, keys, kit, privacy};
+use crate::kit::{self, sans, u};
+use crate::{FRIENDS_BOARD, appearance, chats, claude, general, icons as mine, keys, notices};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t};
+use orbiterm_ui::online::Online;
 use orbiterm_ui::pages::{self, Page};
-use orbiterm_ui::{c, ca, em, icon, icons, one_line};
+use orbiterm_ui::{c, ca, icon, icons, one_line, shape};
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
 
 const KEY: &str = "settings.pane";
-
-/// Whether a shortcut is being recorded: the app's own keys must let everything through meanwhile.
-pub(crate) static RECORDING: AtomicBool = AtomicBool::new(false);
+/// Under this width (44 times the browser's 16 pixels) the list shows its icons only.
+const NARROW: f32 = 704.0;
 
 struct Open(WeakEntity<SettingsPage>);
 impl Global for Open {}
@@ -25,9 +25,14 @@ struct Pane {
 }
 
 pub struct SettingsPage {
-    pub(crate) focus: FocusHandle,
+    focus: FocusHandle,
+    /// The list of categories: one stop for Tab, the arrows move in it.
+    list: FocusHandle,
     pub(crate) pane: SharedString,
     scroll: ScrollHandle,
+    /// The friends' board comes into view once it is drawn.
+    to_board: bool,
+    narrow: bool,
     /// Views of other crates' panes and parts, made when first shown.
     ext: HashMap<SharedString, AnyView>,
     pub(crate) folds: std::collections::HashSet<&'static str>,
@@ -36,22 +41,34 @@ pub struct SettingsPage {
     pub(crate) acct: claude::State,
     pub(crate) keys: keys::State,
     pub(crate) general: general::State,
-    pub(crate) privacy: privacy::State,
     _subs: Vec<Subscription>,
+}
+
+fn first_pane(cx: &App) -> &'static str {
+    if crate::extras(cx).0.iter().any(|p| p.key == "account") { "account" } else { "appearance" }
 }
 
 impl SettingsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let first = if crate::extras(cx).0.iter().any(|p| p.key == "account") { "account" } else { "appearance" };
+        let first = first_pane(cx);
         let pane = prefs::string(KEY).unwrap_or_else(|| first.to_owned());
         let bus = crate::bus(cx);
-        let subs = vec![cx.subscribe(&bus, |this, _, what: &crate::Changed, cx| {
-            this.changed(what, cx);
-        })];
+        let mut subs = vec![cx.subscribe(&bus, |this, _, what: &crate::Changed, cx| this.changed(what, cx)), cx.observe(&bus, |_, _, cx| cx.notify())];
+        if let Some(online) = Online::global(cx) {
+            // The updates and the token counts are the only ones here that follow the server.
+            subs.push(cx.observe(&online, |this, _, cx| {
+                if matches!(this.pane.as_ref(), "general" | "privacy") {
+                    cx.notify();
+                }
+            }));
+        }
         let mut page = SettingsPage {
             focus: cx.focus_handle(),
+            list: cx.focus_handle().tab_index(0).tab_stop(true),
             pane: pane.into(),
             scroll: ScrollHandle::new(),
+            to_board: false,
+            narrow: false,
             ext: HashMap::new(),
             folds: Default::default(),
             look: appearance::State::new(window, cx),
@@ -59,7 +76,6 @@ impl SettingsPage {
             acct: claude::State::new(window, cx),
             keys: keys::State::new(window, cx),
             general: general::State::new(window, cx),
-            privacy: privacy::State::default(),
             _subs: subs,
         };
         if !page.panes(cx).iter().any(|p| p.key == page.pane) {
@@ -69,48 +85,69 @@ impl SettingsPage {
         page
     }
 
-    /// What a pane reads from outside, read again (in the background where it takes a while).
+    /// What a pane reads from outside, read again in the background.
     fn load(&mut self, cx: &mut Context<Self>) {
         match self.pane.as_ref() {
+            "appearance" => self.read_look(cx),
             "chats" => self.read_savers(cx),
-            "claude" => self.read_accounts(cx),
+            "claude" => {
+                self.acct.error = None;
+                self.read_accounts(cx);
+                self.read_connections(cx);
+            }
+            "general" => notices::notices(cx).update(cx, |n, cx| n.load(false, cx)),
             _ => {}
         }
     }
 
     fn changed(&mut self, what: &crate::Changed, cx: &mut Context<Self>) {
-        if matches!(what, crate::Changed::Language) {
-            self.look.language_changed(cx);
-            self.general.language_changed(cx);
+        match what {
+            crate::Changed::Language => {
+                self.look.fill(cx);
+                self.general.fill(cx);
+            }
+            crate::Changed::TerminalLook => self.look.fill(cx),
+            crate::Changed::Pref("claudeAccounts") => self.read_accounts(cx),
+            _ => {}
         }
         cx.notify();
     }
 
-    /// Shows a category.
-    pub fn show_pane(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.show(key, cx);
+    /// Shows a category without keeping it as the one Settings opens on.
+    pub fn show_pane(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(key, false, window, cx);
     }
 
-    pub(crate) fn show(&mut self, key: &str, cx: &mut Context<Self>) {
-        if self.pane == key {
-            return;
+    /// Privacy, at the friends' board: where the attacks are switched on and off.
+    pub(crate) fn show_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show("privacy", true, window, cx);
+        self.to_board = true;
+    }
+
+    fn show(&mut self, key: &str, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.to_board = false;
+        if keep {
+            prefs::set(KEY, key);
         }
-        self.pane = key.to_owned().into();
-        prefs::set(KEY, key);
-        self.keys.cancel();
-        self.scroll.set_offset(point(px(0.0), px(0.0)));
-        self.load(cx);
-        cx.notify();
+        if self.pane != key {
+            self.pane = key.to_owned().into();
+            self.keys.stop();
+            self.scroll.set_offset(point(px(0.0), px(0.0)));
+            self.load(cx);
+            cx.notify();
+        }
+        if key == "shortcuts" {
+            self.keys.focus_search(window, cx);
+        }
     }
 
     fn panes(&self, cx: &App) -> Vec<Pane> {
         let (extra, _) = crate::extras(cx);
         let mut out: Vec<Pane> = Vec::new();
-        let ext = |key: &str| extra.iter().find(|p| p.key == key);
-        if let Some(a) = ext("account") {
-            out.push(Pane { key: a.key.clone(), title: t(&a.title_key).into(), icon: a.icon });
+        if let Some(a) = extra.iter().find(|p| p.key == "account") {
+            out.push(Pane { key: a.key.clone(), title: t("settings.pane.account").into(), icon: a.icon });
         }
-        for (key, icon) in [("appearance", icons::PALETTE), ("chats", mine::CHAT), ("claude", mine::SPARK), ("shortcuts", mine::KEYBOARD), ("privacy", mine::SHIELD), ("general", icons::GEAR)] {
+        for (key, icon) in [("appearance", mine::APPEARANCE), ("chats", mine::CHATS), ("claude", mine::CLAUDE), ("shortcuts", mine::KEYBOARD), ("privacy", mine::PRIVACY), ("general", mine::GENERAL)] {
             out.push(Pane { key: key.into(), title: t(&format!("settings.pane.{key}")).into(), icon });
         }
         for p in extra.iter().filter(|p| p.key != "account") {
@@ -130,22 +167,33 @@ impl SettingsPage {
         }
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+    /// The arrows, Home and End in the list of categories.
+    fn step(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let panes = self.panes(cx);
-        let at = panes.iter().position(|p| p.key == self.pane).unwrap_or(0) as isize;
-        let next = (at + by).rem_euclid(panes.len() as isize) as usize;
-        self.show(&panes[next].key.clone(), cx);
+        let (at, n) = (panes.iter().position(|p| p.key == self.pane).unwrap_or(0), panes.len());
+        let to = match key {
+            "down" => (at + 1) % n,
+            "up" => (at + n - 1) % n,
+            "home" => 0,
+            "end" => n - 1,
+            _ => return false,
+        };
+        let key = panes[to].key.clone();
+        self.show(&key, true, window, cx);
+        // The keyboard stays in the list: the search of Shortcuts would take it.
+        self.list.focus(window, cx);
+        true
     }
 
     /// The pane's groups, ours and the ones other crates put in, in their order.
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut parts: Vec<(i32, AnyElement)> = match self.pane.as_ref() {
-            "appearance" => self.appearance(window, cx),
-            "chats" => self.chats(window, cx),
-            "claude" => self.claude(window, cx),
-            "shortcuts" => self.shortcuts(window, cx),
-            "privacy" => self.privacy(window, cx),
-            "general" => self.general(window, cx),
+            "appearance" => self.appearance(cx),
+            "chats" => self.chats(cx),
+            "claude" => self.claude(cx),
+            "shortcuts" => self.shortcuts(cx),
+            "privacy" => self.privacy(cx),
+            "general" => self.general(cx),
             _ => Vec::new(),
         };
         let (_, extra_parts) = crate::extras(cx);
@@ -155,42 +203,96 @@ impl SettingsPage {
             parts.push((p.order, view.into_any_element()));
         }
         parts.sort_by_key(|(o, _)| *o);
-        parts.into_iter().map(|(_, e)| e).collect()
+        let board = self.to_board && self.pane == "privacy";
+        parts.into_iter().map(|(o, e)| if board && o == FRIENDS_BOARD { div().relative().flex().flex_col().child(e).child(self.scroll_here(cx)).into_any_element() } else { e }).collect()
     }
 
-    fn nav(&mut self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let panes = self.panes(cx);
+    /// Laid over a part, it brings the part to the top once its place is known.
+    fn scroll_here(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (this, scroll) = (cx.weak_entity(), self.scroll.clone());
+        canvas(
+            move |part, _, cx| {
+                let y = scroll.offset().y - (part.top() - scroll.bounds().top());
+                cx.defer(move |cx| {
+                    let _ = this.update(cx, |p, cx| {
+                        p.to_board = false;
+                        p.scroll.set_offset(point(px(0.0), y));
+                        cx.notify();
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .size_full()
+    }
+
+    fn nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = self.narrow;
         div()
+            .id("settings-list")
+            .track_focus(&self.list)
+            .role(Role::TabList)
+            .aria_label(t("settings.title"))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if !ev.keystroke.modifiers.modified() && this.step(&ev.keystroke.key, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .flex()
             .flex_col()
             .flex_none()
-            .w(if narrow { em(4.4) } else { em(14.7) })
+            .w(u(if narrow { 57.6 } else { 184.0 }))
             .h_full()
-            .py(em(1.0))
-            .gap(em(0.2))
+            .overflow_y_scroll()
+            .px(u(if narrow { 8.0 } else { 10.0 }))
+            .py(u(16.0))
+            .gap(u(3.0))
             .border_r_1()
-            .border_color(ca("accent", 0.13))
-            .children(panes.into_iter().map(|p| {
+            .border_color(ca("accent", 0.16))
+            .bg(black().opacity(0.2))
+            .children(self.panes(cx).into_iter().map(|p| {
                 let on = p.key == self.pane;
                 let key = p.key.clone();
                 div()
                     .id(SharedString::from(format!("pane-{}", p.key)))
                     .relative()
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .gap(em(0.8))
-                    .h(em(2.7))
-                    .px(em(1.2))
-                    .cursor_pointer()
+                    .gap(u(11.0))
+                    .h(u(40.0))
+                    .px(u(12.0))
+                    .rounded(u(8.0))
+                    .cursor(shape::pointer())
+                    .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                     .text_color(if on { c("hi") } else { c("txt2") })
-                    .when(on, |d| d.bg(ca("accent", 0.17)).child(div().absolute().left_0().top_0().bottom_0().w(px(3.0)).bg(c("accent"))))
-                    .when(!on, |d| d.hover(|s| s.bg(ca("accent", 0.08)).text_color(c("hi"))))
+                    .map(|d| {
+                        if on {
+                            d.bg(ca("accent", 0.17)).child(div().absolute().left_0().top(u(9.0)).bottom(u(9.0)).w(px(3.0)).rounded(px(2.0)).bg(c("accent")))
+                        } else {
+                            d.hover(|s| s.bg(ca("accent", 0.08)).text_color(c("hi")))
+                        }
+                    })
+                    .role(Role::Tab)
                     .aria_label(p.title.clone())
+                    .aria_selected(on)
                     .when(narrow, |d| d.justify_center().tooltip(orbiterm_ui::tip(p.title.clone())))
-                    .child(icon(p.icon, 1.15, if on { c("accent") } else { c("txt3") }))
-                    .when(!narrow, |d| d.child(one_line(p.title.clone()).flex_1().font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show(&key, cx)))
+                    .child(icon(p.icon, 16.8 / orbiterm_ui::TEXT, if on { c("accent") } else { c("txt2") }))
+                    .when(!narrow, |d| d.child(one_line(p.title).flex_1()))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show(&key, true, window, cx)))
             }))
+    }
+
+    /// The sentence under a pane's name.
+    fn lead(&self) -> String {
+        match self.pane.as_ref() {
+            "shortcuts" => t("settings.keys.lead"),
+            "privacy" => t("settings.privacy.lead"),
+            "claude" => t("settings.claude.leadAccts"),
+            _ => String::new(),
+        }
     }
 }
 
@@ -212,46 +314,86 @@ impl Focusable for SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let narrow = f32::from(window.viewport_size().width) < 44.0 * 16.0 + 140.0;
-        let body = self.body(window, cx);
-        let current = self.panes(cx).into_iter().find(|p| p.key == self.pane);
-        let ext = self.ext.get(&self.pane).cloned();
-        let ext = ext.or_else(|| {
+        let own = is_builtin(&self.pane);
+        let title = self.panes(cx).into_iter().find(|p| p.key == self.pane).map(|p| p.title).unwrap_or_default();
+        // The search of Shortcuts stays in its place while the list under it scrolls.
+        let search = (self.pane == "shortcuts").then(|| self.search());
+        let wide = || div().w_full().max_w(u(820.0)).px(u(26.0));
+        let head = wide().flex_none().pt(u(20.0)).child(kit::title(title, self.lead())).children(search);
+        let content = wide().pb(u(30.0));
+        let content = if own {
+            content.children(self.body(window, cx))
+        } else {
             let (panes, _) = crate::extras(cx);
-            let p = panes.into_iter().find(|p| p.key == self.pane)?;
-            let view = (p.make)(window, cx);
-            self.ext.insert(self.pane.clone(), view.clone());
-            Some(view)
-        });
-        let (outer, inner) = orbiterm_ui::controls::column("settings-body", &self.scroll, 56.0);
-        let title = current.map(|p| p.title).unwrap_or_default();
-        let content = match ext {
-            Some(view) if !is_builtin(&self.pane) => inner.pt(em(1.4)).child(view),
-            _ => inner.pt(em(1.4)).child(kit::title(title, self.lead())).children(body),
+            let view = self.ext.get(&self.pane).cloned().or_else(|| {
+                let view = (panes.iter().find(|p| p.key == self.pane)?.make)(window, cx);
+                self.ext.insert(self.pane.clone(), view.clone());
+                Some(view)
+            });
+            content.children(view.map(|v| div().mt(u(20.0)).child(v)))
         };
+        let this = cx.weak_entity();
+        let was = self.narrow;
         div()
             .id("settings")
             .key_context("Settings")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .bg(c("bg"))
             .text_color(c("txt"))
+            .font_family(sans())
+            .text_size(u(14.0))
+            .line_height(relative(1.45))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.key_down(ev, window, cx)))
-            .on_mouse_down(MouseButton::Middle, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.mouse_down(ev, window, cx)))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if this.keys.is_recording() || ev.keystroke.modifiers.modified() {
-                    return;
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| this.mouse_down(ev, cx)))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let m = ev.keystroke.modifiers;
+                let done = match ev.keystroke.key.as_str() {
+                    "tab" if !m.control && !m.alt && !m.platform => {
+                        if m.shift { window.focus_prev(cx) } else { window.focus_next(cx) }
+                        true
+                    }
+                    key if this.focus.is_focused(window) && !m.modified() => this.step(key, window, cx),
+                    _ => false,
+                };
+                if done {
+                    cx.stop_propagation();
                 }
-                match ev.keystroke.key.as_str() {
-                    "down" if this.keys.search_empty(cx) => this.step(1, cx),
-                    "up" if this.keys.search_empty(cx) => this.step(-1, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
             }))
-            .child(self.nav(narrow, cx))
-            .child(div().flex_1().min_w_0().h_full().child(outer.child(content)))
+            // The page's own width decides whether the list has its names: a panel beside it takes room from it.
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        let narrow = f32::from(bounds.size.width) < NARROW / orbiterm_ui::TEXT * f32::from(window.rem_size());
+                        if narrow != was {
+                            cx.defer(move |cx| {
+                                let _ = this.update(cx, |p, cx| {
+                                    p.narrow = narrow;
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(self.nav(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .map(|d| {
+                        let body = div().id("settings-body").flex_1().min_h_0().w_full().overflow_y_scroll().track_scroll(&self.scroll);
+                        if self.pane == "shortcuts" { d.child(head).child(body.child(content)) } else { d.child(body.child(head).child(content)) }
+                    }),
+            )
     }
 }
 
@@ -259,29 +401,30 @@ fn is_builtin(key: &str) -> bool {
     matches!(key, "appearance" | "chats" | "claude" | "shortcuts" | "privacy" | "general")
 }
 
-impl SettingsPage {
-    /// The sentence under a pane's name.
-    fn lead(&self) -> String {
-        match self.pane.as_ref() {
-            "shortcuts" => t("settings.keys.lead"),
-            "privacy" => t("settings.privacy.lead"),
-            "claude" => self.claude_lead(),
-            _ => String::new(),
-        }
-    }
-}
-
 /// Opens Settings, on a category if asked to.
 pub fn open(pane: Option<&str>, window: &mut Window, cx: &mut App) {
+    with(window, cx, |p, window, cx| {
+        if let Some(pane) = pane {
+            p.show(pane, false, window, cx);
+        }
+    });
+}
+
+/// Settings > Claude with the form for one more account open.
+pub fn open_add_account(window: &mut Window, cx: &mut App) {
+    with(window, cx, |p, window, cx| {
+        p.show("claude", false, window, cx);
+        p.open_form(window, cx);
+    });
+}
+
+fn with(window: &mut Window, cx: &mut App, act: impl FnOnce(&mut SettingsPage, &mut Window, &mut Context<SettingsPage>)) {
     pages::show("settings", window, cx, |window, cx| {
         let page = cx.new(|cx| SettingsPage::new(window, cx));
         cx.set_global(Open(page.downgrade()));
         page
     });
-    if let Some(pane) = pane
-        && let Some(page) = cx.try_global::<Open>().and_then(|o| o.0.upgrade())
-    {
-        let pane = pane.to_owned();
-        page.update(cx, |p, cx| p.show(&pane, cx));
+    if let Some(page) = cx.try_global::<Open>().and_then(|o| o.0.upgrade()) {
+        page.update(cx, |p, cx| act(p, window, cx));
     }
 }

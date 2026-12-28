@@ -1,6 +1,6 @@
 //! Draws the welcome, the update window, what's new, the tips, the update button and the corner's notes to a PNG without
 //! showing a window: `shot_welcome out.png theme lang width height scene`, made-up data, nothing from the server.
-//! Scenes: pick name email code github newname update updating whatsnew tips button notices
+//! Scenes: pick name email code github newname update updating whatsnew tips tip-newchat tip-streamer tip-themes button notices
 
 use gpui::*;
 use orbiterm_base::now_ms;
@@ -10,10 +10,12 @@ use orbiterm_cloud::updates::Release;
 use orbiterm_ui::online::OnlineEvent;
 use orbiterm_ui::{self as ui, c, em};
 use orbiterm_ui_community::welcome::notes::Keys;
+use orbiterm_ui_community::welcome::tips::{self, TipOfDay};
 use orbiterm_ui_community::welcome::update::{Notices, UpdateButton, UpdateDialog};
 use orbiterm_ui_community::welcome::welcome::{Step, Welcome};
 use orbiterm_ui_community::welcome::whatsnew::{TipsDialog, WhatsNewDialog};
-use std::time::Duration;
+
+mod stage;
 
 struct Scene(AnyView, bool);
 
@@ -52,94 +54,87 @@ fn main() {
         ui::init(cx);
         orbiterm_base::themes::preview(&theme);
         orbiterm_base::i18n::set(&lang);
-        let bounds = Bounds { origin: point(px(0.0), px(0.0)), size: size(px(w), px(h)) };
-        let options = WindowOptions { show: false, focus: false, window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let window = cx
-            .open_window(options, |window, cx| {
-                window.set_rem_size(px(12.5));
-                let (view, centre): (AnyView, bool) = match scene.as_str() {
-                    "pick" | "name" | "email" | "code" | "github" | "newname" => {
-                        let v = cx.new(|cx| Welcome::new(window, cx));
-                        let step = match scene.as_str() {
-                            "name" => Step::Name,
-                            "email" => Step::Email,
-                            "code" => Step::Code,
-                            "github" => Step::Github,
-                            "newname" => Step::NewName,
-                            _ => Step::Pick,
-                        };
-                        v.update(cx, |v, cx| {
-                            v.account = Some(orbiterm_cloud::account::AccountInfo { signed_in: true, github: Some("octocat".into()), email_hint: if scene == "newname" { Some("me@example.com".into()) } else { None }, ..Default::default() });
-                            v.show(step, window, cx);
-                        });
-                        (v.into(), false)
-                    }
-                    "update" => (cx.new(|cx| UpdateDialog::new(state(), Some(state()), window, cx)).into(), true),
-                    "updating" => {
-                        let mut s = state();
-                        s.updating = Some(Updating::Downloading("0.41.0".into()));
-                        s.update_progress = Some(0.42);
-                        (cx.new(|cx| UpdateDialog::new(s.clone(), Some(s), window, cx)).into(), true)
-                    }
-                    "whatsnew" => {
-                        let r = ReleaseNotes { build: 44, version: "0.41.0".into(), notes: NOTES.into(), published_at: "2026-12-27T10:00:00Z".into() };
-                        (cx.new(|cx| WhatsNewDialog::new(r, &["Roadmap voting".to_owned(), "Dark mode for notes".to_owned()], cx)).into(), true)
-                    }
-                    "tips" => {
-                        let keys = Keys { labels: vec![("copyReply".into(), "⇧⌘C".into()), ("undoClose".into(), "⇧⌘T".into()), ("keyboardShortcuts".into(), "⌘/".into())], fingers: Some(4) };
-                        (cx.new(|cx| TipsDialog::new(&keys, cx)).into(), true)
-                    }
-                    "button" => {
-                        let a = cx.new(|cx| {
-                            let mut b = UpdateButton::new(cx);
-                            b.over = Some(state());
-                            b
-                        });
-                        let b = cx.new(|cx| {
-                            let mut b = UpdateButton::new(cx);
-                            b.over = Some(State { xp_paused: true, ..state() });
-                            b
-                        });
-                        let d = cx.new(|cx| {
-                            let mut b = UpdateButton::new(cx);
-                            b.over = Some(State { updating: Some(Updating::Downloading("0.41.0".into())), update_progress: Some(0.42), ..state() });
-                            b
-                        });
-                        (cx.new(|_| Row(vec![a.into(), b.into(), d.into()], false)).into(), false)
-                    }
-                    _ => {
-                        let n = cx.new(|cx| {
-                            let mut n = Notices::new(cx);
-                            n.take(&OnlineEvent::UpdateReady { version: "0.41.0".into(), forced: false }, cx);
-                            n
-                        });
-                        let m = cx.new(|cx| {
-                            let mut n = Notices::new(cx);
-                            n.take(&OnlineEvent::ForceWarning { version: "0.41.0".into(), at_ms: now_ms() + 300_000.0 }, cx);
-                            n
-                        });
-                        let u = cx.new(|cx| {
-                            let mut n = Notices::new(cx);
-                            n.set_updated_demo("0.41.0", vec!["Roadmap: vote for what comes next".into(), "Codex: faster session list".into(), "Terminal: smoother scrolling".into()], cx);
-                            n
-                        });
-                        (cx.new(|_| Row(vec![n.into(), u.into(), m.into()], true)).into(), false)
-                    }
-                };
-                cx.new(|_| Scene(view, centre))
-            })
-            .expect("window");
-        let window: AnyWindowHandle = window.into();
-        cx.spawn(async move |cx| {
-            for _ in 0..12 {
-                cx.background_executor().timer(Duration::from_millis(100)).await;
-                let _ = window.update(cx, |_, window, cx| window.draw(cx).clear(cx));
-            }
-            let image = window.update(cx, |_, window, _| window.render_to_image()).expect("window").expect("image");
-            image.save(&out).expect("png");
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
+        stage::server(cx);
+        stage::show(out, w, h, cx, |window, cx| {
+            let (view, centre): (AnyView, bool) = match scene.as_str() {
+                "pick" | "name" | "email" | "code" | "github" | "newname" => {
+                    let v = cx.new(|cx| Welcome::new(window, cx));
+                    let step = match scene.as_str() {
+                        "name" => Step::Name,
+                        "email" => Step::Email,
+                        "code" => Step::Code,
+                        "github" => Step::Github,
+                        "newname" => Step::NewName,
+                        _ => Step::Pick,
+                    };
+                    v.update(cx, |v, cx| {
+                        v.account = Some(orbiterm_cloud::account::AccountInfo { signed_in: true, github: Some("octocat".into()), email_hint: if scene == "newname" { Some("me@example.com".into()) } else { None }, ..Default::default() });
+                        v.show(step, window, cx);
+                    });
+                    (v.into(), false)
+                }
+                "update" => (cx.new(|cx| UpdateDialog::new(state(), Some(state()), window, cx)).into(), true),
+                "updating" => {
+                    let mut s = state();
+                    s.updating = Some(Updating::Downloading("0.41.0".into()));
+                    s.update_progress = Some(0.42);
+                    (cx.new(|cx| UpdateDialog::new(s.clone(), Some(s), window, cx)).into(), true)
+                }
+                "whatsnew" => {
+                    let r = ReleaseNotes { build: 44, version: "0.41.0".into(), notes: NOTES.into(), published_at: "2026-12-27T10:00:00Z".into() };
+                    (cx.new(|cx| WhatsNewDialog::new(r, &["Roadmap voting".to_owned(), "Dark mode for notes".to_owned()], cx)).into(), true)
+                }
+                "tips" => {
+                    let keys = Keys { labels: vec![("copyReply".into(), "⇧⌘C".into()), ("undoClose".into(), "⇧⌘T".into()), ("keyboardShortcuts".into(), "⌘/".into())], fingers: Some(4) };
+                    (cx.new(|cx| TipsDialog::new(&keys, cx)).into(), true)
+                }
+                s if s.starts_with("tip-") => {
+                    let card = cx.new(|cx| {
+                        let mut card = TipOfDay::new(|_| Keys::default(), window, cx);
+                        card.preview(&s[4..], &Keys::default(), cx);
+                        card
+                    });
+                    (cx.new(|_| Controls(card)).into(), false)
+                }
+                "button" => {
+                    let a = cx.new(|cx| {
+                        let mut b = UpdateButton::new(cx);
+                        b.over = Some(state());
+                        b
+                    });
+                    let b = cx.new(|cx| {
+                        let mut b = UpdateButton::new(cx);
+                        b.over = Some(State { xp_paused: true, ..state() });
+                        b
+                    });
+                    let d = cx.new(|cx| {
+                        let mut b = UpdateButton::new(cx);
+                        b.over = Some(State { updating: Some(Updating::Downloading("0.41.0".into())), update_progress: Some(0.42), ..state() });
+                        b
+                    });
+                    (cx.new(|_| Row(vec![a.into(), b.into(), d.into()], false)).into(), false)
+                }
+                _ => {
+                    let n = cx.new(|cx| {
+                        let mut n = Notices::new(cx);
+                        n.take(&OnlineEvent::UpdateReady { version: "0.41.0".into(), forced: false }, cx);
+                        n
+                    });
+                    let m = cx.new(|cx| {
+                        let mut n = Notices::new(cx);
+                        n.take(&OnlineEvent::ForceWarning { version: "0.41.0".into(), at_ms: now_ms() + 300_000.0 }, cx);
+                        n
+                    });
+                    let u = cx.new(|cx| {
+                        let mut n = Notices::new(cx);
+                        n.set_updated_demo("0.41.0", vec!["Roadmap: vote for what comes next".into(), "Codex: faster session list".into(), "Terminal: smoother scrolling".into()], cx);
+                        n
+                    });
+                    (cx.new(|_| Row(vec![n.into(), u.into(), m.into()], true)).into(), false)
+                }
+            };
+            cx.new(|_| Scene(view, centre))
+        });
     });
 }
 
@@ -148,5 +143,14 @@ impl Render for Row {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let d = div().flex().gap(px(16.0)).p(px(20.0));
         (if self.1 { d.flex_col() } else { d }).children(self.0.clone())
+    }
+}
+
+/// Three controls at the places the dashboard has them, each with a tip's anchor.
+struct Controls(Entity<TipOfDay>);
+impl Render for Controls {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let at = |id: &'static str| div().absolute().size(px(30.0)).border_1().border_color(c("accent")).child(tips::anchor(id));
+        div().size_full().child(at("themes").left(px(8.0)).top(px(200.0))).child(at("streamer").right(px(60.0)).top(px(6.0))).child(at("newchat").left(px(400.0)).bottom(px(20.0))).child(self.0.clone())
     }
 }

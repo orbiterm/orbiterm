@@ -2,181 +2,153 @@
 
 use super::{NoteEditor, Pos};
 use gpui::*;
-use orbiterm_notes::util::{byte_of, len16, slice16};
+use orbiterm_notes::util::{len16, slice16};
 use std::ops::Range;
+
+const MAC: bool = cfg!(target_os = "macos");
 
 impl NoteEditor {
     pub(crate) fn key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        let m = &k.modifiers;
+        let m = k.modifiers;
         let key = k.key.as_str();
-        let mod_ = m.secondary(cx);
-        // The find and link boxes take their own keys.
-        if self.bar.is_some() && !self.focus.is_focused(window) {
-            if key == "escape" {
-                self.bar = None;
-                self.focus(window, cx);
-                cx.notify();
+        // The find and link boxes have their own keys; Escape puts them away.
+        if !self.focus.is_focused(window) {
+            if key == "escape" && (self.link.is_some() || self.find.is_some()) {
+                if self.link.is_some() { self.close_link(window, cx) } else { self.close_find(window, cx) }
                 cx.stop_propagation();
             }
             return;
         }
-        if self.marked.is_some() && matches!(key, "enter" | "backspace" | "left" | "right" | "up" | "down" | "escape" | "tab") && !mod_ {
-            // An input method has the keys while its text is not settled.
+        let main = m.secondary(cx);
+        // An input method has the keys while its text is not settled.
+        if self.marked.is_some() && !main {
             return;
         }
-        if self.slash.is_some() && self.slash_key(key, window, cx) {
+        if self.slash.is_some() && !main && self.slash_key(key, window, cx) {
+            return cx.stop_propagation();
+        }
+        let taken = if main && !m.alt && self.main_key(key, m.shift, window, cx) {
+            true
+        } else if self.bsel.is_some() || self.across().is_some() && !m.shift {
+            self.wide_key(k, main, window, cx)
+        } else {
+            self.plain_key(key, m, main, window, cx)
+        };
+        if taken {
             cx.stop_propagation();
-            return;
         }
-        if mod_ && !m.alt {
-            let handled = match key {
-                "a" if !m.shift => {
-                    self.select_all(window, cx);
-                    true
-                }
-                "z" => {
-                    self.undo(m.shift, window, cx);
-                    true
-                }
-                "y" if !m.shift => {
-                    self.undo(true, window, cx);
-                    true
-                }
-                "c" if !m.shift => {
-                    match self.secret_at_caret() {
-                        Some(v) => cx.write_to_clipboard(ClipboardItem::new_string(v)),
-                        None => self.copy(false, window, cx),
-                    }
-                    true
-                }
-                "x" if !m.shift => {
-                    self.copy(true, window, cx);
-                    true
-                }
-                "v" if !m.shift => {
-                    self.paste(window, cx);
-                    true
-                }
-                "h" if m.shift => {
-                    self.toggle_hidden(cx);
-                    true
-                }
-                "k" if !m.shift => {
-                    self.open_link(window, cx);
-                    true
-                }
-                "f" if !m.shift => {
-                    self.open_find(window, cx);
-                    true
-                }
-                "g" => {
-                    self.find_step(if m.shift { -1 } else { 1 }, window, cx);
-                    true
-                }
-                "enter" => {
-                    self.enter(true, window, cx);
-                    true
-                }
-                "up" if !m.shift => {
-                    self.set_caret(Pos { b: self.textual_first(), at: 0 }, false);
-                    self.finish_move(window, cx);
-                    true
-                }
-                "down" if !m.shift => {
-                    let b = self.textual_last();
-                    self.set_caret(Pos { b, at: len16(&self.blocks[b].text) }, false);
-                    self.finish_move(window, cx);
-                    true
-                }
-                "left" | "right" => {
-                    self.move_horizontal(if key == "left" { -1 } else { 1 }, false, true, m.shift, window, cx);
-                    true
-                }
-                "backspace" => {
-                    // To the start of the line.
-                    let from = self.row_start();
-                    if from < self.caret.at {
-                        self.insert_text(Some(from..self.caret.at), "", false, window, cx);
-                    }
-                    true
-                }
-                _ => false,
-            };
-            if handled {
-                cx.stop_propagation();
-                return;
-            }
-            if !matches!(key, "left" | "right" | "up" | "down") {
-                return;
-            }
+    }
+
+    /// The keys held with ⌘ (Ctrl on Windows).
+    fn main_key(&mut self, key: &str, shift: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match (key, shift) {
+            ("a", false) => self.select_all(window, cx),
+            ("z", _) => self.undo(shift, window, cx),
+            ("y", false) => self.undo(true, window, cx),
+            ("c", false) => self.copy(false, window, cx),
+            ("x", false) => self.copy(true, window, cx),
+            ("v", _) => self.paste(window, cx),
+            ("h", true) => self.toggle_hidden(cx),
+            ("k", false) => self.open_link(window, cx),
+            ("f", false) => self.open_find(window, cx),
+            ("g", _) => self.find_step(if shift { -1 } else { 1 }, window, cx),
+            _ => return false,
         }
-        // ⌥⇧↑ and ⌥⇧↓ take the block one place up or down.
+        true
+    }
+
+    /// The keys while whole blocks, or a text across blocks, are selected.
+    fn wide_key(&mut self, k: &Keystroke, main: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let m = k.modifiers;
+        match k.key.as_str() {
+            "backspace" | "delete" if self.bsel.is_some() => self.clear_blocks(cx),
+            "backspace" | "delete" => self.cut_across(window, cx),
+            "tab" if self.bsel.is_some() => self.indent_blocks(if m.shift { -1 } else { 1 }, cx),
+            "up" | "left" | "home" | "pageup" => self.let_go(true, window, cx),
+            "escape" | "down" | "right" | "end" | "pagedown" | "enter" | "tab" => self.let_go(false, window, cx),
+            // Letters come through the text input, which knows about the selection.
+            _ => return main && k.key.len() > 1,
+        }
+        true
+    }
+
+    fn plain_key(&mut self, key: &str, m: Modifiers, main: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let back = if m.shift { -1 } else { 1 };
+        // A word at a time: ⌥ on the Mac, Ctrl on Windows.
+        let word = if MAC { m.alt } else { m.control };
         if m.alt && m.shift && !m.platform && !m.control && matches!(key, "up" | "down") {
-            self.move_by(if key == "up" { -1 } else { 1 }, cx);
-            cx.stop_propagation();
-            return;
+            self.move_by(if key == "up" { -1 } else { 1 }, window, cx);
+            return true;
         }
-        let word = m.alt;
+        if MAC && m.platform {
+            match key {
+                "up" | "down" => {
+                    let to = if key == "up" { Pos { b: self.first_text(), at: 0 } } else { self.last_place() };
+                    self.set_caret(to, m.shift);
+                    self.finish_move(window, cx);
+                }
+                "left" => self.move_horizontal(-1, false, true, m.shift, window, cx),
+                "right" => self.move_horizontal(1, false, true, m.shift, window, cx),
+                "enter" => self.enter(false, window, cx),
+                "backspace" => {
+                    let from = self.line_start();
+                    if self.selection().is_none() && from < self.caret.at {
+                        self.insert_text(Some(from..self.caret.at), "", false, window, cx);
+                    } else {
+                        self.backspace(false, window, cx);
+                    }
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        if MAC && m.control && !m.alt {
+            // The Mac's own text keys.
+            match key {
+                "a" => self.move_horizontal(-1, false, true, m.shift, window, cx),
+                "e" => self.move_horizontal(1, false, true, m.shift, window, cx),
+                "b" => self.move_horizontal(-1, false, false, m.shift, window, cx),
+                "f" => self.move_horizontal(1, false, false, m.shift, window, cx),
+                "p" => self.move_vertical(-1, false, m.shift, window, cx),
+                "n" => self.move_vertical(1, false, m.shift, window, cx),
+                "h" => self.backspace(false, window, cx),
+                "d" => self.delete_forward(false, window, cx),
+                "k" => {
+                    let b = self.caret.b;
+                    let end = len16(&self.blocks[b].text);
+                    let line = slice16(&self.blocks[b].text, self.caret.at, end).find('\n').map_or(end, |i| self.caret.at + len16(&slice16(&self.blocks[b].text, self.caret.at, end)[..i]));
+                    self.insert_text(Some(self.caret.at..line), "", false, window, cx);
+                }
+                _ => return false,
+            }
+            return true;
+        }
         match key {
-            "enter" => self.enter(m.shift, window, cx),
+            "enter" => {
+                let soft = !main && (m.shift || self.blocks[self.caret.b].kind == "code");
+                self.enter(soft, window, cx);
+            }
             "backspace" => self.backspace(word, window, cx),
             "delete" => self.delete_forward(word, window, cx),
-            "tab" => {
-                if self.bsel.is_some() {
-                    self.shift_blocks(if m.shift { -1 } else { 1 }, cx);
-                } else {
-                    self.indent(if m.shift { -1 } else { 1 }, window, cx)
-                }
-            }
-            "escape" => self.escape(cx),
+            "tab" if !main => self.indent(back, window, cx),
+            "escape" => self.escape(window, cx),
             "left" => self.move_horizontal(-1, word, false, m.shift, window, cx),
             "right" => self.move_horizontal(1, word, false, m.shift, window, cx),
             "up" => self.move_vertical(-1, false, m.shift, window, cx),
             "down" => self.move_vertical(1, false, m.shift, window, cx),
             "pageup" => self.move_vertical(-1, true, m.shift, window, cx),
             "pagedown" => self.move_vertical(1, true, m.shift, window, cx),
+            "home" | "end" if main => {
+                let to = if key == "home" { Pos { b: self.first_text(), at: 0 } } else { self.last_place() };
+                self.set_caret(to, m.shift);
+                self.finish_move(window, cx);
+            }
             "home" => self.move_horizontal(-1, false, true, m.shift, window, cx),
             "end" => self.move_horizontal(1, false, true, m.shift, window, cx),
-            _ => {
-                // Typing goes to the system's text input.
-                if self.bsel.is_some() && k.key_char.is_some() && !mod_ {
-                    // A letter typed over selected blocks lets go of them first and isn't written over them.
-                    self.bsel = None;
-                }
-                return;
-            }
+            _ => return false,
         }
-        cx.stop_propagation();
-    }
-
-    fn textual_first(&self) -> usize {
-        self.blocks.iter().position(|b| b.has_text()).unwrap_or(0)
-    }
-
-    fn textual_last(&self) -> usize {
-        self.blocks.iter().rposition(|b| b.has_text()).unwrap_or(0)
-    }
-
-    fn row_start(&mut self) -> usize {
-        let text = &self.blocks[self.caret.b].text;
-        let upto = slice16(text, 0, self.caret.at);
-        len16(&upto[..upto.rfind('\n').map_or(0, |i| i + 1)])
-    }
-
-    fn shift_blocks(&mut self, by: i32, cx: &mut Context<Self>) {
-        let Some((a, z)) = self.bsel else { return };
-        let ids: Vec<String> = self.blocks[a..=z].iter().filter(|b| b.has_text()).map(|b| b.id.clone()).collect();
-        self.edit(|d| {
-            d.stop_capturing();
-            for id in &ids {
-                if let Some(b) = d.list().into_iter().find(|b| b.id == *id) {
-                    d.set_indent(id, (b.indent as i32 + by).clamp(0, 4) as u8);
-                }
-            }
-        });
-        self.reload();
-        self.after_edit(cx);
+        true
     }
 }
 
@@ -191,66 +163,49 @@ impl EntityInputHandler for NoteEditor {
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
-        let (s, e, rev) = match self.selection() {
-            Some((a, z)) if a.b == z.b && a.b == self.caret.b => (a.at, z.at, self.anchor.is_some_and(|x| x > self.caret)),
-            _ => (self.caret.at, self.caret.at, false),
+        let (range, reversed) = match self.selection() {
+            Some((a, z)) if a.b == z.b => (a.at..z.at, self.anchor.is_some_and(|x| x > self.caret)),
+            _ => (self.caret.at..self.caret.at, false),
         };
-        Some(UTF16Selection { range: s..e, reversed: rev })
+        Some(UTF16Selection { range, reversed })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         self.marked.clone()
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.marked = None;
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || self.waiting {
-            return;
-        }
-        let multi_line = text.contains('\n');
-        if multi_line && self.marked.is_none() {
-            // Several lines at once are a paste.
-            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-            self.paste(window, cx);
-            return;
+        // Several lines at once (dictation, a service) become blocks as pasted ones do.
+        if text.contains('\n') && range.is_none() && self.marked.is_none() {
+            return self.paste_text(text, window, cx);
         }
         self.insert_text(range, text, false, window, cx);
-        self.marked = None;
     }
 
     fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, selected: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only || self.waiting {
-            return;
+        self.insert_text(range, text, true, window, cx);
+        // The input method's own caret is somewhere in its letters.
+        if let (Some(s), Some(m)) = (selected, self.marked.clone()) {
+            self.caret.at = (m.start + s.end).min(m.end);
+            self.anchor = (s.start < s.end).then_some(Pos { b: self.caret.b, at: (m.start + s.start).min(m.end) });
         }
-        let was = self.marked.clone();
-        let start = range.as_ref().map(|r| r.start).or(was.as_ref().map(|r| r.start)).unwrap_or(self.caret.at);
-        self.insert_text(range, text, !text.is_empty(), window, cx);
-        if text.is_empty() {
-            self.marked = None;
-        }
-        if let Some(s) = selected
-            && !text.is_empty() {
-                let at = start + s.end.min(len16(text));
-                self.caret.at = at.min(len16(&self.blocks[self.caret.b].text));
-            }
     }
 
-    fn bounds_for_range(&mut self, range: Range<usize>, element: Bounds<Pixels>, window: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
-        let p = Pos { b: self.caret.b, at: range.start };
-        let (x, y, lh) = self.place_of(p, window);
-        let u = Self::unit(window);
-        Some(Bounds::new(point(element.origin.x + px(self.pad.3 * u + x), element.origin.y + px(self.pad.0 * u + y - self.scroll)), size(px(2.0), px(lh))))
+    fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, window: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        let n = len16(&self.blocks.get(self.caret.b)?.text);
+        let (x, y, h) = self.place_of(Pos { b: self.caret.b, at: range.start.min(n) }, window);
+        Some(Bounds::new(self.on_window(x, y), size(px(2.0), px(h))))
     }
 
-    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        Some(self.caret.at)
+    fn character_index_for_point(&mut self, at: Point<Pixels>, window: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        let (x, y) = self.local(at);
+        let p = self.pos_at(x, y, window);
+        (p.b == self.caret.b).then_some(p.at)
     }
-}
-
-#[allow(dead_code)]
-fn bytes(s: &str, at: usize) -> usize {
-    byte_of(s, at)
 }

@@ -35,6 +35,8 @@
   "log.m.live": "canlı araç akışı",
   "log.m.liveSince": "canlı araç akışı · {since}",
   "map.meta": "{live} canlı · {agents} ajan çalışıyor · bugün {sessions} oturum",
+  "map.open": "Haritayı aç",
+  "map.open.hint": "Ayrı bir pencerede açılır, yalnızca açıkken bellek kullanır.",
   "kpi.today": "bugün {n}",
   "kpi.burn": "{usd}/sa harcama",
   "kpi.saved": "{usd} tasarruf",

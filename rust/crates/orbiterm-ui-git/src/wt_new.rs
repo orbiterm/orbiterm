@@ -1,0 +1,470 @@
+//! The New worktree sheet (worktree.js): asks one thing, a name, then makes the worktree next to the repo, copies what git
+//! doesn't keep, and hands it to the app, which starts the AI in it.
+
+use crate::look::{code_font, u};
+use crate::parts_sheet::*;
+use gpui::prelude::*;
+use gpui::*;
+use gpui_base::input::{Input, InputEvent, InputState};
+use orbiterm_base::{t, tp};
+use orbiterm_git::worktrees::{self, AddKind, CreateFail, Created, Describe, DescribeError, NameCheck, WorktreeEvent};
+use orbiterm_model::accounts::{ClaudeAccount, ClaudeAccounts};
+use orbiterm_ui::{c, ca, kbd, layer, shape};
+use std::rc::Rc;
+
+const MOD: &str = if cfg!(windows) { "Ctrl" } else { "\u{2318}" };
+
+/// The chat the sheet was opened from: it stays as it is, the sheet only says so.
+#[derive(Clone, Default)]
+pub struct Moving {
+    /// The app's own name for the terminal, and the chat in it.
+    pub session: String,
+    pub sid: String,
+    /// The AI's name ("Codex") and the folder's.
+    pub tool: String,
+    pub folder: String,
+}
+
+/// What the sheet starts with.
+#[derive(Clone, Default)]
+pub struct NewOptions {
+    /// A folder in the repo.
+    pub dir: String,
+    /// claude, codex, agy, cursor or terminal; None: the one picked last.
+    pub ai: Option<String>,
+    /// The Claude account the choice starts on; None: the one new terminals in the repo start with.
+    pub account: Option<String>,
+    pub moving: Option<Moving>,
+}
+
+/// What the app does with the finished worktree: opens the AI (`ai`) in `created.open`, for Claude under that account (which is
+/// given when there is more than one; the app remembers it when it is another than the folder's own).
+pub type Opened = Rc<dyn Fn(&Created, &str, Option<&str>, &mut Window, &mut App)>;
+
+enum Busy {
+    No,
+    /// Which step is under way.
+    Working(usize),
+    /// Made, but some files weren't copied: the user may open the AI anyway.
+    Partial(Box<Created>),
+    Failed(CreateFail),
+}
+
+pub struct NewWorktree {
+    opts: NewOptions,
+    info: Describe,
+    name: Entity<InputState>,
+    ai: usize,
+    /// Two or more Claude accounts: which one Claude starts with.
+    accounts: Vec<ClaudeAccount>,
+    account: String,
+    busy: Busy,
+    /// What git said of a name ("there is already a branch…"), while it stands in the field.
+    name_err: Option<(String, String)>,
+    touched: bool,
+    focus: FocusHandle,
+    stops: Stops,
+    scroll: ScrollHandle,
+    opened: Opened,
+    _subs: Vec<Subscription>,
+}
+
+/// Opens the sheet; a folder that isn't in a repo gets a note instead.
+pub fn new_worktree(opts: NewOptions, opened: Opened, window: &mut Window, cx: &mut App) {
+    let dir = opts.dir.clone();
+    window
+        .spawn(cx, async move |cx| {
+            let read = cx.background_executor().spawn(async move {
+                let info = worktrees::describe(&dir);
+                let accounts = if ClaudeAccounts::multiple() { ClaudeAccounts::all() } else { vec![] };
+                let last = ClaudeAccounts::for_new_terminal(Some(&dir)).id;
+                (info, accounts, last)
+            });
+            let (info, accounts, last) = read.await;
+            let _ = cx.update(|window, cx| match info {
+                Err(DescribeError::Gone) => layer::toast(t("worktree.folderGone"), cx),
+                Err(DescribeError::NotRepo) => layer::toast(t("worktree.notRepo"), cx),
+                Ok(info) => {
+                    let view = cx.new(|cx| NewWorktree::new(opts, info, (accounts, last), opened, window, cx));
+                    let name = view.read(cx).name.clone();
+                    layer::sheet_bare(view, window, cx);
+                    name.update(cx, |n, cx| {
+                        n.focus(window, cx);
+                        n.select_all(window, cx);
+                    });
+                }
+            });
+        })
+        .detach();
+}
+
+impl NewWorktree {
+    fn new(opts: NewOptions, info: Describe, (accounts, last): (Vec<ClaudeAccount>, String), opened: Opened, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let name = cx.new(|cx| InputState::new(window, cx));
+        name.update(cx, |n, cx| n.set_value(info.suggest.clone(), window, cx));
+        let (me, win) = (cx.weak_entity(), window.window_handle());
+        let subs = vec![
+            cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.create(window, cx),
+                InputEvent::Change => this.typed(window, cx),
+                _ => cx.notify(),
+            }),
+            // Before the app's own Cmd+1…: here they pick the AI.
+            cx.intercept_keystrokes(move |ev, window, cx| {
+                let k = &ev.keystroke;
+                let command = if cfg!(target_os = "macos") { k.modifiers.platform } else { k.modifiers.control };
+                let Some(n) = k.key.parse::<usize>().ok().filter(|n| command && (1..=worktrees::AIS.len()).contains(n)) else { return };
+                if window.window_handle() == win
+                    && let Some(this) = me.upgrade()
+                {
+                    cx.stop_propagation();
+                    this.update(cx, |this, cx| this.pick_ai(n - 1, cx));
+                }
+            }),
+        ];
+        let want = opts.ai.clone().unwrap_or_else(|| info.last_ai.clone());
+        let ai = worktrees::AIS.iter().position(|a| *a == want).unwrap_or(0);
+        let account = opts.account.clone().filter(|a| accounts.iter().any(|x| x.id == *a)).unwrap_or(last);
+        NewWorktree { opts, info, name, ai, accounts, account, busy: Busy::No, name_err: None, touched: false, focus: cx.focus_handle(), stops: Stops::default(), scroll: ScrollHandle::new(), opened, _subs: subs }
+    }
+
+    /// A space becomes "-" as it is typed, so "fix login" is fine.
+    fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.name.read(cx).value().to_string();
+        if value.contains(char::is_whitespace) {
+            let at = self.name.read(cx).selected_range();
+            let fixed = value.replace(char::is_whitespace, "-");
+            self.name.update(cx, |n, cx| {
+                n.set_value(fixed, window, cx);
+                let end = n.value().len();
+                n.set_selected_range(at.start.min(end)..at.end.min(end), cx);
+            });
+        }
+        self.touched = true;
+        self.name_err = None;
+        if matches!(self.busy, Busy::Failed(_)) {
+            self.busy = Busy::No;
+        }
+        cx.notify();
+    }
+
+    fn free(&self) -> bool {
+        matches!(self.busy, Busy::No | Busy::Failed(_))
+    }
+
+    fn pick_ai(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.free() {
+            self.ai = i;
+            cx.notify();
+        }
+    }
+
+    fn set_busy(&mut self, busy: Busy, cx: &mut Context<Self>) {
+        self.busy = busy;
+        let off = !self.free();
+        self.name.update(cx, |n, cx| n.set_disabled(off, cx));
+        cx.notify();
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.busy, Busy::Working(_)) {
+            close(window, cx);
+        }
+    }
+
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Busy::Partial(made) = &self.busy {
+            let made = (**made).clone();
+            return self.finish(made, window, cx);
+        }
+        if !self.free() || self.info.problem.is_some() {
+            return;
+        }
+        let name = self.name.read(cx).value().to_string();
+        self.touched = true;
+        if !worktrees::check(&name, &self.info).is_ok() || self.name_err.is_some() {
+            return cx.notify();
+        }
+        self.set_busy(Busy::Working(0), cx);
+        window.focus(&self.focus, cx);
+        let rx = worktrees::create(self.opts.dir.clone(), name, worktrees::AIS[self.ai].to_string());
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(ev) = rx.recv().await {
+                let _ = this.update_in(cx, |this, window, cx| this.event(ev, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn event(&mut self, ev: WorktreeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            WorktreeEvent::Step(k) => self.set_busy(Busy::Working(k), cx),
+            WorktreeEvent::Done(Ok(made)) if made.warnings.is_empty() => self.finish(made, window, cx),
+            WorktreeEvent::Done(Ok(made)) => {
+                self.set_busy(Busy::Partial(Box::new(made)), cx);
+                self.focus_main(window, cx);
+            }
+            WorktreeEvent::Done(Err(f)) if matches!(f.kind, AddKind::Name | AddKind::Branch | AddKind::Folder) => {
+                self.name_err = Some((self.name.read(cx).value().to_string(), f.title));
+                self.set_busy(Busy::No, cx);
+                self.name.update(cx, |n, cx| {
+                    n.focus(window, cx);
+                    n.select_all(window, cx);
+                });
+            }
+            WorktreeEvent::Done(Err(f)) => {
+                self.set_busy(Busy::Failed(f), cx);
+                self.focus_main(window, cx);
+            }
+        }
+    }
+
+    fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let go = self.stops.get("go", cx);
+        window.focus(&go, cx);
+    }
+
+    /// The worktree is there: the sheet goes, the app opens the AI in it.
+    fn finish(&mut self, made: Created, window: &mut Window, cx: &mut Context<Self>) {
+        let ai = worktrees::AIS[self.ai];
+        let account = (ai == "claude" && !self.accounts.is_empty()).then(|| self.account.clone());
+        let opened = self.opened.clone();
+        window.defer(cx, move |window, cx| {
+            layer::close_sheet(window, cx);
+            opened(&made, ai, account.as_deref(), window, cx);
+        });
+    }
+
+    fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        match k.key.as_str() {
+            "escape" => self.cancel(window, cx),
+            // Back and Show in Finder are pressed by it; anywhere else it makes the worktree.
+            "enter" if !self.stops.any(window) || self.stops.on("ai", window) => self.create(window, cx),
+            "left" | "right" if self.stops.on("ai", window) => {
+                let n = worktrees::AIS.len();
+                self.pick_ai((self.ai + if k.key == "right" { 1 } else { n - 1 }) % n, cx);
+            }
+            "tab" => self.stops.go_round(k.modifiers.shift, window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn ai_row(&mut self, off: bool, cx: &mut Context<Self>) -> Div {
+        let focus = self.stops.get("ai", cx);
+        div()
+            .id("wt-ai")
+            .track_focus(&focus)
+            .flex()
+            .h(u(32.0))
+            .p(px(2.0))
+            .rounded(u(8.0))
+            .border_1()
+            .border_color(ca("accent", 0.18))
+            .focus_visible(|s| s.border_color(c("accent-soft")))
+            .bg(black().opacity(0.3))
+            .when(off, |d| d.opacity(0.55))
+            .children(worktrees::AIS.iter().enumerate().map(|(i, id)| {
+                let on = i == self.ai;
+                let name = worktrees::ai_label(id);
+                let tip = if *id == "terminal" { t("worktree.ai.terminalTip") } else { tp("worktree.ai.tip", &[("ai", &name)]) };
+                let cell = div()
+                    .id(("ai", i))
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .rounded(u(6.0))
+                    .border_1()
+                    .aria_label(name.clone())
+                    .map(|d| if on {
+                        d.border_color(ca("accent", 0.85)).bg(ca("accent", 0.26)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD)
+                    } else {
+                        d.border_color(transparent_black()).text_color(c("txt2"))
+                    })
+                    .child(name);
+                if off {
+                    return cell;
+                }
+                with_tip(cell, &format!("{tip} ({MOD}{})", i + 1)).cursor(shape::pointer()).when(!on, |d| d.hover(|s| s.bg(ca("accent", 0.07)).text_color(c("hi")))).on_click(cx.listener(move |this, _, _, cx| this.pick_ai(i, cx)))
+            }))
+            .into_div()
+    }
+
+    fn account_row(&self, off: bool, cx: &mut Context<Self>) -> Div {
+        let one = |a: &ClaudeAccount| {
+            let p: Vec<f32> = a.hue.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            let hue: Hsla = if let [r, g, b] = p[..] { Rgba { r: r / 255.0, g: g / 255.0, b: b / 255.0, a: 1.0 }.into() } else { c("accent") };
+            let (id, on) = (a.id.clone(), a.id == self.account);
+            div()
+                .id(SharedString::from(format!("acct-{}", a.id)))
+                .flex()
+                .items_center()
+                .gap(u(6.0))
+                .h(u(26.0))
+                .px(u(9.0))
+                .rounded(u(6.0))
+                .border_1()
+                .border_color(if on { hue } else { ca("accent", 0.18) })
+                .text_color(if on { c("hi") } else { c("txt2") })
+                .aria_label(a.label.clone())
+                .when(on, |d| d.bg(hue.opacity(0.16)))
+                .child(div().flex().flex_none().items_center().justify_center().size(u(16.0)).rounded_full().bg(hue).text_color(c("ink")).text_size(u(9.5)).font_weight(FontWeight::EXTRA_BOLD).child(a.initial.clone()))
+                .child(a.label.clone())
+                .when(!off, |d| {
+                    d.cursor(shape::pointer()).on_click(cx.listener(move |this, _, _, cx| {
+                        this.account = id.clone();
+                        cx.notify();
+                    }))
+                })
+        };
+        div().flex().flex_wrap().items_center().gap(u(6.0)).mt(u(12.0)).child(label(t("worktree.account")).mr(u(4.0))).children(self.accounts.iter().map(one))
+    }
+}
+
+/// `Stateful<Div>` in a plain one, where a row of them is wanted.
+trait IntoDiv {
+    fn into_div(self) -> Div;
+}
+impl IntoDiv for Stateful<Div> {
+    fn into_div(self) -> Div {
+        div().child(self)
+    }
+}
+
+impl Focusable for NewWorktree {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for NewWorktree {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.stops.begin();
+        let typing = self.name.read(cx).focus_handle(cx);
+        if self.free() {
+            self.stops.add(typing.clone());
+        }
+        let info = self.info.clone();
+        let name = self.name.read(cx).value().to_string();
+        let ai = worktrees::ai_label(worktrees::AIS[self.ai]);
+        let working = matches!(self.busy, Busy::Working(_));
+        let off = !self.free();
+        let check = worktrees::check(&name, &info);
+        let base = if info.base.is_empty() { tp("worktree.commitShort", &[("short", &info.short)]) } else { info.base.clone() };
+        // The empty field says nothing before it was touched.
+        let bad = match (&self.name_err, &check) {
+            (Some((n, text)), _) if *n == name => Some((text.clone(), false)),
+            (_, NameCheck::Empty) if !self.touched => None,
+            _ => check.message(&name).map(|m| (m, true)),
+        };
+        let mark = if bad.is_some() { Some(art(CROSS, 16.0, c("red"))) } else { check.is_ok().then(|| art(CHECK, 16.0, c("accent-soft"))) };
+        let from = if info.base.is_empty() { branch("").child(base.clone()) } else { branch(&info.base) };
+        let mut body = vec![
+            head(BRANCH, t("worktree.title"), div().flex().min_w_0().gap(u(4.0)).child(strong(info.repo.clone())).child(format!("\u{00b7} {}", t("worktree.from"))).child(from).into_any_element()),
+            label(t("worktree.name")).mb(u(6.0)).into_any_element(),
+            field(typing.is_focused(window), bad.is_some())
+                .h(u(36.0))
+                .px(u(12.0))
+                .font_family(code_font())
+                .text_size(u(15.0))
+                .when(off, |d| d.opacity(0.7))
+                .child(div().flex_1().min_w_0().child(Input::new(&self.name)))
+                .children(mark)
+                .into_any_element(),
+        ];
+        body.push(match bad {
+            Some((text, _)) => div().flex().items_start().gap(u(6.0)).mt(u(6.0)).text_size(u(12.0)).text_color(c("red-soft")).child(art(WARN, 14.0, c("red-soft")).mt(u(2.0))).child(div().flex_1().min_w_0().child(text)).into_any_element(),
+            None => {
+                let folder = if let NameCheck::Ok { folder } = &check { folder.clone() } else { format!("{}-\u{2026}", info.repo) };
+                let shown = if check.is_ok() { name.as_str() } else { "\u{2026}" };
+                div()
+                    .mt(u(6.0))
+                    .text_size(u(12.0))
+                    .text_color(c("txt3"))
+                    .child(rich("worktree.hint", &[("name", shown), ("base", &base)], c("txt2")))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis_start().text_color(c("txt2")).font_family(code_font()).child(format!("{}/{folder}", info.parent)))
+                    .into_any_element()
+            }
+        });
+        body.push(label(t("worktree.openWith")).mt(u(16.0)).mb(u(6.0)).into_any_element());
+        body.push(self.ai_row(off, cx).into_any_element());
+        if !self.accounts.is_empty() && worktrees::AIS[self.ai] == "claude" {
+            body.push(self.account_row(off, cx).into_any_element());
+        }
+        if !off {
+            let mut lines = vec![];
+            if let Some(m) = &self.opts.moving {
+                let key = if worktrees::AIS[self.ai] == "terminal" { "worktree.move.terminal" } else { "worktree.move.ai" };
+                lines.push(note(RIGHT, rich(key, &[("ai", &ai), ("tool", &m.tool), ("folder", &m.folder)], c("txt2"))));
+            }
+            lines.push(if info.copy.is_empty() {
+                note(COPY, div().child(t("worktree.copy.none")).child(div().text_color(c("dim")).child(t("worktree.copy.noneHint"))))
+            } else {
+                let text = rich("worktree.copy.line", &[("files", &worktrees::copy_names(&info.copy)), ("count", &info.copy.len().to_string())], c("txt2"));
+                note(COPY, div().child(text).child(div().text_color(c("dim")).child(t(if info.include_file { "worktree.copy.listed" } else { "worktree.copy.byDefault" }))))
+            });
+            if info.dirty > 0 {
+                lines.push(note(INFO, rich("worktree.dirty", &[("count", &info.dirty.to_string()), ("base", &base)], c("txt2"))));
+            }
+            body.push(notes(lines));
+        }
+        let list = |k: usize, partial: bool| worktrees::steps(&info, &name, worktrees::AIS[self.ai], info.copy.len(), k, partial).into_iter().map(|s| (s.label, s.detail, Mark::Step(s.state))).collect();
+        match &self.busy {
+            Busy::Working(k) => body.push(steps(list(*k, false), cx)),
+            Busy::Partial(made) => {
+                body.push(steps(list(1, true), cx));
+                let (title, first, more) = worktrees::partial_summary(&made.warnings);
+                let hand = tp("worktree.partial.hand", &[("count", &made.warnings.len().to_string()), ("ai", &ai)]);
+                let (file, what) = first.split_once(": ").unwrap_or(("", &first));
+                body.push(call(
+                    false,
+                    WARN,
+                    div()
+                        .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().flex().flex_wrap().gap(u(4.0)).child(div().text_color(c("txt2")).font_family(code_font()).child(file.to_string())).child(format!("{what}. {more} {hand}"))),
+                ));
+            }
+            Busy::Failed(f) => body.push(call_said(f.title.clone(), f.text.clone(), f.git.clone())),
+            Busy::No => {
+                if let Some(p) = info.problem {
+                    let (title, text) = worktrees::problem_text(p, &info.repo);
+                    body.push(call_said(title, text, String::new()));
+                }
+            }
+        }
+
+        let foot = div().flex().items_center().justify_end().gap(u(8.0));
+        let foot = if let Busy::Partial(made) = &self.busy {
+            let path = made.path.clone();
+            let (f1, f2) = (self.stops.get("reveal", cx), self.stops.get("go", cx));
+            foot.child(btn("reveal", Btn::Glass, t(if cfg!(windows) { "wtship.menu.reveal.win" } else { "wtship.menu.reveal.mac" }), &f1, false).on_click(cx.listener(move |_, _, window, cx| {
+                cx.reveal_path(std::path::Path::new(&path));
+                close(window, cx);
+            })))
+            .child(btn("go", Btn::Go, tp("worktree.openAnyway", &[("ai", &ai)]), &f2, false).child(enter_key()).on_click(cx.listener(|this, _, window, cx| this.create(window, cx))))
+        } else {
+            let can = check.is_ok() && !working && info.problem.is_none() && self.name_err.as_ref().is_none_or(|(n, _)| *n != name);
+            let failed = matches!(self.busy, Busy::Failed(_));
+            let f1 = self.stops.get("back", cx);
+            let f2 = self.stops.get("go", cx);
+            let text = t(if working { "worktree.creating" } else if failed { "worktree.tryAgain" } else { "worktree.create" });
+            foot.when(!working && !failed, |d| {
+                d.child(div().flex().flex_1().items_center().gap(u(4.0)).text_size(u(11.0)).text_color(c("dim")).child(kbd(format!("{MOD}1"))).child("\u{2013}").child(kbd(format!("{MOD}{}", worktrees::AIS.len()))).child(t("worktree.pickAi")))
+            })
+            .child(btn("back", Btn::Glass, t("worktree.cancel"), &f1, working).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
+            .child(
+                btn("go", Btn::Go, text, &f2, !can)
+                    .map(|d| if working { d.child(ring("go-ring", 13.0, c("ink"), cx)) } else { d.child(enter_key()) })
+                    .when(can, |d| d.on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))),
+            )
+        };
+        let this = cx.weak_entity();
+        stage(card(464.0, working, &self.scroll, body, Some(foot.into_any_element()), cx), move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.cancel(window, cx));
+        })
+        .track_focus(&self.focus)
+        .on_key_down(cx.listener(Self::key))
+    }
+}

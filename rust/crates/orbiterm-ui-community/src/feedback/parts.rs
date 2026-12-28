@@ -92,7 +92,7 @@ pub fn with_piece(key: &str, name: &str, params: &[(&str, &str)], piece: impl In
     let mut parts = text.splitn(2, mark.as_str());
     let before = parts.next().unwrap_or_default().to_owned();
     let after = parts.next().unwrap_or_default().to_owned();
-    div().flex().flex_wrap().items_center().child(before).child(piece).child(after)
+    div().flex().flex_wrap().items_center().child(before).child(piece).child(div().min_w_0().overflow_hidden().text_ellipsis().child(after))
 }
 
 /// The window's title bar: the three lights (only the red one does anything), the icon and the name.
@@ -123,5 +123,5 @@ pub fn title_bar(icon: &'static str, name: String, close: impl Fn(&mut Window, &
                 .child(light(0x28c840)),
         )
         .child(ui::icon(icon, 1.3, c("accent")))
-        .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(SharedString::from(name.to_uppercase())))
+        .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(crate::common::upper(&name)))
 }

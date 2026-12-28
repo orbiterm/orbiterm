@@ -1,52 +1,137 @@
-//! Settings > Claude: the Claude accounts, and what Claude may do with your chats (the notes server and its connections).
+//! Settings > Claude: the Claude accounts, and what Claude may do with your chats (the MCP server and its connections).
 
-use crate::accounts_pop::{hue_color, limits_text};
+use crate::accounts_pop::{self, badge};
+use crate::kit::{self, Look, sans, u};
 use crate::page::SettingsPage;
-use crate::{Changed, host, kit};
+use crate::{Changed, host};
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{Input, InputState};
+use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{prefs, t, tp};
 use orbiterm_model::accounts::{ClaudeAccounts, HUES};
-use orbiterm_notes::mcp::connect;
-use orbiterm_ui::controls::{Look, button, off, pill, segments};
+use orbiterm_notes::mcp::{self, connect};
 use orbiterm_ui::menu::{self, Menu};
-use orbiterm_ui::{ask, c, em, field, icon_button, layer, one_line};
+use orbiterm_ui::{ask, c, ca, one_line, shape};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::time::Duration;
 
 pub const MACHINE: &str = if cfg!(target_os = "macos") { "Mac" } else { "PC" };
 
+/// How long a sign-in in the browser is waited for: asked this often, this many times.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+const LOOKS: usize = 60;
+const NAME_LENGTH: usize = 24;
+
 #[derive(Default, Clone, Copy)]
-struct Mcp {
+struct Connections {
     desktop_found: bool,
-    desktop_on: bool,
-    code_on: bool,
+    desktop: bool,
+    code: bool,
+}
+
+struct Rename {
+    id: String,
+    input: Entity<InputState>,
+    _sub: Subscription,
 }
 
 pub struct State {
-    list: Option<Value>,
-    mcp: Mcp,
-    adding: bool,
+    /// `ClaudeAccounts::web_json`, read in the background.
+    list: Value,
+    connections: Connections,
+    form: bool,
     name: Entity<InputState>,
-    hue: usize,
-    rename: Option<(String, Entity<InputState>, Subscription)>,
+    hue: &'static str,
+    rename: Option<Rename>,
     menu: Option<(Entity<Menu>, Subscription)>,
-    error: Option<String>,
-    /// Accounts whose sign-in is waited for.
-    signing: HashSet<String>,
-    mcp_busy: bool,
+    /// What went wrong with the accounts, and with a connection.
+    pub error: Option<String>,
+    mcp_error: Option<String>,
+    /// An account is being made, a connection is being made: a second click doesn't do it again.
+    busy: bool,
+    connecting: bool,
+    _sub: Subscription,
+}
+
+fn name_input(value: String, window: &mut Window, cx: &mut Context<SettingsPage>) -> Entity<InputState> {
+    cx.new(|cx| InputState::new(window, cx).default_value(value).validate(|s, _| s.chars().count() <= NAME_LENGTH))
 }
 
 impl State {
     pub fn new(window: &mut Window, cx: &mut Context<SettingsPage>) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx));
-        State { list: None, mcp: Mcp::default(), adding: false, name, hue: 0, rename: None, menu: None, error: None, signing: HashSet::new(), mcp_busy: false }
+        let name = name_input(String::new(), window, cx);
+        let sub = cx.subscribe_in(&name, window, |p, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                p.add_account(window, cx);
+            }
+        });
+        State {
+            list: Value::Null,
+            connections: Connections::default(),
+            form: false,
+            name,
+            hue: HUES[0],
+            rename: None,
+            menu: None,
+            error: None,
+            mcp_error: None,
+            busy: false,
+            connecting: false,
+            _sub: sub,
+        }
+    }
+
+    fn accounts(&self) -> &[Value] {
+        self.list["accounts"].as_array().map_or(&[], Vec::as_slice)
     }
 }
 
-fn names(cx: &App) -> Vec<String> {
+/// The sign-ins waited for, whatever screen is open; taking one out stops the wait.
+#[derive(Default)]
+struct SignIns(HashMap<String, Task<()>>);
+impl Global for SignIns {}
+
+fn stop_waiting(id: &str, cx: &mut App) {
+    cx.default_global::<SignIns>().0.remove(id);
+}
+
+/// A terminal with Claude's own sign-in for this account, and the wait until Claude knows who it is. Asked again, it starts over.
+fn sign_in(id: String, window: &mut Window, cx: &mut App) {
+    host(cx).sign_in(&id, window, cx);
+    let names = server_names(cx);
+    let of = id.clone();
+    let wait = cx.spawn(async move |cx| {
+        for _ in 0..LOOKS {
+            cx.background_executor().timer(LOOK_EVERY).await;
+            let (id, names) = (of.clone(), names.clone());
+            let signed_in = cx
+                .background_executor()
+                .spawn(async move {
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    ClaudeAccounts::refresh_status(&id, &names) && ClaudeAccounts::account(Some(&id)).is_none_or(|a| !a.email.is_empty())
+                })
+                .await;
+            if signed_in {
+                break;
+            }
+        }
+        cx.update(|cx| {
+            stop_waiting(&of, cx);
+            crate::changed(Changed::Pref("claudeAccounts"), cx);
+        });
+    });
+    cx.default_global::<SignIns>().0.insert(id, wait);
+}
+
+/// The names the notes server and the chats' server have in the AIs' settings: a new account gets them too.
+fn server_names(cx: &App) -> Vec<String> {
     host(cx).mcp().map(|c| vec![c.server_name(), c.notes_name()]).unwrap_or_default()
+}
+
+/// Windows: without Claude Code there is no sign-in, and no account to leave behind. The Mac's login shell finds it by itself.
+fn no_claude() -> Option<String> {
+    (cfg!(windows) && orbiterm_model::launch::claude_program().is_none()).then(|| t("claudeAccounts.err.noCli"))
 }
 
 fn mode() -> &'static str {
@@ -57,121 +142,159 @@ fn mode() -> &'static str {
     }
 }
 
+fn apply_mode(mode: &'static str, cx: &mut App) {
+    prefs::set("mcpMode", mode);
+    mcp::SHARED.set_mode(mode);
+    crate::changed(Changed::Pref("mcpMode"), cx);
+}
+
+/// Less goes at once; Claude seeing or doing more asks first, with Cancel on Return.
+fn set_mode(to: &'static str, window: &mut Window, cx: &mut App) {
+    let rank = |m: &str| ["off", "watch", "write"].iter().position(|x| *x == m);
+    if rank(to) <= rank(mode()) {
+        if to != mode() {
+            apply_mode(to, cx);
+        }
+        return;
+    }
+    let body = t(&format!("system.mcp.ask.{to}.body.{}", if cfg!(target_os = "macos") { "mac" } else { "win" }));
+    let yes = t(if to == "write" { "system.mcp.ask.allowTyping" } else { "system.mcp.ask.allow" });
+    ask::ask(t(&format!("system.mcp.ask.{to}.title")), body, vec![(t("common.cancel"), ask::Kind::Plain), (yes, ask::Kind::Plain)], window, cx, move |answer, _, cx| {
+        if answer == Some(1) {
+            apply_mode(to, cx);
+        }
+    });
+}
+
+/// The other ways to the server.
+#[derive(Clone, Copy)]
+enum Way {
+    Desktop(bool),
+    Code,
+    Extension,
+}
+
 impl SettingsPage {
     pub(crate) fn read_accounts(&mut self, cx: &mut Context<Self>) {
-        self.acct.list = Some(ClaudeAccounts::web_json());
-        if let Some(config) = host(cx).mcp() {
-            cx.spawn(async move |this, cx| {
-                let info = cx
-                    .background_executor()
-                    .spawn(async move { Mcp { desktop_found: connect::desktop_found(), desktop_on: connect::desktop_connected(&config), code_on: connect::code_connected(&config) } })
-                    .await;
-                let _ = this.update(cx, |p, cx| {
-                    p.acct.mcp = info;
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn claude_lead(&self) -> String {
-        if self.acct.list.as_ref().is_some_and(|l| l["accounts"].as_array().is_some_and(|a| !a.is_empty())) {
-            t("settings.claude.leadAccts")
-        } else {
-            tp("settings.claude.lead", &[("machine", MACHINE)])
-        }
-    }
-
-    /// Waits for the sign-in of an account (its status says when Claude is signed in under it), then reads the list again.
-    fn wait_for_sign_in(&mut self, id: String, cx: &mut Context<Self>) {
-        if !self.acct.signing.insert(id.clone()) {
-            return;
-        }
-        let names = names(cx);
         cx.spawn(async move |this, cx| {
-            for _ in 0..100 {
-                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
-                let alive = this.update(cx, |p, _| p.acct.signing.contains(&id));
-                if !alive.unwrap_or(false) {
-                    return;
-                }
-                let (check, list) = (id.clone(), names.clone());
-                let done = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let refs: Vec<&str> = list.iter().map(String::as_str).collect();
-                        ClaudeAccounts::refresh_status(&check, &refs)
-                    })
-                    .await;
-                if done {
-                    break;
-                }
-            }
+            let list = cx.background_executor().spawn(async { ClaudeAccounts::web_json() }).await;
             let _ = this.update(cx, |p, cx| {
-                p.acct.signing.remove(&id);
-                p.read_accounts(cx);
+                if p.acct.list != list {
+                    p.acct.list = list;
+                    cx.notify();
+                }
             });
         })
         .detach();
     }
 
+    pub(crate) fn read_connections(&mut self, cx: &mut Context<Self>) {
+        let Some(config) = host(cx).mcp() else { return };
+        cx.spawn(async move |this, cx| {
+            let now = cx.background_executor().spawn(async move { Connections { desktop_found: connect::desktop_found(), desktop: connect::desktop_connected(&config), code: connect::code_connected(&config) } }).await;
+            let _ = this.update(cx, |p, cx| {
+                p.acct.connections = now;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The form for one more account, with a colour no other has.
+    pub(crate) fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let taken = |hue: &str| self.acct.accounts().iter().any(|a| a["hue"].as_str() == Some(hue));
+        self.acct.hue = HUES.into_iter().find(|h| !taken(h)).unwrap_or(HUES[0]);
+        // With a "work" one there already the second is probably the personal one.
+        let work = t("accounts.new.workName").to_lowercase();
+        let has_work = self.acct.accounts().iter().any(|a| a["label"].as_str().is_some_and(|l| l.eq_ignore_ascii_case("work") || l.to_lowercase() == work));
+        let name = if has_work { t("accounts.new.defaultName") } else { String::new() };
+        self.acct.form = true;
+        self.acct.error = None;
+        self.acct.name.update(cx, |s, cx| {
+            s.set_value(name, window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     fn add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let label = self.acct.name.read(cx).value().to_string();
-        if label.trim().is_empty() {
+        let label = self.acct.name.read(cx).value().trim().to_owned();
+        if label.is_empty() {
             self.acct.error = Some(t("accounts.err.noName"));
             cx.notify();
             return;
         }
-        let names = names(cx);
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        match ClaudeAccounts::create(&label, Some(HUES[self.acct.hue % HUES.len()]), &refs) {
-            Some(a) => {
-                self.acct.adding = false;
-                self.acct.error = None;
-                host(cx).sign_in(&a.id, window, cx);
-                self.wait_for_sign_in(a.id, cx);
-                self.read_accounts(cx);
-            }
-            None => self.acct.error = Some(t("accounts.err.generic")),
+        if std::mem::replace(&mut self.acct.busy, true) {
+            return;
+        }
+        self.acct.form = false;
+        self.acct.error = None;
+        cx.notify();
+        let (hue, names) = (self.acct.hue, server_names(cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let made = cx
+                .background_executor()
+                .spawn(async move {
+                    if let Some(e) = no_claude() {
+                        return Err(e);
+                    }
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    ClaudeAccounts::create(&label, Some(hue), &names).ok_or_else(|| t("claudeAccounts.err.needName"))
+                })
+                .await;
+            let _ = this.update_in(cx, |p, window, cx| {
+                p.acct.busy = false;
+                match made {
+                    Ok(a) => sign_in(a.id, window, cx),
+                    Err(e) => p.acct.error = Some(e),
+                }
+                crate::changed(Changed::Pref("claudeAccounts"), cx);
+            });
+        })
+        .detach();
+    }
+
+    fn sign_in_again(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.acct.error = no_claude();
+        if self.acct.error.is_none() {
+            sign_in(id, window, cx);
         }
         cx.notify();
     }
 
-    fn account_menu(&mut self, id: String, is_default: bool, label: String, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Rename, the four colours, and taking it out (never Claude Code's own account).
+    fn account_menu(&mut self, a: &Value, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = a["id"].as_str().unwrap_or_default().to_owned();
+        let label = a["label"].as_str().unwrap_or_default().to_owned();
         let this = cx.weak_entity();
-        let mut items = Vec::new();
-        {
-            let (this, id) = (this.clone(), id.clone());
-            items.push(menu::Item::new(t("accounts.menu.rename"), move |window, cx| {
-                let _ = this.update(cx, |p, cx| p.start_rename(id.clone(), window, cx));
-            }));
-        }
+        let mut items = vec![{
+            let (this, id, label) = (this.clone(), id.clone(), label.clone());
+            menu::Item::new(t("accounts.menu.rename"), move |window, cx| {
+                let _ = this.update(cx, |p, cx| p.start_rename(id.clone(), label.clone(), window, cx));
+            })
+        }];
         items.push(menu::Item::Separator);
-        for (n, hue) in HUES.iter().enumerate() {
-            let (this, id) = (this.clone(), id.clone());
-            items.push(menu::Item::new(tp("accounts.colour.n", &[("n", &(n + 1).to_string())]), move |_, cx| {
-                ClaudeAccounts::update(&id, |a| a.hue = (*hue).to_owned());
-                let _ = this.update(cx, |p, cx| p.read_accounts(cx));
+        for (n, hue) in HUES.into_iter().enumerate() {
+            let id = id.clone();
+            let name = tp("accounts.colour.n", &[("n", &(n + 1).to_string())]);
+            items.push(menu::Item::choice(name, "", a["hue"].as_str() == Some(hue), move |_, cx| {
+                ClaudeAccounts::update(&id, |a| a.hue = hue.to_owned());
                 crate::changed(Changed::Pref("claudeAccounts"), cx);
             }));
         }
-        if !is_default {
+        if a["isDefault"].as_bool() != Some(true) {
             items.push(menu::Item::Separator);
-            let this = this.clone();
             items.push(menu::Item::danger(t("accounts.menu.remove"), move |window, cx| {
                 let (this, id) = (this.clone(), id.clone());
-                if host(cx).chats_running(&id, cx) > 0 {
-                    ask::say(label.clone(), t("claudeAccounts.err.chatRunning"), window, cx);
-                    return;
-                }
                 let text = t(if cfg!(target_os = "macos") { "accounts.remove.text.mac" } else { "accounts.remove.text.win" });
                 ask::confirm(tp("accounts.remove.title", &[("name", &label)]), text, t("accounts.remove.ok"), window, cx, move |_, cx| {
-                    if let Some(e) = ClaudeAccounts::remove(&id) {
-                        layer::toast_error(e, cx);
-                    }
-                    let _ = this.update(cx, |p, cx| p.read_accounts(cx));
+                    let error = if host(cx).chats_running(&id, cx) > 0 {
+                        Some(t("claudeAccounts.err.chatRunning"))
+                    } else {
+                        stop_waiting(&id, cx);
+                        ClaudeAccounts::remove(&id)
+                    };
+                    let _ = this.update(cx, |p, _| p.acct.error = error);
                     crate::changed(Changed::Pref("claudeAccounts"), cx);
                 });
             }));
@@ -185,377 +308,294 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn start_rename(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let label = ClaudeAccounts::account(Some(&id)).map(|a| a.label).unwrap_or_default();
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(label));
+    fn start_rename(&mut self, id: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = name_input(label, window, cx);
         input.update(cx, |s, cx| {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
-        let sub = cx.subscribe_in(&input, window, |p, input, event: &gpui_base::input::InputEvent, _, cx| {
-            if matches!(event, gpui_base::input::InputEvent::PressEnter { .. }) {
-                p.finish_rename(Some(input.read(cx).value().to_string()), cx);
+        let sub = cx.subscribe(&input, |p, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                p.end_rename(true, cx);
             }
         });
-        self.acct.rename = Some((id, input, sub));
+        self.acct.rename = Some(Rename { id, input, _sub: sub });
         cx.notify();
     }
 
-    fn finish_rename(&mut self, name: Option<String>, cx: &mut Context<Self>) {
-        if let Some((id, _, _)) = self.acct.rename.take()
-            && let Some(name) = name
-        {
-            ClaudeAccounts::rename(&id, &name);
+    /// Esc while a name is changed leaves it as it was.
+    pub(crate) fn renaming(&self) -> bool {
+        self.acct.rename.is_some()
+    }
+
+    pub(crate) fn end_rename(&mut self, keep: bool, cx: &mut Context<Self>) {
+        let Some(r) = self.acct.rename.take() else { return };
+        if keep {
+            ClaudeAccounts::rename(&r.id, &r.input.read(cx).value());
             crate::changed(Changed::Pref("claudeAccounts"), cx);
         }
-        self.read_accounts(cx);
+        cx.notify();
     }
 
-    fn set_mode(&mut self, m: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if mode() == m {
-            return;
-        }
-        let apply = |m: &'static str, cx: &mut App| {
-            if m == "off" { prefs::remove("mcpMode") } else { prefs::set("mcpMode", m) }
-            orbiterm_notes::mcp::SHARED.set_mode(m);
-            crate::changed(Changed::Pref("mcpMode"), cx);
-        };
-        let target: &'static str = match m {
-            "watch" => "watch",
-            "write" => "write",
-            _ => "off",
-        };
-        if target == "off" {
-            apply("off", cx);
-            return;
-        }
-        // Turning it on asks first, as the page does.
-        let mac = if cfg!(target_os = "macos") { "mac" } else { "win" };
-        let (title, body) = (t(&format!("system.mcp.ask.{target}.title")), t(&format!("system.mcp.ask.{target}.body.{mac}")));
-        let yes = t(if target == "write" { "system.mcp.ask.allowTyping" } else { "system.mcp.ask.allow" });
-        ask::ask(title, body, vec![(t("common.cancel"), ask::Kind::Plain), (yes, ask::Kind::Main)], window, cx, move |answer, _, cx| {
-            if answer == Some(1) {
-                apply(target, cx);
-            }
-        });
-    }
+    fn account_row(&self, a: &Value, several: bool, cx: &mut Context<Self>) -> Div {
+        let id = a["id"].as_str().unwrap_or_default().to_owned();
+        let name = a["label"].as_str().unwrap_or_default().to_owned();
+        let row = div().flex().items_center().gap(u(12.0)).min_h(u(52.0)).py(u(10.0)).child(badge(a, 28.0));
+        let button = |key: &str, text: &str| (SharedString::from(format!("{key}-{id}")), t(text));
 
-    fn connect_desktop(&mut self, on: bool, cx: &mut Context<Self>) {
-        let Some(config) = host(cx).mcp() else { return };
-        if on {
-            self.acct.error = connect::connect_desktop(&config).map(|_| t("settings.toast.failed"));
-        } else {
-            connect::disconnect_desktop(&config);
-            self.acct.error = None;
+        if let Some(r) = self.acct.rename.as_ref().filter(|r| r.id == id) {
+            let (save, cancel) = (button("save", "accounts.save"), button("keep", "accounts.cancel"));
+            return row
+                .child(div().flex_1().min_w_0().child(text_box(&r.input, t("accounts.rename.aria"))))
+                .child(kit::button(save.0, save.1, Look::Plain, true, cx.listener(|p, _, _, cx| p.end_rename(true, cx))))
+                .child(kit::button(cancel.0, cancel.1, Look::Plain, true, cx.listener(|p, _, _, cx| p.end_rename(false, cx))));
         }
-        self.read_accounts(cx);
-    }
-
-    fn connect_code(&mut self, cx: &mut Context<Self>) {
-        let Some(config) = host(cx).mcp() else { return };
-        if self.acct.mcp_busy {
-            return;
+        if cx.try_global::<SignIns>().is_some_and(|s| s.0.contains_key(&id)) {
+            let cancel = button("cancel", "accounts.cancel");
+            return row
+                .child(
+                    kit::label(name, "").child(div().text_color(c("amber")).text_size(u(12.5)).child(t("accounts.signingIn"))),
+                )
+                .child(kit::button(cancel.0, cancel.1, Look::Plain, true, move |_, _, cx| {
+                    stop_waiting(&id, cx);
+                    crate::redraw(cx);
+                }));
         }
-        self.acct.mcp_busy = true;
-        let (tx, rx) = async_channel_pair();
-        connect::connect_code(&config, move |ok| {
-            let _ = tx.send_blocking(ok);
-        });
-        cx.spawn(async move |this, cx| {
-            let ok = rx.recv().await.unwrap_or(false);
-            let _ = this.update(cx, |p, cx| {
-                p.acct.mcp_busy = false;
-                p.acct.error = (!ok).then(|| t("settings.toast.failed"));
-                p.read_accounts(cx);
-            });
-        })
-        .detach();
-    }
-
-    fn install_extension(&mut self, cx: &mut Context<Self>) {
-        let Some(config) = host(cx).mcp() else { return };
-        let version = host(cx).app_version();
-        cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { connect::install_extension(&config, &version) }).await;
-            let _ = this.update(cx, |p, cx| {
-                match result {
-                    Ok(file) => {
-                        host(cx).open_url(&format!("file://{}", file.display()), cx);
-                        p.acct.error = None;
-                    }
-                    Err(_) => p.acct.error = Some(t("settings.toast.failed")),
+        let text = |key: &str| a[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        let mut sub = [text("email"), text("plan"), text("orgName")].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+        if sub.is_empty() {
+            sub = t(if a["isDefault"].as_bool() == Some(true) { "accounts.own" } else { "accounts.notSignedIn" });
+        }
+        let title = div().flex().items_center().gap(u(6.0)).child(one_line(name.clone())).when(several && accounts_pop::is_usual(a, self.acct.accounts()), |d| d.child(kit::tag(t("accounts.default"))));
+        let again = id.clone();
+        let (again_id, again_text) = button("signin", "accounts.signIn");
+        let of = a.clone();
+        let more = kit::button(SharedString::from(format!("more-{id}")), "\u{2022}\u{2022}\u{2022}", Look::Plain, true, cx.listener(move |p, ev: &ClickEvent, window, cx| p.account_menu(&of, ev.position(), window, cx)))
+            .w(u(28.0))
+            .px_0()
+            .aria_label(tp("accounts.more.aria", &[("name", &name)]));
+        row.child(kit::label(title, sub).children(text("note").map(|n| div().text_color(c("amber")).text_size(u(12.5)).child(n))))
+            .map(|d| {
+                if a["signedIn"].as_bool() == Some(true) {
+                    d.child(accounts_pop::limits_line(&a["limits"]))
+                } else {
+                    d.child(kit::button(again_id, again_text, Look::Plain, true, cx.listener(move |p, _, window, cx| p.sign_in_again(again.clone(), window, cx))))
                 }
+            })
+            .child(more)
+    }
+
+    /// The form for one more account, on its own ground at the foot of the box.
+    fn form(&self, cx: &mut Context<Self>) -> Div {
+        let taken = |hue: &str| self.acct.accounts().iter().any(|a| a["hue"].as_str() == Some(hue));
+        let (free, used): (Vec<_>, Vec<_>) = HUES.into_iter().enumerate().partition(|(_, h)| !taken(h));
+        let colours = div().flex().flex_none().gap(u(10.0)).children(free.into_iter().chain(used).map(|(n, hue)| {
+            let on = hue == self.acct.hue;
+            div()
+                .id(("hue", n))
+                .size(u(26.0))
+                .p(u(2.0))
+                .rounded_full()
+                .border_2()
+                .border_color(if on { accounts_pop::hue_color(hue) } else { transparent_black() })
+                .cursor(shape::pointer())
+                .tab_index(0)
+                .focus_visible(|s| s.border_color(c("hi")))
+                .role(Role::RadioButton)
+                .aria_label(tp("accounts.colour.n", &[("n", &(n + 1).to_string())]))
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .on_click(cx.listener(move |p, _, _, cx| {
+                    p.acct.hue = hue;
+                    cx.notify();
+                }))
+                .child(div().size_full().rounded_full().bg(accounts_pop::hue_color(hue)))
+        }));
+        div()
+            .mx(u(-16.0))
+            .px(u(16.0))
+            .pt(u(14.0))
+            .pb(u(16.0))
+            .rounded_b(u(10.0))
+            .bg(ca("accent", 0.06))
+            .flex()
+            .flex_col()
+            .child(div().mb(u(4.0)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(t("accounts.new.title")))
+            .child(div().mb(u(12.0)).max_w(u(544.0)).text_color(c("txt3")).text_size(u(12.5)).child(t("accounts.new.text")))
+            .child(
+                div()
+                    .mb(u(12.0))
+                    .flex()
+                    .items_center()
+                    .gap(u(10.0))
+                    .text_color(c("txt2"))
+                    .text_size(u(13.0))
+                    .child(t("accounts.new.name"))
+                    .child(div().w(u(224.0)).child(text_box(&self.acct.name, t("accounts.rename.aria"))))
+                    .child(colours),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(u(8.0))
+                    .child(kit::button("add-go", t("accounts.new.go"), Look::Main, !self.acct.busy, cx.listener(|p, _, window, cx| p.add_account(window, cx))))
+                    .child(kit::button("add-cancel", t("accounts.cancel"), Look::Plain, true, cx.listener(|p, _, _, cx| {
+                        p.acct.form = false;
+                        p.acct.error = None;
+                        cx.notify();
+                    }))),
+            )
+            .children(self.acct.error.clone().map(error))
+    }
+
+    fn accounts_group(&self, cx: &mut Context<Self>) -> Div {
+        let accounts = self.acct.accounts();
+        let several = accounts.len() > 1;
+        let mut rows: Vec<AnyElement> = accounts.iter().map(|a| self.account_row(a, several, cx).into_any_element()).collect();
+        if self.acct.form {
+            rows.push(self.form(cx).into_any_element());
+        } else {
+            rows.push(
+                div()
+                    .id("add-account")
+                    .flex()
+                    .flex_col()
+                    .gap(u(3.0))
+                    .py(u(10.0))
+                    .cursor(shape::pointer())
+                    .text_color(c("accent-soft"))
+                    .hover(|s| s.text_color(c("hi")))
+                    .tab_index(0)
+                    .focus_visible(|s| s.text_color(c("hi")))
+                    .role(Role::Button)
+                    .on_click(cx.listener(|p, _, window, cx| p.open_form(window, cx)))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("+ {}", t(if several { "accounts.add.btn.many" } else { "accounts.add.btn.one" }))))
+                    .child(div().text_color(c("txt3")).text_size(u(12.0)).child(t("accounts.add.btn.sub")))
+                    .into_any_element(),
+            );
+        }
+        let last = accounts.iter().any(|a| a["forNew"].as_bool() == Some(true));
+        kit::group(t("accounts.group.title"), rows)
+            .children(self.acct.error.clone().filter(|_| !self.acct.form).map(error))
+            .child(kit::note(t(if last { "accounts.group.note.last" } else { "accounts.group.note" })))
+            .children(self.acct.menu.as_ref().map(|(m, _)| m.clone()))
+    }
+
+    /// Connects or disconnects one of the ways to the server, in the background; what went wrong stands under the box.
+    fn connect(&mut self, way: Way, cx: &mut Context<Self>) {
+        let Some(config) = host(cx).mcp() else { return };
+        if std::mem::replace(&mut self.acct.connecting, true) {
+            return;
+        }
+        self.acct.mcp_error = None;
+        cx.notify();
+        let version = host(cx).app_version();
+        let (tx, rx) = async_channel::bounded(1);
+        match way {
+            Way::Code => connect::connect_code(&config, move |ok| {
+                let _ = tx.send_blocking(if ok { Ok(None) } else { Err("code_refused") });
+            }),
+            _ => cx
+                .background_spawn(async move {
+                    let done = match way {
+                        Way::Desktop(true) => connect::connect_desktop(&config).map_or(Ok(None), Err),
+                        Way::Extension => connect::install_extension(&config, &version).map(Some),
+                        _ => {
+                            connect::disconnect_desktop(&config);
+                            Ok(None)
+                        }
+                    };
+                    let _ = tx.send(done).await;
+                })
+                .detach(),
+        }
+        cx.spawn(async move |this, cx| {
+            let done = rx.recv().await.unwrap_or(Err("closed"));
+            let _ = this.update(cx, |p, cx| {
+                p.acct.connecting = false;
+                match done {
+                    // Claude itself asks before it takes the extension in.
+                    Ok(Some(file)) => cx.open_with_system(&file),
+                    Ok(None) => {}
+                    Err(why) => {
+                        tracing::warn!("the connection to Claude: {why}");
+                        p.acct.mcp_error = Some(if why == "desktop_missing" { tp("settings.mcp.noDesktop", &[("machine", MACHINE)]) } else { t("settings.toast.failed") });
+                    }
+                }
+                p.read_connections(cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    pub(crate) fn claude(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Vec<(i32, AnyElement)> {
-        let mut out: Vec<(i32, AnyElement)> = Vec::new();
-        let list = self.acct.list.clone().unwrap_or(Value::Null);
-        let accounts = list["accounts"].as_array().cloned().unwrap_or_default();
-        let multiple = list["multiple"].as_bool().unwrap_or(false);
-        let this = cx.weak_entity();
-
-        // The accounts.
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for a in &accounts {
-            let id = a["id"].as_str().unwrap_or_default().to_owned();
-            let label = a["label"].as_str().unwrap_or_default().to_owned();
-            let signed_in = a["signedIn"].as_bool().unwrap_or(false);
-            let is_default = a["isDefault"].as_bool().unwrap_or(false);
-            let sub: String = {
-                let email = a["email"].as_str().unwrap_or_default();
-                if email.is_empty() {
-                    t(if is_default { "accounts.own" } else { "accounts.notSignedIn" })
-                } else {
-                    let plan = a["plan"].as_str().filter(|p| !p.is_empty()).map(|p| tp("accounts.plan", &[("plan", p)]));
-                    let org = a["orgName"].as_str().filter(|o| !o.is_empty() && *o != email).map(str::to_owned);
-                    [Some(email.to_owned()), plan, org].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
-                }
-            };
-            let renaming = self.acct.rename.as_ref().filter(|(rid, _, _)| *rid == id).map(|(_, input, _)| input.clone());
-            let signing = self.acct.signing.contains(&id);
-            let right: AnyElement = if signed_in {
-                div().flex_none().text_color(c("txt2")).child(limits_text(&a["limits"])).into_any_element()
-            } else if signing {
-                let (this, id) = (this.clone(), id.clone());
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(em(0.8))
-                    .child(div().text_color(c("amber")).child(t("accounts.signingIn")))
-                    .child(button(SharedString::from(format!("cancel-{id}")), t("accounts.cancel"), Look::Quiet).on_click(move |_, _, cx| {
-                        let _ = this.update(cx, |p, cx| {
-                            p.acct.signing.remove(&id);
-                            cx.notify();
-                        });
-                    }))
-                    .into_any_element()
-            } else {
-                let id = id.clone();
-                button(SharedString::from(format!("signin-{id}")), t("accounts.signIn"), Look::Plain)
-                    .on_click(cx.listener(move |p, _, window, cx| {
-                        host(cx).sign_in(&id, window, cx);
-                        p.wait_for_sign_in(id.clone(), cx);
-                    }))
-                    .into_any_element()
-            };
-            let (menu_id, menu_label) = (id.clone(), label.clone());
-            let dots = icon_button(SharedString::from(format!("more-{id}")), crate::icons::DOTS, tp("accounts.more.aria", &[("name", &label)])).on_click(cx.listener(
-                move |p, ev: &ClickEvent, window, cx| {
-                    let at = ev.position();
-                    p.account_menu(menu_id.clone(), is_default, menu_label.clone(), at, window, cx);
-                },
-            ));
-            let name: AnyElement = match renaming {
-                Some(input) => div()
-                    .flex()
-                    .items_center()
-                    .gap(em(0.6))
-                    .child(div().w(em(14.0)).child(field(Input::new(&input))))
-                    .child(button("rename-save", t("accounts.save"), Look::Main).on_click(cx.listener({
-                        let input = input.clone();
-                        move |p, _, _, cx| {
-                            let v = input.read(cx).value().to_string();
-                            p.finish_rename(Some(v), cx);
-                        }
-                    })))
-                    .child(button("rename-cancel", t("accounts.cancel"), Look::Quiet).on_click(cx.listener(|p, _, _, cx| p.finish_rename(None, cx))))
-                    .into_any_element(),
-                None => div()
-                    .flex()
-                    .items_center()
-                    .gap(em(0.6))
-                    .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(label.clone()))
-                    .when(multiple && a["forNew"].as_bool().unwrap_or(false), |d| d.child(pill(t("accounts.default"), c("accent-soft"))))
-                    .into_any_element(),
-            };
-            rows.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(em(1.0))
-                    .min_h(em(4.1))
-                    .py(em(0.5))
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(em(2.3))
-                            .rounded_full()
-                            .bg(hue_color(a["hue"].as_str().unwrap_or("255, 176, 87")))
-                            .text_color(rgb(0x1a0d05))
-                            .font_weight(FontWeight::BOLD)
-                            .child(a["initial"].as_str().unwrap_or("?").to_owned()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(name)
-                            .child(one_line(sub).text_color(c("txt3")).text_size(em(0.9)))
-                            .when_some(a["note"].as_str().map(str::to_owned), |d, n| d.child(div().text_color(c("amber")).text_size(em(0.88)).child(n))),
-                    )
-                    .child(right)
-                    .child(dots)
-                    .into_any_element(),
-            );
-        }
-        // Adding one.
-        if self.acct.adding {
-            let swatches = div().flex().items_center().gap(em(0.6)).children(HUES.iter().enumerate().map(|(i, hue)| {
-                let on = i == self.acct.hue;
-                div()
-                    .id(("hue", i))
-                    .size(em(1.7))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .bg(hue_color(hue))
-                    .border_2()
-                    .border_color(if on { c("hi") } else { transparent_black() })
-                    .aria_label(tp("accounts.colour.n", &[("n", &(i + 1).to_string())]))
-                    .on_click(cx.listener(move |p, _, _, cx| {
-                        p.acct.hue = i;
-                        cx.notify();
-                    }))
-            }));
-            rows.push(
-                div()
-                    .py(em(1.0))
-                    .flex()
-                    .flex_col()
-                    .gap(em(0.7))
-                    .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(t("accounts.new.title")))
-                    .child(div().text_color(c("txt3")).child(t("accounts.new.text")))
-                    .child(div().text_color(c("txt3")).child(t("accounts.new.name")))
-                    .child(field(Input::new(&self.acct.name)))
-                    .child(swatches)
-                    .when_some(self.acct.error.clone(), |d, e| d.child(div().text_color(c("red")).child(e)))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(em(0.6))
-                            .child(button("add-go", t("accounts.new.go"), Look::Main).on_click(cx.listener(|p, _, window, cx| p.add_account(window, cx))))
-                            .child(button("add-cancel", t("accounts.cancel"), Look::Quiet).on_click(cx.listener(|p, _, _, cx| {
-                                p.acct.adding = false;
-                                p.acct.error = None;
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element(),
-            );
-        } else {
-            let first_name = if accounts.len() <= 1 { t("accounts.new.defaultName") } else { t("accounts.new.workName") };
-            rows.push(
-                kit::line(
-                    t(if accounts.len() > 1 { "accounts.add.btn.many" } else { "accounts.add.btn.one" }),
-                    t("accounts.add.btn.sub"),
-                    button("add-account", "+", Look::Plain).aria_label(t("accounts.add.more")).on_click(cx.listener(move |p, _, window, cx| {
-                        p.acct.adding = true;
-                        p.acct.hue = 0;
-                        p.acct.name.update(cx, |s, cx| {
-                            s.set_value(first_name.clone(), window, cx);
-                            s.focus(window, cx);
-                        });
-                        cx.notify();
-                    })),
-                )
-                .into_any_element(),
-            );
-        }
-        if !accounts.is_empty() || self.acct.adding {
-            rows.push(kit::note(t(if accounts.len() > 1 { "accounts.group.note.last" } else { "accounts.group.note" })).into_any_element());
-            out.push((
-                10,
-                kit::group(t("accounts.group.title"), rows).children(self.acct.menu.as_ref().map(|(m, _)| m.clone())).into_any_element(),
-            ));
-        } else {
-            out.push((10, kit::group(t("accounts.group.title"), rows).into_any_element()));
-        }
-
-        // What Claude may do with the chats.
-        let m = mode();
-        let modes: Vec<(&'static str, SharedString)> = ["off", "watch", "write"].into_iter().map(|k| (k, t(&format!("settings.mcp.{k}")).into())).collect();
-        let mut rows: Vec<AnyElement> = vec![
-            kit::line(
-                t("settings.mcp.use"),
-                t(&format!("settings.mcp.note.{m}")),
-                segments("mcp-mode", &m, &modes, {
-                    let me = cx.weak_entity();
-                    move |k, window, cx| {
-                        let k = *k;
-                        let _ = me.update(cx, |p, cx| p.set_mode(k, window, cx));
-                    }
-                }),
-            )
-            .into_any_element(),
-        ];
-        let _ = &mut rows;
-        out.push((20, kit::group(t("settings.g.mcp"), rows).into_any_element()));
-        if m != "off" {
-            out.push((30, self.connect_group(cx).into_any_element()));
-        }
-        out
-    }
-
-    fn connect_group(&mut self, cx: &mut Context<Self>) -> Div {
-        let mcp = self.acct.mcp;
-        let has_server = host(cx).mcp().is_some();
+    fn connect_group(&self, cx: &mut Context<Self>) -> Div {
+        let now = self.acct.connections;
+        let able = host(cx).mcp().is_some() && !self.acct.connecting;
         let win = cfg!(windows);
-        let desktop_note = if !mcp.desktop_found {
-            tp("settings.mcp.noDesktop", &[("machine", MACHINE)])
-        } else if mcp.desktop_on {
-            t(if win { "settings.mcp.desktopOnWin" } else { "settings.mcp.desktopOn" })
-        } else {
-            t(if win { "settings.mcp.desktopAddWin" } else { "settings.mcp.desktopAdd" })
+        let desktop_note = match (now.desktop, now.desktop_found) {
+            (true, _) => t(if win { "settings.mcp.desktopOnWin" } else { "settings.mcp.desktopOn" }),
+            (_, true) => t(if win { "settings.mcp.desktopAddWin" } else { "settings.mcp.desktopAdd" }),
+            _ => tp("settings.mcp.noDesktop", &[("machine", MACHINE)]),
         };
-        let desktop_btn = {
-            let on = mcp.desktop_on;
-            let b = button("desktop", t(if on { "settings.mcp.remove" } else { "settings.mcp.connect" }), if on { Look::Quiet } else { Look::Plain });
-            if !has_server || (!mcp.desktop_found && !on) { off(b) } else { b.on_click(cx.listener(move |p, _, _, cx| p.connect_desktop(!on, cx))) }
-        };
-        let code_btn = if mcp.code_on {
-            div().text_color(c("green")).child(t("settings.mcp.connected")).into_any_element()
-        } else {
-            let b = button("code", t("settings.mcp.connect"), Look::Plain);
-            if !has_server || self.acct.mcp_busy { off(b).into_any_element() } else { b.on_click(cx.listener(|p, _, _, cx| p.connect_code(cx))).into_any_element() }
-        };
-        let ext = {
-            let b = button("ext", t("settings.mcp.ext.btn"), Look::Plain);
-            if has_server { b.on_click(cx.listener(|p, _, _, cx| p.install_extension(cx))) } else { off(b) }
-        };
-        let sign = t(if cfg!(windows) { "settings.mcp.signTray" } else { "settings.mcp.signMenu" });
-        let notes = div()
-            .py(em(0.7))
-            .flex()
-            .flex_col()
-            .gap(em(0.5))
-            .text_color(c("txt3"))
-            .text_size(em(0.9))
-            .child(div().flex().flex_wrap().gap(em(0.3)).child(t("settings.mcp.notesNote").split("{link}").next().unwrap_or_default().to_owned()).child(
-                kit::link("notes-ai-link", t("settings.notesAi")).on_click(cx.listener(|p, _, _, cx| p.show("privacy", cx))),
-            ))
-            .child(t("settings.mcp.note1"))
-            .child(tp("settings.mcp.note2", &[("sign", &sign)]));
+        let desktop = kit::button("mcp-desktop", t(if now.desktop { "settings.mcp.remove" } else { "settings.mcp.connect" }), Look::Plain, able && (now.desktop || now.desktop_found), cx.listener(move |p, _, _, cx| p.connect(Way::Desktop(!now.desktop), cx)));
+        let code = kit::button("mcp-code", t(if now.code { "settings.mcp.connected" } else { "settings.mcp.connect" }), Look::Plain, able && !now.code, cx.listener(|p, _, _, cx| p.connect(Way::Code, cx)));
+        let extension = kit::button("mcp-ext", t("settings.mcp.ext.btn"), Look::Plain, able, cx.listener(|p, _, _, cx| p.connect(Way::Extension, cx)));
         kit::group(
             t("settings.g.connect"),
             vec![
-                kit::line("Claude Desktop", desktop_note, desktop_btn).into_any_element(),
-                kit::line("Claude Code", t(if mcp.code_on { "settings.mcp.codeOn" } else { "settings.mcp.codeAdd" }), code_btn).into_any_element(),
-                kit::line(t("settings.mcp.ext"), t("settings.mcp.ext.hint"), ext).into_any_element(),
-                div().when_some(self.acct.error.clone(), |d, e| d.py(em(0.6)).text_color(c("red")).child(e)).into_any_element(),
-                notes.into_any_element(),
+                kit::line("Claude Desktop", desktop_note, desktop).into_any_element(),
+                kit::line("Claude Code", t(if now.code { "settings.mcp.codeOn" } else { "settings.mcp.codeAdd" }), code).into_any_element(),
+                kit::line(t("settings.mcp.ext"), t("settings.mcp.ext.hint"), extension).into_any_element(),
             ],
         )
+        .children(self.acct.mcp_error.clone().map(error))
+    }
+
+    pub(crate) fn claude(&mut self, cx: &mut Context<Self>) -> Vec<(i32, AnyElement)> {
+        let now = mode();
+        let modes: Vec<(&'static str, SharedString)> = ["off", "watch", "write"].map(|m| (m, t(&format!("settings.mcp.{m}")).into())).to_vec();
+        let choice = kit::segments("mcp-mode", Some(&now), &modes, true, |m, window, cx| set_mode(m, window, cx));
+        let mut out = vec![
+            (10, self.accounts_group(cx).into_any_element()),
+            (20, kit::group(t("settings.g.mcp"), vec![kit::line(t("settings.mcp.use"), t(&format!("settings.mcp.note.{now}")), choice).into_any_element()]).into_any_element()),
+        ];
+        if now != "off" {
+            out.push((30, self.connect_group(cx).into_any_element()));
+        }
+        let notes = kit::sentence("mcp-notes", &t("settings.mcp.notesNote"), &[("link", t("settings.notesAi"))], |_, window, cx| host(cx).open_notes_ai(window, cx));
+        let sign = t(if cfg!(windows) { "settings.mcp.signTray" } else { "settings.mcp.signMenu" });
+        out.push((
+            40,
+            div()
+                .child(kit::note(notes))
+                .child(kit::note(t("settings.mcp.note1")))
+                .child(kit::note(tp("settings.mcp.note2", &[("sign", &sign)])))
+                .into_any_element(),
+        ));
+        out
     }
 }
 
-fn async_channel_pair() -> (async_channel::Sender<bool>, async_channel::Receiver<bool>) {
-    async_channel::bounded(1)
+fn error(text: String) -> Div {
+    div().mt(u(8.0)).mx(u(2.0)).text_color(c("red-soft")).text_size(u(12.5)).child(text)
+}
+
+/// A name's field.
+fn text_box(input: &Entity<InputState>, label: String) -> Stateful<Div> {
+    div()
+        .id("name-field")
+        .aria_label(label)
+        .flex()
+        .items_center()
+        .w_full()
+        .h(u(28.0))
+        .px(u(8.0))
+        .rounded(u(6.0))
+        .border_1()
+        .border_color(ca("accent", 0.55))
+        .bg(black().opacity(0.35))
+        .text_color(c("hi"))
+        .font_family(sans())
+        .text_size(u(13.0))
+        .child(div().flex_1().min_w_0().child(Input::new(input)))
 }

@@ -27,6 +27,9 @@ pub struct Store {
     pub board_gone: bool,
     loading_poll: bool,
     loading_board: bool,
+    /// Asked for again while an answer was on its way: that one may be from before the change.
+    again_poll: bool,
+    again_board: bool,
     _live: Option<Subscription>,
 }
 
@@ -81,17 +84,21 @@ impl Store {
     /// Asks for the poll again. An answer that changes nothing tells nobody.
     pub fn load(&mut self, cx: &mut Context<Self>) {
         // A program that only draws has no server to ask.
-        if self.loading_poll || Online::global(cx).is_none() {
+        if Online::global(cx).is_none() {
+            return;
+        }
+        if self.loading_poll {
+            self.again_poll = true;
             return;
         }
         self.loading_poll = true;
-        let ask = online::ask(cx, |c| api::list(c));
+        let ask = online::ask(cx, api::list);
         cx.spawn(async move |this, cx| {
             let r = ask.await;
             let _ = this.update(cx, |s, cx| {
                 s.loading_poll = false;
                 let was = (s.failed, s.missing, s.poll.clone());
-                match r.and_then(|v| orbiterm_cloud::client::decode::<Poll>(v)) {
+                match r.and_then(orbiterm_cloud::client::decode::<Poll>) {
                     Ok(p) => {
                         s.failed = false;
                         s.missing = false;
@@ -106,23 +113,30 @@ impl Store {
                     cx.emit(StoreEvent::Poll);
                     cx.notify();
                 }
+                if std::mem::take(&mut s.again_poll) {
+                    s.load(cx);
+                }
             });
         })
         .detach();
     }
 
     pub fn load_board(&mut self, cx: &mut Context<Self>) {
-        if self.loading_board || Online::global(cx).is_none() {
+        if Online::global(cx).is_none() {
+            return;
+        }
+        if self.loading_board {
+            self.again_board = true;
             return;
         }
         self.loading_board = true;
-        let ask = online::ask(cx, |c| api::build(c));
+        let ask = online::ask(cx, api::build);
         cx.spawn(async move |this, cx| {
             let r = ask.await;
             let _ = this.update(cx, |s, cx| {
                 s.loading_board = false;
                 let was = (s.board_failed, s.board_gone, s.board.clone());
-                match r.and_then(|v| orbiterm_cloud::client::decode::<Board>(v)) {
+                match r.and_then(orbiterm_cloud::client::decode::<Board>) {
                     Ok(b) => {
                         s.board_failed = false;
                         s.board_gone = false;
@@ -136,6 +150,9 @@ impl Store {
                 if was != (s.board_failed, s.board_gone, s.board.clone()) {
                     cx.emit(StoreEvent::Board);
                     cx.notify();
+                }
+                if std::mem::take(&mut s.again_board) {
+                    s.load_board(cx);
                 }
             });
         })

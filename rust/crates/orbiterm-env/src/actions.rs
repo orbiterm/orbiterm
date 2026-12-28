@@ -175,15 +175,15 @@ impl EnvSync {
     /// The env view of a folder opened: this share's cursor is seen, and the server's copy is looked at again (what can be undone).
     pub fn view_opened(self: &Arc<Self>, folder: &str) {
         self.prepare(folder);
-        let l = self.st.lock().link_for(folder);
-        let Some(l) = l else {
+        let l = {
             let mut st = self.st.lock();
-            let k = st.real(folder);
-            st.opened_waiting.insert(k);
-            return;
-        };
-        {
-            let mut st = self.st.lock();
+            let Some(l) = st.link_for(folder) else {
+                // Known and in no share: nothing to do. Else again once its root is worked out.
+                if st.root_of(folder).is_none() {
+                    st.opened_waiting.insert(folder.to_owned());
+                }
+                return;
+            };
             if let Some(s) = st.store.shares.get_mut(&l.share.id) {
                 s.seen = s.cursor;
             }
@@ -191,7 +191,8 @@ impl EnvSync {
             if st.last_full.get(&l.share.id).is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(30)) {
                 st.full_next.insert(l.share.id.clone());
             }
-        }
+            l
+        };
         self.sync(&l.share.id);
         self.bump();
     }
@@ -204,10 +205,13 @@ impl EnvSync {
         }
     }
 
-    pub fn has_unseen(&self, folder: &str) -> bool {
-        let mut st = self.st.lock();
-        let Some(l) = st.link_for(folder) else { return false };
-        st.store.shares.get(&l.share.id).is_some_and(|s| s.cursor > s.seen)
+    /// The dot on a terminal's env button. Cheap: every head asks on every draw. False while the folder's root is worked out.
+    pub fn has_unseen(self: &Arc<Self>, folder: &str) -> bool {
+        let known = self.st.lock().unseen(folder);
+        if known.is_none() {
+            self.prepare(folder);
+        }
+        known == Some(true)
     }
 
     /// "Sync here again" on a file that was left out: it counts as new here again and is merged by the safe rules.
@@ -228,7 +232,7 @@ impl EnvSync {
     /// What the shared env says of file `rel` of `folder`, for the editor's rows and bands and the file list. `names`: the file's
     /// variables to ask about (empty in the list).
     pub fn file_view(&self, folder: &str, rel: &str, kind: files::Kind, names: &[String]) -> FileView {
-        let mut st = self.st.lock();
+        let st = self.st.lock();
         let Some(l) = st.link_for(folder) else { return FileView::default() };
         let (id, path) = (l.share.id.as_str(), l.share_path(rel));
         let in_share = l.share.has_path(&path);
@@ -290,7 +294,7 @@ impl EnvSync {
     /// Names a friend set that are held back and not in the file, so no row shows them: dangerous ones and ones this file can't
     /// hold. The name, who set it, and whether it can't be written.
     pub fn held_names(&self, folder: &str, rel: &str, in_file: &[String]) -> Vec<(String, String, bool)> {
-        let mut st = self.st.lock();
+        let st = self.st.lock();
         let Some(l) = st.link_for(folder) else { return Vec::new() };
         let path = l.share_path(rel);
         let remote = st.remote.get(&l.share.id).and_then(|m| m.get(&path));
@@ -810,6 +814,20 @@ impl EnvSync {
             self.load_shares();
         }
         self.share(&id).filter(EnvShare::is_pending)
+    }
+
+    /// The answer to an invite in a notification: "Open" (`then` hears the invite, on another thread, for `HubModel::open_invite`;
+    /// nothing is accepted yet) or "Decline" (`then` hears why it did not work). Nothing is heard when it no longer waits.
+    pub fn invite(self: &Arc<Self>, id: &str, open: bool, then: impl FnOnce(Result<EnvShare, Msg>) + Send + 'static) {
+        let id = id.to_owned();
+        self.work("env-invite", move |s| {
+            let Some(share) = s.waiting_invite(&id) else { return };
+            if open {
+                then(Ok(share));
+            } else if let Some(e) = s.decline_invite(&id) {
+                then(Err(e));
+            }
+        });
     }
 
     /// Says no to a waiting invite; the error text when it did not work, None when it is gone. Only a waiting one: for a share this

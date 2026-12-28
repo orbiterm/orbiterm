@@ -17,6 +17,7 @@ pub struct Orb {
     pub earned_today_seconds: Option<i64>,
     pub earned_today: Option<i64>,
     pub attack_price: Option<i64>,
+    pub nudge_price: Option<i64>,
     pub shield_min: Option<i64>,
     pub cooldown_min: Option<i64>,
     pub cancel_cooldown_min: Option<i64>,
@@ -29,7 +30,7 @@ impl Orb {
         macro_rules! take {
             ($($f:ident),*) => { $(if other.$f.is_some() { self.$f = other.$f; })* };
         }
-        take!(balance, rate_per_hour, daily_cap_min, earned_today_seconds, earned_today, attack_price, shield_min, cooldown_min, cancel_cooldown_min, hits_per_day_max);
+        take!(balance, rate_per_hour, daily_cap_min, earned_today_seconds, earned_today, attack_price, nudge_price, shield_min, cooldown_min, cancel_cooldown_min, hits_per_day_max);
     }
 }
 

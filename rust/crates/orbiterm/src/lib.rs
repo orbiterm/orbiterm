@@ -1,22 +1,43 @@
 //! Orbiterm, one program for the Mac and Windows.
 
+pub mod accounts;
 pub mod activity;
 pub mod chats;
+pub mod cleanup;
+pub mod corner;
 pub mod desk;
+pub mod discord;
+pub mod feed;
 pub mod head;
 pub mod home;
+pub mod joins;
 pub mod keys;
 pub mod look;
+mod map;
+pub mod mcp;
+mod me;
 pub mod quit;
+pub mod panel;
+pub mod moments;
 mod reader;
 pub mod restore;
 pub mod server;
+pub mod sharing;
+mod start;
+mod sync;
 pub mod top;
+mod tray;
 mod vendor;
+pub mod watch;
+mod watchdog;
 pub mod window;
 pub mod workspace;
+pub mod worktrees;
 
 use gpui::*;
+
+/// This build runs beside the installed Orbiterm, which owns the AIs' settings, their hooks and the updates.
+pub const TRIAL: bool = option_env!("ORBITERM_RELEASE").is_none();
 pub(crate) use orbiterm_ui as ui;
 pub(crate) use orbiterm_ui::{hub, pages};
 
@@ -31,8 +52,14 @@ pub fn init(read_only: bool, cx: &mut App) {
     look::apply();
     hub::Hub::init(read_only, cx);
     ui::init(cx);
+    watch::init(cx);
+    joins::init(cx);
+    accounts::init(cx);
+    worktrees::init(cx);
+    cleanup::init(cx);
     keys::init(cx);
     quit::init(cx);
+    watchdog::init(cx);
     orbiterm_git::model_source::install();
 }
 

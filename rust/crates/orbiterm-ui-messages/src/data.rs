@@ -112,11 +112,15 @@ pub struct Friend {
     pub afk: bool,
     pub avatar: Option<String>,
     pub level: i64,
-    pub last24: i64,
-    /// Their active seconds ever, this week's days with time, and the flame: None when they keep them to themselves.
+    pub last24: Option<i64>,
+    /// Their active seconds ever and this week's days with time: None when they keep them to themselves.
     pub total: Option<i64>,
     pub week: Option<i64>,
     pub days: Vec<i64>,
+    /// The flame on their card today: 0 none, 1 orange, 2 the hottest.
+    pub fire: i64,
+    /// The badge they display: its id and tier.
+    pub badge: Option<(String, i64)>,
     pub admin: bool,
     pub unread: i64,
     pub last: Option<Last>,
@@ -140,10 +144,12 @@ impl Friend {
             afk: flag(v, "afk"),
             avatar: v.get("avatar").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_owned),
             level: count(x, "level"),
-            last24: count(x, "last24"),
+            last24: x.get("last24").and_then(Value::as_i64),
             total: x.get("total").and_then(Value::as_i64),
             week: x.get("week").and_then(Value::as_i64),
             days: x["days"].as_array().into_iter().flatten().map(|d| d.as_i64().unwrap_or(0)).collect(),
+            fire: count(x, "fire"),
+            badge: v.get("badge").map(|b| (text(b, "id").to_owned(), count(b, "tier"))).filter(|b| !b.0.is_empty()),
             admin: v.get("admin") == Some(&Value::Bool(true)),
             unread: count(v, "unread"),
             last,
@@ -180,8 +186,63 @@ impl Friend {
         self.unread + self.atk_unseen + self.nudge.unread
     }
 
+    /// Someone's "invisible" reads as offline (only moderation is told).
+    pub fn seen(&self) -> &str {
+        if self.presence == "invisible" { "offline" } else { &self.presence }
+    }
+
     pub fn on(&self) -> bool {
-        self.presence != "offline" && !self.presence.is_empty()
+        self.seen() != "offline"
+    }
+}
+
+/// Who a block, a tab or a card is about: a friend, you, or someone who isn't a friend any more.
+#[derive(Clone, Debug, Default)]
+pub struct Who {
+    pub id: String,
+    pub me: bool,
+    pub gone: bool,
+    /// What you call them: the nickname, else the name without its tag.
+    pub short: String,
+    /// Their name#tag; empty for someone gone.
+    pub handle: String,
+    pub tag: i64,
+    pub nick: bool,
+    pub presence: String,
+    pub afk: bool,
+    pub avatar: Option<String>,
+    pub admin: bool,
+    pub badge: Option<(String, i64)>,
+    pub xp: Option<WhoXp>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WhoXp {
+    pub level: i64,
+    /// Yours: today's active seconds.
+    pub today: i64,
+    pub last24: Option<i64>,
+    pub week: i64,
+    /// None: they keep their activity to themselves.
+    pub total: Option<i64>,
+}
+
+impl From<&Friend> for Who {
+    fn from(f: &Friend) -> Who {
+        Who {
+            id: f.id.clone(),
+            short: f.short(),
+            handle: f.handle(),
+            tag: f.tag,
+            nick: f.nick.is_some(),
+            presence: f.presence.clone(),
+            afk: f.afk,
+            avatar: f.avatar.clone(),
+            admin: f.admin,
+            badge: f.badge.clone(),
+            xp: (f.level > 0).then(|| WhoXp { level: f.level, today: 0, last24: f.last24, week: f.week.unwrap_or(0), total: f.total }),
+            ..Default::default()
+        }
     }
 }
 
@@ -211,13 +272,6 @@ impl Me {
             balance: orb.get("balance").and_then(Value::as_i64),
         }
     }
-}
-
-/// An ORB amount as the pages write it: floored to two decimals, never rounded up.
-pub fn orb_text(units: i64) -> String {
-    let v = units.abs() / 100;
-    let (whole, cents) = (v / 100, v % 100);
-    if i18n::lang() == "tr" { format!("{whole},{cents:02}") } else { format!("{whole}.{cents:02}") }
 }
 
 // ----- how a friend's state reads -----
@@ -379,54 +433,55 @@ pub fn active(seconds: i64) -> String {
 
 // ----- text that holds <b>, <em>, <q> from the catalogs -----
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Span {
-    pub text: String,
-    pub bold: bool,
-    pub quote: bool,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tone {
+    Plain,
+    Bold,
+    Quote,
 }
 
-/// A catalog text with its few tags (`<b>`, `<em>`, `<q>`, `<small>`) as spans.
-pub fn rich(src: &str) -> Vec<Span> {
-    let mut out: Vec<Span> = Vec::new();
-    let (mut bold, mut quote) = (false, false);
+/// A catalog text's few tags (`<b>`, `<em>`, `<q>`) read into pieces, and only then its `{values}` put in: a name or a message
+/// that holds a tag stays text.
+pub fn rich(src: &str, values: &[(&str, &str)]) -> Vec<(String, Tone)> {
+    let mut out: Vec<(String, Tone)> = Vec::new();
+    let mut tone = Tone::Plain;
     let mut rest = src;
+    let mut push = |text: &str, tone: Tone| {
+        if text.is_empty() {
+            return;
+        }
+        let mut text = text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+        // One pass from the left: a value that holds "{ago}" isn't filled in again.
+        let mut from = 0;
+        while let Some((at, (key, value))) = values.iter().filter_map(|v| text[from..].find(&format!("{{{}}}", v.0)).map(|i| (i + from, v))).min_by_key(|(i, _)| *i) {
+            text.replace_range(at..at + key.len() + 2, value);
+            from = at + value.len();
+        }
+        out.push((text, tone));
+    };
     while let Some(open) = rest.find('<') {
         let Some(close) = rest[open..].find('>') else { break };
-        let tag = &rest[open + 1..open + close];
-        let known = matches!(tag, "b" | "/b" | "em" | "/em" | "q" | "/q" | "small" | "/small");
-        if !known {
-            out.push(Span { text: rest[..open + 1].to_owned(), bold, quote });
-            rest = &rest[open + 1..];
-            continue;
+        let next = match &rest[open + 1..open + close] {
+            "b" | "em" => Tone::Bold,
+            "q" => Tone::Quote,
+            _ => Tone::Plain,
+        };
+        push(&rest[..open], tone);
+        if next == Tone::Quote {
+            push("\u{201C}", tone);
+        } else if tone == Tone::Quote {
+            push("\u{201D}", next);
         }
-        if open > 0 {
-            out.push(Span { text: rest[..open].to_owned(), bold, quote });
-        }
-        match tag {
-            "b" | "em" => bold = true,
-            "/b" | "/em" => bold = false,
-            "q" => {
-                quote = true;
-                out.push(Span { text: "\u{201C}".into(), bold, quote: false });
-            }
-            "/q" => {
-                quote = false;
-                out.push(Span { text: "\u{201D}".into(), bold, quote: false });
-            }
-            _ => {}
-        }
+        tone = next;
         rest = &rest[open + close + 1..];
     }
-    if !rest.is_empty() {
-        out.push(Span { text: rest.to_owned(), bold, quote });
-    }
+    push(rest, tone);
     out
 }
 
 /// The same without its tags.
-pub fn plain(src: &str) -> String {
-    rich(src).into_iter().map(|s| s.text).collect::<String>().replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+pub fn plain(src: &str, values: &[(&str, &str)]) -> String {
+    rich(src, values).into_iter().map(|s| s.0).collect()
 }
 
 /// What a message says in one line, for previews: code says so, an older encrypted one says that.

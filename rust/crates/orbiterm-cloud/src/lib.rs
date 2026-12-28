@@ -20,6 +20,7 @@ pub mod leaderboard;
 pub mod live;
 pub mod messages;
 pub mod network;
+pub mod notesocket;
 pub mod orbited;
 pub mod orbs;
 pub mod platform;

@@ -1,6 +1,6 @@
 //! The user's own look, from the settings: the terminals' font, its size and cursor, and the size of the interface.
 
-use gpui::Window;
+use gpui::{App, Window};
 use orbiterm_base::prefs;
 use orbiterm_model::termlook::{self, ITermLook, TerminalFont};
 use orbiterm_term::settings::{self, has_font};
@@ -34,7 +34,7 @@ fn size(iterm: Option<&ITermLook>) -> f32 {
 }
 
 /// ⌘+ and ⌘-: every terminal's text, a point at a time. None: back to the usual size.
-pub fn text_size(by: Option<f32>, window: &mut Window) {
+pub fn text_size(by: Option<f32>, window: &mut Window, cx: &mut App) {
     let size = match by {
         Some(by) => (settings::get().font_size + by).clamp(9.0, 24.0),
         None => ITermLook::current().and_then(|l| l.font_size).unwrap_or(13.0) as f32,
@@ -42,6 +42,7 @@ pub fn text_size(by: Option<f32>, window: &mut Window) {
     prefs::set(SIZE_KEY, f64::from(size));
     settings::set(settings::Settings { font_size: size, ..(*settings::get()).clone() });
     window.refresh();
+    orbiterm_ui_settings::changed(orbiterm_ui_settings::Changed::TerminalLook, cx);
 }
 
 /// How large the interface draws, for text too small to read.

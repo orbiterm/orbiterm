@@ -1,12 +1,13 @@
 //! The shortcuts sheet: every key of the app in a few columns, with a filter on top. Opened by `?`.
 
+use crate::kit::{self, sans, u};
+use crate::{find, icons as mine};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_model::shortcuts::{Platform, Shortcuts};
-use orbiterm_ui::controls::{Look, button};
-use orbiterm_ui::{c, ca, em, field, kbd, layer};
+use orbiterm_ui::{c, ca, icon, layer, line, mono, shape};
 
 const GROUPS: [&str; 5] = ["chats", "editor", "tabs", "terminal", "view"];
 
@@ -17,11 +18,19 @@ pub struct Cheatsheet {
     _sub: Subscription,
 }
 
+struct Open(WeakEntity<Cheatsheet>);
+impl Global for Open {}
+
+/// Opens it; asked for again while it is open, the filter gets the keyboard.
 pub fn open(window: &mut Window, cx: &mut App) {
-    let sheet = cx.new(|cx| Cheatsheet::new(window, cx));
-    let focus = sheet.read(cx).filter.clone();
-    layer::sheet(sheet, window, cx);
-    focus.update(cx, |s, cx| s.focus(window, cx));
+    let sheet = cx.try_global::<Open>().and_then(|o| o.0.upgrade()).unwrap_or_else(|| {
+        let sheet = cx.new(|cx| Cheatsheet::new(window, cx));
+        cx.set_global(Open(sheet.downgrade()));
+        layer::sheet_bare(sheet.clone(), window, cx);
+        sheet
+    });
+    let filter = sheet.read(cx).filter.clone();
+    filter.update(cx, |s, cx| s.focus(window, cx));
 }
 
 impl Cheatsheet {
@@ -43,7 +52,7 @@ impl Focusable for Cheatsheet {
     }
 }
 
-/// One line of the sheet: a name and the key caps of its keys.
+/// One line of the sheet: a name and its keys, any of which does it.
 struct Line {
     name: String,
     keys: Vec<String>,
@@ -53,117 +62,202 @@ fn lines() -> Vec<(&'static str, Vec<Line>)> {
     let sc = Shortcuts::default();
     let mac = sc.platform == Platform::Mac;
     let swapped = Shortcuts::esc_closes();
-    let mut groups: Vec<(&'static str, Vec<Line>)> = GROUPS.iter().map(|g| (*g, Vec::new())).collect();
-    for a in sc.actions() {
-        let Some((_, rows)) = groups.iter_mut().find(|(g, _)| *g == a.group) else { continue };
-        let combo = sc.combo(a.id);
-        let keys = if a.id == "shortcutsWheel" {
-            vec![sc.ring_hint()]
-        } else if a.id == "closePane" && swapped {
-            vec!["Esc".to_owned()]
-        } else if combo.is_empty() {
-            Vec::new()
-        } else {
-            vec![sc.label(&combo)]
-        };
-        rows.push(Line { name: if a.id == "closePane" && swapped { t("cheatsheet.sendEsc") } else { a.title() }, keys });
-        if a.id == "closePane" && swapped {
-            let close = sc.label(&combo);
-            rows.push(Line { name: a.title(), keys: if close.is_empty() { Vec::new() } else { vec![close] } });
-        }
-    }
-    let put = |groups: &mut Vec<(&'static str, Vec<Line>)>, g: &str, line: Line| {
-        if let Some((_, rows)) = groups.iter_mut().find(|(k, _)| *k == g) {
-            rows.push(line);
+    let close = sc.label(&sc.combo("closePane"));
+    let keys_of = |keys: Vec<String>| keys.into_iter().filter(|k| !k.is_empty()).collect::<Vec<_>>();
+    let mut out: Vec<(&'static str, Vec<Line>)> = GROUPS.iter().map(|g| (*g, Vec::new())).collect();
+    let mut put = |group: &str, name: String, keys: Vec<String>| {
+        if let Some((_, rows)) = out.iter_mut().find(|(g, _)| *g == group) {
+            rows.push(Line { name, keys: keys_of(keys) });
         }
     };
-    put(&mut groups, "tabs", Line { name: t("cheatsheet.fixed.tab19"), keys: vec![if mac { "\u{2318}1 \u{2026} \u{2318}9".into() } else { "Ctrl+1 \u{2026} Ctrl+9".into() }] });
-    if !mac {
-        put(&mut groups, "tabs", Line { name: t("cheatsheet.fixed.tabNext"), keys: vec!["Ctrl+Tab".into(), "Ctrl+Shift+Tab".into()] });
+    for a in sc.actions() {
+        let label = sc.label(&sc.combo(a.id));
+        match a.id {
+            // The Ring opens with the trackpad or the mouse first, then with its keys.
+            "shortcutsWheel" => {
+                let first = if mac {
+                    let n = Shortcuts::ring_fingers();
+                    if n == 0 { String::new() } else { tp("cheatsheet.ring.fingers", &[("n", &n.to_string())]) }
+                } else {
+                    match Shortcuts::ring_mouse().as_str() {
+                        "off" => String::new(),
+                        "plain" => t("cheatsheet.ring.mouse.plain"),
+                        _ => t("cheatsheet.ring.mouse.ctrl"),
+                    }
+                };
+                put(a.group, a.title(), vec![first, label]);
+            }
+            // Swapped: Esc closes, the close keys send Esc to the terminal.
+            "closePane" if swapped => {
+                put(a.group, a.title(), vec!["Esc".into()]);
+                if !label.is_empty() {
+                    put(a.group, t("cheatsheet.sendEsc"), vec![label]);
+                }
+            }
+            _ => put(a.group, a.title(), vec![label]),
+        }
     }
-    let close = sc.label(&sc.combo("closePane"));
-    put(&mut groups, "chats", Line { name: t("cheatsheet.fixed.rewind"), keys: vec![if swapped && !close.is_empty() { format!("{close} {close}") } else { "Esc Esc".into() }] });
-    groups
+    // The ones nobody changes.
+    put("tabs", t("cheatsheet.fixed.tab19"), vec![if mac { "\u{2318}1 \u{2026} \u{2318}9" } else { "Ctrl+1 \u{2026} Ctrl+9" }.into()]);
+    if !mac {
+        put("tabs", t("cheatsheet.fixed.tabNext"), vec!["Ctrl+Tab \u{b7} Ctrl+Shift+Tab".into()]);
+    }
+    let rewind = match (swapped, mac) {
+        (false, _) => "Esc Esc".into(),
+        (_, true) => "\u{2318}W \u{2318}W".into(),
+        _ if close.is_empty() => String::new(),
+        _ => format!("{close} {close}"),
+    };
+    put("chats", t("cheatsheet.fixed.rewind"), vec![rewind]);
+    out
+}
+
+fn cap(text: String) -> Div {
+    div()
+        .flex()
+        .justify_center()
+        .min_w(u(25.6))
+        .px(u(7.0))
+        .py(u(3.0))
+        .rounded(u(5.0))
+        .border_1()
+        .border_b_2()
+        .border_color(line())
+        .bg(c("panel").opacity(0.9))
+        .text_color(c("hi"))
+        .font_family(mono())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(u(12.0))
+        .line_height(relative(1.2))
+        .whitespace_nowrap()
+        .child(text)
+}
+
+fn row(l: Line) -> Div {
+    let quiet = |text: String| div().text_color(c("txt3")).text_size(u(12.0)).child(text);
+    let mut keys: Vec<AnyElement> = Vec::new();
+    for (i, k) in l.keys.into_iter().enumerate() {
+        if i > 0 {
+            keys.push(quiet(t("cheatsheet.or")).into_any_element());
+        }
+        keys.push(cap(k).into_any_element());
+    }
+    if keys.is_empty() {
+        keys.push(quiet(t("cheatsheet.none")).into_any_element());
+    }
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(u(12.0))
+        .gap_y(u(4.0))
+        .min_h(u(32.0))
+        .py(u(3.0))
+        .px(u(2.0))
+        .border_t_1()
+        .border_color(ca("accent", 0.1))
+        // Keys too wide beside the name go under it, at the right.
+        .child(div().flex_grow(1.0).flex_shrink(1.0).flex_basis(u(128.0)).min_w_0().text_size(u(13.0)).line_height(relative(1.35)).child(l.name))
+        .child(div().ml_auto().flex().flex_none().items_center().gap(u(6.0)).children(keys))
 }
 
 impl Render for Cheatsheet {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let q = self.query.trim().to_lowercase();
-        let groups: Vec<(String, Vec<Line>)> = lines()
-            .into_iter()
-            .map(|(g, rows)| {
-                let rows: Vec<Line> = rows.into_iter().filter(|l| q.is_empty() || l.name.to_lowercase().contains(&q) || l.keys.iter().any(|k| k.to_lowercase().contains(&q))).collect();
-                (t(&format!("cheatsheet.group.{g}")), rows)
-            })
-            .filter(|(_, rows)| !rows.is_empty())
-            .collect();
-        let width = f32::from(window.viewport_size().width);
-        let ncols = if width > 1000.0 { 3 } else if width > 640.0 { 2 } else { 1 };
-        // Groups into columns, each to the shortest one so far.
-        let mut cols: Vec<Vec<(String, Vec<Line>)>> = (0..ncols).map(|_| Vec::new()).collect();
-        let mut heights = vec![0usize; ncols];
-        for g in groups {
-            let at = (0..ncols).min_by_key(|i| heights[*i]).unwrap_or(0);
-            heights[at] += g.1.len() + 2;
-            cols[at].push(g);
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let words = find::words(&self.query);
+        let mut groups: Vec<(String, Vec<Line>)> = Vec::new();
+        for (g, rows) in lines() {
+            let name = t(&format!("cheatsheet.group.{g}"));
+            let hit = |l: &Line| find::matches(&words, &find::lower(&format!("{} {name} {}", l.name, l.keys.join(" "))), &find::keys(l.keys.iter().map(String::as_str)));
+            let rows: Vec<Line> = rows.into_iter().filter(hit).collect();
+            if !rows.is_empty() {
+                groups.push((name, rows));
+            }
         }
-        let none = t("cheatsheet.none");
-        let empty = cols.iter().all(|c| c.is_empty());
-        layer::frame(t("cheatsheet.title"), if ncols == 3 { 80.0 } else { 56.0 })
-            .track_focus(&self.focus)
-            .max_h(relative(0.9))
-            .child(field(Input::new(&self.filter)))
-            .child(
-                div()
-                    .id("cheat-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .gap(em(2.0))
-                    .items_start()
-                    .children(cols.into_iter().map(|col| {
-                        div().flex_1().min_w_0().flex().flex_col().gap(em(1.2)).children(col.into_iter().map(|(name, rows)| {
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(div().pb(em(0.4)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(em(0.88)).child(name.to_uppercase()))
-                                .children(rows.into_iter().map(|l| {
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(em(1.0))
-                                        .py(em(0.3))
-                                        .border_b_1()
-                                        .border_color(ca("accent", 0.08))
-                                        .child(div().flex_1().min_w_0().text_color(c("txt")).child(l.name))
-                                        .child(div().flex().flex_none().items_center().gap(em(0.4)).when(l.keys.is_empty(), |d| d.child(div().text_color(c("dim")).child(none.clone()))).children(
-                                            l.keys.into_iter().enumerate().flat_map(|(i, k)| {
-                                                let mut v: Vec<AnyElement> = Vec::new();
-                                                if i > 0 {
-                                                    v.push(div().text_color(c("dim")).text_size(em(0.85)).child(t("cheatsheet.or")).into_any_element());
-                                                }
-                                                v.push(kbd(k).into_any_element());
-                                                v
-                                            }),
-                                        ))
-                                }))
-                        }))
-                    }))
-                    .when(empty, |d| d.child(div().text_color(c("txt3")).child(tp("cheatsheet.nomatch", &[("q", &self.query)])))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_color(c("txt3"))
-                    .child(t("cheatsheet.foot.esc"))
-                    .child(button("cheat-change", t("cheatsheet.change"), Look::Quiet).on_click(|_, window, cx| {
-                        layer::close_sheet(window, cx);
-                        crate::open_settings(Some("shortcuts"), window, cx);
-                    })),
-            )
+        // Side by side in as many columns as fit, filled one after the other; a group's name stays with its first rows.
+        let room = (f32::from(window.viewport_size().width) * 0.94).min(1060.0);
+        let columns = ((room / 300.0) as usize).clamp(1, 3);
+        let all: usize = groups.iter().map(|(_, r)| r.len() + 2).sum();
+        let tall = all.div_ceil(columns);
+        let mut cols: Vec<Vec<Div>> = vec![Vec::new()];
+        let mut at = 0;
+        for (name, rows) in groups {
+            if at > 0 && at + 4 > tall && cols.len() < columns {
+                cols.push(Vec::new());
+                at = 0;
+            }
+            let head = kit::caps(&name).mt(u(if at > 0 { 18.0 } else { 0.0 })).mb(u(6.0)).ml(u(2.0));
+            at += 2;
+            if let Some(col) = cols.last_mut() {
+                col.push(head);
+            }
+            for (i, l) in rows.into_iter().enumerate() {
+                if i >= 2 && at >= tall && cols.len() < columns {
+                    cols.push(Vec::new());
+                    at = 0;
+                }
+                at += 1;
+                if let Some(col) = cols.last_mut() {
+                    col.push(row(l));
+                }
+            }
+        }
+        let empty = cols.iter().all(Vec::is_empty);
+        cols.resize_with(columns, Vec::new);
+
+        let filter = div()
+            .flex()
+            .items_center()
+            .gap(u(10.0))
+            .h(u(36.0))
+            .px(u(12.0))
+            .rounded(u(8.0))
+            .border_1()
+            .border_color(ca("accent", 0.35))
+            .bg(black().opacity(0.3))
+            .font_family(sans())
+            .text_size(u(14.0))
+            .child(icon(mine::SEARCH, 1.2, c("txt3")))
+            .child(div().id("filter").aria_label(t("cheatsheet.filter.label")).flex_1().min_w_0().child(Input::new(&self.filter)));
+        let body = div()
+            .id("cheat-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(u(20.0))
+            .pt(u(8.0))
+            .pb(u(18.0))
+            .font_family(sans())
+            .when(empty, |d| d.child(div().my(u(16.0)).mx(u(2.0)).text_color(c("txt3")).text_size(u(14.0)).child(tp("cheatsheet.nomatch", &[("q", self.query.trim())]))))
+            .when(!empty, |d| d.child(div().flex().items_start().gap(u(28.0)).children(cols.into_iter().map(|col| div().flex_1().min_w_0().flex().flex_col().children(col)))));
+        let change = div()
+            .id("cheat-change")
+            .flex()
+            .items_center()
+            .h(u(28.0))
+            .px(u(10.0))
+            .rounded(u(6.0))
+            .cursor(shape::pointer())
+            .text_color(c("accent"))
+            .font_family(sans())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(u(13.0))
+            .tab_index(0)
+            .role(Role::Link)
+            .hover(|s| s.bg(ca("accent", 0.12)).text_color(c("hi")).underline())
+            .focus_visible(|s| s.bg(ca("accent", 0.12)).text_color(c("hi")))
+            .on_click(|_, window, cx| {
+                layer::close_sheet(window, cx);
+                crate::open_settings(Some("shortcuts"), window, cx);
+            })
+            .child(t("cheatsheet.change"));
+        kit::over(true, &self.focus).child(
+            kit::sheet(u(1060.0))
+                .aria_label(t("cheatsheet.title"))
+                .max_h(px((f32::from(window.viewport_size().height) * 0.9).min(f32::from(u(780.0).to_pixels(window.rem_size())))))
+                .child(kit::sheet_title(t("cheatsheet.title")))
+                .child(div().flex_none().px(u(20.0)).pt(u(14.0)).pb(u(6.0)).child(filter))
+                .child(body)
+                .child(kit::sheet_foot(t("cheatsheet.foot.esc")).child(change)),
+        )
     }
 }

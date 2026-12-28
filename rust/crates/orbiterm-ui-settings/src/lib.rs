@@ -3,8 +3,9 @@
 //! How the app uses it:
 //! - `init(cx)` once, after `orbiterm_ui::init`; `set_host(...)` with what only the app can do (see `Host`).
 //! - `open_settings`, `open_themes`, `open_cheatsheet` open the screens; `accounts_popover` is the view for a popover.
-//! - The one thing it tells the rest of the app is `Changed` on `bus(cx)` (an entity to subscribe to). A change of theme or
-//!   language also refreshes every window at once, so what is open redraws.
+//! - The one thing it tells the rest of the app is `Changed` on `bus(cx)` (an entity to subscribe to). Every change also refreshes
+//!   the windows at once, so what is open redraws.
+//! - `redraw(cx)` when something only the app knows moved: Discord came or went, Viktoria's download went on.
 //! - Screens of other crates (account, feedback, restriction) join with `register_pane` and `register_group`.
 
 mod accounts_pop;
@@ -13,10 +14,13 @@ mod archive;
 mod cheatsheet;
 mod chats;
 mod claude;
+mod find;
+mod fonts;
 mod general;
 pub mod icons;
 mod keys;
 mod kit;
+mod notices;
 mod page;
 mod privacy;
 mod themes_page;
@@ -31,6 +35,7 @@ use std::sync::Arc;
 pub use accounts_pop::AccountsPopover;
 pub use cheatsheet::Cheatsheet;
 pub use page::SettingsPage;
+pub use privacy::{FRIENDS_BOARD, share_tokens_row};
 pub use themes_page::ThemesPage;
 
 /// What changed in a setting. Told on `bus(cx)` after it is saved under its preference key.
@@ -44,11 +49,12 @@ pub enum Changed {
     InterfaceFont,
     /// The interface size (`uiScale`): the window sets its rem size from `look::ui_scale()` when it draws.
     InterfaceSize,
-    /// The terminals' font, size or colours: call `look::apply()`.
+    /// The terminals' font or size, applied already by the `Host`.
     TerminalLook,
     /// A shortcut was set, reset or the wheel's way to open changed: build the keys again from `Shortcuts`.
     Shortcuts,
-    /// Any other setting by its preference key (`powerSave`, `discordPresence`, `shareTokens`, `mcpMode`, `notesAI`, ...).
+    /// Any other setting by its preference key (`powerSaveAuto`, `discordPresence`, `shareTokens`, `mcpMode`, `notesAI`, ...), or
+    /// by the server's for the two kept with the account (`social.feed`, `social.hitCard`).
     Pref(&'static str),
 }
 
@@ -70,23 +76,27 @@ pub fn bus(cx: &mut App) -> Entity<Bus> {
 
 /// Tells the app a setting changed (it is saved already) and redraws every window.
 pub fn changed(what: Changed, cx: &mut App) {
-    let b = bus(cx);
-    b.update(cx, |_, cx| cx.emit(what));
+    bus(cx).update(cx, |_, cx| cx.emit(what));
     cx.refresh_windows();
 }
 
-/// What only the app can do for the settings. Every method has a harmless default, so a program that only draws needs none.
-/// Where Viktoria's model download is (she counts as ready where nothing is downloaded).
+/// Draws the open settings again: what the `Host` says of Discord or of Viktoria's download moved.
+pub fn redraw(cx: &mut App) {
+    bus(cx).update(cx, |_, cx| cx.notify());
+}
+
+/// Where Viktoria's model download is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MascotAsset {
-    None,
+    Missing,
     Downloading { got: u64, total: u64 },
     Failed,
     Ready,
 }
 
+/// What only the app can do for the settings. Every method has a harmless default, so a program that only draws needs none.
 pub trait Host {
-    /// The terminals' font, size or cursor changed: the app applies them (`look::apply`).
+    /// The terminals' font or size changed: the app applies them (`look::apply`), before `Changed::TerminalLook` is told.
     fn terminal_look_changed(&self, _cx: &mut App) {}
     /// The notes server's setup (`orbiterm_notes::mcp::Config`): None where there is no server (Connect buttons are off then).
     fn mcp(&self) -> Option<Arc<Config>> {
@@ -108,14 +118,16 @@ pub trait Host {
     }
     /// Notes AI went off, read or write: add or take away the server in the AIs (`orbiterm_notes::ai::sync`).
     fn notes_ai_changed(&self, _cx: &mut App) {}
-    /// The Viktoria companion's download: where it is, start, cancel, remove it (the app keeps the files).
-    fn mascot_asset(&self) -> MascotAsset {
-        MascotAsset::Ready
+    /// The Viktoria companion's download: where it is (None: nothing has to be downloaded here), start, cancel, remove it.
+    /// Call `redraw` when it moved.
+    fn mascot_asset(&self) -> Option<MascotAsset> {
+        None
     }
     fn mascot_get(&self, _cx: &mut App) {}
     fn mascot_cancel(&self, _cx: &mut App) {}
     fn mascot_remove(&self, _cx: &mut App) {}
-    /// Discord's presence: None where this build can't show it, else whether Discord is running and connected.
+    /// Discord's presence: None where this build can't show it, else whether Discord is running and connected. Call `redraw` when
+    /// that changed.
     fn discord(&self) -> Option<bool> {
         None
     }
@@ -123,10 +135,12 @@ pub trait Host {
     fn open_cleanup(&self, _window: &mut Window, _cx: &mut App) {}
     /// Opens the What's New sheet.
     fn open_whats_new(&self, _window: &mut Window, _cx: &mut App) {}
+    /// Opens Notes with its AI choices ("Notes \u{203a} AI" in the texts).
+    fn open_notes_ai(&self, _window: &mut Window, _cx: &mut App) {}
     /// Opens a link in the browser.
-    fn open_url(&self, _url: &str, _cx: &mut App) {}
-    /// Plays the sound for a finished or waiting chat (the sound switch plays it once as a sample).
-    fn play_sample(&self, _cx: &mut App) {}
+    fn open_url(&self, url: &str, cx: &mut App) {
+        cx.open_url(url);
+    }
 }
 
 struct NoHost;
@@ -149,13 +163,15 @@ pub(crate) fn savers(cx: &App) -> Arc<Savers> {
     host(cx).savers().unwrap_or_else(|| OWN.get_or_init(|| Arc::new(Savers::new(Bundled::default()))).clone())
 }
 
+type Make = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
+
 /// One screen of another crate in Settings: a name in the list at the left and the view at the right.
 #[derive(Clone)]
 struct Extra {
     key: SharedString,
     title_key: SharedString,
     icon: &'static str,
-    make: Rc<dyn Fn(&mut Window, &mut App) -> AnyView>,
+    make: Make,
 }
 
 /// A part another crate puts into a pane of ours.
@@ -163,7 +179,7 @@ struct Extra {
 struct Part {
     pane: SharedString,
     order: i32,
-    make: Rc<dyn Fn(&mut Window, &mut App) -> AnyView>,
+    make: Make,
 }
 
 #[derive(Default)]
@@ -225,20 +241,19 @@ pub fn open_themes(window: &mut Window, cx: &mut App) {
     themes_page::open(window, cx);
 }
 
+/// Settings > Claude with the form for one more account open.
+pub(crate) fn add_claude_account(window: &mut Window, cx: &mut App) {
+    page::open_add_account(window, cx);
+}
+
 /// Opens the shortcuts sheet over the window (the `?` key, when no text field has the keyboard).
 pub fn open_cheatsheet(window: &mut Window, cx: &mut App) {
     cheatsheet::open(window, cx);
 }
 
-/// The Claude accounts popover's content: put it in a popover under the top bar's limits. `sign_in` is called with the account's id
-/// when it asks to be signed in; `done` when the popover should close.
+/// The Claude accounts popover's content: put it in a popover under the top bar's limits and drop it on its `DismissEvent`.
 pub fn accounts_popover(window: &mut Window, cx: &mut App) -> Entity<AccountsPopover> {
     cx.new(|cx| AccountsPopover::new(window, cx))
-}
-
-/// True while a shortcut is being recorded in Settings: the app's own key handling must let every key through then.
-pub fn recording_keys() -> bool {
-    page::RECORDING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Opens the archived chats (or the deleted ones) as a sheet.

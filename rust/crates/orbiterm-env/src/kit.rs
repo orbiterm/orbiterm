@@ -102,6 +102,21 @@ pub fn when_text(secs: i64) -> String {
     ago_text((Local::now().timestamp() - secs).max(0))
 }
 
+const MONTHS_EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTHS_TR: [&str; 12] = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
+
+/// "December 3, 2026" and "3 Aralık 2026", the year only when it is given.
+pub fn day_text(day: u32, month: u32, year: Option<i32>) -> String {
+    let tr = orbiterm_base::i18n::lang() == "tr";
+    let name = (if tr { MONTHS_TR } else { MONTHS_EN })[(month.clamp(1, 12) - 1) as usize];
+    let short = if tr { format!("{day} {name}") } else { format!("{name} {day}") };
+    match year {
+        Some(y) if tr => format!("{short} {y}"),
+        Some(y) => format!("{short}, {y}"),
+        None => short,
+    }
+}
+
 /// The key of a sentence that says "this Mac": its `.w` form ("this PC") on Windows.
 pub fn os_key(key: &str) -> String {
     if cfg!(windows) { format!("{key}.w") } else { key.to_owned() }

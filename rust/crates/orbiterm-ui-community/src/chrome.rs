@@ -4,7 +4,7 @@
 
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_ui::{self as ui, c, ca, em};
+use orbiterm_ui::{self as ui, c, ca, em, layer};
 use std::sync::Arc;
 
 const LOGO: &[u8] = include_bytes!("../../../../mac/Resources/web/logo.png");
@@ -97,7 +97,25 @@ pub fn pk_off(button: Stateful<Div>) -> Stateful<Div> {
     button.opacity(0.35).cursor_default()
 }
 
-/// What stands behind a dialog: the window dimmed, the dialog in the middle.
-pub fn backdrop(dim: f32) -> Div {
-    div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(black().opacity(dim))
+/// A dialog that can't be closed while it is `busy`: the window dimmed behind it, a click beside it or Esc closes it otherwise.
+/// Its view goes up with `layer::sheet_bare`.
+pub fn held(busy: bool, dialog: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id("held")
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(em(2.0))
+        .bg(black().opacity(0.5))
+        .when(!busy, |d| d.on_click(|_, window, cx| layer::close_sheet(window, cx)))
+        .on_key_down(move |ev, window, cx| {
+            if ev.keystroke.key == "escape" {
+                cx.stop_propagation();
+                if !busy {
+                    layer::close_sheet(window, cx);
+                }
+            }
+        })
+        .child(div().id("held-body").max_h_full().max_w_full().flex().flex_col().on_click(|_, _, cx| cx.stop_propagation()).child(dialog))
 }

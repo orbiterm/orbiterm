@@ -3,10 +3,11 @@
 
 use crate::hub::{Hub, HubEvent};
 use crate::ui::online::Online;
-use crate::{quit, vendor, window};
+use crate::{quit, sharing, vendor, window};
 use gpui::*;
 use orbiterm_base::{proc, themes};
 use orbiterm_cloud::cloud::{Cloud, Host, UsageBatch};
+use orbiterm_cloud::social::can;
 use orbiterm_cloud::{activity, network};
 use orbiterm_usage::token_ledger::{Batch, TokenLedger};
 use parking_lot::Mutex;
@@ -60,6 +61,10 @@ impl Host for AppHost {
         }
     }
 
+    fn caps(&self) -> Vec<&'static str> {
+        vec![can::NUDGE, can::NUDGE_CHAT, can::ATTACK_SCREEN, can::ATTACK_REVENGE]
+    }
+
     // The releases are the installed app's; a trial beside it isn't replaced by them.
     fn takes_updates(&self) -> bool {
         option_env!("ORBITERM_RELEASE").is_some()
@@ -93,13 +98,28 @@ pub fn init(cx: &mut App) {
     .detach();
     cx.on_system_wake({
         let cloud = cloud.clone();
-        move |_| cloud.woke()
+        move |cx| {
+            cloud.woke();
+            sharing::back(cx);
+        }
     })
     .detach();
+    let (up, net) = async_channel::unbounded();
     network::watch({
         let cloud = cloud.clone();
-        move |up| cloud.network_changed(up)
+        move |is_up| {
+            cloud.network_changed(is_up);
+            if is_up {
+                let _ = up.try_send(());
+            }
+        }
     });
+    cx.spawn(async move |cx| {
+        while net.recv().await.is_ok() {
+            cx.update(|cx| sharing::back(cx));
+        }
+    })
+    .detach();
     cx.spawn(async move |cx| {
         while asked.recv().await.is_ok() {
             cx.update(|cx| quit::quit(true, cx));

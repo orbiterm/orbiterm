@@ -29,8 +29,10 @@ pub struct Page {
     pub why: Option<String>,
     pub until: Option<String>,
     pub need_hours: Option<f64>,
-    /// Only the owner sees them.
-    pub hidden: bool,
+    /// How many of them you have, in seconds.
+    pub active_seconds: Option<f64>,
+    /// Only the owner sees them. An API from before this setting says nothing: "off" hid them then.
+    pub hidden: Option<bool>,
     /// The owner's own switch, told to the owner alone.
     pub visible: Option<bool>,
 }

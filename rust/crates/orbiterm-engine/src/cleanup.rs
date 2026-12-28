@@ -17,11 +17,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use orbiterm_base::proc::{self, Ended, Info, Pid, Snapshot};
-use orbiterm_base::{paths, prefs, t, tp};
+use orbiterm_base::{i18n, paths, prefs, t, tp};
 use parking_lot::Mutex;
 use regex::Regex;
 use serde::Serialize;
 
+use crate::runaways;
 use crate::support::{is_claude, now_ms, other_ai};
 
 const GIB: u64 = 1 << 30;
@@ -545,6 +546,11 @@ fn program_name(pid: Pid) -> String {
     }
 }
 
+/// Lower case as the language has it (Turkish: I is ı, İ is i).
+fn lower(s: &str) -> String {
+    if i18n::lang() == "tr" { s.replace('İ', "i").replace('I', "ı").to_lowercase() } else { s.to_lowercase() }
+}
+
 fn base_of(p: &str) -> String {
     p.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_owned()
 }
@@ -559,10 +565,10 @@ fn ai_name(pid: Pid) -> String {
 }
 
 // PowerShell's switches that run something (not a shell waiting for the user), and the ones that take a value.
-const PS_RUN: [&str; 8] = ["-c", "-command", "-encodedcommand", "-ec", "-e", "-file", "-f", "-commandwithargs"];
-const PS_VALUED: [&str; 18] = [
+const PS_RUN: [&str; 9] = ["-c", "-command", "-encodedcommand", "-ec", "-e", "-file", "-f", "-commandwithargs", "-cwa"];
+const PS_VALUED: [&str; 19] = [
     "-executionpolicy", "-ep", "-ex", "-workingdirectory", "-wd", "-version", "-v", "-configurationname", "-config", "-windowstyle", "-w",
-    "-outputformat", "-o", "-of", "-inputformat", "-if", "-settingsfile", "-custompipename",
+    "-outputformat", "-o", "-of", "-inputformat", "-if", "-settingsfile", "-custompipename", "-psconsolefile",
 ];
 
 /// A shell that waits for the user (no `-c`, no script to run): one typed inside the session. A `zsh -c ...` is a
@@ -900,6 +906,12 @@ impl Cleanup {
         self.inner.lock().view_open
     }
 
+    /// The live AI sessions as the runaway finder takes them: a job in the folder of one that works isn't a runaway.
+    pub fn live_sessions(&self) -> Vec<runaways::LiveSession> {
+        let started = |b: &ChatBrief| b.pid.and_then(proc::info).map_or(0.0, |i| (i.started / 1000) as f64);
+        self.host.live_briefs().into_iter().filter(|b| !b.cwd.is_empty()).map(|b| runaways::LiveSession { started: started(&b), busy: b.status == "busy", cwd: b.cwd }).collect()
+    }
+
     // MARK: settings
 
     pub fn push_prefs(&self) {
@@ -1030,6 +1042,7 @@ impl Cleanup {
             }
             s.roots.push(root);
         }
+        runaways::saw_ours(s.owner.keys().copied(), &snap);
         let owned = s.roots.len();
         // An AI that runs outside (iTerm2): its own tree, for its card.
         let mut externals: Vec<Pid> = ai_set.iter().copied().filter(|p| !s.owner.contains_key(p) && snap.infos.contains_key(p)).collect();
@@ -1042,8 +1055,9 @@ impl Cleanup {
         // Leftovers and runaways: not in any session, listed as programs. Only what is Orbiterm's: a leftover of one of this
         // build's terminals, a runaway that was part of a terminal's session. A service started by launchd (its own session
         // leader), or a job from iTerm2, is another app's.
-        let left: Vec<Leftover> = host.leftovers().into_iter().filter(|l| host.own_leftover(l.pid)).collect();
-        let found: Vec<RunawayItem> = host.runaways().into_iter().filter(|r| Self::own_session(r.pid)).collect();
+        let ours = |pid: Pid, left: bool| snap.infos.get(&pid).is_some_and(|i| self.loose_is_ours(pid, i.started, left));
+        let left: Vec<Leftover> = host.leftovers().into_iter().filter(|l| ours(l.pid, true)).collect();
+        let found: Vec<RunawayItem> = host.runaways().into_iter().filter(|r| ours(r.pid, false)).collect();
         let mut left_set: HashSet<Pid> = HashSet::new();
         let mut loose: Vec<(Pid, Vec<Pid>, u64)> = Vec::new();
         let mut order: Vec<Pid> = left.iter().map(|l| l.pid).collect();
@@ -1165,7 +1179,15 @@ impl Cleanup {
                 Self::subtree(&snap, pid).iter().map(|m| Self::memo(&mut fp, *m)).sum()
             };
             let idle = if status == "idle" { (now - b.status_since.max(c.last_input)).max(0.0) } else { 0.0 };
-            let pre = status == "idle" && idle >= idle_ms && !c.in_front && c.blocker.is_none();
+            // Ending a chat ends its terminal: never one that holds another chat, nor one Orbiterm was started from.
+            let blocker = c.blocker.clone().or_else(|| {
+                if per_root.get(&idx).is_some_and(|n| *n > 1) {
+                    Some(t("cleanupNative.blocker.otherChat"))
+                } else {
+                    s.roots[idx].members.iter().any(|m| own_pids.contains(m) || runaways::is_orbiterm(*m)).then(|| t("cleanupNative.blocker.orbitermItself"))
+                }
+            });
+            let pre = status == "idle" && idle >= idle_ms && !c.in_front && blocker.is_none();
             let mut kids = named.get(&idx).cloned().unwrap_or_default();
             kids.push((c.ai_name.clone(), Self::memo(&mut fp, pid)));
             kids.sort_by(|x, y| y.1.cmp(&x.1));
@@ -1184,7 +1206,7 @@ impl Cleanup {
                 kids,
                 pre,
                 wt: wt.as_ref().filter(|w| w.linked).map(|w| w.branch.clone()),
-                blocker: c.blocker.clone(),
+                blocker,
             };
             if host.streamer_on() {
                 json.title = host.streamer_fake("title", &c.title);
@@ -1288,7 +1310,7 @@ impl Cleanup {
                 json.burn = Some(true);
                 json.where_ = Some(burning(item.cpu_time, item.cpu));
                 json.folder = Some(t("cleanupNative.folder.noTerminal"));
-                if is_left.is_some() {
+                if is_left.is_some() || (cfg!(windows) && !cwd.is_empty()) {
                     json.folder = Some(if host.streamer_on() { host.streamer_project(&cwd) } else { base_of(&cwd) });
                 }
             } else {
@@ -1339,19 +1361,31 @@ impl Cleanup {
         inner.scan = s;
     }
 
-    /// A runaway that was part of a terminal's session: its own session leader isn't it (launchd's service is another app's).
-    fn own_session(pid: Pid) -> bool {
+    /// Whether a leftover or runaway came out of one of this app's terminals. On the Mac a leftover says so itself, and a
+    /// runaway was part of a terminal's session (its own session leader isn't it: a service of launchd's is another app's);
+    /// Runaways already left out another Orbiterm's. Windows has neither: only what a round saw in a terminal of ours counts,
+    /// and never an AI.
+    fn loose_is_ours(&self, pid: Pid, started: u64, left: bool) -> bool {
         #[cfg(unix)]
         {
+            let _ = started;
             // SAFETY: getsid only reads the process table.
             let sid = unsafe { libc::getsid(pid) };
-            sid > 1 && sid != pid
+            if left { self.host.own_leftover(pid) } else { sid > 1 && sid != pid }
         }
         #[cfg(not(unix))]
         {
-            let _ = pid;
-            true
+            let _ = left;
+            runaways::was_ours(pid, started) && !is_ai_process(pid)
         }
+    }
+
+    /// Whether ending the tree under `pid` would end what Clean Up never does: Orbiterm itself (or the installed one beside
+    /// it), a session's own shell or daemon; on Windows also a process of the system's or an AI.
+    fn tree_refused(&self, pid: Pid) -> bool {
+        let (own, daemons) = (self.host.own_pids(), self.host.daemons());
+        let refused = |p: Pid| own.contains(&p) || daemons.contains(&p) || runaways::is_orbiterm(p) || windows_refused(p) || (cfg!(windows) && is_ai_process(p));
+        refused(pid) || proc::descendants(pid, 30).into_iter().any(refused)
     }
 
     // MARK: the page
@@ -1732,7 +1766,11 @@ impl Cleanup {
             return false;
         }
         // A runaway or a closed terminal's leftover is ended as one, whatever it is (a script runner too).
-        if self.host.runaways().iter().any(|r| r.pid == pid) || self.host.leftovers().iter().any(|l| l.pid == pid) {
+        // On Windows a shell that waits for the user never is.
+        if !(cfg!(windows) && is_interactive_shell(pid))
+            && (self.host.leftovers().iter().any(|l| l.pid == pid) && self.loose_is_ours(pid, started, true)
+                || self.host.runaways().iter().any(|r| r.pid == pid) && self.loose_is_ours(pid, started, false))
+        {
             return true;
         }
         // The session's own shell (the one under the daemon, `zsh -ilc "...; exec zsh -il"`), a shell typed inside it, and
@@ -1845,6 +1883,11 @@ impl Cleanup {
                 logs(&["stop", "program", &format!("pid={pid}"), "refused", "not one of Orbiterm's"]);
                 continue;
             }
+            if self.tree_refused(pid) {
+                self.step(id, "program", "skip", "", 0, 0);
+                logs(&["stop", "program", &format!("pid={pid}"), "refused", "its tree holds what Orbiterm never stops"]);
+                continue;
+            }
             self.step(id, "program", "now", "", 0, 0);
             work.push((id.clone(), pid, started));
         }
@@ -1890,12 +1933,21 @@ impl Cleanup {
             root_started: u64,
         }
         let mut ending: Vec<Ending> = Vec::new();
-        let current: Vec<ChatRow> = self.inner.lock().chats.clone();
+        // Each with its terminal's root, read together: a round in between numbers the roots anew.
+        let current: Vec<(ChatRow, Pid, u64)> = {
+            let inner = self.inner.lock();
+            inner.chats.iter().filter_map(|c| inner.scan.roots.get(c.root).map(|r| (c.clone(), r.pid, r.started))).collect()
+        };
         for sid in &sids {
-            let Some(row) = current.iter().find(|c| c.sid == *sid) else {
+            let Some((row, root_pid, root_started)) = current.iter().find(|c| c.0.sid == *sid) else {
                 self.step(sid, "chat", "gone", "", 0, 0);
                 continue;
             };
+            let (root_pid, root_started) = (*root_pid, *root_started);
+            if self.halted.load(Ordering::SeqCst) || self.quitting.load(Ordering::SeqCst) {
+                self.step(sid, "chat", "skip", "", 0, 0);
+                continue;
+            }
             let idle_now = self.host.brief(sid).is_some_and(|b| b.status == "idle" && b.pid == Some(row.pid));
             if !idle_now {
                 self.step(sid, "chat", "skip", &tp("cleanupNative.step.startedWorking", &[("title", &row.json.title)]), 0, 0);
@@ -1903,17 +1955,25 @@ impl Cleanup {
                 continue;
             }
             if let Some(bl) = &row.json.blocker {
-                self.step(sid, "chat", "skip", &tp("cleanupNative.step.leftAlone", &[("title", &row.json.title), ("why", &bl.to_lowercase())]), 0, 0);
+                self.step(sid, "chat", "skip", &tp("cleanupNative.step.leftAlone", &[("title", &row.json.title), ("why", &lower(bl))]), 0, 0);
                 logs(&["end", "chat", &row.ai, &format!("\"{}\"", row.title), &format!("sid={sid}"), "skipped", "would end more than listed"]);
                 continue;
             }
-            let (root_pid, root_started) = {
-                let inner = self.inner.lock();
-                match inner.scan.roots.get(row.root) {
-                    Some(r) => (r.pid, r.started),
-                    None => (0, 0),
-                }
-            };
+            // Orbiterm itself in that terminal (started from its shell since the list was made): ending it would end the app.
+            if runaways::holds_orbiterm(root_pid) || self.host.own_pids().contains(&root_pid) {
+                let why = lower(&t("cleanupNative.blocker.orbitermItself"));
+                self.step(sid, "chat", "skip", &tp("cleanupNative.step.leftAlone", &[("title", &row.json.title), ("why", &why)]), 0, 0);
+                logs(&["end", "chat", &row.ai, &format!("\"{}\"", row.title), &format!("sid={sid}"), "refused", "Orbiterm itself runs in its terminal"]);
+                continue;
+            }
+            // Another chat in the same terminal, started since the list was made (not one this chat's AI runs itself).
+            let (all, its) = (proc::descendants(root_pid, 30), proc::descendants(row.pid, 30));
+            if self.host.live_briefs().iter().filter(|b| b.id != *sid).filter_map(|b| b.pid).any(|p| p != row.pid && all.contains(&p) && !its.contains(&p)) {
+                let why = lower(&t("cleanupNative.blocker.otherChat"));
+                self.step(sid, "chat", "skip", &tp("cleanupNative.step.leftAlone", &[("title", &row.json.title), ("why", &why)]), 0, 0);
+                logs(&["end", "chat", &row.ai, &format!("\"{}\"", row.title), &format!("sid={sid}"), "skipped", "would end more than listed"]);
+                continue;
+            }
             let bytes = Self::tree_bytes(root_pid);
             self.step(sid, "chat", "now", "", 0, 0);
             if self.host.end_chat(sid) {

@@ -27,7 +27,17 @@ orbiterm-model = { path = "crates/orbiterm-model" }
 orbiterm-notes = { path = "crates/orbiterm-notes" }
 orbiterm-term = { path = "crates/orbiterm-term" }
 orbiterm-ui = { path = "crates/orbiterm-ui" }
+orbiterm-ui-community = { path = "crates/orbiterm-ui-community" }
+orbiterm-ui-env = { path = "crates/orbiterm-ui-env" }
+orbiterm-ui-git = { path = "crates/orbiterm-ui-git" }
+orbiterm-ui-messages = { path = "crates/orbiterm-ui-messages" }
+orbiterm-ui-moments = { path = "crates/orbiterm-ui-moments" }
+orbiterm-ui-notes = { path = "crates/orbiterm-ui-notes" }
+orbiterm-ui-overlay = { path = "crates/orbiterm-ui-overlay" }
+orbiterm-ui-profile = { path = "crates/orbiterm-ui-profile" }
+orbiterm-ui-settings = { path = "crates/orbiterm-ui-settings" }
 orbiterm-usage = { path = "crates/orbiterm-usage" }
+orbiterm-web = { path = "crates/orbiterm-web" }
 # Shared
 anyhow = "1"
 async-channel = "2"

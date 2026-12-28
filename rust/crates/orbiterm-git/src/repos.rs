@@ -12,7 +12,7 @@ use crate::fsx;
 use crate::run::{git, git_exe, read, read_max, text, Opts};
 
 /// An AI session as Source Control needs it: where it works and how it's doing.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Session {
     pub id: String,
     pub name: String,
@@ -48,7 +48,7 @@ pub struct Change {
     pub editors: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Repo {
     pub root: String,
     pub name: String,

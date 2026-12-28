@@ -3,7 +3,7 @@
 use crate::desk::{self, Desk, Spot};
 use crate::head::{self, Facts};
 use crate::hub::Hub;
-use crate::pages;
+use crate::{accounts, pages, worktrees};
 use crate::reader::{self, Reader};
 use crate::ui::{self, c, ca, em, icon, icons, line, menu, mono, one_line};
 use gpui::prelude::*;
@@ -17,6 +17,7 @@ use orbiterm_model::session::{self, Restored};
 use orbiterm_model::streamer;
 use orbiterm_term::session::Launch;
 use orbiterm_term::{Session, TerminalEvent, TerminalView};
+use orbiterm_ui_env::{self as env, EnvEditor};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -50,6 +51,8 @@ pub struct Pane {
     /// A name typed by hand; it stays over the chat's own.
     pub named: Option<String>,
     opened: Instant,
+    /// The env files of its folder, over it.
+    env: Option<(Entity<EnvEditor>, Subscription)>,
     _events: Subscription,
 }
 
@@ -341,7 +344,7 @@ impl Workspace {
         let view = cx.new(|cx| TerminalView::new(session, history, cx));
         let events = cx.subscribe_in(&view, window, Self::on_terminal);
         let id = view.entity_id();
-        self.panes.push(Pane { view, brief: None, named: None, opened: Instant::now(), _events: events });
+        self.panes.push(Pane { view, brief: None, named: None, opened: Instant::now(), env: None, _events: events });
         id
     }
 
@@ -489,6 +492,10 @@ impl Workspace {
 
     /// Closes tabs from a menu: asks first when something runs in them.
     fn ask_close_tabs(&mut self, tabs: Vec<usize>, title: &str, text: &str, yes: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<EntityId> = tabs.iter().filter_map(|i| self.tabs.get(*i)).flat_map(Tab::panes).collect();
+        if self.env_holds(&ids, window, cx) {
+            return;
+        }
         let fronts: Vec<EntityId> = tabs.iter().filter_map(|i| Some(self.tabs.get(*i)?.active)).collect();
         let close = move |w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
             for front in &fronts {
@@ -637,6 +644,56 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Shows the env files of a terminal's folder over it, or goes back to the terminal (asking about edits not saved).
+    pub fn env_files(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leave_env(id, window, cx) {
+            return;
+        }
+        let Some(session) = self.pane(id).map(|p| p.view.read(cx).session().clone()) else { return };
+        let editor = env::editor(&session.current_dir().to_string_lossy(), &session.name(), window, cx);
+        editor.focus_handle(cx).focus(window, cx);
+        let closed = cx.subscribe_in(&editor, window, move |this, _, _: &env::Closed, window, cx| {
+            if let Some(p) = this.pane_mut(id) {
+                p.env = None;
+            }
+            this.focus_front(window, cx);
+            cx.notify();
+        });
+        if let Some(p) = self.pane_mut(id) {
+            p.env = Some((editor, closed));
+        }
+        cx.notify();
+    }
+
+    /// The env files over it, unless they are there already.
+    pub fn show_env(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pane(id).is_some_and(|p| p.env.is_none()) {
+            self.env_files(id, window, cx);
+        }
+    }
+
+    /// Whether the env files were over this terminal: they go, after a question when edits aren't saved.
+    fn leave_env(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = self.pane(id).and_then(|p| Some(p.env.as_ref()?.0.clone())) else { return false };
+        editor.update(cx, |e, cx| e.leave(window, cx));
+        true
+    }
+
+    /// Env edits over one of these terminals that aren't saved: they are asked about, and what would close them doesn't go on.
+    fn env_holds(&mut self, ids: &[EntityId], window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let held = ids.iter().copied().find(|id| self.pane(*id).and_then(|p| p.env.as_ref()).is_some_and(|e| e.0.read(cx).dirty()));
+        held.is_some_and(|id| {
+            self.focus_pane(id, window, cx);
+            self.leave_env(id, window, cx)
+        })
+    }
+
+    /// The same for the whole window, before it closes.
+    pub fn holds_env(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let all: Vec<EntityId> = self.panes.iter().map(|p| p.view.entity_id()).collect();
+        self.env_holds(&all, window, cx)
+    }
+
     /// The chat's star in the list, on or off.
     pub fn star(&mut self, id: EntityId, _: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.brief(id).map(|b| b.conv_id.clone().unwrap_or_else(|| b.id.clone())) else { return };
@@ -650,6 +707,9 @@ impl Workspace {
 
     /// The head's End button: asks, then the terminal goes with what runs in it.
     pub fn ask_end(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.env_holds(&[id], window, cx) {
+            return;
+        }
         let (title, text, yes) = match self.brief(id) {
             Some(b) if b.id.starts_with("ai:") => ("chat.endChat.title", tp("chat.toolStops", &[("tool", &b.name)]), "chat.endChat.ok"),
             Some(_) => ("chat.endChat.title", t("chat.claudeStops"), "chat.endChat.ok"),
@@ -668,6 +728,9 @@ impl Workspace {
 
     /// The × of a terminal in a split.
     pub fn ask_close_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.env_holds(&[id], window, cx) {
+            return;
+        }
         if !self.pane_runs(id, cx) {
             return self.close(id, window, cx);
         }
@@ -834,8 +897,10 @@ impl Workspace {
     // ---------- to other windows ----------
 
     /// A tab can go to another window: a terminal's, when something else stays here.
-    fn can_leave(&self, i: usize) -> bool {
-        self.tabs.len() > 1 && self.tabs.get(i).is_some_and(|t| t.page.is_none())
+    /// Another tab stays here, and no env edits that aren't saved are in it: they belong to this window.
+    fn can_leave(&self, i: usize, cx: &App) -> bool {
+        let dirty = |id: EntityId| self.pane(id).and_then(|p| p.env.as_ref()).is_some_and(|e| e.0.read(cx).dirty());
+        !self.tabs.get(i).is_some_and(|t| t.panes().into_iter().any(dirty)) && self.tabs.len() > 1 && self.tabs.get(i).is_some_and(|t| t.page.is_none())
     }
 
     /// Takes a tab with its terminals out of this window. None: a page's, or there is no such tab.
@@ -875,6 +940,7 @@ impl Workspace {
         let Cargo { root, active, panes } = cargo;
         for mut p in panes {
             p._events = cx.subscribe_in(&p.view, window, Self::on_terminal);
+            p.env = None;
             self.panes.push(p);
         }
         let left = match spot {
@@ -909,6 +975,7 @@ impl Workspace {
         for mut p in panes {
             p._events = cx.subscribe_in(&p.view, window, Self::on_terminal);
             p.view.clone().update(cx, |v, _| v.blur());
+            p.env = None;
             self.parked.push(p);
         }
         cx.emit(WorkspaceEvent::Changed);
@@ -922,7 +989,7 @@ impl Workspace {
 
     fn tab_to_window(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.beside_window(window);
-        if self.can_leave(i)
+        if self.can_leave(i, cx)
             && let Some(cargo) = self.unload_tab(i, window, cx)
         {
             desk::open(cargo, at, cx);
@@ -961,7 +1028,7 @@ impl Workspace {
         let whole_tab = whole_tab || self.tabs[i].panes().len() == 1;
         let over = Desk::global(cx).update(cx, |d, cx| d.under(on_screen, window.window_handle(), cx));
         // The only tab of a window that is dropped on nothing stays where it is.
-        if over.is_none() && whole_tab && !self.can_leave(i) {
+        if over.is_none() && whole_tab && !self.can_leave(i, cx) {
             return;
         }
         let like = self.beside_window(window).size;
@@ -1056,7 +1123,7 @@ impl Workspace {
         }
     }
 
-    fn show_menu(&mut self, items: Vec<menu::Item>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_menu(&mut self, items: Vec<menu::Item>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let menu = menu::Menu::open(items, at, window, cx);
         let gone = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.menu = None;
@@ -1123,7 +1190,7 @@ impl Workspace {
             w.select(i, window, cx);
             w.new_tab(true, window, cx);
         }));
-        if self.can_leave(i) {
+        if self.can_leave(i, cx) {
             items.push(with("chat.tab.moveWindow", |w, i, window, cx| w.tab_to_window(i, window, cx)));
         }
         items.push(menu::Item::Separator);
@@ -1376,9 +1443,10 @@ impl Workspace {
                 let Some(facts) = self.facts(id, id == front, window, cx) else { return div().into_any_element() };
                 let starred = head::starred(&facts, self.hub.read(cx));
                 let rename = self.rename_field(id, false, cx);
-                let head = if many { head::bar(&facts, starred, rename, cx).into_any_element() } else { head::head(&facts, starred, window, cx).into_any_element() };
-                let note = cx.try_global::<head::Slots>().and_then(|s| s.note).and_then(|n| n(&session, window, cx));
+                let head = if many { head::bar(&facts, starred, rename, cx).into_any_element() } else { head::head(&facts, starred, cx).into_any_element() };
+                let note = accounts::note(&session, facts.width, cx).or_else(|| worktrees::note(&session, facts.width, cx));
                 let zone = self.zone.filter(|z| z.0 == id && cx.has_active_drag()).map(|z| z.1);
+                let env = pane.env.as_ref().map(|e| div().absolute().inset_0().child(e.0.clone()));
                 let reader = self.reader.as_ref().filter(|r| r.0 == id).map(|r| r.1.clone());
                 let badge = self.badge.as_ref().filter(|b| b.0 == id).map(|b| b.1.clone());
                 let body = div()
@@ -1421,6 +1489,7 @@ impl Workspace {
                         .absolute()
                         .size_full(),
                     )
+                    .children(env)
                     .children(reader)
                     .when_some(badge, |d, b| {
                         d.child(div().absolute().right(em(1.2)).bottom(em(0.6)).px(em(0.4)).rounded(em(0.25)).bg(c("accent")).text_color(c("ink")).text_size(em(0.85)).child(b))
@@ -1592,6 +1661,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NewTabNext, window, cx| this.new_tab(true, window, cx)))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
                 match this.front().map(|p| p.view.entity_id()) {
+                    Some(id) if this.leave_env(id, window, cx) => {}
                     Some(id) => this.park(id, window, cx),
                     None => this.close_tab(this.active, window, cx),
                 }

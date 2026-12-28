@@ -136,7 +136,7 @@ pub fn ago(iso: &str) -> String {
 }
 
 /// How long ago a time was, as the pages' `I18N.fmtRelative` says it: "3 min ago", "Yesterday", "5 Nov 2026" after a month.
-pub fn relative(ms: f64) -> String {
+pub fn since(ms: f64) -> String {
     let count = |k: &str, n: i64| tp(k, &[("count", &n.to_string())]);
     let min = ((now_ms() - ms).max(0.0) / 60000.0) as i64;
     if min < 60 {
@@ -223,7 +223,7 @@ pub fn bold(color: Hsla) -> HighlightStyle {
 
 /// The pages' reading font: the system's, not the app's monospace.
 pub fn read_font() -> SharedString {
-    if cfg!(target_os = "macos") { ".SystemUIFont".into() } else { "Segoe UI".into() }
+    orbiterm_ui::shape::family_of("system")
 }
 
 /// A coloured drawing from SVG text. The same text is the same picture (gpui keeps it), so it can be made in every `render`.
@@ -245,10 +245,4 @@ pub fn arrive(id: impl Into<ElementId>, wait: u64, el: Div) -> AnimationElement<
         let d = 1.0 - (1.0 - ((d * total - wait) / 260.0).clamp(0.0, 1.0)).powi(3);
         el.opacity(d).relative().top(px(8.0 * (1.0 - d)))
     })
-}
-
-/// What a dialog puts first in itself while it may not be closed: it covers the window around it, so a click beside it does
-/// nothing. (Esc: the dialog keeps the key to itself.)
-pub fn shield() -> Div {
-    div().absolute().top(px(-4000.0)).left(px(-4000.0)).size(px(9000.0)).occlude()
 }

@@ -7,6 +7,7 @@ use crate::kit::{self, Role};
 use crate::streamer;
 use crate::sync::EnvSync;
 use crate::types::{EnvLogEntry, EnvMember, EnvPerson, EnvShare, OnlyMeFile};
+use chrono::{Datelike, Local, TimeZone};
 use orbiterm_base::i18n::t;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -503,8 +504,10 @@ pub fn act_line(e: &EnvLogEntry) -> Option<Msg> {
     let name = ("name", streamer::alias_name(e.name.as_deref().unwrap_or("")));
     let path = ("path", streamer::alias_path(e.path.as_deref().unwrap_or("")));
     Some(match e.kind.as_str() {
-        // The day only. No catalog has the months' names, so it is the same words as everywhere else here.
-        "created" => Msg::with("env.people.started", &[("date", when.1)]),
+        "created" => {
+            let d = Local.timestamp_opt(secs, 0).single()?;
+            Msg::with("env.people.started", &[("date", kit::day_text(d.day(), d.month(), None))])
+        }
         "joined" => Msg::with("env.people.act.joined", &[when]),
         "var_added" | "var_deleted" | "var_restored" => Msg::with(&format!("env.people.act.{}", e.kind), &[when, name]),
         "var_changed" | "var_on" | "var_off" => Msg::with("env.people.act.var_changed", &[when, name]),

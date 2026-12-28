@@ -1,11 +1,12 @@
 //! The emoji of the message box: the picker, and the `:name` suggestions. The list is the app's own (emoji-data.js).
 
 use crate::store::Messages;
+use crate::{sans, u};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::t;
-use orbiterm_ui::{self as ui, c, ca, em};
+use orbiterm_ui::{self as ui, c, ca, icons};
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -47,56 +48,40 @@ pub static ALL: LazyLock<All> = LazyLock::new(|| {
     All { groups, list }
 });
 
-/// A group's name, as the emoji list itself names it.
-fn group_name(i: usize) -> String {
-    ALL.groups.get(i).cloned().unwrap_or_default()
-}
-
-/// A tab's emoji: its first.
-fn group_icon(i: usize) -> &'static str {
-    ["😀", "👋", "🐻", "🍔", "🚗", "⚽", "💡", "🔣", "🏁"].get(i).copied().unwrap_or("😀")
-}
-
-fn fold(s: &str) -> String {
-    s.to_lowercase()
-}
-
-/// The emoji that fit what was typed (name, a word of it, a short name), best first.
-pub fn find(q: &str, max: usize) -> Vec<&'static Emoji> {
-    let q = fold(q.trim().trim_matches(':'));
-    if q.is_empty() {
-        return Vec::new();
+/// How well an emoji fits a name typed after a colon: the lowest first. None: it doesn't.
+fn score(e: &Emoji, q: &str) -> Option<usize> {
+    if e.codes.iter().any(|c| c == q) {
+        return Some(0);
     }
-    let mut hits: Vec<(u8, &Emoji)> = ALL
-        .list
-        .iter()
-        .filter_map(|e| {
-            let rank = if e.codes.iter().any(|c| *c == q) {
-                0
-            } else if e.codes.iter().any(|c| c.starts_with(&q)) {
-                1
-            } else if e.name.starts_with(&q) {
-                2
-            } else if e.name.contains(&q) {
-                3
-            } else if e.words.split_whitespace().any(|w| w.starts_with(&q)) {
-                4
-            } else {
-                return None;
-            };
-            Some((rank, e))
-        })
-        .collect();
-    hits.sort_by_key(|(r, _)| *r);
-    hits.into_iter().take(max).map(|(_, e)| e).collect()
+    let longest = |words: &mut dyn Iterator<Item = &str>| words.filter(|w| w.starts_with(q)).map(str::len).min();
+    longest(&mut e.codes.iter().map(String::as_str))
+        .map(|n| 100 + n)
+        .or_else(|| longest(&mut e.name.split_whitespace()).map(|n| 200 + n))
+        .or_else(|| longest(&mut e.words.split_whitespace()).map(|n| 300 + n))
+}
+
+/// The emoji offered while a name is typed.
+pub fn suggest(name: &str) -> Vec<&'static Emoji> {
+    let q = name.to_lowercase();
+    let mut hits: Vec<(usize, &Emoji)> = ALL.list.iter().filter_map(|e| Some((score(e, &q)?, e))).collect();
+    hits.sort_by_key(|(s, _)| *s);
+    hits.into_iter().take(6).map(|(_, e)| e).collect()
+}
+
+/// The emoji with every word of a search in their name, words or short names.
+fn search(q: &str) -> Vec<usize> {
+    let q = q.to_lowercase();
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let has = |e: &Emoji, w: &str| e.name.contains(w) || e.words.contains(w) || e.codes.iter().any(|c| c.contains(w));
+    ALL.list.iter().enumerate().filter(|(_, e)| words.iter().all(|w| has(e, w))).map(|(i, _)| i).take(160).collect()
 }
 
 /// The name typed after a colon at the end of some text (`hi :fi` gives "fi"), when it is one.
-pub fn typed_name(before_cursor: &str) -> Option<String> {
+pub fn typed_name(before_cursor: &str) -> Option<&str> {
     let at = before_cursor.rfind(':')?;
     let name = &before_cursor[at + 1..];
     let starts = at == 0 || before_cursor[..at].ends_with(char::is_whitespace);
-    (starts && name.chars().count() >= 2 && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '+' || c == '-')).then(|| name.to_owned())
+    (starts && name.len() >= 2 && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-'))).then_some(name)
 }
 
 // ----- the picker -----
@@ -104,11 +89,10 @@ pub fn typed_name(before_cursor: &str) -> Option<String> {
 pub struct Picked(pub String);
 pub struct Closed;
 
-#[derive(Clone)]
 enum Row {
     Heading(String),
     Cells(Vec<usize>),
-    Message(String),
+    None,
 }
 
 const COLUMNS: usize = 10;
@@ -116,12 +100,10 @@ const COLUMNS: usize = 10;
 pub struct Picker {
     search: Entity<InputState>,
     rows: Vec<Row>,
-    /// The row each group starts at, for the tabs.
-    starts: Vec<usize>,
+    /// The tabs: an emoji, a name and the row its group starts at.
+    tabs: Vec<(String, String, usize)>,
     scroll: UniformListScrollHandle,
-    focus: FocusHandle,
-    query: String,
-    _subscription: Subscription,
+    _search: Subscription,
 }
 
 impl EventEmitter<Picked> for Picker {}
@@ -135,190 +117,151 @@ impl Focusable for Picker {
 
 impl Picker {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("messages.emoji.find")));
-        let sub = cx.subscribe_in(&search, window, |this, input, ev: &InputEvent, _, cx| match ev {
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder(t("messages.emoji.find")));
+        let sub = cx.subscribe_in(&find, window, |this, input, ev: &InputEvent, _, cx| match ev {
             InputEvent::Change => {
-                this.query = input.read(cx).value().to_string();
-                this.rows = Self::build(&this.query);
-                this.starts = Self::starts_of(&this.rows);
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                cx.notify();
+                let q = input.read(cx).value().trim().to_owned();
+                this.show(&q, cx);
             }
             InputEvent::PressEnter { .. } => {
-                let first = find(&this.query, 1).first().map(|e| e.ch.clone()).or_else(|| Messages::recent_emoji().first().cloned().filter(|_| this.query.is_empty()));
-                if let Some(e) = first {
-                    this.pick(&e, cx);
+                if let Some(first) = this.rows.iter().find_map(|r| if let Row::Cells(c) = r { c.first() } else { None }) {
+                    Self::pick(*first, cx);
                 }
             }
             _ => {}
         });
-        let rows = Self::build("");
-        let starts = Self::starts_of(&rows);
-        Picker { search, rows, starts, scroll: UniformListScrollHandle::new(), focus: cx.focus_handle(), query: String::new(), _subscription: sub }
+        let mut picker = Picker { search: find, rows: Vec::new(), tabs: Vec::new(), scroll: UniformListScrollHandle::new(), _search: sub };
+        picker.show("", cx);
+        picker
     }
 
-    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
-        let f = self.search.read(cx).focus_handle(cx).clone();
-        window.focus(&f, cx);
-    }
-
-    fn starts_of(rows: &[Row]) -> Vec<usize> {
-        let mut out = Vec::new();
-        for (i, r) in rows.iter().enumerate() {
-            if let Row::Heading(_) = r {
-                out.push(i);
-            }
-        }
-        out
-    }
-
-    fn chunk(ids: Vec<usize>, rows: &mut Vec<Row>) {
-        for c in ids.chunks(COLUMNS) {
-            rows.push(Row::Cells(c.to_vec()));
-        }
-    }
-
-    fn build(q: &str) -> Vec<Row> {
+    fn show(&mut self, q: &str, cx: &mut Context<Self>) {
         let all = &*ALL;
         let mut rows = Vec::new();
-        if !q.trim().is_empty() {
-            let hits: Vec<usize> = find(q, 120).iter().filter_map(|e| all.list.iter().position(|x| std::ptr::eq(x, *e))).collect();
-            if hits.is_empty() {
-                rows.push(Row::Message(t("messages.emoji.none")));
-            } else {
-                Self::chunk(hits, &mut rows);
+        let cells = |ids: Vec<usize>, rows: &mut Vec<Row>| rows.extend(ids.chunks(COLUMNS).map(|c| Row::Cells(c.to_vec())));
+        if q.is_empty() {
+            self.tabs.clear();
+            let recent: Vec<usize> = Messages::recent_emoji().iter().filter_map(|r| all.list.iter().position(|e| e.ch == *r)).collect();
+            if !recent.is_empty() {
+                self.tabs.push(("🕘".into(), t("messages.emoji.recentTitle"), 0));
+                rows.push(Row::Heading(t("messages.emoji.recent")));
+                cells(recent, &mut rows);
             }
-            return rows;
-        }
-        let recent: Vec<usize> = Messages::recent_emoji().iter().filter_map(|r| all.list.iter().position(|e| &e.ch == r)).collect();
-        if !recent.is_empty() {
-            rows.push(Row::Heading(t("messages.emoji.recent")));
-            Self::chunk(recent, &mut rows);
-        }
-        for g in 0..all.groups.len() {
-            let ids: Vec<usize> = all.list.iter().enumerate().filter(|(_, e)| e.group == g).map(|(i, _)| i).collect();
-            if ids.is_empty() {
-                continue;
+            for (g, name) in all.groups.iter().enumerate() {
+                let ids: Vec<usize> = all.list.iter().enumerate().filter(|(_, e)| e.group == g).map(|(i, _)| i).collect();
+                let Some(first) = ids.first() else { continue };
+                self.tabs.push((all.list[*first].ch.clone(), name.clone(), rows.len()));
+                rows.push(Row::Heading(name.clone()));
+                cells(ids, &mut rows);
             }
-            rows.push(Row::Heading(group_name(g)));
-            Self::chunk(ids, &mut rows);
+        } else {
+            cells(search(q), &mut rows);
+            if rows.is_empty() {
+                rows.push(Row::None);
+            }
         }
-        rows
+        self.rows = rows;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
     }
 
-    fn pick(&mut self, e: &str, cx: &mut Context<Self>) {
+    fn pick(id: usize, cx: &mut Context<Self>) {
+        let e = &ALL.list[id].ch;
         Messages::used_emoji(e);
-        cx.emit(Picked(e.to_owned()));
+        cx.emit(Picked(e.clone()));
+    }
+
+    fn row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let line = div().w_full().h(u(32.0)).flex();
+        match self.rows.get(i) {
+            Some(Row::Heading(h)) => line.items_end().pb(u(3.0)).px(u(2.0)).text_size(u(10.0)).line_height(relative(1.3)).text_color(c("dim")).child(orbiterm_ui::shape::upper(h)).into_any_element(),
+            Some(Row::Cells(ids)) => line
+                .children(ids.iter().map(|id| {
+                    let (id, e) = (*id, &ALL.list[*id]);
+                    div()
+                        .id(("emoji", id))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(relative(1.0 / COLUMNS as f32))
+                        .h_full()
+                        .rounded(u(4.0))
+                        .map(|d| d.cursor(ui::shape::pointer()))
+                        .hover(|s| s.bg(ca("accent", 0.18)))
+                        .aria_label(e.name.clone())
+                        .tooltip(ui::tip(e.name.clone()))
+                        .font_family(sans())
+                        .text_size(u(21.0))
+                        .child(e.ch.clone())
+                        .on_click(cx.listener(move |_, _, _, cx| Self::pick(id, cx)))
+                }))
+                .into_any_element(),
+            _ => line.items_center().justify_center().text_color(c("dim")).child(t("messages.emoji.none")).into_any_element(),
+        }
     }
 }
 
 impl Render for Picker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.rows.clone();
-        let count = rows.len();
-        let searching = !self.query.trim().is_empty();
-        let tabs = div().flex().flex_none().gap(em(0.1)).px(em(0.4)).pb(em(0.3)).children((0..ALL.groups.len()).map(|g| {
-            let at = self.starts.get(g + usize::from(!searching && !Messages::recent_emoji().is_empty())).copied();
-            let name = group_name(g);
+        let tabs = self.tabs.iter().enumerate().map(|(i, (ch, name, at))| {
+            let at = *at;
             div()
-                .id(("emoji-tab", g))
+                .id(("emoji-tab", i))
+                .flex_1()
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(em(2.1))
-                .rounded(em(0.3))
-                .cursor_pointer()
-                .hover(|s| s.bg(ca("accent", 0.14)))
+                .h(u(26.0))
+                .rounded(u(3.0))
+                .map(|d| d.cursor(ui::shape::pointer()))
+                .hover(|s| s.bg(ca("accent", 0.16)))
                 .aria_label(name.clone())
-                .tooltip(ui::tip(name))
-                .text_size(em(1.2))
-                .child(group_icon(g))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(at) = at {
-                        this.scroll.scroll_to_item(at, ScrollStrategy::Top);
-                        cx.notify();
+                .tooltip(ui::tip(name.clone()))
+                .font_family(sans())
+                .text_size(u(16.0))
+                .child(ch.clone())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !this.search.read(cx).value().is_empty() {
+                        this.search.update(cx, |i, cx| i.set_value("", window, cx));
+                        this.show("", cx);
                     }
+                    this.scroll.scroll_to_item_strict(at, ScrollStrategy::Top);
+                    cx.notify();
                 }))
-        }));
+        });
         div()
             .id("emoji-picker")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|_, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" {
-                    cx.emit(Closed);
-                    cx.stop_propagation();
-                }
-            }))
+            .occlude()
             .flex()
             .flex_col()
-            .w(em(30.0))
-            .h(em(25.0))
-            .rounded(em(0.5))
+            .size_full()
+            .rounded(u(4.0))
             .border_1()
-            .border_color(ui::line())
-            .bg(c("panel"))
+            .border_color(ca("accent", 0.4))
+            .bg(c("bg"))
             .shadow_lg()
             .overflow_hidden()
+            .text_size(u(12.0))
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(em(0.4))
-                    .p(em(0.5))
-                    .child(div().flex_1().child(ui::field(Input::new(&self.search))))
-                    .child(
-                        ui::icon_button("emoji-close", ui::icons::CLOSE, t("messages.emoji.closeTitle"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
-                    ),
+                    .gap(u(6.0))
+                    .px(u(8.0))
+                    .pt(u(7.0))
+                    .pb(u(4.0))
+                    .child(div().flex_1().min_w_0().child(ui::field(Input::new(&self.search)).h(u(26.0))))
+                    .child(ui::icon_button("emoji-close", icons::CLOSE, t("messages.emoji.closeTitle")).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)))),
             )
-            .child(tabs)
+            .child(div().flex().flex_none().gap(u(2.0)).px(u(6.0)).pb(u(4.0)).border_b_1().border_color(ca("accent", 0.16)).children(tabs))
             .child(
-                uniform_list("emoji-rows", count, cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .map(|i| match &this.rows[i] {
-                            Row::Heading(h) => div()
-                                .h(em(2.1))
-                                .flex()
-                                .items_end()
-                                .px(em(0.7))
-                                .pb(em(0.2))
-                                .text_size(em(0.82))
-                                .text_color(c("dim"))
-                                .font_weight(FontWeight::BOLD)
-                                .child(h.to_uppercase())
-                                .into_any_element(),
-                            Row::Message(m) => div().h(em(2.1)).px(em(0.7)).text_color(c("dim")).child(m.clone()).into_any_element(),
-                            Row::Cells(ids) => div()
-                                .h(em(2.1))
-                                .flex()
-                                .px(em(0.4))
-                                .children(ids.iter().map(|id| {
-                                    let e = &ALL.list[*id];
-                                    let ch = e.ch.clone();
-                                    div()
-                                        .id(("emoji", *id))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(em(2.1))
-                                        .rounded(em(0.3))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(ca("accent", 0.2)))
-                                        .aria_label(e.name.clone())
-                                        .tooltip(ui::tip(e.name.clone()))
-                                        .font_family(crate::emoji_font())
-                                        .text_size(em(1.6))
-                                        .child(e.ch.clone())
-                                        .on_click(cx.listener(move |this, _, _, cx| this.pick(&ch, cx)))
-                                }))
-                                .into_any_element(),
-                        })
-                        .collect()
-                }))
-                .track_scroll(&self.scroll)
-                .flex_1()
-                .min_h_0(),
+                uniform_list("emoji-rows", self.rows.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| range.map(|i| this.row(i, cx)).collect()))
+                    .track_scroll(&self.scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .px(u(6.0))
+                    .pb(u(8.0)),
             )
     }
 }

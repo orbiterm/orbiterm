@@ -3,7 +3,8 @@
 use super::notes::{self, Keys, Line};
 use super::rich;
 use crate::chrome::{pk, pk_body, pk_button, pk_foot, pk_title};
-use crate::common::{ago, iso_ms};
+use crate::common::{app_version, bold, iso_ms, since};
+use crate::inbox::items::full_time;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
@@ -22,11 +23,19 @@ pub struct WhatsNewDialog {
     focus: FocusHandle,
 }
 
+struct Asking;
+impl Global for Asking {}
+
 /// Opens the notes of a version (the one you're on when `version` is None) as a sheet, once they came. `opened` runs when the
 /// window is up (the notes of the version that came by itself stop counting as unread). Says so when there are none.
 pub fn open_whats_new(version: Option<String>, window: &mut Window, cx: &mut App, opened: impl FnOnce(&mut App) + 'static) {
+    // One window, however often it is asked for while the notes are on their way.
+    if cx.has_global::<Asking>() {
+        return;
+    }
+    cx.set_global(Asking);
     let build = Online::global(cx).map_or(0, |o| i64::from(o.read(cx).cloud.build()));
-    let asked = version.clone().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    let asked = version.clone().unwrap_or_else(|| app_version(cx));
     let ask = online::ask(cx, move |c| {
         let mut list = feed::releases(c, 8)?;
         let build = if version.is_some() { 0 } else { build };
@@ -48,6 +57,7 @@ pub fn open_whats_new(version: Option<String>, window: &mut Window, cx: &mut App
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
         let answer = ask.await;
+        cx.update(|cx| cx.remove_global::<Asking>());
         let _ = handle.update(cx, |_, window, cx| match answer {
             Ok((Some(release), voted)) => {
                 let view = cx.new(|cx| WhatsNewDialog::new(release, &voted, cx));
@@ -98,18 +108,13 @@ fn note_line(id: (&'static str, usize), l: &Line) -> Div {
         .text_color(c("hi"))
         .line_height(relative(1.45))
         .child(div().absolute().left(px(2.0)).text_color(c("green")).font_weight(FontWeight::BOLD).child("›"))
-        .child(rich::text(id, &l.text))
-        .when(l.voted, |d| {
-            d.child(div().mt(px(2.0)).flex().child(
-                div().px(px(6.0)).bg(c("accent")).text_color(c("ink")).text_size(em(0.75)).font_weight(FontWeight::BOLD).child(t("cloud.whatsnew.voted")),
-            ))
-        })
+        .child(rich::tagged(id, &l.text, l.voted.then(|| t("cloud.whatsnew.voted"))))
 }
 
 impl Render for WhatsNewDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let r = &self.release;
-        let when = iso_ms(&r.published_at).map(ui::fmt::date).unwrap_or_default();
+        let at = iso_ms(&r.published_at);
         let fallback = [Line { text: t("cloud.update.fixes"), voted: false }];
         let top: &[Line] = if self.top.is_empty() { &fallback } else { &self.top };
         let count = self.top.len() + self.more.len();
@@ -152,7 +157,7 @@ impl Render for WhatsNewDialog {
             )
             .child(
                 pk_foot()
-                    .child(div().id("wn-when").flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("dim")).tooltip(ui::tip(when)).child(tp("cloud.whatsnew.cameOut", &[("when", &ago(&r.published_at))])))
+                    .child(div().id("wn-when").flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("dim")).tooltip(ui::tip(at.map(full_time).unwrap_or_default())).child(tp("cloud.whatsnew.cameOut", &[("when", &at.map(since).unwrap_or_default())])))
                     .child(pk_button("wn-ok", t("common.ok"), true).on_click(|_, window, cx| layer::close_sheet(window, cx))),
             )
     }
@@ -207,7 +212,7 @@ impl Render for TipsDialog {
                             .text_color(c("hi"))
                             .line_height(relative(1.45))
                             .child(div().absolute().left(px(2.0)).text_color(c("green")).font_weight(FontWeight::BOLD).child("›"))
-                            .child(div().child(div().font_weight(FontWeight::BOLD).child(title.clone())).child(format!(" · {text}")))
+                            .child(StyledText::new(format!("{title} · {text}")).with_highlights([(0..title.len(), bold(c("hi")))]))
                     }))),
             )
             .child(pk_foot().child(div().flex_1().text_color(c("dim")).child(t("cloud.tips.foot"))).child(pk_button("tips-ok", t("common.ok"), true).on_click(|_, window, cx| layer::close_sheet(window, cx))))

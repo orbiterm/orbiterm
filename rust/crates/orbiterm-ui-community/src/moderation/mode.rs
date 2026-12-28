@@ -13,8 +13,8 @@ pub struct Mode {
     /// The last time it was turned off was the idle limit's doing: the switch says so.
     pub timed_out: bool,
     last_touch: f64,
-    /// A request is on its way: the mode is not idle meanwhile.
-    pub sending: bool,
+    /// A request is on its way (any person's): one at a time, and the mode is not idle meanwhile.
+    pub(super) sending: bool,
     idle: Option<Task<()>>,
 }
 
@@ -65,7 +65,13 @@ impl Mode {
         }));
     }
 
-    fn check(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn set_sending(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.sending = on;
+        cx.notify();
+    }
+
+    /// Looks at the idle clock: when its timer ends, and when the app comes to the front (a timer stands still in sleep).
+    pub(super) fn check(&mut self, cx: &mut Context<Self>) {
         if !self.on {
             return;
         }

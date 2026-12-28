@@ -9,6 +9,8 @@ type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub enum Item {
     Action { label: SharedString, danger: bool, act: Act },
+    /// One of several, with what there is to know of it under its name.
+    Choice { label: SharedString, detail: SharedString, on: bool, act: Act },
     /// Shown, but not to be chosen now.
     Off(SharedString),
     Separator,
@@ -21,6 +23,10 @@ impl Item {
 
     pub fn danger(label: impl Into<SharedString>, act: impl Fn(&mut Window, &mut App) + 'static) -> Item {
         Item::Action { label: label.into(), danger: true, act: Rc::new(act) }
+    }
+
+    pub fn choice(label: impl Into<SharedString>, detail: impl Into<SharedString>, on: bool, act: impl Fn(&mut Window, &mut App) + 'static) -> Item {
+        Item::Choice { label: label.into(), detail: detail.into(), on, act: Rc::new(act) }
     }
 }
 
@@ -42,7 +48,7 @@ impl Menu {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let actions: Vec<usize> = (0..self.items.len()).filter(|i| matches!(self.items[*i], Item::Action { .. })).collect();
+        let actions: Vec<usize> = (0..self.items.len()).filter(|i| matches!(self.items[*i], Item::Action { .. } | Item::Choice { .. })).collect();
         if actions.is_empty() {
             return;
         }
@@ -56,8 +62,25 @@ impl Menu {
         cx.notify();
     }
 
+    fn row(&self, i: usize, color: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id(i)
+            .px(em(0.8))
+            .py(em(0.35))
+            .rounded(em(0.3))
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .text_color(color)
+            .when(self.picked == Some(i), |d| d.bg(ca("accent", 0.22)).text_color(c("hi")))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                this.picked = over.then_some(i);
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.run(i, window, cx)))
+    }
+
     fn run(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Item::Action { act, .. }) = self.items.get(i) else { return };
+        let Some(Item::Action { act, .. } | Item::Choice { act, .. }) = self.items.get(i) else { return };
         let act = act.clone();
         cx.emit(DismissEvent);
         window.defer(cx, move |window, cx| act(window, cx));
@@ -72,26 +95,24 @@ impl Focusable for Menu {
 
 impl Render for Menu {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.items.iter().enumerate().map(|(i, item)| match item {
+        let rows: Vec<AnyElement> = self.items.iter().enumerate().map(|(i, item)| match item {
             Item::Off(label) => div().px(em(0.8)).py(em(0.35)).whitespace_nowrap().text_color(c("dim")).child(label.clone()).into_any_element(),
             Item::Separator => div().h(px(1.0)).my(em(0.35)).bg(ca("accent", 0.18)).into_any_element(),
-            Item::Action { label, danger, .. } => div()
-                .id(i)
-                .px(em(0.8))
-                .py(em(0.35))
-                .rounded(em(0.3))
-                .cursor_pointer()
-                .whitespace_nowrap()
-                .text_color(if *danger { c("red") } else { c("txt") })
-                .when(self.picked == Some(i), |d| d.bg(ca("accent", 0.22)).text_color(c("hi")))
-                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                    this.picked = over.then_some(i);
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |this, _, window, cx| this.run(i, window, cx)))
-                .child(label.clone())
+            Item::Action { label, danger, .. } => self.row(i, if *danger { c("red") } else { c("txt") }, cx).child(label.clone()).into_any_element(),
+            Item::Choice { label, detail, on, .. } => self
+                .row(i, c("txt"), cx)
+                .flex()
+                .gap(em(0.6))
+                .child(div().w(em(0.8)).flex_none().text_color(c("accent")).child(if *on { "✓" } else { "" }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(label.clone())
+                        .when(!detail.is_empty(), |d| d.child(div().text_size(em(0.85)).text_color(c("dim")).child(detail.clone()))),
+                )
                 .into_any_element(),
-        });
+        }).collect();
         let list = div()
             .track_focus(&self.focus)
             .key_context("Menu")

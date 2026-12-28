@@ -1,0 +1,137 @@
+#!/bin/bash
+# Builds "Orbiterm.app" from the Rust build, as ../mac/build-app.sh does for the Swift one. It builds and bundles and nothing
+# else: it never opens the app, installs it, signs with a key it was not given, nor sends anything anywhere.
+#
+#   packaging/mac.sh                     the trial: "Orbiterm Rust", bundle id com.atalay.orbiterm-rust, beside the installed app
+#   RELEASE=1 packaging/mac.sh           the real one: "Orbiterm", the installed app's bundle id; built with ORBITERM_RELEASE=1,
+#                                        which turns the trial limits off (crates/orbiterm/src/lib.rs TRIAL)
+#   OUT=dir                              where the app goes (default: target/bundle)
+#   SKIP_SIGN=1                          leave signing out (also when the certificate is not in the keychain, with a warning)
+#   DEVELOPER_ID=1                       sign with Apple's Developer ID instead, as notarization needs (as build-app.sh)
+#   BUILD=44                             CFBundleVersion, which the updater compares (default: 1)
+#   ARCHS=arm64 | "arm64 x86_64"         default: both when the Intel target is installed (rustup target add x86_64-apple-darwin),
+#                                        else arm64 alone
+#   RTK=path                             the rtk program to carry (default: ../mac/vendor/rtk/rtk when scripts/fetch-rtk.sh ran)
+# The build needs the same environment as any cargo build here: ZIG (zig 0.16) for Ghostty's VT.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ROOT=$PWD
+MAC="$ROOT/../mac"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+
+VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+BUILD="${BUILD:-1}"
+if [ "${RELEASE:-}" = 1 ]; then
+  NAME="Orbiterm"
+  BUNDLE_ID="com.atalaykarahan.atalay-terminal"
+  export ORBITERM_RELEASE=1
+  ICON_VARIANT=""
+  SHORT="$VERSION"
+else
+  NAME="Orbiterm Rust"
+  BUNDLE_ID="com.atalay.orbiterm-rust"
+  unset ORBITERM_RELEASE || true
+  ICON_VARIANT="staging"
+  SHORT="$VERSION-rust"
+fi
+OUT="${OUT:-$TARGET_DIR/bundle}"
+APP="$OUT/$NAME.app"
+
+# Which processors: Intel only when its target is there already (nothing is downloaded).
+if [ -z "${ARCHS:-}" ]; then
+  ARCHS=arm64
+  rustup target list --installed 2>/dev/null | grep -qx x86_64-apple-darwin && ARCHS="arm64 x86_64"
+fi
+BINS=()
+for ARCH in $ARCHS; do
+  case "$ARCH" in
+    arm64) T=aarch64-apple-darwin ;;
+    x86_64) T=x86_64-apple-darwin ;;
+    *) echo "mac.sh: unknown architecture $ARCH" >&2; exit 1 ;;
+  esac
+  echo "mac.sh: building $T"
+  cargo build --release --locked --offline -p orbiterm --target "$T"
+  BINS+=("$TARGET_DIR/$T/release/orbiterm")
+done
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+if [ "${#BINS[@]}" -gt 1 ]; then
+  lipo -create "${BINS[@]}" -output "$APP/Contents/MacOS/orbiterm"
+else
+  cp "${BINS[0]}" "$APP/Contents/MacOS/orbiterm"
+fi
+# Cargo's strip = "symbols" already took the local symbols out (Cargo.toml [profile.release]).
+
+# Info.plist: the Swift app's, with this build's names. AtalayAPIURL and AtalayUpdateKey stay: the updater reads them.
+P="$APP/Contents/Info.plist"
+cp "$MAC/Resources/Info.plist" "$P"
+plutil -replace CFBundleExecutable -string orbiterm "$P"
+plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$P"
+plutil -replace CFBundleName -string "$NAME" "$P"
+plutil -replace CFBundleDisplayName -string "$NAME" "$P"
+plutil -replace CFBundleShortVersionString -string "$SHORT" "$P"
+plutil -replace CFBundleVersion -string "$BUILD" "$P"
+
+# The icon: the Swift app's drawing (tools/make-icon.swift), rendered here so ../mac/build stays as it is. The trial's has the
+# sash the staging build has.
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+swift "$MAC/tools/make-icon.swift" "$MAC/tools/icon-logo.png" "$WORK/icon_1024.png" $ICON_VARIANT
+mkdir "$WORK/AppIcon.iconset"
+for S in 16 32 128 256 512; do
+  sips -z $S $S "$WORK/icon_1024.png" --out "$WORK/AppIcon.iconset/icon_${S}x${S}.png" >/dev/null
+  sips -z $((S * 2)) $((S * 2)) "$WORK/icon_1024.png" --out "$WORK/AppIcon.iconset/icon_${S}x${S}@2x.png" >/dev/null
+done
+iconutil -c icns "$WORK/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
+
+# Contents/Resources: exactly what the program looks up.
+#   web/      orbiterm-web's resource_dir(): Resources/web, found by map.html. Without Viktoria's files, which the app downloads
+#             (as build-app.sh leaves them out), and the attack video.
+#   rtk       crates/orbiterm/src/joins.rs resource("rtk"): the token saver (a file), with its license beside it.
+#   caveman/  resource("caveman"): rules.md and remind.json.
+# The sounds, fonts, pictures and translations are inside the program (include_bytes!).
+R="$APP/Contents/Resources"
+rsync -a --exclude '/mascot/vrm' --exclude '/mascot/live2d' --exclude '/attack3d/show.webm' --exclude '/attack3d/video.js' --exclude '.DS_Store' \
+  "$MAC/Resources/web/" "$R/web/"
+cp -R "$MAC/Resources/caveman" "$R/caveman"
+RTK="${RTK:-$MAC/vendor/rtk/rtk}"
+if [ -x "$RTK" ]; then
+  cp "$RTK" "$R/rtk"
+  [ -f "$(dirname "$RTK")/LICENSE" ] && cp "$(dirname "$RTK")/LICENSE" "$R/rtk-LICENSE"
+else
+  echo "mac.sh: no rtk at $RTK (../mac/scripts/fetch-rtk.sh fetches it): the bundle goes without it, and the token saver is off" >&2
+fi
+
+# The notices (packaging/licenses.py), made again when a manifest is newer.
+if [ ! -f packaging/LICENSES.md ] || [ Cargo.lock -nt packaging/LICENSES.md ]; then
+  python3 -I packaging/licenses.py
+fi
+cp packaging/LICENSES.md "$R/LICENSES.md"
+
+# Signed with the app's own certificate when the keychain has it, as build-app.sh does, so macOS keeps the permissions given
+# to the app across builds. Nothing here asks for a key: without the certificate it says so and leaves the bundle unsigned.
+if [ "${SKIP_SIGN:-}" = 1 ]; then
+  echo "mac.sh: SKIP_SIGN=1, not signed"
+elif [ "${DEVELOPER_ID:-}" = 1 ]; then
+  DEVID=${ATALAY_DEVELOPER_ID:-"Developer ID Application: ATALAY KARAHAN (8MPHM92P3S)"}
+  security find-identity -v -p codesigning | grep -qF "\"$DEVID\"" || { echo "mac.sh: no \"$DEVID\" in the keychain" >&2; exit 1; }
+  [ -f "$R/rtk" ] && codesign --force --options runtime --timestamp --identifier "$BUNDLE_ID.rtk" --sign "$DEVID" "$R/rtk"
+  codesign --force --options runtime --timestamp --entitlements "$MAC/Orbiterm.entitlements" --sign "$DEVID" "$APP"
+  codesign --verify --deep --strict "$APP"
+else
+  SIGN_ID=${ATALAY_SIGN_ID:-"Atalay's Terminal"}
+  KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
+  if security find-identity -p codesigning 2>/dev/null | grep -qF "\"$SIGN_ID\"" \
+     || { security find-certificate -c "$SIGN_ID" "$KEYCHAIN" >/dev/null 2>&1 && security find-key -l "$SIGN_ID" "$KEYCHAIN" >/dev/null 2>&1; }; then
+    codesign --force --deep --options runtime --entitlements "$MAC/Orbiterm.entitlements" --sign "$SIGN_ID" "$APP" >/dev/null
+    echo "mac.sh: signed as \"$SIGN_ID\""
+  else
+    echo "mac.sh: no \"$SIGN_ID\" certificate in the keychain (../mac/scripts/signing-identity.sh puts it there): not signed" >&2
+  fi
+fi
+
+echo "mac.sh: built $APP"
+echo "  version $SHORT ($BUILD), id $BUNDLE_ID, architectures: $ARCHS"
+du -sh "$APP" | awk '{ print "  bundle " $1 }'
+ls -l "$APP/Contents/MacOS/orbiterm" | awk '{ printf "  program %.1f MB\n", $5 / 1048576 }'

@@ -127,6 +127,7 @@ enum Msg {
     Local(Vec<u8>),
     Show(bool),
     Cursor(Option<Value>),
+    Ai(Option<Value>),
     NetBack,
     Close,
 }
@@ -197,6 +198,11 @@ impl Provider {
         let _ = self.tx.send(Msg::Cursor(c));
     }
 
+    /// My AI while it works in the note: `{ by, s: "working" | "waiting" }` or None.
+    pub fn set_ai(&self, a: Option<Value>) {
+        let _ = self.tx.send(Msg::Ai(a));
+    }
+
     /// The network is back (or the computer woke up): try now, whatever the wait was.
     pub fn net_back(&self) {
         let _ = self.tx.send(Msg::NetBack);
@@ -239,7 +245,7 @@ struct Line {
     ticket_fails: u32,
     big: bool,
     status: String,
-    /// What the others see of this side (`{ c }`), its clock, whether it is news, and when it was last told.
+    /// What the others see of this side (`{ c, a? }`), its clock, whether it is news, and when it was last told.
     state: Option<Value>,
     clock: u32,
     state_new: bool,
@@ -293,11 +299,24 @@ impl Line {
         let next = match m {
             Msg::Show(false) => None,
             Msg::Show(true) => Some(self.state.take().unwrap_or_else(|| json!({ "c": null }))),
-            Msg::Cursor(c) => Some(json!({ "c": c })),
+            Msg::Cursor(c) => Some(self.with("c", c)),
+            Msg::Ai(a) => Some(self.with("a", a)),
             _ => return,
         };
         self.state = next;
         self.state_new = true;
+    }
+
+    /// `state` with one field told anew.
+    fn with(&mut self, key: &str, v: Option<Value>) -> Value {
+        let mut state = self.state.take().unwrap_or_else(|| json!({ "c": null }));
+        match v {
+            None if key != "c" => {
+                state.as_object_mut().map(|s| s.remove(key));
+            }
+            v => state[key] = v.into(),
+        }
+        state
     }
 
     /// Without a line: waits until `until` (None: until something is changed or told), for the next try. False when it is over.

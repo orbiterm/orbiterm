@@ -1,33 +1,47 @@
 //! The feedback window: the words, the photos and videos under them, the count, sending with each file's progress. Ports
 //! cloud.js `openFeedback`, the Swift FeedbackFiles and the Windows feedbackfiles.js.
 
-use super::files::{self, Have, Note, Taken};
+use super::files::{self, Have, Note, Source, Taken};
 use super::parts::{self, rem};
 use crate::chrome;
+use crate::common::arrive;
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{InputEvent, Textarea, TextareaState};
+use gpui_base::input::{Enter, InputEvent, Textarea, TextareaState};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::feedback::{self, Kind, Sent};
 use orbiterm_ui::online::Online;
 use orbiterm_ui::{self as ui, c, ca, em, layer};
-use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
-/// What was typed and attached, kept while the window is closed and opened again (cloud.js `feedbackDraft`).
-#[derive(Default)]
-struct Draft {
-    text: String,
-    files: Vec<Taken>,
-    next_id: u64,
+/// The one feedback window: what is typed, attached and going up stays while it is closed (cloud.js `feedbackDraft`).
+struct Kept {
+    view: Entity<FeedbackWindow>,
+    window: AnyWindowHandle,
+    shown: WeakEntity<Shown>,
 }
-impl Global for Draft {}
+impl Global for Kept {}
 
-/// How far one file's upload is.
-#[derive(Clone, Copy, Default)]
+/// The window while it is open: it goes with its sheet.
+struct Shown(Entity<FeedbackWindow>);
+
+impl Focusable for Shown {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.0.focus_handle(cx)
+    }
+}
+
+impl Render for Shown {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.0.clone()
+    }
+}
+
+/// How far the files are: the one that goes up now, and what has gone of each.
 struct Up {
-    sent: u64,
-    total: u64,
+    now: usize,
+    sent: Vec<u64>,
 }
 
 pub struct FeedbackWindow {
@@ -40,8 +54,8 @@ pub struct FeedbackWindow {
     /// The picker, or files being looked at: one at a time, so the count can't be gone around.
     picking: bool,
     sending: bool,
-    /// While files go up: each one's progress, by its place.
-    up: Option<HashMap<usize, Up>>,
+    /// While files go up.
+    up: Option<Up>,
     /// What the API or a file said at send time.
     error: Option<String>,
     /// Files dragged over the window that could go: how many, how many more fit, whether one may be a video.
@@ -50,9 +64,7 @@ pub struct FeedbackWindow {
 }
 
 impl FeedbackWindow {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let draft = cx.default_global::<Draft>();
-        let (text, files, next_id) = (draft.text.clone(), draft.files.clone(), draft.next_id);
+    fn new(text: String, files: Vec<Taken>, next_id: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let body = cx.new(|cx| TextareaState::new(window, cx).rows(6));
         body.update(cx, |b, cx| b.set_value(SharedString::from(text), window, cx));
         let subs = vec![cx.subscribe_in(&body, window, |this, input, event: &InputEvent, window, cx| match event {
@@ -63,22 +75,13 @@ impl FeedbackWindow {
                     input.update(cx, |b, cx| b.set_value(SharedString::from(cut), window, cx));
                     return;
                 }
-                this.keep(cx);
+                this.error = None;
                 cx.notify();
-            }
-            // Cmd+Enter (Ctrl+Enter on Windows) sends; the line it also made is taken off again.
-            InputEvent::PressEnter { secondary: true, .. } => {
-                let v = input.read(cx).value();
-                if v.ends_with('\n') {
-                    let cut = v.trim_end_matches('\n').to_owned();
-                    input.update(cx, |b, cx| b.set_value(SharedString::from(cut), window, cx));
-                }
-                this.submit(window, cx);
             }
             // A paste with no text on the clipboard: a picture, or files copied in the file manager.
             InputEvent::PasteWithoutText => {
-                let paths = files::from_clipboard(cx);
-                this.add(paths, window, cx);
+                let from = files::from_clipboard(cx);
+                this.add(from, cx);
             }
             _ => {}
         })];
@@ -87,7 +90,7 @@ impl FeedbackWindow {
             files,
             notes: Vec::new(),
             same: None,
-            next_id: next_id.max(1),
+            next_id,
             picking: false,
             sending: false,
             up: None,
@@ -103,15 +106,6 @@ impl FeedbackWindow {
 
     fn text(&self, cx: &App) -> String {
         self.body.read(cx).value().to_string()
-    }
-
-    /// What is typed and attached, for the next time the window opens.
-    fn keep(&self, cx: &mut Context<Self>) {
-        let text = self.text(cx);
-        let d = cx.default_global::<Draft>();
-        d.text = text;
-        d.files = self.files.clone();
-        d.next_id = self.next_id;
     }
 
     pub(super) fn files(&self) -> &[Taken] {
@@ -135,25 +129,24 @@ impl FeedbackWindow {
         if self.same == Some(id) {
             self.same = None;
         }
-        self.keep(cx);
         cx.notify();
         Some(at)
     }
 
     // ---- adding ----
 
-    fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick(&mut self, cx: &mut Context<Self>) {
         if self.busy() || self.files.len() >= feedback::MAX_FILES {
             return;
         }
         self.picking = true;
         cx.notify();
         let answer = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(t("attach.pick.add").into()) });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let paths = answer.await.ok().and_then(Result::ok).flatten().unwrap_or_default();
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update(cx, |this, cx| {
                 this.picking = false;
-                this.add(paths.into_iter().map(|p| (p, false)).collect(), window, cx);
+                this.add(paths.into_iter().map(Source::File).collect(), cx);
                 cx.notify();
             });
         })
@@ -161,32 +154,23 @@ impl FeedbackWindow {
     }
 
     /// Looks at files from a pick, a paste or a drop, in the background, then puts them in.
-    fn add(&mut self, paths: Vec<(PathBuf, bool)>, window: &mut Window, cx: &mut Context<Self>) {
-        if paths.is_empty() {
-            return;
-        }
-        if self.sending {
-            for (p, temp) in paths {
-                if temp {
-                    files::remove_temp(&p);
-                }
-            }
+    fn add(&mut self, from: Vec<Source>, cx: &mut Context<Self>) {
+        if from.is_empty() || self.busy() {
             return;
         }
         self.picking = true;
         self.drag = None;
         cx.notify();
         let (have, id) = (Have::of(&self.files), self.next_id);
-        let task = cx.background_spawn(async move { files::take(paths, have, id) });
-        cx.spawn_in(window, async move |this, cx| {
+        let task = cx.background_spawn(async move { files::take(from, have, id) });
+        cx.spawn(async move |this, cx| {
             let out = task.await;
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update(cx, |this, cx| {
                 this.picking = false;
-                this.next_id = out.files.iter().map(|f| f.id + 1).max().unwrap_or(this.next_id).max(this.next_id);
+                this.next_id += out.files.len() as u64;
                 this.files.extend(out.files);
                 this.same = out.notes.iter().find_map(|n| n.same);
                 this.notes = out.notes;
-                this.keep(cx);
                 cx.notify();
             });
         })
@@ -221,76 +205,73 @@ impl FeedbackWindow {
         self.sending = true;
         self.error = None;
         let list: Vec<(PathBuf, String)> = self.files.iter().map(|f| (f.path.clone(), f.name.clone())).collect();
-        self.up = (!list.is_empty()).then(HashMap::new);
+        self.up = (!list.is_empty()).then(|| Up { now: 0, sent: vec![0; list.len()] });
         cx.notify();
         let client = Online::global(cx).map(|o| o.read(cx).cloud.client().clone());
-        let (tx, rx) = async_channel::unbounded::<(usize, u64, u64)>();
+        let (tx, rx) = async_channel::unbounded::<(usize, u64)>();
         let task = cx.background_spawn(async move {
             match client {
-                Some(client) => feedback::send(&client, &text, &list, &mut |i, sent, total| {
-                    let _ = tx.try_send((i, sent, total));
+                Some(client) => feedback::send(&client, &text, &list, &mut |i, sent, _| {
+                    let _ = tx.try_send((i, sent));
                 }),
                 None => Sent::Api(orbiterm_cloud::ApiError::offline()),
             }
         });
         cx.spawn_in(window, async move |this, cx| {
-            // The channel closes when the send ends.
-            while let Ok((i, sent, total)) = rx.recv().await {
+            // The channel closes when the send ends. A file is read in many small pieces: what came is drawn ten times a second.
+            while let Ok(first) = rx.recv().await {
+                let news: Vec<_> = std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())).collect();
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(up) = this.up.as_mut() {
-                        up.insert(i, Up { sent, total });
-                        cx.notify();
+                    let Some(up) = this.up.as_mut() else { return };
+                    for (i, sent) in news {
+                        up.now = i;
+                        up.sent[i] = sent;
                     }
+                    cx.notify();
                 });
+                cx.background_executor().timer(Duration::from_millis(100)).await;
             }
             let result = task.await;
-            let ok = matches!(result, Sent::Ok { .. });
-            let failed = matches!(result, Sent::Ok { failed } if failed > 0);
-            let message = match &result {
-                Sent::Ok { .. } => None,
-                Sent::File { name, error } => Some(files::file_error(error, name)),
-                Sent::Api(e) => Some(parts::error_text(&e.code, e.until.as_deref())),
-            };
-            let banned = matches!(&result, Sent::Api(e) if e.code == "feedback_banned");
-            let _ = cx.update(|window, cx| {
-                if ok {
-                    // Said whether or not the window is still open.
-                    let d = cx.default_global::<Draft>();
-                    for f in d.files.drain(..) {
-                        if f.temp {
-                            files::remove_temp(&f.path);
-                        }
-                    }
-                    d.text.clear();
-                    layer::toast(t(if failed { "cloud.feedback.sentSome" } else { "cloud.feedback.sent" }), cx);
-                    if this.update(cx, |this, _| (this.sending = false, this.up = None)).is_ok() {
-                        layer::close_sheet(window, cx);
-                    }
-                } else {
-                    if banned {
-                        super::restrictions::refresh(cx);
-                    }
-                    let _ = this.update(cx, |this, cx| {
-                        this.sending = false;
-                        this.up = None;
-                        this.error = message;
-                        cx.notify();
-                    });
-                }
-            });
+            let _ = this.update_in(cx, |this, window, cx| this.sent(result, window, cx));
         })
         .detach();
     }
 
-    /// For a program that draws the window without a person at it: types, adds files, drags, looks at one, sends.
+    fn sent(&mut self, result: Sent, window: &mut Window, cx: &mut Context<Self>) {
+        self.sending = false;
+        self.up = None;
+        cx.notify();
+        let failed = match result {
+            Sent::Ok { failed } => failed > 0,
+            Sent::File { name, error } => return self.error = Some(files::file_error(&error, &name)),
+            Sent::Api(e) => {
+                if e.code == "feedback_banned" {
+                    super::restrictions::refresh(cx);
+                }
+                return self.error = Some(files::api_error(&e));
+            }
+        };
+        for f in self.files.drain(..).filter(|f| f.temp) {
+            files::remove_temp(&f.path);
+        }
+        self.notes.clear();
+        self.same = None;
+        self.body.update(cx, |b, cx| b.set_value(SharedString::default(), window, cx));
+        layer::toast(t(if failed { "cloud.feedback.sentSome" } else { "cloud.feedback.sent" }), cx);
+        if cx.try_global::<Kept>().is_some_and(|k| k.shown.upgrade().is_some()) {
+            cx.defer_in(window, |_, window, cx| layer::close_sheet(window, cx));
+        }
+    }
+
+    /// For a program that draws the window without a person at it: types, adds files, drags.
     #[doc(hidden)]
     pub fn shot_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.body.update(cx, |b, cx| b.set_value(SharedString::from(text.to_owned()), window, cx));
     }
 
     #[doc(hidden)]
-    pub fn shot_add(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        self.add(paths.into_iter().map(|p| (p, false)).collect(), window, cx);
+    pub fn shot_add(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.add(paths.into_iter().map(Source::File).collect(), cx);
     }
 
     #[doc(hidden)]
@@ -298,15 +279,6 @@ impl FeedbackWindow {
         self.dragging(paths, over, cx);
     }
 
-    #[doc(hidden)]
-    pub fn shot_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.submit(window, cx);
-    }
-
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.keep(cx);
-        layer::close_sheet(window, cx);
-    }
 }
 
 impl Focusable for FeedbackWindow {
@@ -392,18 +364,20 @@ impl Render for FeedbackWindow {
         // ---- the tiles ----
         let tiles = self.files.iter().enumerate().map(|(i, f)| {
             let id = f.id;
-            let meta = size_text_of(f);
-            let st = self.up.as_ref().map(|up| up.get(&i).copied());
-            let mark: Option<AnyElement> = match st {
-                Some(None) => Some(
-                    div().absolute().inset_0().flex().items_center().justify_center().bg(c("deep").opacity(0.62)).text_color(c("txt3")).font_weight(FontWeight::SEMIBOLD).text_size(rem(0.625)).child(t("cloud.feedback.wait")).into_any_element(),
-                ),
-                Some(Some(u)) if u.total > 0 && u.sent >= u.total => Some(
-                    div().absolute().right(rem(0.3125)).top(rem(0.3125)).size(rem(1.125)).rounded_full().bg(c("green")).flex().items_center().justify_center().child(ui::icon(parts::CHECK, 0.7, c("ink"))).into_any_element(),
-                ),
-                Some(Some(u)) => Some(ring((u.sent * 100 / u.total.max(1)) as u32).into_any_element()),
-                None => None,
-            };
+            let meta = f.meta();
+            let chip = |bg: Hsla, icon: &'static str, tint: Hsla| div().absolute().right(rem(0.3125)).top(rem(0.3125)).size(rem(1.125)).rounded_full().bg(bg).flex().items_center().justify_center().child(ui::icon(icon, 0.7, tint));
+            let mark = self.up.as_ref().map(|up| {
+                let sent = up.sent[i];
+                if i > up.now || (sent == 0 && up.now == i) {
+                    div().absolute().inset_0().flex().items_center().justify_center().bg(c("deep").opacity(0.62)).text_color(c("txt3")).font_weight(FontWeight::SEMIBOLD).text_size(rem(0.625)).child(t("cloud.feedback.wait")).into_any_element()
+                } else if i == up.now {
+                    ring((sent * 100 / f.size.max(1)).min(99) as u32).into_any_element()
+                } else if sent >= f.size {
+                    chip(c("green"), parts::CHECK, c("ink")).into_any_element()
+                } else {
+                    chip(c("red"), parts::WARN, white()).into_any_element()
+                }
+            });
             let ring_on = self.same == Some(id);
             let picture = div()
                 .id(("fbk-pic", id as usize))
@@ -419,7 +393,12 @@ impl Render for FeedbackWindow {
                 .when(ring_on, |d| d.border_2().border_color(c("amber")))
                 .when(!ring_on, |d| d.border_1().border_color(c("txt").opacity(0.1)))
                 .child(match &f.thumb {
-                    Some(t) => img(t.clone()).size_full().object_fit(ObjectFit::Cover).into_any_element(),
+                    // Its top shows, as a page's `object-position: 50% 0`.
+                    Some(t) => {
+                        let size = t.size(0);
+                        let high = 6.5 * size.height.0 as f32 / size.width.0.max(1) as f32;
+                        img(t.clone()).w_full().h(rem(high.max(4.875))).object_fit(ObjectFit::Cover).into_any_element()
+                    }
                     None => div().size_full().flex().items_center().justify_center().text_color(c("txt3")).font_weight(FontWeight::BOLD).text_size(rem(0.625)).child(files::doc_label(f)).into_any_element(),
                 })
                 .when(f.kind == Kind::Video, |d| {
@@ -428,6 +407,7 @@ impl Render for FeedbackWindow {
                             div().size(rem(1.75)).rounded_full().bg(c("bg").opacity(0.62)).border_1().border_color(white().opacity(0.22)).flex().items_center().justify_center().child(ui::icon(parts::PLAY, 0.8, white())),
                         ),
                     )
+                    .children(f.length().map(|l| div().absolute().right(rem(0.3125)).bottom(rem(0.3125)).px(rem(0.3125)).py(rem(0.125)).rounded(rem(0.25)).bg(black().opacity(0.7)).text_color(white()).font_weight(FontWeight::SEMIBOLD).text_size(rem(0.65625)).line_height(relative(1.0)).child(l)))
                 })
                 .children(mark)
                 .on_click({
@@ -462,14 +442,15 @@ impl Render for FeedbackWindow {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.remove(id, cx);
                 }));
-            div()
-                .relative()
+            let tile = div()
                 .flex_none()
                 .w(rem(6.5))
                 .child(picture)
                 .child(remove)
                 .child(
                     div()
+                        .id(("fbk-cap", id as usize))
+                        .tooltip(ui::tip(f.name.clone()))
                         .mt(rem(0.3125))
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -477,7 +458,8 @@ impl Render for FeedbackWindow {
                         .text_color(if ring_on { c("amber") } else { c("txt2") })
                         .child(parts::mid(&f.name, 16))
                         .child(div().text_color(if ring_on { c("amber") } else { c("dim") }).child(meta)),
-                )
+                );
+            arrive(("fbk-in", id as usize), 0, tile)
         });
 
         // ---- notes ----
@@ -559,7 +541,7 @@ impl Render for FeedbackWindow {
                 .text_color(c("accent-soft"))
                 .cursor_pointer()
                 .hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.16)).text_color(c("hi")))
-                .on_click(cx.listener(|this, _, window, cx| this.pick(window, cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.pick(cx)))
         };
         let kbd = div().px(rem(0.25)).rounded(rem(0.1875)).bg(white().opacity(0.08)).text_color(c("txt2")).child(paste_key());
         let hint = if full {
@@ -567,7 +549,7 @@ impl Render for FeedbackWindow {
         } else if n > 0 && has_video {
             div().child(tp("cloud.feedback.morePhotos", &[("count", &(feedback::MAX_FILES - n).to_string())]))
         } else {
-            parts::with_piece("cloud.feedback.hint", "key", &[], kbd)
+            parts::with_piece("cloud.feedback.hint", "key", &[], kbd).flex_nowrap().whitespace_nowrap()
         };
         let count = if n > 0 {
             parts::with_piece("cloud.feedback.count", "n", &[], div().text_color(if full { c("accent-soft") } else { c("hi") }).font_weight(FontWeight::BOLD).child(n.to_string()))
@@ -585,7 +567,7 @@ impl Render for FeedbackWindow {
             .border_color(ca("accent", 0.16))
             .bg(ca("accent", 0.035))
             .child(add)
-            .child(ui::one_line("").flex_1().h_full().flex().items_center().text_size(rem(0.6875)).text_color(c("dim")).child(hint))
+            .child(div().flex_1().min_w_0().overflow_hidden().h_full().flex().items_center().whitespace_nowrap().text_size(rem(0.6875)).text_color(c("dim")).child(hint.min_w_0().overflow_hidden().text_ellipsis()))
             .child(div().flex_none().pr(rem(0.375)).text_size(rem(0.6875)).text_color(c("txt3")).child(count));
 
         let area = div()
@@ -610,8 +592,7 @@ impl Render for FeedbackWindow {
             .child(bar);
 
         // ---- the foot ----
-        let up_done = self.up.as_ref().map(|up| up.values().filter(|u| u.total > 0 && u.sent >= u.total).count());
-        let status: Div = if let (true, Some(done)) = (self.sending, up_done) {
+        let status: Div = if let Some(done) = self.up.as_ref().map(|up| up.now) {
             parts::with_piece("cloud.feedback.sendingN", "done", &[("n", &n.to_string())], div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(done.to_string())).text_color(c("accent-soft"))
         } else if self.sending {
             div().text_color(c("accent-soft")).child(t("cloud.feedback.sending"))
@@ -624,22 +605,15 @@ impl Render for FeedbackWindow {
         } else {
             div()
         };
-        let all: u64 = self.files.iter().map(|f| f.size).sum::<u64>().max(1);
-        let sent: u64 = match (&self.up, self.sending) {
-            (Some(up), true) => up.iter().map(|(i, u)| if u.total > 0 && u.sent >= u.total { self.files.get(*i).map_or(0, |f| f.size) } else { u.sent.min(self.files.get(*i).map_or(0, |f| f.size)) }).sum(),
-            _ => 0,
-        };
+        let all = self.files.iter().map(|f| f.size).sum::<u64>().max(1);
+        let sent = self.up.as_ref().map(|up| self.files.iter().zip(&up.sent).enumerate().map(|(i, (f, sent))| if i < up.now { f.size } else { (*sent).min(f.size) }).sum::<u64>());
         let can_send = !text.trim().is_empty() && !busy;
         let send = chrome::pk_button("fbk-send", t("cloud.feedback.send"), true).min_w(rem(4.25)).justify_center().tooltip(ui::tip(send_key()));
         let send = if can_send { send.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))) } else { chrome::pk_off(send) };
         let foot = chrome::pk_foot()
             .relative()
-            .when(self.sending && self.up.is_some() && n > 0, |d| {
-                d.child(
-                    div().absolute().left_0().right_0().top(px(-1.0)).h(px(2.0)).bg(ca("accent", 0.18)).child(div().h_full().w(relative(sent as f32 / all as f32)).bg(c("accent"))),
-                )
-            })
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(status))
+            .children(sent.map(|sent| div().absolute().left_0().right_0().top(px(-1.0)).h(px(2.0)).bg(ca("accent", 0.18)).child(div().h_full().w(relative(sent as f32 / all as f32)).bg(c("accent")))))
+            .child(div().flex_1().min_w_0().child(status.line_height(relative(1.3)).line_clamp(2)))
             .child(send);
 
         let drop_overlay = self.drag.map(|(count, room, video)| {
@@ -669,8 +643,7 @@ impl Render for FeedbackWindow {
                 )
         });
 
-        let weak = cx.weak_entity();
-                // A share of the screen in pixels: a percentage of a box that is as wide as its content leaves the content off centre.
+        // A share of the screen in pixels: a percentage of a box that is as wide as its content leaves the content off centre.
         let widest = window.viewport_size().width * 0.92;
         chrome::pk(41.6)
             .max_w(widest)
@@ -678,41 +651,49 @@ impl Render for FeedbackWindow {
             .key_context("Feedback")
             .role(Role::Dialog)
             .aria_label(t("cloud.feedback.title"))
+            // Cmd+Enter (Ctrl+Enter on Windows) sends, before the field makes a new line of it.
+            .capture_action(cx.listener(|this, key: &Enter, window, cx| {
+                if key.secondary {
+                    cx.stop_propagation();
+                    this.submit(window, cx);
+                }
+            }))
             .on_drag_move::<ExternalPaths>(cx.listener(|this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
                 let inside = ev.bounds.contains(&ev.event.position);
                 let paths = ev.drag(cx).clone();
                 this.dragging(&paths, inside, cx);
             }))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.drag = None;
-                let list = paths.paths().iter().map(|p| (p.clone(), false)).collect();
-                this.add(list, window, cx);
+                this.add(paths.paths().iter().cloned().map(Source::File).collect(), cx);
+                cx.notify();
             }))
-            .child(parts::title_bar(parts::BUBBLE, t("cloud.feedback.title"), move |window, cx| {
-                let _ = weak.update(cx, |this, cx| this.close(window, cx));
-            }))
+            .child(parts::title_bar(parts::BUBBLE, t("cloud.feedback.title"), layer::close_sheet))
             .child(chrome::pk_body().gap(rem(0.5)).child(field).child(div().flex().flex_col().gap(rem(0.375)).children(notes)))
             .child(foot)
             .children(drop_overlay)
     }
 }
 
-fn size_text_of(f: &Taken) -> String {
-    parts::size_text(f.size)
-}
-
-/// Opens the feedback window over this window (the activity bar's speech bubble, the menu's Feedback).
+/// Opens the feedback window over this window (the activity bar's speech bubble, the menu's Feedback). Nothing with another
+/// dialog open, as today.
 pub fn open(window: &mut Window, cx: &mut App) -> Entity<FeedbackWindow> {
-    let view = cx.new(|cx| FeedbackWindow::new(window, cx));
-    layer::sheet(view.clone(), window, cx);
-    view
-}
-
-/// For a program that draws the window without a person at it: the big view of the file at `at`.
-#[doc(hidden)]
-pub fn shot_view(win: &Entity<FeedbackWindow>, at: usize, window: &mut Window, cx: &mut App) {
-    let id = win.read(cx).files.get(at).map(|f| f.id);
-    if let Some(id) = id {
-        super::quick::open(win.downgrade(), id, window, cx);
+    let here = window.window_handle();
+    let view = match cx.try_global::<Kept>().map(|k| (k.view.clone(), k.window)) {
+        Some((view, of)) if of == here => view,
+        // The app's window was closed and is another one now: the draft goes over.
+        Some((old, _)) => {
+            let (text, files, next_id) = (old.read(cx).text(cx), old.read(cx).files.clone(), old.read(cx).next_id);
+            cx.new(|cx| FeedbackWindow::new(text, files, next_id, window, cx))
+        }
+        None => cx.new(|cx| FeedbackWindow::new(String::new(), Vec::new(), 1, window, cx)),
+    };
+    if layer::has_sheet(window, cx) {
+        return view;
     }
+    view.update(cx, |v, _| (v.notes, v.same, v.error, v.drag) = (Vec::new(), None, None, None));
+    let shown = cx.new(|_| Shown(view.clone()));
+    cx.set_global(Kept { view: view.clone(), window: here, shown: shown.downgrade() });
+    layer::sheet(shown, window, cx);
+    view
 }

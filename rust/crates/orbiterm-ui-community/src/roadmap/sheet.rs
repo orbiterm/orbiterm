@@ -3,9 +3,9 @@
 
 use super::art::*;
 use super::model::*;
-use super::view::{count, day, rich, size};
+use super::view::{ago, count, day, full, rich, size};
 use super::{MAX, Roadmap, Ups};
-use crate::common::ago;
+use crate::common::{arrive, drawing, hex, read_font, upper};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::Textarea;
@@ -47,24 +47,31 @@ fn note(ic: &'static str, html: &str) -> Div {
     div().flex().items_start().gap(p(9.0)).mb(p(11.0)).child(div().mt(p(2.0)).child(icon(ic, 16.0 / orbiterm_ui::TEXT, c("txt3")))).child(div().flex_1().child(rich(html, p(13.0), c("txt2"))))
 }
 
+/// A button as wide as the sheet.
+fn big(b: Stateful<Div>) -> Stateful<Div> {
+    b.w_full().min_h(p(44.0)).text_size(p(15.0))
+}
+
 fn hint(html: &str) -> Div {
     div().mt(p(9.0)).text_center().child(rich(html, p(12.0), c("txt3")))
 }
 
 impl Roadmap {
     /// The sheet or the reward, over the page.
-    pub(crate) fn layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn layer(&mut self, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let board = self.store.read(cx).board.clone().filter(|_| !self.store.read(cx).board_gone)?;
-        let body = if self.reward != 0 {
-            let (it, _) = board.find(self.reward)?;
-            self.reward_card(it, &board, cx).into_any_element()
+        let reward = if self.reward != 0 { board.find(self.reward) } else { None };
+        let body = if let Some((it, _)) = reward {
+            let card = self.reward_card(it, &board, cx);
+            arrive(("reward-in", it.id as usize), 0, div().child(card)).into_any_element()
         } else if self.sel != 0 {
             let (it, kind) = board.find(self.sel)?;
-            self.sheet(it.clone(), kind, &board, window, cx).into_any_element()
+            // It rises once, as it opens: another task picked in it only changes what it shows.
+            arrive("sheet-rise", 0, self.sheet(it.clone(), kind, &board, cx)).into_any_element()
         } else {
             return None;
         };
-        let reward = self.reward != 0;
+        let reward = reward.is_some();
         Some(
             div()
                 .id("scrim")
@@ -77,7 +84,7 @@ impl Roadmap {
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(p(24.0))
+                .p(p(if width <= 900.0 { 12.0 } else { 24.0 }))
                 .bg(rgba(0x08090999))
                 .font_family(read_font())
                 .text_size(p(14.0))
@@ -87,7 +94,7 @@ impl Roadmap {
         )
     }
 
-    fn sheet(&mut self, it: Job, kind: Col, board: &Board, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn sheet(&mut self, it: Job, kind: Col, board: &Board, cx: &mut Context<Self>) -> Div {
         let kname = match kind {
             Col::Open => "open",
             Col::Build => "build",
@@ -98,7 +105,7 @@ impl Roadmap {
         let (inner, foot): (Div, Option<Div>) = if it.mine && kind != Col::Shipped {
             if kind == Col::Build { self.mine_sheet(&it, ups, cx) } else { self.other_sheet(&it, kind, ups, cx) }
         } else if kind == Col::Open {
-            self.open_sheet(&it, board, window, cx)
+            self.open_sheet(&it, board, cx)
         } else {
             self.other_sheet(&it, kind, ups, cx)
         };
@@ -146,7 +153,6 @@ impl Roadmap {
             .border_1()
             .border_color(orbiterm_ui::line())
             .shadow_lg()
-            
             .child(top)
             .child(
                 div()
@@ -219,19 +225,17 @@ impl Roadmap {
 
     fn start_block(&self, it: &Job) -> Div {
         match it.start.as_deref().filter(|s| !s.is_empty()) {
-            Some(s) => div().child(h4(t("build.sheet.start"))).child(div().px(p(14.0)).py(p(11.0)).rounded(p(10.0)).bg(black().opacity(0.35)).text_color(c("txt2")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).line_height(relative(1.7)).child(s.to_owned())),
+            Some(s) => div().child(h4(t("build.sheet.start"))).child(
+                // Paths keep their lines: a long one scrolls sideways.
+                div().id("paths").overflow_x_scroll().whitespace_nowrap().px(p(14.0)).py(p(11.0)).rounded(p(10.0)).bg(black().opacity(0.35)).text_color(c("txt2")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).line_height(relative(1.7)).children(s.lines().map(|l| div().flex_none().child(l.to_owned()))),
+            ),
             None => div(),
         }
     }
 
-    fn big_btn(&self, id: &'static str, label: String, primary: bool, off: bool) -> Stateful<Div> {
-        let b = bld_btn(id, label, primary, false).w_full().min_h(p(44.0)).text_size(p(15.0));
-        if off { bld_off(b) } else { b }
-    }
-
     // ----- an open task -----
 
-    fn open_sheet(&mut self, it: &Job, board: &Board, _window: &mut Window, cx: &mut Context<Self>) -> (Div, Option<Div>) {
+    fn open_sheet(&mut self, it: &Job, board: &Board, cx: &mut Context<Self>) -> (Div, Option<Div>) {
         let me = &board.me;
         let asks = it.asks;
         let busy = board.limited();
@@ -262,7 +266,6 @@ impl Roadmap {
             .child(group(rows))
             .child(self.done_block(it, false, cx))
             .child(self.start_block(it));
-        let id = it.id;
         let foot = if it.asked {
             div().child(note(INFO, &t("build.foot.waiting"))).child(
                 div()
@@ -277,22 +280,21 @@ impl Roadmap {
                     .child(bld_btn("ok", t("common.ok"), false, false).on_click(cx.listener(|this, _, window, cx| this.pick(0, window, cx)))),
             )
         } else if let (true, Some(r)) = (busy, me.request) {
-            div().child(self.big_btn("see-request", t("build.foot.seeRequest"), false, false).on_click(cx.listener(move |this, _, window, cx| this.pick(r, window, cx)))).child(hint(&t("build.foot.oneRequest")))
+            div().child(big(bld_btn("see-request", t("build.foot.seeRequest"), false, false)).on_click(cx.listener(move |this, _, window, cx| this.pick(r, window, cx)))).child(hint(&t("build.foot.oneRequest")))
         } else if let (true, Some(t_)) = (busy, me.task.as_ref()) {
             let tid = t_.id;
-            div().child(self.big_btn("go-task", t("build.foot.goTask"), false, false).on_click(cx.listener(move |this, _, window, cx| this.pick(tid, window, cx)))).child(hint(&t("build.foot.oneTask")))
+            div().child(big(bld_btn("go-task", t("build.foot.goTask"), false, false)).on_click(cx.listener(move |this, _, window, cx| this.pick(tid, window, cx)))).child(hint(&t("build.foot.oneTask")))
         } else if it.locked {
-            div().child(note(LOCK, &t("build.foot.lockedNote"))).child(self.big_btn("see-others", t("build.foot.seeOthers"), false, false).on_click(cx.listener(|this, _, window, cx| this.pick(0, window, cx))))
+            div().child(note(LOCK, &t("build.foot.lockedNote"))).child(big(bld_btn("see-others", t("build.foot.seeOthers"), false, false)).on_click(cx.listener(|this, _, window, cx| this.pick(0, window, cx))))
         } else if it.barred {
-            div().child(note(INFO, &t("build.foot.barred"))).child(self.big_btn("see-others", t("build.foot.seeOthers"), false, false).on_click(cx.listener(|this, _, window, cx| this.pick(0, window, cx))))
+            div().child(note(INFO, &t("build.foot.barred"))).child(big(bld_btn("see-others", t("build.foot.seeOthers"), false, false)).on_click(cx.listener(|this, _, window, cx| this.pick(0, window, cx))))
         } else if !me.github {
-            div().child(self.big_btn("connect", t("build.foot.connect"), true, false).child(icon(GITHUB, 16.0 / orbiterm_ui::TEXT, c("ink"))).on_click(cx.listener(|this, _, window, cx| this.connect_github(window, cx)))).child(hint(&t("build.foot.connectHint")))
+            div().child(big(bld_icon("connect", GITHUB, t("build.foot.connect"), true)).on_click(cx.listener(|this, _, window, cx| this.connect_github(window, cx)))).child(hint(&t("build.foot.connectHint")))
         } else {
-            let b = self.big_btn("ask", t("build.foot.ask"), true, self.working);
-            let b = if self.working { b } else { b.on_click(cx.listener(|this, _, _, cx| this.ask_task(cx))) };
+            let b = big(bld_btn("ask", t("build.foot.ask"), true, false));
+            let b = if self.working { bld_off(b) } else { b.on_click(cx.listener(|this, _, _, cx| this.ask_task(cx))) };
             div().child(b).child(hint(&tp("build.foot.askHint", &[("count", &days_of(it.size).to_string())])))
         };
-        let _ = id;
         (inner, Some(foot))
     }
 
@@ -301,10 +303,11 @@ impl Roadmap {
     fn mine_sheet(&mut self, it: &Job, ups: bool, cx: &mut Context<Self>) -> (Div, Option<Div>) {
         let id = it.id;
         let text = format!("TASK-{id}: {}", it.title);
+        let step = |n: usize, body: Div| div().child(div().flex_none().size(p(19.0)).rounded_full().flex().items_center().justify_center().bg(ca("accent", 0.14)).text_color(c("txt2")).text_size(p(11.0)).font_weight(FontWeight::BOLD).child(n.to_string())).gap(p(9.0)).child(body.flex_1().min_w_0());
         let how = group(vec![
-            div().child(rich(&tp("build.how.1", &[("branch", &format!("task-{id}"))]), p(13.0), c("hi"))),
-            div().child(t("build.how.2")),
-            div().child(t("build.how.3")),
+            step(1, rich(&tp("build.how.1", &[("branch", &format!("task-{id}"))]), p(13.0), c("hi"))),
+            step(2, div().child(t("build.how.2"))),
+            step(3, div().child(t("build.how.3"))),
         ]);
         let how = div().child(h4(t("build.how.title"))).child(how);
         let copy_text = text.clone();
@@ -319,13 +322,13 @@ impl Roadmap {
             .rounded(p(10.0))
             .bg(black().opacity(0.35))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("txt2")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).child(text))
-            .child(bld_btn("copy-row", t("common.copy"), false, false).child(icon(COPY, 16.0 / orbiterm_ui::TEXT, c("accent-soft"))).on_click(cx.listener(move |this, _, _, cx| this.copy(copy_text.clone(), cx))));
+            .child(bld_icon("copy-row", COPY, t("common.copy"), false).on_click(cx.listener(move |this, _, _, cx| this.copy(copy_text.clone(), cx))));
         let inner = div().child(self.updates_block(it, ups, cx)).child(self.done_block(it, true, cx)).child(self.start_block(it)).child(how).child(copyrow);
         let back = {
             let b = bld_btn("back", t(if self.sure_back { "build.sureBack" } else { "build.giveBack" }), false, true);
-            if self.working { bld_off(b) } else { b.on_click(cx.listener(|this, _, window, cx| this.give_back(window, cx))) }
+            if self.working { bld_off(b) } else { b.on_click(cx.listener(|this, ev, _, cx| this.give_back(ev, cx))) }
         };
-        let foot = div().flex().items_center().justify_between().gap(p(8.0)).child(back).child(bld_btn("code", t("build.openCode"), true, false).child(icon(GITHUB, 16.0 / orbiterm_ui::TEXT, c("ink"))).on_click(|_, _, cx| crate::common::open_url(REPO, cx)));
+        let foot = div().flex().items_center().justify_between().gap(p(8.0)).child(back).child(bld_icon("code", GITHUB, t("build.openCode"), true).on_click(|_, _, cx| crate::common::open_url(REPO, cx)));
         (inner, Some(foot))
     }
 
@@ -348,7 +351,7 @@ impl Roadmap {
             }
             let inner = div().child(self.person(it, by, sub, cx)).child(h4(t("build.sheet.details"))).child(group(rows));
             let link = it.pr_link();
-            let foot = it.has_pr().then(|| self.big_btn("see-pr", t("build.seePr"), false, false).child(icon(GITHUB, 16.0 / orbiterm_ui::TEXT, c("accent-soft"))).on_click(move |_, _, cx| crate::common::open_url(&link, cx)));
+            let foot = it.has_pr().then(|| big(bld_icon("see-pr", GITHUB, t("build.seePr"), false)).on_click(move |_, _, cx| crate::common::open_url(&link, cx)));
             return (inner, foot.map(|f| div().child(f)));
         }
         let at = if kind == Col::Build { 1 } else { 2 };
@@ -391,7 +394,7 @@ impl Roadmap {
     }
 
     fn follow_foot(&self, it: &Job, hint_html: String, cx: &mut Context<Self>) -> Div {
-        let b = bld_btn("follow", t(if it.following { "build.following" } else { "build.follow" }), false, false).w_full().min_h(p(44.0)).text_size(p(15.0)).child(icon(BELL, 16.0 / orbiterm_ui::TEXT, c("accent-soft")));
+        let b = big(bld_icon("follow", BELL, t(if it.following { "build.following" } else { "build.follow" }), false));
         div().child(if self.working { bld_off(b) } else { b.on_click(cx.listener(|this, _, _, cx| this.follow_task(cx))) }).child(hint(&hint_html))
     }
 
@@ -441,7 +444,7 @@ impl Roadmap {
                 .text_size(p(12.0))
                 .aria_label(t("common.delete"))
                 .map(|d| if sure { d.bg(ca("accent", 0.08)).text_color(c("hi")) } else { d.text_color(c("txt3")) })
-                .when(!busy, |d| d.cursor_pointer().hover(|s| s.text_color(c("hi"))).on_click(cx.listener(move |this, _, window, cx| this.delete_update(uid, window, cx))))
+                .when(!busy, |d| d.cursor_pointer().hover(|s| s.text_color(c("hi"))).on_click(cx.listener(move |this, ev, _, cx| this.delete_update(uid, ev, cx))))
                 .child(t(if busy { "build.ups.deleting" } else if sure { "build.ups.sureDelete" } else { "common.delete" }))
         });
         div().ml(p(12.0)).pr(p(12.0)).pt(p(10.0)).pb(p(11.0)).child(
@@ -455,7 +458,7 @@ impl Roadmap {
                 .text_size(p(12.0))
                 .child(div().flex().items_center().gap(p(6.0)).text_color(health_color(k)).font_weight(FontWeight::SEMIBOLD).child(health_icon(k, 14.0, health_color(k))).child(t(&format!("build.hp.{k}"))))
                 .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(u.by.as_ref().map(|b| b.handle()).unwrap_or_else(|| t("build.someone"))))
-                .child(div().font_family(orbiterm_ui::mono()).child(ago(&u.at)))
+                .child(div().id(("up-at", uid as usize)).font_family(orbiterm_ui::mono()).tooltip(orbiterm_ui::tip(full(&u.at))).child(ago(&u.at)))
                 .children(del),
         ).child(div().mt(p(5.0)).text_color(c("hi")).text_size(p(13.0)).line_height(relative(1.5)).child(u.body.clone()))
     }
@@ -464,6 +467,7 @@ impl Roadmap {
         let text = self.composer.read(cx).value().to_string();
         let n = text.encode_utf16().count();
         let empty = text.trim().is_empty();
+        let phone = self.phone;
         let seg = |k: &'static str, this: &Self, cx: &mut Context<Self>| {
             let on = this.draft_status == k;
             let hc = health_color(k);
@@ -482,7 +486,8 @@ impl Roadmap {
                 .px(p(8.0))
                 .rounded(p(7.0))
                 .cursor_pointer()
-                .text_size(p(12.0))
+                .text_size(p(if phone { 11.0 } else { 12.0 }))
+                .when(phone, |d| d.flex_col().gap(p(3.0)).px(p(4.0)).py(p(5.0)).text_center())
                 .font_weight(FontWeight::SEMIBOLD)
                 .aria_label(t(&format!("build.hp.{k}")))
                 .map(|d| if on { d.bg(ca("accent", 0.14)).border_1().border_color(hc).text_color(c("hi")) } else { d.text_color(c("txt2")).hover(|s| s.text_color(c("hi"))) })
@@ -490,7 +495,18 @@ impl Roadmap {
                 .child(t(&format!("build.hp.{k}")))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_status(k, cx)))
         };
-        let segs = div().flex().gap(px(2.0)).mt(p(10.0)).p(px(2.0)).rounded(p(9.0)).bg(black().opacity(0.35)).children(["on_track", "at_risk", "off_track"].map(|k| seg(k, self, cx)));
+        // ← → go through the three once one of them was clicked, as radio buttons do.
+        let segs = div().id("ups-status").track_focus(&self.segs).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.segs, cx))).on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            let step = match ev.keystroke.key.as_str() {
+                "left" | "up" => 2,
+                "right" | "down" => 1,
+                _ => return,
+            };
+            cx.stop_propagation();
+            let all = ["on_track", "at_risk", "off_track"];
+            let at = all.iter().position(|k| *k == this.draft_status).unwrap_or(0);
+            this.set_status(all[(at + step) % 3], cx);
+        })).flex().gap(px(2.0)).mt(p(10.0)).p(px(2.0)).rounded(p(9.0)).bg(black().opacity(0.35)).children(["on_track", "at_risk", "off_track"].map(|k| seg(k, self, cx)));
         let post = {
             let b = bld_btn("post-update", t(if self.posting { "build.ups.posting" } else { "build.ups.post" }), true, false);
             if self.posting || empty { bld_off(b) } else { b.on_click(cx.listener(|this, _, window, cx| this.post_update(window, cx))) }
@@ -516,7 +532,10 @@ impl Roadmap {
                     .bg(black().opacity(0.35))
                     .text_color(c("hi"))
                     .text_size(p(13.0))
-                    .child(Textarea::new(&self.composer)),
+                    // What is being posted stays as it is.
+                    .relative()
+                    .child(Textarea::new(&self.composer))
+                    .when(self.posting, |d| d.opacity(0.6).child(div().absolute().inset_0().occlude())),
             )
             .child(segs)
             .child(
@@ -537,7 +556,7 @@ impl Roadmap {
         let pr = it.has_pr();
         let merges = board.me.merges.max(1);
         let tier = if merges >= 25 { 4 } else if merges >= 10 { 3 } else if merges >= 3 { 2 } else { 1 };
-        let (metal, color) = [("bronze", 0xcd7f32), ("silver", 0xc0c6cc), ("gold", 0xf5c542), ("diamond", 0x7fdcff)][tier - 1];
+        let metal = ["bronze", "silver", "gold", "diamond"][tier - 1];
         let link = it.pr_link();
         div()
             .id("reward")
@@ -555,12 +574,26 @@ impl Roadmap {
             .flex_col()
             .items_center()
             .text_center()
+            .relative()
+            .overflow_hidden()
+            // The glow the web page's flames leave at the foot of the card.
+            .child(
+                drawing(format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="416" height="200" viewBox="0 0 416 200"><defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(208 215) scale(260 170)"><stop offset="0" stop-color="{k}" stop-opacity=".5"/><stop offset=".6" stop-color="{k}" stop-opacity=".12"/><stop offset="1" stop-color="{k}" stop-opacity="0"/></radialGradient></defs><rect width="416" height="200" fill="url(#g)"/></svg>"##, k = hex(c("accent"))))
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .w_full()
+                    .h(p(200.0))
+                    .object_fit(ObjectFit::Fill)
+                    .rounded(p(17.0)),
+            )
             .aria_label(t(if pr { "build.reward.aria" } else { "build.reward.shippedAria" }))
-            .child(div().text_color(c("accent")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).font_weight(FontWeight::BOLD).child(tp(if pr { "build.reward.label" } else { "build.reward.shippedLabel" }, &[("id", &it.id.to_string())]).to_uppercase()))
+            .child(div().text_color(c("accent")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).font_weight(FontWeight::BOLD).child(upper(&tp(if pr { "build.reward.label" } else { "build.reward.shippedLabel" }, &[("id", &it.id.to_string())]))))
             .child(div().mt(p(5.0)).text_color(c("hi")).text_size(p(20.0)).font_weight(FontWeight::BOLD).child(it.title.clone()))
             .when(pr, |d| {
-                // The badge art lives with the profile screens; here a medal in the metal's colour stands for it.
-                d.child(div().mt(p(16.0)).mb(p(9.0)).size(p(96.0)).rounded_full().bg(rgb(color)).flex().items_center().justify_center().shadow_lg().child(icon(orbiterm_ui::icons::STAR_FILL, 48.0 / orbiterm_ui::TEXT, rgb(0x1a1205).into())))
+                let shark = crate::inbox::art("shark", tier as i64, 6.0, cx);
+                d.child(div().mt(p(16.0)).mb(p(9.0)).text_size(p(16.0)).child(shark))
                     .child(div().text_color(c("txt2")).text_size(p(13.0)).font_weight(FontWeight::SEMIBOLD).child(tp("build.reward.badge", &[("metal", &t(&format!("build.metal.{metal}")))])))
             })
             .child(div().mt(p(12.0)).text_color(c("txt2")).text_size(p(14.0)).line_height(relative(1.5)).child(t(if pr { "build.reward.body" } else { "build.reward.shippedBody" })))

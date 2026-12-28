@@ -5,9 +5,9 @@
 use super::Geom;
 use gpui::*;
 use orbiterm_notes::document::Block;
-use orbiterm_notes::markdown::{self, Link};
+use orbiterm_notes::markdown::{links_in, Link};
 use orbiterm_notes::secrets::{self, Run};
-use orbiterm_notes::util::{byte_of, len16, u16_of};
+use orbiterm_notes::util::{byte_of, u16_of};
 use smallvec::SmallVec;
 use std::hash::{Hash, Hasher};
 
@@ -30,10 +30,6 @@ pub struct Mapping {
 }
 
 impl Mapping {
-    pub fn is_identity(&self) -> bool {
-        self.reps.is_empty()
-    }
-
     /// The shown byte of a real byte.
     pub fn to_shown(&self, real: &str, at: usize) -> usize {
         let mut shift: isize = 0;
@@ -77,8 +73,16 @@ struct Patch {
     s: usize,
     e: usize,
     color: Option<Hsla>,
-    underline: bool,
+    line: Line,
     bg: Option<Hsla>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Line {
+    None,
+    Link,
+    /// Under the dots of something hidden by hand.
+    Hidden,
 }
 
 /// What a block needs to be shaped, besides its own text.
@@ -89,8 +93,11 @@ pub struct Look<'a> {
     pub color: Hsla,
     pub bold: bool,
     pub mono: bool,
-    /// The caret (UTF-16) when it is in this block: a masked value or a link it is in shows as it is written.
-    pub caret: Option<usize>,
+    /// The selection's part in this block while it is written in (UTF-16; a caret is `(at, at)`): the secrets it touches show
+    /// as they are written, and so does the named link the caret is in.
+    pub open: Option<(usize, usize)>,
+    /// Drawn through: a to-do that is done.
+    pub done: bool,
     /// Find matches, in UTF-16 units; the one picked is the second.
     pub found: &'a [(usize, usize)],
     pub found_now: Option<usize>,
@@ -106,43 +113,58 @@ pub struct Shaped {
     pub ys: Vec<f32>,
     pub line_h: f32,
     pub height: f32,
+    /// The rows the text is broken into, hard lines and soft wraps alike: (y, shown byte start, shown byte end).
+    pub rows: Vec<(f32, usize, usize)>,
     pub masks: Vec<Run>,
     pub links: Vec<Link>,
 }
 
 pub fn key_of(b: &Block, look: &Look, geom: &Geom) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    b.text.hash(&mut h);
-    b.kind.hash(&mut h);
-    b.hide.hash(&mut h);
-    b.show.hash(&mut h);
-    b.checked.hash(&mut h);
-    ((look.width * 4.0) as i64).hash(&mut h);
-    ((look.font_px * 4.0) as i64).hash(&mut h);
-    look.caret.map(|_| ()).hash(&mut h);
-    look.found.hash(&mut h);
-    look.found_now.hash(&mut h);
-    ((geom.x * 4.0) as i64).hash(&mut h);
-    // Dots open where the caret is: which run it is in decides the look.
-    if let Some(c) = look.caret {
+    (&b.text, &b.kind, &b.hide, &b.show, look.done).hash(&mut h);
+    for v in [look.width, look.font_px, geom.x] {
+        ((v * 4.0) as i64).hash(&mut h);
+    }
+    let accent = crate::c("accent");
+    for c in [look.color, accent] {
+        for v in [c.h, c.s, c.l, c.a] {
+            v.to_bits().hash(&mut h);
+        }
+    }
+    (look.found, look.found_now).hash(&mut h);
+    // What is open decides the look, not where in it the caret is.
+    if let Some(at) = look.open {
         let m = secrets::masks(&b.text, &b.hide, &b.show);
-        m.iter().position(|x| c >= x.s && c <= x.e).hash(&mut h);
-        markdown::scan(&b.text).iter().position(|k| c >= k.s && c <= k.e).hash(&mut h);
+        for (i, _) in m.iter().enumerate().filter(|(_, x)| opens(x, at)) {
+            i.hash(&mut h);
+        }
+        if at.0 == at.1 && b.kind != "code" {
+            links_in(&b.text, &m).iter().position(|k| in_link(k, at.0)).hash(&mut h);
+        }
     }
     h.finish()
 }
 
+/// A secret the notes found shows while the selection touches it; one hidden by hand never does.
+fn opens(m: &Run, (a, z): (usize, usize)) -> bool {
+    !m.man && a <= m.e && z >= m.s
+}
+
+fn in_link(k: &Link, at: usize) -> bool {
+    k.md && at >= k.s && at <= k.e
+}
+
 impl Shaped {
-    pub fn build(window: &mut Window, b: &Block, look: &Look, _geom: &Geom, key: u64, family: &SharedString) -> Shaped {
+    pub fn build(window: &mut Window, b: &Block, look: &Look, key: u64, family: &SharedString) -> Shaped {
         let real = b.text.as_str();
         let masks = secrets::masks(real, &b.hide, &b.show);
-        let open_mask = look.caret.and_then(|c| masks.iter().position(|x| !x.man && c >= x.s && c <= x.e));
-        let links = markdown::links_in(real, &masks);
-        let open_link = look.caret.and_then(|c| links.iter().position(|k| c >= k.s && c <= k.e));
+        // Code shows its addresses as text.
+        let links = if b.kind == "code" { Vec::new() } else { links_in(real, &masks) };
+        let open_link = look.open.filter(|(a, z)| a == z).and_then(|(c, _)| links.iter().position(|k| in_link(k, c)));
         // The shown text: reps in order of position.
         let mut cuts: Vec<(usize, usize, Option<&'static str>, bool)> = Vec::new();
-        for (i, m) in masks.iter().enumerate() {
-            if Some(i) == open_mask {
+        for m in &masks {
+            if look.open.is_some_and(|at| opens(m, at)) {
                 continue;
             }
             cuts.push((byte_of(real, m.s), byte_of(real, m.e), None, true));
@@ -179,21 +201,27 @@ impl Shaped {
         // The looks: links, hand-hidden dots, find matches.
         let mut patches: Vec<Patch> = Vec::new();
         let accent = crate::c("accent");
-        for k in &links {
-            let (s, e) = if k.md && map.reps.iter().any(|r| r.rs == byte_of(real, k.s)) { (byte_of(real, k.ts), byte_of(real, k.te)) } else { (byte_of(real, k.s), byte_of(real, k.e)) };
-            let (s, e) = (map.to_shown(real, s), map.to_shown(real, e));
+        for (i, k) in links.iter().enumerate() {
+            let (s, e) = if k.md { (k.ts, k.te) } else { (k.s, k.e) };
+            let shown_at = |at: usize| map.to_shown(real, byte_of(real, at));
+            if Some(i) == open_link {
+                // The brackets and the address, seen while the caret is in them.
+                for (a, z) in [(k.s, k.ts), (k.te, k.e)] {
+                    patches.push(Patch { s: shown_at(a), e: shown_at(z), color: Some(crate::c("dim")), line: Line::None, bg: None });
+                }
+            }
             if e > s {
-                patches.push(Patch { s, e, color: Some(accent), underline: true, bg: None });
+                patches.push(Patch { s: shown_at(s), e: shown_at(e), color: Some(accent), line: Line::Link, bg: None });
             }
         }
         for m in masks.iter().filter(|m| m.man) {
             let (s, e) = (map.to_shown(real, byte_of(real, m.s)), map.to_shown(real, byte_of(real, m.e)));
-            patches.push(Patch { s, e, color: None, underline: true, bg: None });
+            patches.push(Patch { s, e, color: None, line: Line::Hidden, bg: None });
         }
         for (i, (a, z)) in look.found.iter().enumerate() {
             let (s, e) = (map.to_shown(real, byte_of(real, *a)), map.to_shown(real, byte_of(real, *z)));
             let now = look.found_now == Some(i);
-            patches.push(Patch { s, e, color: None, underline: false, bg: Some(if now { crate::ca("accent", 0.55) } else { crate::ca("accent", 0.28) }) });
+            patches.push(Patch { s, e, color: None, line: Line::None, bg: Some(if now { crate::ca("accent", 0.55) } else { crate::ca("accent", 0.28) }) });
         }
 
         let mut base = Font { family: family.clone(), features: Default::default(), fallbacks: None, weight: FontWeight::NORMAL, style: FontStyle::Normal };
@@ -213,13 +241,14 @@ impl Shaped {
             if e <= s {
                 continue;
             }
-            let mut run = TextRun { len: e - s, font: base.clone(), color: look.color, background_color: None, underline: None, strikethrough: None };
+            let mut run = TextRun { len: e - s, font: base.clone(), color: look.color, background_color: None, underline: None, strikethrough: look.done.then(|| StrikethroughStyle { thickness: px(1.0), color: None }) };
             for p in patches.iter().filter(|p| p.s <= s && p.e >= e) {
                 if let Some(c) = p.color {
-                    run.color = c;
+                    run.color = c.opacity(look.color.a);
                 }
-                if p.underline {
-                    run.underline = Some(UnderlineStyle { thickness: px(1.0), color: Some(run.color.opacity(0.6)), wavy: false });
+                if p.line != Line::None {
+                    let k = if p.line == Line::Link { 0.5 } else { 0.55 };
+                    run.underline = Some(UnderlineStyle { thickness: px(1.0), color: Some(crate::ca("accent", k * look.color.a)), wavy: false });
                 }
                 if p.bg.is_some() {
                     run.background_color = p.bg;
@@ -245,7 +274,8 @@ impl Shaped {
             y += f32::from(l.size(px(look.line_h)).height);
         }
         let height = y.max(look.line_h);
-        Shaped { key, shown: shared, map, lines, starts, ys, line_h: look.line_h, height, masks, links }
+        let rows = rows_of(&lines, &starts, &ys, look.line_h);
+        Shaped { key, shown: shared, map, lines, starts, ys, line_h: look.line_h, height, rows, masks, links }
     }
 
     fn line_of(&self, at: usize) -> usize {
@@ -275,22 +305,10 @@ impl Shaped {
         u16_of(real, self.map.to_real(real, shown))
     }
 
-    /// The rows the text is broken into: (y, shown byte start, shown byte end) for each, hard lines and soft wraps alike.
-    pub fn rows(&self) -> Vec<(f32, usize, usize)> {
-        let mut out = Vec::new();
-        for (li, l) in self.lines.iter().enumerate() {
-            let mut starts = vec![0usize];
-            for w in l.wrap_boundaries() {
-                if let Some(g) = l.unwrapped_layout.runs.get(w.run_ix).and_then(|r| r.glyphs.get(w.glyph_ix)) {
-                    starts.push(g.index);
-                }
-            }
-            for (ri, s) in starts.iter().enumerate() {
-                let e = starts.get(ri + 1).copied().unwrap_or(l.len());
-                out.push((self.ys[li] + ri as f32 * self.line_h, self.starts[li] + s, self.starts[li] + e));
-            }
-        }
-        out
+    /// The row a place is on: the caret of a place where a line wraps is drawn at the start of the lower row.
+    pub fn row_of(&self, real: &str, at16: usize) -> usize {
+        let (_, y) = self.point_for(real, at16);
+        self.rows.iter().rposition(|r| r.0 <= y + self.line_h * 0.5).unwrap_or(0)
     }
 
     /// The pieces of a selection from `a16` to `b16` to paint: (x, y, width), a row each.
@@ -298,7 +316,7 @@ impl Shaped {
         let a = self.map.to_shown(real, byte_of(real, a16));
         let b = self.map.to_shown(real, byte_of(real, b16));
         let mut out = Vec::new();
-        for (y, rs, re) in self.rows() {
+        for &(y, rs, re) in &self.rows {
             let (s, e) = (a.max(rs), b.min(re));
             let last = re == self.shown.len() || self.shown.as_bytes().get(re) == Some(&b'\n');
             // The line break is part of the selection when it goes on past this row's end.
@@ -311,8 +329,9 @@ impl Shaped {
             }
             let li = self.line_of(rs);
             let line = &self.lines[li];
-            let x0 = line.position_for_index(s - self.starts[li], px(self.line_h)).map_or(0.0, |p| f32::from(p.x));
-            let mut x1 = line.position_for_index(e - self.starts[li], px(self.line_h)).map_or(x0, |p| f32::from(p.x));
+            // Along the row, not by place: a row's end is the next one's start where a line wraps.
+            let along = |at: usize| f32::from(line.unwrapped_layout.x_for_index(at - self.starts[li]) - line.unwrapped_layout.x_for_index(rs - self.starts[li]));
+            let (x0, mut x1) = (along(s), along(e));
             if breaks {
                 x1 += self.line_h * 0.35;
             }
@@ -320,8 +339,21 @@ impl Shaped {
         }
         out
     }
+}
 
-    pub fn len16(&self, real: &str) -> usize {
-        len16(real)
+fn rows_of(lines: &[WrappedLine], starts: &[usize], ys: &[f32], line_h: f32) -> Vec<(f32, usize, usize)> {
+    let mut out = Vec::new();
+    for (li, l) in lines.iter().enumerate() {
+        let mut at = vec![0usize];
+        for w in l.wrap_boundaries() {
+            if let Some(g) = l.unwrapped_layout.runs.get(w.run_ix).and_then(|r| r.glyphs.get(w.glyph_ix)) {
+                at.push(g.index);
+            }
+        }
+        for (ri, s) in at.iter().enumerate() {
+            let e = at.get(ri + 1).copied().unwrap_or(l.len());
+            out.push((ys[li] + ri as f32 * line_h, starts[li] + s, starts[li] + e));
+        }
     }
+    out
 }

@@ -1,14 +1,19 @@
 //! The archived chats and the deleted ones, as a sheet over the window: put back what you want, delete the rest for good.
 
+use crate::kit::{self, Look, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
-use orbiterm_model::trash::{self, Roots};
-use orbiterm_ui::controls::{Look, button, pill};
+use orbiterm_model::sidebar::SidebarModel;
+use orbiterm_model::trash::Roots;
 use orbiterm_ui::hub::{Hub, HubEvent};
-use orbiterm_ui::{ask, c, ca, em, hair, layer, one_line};
+use orbiterm_ui::{ask, c, ca, fmt, layer, line, one_line, shape};
 use serde_json::Value;
 use std::rc::Rc;
+
+/// The days a deleted chat is kept, as the empty sheet says it.
+const KEPT_DAYS: &str = "30";
+const ROW: f32 = 26.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -17,8 +22,8 @@ pub enum Tab {
 }
 
 enum Row {
-    Folder { cwd: String, label: String, whole: bool, count: usize },
-    Chat { id: String, title: String, tool: String, days: Option<i64> },
+    Folder { cwd: String, label: String, count: usize },
+    Chat { id: String, title: String, tool: String, days: i64 },
 }
 
 pub struct ArchiveSheet {
@@ -32,7 +37,7 @@ pub struct ArchiveSheet {
 
 pub fn open(tab: Tab, window: &mut Window, cx: &mut App) {
     let sheet = cx.new(|cx| ArchiveSheet::new(tab, cx));
-    layer::sheet(sheet, window, cx);
+    layer::sheet_bare(sheet, window, cx);
 }
 
 impl ArchiveSheet {
@@ -54,51 +59,135 @@ impl ArchiveSheet {
             Tab::Archived => hub.read(cx).chats.archived_list(),
             Tab::Deleted => hub.read(cx).chats.trash_list(),
         };
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
         let mut rows = Vec::new();
-        let mut total = 0;
+        self.total = 0;
         for f in json.as_array().into_iter().flatten() {
-            let chats = f["chats"].as_array().cloned().unwrap_or_default();
-            total += chats.len();
-            rows.push(Row::Folder { cwd: s(&f["cwd"]), label: s(&f["label"]), whole: f["whole"].as_bool().unwrap_or(false), count: chats.len() });
-            for ch in &chats {
-                rows.push(Row::Chat { id: s(&ch["id"]), title: s(&ch["title"]), tool: s(&ch["tool"]), days: ch["days"].as_i64() });
-            }
+            let chats = f["chats"].as_array().map_or(&[][..], Vec::as_slice);
+            self.total += chats.len();
+            rows.push(Row::Folder { cwd: text(&f["cwd"]), label: text(&f["label"]), count: chats.len() });
+            rows.extend(chats.iter().map(|ch| Row::Chat { id: text(&ch["id"]), title: text(&ch["title"]), tool: text(&ch["tool"]), days: ch["days"].as_i64().unwrap_or(1) }));
         }
         self.rows = Rc::new(rows);
-        self.total = total;
         cx.notify();
     }
 }
 
-fn s(v: &Value) -> String {
-    v.as_str().unwrap_or_default().to_owned()
-}
-
-fn edit(cx: &mut App, f: impl FnOnce(&mut orbiterm_model::sidebar::SidebarModel)) {
+fn edit(cx: &mut App, f: impl FnOnce(&mut SidebarModel)) {
     Hub::global(cx).update(cx, |hub, cx| hub.edit(cx, f));
 }
 
-/// Deletes these chats from their tools for good: the files go in the background.
-fn erase(ids: Vec<String>, cx: &mut App) {
-    let hub = Hub::global(cx);
-    let chats = hub.update(cx, |hub, cx| {
-        let mut out = Vec::new();
-        hub.edit(cx, |m| out = m.begin_erase(&ids));
-        out
+/// Asks, then deletes these chats from their tools for good: the files go in the background.
+fn erase(ids: Vec<String>, title: String, body: String, window: &mut Window, cx: &mut App) {
+    // Return takes Cancel: this can't be undone.
+    ask::ask(title, body, vec![(t("common.cancel"), ask::Kind::Plain), (t("common.delete"), ask::Kind::Plain)], window, cx, move |answer, _, cx| {
+        if answer != Some(1) {
+            return;
+        }
+        let hub = Hub::global(cx);
+        let mut chats = Vec::new();
+        edit(cx, |m| chats = m.begin_erase(&ids));
+        if chats.is_empty() {
+            return;
+        }
+        cx.spawn(async move |cx| {
+            let list = chats.clone();
+            let failed = cx.background_executor().spawn(async move { SidebarModel::erase_files(&list, &Roots::for_user()) }).await;
+            cx.update(|cx| {
+                hub.update(cx, |hub, cx| {
+                    hub.edit(cx, |m| {
+                        m.finish_erase(&chats, &failed);
+                    })
+                })
+            });
+        })
+        .detach();
     });
-    if chats.is_empty() {
-        return;
+}
+
+/// The text of the question for this system.
+fn body_key(of: &str) -> String {
+    format!("dialog.trash.{of}.{}", if cfg!(windows) { "winBody" } else { "body" })
+}
+
+/// A small button of a row; `bad`: it turns red under the pointer.
+fn small(id: impl Into<ElementId>, label: String, bad: bool, press: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let lit = move |s: StyleRefinement| s.border_color(c(if bad { "red" } else { "accent" })).text_color(c(if bad { "red" } else { "hi" }));
+    div()
+        .id(id)
+        .flex_none()
+        .px(u(8.0))
+        .py(px(1.0))
+        .rounded(u(4.0))
+        .border_1()
+        .border_color(line())
+        .text_color(c("dim"))
+        .text_size(u(11.0))
+        .whitespace_nowrap()
+        .cursor(shape::pointer())
+        .tab_index(0)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .hover(lit)
+        .focus_visible(lit)
+        .on_click(move |_, window, cx| press(window, cx))
+        .child(label)
+}
+
+fn row(i: usize, row: &Row, deleted: bool) -> AnyElement {
+    let base = div().h(u(ROW)).w_full().flex().items_center().gap(u(8.0));
+    match row {
+        Row::Folder { cwd, label, count } => {
+            let cwd = cwd.clone();
+            base.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .gap(u(6.0))
+                    .text_color(c("accent-soft"))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(one_line(label.clone()))
+                    .child(div().flex_none().text_color(c("dim2")).font_weight(FontWeight::NORMAL).child(count.to_string())),
+            )
+            .when(!deleted, |d| {
+                d.child(small(("folder", i), t("cloud.archive.folder"), false, move |_, cx| {
+                    let cwd = cwd.clone();
+                    edit(cx, move |m| m.set_folder(&cwd, false));
+                }))
+            })
+            .into_any_element()
+        }
+        Row::Chat { id, title, tool, days } => {
+            let tool = match tool.as_str() {
+                "codex" => Some("codex"),
+                "antigravity" => Some("agy"),
+                "cursor" => Some("cursor"),
+                _ => None,
+            };
+            let name = if title.is_empty() { t("cloud.chat.untitled") } else { title.clone() };
+            let (back, gone, title) = (id.clone(), id.clone(), title.clone());
+            base.pl(u(14.0))
+                .child(div().flex_1().min_w_0().flex().items_center().gap(u(8.0)).child(one_line(name)).when(deleted, |d| {
+                    d.children(tool.map(|tool| div().flex_none().px(u(4.0)).rounded(px(2.0)).bg(ca("accent", 0.12)).text_color(c("accent")).text_size(u(9.6)).child(tool)))
+                }))
+                .when(deleted, |d| {
+                    let left = if *days <= 1 { t("cloud.trash.lastDay") } else { tp("cloud.trash.left", &[("count", &days.to_string())]) };
+                    d.child(div().flex_none().text_color(c("dim")).text_size(u(11.0)).child(left))
+                })
+                .child(small(("back", i), t(if deleted { "cloud.trash.back" } else { "cloud.archive.one" }), false, move |_, cx| {
+                    let id = back.clone();
+                    edit(cx, move |m| if deleted { m.put_back(&id) } else { m.restore(&id) });
+                }))
+                .when(deleted, |d| {
+                    d.child(small(("erase", i), t("cloud.trash.erase"), true, move |window, cx| {
+                        let name = if title.is_empty() { t("dialog.untitled") } else { fmt::clip(&title, 60) };
+                        erase(vec![gone.clone()], tp("dialog.trash.deleteNow.title", &[("title", &name)]), t(&body_key("deleteNow")), window, cx);
+                    }))
+                })
+                .into_any_element()
+        }
     }
-    cx.spawn(async move |cx| {
-        let list = chats.clone();
-        let failed = cx.background_executor().spawn(async move { orbiterm_model::sidebar::SidebarModel::erase_files(&list, &Roots::for_user()) }).await;
-        cx.update(|cx| {
-            hub.update(cx, |hub, cx| hub.edit(cx, |m| {
-                m.finish_erase(&chats, &failed);
-            }));
-        });
-    })
-    .detach();
 }
 
 impl Focusable for ArchiveSheet {
@@ -108,96 +197,35 @@ impl Focusable for ArchiveSheet {
 }
 
 impl Render for ArchiveSheet {
-    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let deleted = self.tab == Tab::Deleted;
-        let n = self.total;
+        let total = self.total.to_string();
         let title = t(if deleted { "cloud.trash.title" } else { "cloud.archive.title" });
-        let count = if n == 0 {
-            if deleted { tp("cloud.trash.none", &[("count", &trash::KEEP.to_string())]) } else { t("cloud.archive.none") }
+        let inside = if self.total == 0 {
+            let none = if deleted { tp("cloud.trash.none", &[("count", KEPT_DAYS)]) } else { t("cloud.archive.none") };
+            div().mb(u(6.0)).text_color(c("dim")).child(none)
         } else {
-            tp(if deleted { "cloud.trash.count" } else { "cloud.archive.count" }, &[("count", &n.to_string())])
+            let head = div().flex().items_center().gap(u(6.0)).mb(u(6.0)).child(div().flex_1().min_w_0().child(tp(if deleted { "cloud.trash.count" } else { "cloud.archive.count" }, &[("count", &total)])));
+            let head = if deleted {
+                let ids: Vec<String> = self.rows.iter().filter_map(|r| if let Row::Chat { id, .. } = r { Some(id.clone()) } else { None }).collect();
+                head.child(small("back-all", t("cloud.trash.backAll"), false, |_, cx| edit(cx, |m| m.put_back_all()))).child(small("erase-all", t("cloud.trash.eraseAll"), true, move |window, cx| {
+                    let count = [("count", total.as_str())];
+                    erase(ids.clone(), tp("dialog.trash.deleteAll.title", &count), tp(&body_key("deleteAll"), &count), window, cx);
+                }))
+            } else {
+                head.child(small("all", t("cloud.archive.all"), false, |_, cx| edit(cx, |m| m.restore_all())))
+            };
+            let rows = self.rows.clone();
+            let height = (rows.len() as f32 * f32::from(u(ROW).to_pixels(window.rem_size()))).min(f32::from(window.viewport_size().height) * 0.5);
+            let list = uniform_list("archive-rows", rows.len(), move |range, _, _| range.filter_map(|i| Some(row(i, rows.get(i)?, deleted))).collect::<Vec<_>>()).track_scroll(&self.scroll).h(px(height));
+            div().child(head).child(list)
         };
-        let rows = self.rows.clone();
-        let list = uniform_list("archive-rows", rows.len(), move |range, _, _| {
-            range
-                .filter_map(|i| {
-                    let row = rows.get(i)?;
-                    Some(match row {
-                        Row::Folder { cwd, label, whole, count } => {
-                            let cwd = cwd.clone();
-                            let all: Vec<String> = Vec::new();
-                            let _ = all;
-                            div()
-                                .id(("folder", i))
-                                .flex()
-                                .items_center()
-                                .gap(em(0.8))
-                                .h(em(2.6))
-                                .px(em(0.6))
-                                .border_b_1()
-                                .border_color(hair())
-                                .child(one_line(format!("{label} \u{b7} {count}")).flex_1().text_color(c("accent-soft")).font_weight(FontWeight::BOLD))
-                                .when(!deleted && (*whole || *count > 0), |d| {
-                                    d.child(button(("unfolder", i), t("cloud.archive.folder"), Look::Quiet).on_click(move |_, _, cx| {
-                                        let cwd = cwd.clone();
-                                        edit(cx, move |m| m.set_folder(&cwd, false));
-                                    }))
-                                })
-                                .into_any_element()
-                        }
-                        Row::Chat { id, title, tool, days } => {
-                            let (id1, id2) = (id.clone(), id.clone());
-                            div()
-                                .id(("chat", i))
-                                .flex()
-                                .items_center()
-                                .gap(em(0.8))
-                                .h(em(2.6))
-                                .pl(em(1.6))
-                                .pr(em(0.6))
-                                .child(one_line(if title.is_empty() { t("cloud.chat.untitled") } else { title.clone() }).flex_1().text_color(c("txt")))
-                                .when(!tool.is_empty() && tool != "claude", |d| d.child(pill(tool.clone(), c("txt3"))))
-                                .when_some(*days, |d, days| {
-                                    d.child(div().flex_none().text_color(c("txt3")).child(if days <= 1 { t("cloud.trash.lastDay") } else { tp("cloud.trash.left", &[("count", &days.to_string())]) }))
-                                })
-                                .child(button(("back", i), t(if deleted { "cloud.trash.back" } else { "cloud.archive.one" }), Look::Plain).on_click(move |_, _, cx| {
-                                    let id = id1.clone();
-                                    edit(cx, move |m| if deleted { m.put_back(&id) } else { m.restore(&id) });
-                                }))
-                                .when(deleted, |d| {
-                                    d.child(button(("erase", i), t("cloud.trash.erase"), Look::Danger).on_click(move |_, window, cx| {
-                                        let id = id2.clone();
-                                        ask::confirm(t("cloud.trash.erase"), "", t("cloud.trash.erase"), window, cx, move |_, cx| erase(vec![id], cx));
-                                    }))
-                                })
-                                .into_any_element()
-                        }
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .track_scroll(&self.scroll)
-        .h(em(26.0));
-        let ids: Vec<String> = self.rows.iter().filter_map(|r| if let Row::Chat { id, .. } = r { Some(id.clone()) } else { None }).collect();
-        layer::frame(title, 52.0)
-            .track_focus(&self.focus)
-            .child(div().text_color(c("txt3")).child(count))
-            .when(n > 0, |d| d.child(div().rounded(em(0.5)).border_1().border_color(ca("accent", 0.2)).bg(black().opacity(0.2)).child(list)))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(em(0.6))
-                    .when(n > 0 && !deleted, |d| d.child(button("all", t("cloud.archive.all"), Look::Plain).on_click(|_, _, cx| edit(cx, |m| m.restore_all()))))
-                    .when(n > 0 && deleted, |d| {
-                        d.child(button("back-all", t("cloud.trash.backAll"), Look::Plain).on_click(|_, _, cx| edit(cx, |m| m.put_back_all()))).child(
-                            button("erase-all", t("cloud.trash.eraseAll"), Look::Danger).on_click(move |_, window, cx| {
-                                let ids = ids.clone();
-                                ask::confirm(t("cloud.trash.eraseAll"), "", t("cloud.trash.eraseAll"), window, cx, move |_, cx| erase(ids, cx));
-                            }),
-                        )
-                    })
-                    .child(button("close", t("common.close"), Look::Main).on_click(|_, window, cx| layer::close_sheet(window, cx))),
-            )
+        kit::over(true, &self.focus).child(
+            kit::sheet(u(560.0))
+                .aria_label(title.clone())
+                .child(kit::sheet_title(title))
+                .child(div().px(u(16.0)).py(u(14.0)).child(inside))
+                .child(kit::sheet_foot(t("cloud.settings.escClose")).child(kit::foot_button("close", t("common.close"), Look::Plain, true, |_, window, cx| layer::close_sheet(window, cx)))),
+        )
     }
 }

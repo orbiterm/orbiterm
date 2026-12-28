@@ -1,158 +1,247 @@
-//! Drawing the page and taking the mouse: only the blocks on the screen are shaped and painted.
+//! Drawing the page: only the blocks on the screen are shaped and painted. The cards of files are elements laid over it.
 
-use super::{files, geom, shape::Shaped, Bar, Geom, NoteEditor, Pos};
-use crate::{c, ca};
+use super::{geom, Drag, NoteEditor, Pos, FONT, STEP};
+use crate::{c, ca, glyph};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{t, tp};
-use orbiterm_notes::util::{byte_of, len16};
-use serde_json::Value;
-use std::rc::Rc;
+use orbiterm_base::t;
+use orbiterm_notes::document::is_known;
+use orbiterm_notes::util::len16;
+use std::time::Duration;
 
 const BULLETS: [&str; 3] = ["•", "◦", "▪"];
+/// What an AI changed lights up this long as it lands.
+const LANDS: Duration = Duration::from_millis(1300);
 
 fn bx(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
 }
 
+/// The cards in view, and the places of the page with a pointer of their own.
+type Ready = (Hitbox, Vec<AnyElement>, Vec<(Hitbox, CursorStyle)>);
+
 impl NoteEditor {
     pub(crate) fn canvas(view: Entity<Self>) -> impl IntoElement {
-        let v2 = view.clone();
+        let v = view.clone();
         canvas(
-            move |bounds, window, cx| {
-                v2.update(cx, |ed, cx| ed.prepare(bounds, window, cx));
+            move |bounds, window, cx| -> Ready {
+                let cards = v.update(cx, |ed, cx| ed.prepare(bounds, window, cx));
+                let page = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    let hands = v.read(cx).hands().into_iter().map(|(b, s)| (window.insert_hitbox(b, HitboxBehavior::Normal), s)).collect();
+                    let cards = cards
+                        .into_iter()
+                        .map(|(mut card, at)| {
+                            card.prepaint_at(at, window, cx);
+                            card
+                        })
+                        .collect();
+                    (page, cards, hands)
+                })
             },
-            move |bounds, _, window, cx| {
-                let v = view.clone();
-                view.update(cx, |ed, cx| ed.paint_page(bounds, v, window, cx));
+            move |bounds, (page, mut cards, hands): Ready, window, cx| {
+                window.set_cursor_style(CursorStyle::IBeam, &page);
+                for (hitbox, style) in &hands {
+                    window.set_cursor_style(*style, hitbox);
+                }
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    view.update(cx, |ed, cx| ed.paint_page(window, cx));
+                    // (After the page: a press on a card's button is the card's.)
+                    listen(&view, page, window);
+                    for card in &mut cards {
+                        card.paint(window, cx);
+                    }
+                    view.update(cx, |ed, cx| ed.paint_over(window, cx));
+                });
+                if view.read(cx).focus.is_focused(window) {
+                    let focus = view.read(cx).focus.clone();
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
+                }
             },
         )
         .absolute()
         .size_full()
     }
 
-    /// Works out which blocks are in view and shapes them.
-    fn prepare(&mut self, bounds: Bounds<Pixels>, window: &mut Window, _cx: &mut Context<Self>) {
-        let u = Self::unit(window);
+    /// Works out which blocks are in view, shapes them and lays out the cards among them.
+    fn prepare(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Vec<(AnyElement, Point<Pixels>)> {
+        let u = self.unit;
+        if self.area.size != bounds.size {
+            // What floats over the page was placed for another size: once more, now that this one is known.
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         self.area = bounds;
         let width = f32::from(bounds.size.width) - (self.pad.1 + self.pad.3) * u;
         if (width - self.width).abs() > 0.5 {
+            // The line at the top stays there when the page gets another width.
+            self.rebuild_tops();
+            let first = self.block_at_y(self.scroll - self.pad.0 * u);
+            let into = self.scroll - self.tops[first];
+            let had = self.width > 0.0;
             self.width = width;
-            self.cache.clear();
-            self.heights.clear();
-            self.tops_dirty = true;
+            self.guess_all();
+            self.rebuild_tops();
+            if had && self.scroll > 0.0 {
+                self.scroll = self.tops[first] + into.min(self.height_of(first));
+            }
         }
-        if self.tops_dirty || self.tops.len() != self.blocks.len() + 1 {
-            self.rebuild_tops(u);
+        self.rebuild_tops();
+        if std::mem::take(&mut self.show_caret) {
+            self.reveal(window);
         }
-        let view_h = f32::from(bounds.size.height) - (self.pad.0 + self.pad.2) * u;
-        self.scroll = self.scroll.clamp(0.0, (self.total() - view_h * 0.5).max(0.0));
-        for _ in 0..3 {
-            let first = self.block_at_y(self.scroll);
-            let mut i = first;
-            let mut out = Vec::new();
+        let view_h = self.view_h();
+        let mut cards = Vec::new();
+        for _ in 0..4 {
+            self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+            let top = self.scroll - self.pad.0 * u;
+            let mut i = self.block_at_y(top);
+            let mut y = self.tops[i];
             let mut shifted = 0.0;
-            while i < self.blocks.len() && self.tops[i] < self.scroll + view_h + 40.0 {
-                let before = self.height_of(i, u);
+            self.vis.clear();
+            cards.clear();
+            while i < self.blocks.len() && y < top + view_h {
+                let before = self.height_of(i);
                 let s = self.shaped(i, window);
-                let after = self.height_of(i, u);
-                // A block above the top that turned out another height must not push the page about.
-                if self.tops[i] < self.scroll && (after - before).abs() > 0.01 {
-                    shifted += after - before;
+                if self.blocks[i].kind == "file" && let Some(mut card) = self.file_card(i, cx) {
+                    let room = size(AvailableSpace::Definite(px(self.width)), AvailableSpace::MinContent);
+                    let h = f32::from(card.layout_as_root(room, window, cx).height);
+                    self.set_height(i, h);
+                    cards.push((i, card));
                 }
-                out.push((i, s));
+                let now = self.height_of(i);
+                // A block above the top that turned out another height must not push the page about.
+                if self.tops[i] < top {
+                    shifted += now - before;
+                }
+                self.vis.push((i, y, s));
+                y += now;
                 i += 1;
             }
-            let dirty = self.tops_dirty;
-            if dirty {
-                self.rebuild_tops(u);
+            if !self.tops_dirty {
+                break;
             }
+            self.rebuild_tops();
             self.scroll += shifted;
-            self.vis = out.into_iter().map(|(i, s)| (i, self.tops[i], s)).collect();
-            if !dirty {
-                break;
-            }
         }
+        for v in &mut self.vis {
+            v.1 = self.tops[v.0];
+        }
+        cards.into_iter().map(|(i, card)| (card, self.on_window(0.0, self.tops[i]))).collect()
     }
 
-    fn paint_page(&mut self, bounds: Bounds<Pixels>, view: Entity<Self>, window: &mut Window, cx: &mut Context<Self>) {
-        let u = Self::unit(window);
-        let focused = self.focus.is_focused(window);
-        let (left, top) = (f32::from(bounds.origin.x) + self.pad.3 * u, f32::from(bounds.origin.y) + self.pad.0 * u);
-        let right = left + self.width;
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            let vis = self.vis.clone();
-            let blank = self.is_blank();
-            self.caret_rect = None;
-            for (i, ctop, s) in &vis {
-                let y = top + ctop - self.scroll;
-                self.paint_block(*i, y, left, s, focused, blank, window, cx);
-            }
-            self.paint_others(top, left, &vis, window, cx);
-            self.paint_grip(left, top, right, u, window, cx);
-            // The scroll bar.
-            let view_h = f32::from(bounds.size.height);
-            let total = (self.total() + (self.pad.0 + self.pad.2) * u).max(1.0);
-            if total > view_h {
-                let th = (view_h * view_h / total).max(24.0);
-                let ty = f32::from(bounds.origin.y) + self.scroll / total * view_h;
-                window.paint_quad(fill(bx(f32::from(bounds.origin.x + bounds.size.width) - 5.0, ty, 3.0, th), ca("accent", 0.3)).corner_radii(px(2.0)));
-            }
-        });
-        if focused {
-            window.handle_input(&self.focus, ElementInputHandler::new(bounds, view.clone()), cx);
-        }
-        let v = view.clone();
-        window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && bounds.contains(&ev.position) {
-                v.update(cx, |ed, cx| ed.mouse_down(ev, window, cx));
-            }
-        });
-        let v = view.clone();
-        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && (bounds.contains(&ev.position) || ev.pressed_button.is_some()) {
-                v.update(cx, |ed, cx| ed.mouse_move(ev, bounds, window, cx));
-            }
-        });
-        let v = view.clone();
-        window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble {
-                v.update(cx, |ed, cx| ed.mouse_up(ev, window, cx));
-            }
-        });
-        let v = view;
-        window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && bounds.contains(&ev.position) {
-                v.update(cx, |ed, cx| ed.wheel(ev, window, cx));
-            }
-        });
-    }
-
-    fn number_at(&self, i: usize) -> usize {
-        let ind = self.blocks[i].indent;
-        let mut n = 1;
-        let mut j = i;
-        while j > 0 {
-            j -= 1;
-            let b = &self.blocks[j];
-            if b.kind == "num" && b.indent == ind {
-                n += 1;
-            } else if b.is_list() && b.indent > ind {
+    /// The links, boxes and the grip: where the pointer is a hand.
+    fn hands(&self) -> Vec<(Bounds<Pixels>, CursorStyle)> {
+        let u = self.unit;
+        let mut out = Vec::new();
+        for (i, top, s) in &self.vis {
+            let b = &self.blocks[*i];
+            let g = geom(b, u, *i == 0);
+            let place = |x: f32, y: f32, w: f32, h: f32| Bounds::new(self.on_window(x, top + y), size(px(w), px(h)));
+            if !b.has_text() {
+                out.push((place(0.0, 0.0, self.width, self.height_of(*i)), CursorStyle::Arrow));
                 continue;
-            } else {
-                break;
+            }
+            for k in &s.links {
+                let (a, z) = if k.md { (k.ts, k.te) } else { (k.s, k.e) };
+                out.extend(s.span_rects(&b.text, a, z).into_iter().map(|(x, y, w)| (place(g.x + x, g.top + g.pad_t + y, w, s.line_h), CursorStyle::PointingHand)));
+            }
+            if b.kind == "todo" && !self.locked() {
+                out.push((place(b.indent as f32 * STEP * u, g.top, 14.0 * u, g.line_h), CursorStyle::PointingHand));
             }
         }
-        n
+        if let Some(r) = self.grip_at() {
+            out.push((r, if matches!(self.drag, Some(Drag::Grip { .. })) { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }));
+        }
+        out
     }
 
-    fn hint_for(&self, i: usize, blank: bool) -> Option<String> {
-        let b = &self.blocks[i];
-        if !b.text.is_empty() {
+    fn paint_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.focus.is_focused(window);
+        let blank = self.is_blank();
+        self.paint_marks(window);
+        for k in 0..self.vis.len() {
+            self.paint_block(k, focused, blank, window, cx);
+        }
+        self.paint_others(window, cx);
+    }
+
+    /// What lies over the cards too: the grip, where a moved block lands, the scroll bar.
+    fn paint_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let u = self.unit;
+        if let Some(Drag::Grip { slot: Some(slot), unit, .. }) = self.drag {
+            // Nothing is said while it would land where it is.
+            if slot < unit.0 || slot > unit.1 {
+                let at = self.on_window(0.0, self.tops.get(slot).copied().unwrap_or(self.total()));
+                let line = Bounds::new(at - point(px(0.0), px(1.0)), size(px(self.width), px(2.0)));
+                window.paint_quad(fill(line.dilate(px(2.0)), ca("accent", 0.18)).corner_radii(px(3.0)));
+                window.paint_quad(fill(line, c("accent")).corner_radii(px(1.0)));
+            }
+        }
+        if let Some(r) = self.grip_at() {
+            let held = matches!(self.drag, Some(Drag::Grip { .. }));
+            if held || r.contains(&self.pointer) {
+                window.paint_quad(fill(r, ca("accent", 0.16)).corner_radii(px(5.0 * u)));
+            }
+            let dots = Bounds::centered_at(r.center(), size(px(10.0 * u), px(16.0 * u)));
+            paint_icon(glyph::GRIP, dots, c(if held { "accent" } else { "dim" }), window, cx);
+        }
+        if let Some((y, h)) = self.thumb() {
+            let right = f32::from(self.area.origin.x + self.area.size.width);
+            let held = matches!(self.drag, Some(Drag::Bar { .. }));
+            window.paint_quad(fill(bx(right - 6.0, y + 2.0, 4.0, h - 4.0), ca("accent", if held { 0.55 } else { 0.3 })).corner_radii(px(2.0)));
+        }
+    }
+
+    /// Where the grip of the block under the pointer (or the one being moved) is.
+    pub(crate) fn grip_at(&self) -> Option<Bounds<Pixels>> {
+        if self.locked() {
             return None;
         }
-        let here = self.caret.b == i;
-        if !here && !blank {
+        let i = match self.drag {
+            Some(Drag::Grip { unit, .. }) => unit.0,
+            Some(_) => return None,
+            None => self.hover?,
+        };
+        let u = self.unit;
+        let g = geom(self.blocks.get(i)?, u, i == 0);
+        let (top, h) = (*self.tops.get(i)?, self.height_of(i));
+        let line = if g.fixed.is_some() { h } else { g.line_h };
+        let y = (g.top + g.pad_t + (line - 22.0 * u) / 2.0).min(h - 22.0 * u).max(0.0);
+        Some(Bounds::new(self.on_window(-22.0 * u, top + y), size(px(18.0 * u), px(22.0 * u))))
+    }
+
+    /// The blocks an AI changed: a warm wash on each and a molten bar beside it; `soon`, only the bar.
+    fn paint_marks(&mut self, window: &mut Window) {
+        let Some(m) = &self.marks else { return };
+        let u = self.unit;
+        let since = m.landed.elapsed();
+        let k = 1.0 - (since.as_secs_f32() / LANDS.as_secs_f32()).min(1.0);
+        let (from, to): (Hsla, Hsla) = (rgb(0xffd23f).into(), rgb(0xf88008).into());
+        let mut any = false;
+        for (i, top, _) in &self.vis {
+            if !m.ids.contains(&self.blocks[*i].id) {
+                continue;
+            }
+            any = true;
+            let at = self.on_window(0.0, *top);
+            let h = px(self.height_of(*i));
+            if !m.soon {
+                let wash = Bounds::new(at - point(px(8.0 * u), px(0.0)), size(px(self.width + 16.0 * u), h));
+                let near = ca("accent-soft", 0.11 + 0.2 * k * k);
+                window.paint_quad(fill(wash, linear_gradient(90.0, linear_color_stop(near, 0.0), linear_color_stop(near.opacity(0.0), 1.0))).corner_radii(px(5.0 * u)));
+            }
+            let bar = Bounds::new(point(self.area.origin.x + px(3.0), at.y), size(px(2.0), h));
+            let k = if m.soon { 0.5 } else { 1.0 };
+            window.paint_quad(fill(bar, linear_gradient(180.0, linear_color_stop(from.opacity(k), 0.0), linear_color_stop(to.opacity(k), 1.0))).corner_radii(px(1.0)));
+        }
+        if any && since < LANDS && !m.soon {
+            window.request_animation_frame();
+        }
+    }
+
+    fn hint_for(&self, i: usize, focused: bool, blank: bool) -> Option<String> {
+        let b = &self.blocks[i];
+        if !b.text.is_empty() || !(blank || focused && self.caret.b == i && self.bsel.is_none()) || self.waiting {
             return None;
         }
         Some(match b.kind.as_str() {
@@ -165,464 +254,229 @@ impl NoteEditor {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn paint_block(&mut self, i: usize, y: f32, left: f32, s: &Rc<Shaped>, focused: bool, blank: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let u = Self::unit(window);
-        let b = self.blocks[i].clone();
-        let g = geom(&b, u, i == 0);
-        let h = self.height_of(i, u);
-        let w = self.width;
+    fn paint_block(&self, k: usize, focused: bool, blank: bool, window: &mut Window, cx: &mut App) {
+        let (i, ref s) = (self.vis[k].0, self.vis[k].2.clone());
+        let b = &self.blocks[i];
+        let u = self.unit;
+        let g = geom(b, u, i == 0);
+        let (h, w) = (self.height_of(i), self.width);
+        let at = self.on_window(0.0, self.vis[k].1);
+        let (left, y) = (f32::from(at.x), f32::from(at.y));
+        let moving = matches!(self.drag, Some(Drag::Grip { unit, slot: Some(_), .. }) if i >= unit.0 && i < unit.1);
+        let dim = |color: Hsla| if moving { color.opacity(0.4) } else { color };
         if self.bsel.is_some_and(|(a, z)| i >= a && i <= z) {
-            window.paint_quad(fill(bx(left - 4.0, y, w + 8.0, h), ca("accent", 0.16)));
+            window.paint_quad(fill(bx(left, y, w, h), ca("accent", 0.16)).corner_radii(px(4.0 * u)));
         }
-        let text_x = left + g.x;
-        let text_y = y + g.top + g.pad_t;
+        let (text_x, text_y) = (left + g.x, y + g.top + g.pad_t);
+        let mark_x = left + b.indent as f32 * STEP * u;
         match b.kind.as_str() {
-            "divider" => {
-                window.paint_quad(fill(bx(left + g.x, y + h / 2.0, w - g.x, 1.0), crate::line()));
-                return;
-            }
-            "file" => return self.paint_file(i, &b, y, left, &g, u, window, cx),
-            k if !orbiterm_notes::document::is_known(k) => {
-                window.paint_quad(quad(bx(left, y + 3.0 * u, w, h - 6.0 * u), 4.0 * u, gpui::transparent_black(), 1.0, crate::line(), BorderStyle::Dashed));
-                self.paint_small(&t("notes.block.newer"), left + 8.0 * u, y + 3.0 * u, 11.5 * u, c("dim"), h - 6.0 * u, window, cx);
-                return;
-            }
-            "code" => {
-                let bounds = bx(left, y + g.top, w, h - g.top - g.bottom);
-                window.paint_quad(quad(bounds, 4.0 * u, c("code-bg"), 1.0, crate::hair(), BorderStyle::Solid));
-            }
-            "quote" => window.paint_quad(fill(bx(left, y, 3.0 * u, h), c("accent"))),
-            _ => {}
-        }
-        // The marker of a list.
-        let ind = b.indent as f32 * 20.0 * u;
-        match b.kind.as_str() {
+            "divider" => return window.paint_quad(fill(bx(mark_x, y + (h - 1.0) / 2.0, w - (mark_x - left), 1.0), dim(crate::line()))),
+            "file" => return,
+            "code" => window.paint_quad(quad(bx(left, y + g.top, w, h - g.top - g.bottom), 4.0 * u, dim(c("code-bg")), 1.0, dim(crate::hair()), BorderStyle::Solid)),
+            "quote" => window.paint_quad(fill(bx(left, y, 3.0 * u, h), dim(c("accent")))),
             "todo" => {
                 let side = 12.0 * u;
-                let r = bx(left + ind + 1.0, y + (g.line_h - side) / 2.0, side, side);
-                window.paint_quad(quad(r, 0.0, if b.checked { c("accent") } else { gpui::transparent_black() }, 1.0, c("accent"), BorderStyle::Solid));
+                let r = bx(mark_x + 1.0, y + g.top + (g.line_h - side) / 2.0, side, side);
+                window.paint_quad(quad(r, 2.0 * u, if b.checked { dim(c("accent")) } else { transparent_black() }, 1.0, dim(c("accent")), BorderStyle::Solid));
                 if b.checked {
-                    self.paint_small("✓", f32::from(r.origin.x) + 1.5 * u, f32::from(r.origin.y) - 1.0 * u, 11.0 * u, c("ink"), side, window, cx);
+                    paint_icon(glyph::CHECK, r.dilate(px(-1.0 * u)), dim(c("ink")), window, cx);
                 }
             }
-            "bullet" => self.paint_small(BULLETS[b.indent as usize % 3], left + ind + 3.0 * u, y, g.font_px, c("accent"), g.line_h, window, cx),
+            "bullet" => {
+                self.words(BULLETS[b.indent as usize % 3], mark_x + 3.0 * u, y + g.top, g.font_px, dim(c("accent")), g.line_h, window, cx);
+            }
             "num" => {
-                let n = format!("{}.", self.number_at(i));
-                self.paint_small(&n, left + ind, y, g.font_px, c("accent"), g.line_h, window, cx);
+                // Right against the text, so the dots stand in a line.
+                let n = format!("{}.", self.numbers.get(i).copied().unwrap_or(1));
+                let line = shape_words(&n, &self.family, g.font_px, dim(c("accent")), window);
+                let x = (mark_x + 18.0 * u - f32::from(line.width())).max(mark_x - 4.0 * u);
+                let _ = line.paint(point(px(x), px(y + g.top)), px(g.line_h), TextAlign::Left, None, window, cx);
+            }
+            kind if !is_known(kind) => {
+                window.paint_quad(quad(bx(left, y + 3.0 * u, w, h - 6.0 * u), 4.0 * u, transparent_black(), 1.0, dim(crate::line()), BorderStyle::Dashed));
+                self.words(&t("notes.block.newer"), left + 8.0 * u, y + 3.0 * u, FONT * 0.9 * u, dim(c("dim")), h - 6.0 * u, window, cx);
+                return;
             }
             _ => {}
         }
         // The selection under the letters.
-        if let Some((a, z)) = self.selection().filter(|(a, z)| i >= a.b && i <= z.b && a != z) {
-            let from = if i == a.b { a.at } else { 0 };
-            let to = if i == z.b { z.at } else { len16(&b.text) };
-            for (rx, ry, rw) in s.span_rects(&b.text, from, to) {
-                let rw = if i < z.b { rw + g.line_h * 0.3 } else { rw };
-                window.paint_quad(fill(bx(text_x + rx, text_y + ry, rw.max(2.0), g.line_h), ca("accent", 0.35)));
+        if let Some((a, z)) = self.part_in(i).filter(|_| self.selection().is_some()) {
+            let goes_on = self.selection().is_some_and(|(_, end)| i < end.b);
+            let rects = s.span_rects(&b.text, a, z);
+            let last = rects.len().saturating_sub(1);
+            for (n, (rx, ry, rw)) in rects.into_iter().enumerate() {
+                let rw = if goes_on && n == last { rw + g.line_h * 0.3 } else { rw };
+                window.paint_quad(fill(bx(text_x + rx, text_y + ry, rw.max(1.0), g.line_h), ca("accent", 0.35)));
+            }
+            if goes_on && b.text.is_empty() {
+                window.paint_quad(fill(bx(text_x, text_y, g.line_h * 0.3, g.line_h), ca("accent", 0.35)));
             }
         }
-        // The text.
+        // In streamer mode the lines are bars: their length, not their words.
+        if crate::state::streamer(cx) {
+            for (x, y, w) in s.span_rects(&b.text, 0, len16(&b.text)) {
+                window.paint_quad(fill(bx(text_x + x, text_y + y + g.line_h * 0.28, w, g.line_h * 0.44), c("txt").opacity(0.22)).corner_radii(px(g.line_h * 0.2)));
+            }
+            return;
+        }
         for (li, line) in s.lines.iter().enumerate() {
             let origin = point(px(text_x), px(text_y + s.ys[li]));
             let _ = line.paint_background(origin, px(g.line_h), TextAlign::Left, None, window, cx);
             let _ = line.paint(origin, px(g.line_h), TextAlign::Left, None, window, cx);
         }
-        if let Some(hint) = self.hint_for(i, blank) {
-            self.paint_small(&hint, text_x, text_y, g.font_px, c("dim2"), g.line_h, window, cx);
+        if let Some(hint) = self.hint_for(i, focused, blank) {
+            self.words(&hint, text_x, text_y, g.font_px, c("dim2"), g.line_h, window, cx);
         }
-        // The caret.
-        if self.caret.b == i && b.has_text() {
-            let (px_, py_) = s.point_for(&b.text, self.caret.at);
-            let r = bx(text_x + px_, text_y + py_, 1.5 * u.max(1.0), g.line_h);
-            self.caret_rect = Some(r);
-            self.caret_win = Some(point(r.origin.x, r.origin.y + px(g.line_h + 4.0)));
-            if focused && (self.selection().is_none() || self.marked.is_some()) {
-                window.paint_quad(fill(r, c("accent")));
+        if let Some(m) = self.marked.as_ref().filter(|_| self.caret.b == i) {
+            for (rx, ry, rw) in s.span_rects(&b.text, m.start, m.end) {
+                window.paint_quad(fill(bx(text_x + rx, text_y + ry + g.line_h - 2.0, rw, 1.0), c("txt")));
             }
         }
-        // A masked value under the pointer.
-        if let Some((hb, hs, he)) = self.hover_secret
-            && hb == i {
-                let (x0, y0) = s.point_for(&b.text, hs);
-                let (x1, _) = s.point_for(&b.text, he);
-                let _ = x1;
-                self.secret_cap = Some(point(px(text_x + x0), px(text_y + y0)));
-            }
+        if focused && self.caret.b == i && self.bsel.is_none() && !self.locked() && (self.selection().is_none() || self.marked.is_some()) {
+            let (cx_, cy) = s.point_for(&b.text, self.caret.at);
+            window.paint_quad(fill(bx(text_x + cx_ - 0.5, text_y + cy + 1.0, 1.5 * u.max(1.0), g.line_h - 2.0), c("accent")));
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn paint_small(&self, text: &str, x: f32, y: f32, font_px: f32, color: Hsla, line_h: f32, window: &mut Window, cx: &mut App) {
-        let run = TextRun { len: text.len(), font: font(self.family.clone()), color, background_color: None, underline: None, strikethrough: None };
-        let line = window.text_system().shape_line(text.to_owned().into(), px(font_px), &[run], None);
+    fn words(&self, text: &str, x: f32, y: f32, font_px: f32, color: Hsla, line_h: f32, window: &mut Window, cx: &mut App) {
+        let line = shape_words(text, &self.family, font_px, color, window);
         let _ = line.paint(point(px(x), px(y)), px(line_h), TextAlign::Left, None, window, cx);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn paint_file(&mut self, i: usize, b: &orbiterm_notes::document::Block, y: f32, left: f32, g: &Geom, u: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(f) = b.file().cloned() else { return };
-        let h = g.fixed.unwrap_or(52.0 * u);
-        let w = self.width;
-        let name = f.get("name").and_then(Value::as_str).unwrap_or("file").to_owned();
-        let size = f.get("size").and_then(Value::as_u64).unwrap_or(0);
-        let sha = f.get("sha").and_then(Value::as_str).unwrap_or("").to_owned();
-        let card = bx(left, y + 3.0 * u, w, h - 6.0 * u);
-        window.paint_quad(quad(card, 6.0 * u, black().opacity(0.2), 1.0, crate::hair(), BorderStyle::Solid));
-        let tx;
-        let pic = g.fixed.is_some_and(|x| x > 100.0 * u);
-        if pic && let Some(img) = self.picture_of(&sha, cx) {
-            let size_px = img.size(0);
-            let (iw, ih) = (size_px.width.0 as f32, size_px.height.0 as f32);
-            let room = (h - 12.0 * u, w - 24.0 * u);
-            let k = (room.0 / ih).min(room.1 / iw).min(1.0);
-            let r = bx(left + 6.0 * u, y + 6.0 * u, iw * k, ih * k);
-            let _ = window.paint_image(r, r, Corners::all(px(4.0 * u)), img, 0, false);
-            tx = left + 6.0 * u + iw * k + 12.0 * u;
-        } else {
-            window.paint_quad(quad(bx(left + 10.0 * u, y + h / 2.0 - 13.0 * u, 26.0 * u, 26.0 * u), 5.0 * u, ca("accent", 0.12), 1.0, ca("accent", 0.3), BorderStyle::Solid));
-            self.paint_small("▤", left + 17.0 * u, y + h / 2.0 - 10.0 * u, 14.0 * u, c("accent"), 20.0 * u, window, cx);
-            tx = left + 46.0 * u;
-        }
-        let note = self.file_note(&f);
-        let meta = format!("{} · {}{}", files::kind_text(&name), files::size_text(size), note.as_ref().map_or(String::new(), |n| format!(" · {n}")));
-        self.paint_small(&name, tx, y + h / 2.0 - 17.0 * u, 12.5 * u, c("hi"), 18.0 * u, window, cx);
-        self.paint_small(&meta, tx, y + h / 2.0 + 1.0 * u, 11.0 * u, c("dim"), 16.0 * u, window, cx);
-        // Its two buttons, at the right: save, and remove from the note.
-        self.paint_small("⤓", left + w - 54.0 * u, y + h / 2.0 - 10.0 * u, 14.0 * u, c("txt3"), 20.0 * u, window, cx);
-        self.paint_small("✕", left + w - 26.0 * u, y + h / 2.0 - 10.0 * u, 13.0 * u, c("txt3"), 20.0 * u, window, cx);
-        let _ = i;
-    }
-
-    fn paint_others(&mut self, top: f32, left: f32, vis: &[(usize, f32, Rc<Shaped>)], window: &mut Window, cx: &mut Context<Self>) {
-        let u = Self::unit(window);
+    /// The others' carets, selections and names.
+    fn paint_others(&mut self, window: &mut Window, cx: &mut App) {
+        self.others_at.clear();
+        let u = self.unit;
         let remote = self.remote.clone();
         for r in &remote {
-            let Some((id, at)) = &r.caret else { continue };
-            let Some(i) = self.index.get(id).copied() else { continue };
-            let Some((_, ctop, s)) = vis.iter().find(|(vi, _, _)| *vi == i) else { continue };
-            let b = &self.blocks[i];
-            let g = geom(b, u, i == 0);
-            let (x, y) = s.point_for(&b.text, (*at).min(len16(&b.text)));
-            let (ox, oy) = (left + g.x + x, top + ctop - self.scroll + g.top + g.pad_t + y);
-            if let Some((aid, aat)) = &r.anchor
-                && aid == id && aat != at {
-                    let (a, z) = ((*aat).min(*at), (*aat).max(*at));
-                    for (rx, ry, rw) in s.span_rects(&b.text, a, z) {
-                        window.paint_quad(fill(bx(left + g.x + rx, top + ctop - self.scroll + g.top + g.pad_t + ry, rw, g.line_h), r.color.opacity(0.22)));
+            let Some((a, h)) = r.at() else { continue };
+            let (s0, z0) = (a.min(h), a.max(h));
+            let mut lines: Option<(f32, f32)> = None;
+            let mut anchor: Option<Point<Pixels>> = None;
+            let mut caret: Option<Point<Pixels>> = None;
+            let mut tall = 0.0;
+            for (i, top, s) in &self.vis {
+                if *i < s0.b || *i > z0.b || !self.blocks[*i].has_text() {
+                    continue;
+                }
+                let b = &self.blocks[*i];
+                let g = geom(b, u, *i == 0);
+                let at = |x: f32, y: f32| self.on_window(g.x + x, top + g.top + g.pad_t + y);
+                let mut saw = |p: Point<Pixels>| {
+                    let (y0, y1) = (f32::from(p.y), f32::from(p.y) + s.line_h);
+                    lines = Some(lines.map_or((y0, y1), |(a, z)| (a.min(y0), z.max(y1))));
+                    anchor = anchor.or(Some(p));
+                };
+                if s0 != z0 {
+                    let from = if *i == s0.b { s0.at } else { 0 };
+                    let to = if *i == z0.b { z0.at } else { len16(&b.text) };
+                    for (x, y, w) in s.span_rects(&b.text, from, to) {
+                        saw(at(x, y));
+                        window.paint_quad(fill(Bounds::new(at(x, y), size(px(w), px(s.line_h))), r.color.opacity(0.22)));
                     }
                 }
-            // The block it is in carries a bar, as the page's own does.
-            window.paint_quad(fill(bx(left - 12.0 * u, top + ctop - self.scroll + g.top, 3.0 * u, s.height), r.color.opacity(0.9)));
-            window.paint_quad(fill(bx(ox - 1.0, oy, 2.0, g.line_h), r.color));
-            window.paint_quad(fill(bx(ox - 3.0, oy - 3.0, 6.0, 6.0), r.color).corner_radii(px(3.0)));
-            // Their name above the caret.
-            let tag = orbiterm_ui::fmt::clip(&r.name, 14);
-            let tw = (tag.chars().count() as f32 * 6.2 + 8.0) * u.max(1.0);
-            let ty = if oy - self.scroll.min(0.0) - 14.0 * u < f32::from(self.area.origin.y) { oy + g.line_h } else { oy - 13.0 * u };
-            window.paint_quad(fill(bx(ox, ty, tw, 12.0 * u), r.color).corner_radii(px(3.0)));
-            self.paint_small(&tag, ox + 4.0 * u, ty - 1.0 * u, 10.0 * u, rgb(0x1a1209).into(), 13.0 * u, window, cx);
-        }
-    }
-
-    fn paint_grip(&mut self, left: f32, top: f32, right: f32, u: f32, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, Some(slot))) = &self.drag.grip {
-            let y = top + self.tops.get(*slot).copied().unwrap_or(self.total()) - self.scroll;
-            window.paint_quad(fill(bx(left - 4.0, y - 1.0, right - left + 8.0, 2.0), c("accent")).corner_radii(px(1.0)));
-        }
-        let Some(i) = self.hover.filter(|i| *i < self.blocks.len()) else { return };
-        if self.read_only {
-            return;
-        }
-        let g = geom(&self.blocks[i], u, i == 0);
-        let y = top + self.tops[i] - self.scroll + g.top;
-        self.paint_small("⠿", left - 21.0 * u, y + 1.0 * u, 14.0 * u, c("dim"), g.line_h, window, cx);
-    }
-
-    // ---------- the mouse ----------
-
-    fn local(&self, p: Point<Pixels>, window: &Window) -> (f32, f32) {
-        let u = Self::unit(window);
-        (f32::from(p.x - self.area.origin.x) - self.pad.3 * u, f32::from(p.y - self.area.origin.y) - self.pad.0 * u + self.scroll)
-    }
-
-    fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        let u = Self::unit(window);
-        let (x, y) = self.local(ev.position, window);
-        self.bar = match self.bar.take() {
-            Some(Bar::Link { .. }) => None,
-            other => other,
-        };
-        if self.slash.is_some() {
-            self.slash = None;
-        }
-        if ev.button == MouseButton::Right {
-            return self.context_menu(ev.position, x, y, window, cx);
-        }
-        if ev.button != MouseButton::Left {
-            return;
-        }
-        let i = self.block_at_y(y);
-        let g = geom(&self.blocks[i], u, i == 0);
-        // The grip: a block picked up.
-        if x < -4.0 * u && x > -26.0 * u && !self.read_only {
-            let ids = match self.bsel {
-                Some((a, z)) if i >= a && i <= z => self.blocks[a..=z].iter().map(|b| b.id.clone()).collect(),
-                _ => vec![self.blocks[i].id.clone()],
-            };
-            self.drag.grip = Some((ids, None));
-            return;
-        }
-        let b = &self.blocks[i];
-        match b.kind.as_str() {
-            "todo" if x >= g.x - 20.0 * u + b.indent as f32 * 0.0 && x <= b.indent as f32 * 20.0 * u + 16.0 * u && !self.read_only => {
-                self.toggle_todo(i, cx);
-                return;
-            }
-            "file" => {
-                if x > self.width - 38.0 * u {
-                    self.remove_block(i, cx);
-                } else if x > self.width - 66.0 * u {
-                    self.save_file(i, cx);
-                }
-                return;
-            }
-            _ => {}
-        }
-        if !b.has_text() {
-            self.bsel = Some((i, i));
-            self.anchor = None;
-            cx.notify();
-            return;
-        }
-        // A click on a link with the shortcut's key opens it.
-        let p = self.pos_at(x, y, window);
-        if ev.modifiers.secondary(cx) && let Some(s) = self.cache.get(&self.blocks[p.b].id)
-            && let Some(k) = s.links.iter().find(|k| p.at >= k.s && p.at <= k.e) {
-                cx.open_url(&k.href);
-                return;
-            }
-        let extend = ev.modifiers.shift;
-        match ev.click_count {
-            2 => {
-                let (s, e) = (self.word_start(p), self.word_end(p));
-                self.anchor = Some(Pos { b: p.b, at: s });
-                self.caret = Pos { b: p.b, at: e };
-                self.bsel = None;
-            }
-            n if n >= 3 => {
-                self.anchor = Some(Pos { b: p.b, at: 0 });
-                self.caret = Pos { b: p.b, at: len16(&self.blocks[p.b].text) };
-                self.bsel = None;
-            }
-            _ => {
-                self.set_caret(p, extend);
-                self.drag.text = true;
-                self.anchor = self.anchor.or(Some(p));
-                if self.anchor == Some(self.caret) && !extend {
-                    self.anchor = None;
-                    self.drag.text = true;
-                    self.drag_origin = Some(p);
+                if *i == h.b {
+                    let (x, y) = s.point_for(&b.text, h.at);
+                    saw(at(x, y));
+                    caret = Some(at(x, y));
+                    tall = s.line_h;
                 }
             }
-        }
-        self.goal_x = None;
-        self.close_slash_quiet();
-        cx.emit(super::EditorEvent::Caret);
-        cx.notify();
-    }
-
-    fn mouse_move(&mut self, ev: &MouseMoveEvent, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let (x, y) = self.local(ev.position, window);
-        let u = Self::unit(window);
-        if let Some((ids, _)) = self.drag.grip.clone() {
-            if ev.pressed_button != Some(MouseButton::Left) {
-                self.drag.grip = None;
-                return;
+            let (Some((y0, y1)), Some(anchor)) = (lines, anchor) else { continue };
+            if let Some(p) = caret {
+                window.paint_quad(fill(Bounds::new(p - point(px(1.0), px(0.0)), size(px(2.0), px(tall))), r.color));
+                window.paint_quad(fill(Bounds::new(p - point(px(3.0), px(3.0)), size(px(6.0), px(6.0))), r.color).corner_radii(px(3.0)));
             }
-            let k = self.block_at_y(y);
-            let mid = self.tops[k] + self.height_of(k, u) / 2.0;
-            let slot = if y > mid { k + 1 } else { k };
-            self.drag.grip = Some((ids, Some(slot)));
-            self.edge_scroll(ev.position, bounds, window);
-            cx.notify();
-            return;
-        }
-        if self.drag.text && ev.pressed_button == Some(MouseButton::Left) {
-            let p = self.pos_at(x, y.clamp(0.0, self.total()), window);
-            let origin = self.anchor.or(self.drag_origin).unwrap_or(p);
-            if origin.b != p.b {
-                self.bsel = Some((origin.b.min(p.b), origin.b.max(p.b)));
-                self.anchor = None;
-                self.caret = p;
-            } else {
-                self.bsel = None;
-                self.anchor = Some(origin);
-                self.caret = p;
+            // Of a selection over several lines, a bar in the margin.
+            if y1 - y0 > tall + 1.0 || caret.is_none() {
+                window.paint_quad(fill(Bounds::new(point(self.area.origin.x + px(2.0), px(y0)), size(px(3.0), px(y1 - y0))), r.color.opacity(0.9)).corner_radii(px(1.5)));
+                let (_, top) = self.local(point(px(0.0), px(y0)));
+                self.others_at.push((r.client, (0.0, top, top + y1 - y0, true)));
             }
-            self.edge_scroll(ev.position, bounds, window);
-            cx.notify();
-            return;
-        }
-        // The pointer over a block: its grip; over a masked value: its capsule.
-        let i = (y >= 0.0 && y <= self.total()).then(|| self.block_at_y(y));
-        let mut changed = self.hover != i;
-        self.hover = i;
-        let secret = i.and_then(|i| {
-            if !self.blocks[i].has_text() || x < 0.0 {
-                return None;
+            if let Some(p) = caret {
+                let (x, y) = self.local(p);
+                self.others_at.push((r.client, (x, y, y + tall, false)));
             }
-            let s = self.cache.get(&self.blocks[i].id).cloned()?;
-            let p = self.pos_at(x, y, window);
-            s.masks.iter().find(|m| p.at >= m.s && p.at < m.e).map(|m| (i, m.s, m.e))
-        });
-        if secret != self.hover_secret {
-            if secret.is_none() {
-                self.secret_cap = None;
-            }
-            self.hover_secret = secret;
-            self.copied_secret = None;
-            changed = true;
-        }
-        if changed {
-            cx.notify();
-        }
-    }
-
-    fn edge_scroll(&mut self, p: Point<Pixels>, bounds: Bounds<Pixels>, window: &Window) {
-        let u = Self::unit(window);
-        let step = 14.0 * u;
-        if p.y < bounds.origin.y {
-            self.scroll = (self.scroll - step).max(0.0);
-        } else if p.y > bounds.origin.y + bounds.size.height {
-            self.scroll += step;
-        }
-    }
-
-    fn mouse_up(&mut self, ev: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if ev.button != MouseButton::Left {
-            return;
-        }
-        self.drag.text = false;
-        self.drag_origin = None;
-        if let Some((ids, Some(slot))) = self.drag.grip.take() {
-            let first = self.blocks.iter().position(|b| ids.contains(&b.id)).unwrap_or(0);
-            let last = first + ids.len() - 1;
-            if !(slot >= first && slot <= last + 1) {
-                let after = slot.checked_sub(1).map(|k| self.blocks[k].id.clone());
-                self.edit(|d| {
-                    d.stop_capturing();
-                    d.move_blocks(&ids, after.as_deref());
+            if r.just_moved() || self.other_on == Some(r.client) {
+                let name = shape_words(&r.name, &self.mono, 10.0 * u, rgb(0x1a1209).into(), window);
+                let w = px((f32::from(name.width()) + 8.0 * u).min(96.0 * u));
+                let h = px(12.0 * u);
+                let right = self.area.origin.x + self.area.size.width;
+                let x = if anchor.x > right - px(100.0 * u) { anchor.x - w + px(1.0) } else { anchor.x - px(1.0) };
+                let y = if px(y0) - h - px(1.0) < self.area.origin.y { px(y1 + 1.0) } else { px(y0) - h - px(1.0) };
+                let tag = Bounds::new(point(x, y), size(w, h));
+                window.paint_quad(fill(tag, r.color).corner_radii(px(3.0 * u)));
+                window.with_content_mask(Some(ContentMask { bounds: tag }), |window| {
+                    let _ = name.paint(point(x + px(4.0 * u), y), h, TextAlign::Left, None, window, cx);
                 });
-                self.reload();
-                if let Some(i) = self.index.get(&ids[0]).copied() {
-                    self.bsel = Some((i, i + ids.len() - 1));
-                    self.anchor = None;
+            }
+        }
+        // An AI's bar says whose it is while the pointer is on it.
+        if let Some(m) = &self.marks
+            && self.pointer.x < self.area.origin.x + px(14.0) && self.area.contains(&self.pointer) {
+                let (_, y) = self.local(self.pointer);
+                let on = self.vis.iter().find(|(i, top, _)| y >= *top && y < top + self.height_of(*i) && m.ids.contains(&self.blocks[*i].id));
+                if let Some((_, top, _)) = on {
+                    let label = shape_words(&m.label, &self.mono, 10.0 * u, rgb(0x1a1209).into(), window);
+                    let at = self.on_window(0.0, *top);
+                    let up = if at.y - px(13.0 * u) < self.area.origin.y { at.y + px(self.height_of(self.block_at_y(y)) + 1.0) } else { at.y - px(13.0 * u) };
+                    let tag = Bounds::new(point(self.area.origin.x + px(1.0), up), size(label.width() + px(8.0 * u), px(12.0 * u)));
+                    window.paint_quad(fill(tag, c("accent-soft")).corner_radii(px(3.0 * u)));
+                    let _ = label.paint(tag.origin + point(px(4.0 * u), px(0.0)), px(12.0 * u), TextAlign::Left, None, window, cx);
                 }
-                self.after_edit(cx);
-            } else {
-                cx.notify();
             }
-        }
     }
 
-    fn wheel(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let u = Self::unit(window);
-        let d = ev.delta.pixel_delta(px(19.5 * u));
-        let view_h = f32::from(self.area.size.height);
-        self.scroll = (self.scroll - f32::from(d.y)).clamp(0.0, (self.total() - view_h * 0.5).max(0.0));
-        self.secret_cap = None;
-        cx.stop_propagation();
-        cx.notify();
+    /// What a drag moved, scrolled or changed about the page, for a check: (scroll, how far it can go).
+    pub fn scroll_state(&self) -> (f32, f32) {
+        (self.scroll, self.max_scroll())
     }
 
-    fn context_menu(&mut self, at: Point<Pixels>, x: f32, y: f32, window: &mut Window, cx: &mut Context<Self>) {
-        use orbiterm_ui::menu::{Item, Menu};
-        let p = self.pos_at(x, y, window);
-        if self.selection().is_none() && self.bsel.is_none() {
-            self.set_caret(p, false);
-        }
-        let this = cx.weak_entity();
-        let act = |this: &gpui::WeakEntity<Self>, f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-            let this = this.clone();
-            move |window: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, |ed, cx| f(ed, window, cx));
-            }
-        };
-        let mut items = Vec::new();
-        let sel = self.selection().is_some() || self.bsel.is_some();
-        if sel {
-            items.push(Item::new(t("notes.secret.cut"), act(&this, |e, w, c| e.copy(true, w, c))));
-            items.push(Item::new(t("common.copy"), act(&this, |e, w, c| e.copy(false, w, c))));
-        }
-        if let Some(v) = self.secret_at_caret() {
-            items.push(Item::new(t("notes.secret.copy"), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(v.clone()))));
-        }
-        items.push(Item::new(t("notes.paste"), act(&this, |e, w, c| e.paste(w, c))));
-        let masked = self.secret_at_caret().is_some();
-        if sel || masked {
-            let hide = !masked || sel;
-            items.push(Item::new(if hide { t("notes.secret.hide") } else { t("notes.secret.show") }, act(&this, |e, _, c| e.toggle_hidden(c))));
-        }
-        self.menu = Some({
-            let menu = Menu::open(items, at, window, cx);
-            let sub = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
-                this.menu = None;
-                cx.notify();
-            });
-            (menu, sub)
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn close_slash_quiet(&mut self) {
-        self.slash = None;
-    }
-
-    /// The capsule over a masked value: Copy (without showing it) and Show.
-    pub(crate) fn render_capsule(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (bi, s, e) = self.hover_secret?;
-        let at = self.secret_cap?;
-        let copied = self.copied_secret == Some((bi, s));
-        let this = cx.weak_entity();
-        let this2 = this.clone();
-        let btn = |id: &'static str, label: String, done: bool| {
-            div().id(id).px(crate::em(0.8)).py(crate::em(0.2)).rounded_full().cursor_pointer().text_color(if done { c("green") } else { c("txt") }).hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi"))).child(label)
-        };
-        let bar = div()
-            .occlude()
-            .flex()
-            .gap(px(2.0))
-            .p(px(3.0))
-            .rounded_full()
-            .border_1()
-            .border_color(ca("accent", 0.45))
-            .bg(c("panel"))
-            .shadow_lg()
-            .child(btn("cap-copy", if copied { t("notes.secret.copied") } else { t("notes.secret.copy") }, copied).on_click(move |_, _, cx| {
-                let _ = this.update(cx, |ed, cx| {
-                    if let Some(b) = ed.blocks.get(bi) {
-                        cx.write_to_clipboard(ClipboardItem::new_string(orbiterm_notes::util::slice16(&b.text, s, e).to_owned()));
-                    }
-                    ed.copied_secret = Some((bi, s));
-                    cx.notify();
-                });
-            }))
-            .child(btn("cap-show", t("notes.secret.show"), false).on_click(move |_, _, cx| {
-                let _ = this2.update(cx, |ed, cx| {
-                    ed.hover_secret = None;
-                    ed.secret_cap = None;
-                    ed.caret = Pos { b: bi, at: s };
-                    ed.anchor = Some(Pos { b: bi, at: e });
-                    ed.toggle_hidden(cx);
-                });
-            }));
-        let above = point(at.x, at.y - px(30.0));
-        Some(deferred(anchored().position(above).snap_to_window_with_margin(px(6.0)).child(bar)).with_priority(2).into_any_element())
+    /// Where a place of the text is on the window (its line's top left), and the line's height.
+    pub fn spot(&mut self, p: Pos, window: &mut Window) -> (Point<Pixels>, f32) {
+        let (x, y, h) = self.place_of(p, window);
+        (self.on_window(x, y), h)
     }
 }
 
-#[allow(dead_code)]
-fn _keep(a: &str) -> String {
-    tp("common.ok", &[]) + a + &byte_of(a, 0).to_string()
+fn listen(view: &Entity<NoteEditor>, page: Hitbox, window: &mut Window) {
+    let (v, on) = (view.clone(), page.clone());
+    window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble && on.is_hovered(window) {
+            v.update(cx, |ed, cx| ed.mouse_down(ev, window, cx));
+        }
+    });
+    let (v, on) = (view.clone(), page.clone());
+    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble {
+            let over = on.is_hovered(window);
+            v.update(cx, |ed, cx| ed.mouse_move(ev, over, window, cx));
+        }
+    });
+    let v = view.clone();
+    window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble {
+            v.update(cx, |ed, cx| ed.mouse_up(ev, window, cx));
+        }
+    });
+    let v = view.clone();
+    window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble && page.should_handle_scroll(window) {
+            v.update(cx, |ed, cx| ed.wheel(ev, cx));
+        }
+    });
+}
+
+fn shape_words(text: &str, family: &SharedString, font_px: f32, color: Hsla, window: &Window) -> ShapedLine {
+    let run = TextRun { len: text.len(), font: font(family.clone()), color, background_color: None, underline: None, strikethrough: None };
+    window.text_system().shape_line(text.to_owned().into(), px(font_px), &[run], None)
+}
+
+fn paint_icon(svg: &'static str, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window, cx: &App) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    svg.hash(&mut h);
+    let name = SharedString::from(format!("notes-{:x}.svg", h.finish()));
+    let _ = window.paint_svg(bounds, name, Some(svg.as_bytes()), TransformationMatrix::unit(), color, cx);
 }

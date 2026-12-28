@@ -1,179 +1,285 @@
-//! A message's text drawn: words with links and `inline code`, quoted lines, and code boxes with colours.
+//! A message's text drawn: words with `inline code`, quoted lines, and code boxes with colours. Its text can be selected with
+//! the mouse. Links stay text, as in the original.
 
 use crate::text::{self, Block, Piece, Tok};
+use crate::{sans, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
-use orbiterm_ui::{self as ui, c, ca, em, icons, mono};
-use regex::Regex;
+use orbiterm_ui::{self as ui, c, ca, mono};
 use std::collections::HashSet;
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::rc::Rc;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Code boxes longer than this many lines show their start, and a button for the rest.
-pub const FOLD_LINES: usize = 15;
+const FOLD_LINES: usize = 15;
 
-static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"https?://[^\s<>"')\]]+[^\s<>"')\].,;:!?]"#).expect("a fixed pattern"));
+/// A stretch of a message that is one text on the screen.
+#[derive(Clone)]
+pub struct Part {
+    pub text: SharedString,
+    layout: TextLayout,
+}
 
-pub fn tok_color(t: Tok) -> Hsla {
-    match t {
-        Tok::Keyword => c("accent"),
-        Tok::Str | Tok::Add => c("green"),
-        Tok::Number => c("amber"),
-        Tok::Comment => c("dim"),
-        Tok::Title => c("cyan"),
-        Tok::Type => c("magenta"),
-        Tok::Attr => c("accent-soft"),
-        Tok::Meta => c("dim"),
-        Tok::Del => c("red"),
+/// A place in a message's text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Spot {
+    pub part: usize,
+    pub at: usize,
+}
+
+/// The place nearest to a point of the window. The parts must have been drawn.
+pub fn spot(parts: &[Part], at: Point<Pixels>) -> Option<Spot> {
+    let part = parts.iter().position(|p| at.y < p.layout.bounds().bottom()).unwrap_or(parts.len().checked_sub(1)?);
+    let p = &parts[part];
+    let at = p.layout.index_for_position(at).unwrap_or_else(|near| near).min(p.text.len());
+    Some(Spot { part, at })
+}
+
+/// The word around a place, or its whole line.
+pub fn around(parts: &[Part], s: Spot, line: bool) -> (Spot, Spot) {
+    let text = parts.get(s.part).map_or("", |p| p.text.as_ref());
+    let range = if line {
+        let from = text[..s.at].rfind('\n').map_or(0, |i| i + 1);
+        from..text[s.at..].find('\n').map_or(text.len(), |i| s.at + i)
+    } else {
+        text.split_word_bound_indices().find(|(i, w)| s.at < i + w.len()).map_or(s.at..s.at, |(i, w)| i..i + w.len())
+    };
+    (Spot { at: range.start, ..s }, Spot { at: range.end, ..s })
+}
+
+/// What a selection covers in one part.
+fn covered(sel: Option<(Spot, Spot)>, part: usize, len: usize) -> Range<usize> {
+    match sel {
+        Some((a, b)) if (a.part..=b.part).contains(&part) => (if a.part == part { a.at.min(len) } else { 0 })..(if b.part == part { b.at.min(len) } else { len }),
+        _ => 0..0,
     }
 }
 
-/// The words of a line of pieces, with `inline code` chips and links marked.
-fn words(pieces: &[Piece]) -> (String, Vec<(Range<usize>, bool)>, Vec<Range<usize>>) {
+pub fn selected_text(parts: &[Part], sel: (Spot, Spot)) -> String {
+    let each = parts.iter().enumerate().skip(sel.0.part).take(sel.1.part + 1 - sel.0.part);
+    each.filter_map(|(i, p)| p.text.get(covered(Some(sel), i, p.text.len()))).collect::<Vec<_>>().join("\n")
+}
+
+enum Made {
+    Words { text: SharedString, chips: Vec<Range<usize>>, quote: bool },
+    Code { name: String, code: String, shown: SharedString, start: usize, lines: usize, marks: Vec<(Range<usize>, Tok)> },
+}
+
+/// A message's text, read once: how it is cut and coloured.
+pub struct Read {
+    src: String,
+    pub jumbo: bool,
+    blocks: Vec<Made>,
+}
+
+fn words(pieces: &[Piece], quote: bool) -> Made {
     let mut text = String::new();
-    let mut code = Vec::new();
+    let mut chips = Vec::new();
     for p in pieces {
         let at = text.len();
         text.push_str(&p.text);
         if p.code {
-            code.push((at..text.len(), true));
+            chips.push(at..text.len());
         }
     }
-    let links: Vec<Range<usize>> = URL.find_iter(&text).map(|m| m.range()).filter(|r| !code.iter().any(|(c, _)| c.start < r.end && r.start < c.end)).collect();
-    (text, code, links)
+    Made::Words { text: text.into(), chips, quote }
 }
 
-fn line_text(pieces: &[Piece], id: ElementId) -> AnyElement {
-    let (text, code, links) = words(pieces);
-    let mut marks: Vec<(Range<usize>, HighlightStyle, bool)> = Vec::new();
-    for (r, _) in &code {
-        marks.push((r.clone(), HighlightStyle { background_color: Some(black().opacity(0.35)), color: Some(c("txt")), ..Default::default() }, true));
-    }
-    for r in &links {
-        marks.push((r.clone(), HighlightStyle { color: Some(c("accent")), underline: Some(UnderlineStyle { thickness: px(1.0), color: Some(ca("accent", 0.6)), wavy: false }), ..Default::default() }, false));
-    }
-    marks.sort_by_key(|(r, _, _)| r.start);
-    let family: Vec<(Range<usize>, SharedString)> = marks.iter().filter(|(_, _, m)| *m).map(|(r, _, _)| (r.clone(), mono())).collect();
-    let styled = StyledText::new(text.clone()).with_highlights(marks.into_iter().map(|(r, h, _)| (r, h))).with_font_family_overrides(family);
-    if links.is_empty() {
-        return styled.into_any_element();
-    }
-    let urls: Vec<String> = links.iter().map(|r| text[r.clone()].to_owned()).collect();
-    InteractiveText::new(id, styled)
-        .on_click(links, move |i, _, cx| {
-            if let Some(u) = urls.get(i)
-                && orbiterm_cloud::safeopen::web(u)
-            {
-                cx.open_url(u);
+/// Tabs as the spaces they stand for: a text has no stops for them.
+fn untabbed(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut col = 0;
+    for ch in code.chars() {
+        match ch {
+            '\t' => {
+                let n = 4 - col % 4;
+                out.extend(std::iter::repeat_n(' ', n));
+                col += n;
             }
-        })
-        .into_any_element()
-}
-
-/// What `Copy code` copies for a box: the code, without its fence.
-pub fn code_of(body: &str) -> Vec<String> {
-    text::parse(body).blocks.into_iter().filter_map(|b| if let Block::Code { code, .. } = b { Some(code) } else { None }).collect()
-}
-
-pub struct Handlers<'a> {
-    /// A code box's key (for folding) and the lines it has.
-    pub expanded: &'a HashSet<String>,
-    pub key: String,
-    pub toggle: std::rc::Rc<dyn Fn(String, &mut Window, &mut App)>,
-}
-
-pub fn body(src: &str, jumbo_allowed: bool, h: &Handlers, cx: &mut App) -> Div {
-    let _ = cx;
-    let parsed = text::parse(src);
-    if jumbo_allowed && parsed.blocks.len() == 1 && text::only_emoji(src) {
-        return div().text_size(em(2.3)).line_height(em(2.8)).font_family(crate::emoji_font()).child(src.trim().to_owned());
+            '\n' => {
+                out.push(ch);
+                col = 0;
+            }
+            _ => {
+                out.push(ch);
+                col += 1;
+            }
+        }
     }
-    let mut col = div().flex().flex_col().gap(em(0.3)).min_w_0();
-    for (bi, b) in parsed.blocks.iter().enumerate() {
-        col = match b {
-            Block::Text(p) => col.child(div().child(line_text(p, ElementId::Name(format!("{}-t{bi}", h.key).into())))),
-            Block::Quote(p) => col.child(div().pl(em(0.7)).border_l_2().border_color(ca("accent", 0.5)).text_color(c("txt2")).child(line_text(p, ElementId::Name(format!("{}-q{bi}", h.key).into())))),
-            Block::Code { lang, code } => col.child(code_box(lang, code, bi, h)),
+    out
+}
+
+impl Read {
+    pub fn new(src: &str) -> Read {
+        let blocks = text::parse(src).blocks;
+        let blocks = blocks
+            .into_iter()
+            .map(|b| match b {
+                Block::Text(p) => words(&p, false),
+                Block::Quote(p) => words(&p, true),
+                Block::Code { lang, code } => {
+                    let lang = text::known_lang(&lang).map_or_else(|| text::guess_lang(&code), str::to_owned);
+                    let shown = untabbed(&code);
+                    let start = shown.match_indices('\n').nth(FOLD_LINES).map_or(shown.len(), |(i, _)| i);
+                    let name = text::lang_name(&lang);
+                    let name = if name.is_empty() { t("messages.code") } else { name };
+                    Made::Code { name, lines: shown.split('\n').count(), marks: text::highlight(&shown, &lang), start, shown: shown.into(), code }
+                }
+            })
+            .collect();
+        Read { src: src.to_owned(), jumbo: text::only_emoji(src), blocks }
+    }
+
+    pub fn is(&self, src: &str) -> bool {
+        self.src == src
+    }
+}
+
+/// What `Copy code` copies: the code of every box, without the fences.
+pub fn code_of(body: &str) -> Option<String> {
+    let all: Vec<String> = text::parse(body).blocks.into_iter().filter_map(|b| if let Block::Code { code, .. } = b { Some(code) } else { None }).collect();
+    (!all.is_empty()).then(|| all.join("\n\n"))
+}
+
+fn tok_color(t: Tok) -> Hsla {
+    match t {
+        Tok::Keyword => c("accent"),
+        Tok::Str | Tok::Add => c("green"),
+        Tok::Number => c("amber"),
+        Tok::Comment | Tok::Meta => c("dim"),
+        Tok::Title => c("cyan"),
+        Tok::Type => c("magenta"),
+        Tok::Attr => c("accent-soft"),
+        Tok::Del => c("red"),
+    }
+}
+
+/// A click on a code box: the rest of it, or its code to the clipboard. The box by its key.
+pub enum Press {
+    Open(String),
+    Copy(String, String),
+}
+
+pub struct Shown<'a> {
+    pub key: &'a str,
+    pub selected: Option<(Spot, Spot)>,
+    /// The code boxes shown whole, and the one just copied.
+    pub open: &'a HashSet<String>,
+    pub copied: Option<&'a str>,
+    pub press: Rc<dyn Fn(Press, &mut Window, &mut App)>,
+}
+
+pub fn draw(read: &Read, jumbo: bool, s: &Shown) -> (Div, Vec<Part>) {
+    let mut parts: Vec<Part> = Vec::new();
+    let mut col = div().flex().flex_col().min_w_0().font_family(sans());
+    col = if jumbo { col.text_size(u(28.0)).line_height(u(32.0)) } else { col.text_size(u(14.0)).line_height(u(18.0)) };
+    for (i, made) in read.blocks.iter().enumerate() {
+        // The text itself, with what is selected of it over its own colours.
+        let mut part = |text: SharedString, marks: Vec<(Range<usize>, HighlightStyle)>| {
+            let sel = covered(s.selected, parts.len(), text.len());
+            let over = (!sel.is_empty()).then(|| (sel, HighlightStyle { background_color: Some(ca("accent", 0.38)), ..Default::default() }));
+            let marks: Vec<_> = combine_highlights(marks, over).collect();
+            let styled = StyledText::new(text.clone()).with_highlights(marks);
+            parts.push(Part { text, layout: styled.layout().clone() });
+            styled
+        };
+        col = match made {
+            Made::Words { text, chips, quote } => {
+                let chip = HighlightStyle { background_color: Some(ca("deep", 0.6)), color: Some(c("accent-soft")), ..Default::default() };
+                let styled = part(text.clone(), chips.iter().map(|r| (r.clone(), chip)).collect());
+                let styled = styled.with_font_family_overrides(chips.iter().map(|r| (r.clone(), mono())));
+                let line = div().min_w_0().child(styled);
+                col.child(if *quote { line.my(u(2.0)).px(u(8.0)).border_l_2().border_color(c("dim2")).text_color(c("dim")) } else { line })
+            }
+            Made::Code { name, code, shown, start, lines, marks } => {
+                let id = format!("{}-c{i}", s.key);
+                let folded = *lines > FOLD_LINES && !s.open.contains(&id);
+                let text: SharedString = if folded { shown[..*start].to_owned().into() } else { shown.clone() };
+                let end = text.len();
+                let colours = marks.iter().take_while(|(r, _)| r.end <= end).map(|(r, t)| (r.clone(), HighlightStyle { color: Some(tok_color(*t)), font_style: (*t == Tok::Comment).then_some(FontStyle::Italic), ..Default::default() })).collect();
+                col.child(code_box(id, name, code, part(text, colours), folded.then_some(*lines), s))
+            }
         };
     }
-    col
+    (col, parts)
 }
 
-fn code_box(lang: &str, code: &str, bi: usize, h: &Handlers) -> Div {
-    let lang_shown = if lang.is_empty() { text::guess_lang(code) } else { lang.to_owned() };
-    let name = text::lang_name(&lang_shown);
-    let lines: Vec<&str> = code.split('\n').collect();
-    let id = format!("{}-c{bi}", h.key);
-    let long = lines.len() > FOLD_LINES;
-    let open = h.expanded.contains(&id);
-    let shown_text: String = if long && !open { lines[..FOLD_LINES].join("\n") } else { code.to_owned() };
-    let marks = text::highlight(&shown_text, &lang_shown);
-    let styled = StyledText::new(shown_text.clone()).with_highlights(marks.into_iter().map(|(r, t)| (r, HighlightStyle { color: Some(tok_color(t)), font_style: (t == Tok::Comment).then_some(FontStyle::Italic), ..Default::default() })));
-    let copy = code.to_owned();
-    let copy_id = SharedString::from(format!("{id}-copy"));
-    let toggle_id = id.clone();
-    let toggle = h.toggle.clone();
+fn code_box(id: String, name: &str, code: &str, styled: StyledText, folded: Option<usize>, s: &Shown) -> Div {
+    let copied = s.copied == Some(&id);
+    let (press, open) = (s.press.clone(), s.press.clone());
+    let (code, key, open_key) = (code.to_owned(), id.clone(), id.clone());
+    let ground = c("bg").blend(ca("deep", 0.7));
+    let mut inside = div().id(SharedString::from(format!("{id}-pre"))).overflow_x_scroll().px(u(10.0)).py(u(7.0)).child(div().flex_none().whitespace_nowrap().child(styled));
+    // The wheel goes on scrolling the conversation over it.
+    inside.style().restrict_scroll_to_axis = Some(true);
     div()
-        .flex()
-        .flex_col()
-        .min_w_0()
-        .max_w(em(60.0))
-        .rounded(em(0.4))
-        .border_1()
-        .border_color(ui::hair())
-        .bg(black().opacity(0.3))
+        .relative()
+        .max_w_full()
+        .my(u(4.0))
         .overflow_hidden()
+        .rounded(u(4.0))
+        .border_1()
+        .border_color(ca("accent", 0.24))
+        .bg(ground)
+        .font_family(mono())
+        .text_size(u(12.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .h(em(1.9))
-                .px(em(0.6))
+                .justify_between()
+                .gap(u(8.0))
+                .py(u(3.0))
+                .pl(u(9.0))
+                .pr(u(4.0))
                 .border_b_1()
-                .border_color(ui::hair())
-                .bg(white().opacity(0.03))
-                .child(div().flex_1().text_size(em(0.82)).text_color(c("dim")).child(if name.is_empty() { t("messages.code") } else { name }))
+                .border_color(ca("accent", 0.16))
+                .text_size(u(11.0))
+                .line_height(relative(1.4))
+                .text_color(c("dim"))
+                .child(name.to_owned())
                 .child(
                     div()
-                        .id(copy_id)
+                        .id(SharedString::from(format!("{id}-copy")))
                         .flex()
                         .items_center()
-                        .gap(em(0.3))
-                        .px(em(0.4))
-                        .rounded(em(0.25))
-                        .text_size(em(0.82))
-                        .text_color(c("txt3"))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(c("hi")).bg(ca("accent", 0.15)))
+                        .h(u(24.0))
+                        .px(u(9.0))
+                        .rounded(u(3.0))
+                        .border_1()
+                        .bg(ca("accent", 0.1))
+                        .map(|d| d.cursor(ui::shape::pointer()))
+                        .map(|d| if copied { d.border_color(c("green")).text_color(c("green")) } else { d.border_color(ca("accent", 0.35)).text_color(c("txt")).hover(|s| s.border_color(c("accent")).text_color(c("hi"))) })
                         .aria_label(t("messages.copyCode"))
-                        .child(ui::icon(icons::COPY, 0.9, c("txt3")))
-                        .child(t("common.copy"))
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                            ui::layer::toast(t("messages.codeCopied"), cx);
-                        }),
+                        .tooltip(ui::tip(t("messages.copyCode")))
+                        .child(if copied { format!("{} ✓", t("common.copied")) } else { t("common.copy") })
+                        .on_click(move |_, window, cx| press(Press::Copy(key.clone(), code.clone()), window, cx)),
                 ),
         )
-        .child(div().px(em(0.7)).py(em(0.5)).font_family(mono()).text_size(em(0.95)).text_color(c("txt")).child(styled))
-        .when(long && !open, |d| {
-            let label = tp("messages.showAll", &[("lines", &lines.len().to_string())]);
-            let toggle = toggle.clone();
-            let key = toggle_id.clone();
+        .child(div().relative().text_color(c("hi")).child(inside).when(folded.is_some(), |d| {
+            d.child(div().absolute().left_0().right_0().bottom_0().h(relative(0.3)).bg(linear_gradient(180.0, linear_color_stop(ground.opacity(0.0), 0.0), linear_color_stop(ground, 1.0))))
+        }))
+        .when_some(folded, |d, lines| {
+            let label = tp("messages.showAll", &[("lines", &lines.to_string())]);
             d.child(
                 div()
-                    .id(SharedString::from(format!("{toggle_id}-more")))
-                    .px(em(0.7))
-                    .h(em(1.9))
+                    .id(SharedString::from(format!("{id}-more")))
                     .flex()
                     .items_center()
-                    .text_size(em(0.88))
-                    .text_color(c("accent-soft"))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(c("hi")))
+                    .justify_center()
+                    .h(u(26.0))
+                    .border_t_1()
+                    .border_color(ca("accent", 0.16))
+                    .bg(ca("accent", 0.08))
+                    .hover(|s| s.bg(ca("accent", 0.16)))
+                    .text_size(u(11.0))
+                    .text_color(c("accent"))
+                    .map(|d| d.cursor(ui::shape::pointer()))
                     .aria_label(label.clone())
                     .child(label)
-                    .on_click(move |_, window, cx| toggle(key.clone(), window, cx)),
+                    .on_click(move |_, window, cx| open(Press::Open(open_key.clone()), window, cx)),
             )
         })
 }

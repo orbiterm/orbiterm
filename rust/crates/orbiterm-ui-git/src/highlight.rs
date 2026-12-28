@@ -29,7 +29,60 @@ pub fn style(kind: Kind) -> HighlightStyle {
         Kind::Comment => "a8",
         Kind::Property => "a12",
     };
-    HighlightStyle { color: Some(c(token)), font_style: (kind == Kind::Comment).then_some(FontStyle::Italic), ..Default::default() }
+    HighlightStyle { color: Some(c(token)), ..Default::default() }
+}
+
+/// A comment that starts with a tag of the user's Better Comments has its colour (git-editor.js `BETTER`).
+pub fn better(line: &str, runs: &[Run]) -> Option<HighlightStyle> {
+    let comment: String = runs.iter().filter(|(_, k)| *k == Kind::Comment).filter_map(|(r, _)| line.get(r.clone())).collect();
+    let mut rest = comment.trim_start();
+    rest = ["//", "#", "<!--", "--"].iter().find_map(|p| rest.strip_prefix(p)).unwrap_or_else(|| match rest.strip_prefix('/') {
+        Some(r) if r.starts_with('*') => r.trim_start_matches('*'),
+        _ => rest.strip_prefix('*').unwrap_or(rest),
+    });
+    let rest = rest.strip_prefix([' ', '\t']).unwrap_or(rest).to_lowercase();
+    let (color, strike) = if rest.starts_with('!') {
+        (0xff2d00, false)
+    } else if rest.starts_with('?') {
+        (0x3498db, false)
+    } else if rest.starts_with("//") {
+        (0x474747, true)
+    } else if rest.starts_with("todo") {
+        (0xff8c00, false)
+    } else if rest.starts_with('*') {
+        (0x98c379, false)
+    } else {
+        return None;
+    };
+    let strikethrough = strike.then(|| StrikethroughStyle { thickness: px(1.0), color: None });
+    Some(HighlightStyle { color: Some(rgb(color).into()), strikethrough, ..Default::default() })
+}
+
+pub fn is_css(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, e)| ["css", "scss", "less"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// The colours a line of a style sheet names, and where: "#rgb", "#rrggbb", with or without an alpha, "rgb(…)", "rgba(…)".
+pub fn swatches(line: &str) -> Vec<(usize, Hsla)> {
+    let mut out = vec![];
+    for (i, _) in line.match_indices('#') {
+        let hex: String = line[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        if matches!(hex.len(), 3 | 4 | 6 | 8)
+            && let Ok(color) = Rgba::try_from(format!("#{hex}").as_str())
+        {
+            out.push((i, color.into()));
+        }
+    }
+    for (i, _) in line.match_indices("rgb") {
+        let rest = line[i + 3..].trim_start_matches('a');
+        let Some(inner) = rest.strip_prefix('(').and_then(|r| r.split_once(')')).map(|r| r.0) else { continue };
+        let n: Vec<f32> = inner.split([',', ' ', '/']).filter_map(|p| p.trim().parse().ok()).collect();
+        if let [r, g, b, more @ ..] = n.as_slice() {
+            out.push((i, Rgba { r: r / 255.0, g: g / 255.0, b: b / 255.0, a: more.first().copied().unwrap_or(1.0) }.into()));
+        }
+    }
+    out.sort_by_key(|(i, _)| *i);
+    out
 }
 
 /// What a language is made of.
@@ -37,11 +90,11 @@ pub struct Lang {
     pub id: &'static str,
     pub label: &'static str,
     keywords: &'static [&'static str],
-    line: &'static [&'static str],
+    pub line: &'static [&'static str],
     block: Option<(&'static str, &'static str)>,
     /// Quote characters; a backtick or a triple quote may span lines.
     quotes: &'static str,
-    markup: bool,
+    pub markup: bool,
     /// Words in the style of a constant (true, null…).
     constants: &'static [&'static str],
 }
@@ -75,7 +128,7 @@ const LANGS: &[Lang] = &[
     Lang { id: "ruby", label: "Ruby", keywords: RUBY, line: &["#"], block: None, quotes: "\"'", markup: false, constants: CONSTS },
     Lang { id: "php", label: "PHP", keywords: PHP, line: &["//", "#"], block: Some(("/*", "*/")), quotes: "\"'", markup: false, constants: CONSTS },
     Lang { id: "sql", label: "SQL", keywords: SQL, line: &["--"], block: Some(("/*", "*/")), quotes: "\"'", markup: false, constants: CONSTS },
-    Lang { id: "json", label: "JSON", keywords: NONE, line: &[], block: None, quotes: "\"", markup: false, constants: CONSTS },
+    Lang { id: "json", label: "JSON", keywords: NONE, line: &["//"], block: Some(("/*", "*/")), quotes: "\"", markup: false, constants: CONSTS },
     Lang { id: "yaml", label: "YAML", keywords: NONE, line: &["#"], block: None, quotes: "\"'", markup: false, constants: CONSTS },
     Lang { id: "toml", label: "TOML", keywords: NONE, line: &["#"], block: None, quotes: "\"'", markup: false, constants: CONSTS },
     Lang { id: "css", label: "CSS", keywords: NONE, line: &[], block: Some(("/*", "*/")), quotes: "\"'", markup: false, constants: NONE },
@@ -123,6 +176,11 @@ pub fn language_of(path: &str) -> Option<&'static Lang> {
     LANGS.iter().find(|l| l.id == id)
 }
 
+/// The language a code block's fence names.
+pub fn by_name(name: &str) -> Option<&'static Lang> {
+    LANGS.iter().find(|l| l.id == name || l.label.eq_ignore_ascii_case(name)).or_else(|| language_of(&format!("x.{name}")))
+}
+
 /// The language's name for the status bar ("Plain Text" has its own key, `editor.plainText`).
 pub fn label_of(path: &str) -> String {
     match language_of(path) {
@@ -132,7 +190,7 @@ pub fn label_of(path: &str) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum State {
+pub enum State {
     Code,
     /// Inside a block comment.
     Block,
@@ -160,7 +218,7 @@ pub fn lex(text: &str, lang: &Lang) -> Vec<Vec<Run>> {
     out
 }
 
-fn lex_line(line: &str, lang: &Lang, mut state: State) -> (Vec<Run>, State) {
+pub fn lex_line(line: &str, lang: &Lang, mut state: State) -> (Vec<Run>, State) {
     let mut runs: Vec<Run> = Vec::new();
     let bytes = line.as_bytes();
     let mut i = 0usize;
@@ -325,18 +383,4 @@ fn lex_line(line: &str, lang: &Lang, mut state: State) -> (Vec<Run>, State) {
         i += ch.len_utf8();
     }
     (runs, state)
-}
-
-/// The text's runs by absolute byte offset, for the editor's highlighter.
-pub fn lex_flat(text: &str, lang: &Lang) -> Vec<(Range<usize>, Kind)> {
-    let lines = lex(text, lang);
-    let mut out = Vec::new();
-    let mut at = 0usize;
-    for (n, line) in text.split('\n').enumerate() {
-        if let Some(runs) = lines.get(n) {
-            out.extend(runs.iter().map(|(r, k)| (at + r.start..at + r.end, *k)));
-        }
-        at += line.len() + 1;
-    }
-    out
 }

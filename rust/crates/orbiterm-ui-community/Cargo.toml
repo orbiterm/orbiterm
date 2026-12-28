@@ -5,15 +5,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-[features]
-default = ["roadmap", "feed", "inbox", "feedback", "moderation", "welcome"]
-roadmap = []
-feed = []
-inbox = []
-feedback = []
-moderation = []
-welcome = []
-
 [dependencies]
 orbiterm-base.workspace = true
 orbiterm-cloud.workspace = true
@@ -37,27 +28,3 @@ uuid.workspace = true
 orbiterm-term.workspace = true
 gpui_platform.workspace = true
 tracing-subscriber.workspace = true
-
-[[example]]
-name = "shot_roadmap"
-required-features = ["roadmap"]
-
-[[example]]
-name = "shot_feed"
-required-features = ["feed"]
-
-[[example]]
-name = "shot_inbox"
-required-features = ["inbox"]
-
-[[example]]
-name = "shot_feedback"
-required-features = ["feedback"]
-
-[[example]]
-name = "shot_moderation"
-required-features = ["moderation"]
-
-[[example]]
-name = "shot_welcome"
-required-features = ["welcome"]

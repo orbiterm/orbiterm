@@ -2,7 +2,6 @@
 //! richText).
 
 use crate::common::open_url;
-use gpui::prelude::*;
 use gpui::*;
 use orbiterm_ui::{c, ca};
 use std::ops::Range;
@@ -25,7 +24,7 @@ pub fn find(text: &str) -> Vec<(Range<usize>, Part)> {
     while i < chars.len() {
         let (at, ch) = chars[i];
         let rest = &text[at..];
-        if (rest.starts_with("http://") || rest.starts_with("https://")) && !out.last().is_some_and(|(r, _)| r.end > at) {
+        if (rest.starts_with("http://") || rest.starts_with("https://")) && out.last().is_none_or(|(r, _)| r.end <= at) {
             let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`')).unwrap_or(rest.len());
             let mut url = &rest[..end];
             // The sentence's punctuation isn't part of the link, nor a ")" opened before it.
@@ -79,9 +78,26 @@ pub fn find(text: &str) -> Vec<(Range<usize>, Part)> {
 }
 
 /// The text as an element whose links are clickable. `id` is unique among its siblings.
-pub fn text(id: impl Into<ElementId>, text: &str) -> impl IntoElement {
-    let found = find(text);
-    let marks: Vec<(Range<usize>, HighlightStyle)> = found
+pub fn text(id: impl Into<ElementId>, text: &str) -> InteractiveText {
+    led(id, "", text)
+}
+
+/// The same with a topic before it ("Codex:"), in the accent's colour.
+pub fn led(id: impl Into<ElementId>, topic: &str, rest: &str) -> InteractiveText {
+    build(id, topic, rest, None)
+}
+
+/// The same with a mark after it ("you voted").
+pub fn tagged(id: impl Into<ElementId>, text: &str, tag: Option<String>) -> InteractiveText {
+    build(id, "", text, tag)
+}
+
+fn build(id: impl Into<ElementId>, topic: &str, rest: &str, tag: Option<String>) -> InteractiveText {
+    let mut text = if topic.is_empty() { rest.to_owned() } else { format!("{topic}: {rest}") };
+    let topic = (!topic.is_empty()).then(|| (0..topic.len() + 1, HighlightStyle { color: Some(c("accent-soft")), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }));
+    let mut found = find(&text);
+    found.retain(|(r, _)| topic.as_ref().is_none_or(|(t, _)| r.start >= t.end));
+    let links = found
         .iter()
         .map(|(r, p)| {
             let style = match p {
@@ -89,11 +105,17 @@ pub fn text(id: impl Into<ElementId>, text: &str) -> impl IntoElement {
                 Part::User(_) => HighlightStyle { color: Some(c("violet")), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() },
             };
             (r.clone(), style)
-        })
-        .collect();
+        });
+    let mut marks: Vec<_> = topic.into_iter().chain(links).collect();
+    if let Some(tag) = tag {
+        text.push_str("  ");
+        let from = text.len();
+        text.push_str(&format!("\u{a0}{tag}\u{a0}"));
+        marks.push((from..text.len(), HighlightStyle { color: Some(c("ink")), background_color: Some(c("accent")), font_weight: Some(FontWeight::BOLD), ..Default::default() }));
+    }
     let ranges: Vec<Range<usize>> = found.iter().map(|(r, _)| r.clone()).collect();
     let parts: Vec<Part> = found.into_iter().map(|(_, p)| p).collect();
-    InteractiveText::new(id, StyledText::new(text.to_owned()).with_highlights(marks)).on_click(ranges, move |i, _, cx| match &parts[i] {
+    InteractiveText::new(id, StyledText::new(text).with_highlights(marks)).on_click(ranges, move |i, _, cx| match &parts[i] {
         Part::Link(url) => open_url(url, cx),
         Part::User(name) => open_url(&format!("https://github.com/{name}"), cx),
     })

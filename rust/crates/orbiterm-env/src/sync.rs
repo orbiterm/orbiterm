@@ -147,7 +147,8 @@ pub(crate) struct State {
     /// Shares this account is ending itself (leave, stop sharing): the live event that comes before the HTTP answer ends them silently.
     pub ending_by_me: HashSet<String>,
     pending_initial: HashMap<String, EnvInitial>,
-    root_cache: HashMap<String, String>,
+    /// Where each folder asked about stands, worked out on another thread. By the folder as it was asked for.
+    places: HashMap<String, Place>,
     resolving: HashSet<String>,
     known: Option<(Instant, Vec<Known>)>,
     sigs: HashMap<String, Seen>,
@@ -197,7 +198,7 @@ impl State {
             editing_new: HashSet::new(),
             ending_by_me: HashSet::new(),
             pending_initial: HashMap::new(),
-            root_cache: HashMap::new(),
+            places: HashMap::new(),
             resolving: HashSet::new(),
             known: None,
             sigs: HashMap::new(),
@@ -216,8 +217,8 @@ impl State {
         self.rev = self.rev.wrapping_add(1);
     }
 
-    /// A path with its links resolved, remembered (the editor asks for every row of every redraw).
-    pub fn real(&mut self, p: &str) -> String {
+    /// A path with its links resolved, remembered. The first ask reads the disk: never on a thread that draws.
+    fn real(&mut self, p: &str) -> String {
         if let Some(r) = self.real_cache.get(p) {
             return r.clone();
         }
@@ -230,9 +231,8 @@ impl State {
     }
 
     /// The share root of a folder, when it was worked out already.
-    pub fn root_of(&mut self, folder: &str) -> Option<String> {
-        let key = self.real(folder);
-        self.root_cache.get(&key).cloned()
+    pub fn root_of(&self, folder: &str) -> Option<String> {
+        self.places.get(folder).map(|p| p.root.clone())
     }
 
     pub fn share(&self, id: &str) -> Option<&EnvShare> {
@@ -321,16 +321,29 @@ impl State {
 
     /// The link a folder is in: share, root and the folder's place below the root. None in a folder the installed app syncs:
     /// here it is a plain folder.
-    pub fn link_for(&mut self, folder: &str) -> Option<LinkFor> {
-        let key = self.real(folder);
-        let root = self.root_cache.get(&key)?.clone();
-        if self.is_taken(&root) {
+    /// Asked for on every draw: it looks only at what is known, never at the disk.
+    pub fn link_for(&self, folder: &str) -> Option<LinkFor> {
+        let (id, p) = self.linked(folder)?;
+        Some(LinkFor { share: self.share(id)?.clone(), prefix: p.prefix.clone(), root: p.root.clone() })
+    }
+
+    /// The share a folder is linked to, and where the folder stands in it.
+    fn linked(&self, folder: &str) -> Option<(&String, &Place)> {
+        let p = self.places.get(folder)?;
+        if self.is_taken(&p.root) {
             return None;
         }
-        let id = self.store.shares.iter().find(|(_, st)| st.links.iter().any(|l| l.root == root))?.0;
-        let share = self.share(id)?.clone();
-        let r = self.real(&root);
-        Some(LinkFor { share, prefix: files::below(&key, &r).unwrap_or_default(), root })
+        self.store.shares.iter().find(|(_, st)| st.links.iter().any(|l| l.root == p.root)).map(|(id, _)| (id, p))
+    }
+
+    /// A friend changed something in the folder's share since its env view was last open. Asked for by every terminal's head on
+    /// every draw. None: the folder's root isn't known yet.
+    pub fn unseen(&self, folder: &str) -> Option<bool> {
+        if !self.store.shares.values().any(|s| s.cursor > s.seen && !s.links.is_empty()) {
+            return Some(false);
+        }
+        self.places.get(folder)?;
+        Some(self.linked(folder).is_some_and(|(id, _)| self.share(id).is_some() && self.store.shares.get(id).is_some_and(|s| s.cursor > s.seen)))
     }
 
     pub fn link(&self, id: &str, root: &str) -> Option<&EnvLink> {
@@ -358,6 +371,22 @@ impl State {
         self.editing_new.remove(&key);
         self.locked_files.remove(&key);
         self.sigs.remove(&key2(root, path));
+    }
+}
+
+/// Where a folder stands: its share root (the git top level, or the folder itself) and its path below it.
+#[derive(Clone)]
+struct Place {
+    root: String,
+    prefix: String,
+}
+
+impl Place {
+    /// Reads the disk and runs git.
+    fn of(folder: &str) -> Place {
+        let real = files::real(folder);
+        let root = root_of(&real);
+        Place { prefix: files::below(&real, &root).unwrap_or_default(), root }
     }
 }
 
@@ -703,7 +732,7 @@ impl EnvSync {
     /// The folder is synced by the installed Orbiterm (or by another copy of this one): here it is a plain folder, nothing is
     /// shared, linked or written by the sync.
     pub fn other_app(&self, folder: &str) -> bool {
-        let mut st = self.st.lock();
+        let st = self.st.lock();
         // The folder itself while its root isn't known yet.
         let root = st.root_of(folder).unwrap_or_else(|| folder.to_owned());
         st.taken.is_some() && st.is_taken(&root)
@@ -1098,21 +1127,20 @@ impl EnvSync {
         have
     }
 
+    /// Works the folder's root out on another thread, once.
     pub fn prepare(self: &Arc<Self>, folder: &str) {
-        let key = {
+        {
             let mut st = self.st.lock();
-            let key = st.real(folder);
-            if st.root_cache.contains_key(&key) || !st.resolving.insert(key.clone()) {
+            if st.places.contains_key(folder) || !st.resolving.insert(folder.to_owned()) {
                 return;
             }
-            key
-        };
-        let k = key.clone();
+        }
+        let k = folder.to_owned();
         let started = self.work("env-root", move |s| {
-            let r = root_of(&k);
+            let place = Place::of(&k);
             let opened = s.with_bump(|st| {
                 st.resolving.remove(&k);
-                st.root_cache.insert(k.clone(), r);
+                st.places.insert(k.clone(), place);
                 st.opened_waiting.remove(&k)
             });
             if opened {
@@ -1120,24 +1148,19 @@ impl EnvSync {
             }
         });
         if !started {
-            self.st.lock().resolving.remove(&key);
+            self.st.lock().resolving.remove(folder);
         }
     }
 
     /// The share root of a folder, worked out here and now (runs git: never on a thread that draws).
     pub fn share_root_blocking(&self, folder: &str) -> String {
-        let (key, cached) = {
-            let mut st = self.st.lock();
-            let key = st.real(folder);
-            let c = st.root_cache.get(&key).cloned();
-            (key, c)
-        };
-        if let Some(r) = cached {
+        if let Some(r) = self.st.lock().root_of(folder) {
             return r;
         }
-        let r = root_of(&key);
-        self.st.lock().root_cache.insert(key, r.clone());
-        r
+        let place = Place::of(folder);
+        let root = place.root.clone();
+        self.st.lock().places.insert(folder.to_owned(), place);
+        root
     }
 
     pub fn link_for(self: &Arc<Self>, folder: &str) -> Option<LinkFor> {

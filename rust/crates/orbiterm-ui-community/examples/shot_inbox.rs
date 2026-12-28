@@ -6,7 +6,8 @@ use orbiterm_base::{i18n, now_ms, themes};
 use orbiterm_cloud::feed::{Notification, Notifications, ReleaseNotes};
 use orbiterm_ui_community::inbox::{InboxPage, Model, items::Filter};
 use serde_json::json;
-use std::time::Duration;
+
+mod stage;
 
 fn iso(ms_ago: f64) -> String {
     let t = chrono::DateTime::from_timestamp_millis((now_ms() - ms_ago) as i64).unwrap_or_default();
@@ -22,7 +23,7 @@ fn main() {
     let theme = a.next().unwrap_or_default();
     let select = a.next().filter(|s| s != "-");
     let filter = a.next().unwrap_or_default();
-    let empty = filter == "empty";
+    let (empty, filter_offline) = (filter == "empty", filter == "offline");
     i18n::set(&lang);
     if !theme.is_empty() && theme != "-" {
         themes::choose(&theme);
@@ -33,6 +34,10 @@ fn main() {
         orbiterm_ui::init(cx);
         let model = Model::global(cx);
         model.update(cx, |m, _| {
+            if filter_offline {
+                m.unreachable = true;
+                return;
+            }
             if empty {
                 m.notes = Some(Notifications::default());
                 return;
@@ -71,34 +76,19 @@ fn main() {
             m.note_invites = vec![json!({ "id": "n1", "title": "Plan for Q1", "owner": { "id": "f1", "name": "Ada", "tag": 12 }, "members": [{ "name": "Ada", "owner": true }, { "name": "Sam", "invited": true }] })];
             m.env_invites = vec![json!({ "id": "e1", "title": "orbiterm-api", "owner": { "id": "f3", "name": "Sam", "tag": 4 }, "vars": 14, "files": [{ "path": ".env" }, { "path": ".env.production" }], "members": [{ "name": "Sam" }] })];
         });
-        let bounds = Bounds { origin: point(px(0.0), px(0.0)), size: size(px(w), px(h)) };
-        let options = WindowOptions { show: false, focus: false, window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let window = cx
-            .open_window(options, |window, cx| {
-                window.set_rem_size(px(12.5));
-                let view = cx.new(|cx| InboxPage::new(window, cx));
-                if let Some(id) = &select {
-                    view.update(cx, |p, cx| p.show(id, cx));
-                }
-                match filter.as_str() {
-                    "news" => view.update(cx, |p, cx| p.show_filter(Filter::News, cx)),
-                    "badges" => view.update(cx, |p, cx| p.show_filter(Filter::Badges, cx)),
-                    "friends" => view.update(cx, |p, cx| p.show_filter(Filter::Friends, cx)),
-                    _ => {}
-                }
-                cx.new(|cx| gpui_base::Root::new(view, window, cx))
-            })
-            .expect("window");
-        let window: AnyWindowHandle = window.into();
-        cx.spawn(async move |cx| {
-            for _ in 0..8 {
-                cx.background_executor().timer(Duration::from_millis(100)).await;
-                let _ = window.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+        stage::server(cx);
+        stage::show(out, w, h, cx, |window, cx| {
+            let view = cx.new(|cx| InboxPage::new(window, cx));
+            if let Some(id) = &select {
+                view.update(cx, |p, cx| p.show(id, cx));
             }
-            let image = window.update(cx, |_, window, _| window.render_to_image()).expect("window").expect("image");
-            image.save(&out).expect("png");
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
+            match filter.as_str() {
+                "news" => view.update(cx, |p, cx| p.show_filter(Filter::News, cx)),
+                "badges" => view.update(cx, |p, cx| p.show_filter(Filter::Badges, cx)),
+                "friends" => view.update(cx, |p, cx| p.show_filter(Filter::Friends, cx)),
+                _ => {}
+            }
+            view
+        });
     });
 }

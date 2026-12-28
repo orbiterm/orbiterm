@@ -19,6 +19,12 @@ pub fn kind_name(k: Kind) -> String {
     text(&format!("admin.curb.{}", k.id()))
 }
 
+/// The name inside a sentence.
+pub fn kind_lower(k: Kind) -> String {
+    let name = kind_name(k);
+    if crate::common::lang() == "tr" { name.replace('I', "ı").replace('İ', "i").to_lowercase() } else { name.to_lowercase() }
+}
+
 pub fn dur_name(d: Dur) -> String {
     text(&format!("admin.dur.{}", d.id()))
 }
@@ -100,7 +106,7 @@ pub fn full(ms: f64) -> String {
 
 /// One line of the record: the words, and where the person's name stands in them (it is drawn bold).
 pub fn log_line(l: &Value) -> (String, Option<std::ops::Range<usize>>) {
-    let by = l.pointer("/by/name").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| text("admin.log.system"));
+    let by = l.pointer("/by/name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_owned).unwrap_or_else(|| text("admin.log.system"));
     let detail = l.get("detail").cloned().unwrap_or(Value::Null);
     let minutes = detail.get("minutes").and_then(Value::as_i64).filter(|m| *m > 0);
     let dur = minutes.map(dur_long).unwrap_or_default();

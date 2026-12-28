@@ -101,10 +101,8 @@ impl Render for QuickLook {
         };
         let meta = {
             let mut parts_: Vec<AnyElement> = vec![div().text_color(c("txt")).font_weight(FontWeight::SEMIBOLD).child(parts::type_of(&f.name)).into_any_element()];
-            if let Some((w, h)) = f.dim {
-                parts_.push(div().child(format!("{w} × {h}")).into_any_element());
-            }
-            parts_.push(div().child(parts::size_text(f.size)).into_any_element());
+            let facts = f.length().into_iter().chain(f.dim.map(|(w, h)| format!("{w} × {h}"))).chain([parts::size_text(f.size)]);
+            parts_.extend(facts.map(|x| div().child(format!("· {x}")).into_any_element()));
             div().flex().items_center().gap(rem(0.4)).text_color(c("txt3")).children(parts_)
         };
         let button = |id: &'static str, label: String| {
@@ -132,15 +130,37 @@ impl Render for QuickLook {
         let media = match (&f.kind, &self.big) {
             (Kind::Image, Some(big)) => img(big.clone()).max_w_full().max_h_full().object_fit(ObjectFit::Contain).into_any_element(),
             (Kind::Image, None) => div().text_color(c("dim")).child(t("common.loading")).into_any_element(),
-            // A video's player isn't drawn: its tile, large, says what it is.
-            (Kind::Video, _) => div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(rem(0.75))
-                .child(div().size(rem(4.0)).rounded_full().bg(c("bg").opacity(0.62)).border_1().border_color(white().opacity(0.22)).flex().items_center().justify_center().child(ui::icon(parts::PLAY, 1.8, white())))
-                .child(div().text_color(c("txt3")).child(parts::type_of(&f.name)))
-                .into_any_element(),
+            // The app has no player of its own: the button plays it in the system's.
+            (Kind::Video, _) => {
+                let path = f.path.clone();
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(f.thumb.clone().map(|still| img(still).size_full().object_fit(ObjectFit::Contain)))
+                    .child(
+                        div().absolute().inset_0().flex().items_center().justify_center().child(
+                            div()
+                                .id("ql-play")
+                                .size(rem(4.0))
+                                .rounded_full()
+                                .bg(c("bg").opacity(0.62))
+                                .border_1()
+                                .border_color(white().opacity(0.22))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c("bg").opacity(0.85)))
+                                .aria_label(f.name.clone())
+                                .child(ui::icon(parts::PLAY, 1.8, white()))
+                                .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                        ),
+                    )
+                    .into_any_element()
+            }
         };
         let rm = button("ql-rm", t("cloud.feedback.remove")).border_color(ca("red", 0.38)).text_color(c("red-soft")).child(ui::icon(parts::X, 0.8, c("red-soft"))).child(t("cloud.feedback.remove"));
         let rm = if locked { ui::controls::off(rm) } else { rm.hover(|s| s.bg(ca("red", 0.08))).on_click(cx.listener(|this, _, window, cx| this.remove(window, cx))) };

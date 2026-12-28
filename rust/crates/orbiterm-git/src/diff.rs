@@ -260,6 +260,16 @@ impl Row {
     pub fn is_change(&self) -> bool {
         !matches!(self, Row::Eq { .. } | Row::Gap { .. })
     }
+
+    /// Its line's number on a side ('a' the old one, 'b' the new one).
+    pub fn number(&self, side: char) -> Option<u32> {
+        match self {
+            Row::Eq { a, b, .. } | Row::Mod { a, b, .. } => Some(if side == 'a' { *a } else { *b }),
+            Row::Del { a, .. } if side == 'a' => Some(*a),
+            Row::Ins { b, .. } if side == 'b' => Some(*b),
+            _ => None,
+        }
+    }
 }
 
 fn pair_up(del: &[(u32, &Text)], add: &[(u32, &Text)], rows: &mut Vec<Row>) {
@@ -592,7 +602,7 @@ pub fn blame(root: &str, file: &str, line: u32, commit: &str) -> Result<Blame, S
     if fsx::inside(root, file).is_none() || line == 0 {
         return Err(t("gitNative.err.badLine"));
     }
-    if !commit.is_empty() && !is_hash(commit) {
+    if !commit.is_empty() && commit != "HEAD" && !is_hash(commit) {
         return Err(t("gitNative.err.badCommit"));
     }
     let l = format!("{line},{line}");

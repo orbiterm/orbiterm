@@ -35,6 +35,8 @@
   "log.m.live": "live tool stream",
   "log.m.liveSince": "live tool stream · {since}",
   "map.meta": "{live} live · {agents} agents running · {sessions} sessions today",
+  "map.open": "Open the map",
+  "map.open.hint": "It opens in a window of its own and uses memory only while it's open.",
   "kpi.today": "{n} today",
   "kpi.burn": "{usd}/h burn",
   "kpi.saved": "saved {usd}",

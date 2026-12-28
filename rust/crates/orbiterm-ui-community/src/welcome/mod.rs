@@ -2,17 +2,20 @@
 //!
 //! - `welcome::Welcome`: the first launch's screen (sign in with GitHub or e-mail, or just a hacker name). It covers its whole
 //!   window and can't be closed: the app puts it on top of the window while `needed(&state)` and drops it on
-//!   `WelcomeEvent::Done`.
+//!   `welcome::Done`.
 //! - `update::UpdateButton`: the top bar's button, green while a build waits, red while XP is paused, a download bar on it.
 //! - `update::open_update(window, cx)` and `whatsnew::open_whats_new(…)` / `open_tips(…)`: dialogs, as sheets.
+//! - `tips::TipOfDay`: the dashboard's tip of the day, beside the control it is about.
 //! - `update::Notices`: the corner's notes: a build is out, "updated by itself", the forced restart's countdown.
 
 pub mod tips;
 pub mod update;
+#[allow(clippy::module_inception)]
 pub mod welcome;
 pub mod whatsnew;
 
 pub use crate::{notes, rich};
+pub use welcome::{Done, Welcome, new};
 
 use gpui::*;
 use orbiterm_base::{t, tp};

@@ -148,56 +148,50 @@ pub fn strip_code(body: &str) -> String {
 /// A message in one line for the reply strip and the quote above a reply.
 pub fn quote_line(body: &str) -> String {
     static FENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"```([A-Za-z0-9_+#.-]*)").expect("a fixed pattern"));
-    let code = FENCE.captures(body);
     let text = strip_code(body);
-    if text.is_empty() {
-        return match code {
-            Some(c) => {
-                let name = lang_name(&c[1].to_lowercase());
-                format!("</> {}", if name.is_empty() { t("messages.code") } else { name })
-            }
-            None => String::new(),
-        };
+    match FENCE.captures(body) {
+        Some(c) if text.is_empty() => {
+            let name = lang_name(&c[1].to_lowercase());
+            format!("</> {}", if name.is_empty() { t("messages.code") } else { name })
+        }
+        _ => text.chars().take(100).collect(),
     }
-    text.chars().take(100).collect()
 }
 
 /// One to three emoji and nothing else: shown big.
 pub fn only_emoji(text: &str) -> bool {
-    let s: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    if s.is_empty() || s.chars().count() > 40 {
+    use unicode_segmentation::UnicodeSegmentation;
+    static EMOJI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Extended_Pictographic}|\p{Regional_Indicator}").expect("a fixed pattern"));
+    let s: String = text.split_whitespace().collect();
+    if s.is_empty() || s.encode_utf16().count() > 40 {
         return false;
     }
-    // Clusters: a base emoji with its joiners, variation selectors, skin tones and tags; flags are two letters.
-    let mut clusters = 0;
-    let mut prev_joiner = false;
-    let mut regional = 0;
-    for c in s.chars() {
-        let cp = c as u32;
-        let modifier = matches!(cp, 0xFE0F | 0xFE0E | 0x200D | 0x20E3 | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F);
-        if modifier {
-            prev_joiner = cp == 0x200D;
-            continue;
-        }
-        let pictographic = matches!(cp, 0x1F300..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x2190..=0x21FF | 0x2300..=0x23FF | 0x1F000..=0x1F2FF | 0xA9 | 0xAE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x3030 | 0x303D | 0x3297 | 0x3299);
-        let flag = matches!(cp, 0x1F1E6..=0x1F1FF);
-        if flag {
-            regional += 1;
-            if regional % 2 == 1 {
-                clusters += 1;
-            }
-            prev_joiner = false;
-            continue;
-        }
-        if !pictographic {
-            return false;
-        }
-        if !prev_joiner {
-            clusters += 1;
-        }
-        prev_joiner = false;
-    }
-    clusters > 0 && clusters <= 3
+    let mut each = s.graphemes(true);
+    let few = each.by_ref().take(3).all(|g| EMOJI.is_match(g));
+    few && each.next().is_none()
+}
+
+/// The language a fence names, by the name it has here. None: not one of ours.
+pub fn known_lang(name: &str) -> Option<&'static str> {
+    let name = match name {
+        "js" | "jsx" | "mjs" | "cjs" => "javascript",
+        "ts" | "tsx" | "mts" | "cts" => "typescript",
+        "py" | "gyp" => "python",
+        "rs" => "rust",
+        "rb" => "ruby",
+        "sh" | "zsh" | "shell" | "console" => "bash",
+        "h" => "c",
+        "cc" | "hpp" | "cxx" | "c++" => "cpp",
+        "cs" | "c#" => "csharp",
+        "kt" | "kts" => "kotlin",
+        "golang" => "go",
+        "html" | "svg" | "xhtml" | "plist" => "xml",
+        "yml" => "yaml",
+        "md" => "markdown",
+        "patch" => "diff",
+        n => n,
+    };
+    LANGS.into_iter().find(|l| *l == name)
 }
 
 /// Pasted text that is code: most of its lines look like code, not like sentences.
@@ -407,8 +401,7 @@ pub fn highlight(code: &str, lang: &str) -> Vec<(Range<usize>, Tok)> {
         let rest = &code[i..];
         let c = rest.chars().next().unwrap_or(' ');
         // Comments.
-        if let Some(lc) = l.line_comment.iter().find(|lc| rest.starts_with(**lc)) {
-            let _ = lc;
+        if l.line_comment.iter().any(|lc| rest.starts_with(*lc)) {
             let end = rest.find('\n').map_or(code.len(), |n| i + n);
             out.push((i..end, Tok::Comment));
             i = end;
@@ -422,7 +415,6 @@ pub fn highlight(code: &str, lang: &str) -> Vec<(Range<usize>, Tok)> {
         }
         if l.quotes.contains(c) {
             let mut j = i + c.len_utf8();
-            let mut done = false;
             while j < code.len() {
                 let d = code[j..].chars().next().unwrap_or(' ');
                 if d == '\\' {
@@ -432,7 +424,6 @@ pub fn highlight(code: &str, lang: &str) -> Vec<(Range<usize>, Tok)> {
                 j += d.len_utf8();
                 // A quote ends a string; one that is not closed on its line ends there (except a backtick).
                 if d == c {
-                    done = true;
                     break;
                 }
                 if d == '\n' && c != '`' {
@@ -440,7 +431,6 @@ pub fn highlight(code: &str, lang: &str) -> Vec<(Range<usize>, Tok)> {
                     break;
                 }
             }
-            let _ = done;
             // In JSON a key (a string followed by a colon) reads as an attribute.
             let key = lang == "json" && code[j..].trim_start_matches([' ', '\t']).starts_with(':');
             out.push((i..j, if key { Tok::Attr } else { Tok::Str }));

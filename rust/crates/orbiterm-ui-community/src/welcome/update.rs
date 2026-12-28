@@ -2,10 +2,11 @@
 //! messages.js update, updated and restart notices).
 
 use super::{current, notes, rich};
-use crate::chrome::{pk, pk_body, pk_button, pk_foot, pk_off, pk_title};
+use crate::chrome::{held, pk, pk_body, pk_button, pk_foot, pk_off, pk_title};
+use crate::common::app_version;
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{now_ms, t, tp};
+use orbiterm_base::{t, tp};
 use orbiterm_cloud::cloud::{State, Updating};
 use orbiterm_cloud::feed;
 use orbiterm_ui::online::{self, Online, OnlineEvent};
@@ -124,7 +125,7 @@ pub fn open_update(window: &mut Window, cx: &mut App) {
         return;
     }
     let view = cx.new(|cx| UpdateDialog::new(s, None, window, cx));
-    layer::sheet(view, window, cx);
+    layer::sheet_bare(view, window, cx);
 }
 
 impl UpdateDialog {
@@ -160,16 +161,16 @@ impl Render for UpdateDialog {
         let busy = s.updating.is_some();
         let version = s.update.as_ref().map(|u| u.version.clone()).unwrap_or_else(|| self.version.clone());
         let lines: Vec<String> = if self.lines.is_empty() { vec![t("cloud.update.fixes")] } else { self.lines.clone() };
-        let running = env!("CARGO_PKG_VERSION");
+        let (from, arrow) = (app_version(cx), "→");
         let go = pk_button("up-go", if busy { t("cloud.update.updatingDots") } else { t("cloud.update.now") }, true);
         let later = pk_button("up-later", t("cloud.update.later"), false);
         let progress = s.update_progress.filter(|_| busy);
-        pk(36.0)
+        let dialog = pk(36.0)
             .id("update-dialog")
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label(t("cloud.update.title"))
-            .child(pk_title(t("cloud.update.title"), format!("{running} → {version}"), Some(c("green")), cx))
+            .child(pk_title(t("cloud.update.title"), format!("{from} {arrow} {version}").trim_start_matches([' ', '→']).to_owned(), Some(c("green")), cx))
             .child(
                 pk_body()
                     .child(div().mb(px(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(tp("cloud.update.whatsNew", &[("version", &version)])))
@@ -205,7 +206,8 @@ impl Render for UpdateDialog {
                     install(cx);
                     cx.stop_propagation();
                 }
-            }))
+            }));
+        held(busy, dialog)
     }
 }
 
@@ -305,9 +307,14 @@ impl Notices {
             return;
         }
         let version = version.to_owned();
-        let ask = online::ask(cx, move |c| feed::release_of_build(c, build));
         cx.spawn(async move |this, cx| {
-            let got = ask.await.ok().flatten();
+            let ask = |cx: &mut AsyncApp| cx.update(|cx| online::ask(cx, move |c| feed::release_of_build(c, build)));
+            let mut got = ask(cx).await.ok().flatten();
+            if got.is_none() {
+                // One more try a little later: the network may still be waking up.
+                cx.background_executor().timer(Duration::from_secs(8)).await;
+                got = ask(cx).await.ok().flatten();
+            }
             let Some(r) = got else { return };
             let (top, _) = notes::arrange(&r.notes, &[]);
             let lines: Vec<String> = top.iter().map(|l| notes::short(&l.text)).collect();
@@ -337,25 +344,20 @@ impl Notices {
         if self.shown.as_ref() == Some(&kind) || self.queue.contains(&kind) {
             return;
         }
-        match (&self.shown, &kind) {
-            // Nothing goes over a restart; a restart goes over everything, and what it covered comes back after it.
-            (Some(Kind::Restart { .. }), k) if !matches!(k, Kind::Restart { .. }) => self.queue.push(kind),
-            (Some(old), _) => {
-                if matches!(kind, Kind::Restart { .. }) || !matches!(old, Kind::Update(_)) {
-                    self.queue.push(kind);
-                    if matches!(self.queue.last(), Some(Kind::Restart { .. })) {
-                        let k = self.queue.pop();
-                        if let Some(old) = self.shown.take() {
-                            self.queue.insert(0, old);
-                        }
-                        self.show(k, cx);
-                    }
-                } else {
-                    // A build out is replaced by a newer note.
-                    self.show(Some(kind), cx);
+        let restart = matches!(kind, Kind::Restart { .. });
+        if restart {
+            ui::sound::play("wait");
+        }
+        match &self.shown {
+            // Nothing goes over a restart. What a newer note covers comes back after it, but a build that is out was said.
+            Some(Kind::Restart { .. }) if !restart => self.queue.push(kind),
+            Some(old) => {
+                if !matches!(old, Kind::Update(_) | Kind::Restart { .. }) || (restart && matches!(old, Kind::Update(_))) {
+                    self.queue.insert(0, old.clone());
                 }
+                self.show(Some(kind), cx);
             }
-            (None, _) => self.show(Some(kind), cx),
+            None => self.show(Some(kind), cx),
         }
         cx.notify();
     }
@@ -389,6 +391,8 @@ impl Notices {
 
 /// The note's frame: a tag and who on the strip, `body` under it.
 fn card(tint: Hsla, tag: String, who: String, sub: Option<String>, close: Option<AnyElement>, body: impl IntoElement) -> Div {
+    // The strip's own corners: a box doesn't clip to its round ones. Alone, the strip has the lower ones too.
+    let alone = sub.is_some();
     div()
         .relative()
         .flex()
@@ -406,10 +410,12 @@ fn card(tint: Hsla, tag: String, who: String, sub: Option<String>, close: Option
                 .flex_none()
                 .items_center()
                 .gap(px(8.0))
-                .h(px(28.0))
+                .min_h(px(28.0))
                 .pr(px(6.0))
+                .rounded_t(px(8.0))
+                .when(alone, |d| d.rounded_b(px(8.0)))
                 .bg(linear_gradient(180.0, linear_color_stop(tint.opacity(0.16), 0.0), linear_color_stop(tint.opacity(0.0), 1.0)))
-                .child(div().flex().flex_none().items_center().h_full().pl(px(9.0)).pr(px(14.0)).bg(tint).text_color(c("ink")).font_weight(FontWeight::BOLD).text_size(em(0.86)).child(tag))
+                .child(div().flex().flex_none().items_center().self_stretch().pl(px(9.0)).pr(px(14.0)).rounded_tl(px(8.0)).when(alone, |d| d.rounded_bl(px(8.0))).bg(tint).text_color(c("ink")).font_weight(FontWeight::BOLD).text_size(em(0.86)).child(tag))
                 .child(
                     div()
                         .flex()
@@ -418,7 +424,8 @@ fn card(tint: Hsla, tag: String, who: String, sub: Option<String>, close: Option
                         .overflow_hidden()
                         .items_center()
                         .gap(px(6.0))
-                        .child(div().flex_none().whitespace_nowrap().text_color(c("hi")).font_weight(FontWeight::BOLD).child(who))
+                        // Alone it may take a second line: a restart's time is at its end.
+                        .child(div().map(|d| if alone { d.flex_none().whitespace_nowrap() } else { d.flex_1().min_w_0() }).text_color(c("hi")).font_weight(FontWeight::BOLD).child(who))
                         .children(sub.map(|s| div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("dim")).child(s))),
                 )
                 .children(close),
@@ -430,21 +437,15 @@ impl Render for Notices {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(kind) = self.shown.clone() else { return div().into_any_element() };
         let x = |id: &'static str, cx: &mut Context<Self>| -> AnyElement {
-            ui::icon_button(id, ui::icons::CLOSE, t("messages.close")).size(px(20.0)).on_click(cx.listener(|this, _, _, cx| this.close(cx))).into_any_element()
-        };
-        let actions = |go: Option<(&'static str, String)>, cx: &mut Context<Self>| {
-            div()
-                .flex()
-                .gap(px(8.0))
-                .px(px(12.0))
-                .pt(px(6.0))
-                .pb(px(12.0))
-                .children(go.map(|(id, label)| {
-                    let _ = cx;
-                    pk_button(id, label, true).h(px(26.0)).rounded(px(4.0)).px(px(12.0))
+            ui::icon_button(id, ui::icons::CLOSE, t("messages.close"))
+                .size(px(20.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    // Not a click on the note itself.
+                    cx.stop_propagation();
+                    this.close(cx);
                 }))
+                .into_any_element()
         };
-        let _ = actions;
         match kind {
             Kind::Update(version) => {
                 let tint = c("cyan");
@@ -532,9 +533,4 @@ impl Render for Notices {
             }
         }
     }
-}
-
-/// Milliseconds now, for a restart time that is `seconds` away.
-pub fn in_seconds(seconds: f64) -> f64 {
-    now_ms() + seconds * 1000.0
 }

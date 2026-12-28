@@ -1,13 +1,17 @@
 //! Quitting: asked about while terminals run, then every one of them ends with all it started.
 
 use crate::ui::ask::{self, Kind};
-use crate::server;
+use crate::ui::layer;
 use crate::window::{self, MainWindow};
+use crate::{mcp, server};
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_term::session;
-use std::sync::atomic::{AtomicBool, Ordering};
+use orbiterm_ui_env as env;
+use orbiterm_ui_git::fileedit as files;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Everything has ended: the system may close the app.
 static MAY_GO: AtomicBool = AtomicBool::new(false);
@@ -42,8 +46,66 @@ pub fn quit(for_update: bool, cx: &mut App) {
     if LEAVING.swap(true, Ordering::Relaxed) {
         return;
     }
-    let Some(handle) = window::main_window(cx) else { return leave(for_update, cx) };
-    let asked = handle.update(cx, |_, window, cx| {
+    cx.spawn(async move |cx| {
+        if saved(cx).await && jobs_done(cx).await && agreed(for_update, cx).await {
+            // What was typed into a file in the last second; it is given two.
+            if let Some(files) = in_main(cx, |window, cx| files::quit(window, cx)) {
+                let (tx, saved) = async_channel::bounded(1);
+                let late = tx.clone();
+                cx.spawn(async move |_| _ = tx.try_send(files.await.is_empty())).detach();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    let _ = late.try_send(false);
+                })
+                .detach();
+                if saved.recv().await != Ok(true) {
+                    tracing::warn!("a file was not saved at the quit");
+                }
+            }
+            cx.update(|cx| leave(for_update, cx));
+        } else {
+            cx.update(|cx| {
+                LEAVING.store(false, Ordering::Relaxed);
+                server::stays(cx);
+            });
+        }
+    })
+    .detach();
+}
+
+fn in_main<R>(cx: &mut AsyncApp, act: impl FnOnce(&mut Window, &mut App) -> R) -> Option<R> {
+    cx.update(|cx| window::main_window(cx)?.update(cx, |_, window, cx| act(window, cx)).ok())
+}
+
+/// Env edits that aren't saved are asked about first. False: the user keeps the app open.
+async fn saved(cx: &mut AsyncApp) -> bool {
+    if !cx.update(|cx| env::dirty(cx)) {
+        return true;
+    }
+    let (tx, answer) = async_channel::bounded(1);
+    cx.update(window::show_main);
+    in_main(cx, |window, cx| env::ask_save(move |go| _ = tx.try_send(go), window, cx));
+    answer.recv().await.unwrap_or(true)
+}
+
+/// A push, merge or delete under way ends first, however the quit was asked for; three minutes at most.
+async fn jobs_done(cx: &mut AsyncApp) -> bool {
+    let since = Instant::now();
+    let ship = orbiterm_git::model_source::ship();
+    while ship.running() && since.elapsed() < Duration::from_secs(180) {
+        if since.elapsed().as_secs().is_multiple_of(8) {
+            cx.update(|cx| layer::toast(tp("dialog.quit.finishing", &[("what", &t("dialog.quit.worktreeBusy"))]), cx));
+            cx.background_executor().timer(Duration::from_millis(700)).await;
+        }
+        cx.background_executor().timer(Duration::from_millis(300)).await;
+    }
+    true
+}
+
+/// The question about what still runs. True: nothing does, or the user said yes.
+async fn agreed(for_update: bool, cx: &mut AsyncApp) -> bool {
+    let (tx, answer) = async_channel::bounded(1);
+    let asked = in_main(cx, |window, cx| {
         if for_update && server::overdue(cx) {
             return false;
         }
@@ -60,22 +122,16 @@ pub fn quit(for_update: bool, cx: &mut App) {
         };
         window.activate_window();
         let buttons = vec![(t("common.cancel"), Kind::Plain), (yes, Kind::Danger)];
-        ask::ask(title, text, buttons, window, cx, move |answer, _, cx| match answer {
-            Some(1) => leave(for_update, cx),
-            _ => {
-                LEAVING.store(false, Ordering::Relaxed);
-                server::stays(cx);
-            }
-        });
+        ask::ask(title, text, buttons, window, cx, move |answer, _, _| _ = tx.try_send(answer == Some(1)));
         true
     });
-    if !matches!(asked, Ok(true)) {
-        leave(for_update, cx);
-    }
+    if asked == Some(true) { answer.recv().await.unwrap_or(false) } else { true }
 }
 
 fn leave(for_update: bool, cx: &mut App) {
     window::with_main_app(cx, |main: &mut MainWindow, cx| main.leave(for_update, cx));
+    mcp::stop(cx);
+    orbiterm_ui_notes::close(cx);
     // Gone from the screen at once: ending everything takes up to three seconds.
     cx.hide();
     cx.spawn(async move |cx| {

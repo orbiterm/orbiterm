@@ -238,6 +238,8 @@ struct Inner {
     added: Option<(String, Outcome)>,
     people: HashMap<String, Arc<PeopleModel>>,
     history: Option<Arc<HistoryModel>>,
+    /// Another page is in front of this one.
+    away: bool,
     recent: Option<Vec<String>>,
 }
 
@@ -377,8 +379,23 @@ impl HubModel {
         if let Some(h) = old {
             h.set_open(false);
         }
-        if let Some(h) = new {
+        if let Some(h) = new.filter(|_| !self.st.lock().away) {
             h.set_open(true);
+        }
+    }
+
+    /// The page came to the front, or another one did: the history asks for nothing then, and its shown values hide.
+    pub fn set_in_front(&self, front: bool) {
+        let h = {
+            let mut s = self.st.lock();
+            if s.away != front {
+                return;
+            }
+            s.away = !front;
+            s.history.clone()
+        };
+        if let Some(h) = h {
+            h.set_open(front);
         }
     }
 

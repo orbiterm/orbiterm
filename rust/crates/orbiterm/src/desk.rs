@@ -8,6 +8,7 @@ use crate::window_options;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_model::session::Restored;
+use orbiterm_term::terminal::TerminalView;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -137,6 +138,14 @@ pub fn has(name: &str, cx: &mut App) -> bool {
     desk.read(cx).places.iter().any(|p| p.workspace.read(cx).by_session(name, cx).is_some())
 }
 
+pub fn view_of(name: &str, cx: &mut App) -> Option<Entity<TerminalView>> {
+    let desk = Desk::global(cx);
+    desk.read(cx).places.iter().find_map(|p| {
+        let w = p.workspace.read(cx);
+        w.panes.iter().chain(&w.parked).map(|p| &p.view).find(|v| v.read(cx).session().name() == name).cloned()
+    })
+}
+
 /// Brings the terminal of this session to the front, from wherever it is.
 pub fn show(name: &str, window: &mut Window, cx: &mut App) -> bool {
     let here = window.window_handle();
@@ -201,7 +210,10 @@ fn open_with(bounds: Bounds<Pixels>, cx: &mut App, fill: impl FnOnce(&mut Worksp
             cx.defer(move |cx| close(&own, cx));
             false
         });
-        let view = cx.new(|cx| TabsWindow { _again: cx.observe(&workspace, |_, _, cx| cx.notify()), workspace });
+        let view = cx.new(|cx| {
+            let looked = cx.observe_window_activation(window, |_, _, cx| crate::joins::looked_at(cx));
+            TabsWindow { _again: [cx.observe(&workspace, |_, _, cx| cx.notify()), looked], workspace }
+        });
         cx.new(|cx| gpui_base::Root::new(view, window, cx))
     });
     if let Err(e) = opened {
@@ -213,6 +225,10 @@ fn open_with(bounds: Bounds<Pixels>, cx: &mut App, fill: impl FnOnce(&mut Worksp
 fn close(workspace: &Entity<Workspace>, cx: &mut App) {
     let desk = Desk::global(cx);
     let Some(at) = desk.read(cx).places.iter().position(|p| p.workspace == *workspace).filter(|at| *at > 0) else { return };
+    let own = desk.read(cx).places[at].window;
+    if own.update(cx, |_, window, cx| workspace.update(cx, |w, cx| w.holds_env(window, cx))).unwrap_or(false) {
+        return;
+    }
     let place = desk.update(cx, |d, _| d.places.remove(at));
     let panes = workspace.update(cx, |w, _| w.empty());
     let main = desk.read(cx).places.first().map(|p| (p.window, p.workspace.clone()));
@@ -233,6 +249,8 @@ pub fn close_window(window: &mut Window, cx: &mut App) {
             let workspace = Desk::global(cx).read(cx).places[i].workspace.clone();
             cx.defer(move |cx| close(&workspace, cx));
         }
+        // In the chat window ⌘W closes the chat in front, the window with the last one.
+        None if orbiterm_ui_messages::chat_window::close_tab(here, cx) => {}
         None => window.remove_window(),
     }
 }
@@ -254,7 +272,7 @@ pub fn merge_all(cx: &mut App) {
 
 struct TabsWindow {
     workspace: Entity<Workspace>,
-    _again: Subscription,
+    _again: [Subscription; 2],
 }
 
 impl Render for TabsWindow {

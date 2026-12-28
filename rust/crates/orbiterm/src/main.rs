@@ -1,9 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use gpui::*;
-use orbiterm_app::{init, server, window, window::MainWindow, window_options};
+use orbiterm_app::{init, joins, server, window, window::MainWindow, window_options};
 
 fn main() {
+    // Started by an AI: only the line between it and the running app's notes.
+    if orbiterm_app::mcp::bridge() {
+        return;
+    }
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("ORBITERM_LOG").unwrap_or_else(|_| "warn,orbiterm=info".into()))
         .init();
@@ -20,9 +24,14 @@ fn main() {
             let main = cx.new(|cx| MainWindow::new(window, cx));
             cx.new(|cx| gpui_base::Root::new(main, window, cx))
         });
-        if let Err(e) = opened {
-            tracing::error!("cannot open the window: {e:#}");
-            cx.quit();
+        match opened {
+            Ok(main) => {
+                let _ = main.update(cx, |_, window, cx| joins::online(window, cx));
+            }
+            Err(e) => {
+                tracing::error!("cannot open the window: {e:#}");
+                cx.quit();
+            }
         }
         cx.activate(true);
     });

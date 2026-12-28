@@ -1,9 +1,11 @@
 //! What the bell knows: the server's notifications, your badges, the friends' moments, the levels and weeks kept here, the
 //! shared invites and the releases' notes. One model for the app; the page and the bell read it and are told when it changes.
 
+use chrono::Datelike;
 use gpui::*;
 use orbiterm_base::{now_ms, prefs};
 use orbiterm_cloud::client::{ApiResult, Client};
+use orbiterm_cloud::cloud::Link;
 use orbiterm_cloud::feed::{self, Notifications, ReleaseNotes};
 use orbiterm_cloud::{badges, leaderboard, roadmap, social};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
@@ -21,7 +23,7 @@ const WEEKS_KEPT: usize = 8;
 pub enum ModelEvent {
     /// Something to read again.
     Changed,
-    /// New arrivals while the page is open: their ids.
+    /// Came just now, while the page is open (sent after the `Changed` that lists them): their ids.
     Arrived(Vec<String>),
     /// The notes of the version that came by itself were opened: the app stops keeping them as unread
     /// (`whatsNewRead` in the Swift app).
@@ -57,12 +59,10 @@ pub struct Model {
     pub rel_fresh: bool,
     /// Ids of the notifications that were unread when the page opened.
     pub fresh: HashSet<String>,
-    pub live: HashSet<String>,
-    badge_live: bool,
-    pub known: Option<HashSet<String>>,
+    came: Vec<String>,
     loaded: bool,
     last_level: Option<i64>,
-    weeks_asked: bool,
+    week_asked: f64,
 }
 
 impl EventEmitter<ModelEvent> for Model {}
@@ -107,7 +107,7 @@ impl Model {
             if let Some(online) = Online::global(cx) {
                 m.last_level = online.read(cx).state.xp.as_ref().map(|x| x.level);
                 cx.subscribe(&online, |this: &mut Model, _, ev: &OnlineEvent, cx: &mut Context<Model>| this.on_online(ev, cx)).detach();
-                if online.read(cx).state.link == orbiterm_cloud::cloud::Link::Online {
+                if online.read(cx).state.link == Link::Online {
                     m.load(cx);
                 }
             }
@@ -129,11 +129,8 @@ impl Model {
                 if self.last_level.is_none() {
                     self.last_level = level.flatten();
                 }
-                if link == Some(orbiterm_cloud::cloud::Link::Online) && !self.loaded {
-                    self.load(cx);
-                } else {
-                    cx.emit(ModelEvent::Changed);
-                    cx.notify();
+                if link == Some(Link::Online) {
+                    if self.loaded { self.check_week(cx) } else { self.load(cx) }
                 }
             }
             OnlineEvent::Live(v) => self.live_event(v, cx),
@@ -153,38 +150,63 @@ impl Model {
             let r = task.await;
             let _ = this.update(cx, |m, cx| {
                 done(m, r, cx);
-                cx.emit(ModelEvent::Changed);
-                cx.notify();
+                m.changed(cx);
             });
         })
         .detach();
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ModelEvent::Changed);
+        if !self.came.is_empty() {
+            cx.emit(ModelEvent::Arrived(std::mem::take(&mut self.came)));
+        }
+        cx.notify();
+    }
+
+    /// Something came live: the open page brings it in with a movement.
+    fn arrived(&mut self, id: String) {
+        if self.is_open {
+            self.came.push(id);
+        }
     }
 
     /// Everything the bell shows, from the server: when the link comes up and at every reconnect.
     pub fn load(&mut self, cx: &mut Context<Self>) {
         self.loaded = true;
         self.load_notes(cx);
-        self.load_badges(cx);
+        self.load_badges(false, cx);
         self.load_snapshot(cx);
         self.load_invites(cx);
         self.load_releases(cx);
     }
 
     pub fn load_notes(&mut self, cx: &mut Context<Self>) {
-        self.fetch(cx, feed::list, |m, r, _| match r {
+        self.fetch(cx, feed::list, |m, r, cx| match r {
             Ok(n) => {
                 m.unreachable = false;
                 m.notes = Some(n);
+                // The page was open before they came.
+                if m.is_open && m.fresh.is_empty() {
+                    m.read_open(cx);
+                }
             }
             Err(e) => m.unreachable = m.notes.is_none() && e.is_offline(),
         });
     }
 
-    fn load_badges(&mut self, cx: &mut Context<Self>) {
-        self.fetch(cx, badges::mine, |m, r, _| {
-            if let Ok(b) = r {
-                m.badges = Some(b);
+    /// `live`: one was just earned; the one that wasn't there is it.
+    fn load_badges(&mut self, live: bool, cx: &mut Context<Self>) {
+        self.fetch(cx, badges::mine, move |m, r, _| {
+            let Ok(b) = r else { return };
+            let ids = |b: &Value| -> Vec<String> {
+                b["badges"].as_array().map(|a| a.iter().map(|b| format!("b:{}:{}", b["id"].as_str().unwrap_or_default(), b["tier"].as_i64().unwrap_or(0))).collect()).unwrap_or_default()
+            };
+            if let (true, Some(old)) = (live, &m.badges) {
+                let old = ids(old);
+                ids(&b).into_iter().filter(|id| !old.contains(id)).for_each(|id| m.arrived(id));
             }
+            m.badges = Some(b);
         });
     }
 
@@ -234,11 +256,12 @@ impl Model {
             cx,
             move |c| {
                 let mut list = feed::releases(c, 8)?;
-                if build > 0 && !list.iter().any(|r| r.build == build) {
-                    if let Ok(Some(r)) = feed::release_of_build(c, build) {
-                        list.push(r);
-                        list.sort_by(|a, b| b.build.cmp(&a.build));
-                    }
+                if build > 0
+                    && !list.iter().any(|r| r.build == build)
+                    && let Ok(Some(r)) = feed::release_of_build(c, build)
+                {
+                    list.push(r);
+                    list.sort_by_key(|r| std::cmp::Reverse(r.build));
                 }
                 Ok(list)
             },
@@ -271,9 +294,10 @@ impl Model {
         });
     }
 
-    /// Last week's card is ready once the API has written the week: looked for after a load, until it's found for this week.
+    /// Last week's card is ready once the API has written the week (Monday afternoon): looked for at most once an hour, until
+    /// it's found for this week.
     fn check_week(&mut self, cx: &mut Context<Self>) {
-        if self.weeks_asked {
+        if now_ms() - self.week_asked < 3_600_000.0 {
             return;
         }
         let Some(online) = Online::global(cx) else { return };
@@ -281,12 +305,13 @@ impl Model {
         if st.registered != Some(true) || st.hacker_name.is_none() {
             return;
         }
-        self.weeks_asked = true;
-        let mine = (chrono::Local::now().date_naive() - chrono::Days::new(chrono::Local::now().date_naive().weekday().num_days_from_monday() as u64 + 7)).to_string();
+        let today = chrono::Local::now().date_naive();
+        let mine = (today - chrono::Days::new(u64::from(today.weekday().num_days_from_monday()) + 7)).to_string();
+        self.week_asked = now_ms();
         if self.weeks.iter().any(|w| w["week"] == mine) || prefs::string("nf.weeksSkip").as_deref() == Some(&mine) {
             return;
         }
-        self.fetch(cx, |c| leaderboard::weeks(c, "xp", false), |m, r, cx| {
+        self.fetch(cx, |c| leaderboard::weeks(c, "xp", false), |m, r, _| {
             let Ok(v) = r else { return };
             let Some(current) = v["current"].as_str().and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) else { return };
             let last = (current - chrono::Days::new(7)).to_string();
@@ -304,8 +329,7 @@ impl Model {
             m.weeks.insert(0, json!({ "week": last, "place": place, "total": row["total"], "seconds": row["seconds"], "at": now_ms() }));
             m.weeks.truncate(WEEKS_KEPT);
             write_list("nf.weeks", &m.weeks);
-            m.live.insert(format!("w:{last}"));
-            let _ = cx;
+            m.arrived(format!("w:{last}"));
         });
     }
 
@@ -313,82 +337,68 @@ impl Model {
 
     fn live_event(&mut self, ev: &Value, cx: &mut Context<Self>) {
         let kind = ev["type"].as_str().unwrap_or_default();
+        // The page's tab is behind another one: nobody reads what comes now.
+        if self.is_open && !crate::common::in_front(super::KEY, cx) {
+            self.closed(cx);
+        }
         match kind {
             "hello" => return self.load(cx),
             "notification" | "notification_gone" => {
                 let changed = self.notes.get_or_insert_with(Default::default).event(ev);
                 if changed && kind == "notification" {
                     let n = &ev["notification"];
-                    let id = if n["kind"] == "profile_comment" { "cm".to_owned() } else { format!("n:{}", n["id"].as_i64().unwrap_or(0)) };
-                    self.live.insert(id);
-                    if self.is_open
-                        && let Some(id) = n["id"].as_i64()
-                    {
+                    let id = n["id"].as_i64().unwrap_or(0);
+                    self.arrived(if n["kind"] == "profile_comment" { "cm".to_owned() } else { format!("n:{id}") });
+                    if self.is_open {
                         self.fresh.insert(id.to_string());
                         self.read_all(cx);
                     }
                 }
             }
-            "badge" => {
-                self.badge_live = true;
-                self.load_badges(cx);
-            }
+            "badge" => return self.load_badges(true, cx),
             "feed" => {
-                if let Some(line) = ev.get("line")
-                    && self.keep_lines(std::slice::from_ref(line))
-                    && let Some(id) = line["id"].as_str()
-                {
-                    self.live.insert(format!("f:{id}"));
-                }
+                let Some(line) = ev.get("line").filter(|l| self.keep_lines(std::slice::from_ref(l))) else { return };
+                self.arrived(format!("f:{}", line["id"].as_str().unwrap_or_default()));
             }
             "friend" => {
-                if ev["accepted"].as_bool() == Some(true)
-                    && let Some(f) = ev.get("friend")
-                {
-                    let at = now_ms();
-                    let id = f["id"].as_str().unwrap_or_default().to_owned();
-                    self.accepted.insert(0, json!({ "id": id, "name": f["name"], "tag": f["tag"], "at": at }));
-                    self.accepted.truncate(KEEP_LIST);
-                    write_list("nf.friends", &self.accepted);
-                    self.live.insert(format!("a:{id}:{at}"));
-                }
                 self.load_snapshot(cx);
+                let Some(f) = ev.get("friend").filter(|_| ev["accepted"].as_bool() == Some(true)) else { return };
+                let (at, id) = (now_ms(), f["id"].as_str().unwrap_or_default().to_owned());
+                self.accepted.insert(0, json!({ "id": id, "name": f["name"], "tag": f["tag"], "at": at }));
+                self.accepted.truncate(KEEP_LIST);
+                write_list("nf.friends", &self.accepted);
+                self.arrived(format!("a:{id}:{at}"));
             }
-            "unfriended" | "prefs" | "settings" | "snapshot" => self.load_snapshot(cx),
-            "noteInvites" | "note.invite" | "note.invite_gone" | "note.added" => self.load_invites(cx),
-            k if k.starts_with("env.") => self.load_invites(cx),
+            "unfriended" | "prefs" | "settings" | "snapshot" => return self.load_snapshot(cx),
+            "noteInvites" | "note.invite" | "note.invite_gone" | "note.added" => return self.load_invites(cx),
+            k if k.starts_with("env.") => return self.load_invites(cx),
             "xp" => {
-                if let Some(level) = ev["xp"]["level"].as_i64() {
-                    self.leveled(self.last_level, level);
-                    self.last_level = Some(level);
+                let Some(level) = ev["xp"]["level"].as_i64() else { return };
+                let before = self.last_level.replace(level);
+                if !self.leveled(before, level) {
+                    return;
                 }
             }
             _ => return,
         }
-        if self.is_open {
-            let arrived: Vec<String> = self.live.iter().cloned().collect();
-            if !arrived.is_empty() {
-                cx.emit(ModelEvent::Arrived(arrived));
-            }
-        }
-        cx.emit(ModelEvent::Changed);
-        cx.notify();
+        self.changed(cx);
     }
 
     /// A new level: kept with the one before it, so a new rank shows.
-    fn leveled(&mut self, from: Option<i64>, level: i64) {
-        let Some(from) = from.filter(|f| *f > 0 && level > *f) else { return };
+    fn leveled(&mut self, from: Option<i64>, level: i64) -> bool {
+        let Some(from) = from.filter(|f| *f > 0 && level > *f) else { return false };
         if let Some(l) = self.levels.first()
             && l["level"].as_i64() == Some(level)
             && now_ms() - l["at"].as_f64().unwrap_or(0.0) < 600_000.0
         {
-            return;
+            return false;
         }
         let at = now_ms();
         self.levels.insert(0, json!({ "level": level, "at": at, "from": from }));
         self.levels.truncate(KEEP_LIST);
         write_list("nf.levels", &self.levels);
-        self.live.insert(format!("l:{level}:{at}"));
+        self.arrived(format!("l:{level}:{at}"));
+        true
     }
 
     /// The feed's lines worth keeping: friends' badges and flames, a new #1, the goal. True when something was new.
@@ -423,22 +433,20 @@ impl Model {
         self.snap = self.seen_at;
         self.rel_fresh = self.wn_unread;
         self.seen(now_ms());
-        self.known = None;
-        self.live.clear();
-        self.fresh = self.notes.as_ref().map(|n| n.notifications.iter().filter(|x| !x.read).map(|x| x.id.to_string()).collect()).unwrap_or_default();
+        self.came.clear();
+        self.fresh.clear();
         if self.notes.is_none() {
             self.load_notes(cx);
-        } else if self.notes.as_ref().is_some_and(|n| n.unread > 0) {
-            self.read_all(cx);
         }
+        self.read_open(cx);
         self.load_votes(cx);
         if self.feed_on {
             self.load_feed(cx);
         }
-        if !self.releases.is_empty() || cfg!(windows) {
-            return cx.notify();
+        if self.releases.is_empty() {
+            self.load_releases(cx);
         }
-        self.load_releases(cx);
+        self.changed(cx);
     }
 
     /// The release you have now was opened: it stops counting.
@@ -446,8 +454,7 @@ impl Model {
         if self.wn_unread {
             self.wn_unread = false;
             cx.emit(ModelEvent::WhatsNewRead);
-            cx.emit(ModelEvent::Changed);
-            cx.notify();
+            self.changed(cx);
         }
     }
 
@@ -455,16 +462,22 @@ impl Model {
     pub fn drop_invite(&mut self, id: &str, cx: &mut Context<Self>) {
         self.note_invites.retain(|n| n["id"] != id);
         self.env_invites.retain(|n| n["id"] != id);
-        cx.emit(ModelEvent::Changed);
-        cx.notify();
+        self.changed(cx);
     }
 
     pub fn closed(&mut self, cx: &mut Context<Self>) {
         self.seen(now_ms());
         self.is_open = false;
-        self.known = None;
-        cx.emit(ModelEvent::Changed);
-        cx.notify();
+        self.changed(cx);
+    }
+
+    /// The unread ones keep their dots while the page is open, and are read.
+    fn read_open(&mut self, cx: &mut Context<Self>) {
+        let Some(n) = &self.notes else { return };
+        self.fresh = n.notifications.iter().filter(|x| !x.read).map(|x| x.id.to_string()).collect();
+        if n.unread > 0 {
+            self.read_all(cx);
+        }
     }
 
     /// Marks every notification read here and on the server.
@@ -473,11 +486,7 @@ impl Model {
             n.notifications.iter_mut().for_each(|x| x.read = true);
             n.unread = 0;
         }
-        let task = online::ask(cx, |c| feed::mark_read(c, None));
-        cx.spawn(async move |_, _| {
-            let _ = task.await;
-        })
-        .detach();
+        online::ask(cx, |c| feed::mark_read(c, None)).detach();
     }
 
     pub fn seen(&mut self, t: f64) {
@@ -491,8 +500,7 @@ impl Model {
     pub fn set_whats_new_unread(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.wn_unread != on {
             self.wn_unread = on;
-            cx.emit(ModelEvent::Changed);
-            cx.notify();
+            self.changed(cx);
         }
     }
 
@@ -514,13 +522,9 @@ impl Model {
         self.notes.as_ref().map_or(0, |n| n.unread.max(0) as usize) + usize::from(self.wn_unread) + self.unseen()
     }
 
-    pub fn take_badge_live(&mut self) -> bool {
-        std::mem::take(&mut self.badge_live)
-    }
-
     pub fn votes_for(&self, version: &str) -> Vec<String> {
-        let v = super::items::norm_version(version);
-        self.voted.iter().filter(|(ver, _)| super::items::norm_version(ver) == v).map(|(_, t)| t.clone()).collect()
+        let v = crate::notes::norm(version);
+        self.voted.iter().filter(|(ver, _)| crate::notes::norm(ver) == v).map(|(_, t)| t.clone()).collect()
     }
 
     /// A badge's id taken as featured beside your name, in the model at once.
@@ -538,5 +542,3 @@ impl Model {
 pub fn at_ms_key(v: &Value, key: &str) -> f64 {
     v.get(key).and_then(Value::as_str).and_then(crate::common::iso_ms).unwrap_or(0.0)
 }
-
-use chrono::Datelike;

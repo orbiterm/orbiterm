@@ -549,11 +549,11 @@ impl SidebarModel {
         self.finish_erase(&chats, &failed)
     }
 
-    /// The chats whose 30 days are over, and what is due of them (read from disk: call off the main thread). One written to since
-    /// it was deleted (continued while the app was closed) comes back instead: `apply_due`.
-    pub fn read_due(&self, roots: &Roots) -> Option<trash::Due> {
+    /// The deleted chats, once the 30 days of one of them are over: `trash::due` reads from the disk (off the main thread) which
+    /// go for good, and which come back because they were written to since (continued while the app was closed). Then `apply_due`.
+    pub fn trash_over(&self) -> Option<BTreeMap<String, TrashedChat>> {
         let now = now_ms();
-        self.trash.values().any(|c| trash::expired(c, now)).then(|| trash::due(&self.trash, now, roots))
+        self.trash.values().any(|c| trash::expired(c, now)).then(|| self.trash.clone())
     }
 
     /// Only what is still as it was read: one put back meanwhile stays. Returns what to delete from the disk.

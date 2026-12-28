@@ -3,6 +3,7 @@
 
 use crate::home::panels::{cat_color, cat_label, waiting_text};
 use crate::hub::Hub;
+use crate::{accounts, worktrees};
 use crate::ui::{self, c, ca, em, fmt, icon, icons, one_line};
 use crate::workspace::{PaneDrag, Workspace};
 use gpui::prelude::*;
@@ -10,21 +11,8 @@ use gpui::*;
 use orbiterm_base::{now_ms, paths, t, tp};
 use orbiterm_engine::view::{NativeEvent, SessionBrief};
 use orbiterm_model::streamer;
+use orbiterm_ui_env as env;
 use std::time::Duration;
-
-/// The parts other screens put into a terminal's head, for the pane whose session has this name.
-#[derive(Default)]
-pub struct Slots {
-    /// The worktree's chip and its button (Source Control).
-    pub worktree: Option<fn(&str, bool, &mut Window, &mut App) -> Option<AnyElement>>,
-    /// The Claude account's chip.
-    pub account: Option<fn(&str, bool, &mut Window, &mut App) -> Option<AnyElement>>,
-    /// A note under the head.
-    pub note: Option<fn(&str, &mut Window, &mut App) -> Option<AnyElement>>,
-    /// Opens the env files of this folder over a terminal; the bool: the folder has changes not looked at or not saved.
-    pub env: Option<(fn(&str, &std::path::Path, &mut Window, &mut App), fn(&std::path::Path, &App) -> bool)>,
-}
-impl Global for Slots {}
 
 /// One terminal, as its head and foot tell it.
 pub struct Facts {
@@ -166,14 +154,12 @@ fn names(f: &Facts) -> (String, String) {
 }
 
 /// The head of a terminal that has its tab to itself.
-pub fn head(f: &Facts, starred: bool, window: &mut Window, cx: &mut Context<Workspace>) -> Div {
+pub fn head(f: &Facts, starred: bool, cx: &mut Context<Workspace>) -> Div {
     let (status, now) = (f.status(), now_ms());
     let color = status_color(status);
     let (name, title) = names(f);
-    let slots = cx.try_global::<Slots>().map(|s| (s.worktree, s.account, s.env));
-    let (worktree, account, env) = slots.unwrap_or_default();
-    let worktree = worktree.and_then(|w| w(&f.session, false, window, cx));
-    let account = account.and_then(|a| a(&f.session, false, window, cx));
+    let narrow = f.width < 48.0;
+    let (worktree, account, ship) = (worktrees::chip(f, narrow, cx), accounts::chip(f, narrow, cx), worktrees::button(f, cx));
     let since = f.brief.as_ref().filter(|_| ticks(f)).map(|b| format!(" {}", fmt::clock(now - b.status_since)));
     let waiting = status == "waiting";
     let blink = waiting && (now / 1000.0) as i64 % 2 == 0;
@@ -206,6 +192,7 @@ pub fn head(f: &Facts, starred: bool, window: &mut Window, cx: &mut Context<Work
         .children(account)
         .child(div().flex_none().text_color(c("dim2")).child("·"))
         .child(one_line(title).flex_1().text_color(c("hi")))
+        .children(ship)
         .child(pill);
 
     let mut row = div().flex().items_center().gap(em(1.1)).h(em(2.25)).px(em(0.9)).bg(black().opacity(0.16)).border_t_1().border_b_1().border_color(color.opacity(0.28)).text_size(em(0.82)).text_color(c("dim"));
@@ -256,9 +243,8 @@ pub fn head(f: &Facts, starred: bool, window: &mut Window, cx: &mut Context<Work
             .child(square("copy-reply", Ok(icons::COPY), false, false, t("chat.help.copyReply"), color).on_click(act(f.id, Workspace::copy_reply, cx)))
             .child(square("read-reply", Err(t("chat.reader.button")), false, false, t("chat.help.speedRead"), color).on_click(act(f.id, Workspace::speed_read, cx)));
     }
-    if let Some((open, news)) = env {
-        buttons = buttons.child(env_button(f, open, news, cx));
-    }
+    let (dot, help) = env_facts(f, cx);
+    buttons = buttons.child(square("env", Err("env".into()), false, dot, help, c("amber")).on_click(act(f.id, Workspace::env_files, cx)));
     if f.brief.is_some() {
         let help = t(if starred { "chat.help.favRemove" } else { "chat.help.favAdd" });
         buttons = buttons.child(square("star", Ok(if starred { icons::STAR_FILL } else { icons::STAR }), starred, false, help, c("amber")).on_click(act(f.id, Workspace::star, cx)));
@@ -268,17 +254,11 @@ pub fn head(f: &Facts, starred: bool, window: &mut Window, cx: &mut Context<Work
     div().flex_none().w_full().child(first).child(row.child(buttons))
 }
 
-type OpenEnv = fn(&str, &std::path::Path, &mut Window, &mut App);
-
-fn env_button(f: &Facts, open: OpenEnv, news: fn(&std::path::Path, &App) -> bool, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    let folder = std::path::PathBuf::from(&f.cwd);
-    let dot = news(&folder, cx);
-    let help = if dot { format!("{}{}", t("chat.help.env"), t("chat.help.envUnsaved")) } else { t("chat.help.env") };
-    let session = f.session.clone();
-    square("env", Err("env".into()), false, dot, help, c("amber")).on_click(move |_, window, cx| {
-        cx.stop_propagation();
-        open(&session, &folder, window, cx);
-    })
+/// Whether the env button has a dot (edits not saved, a friend's change not looked at), and what it says.
+fn env_facts(f: &Facts, cx: &App) -> (bool, String) {
+    let (unsaved, unseen) = (env::unsaved(&f.cwd, cx), env::unseen(&f.cwd, cx));
+    let more = if unsaved { t("chat.help.envUnsaved") } else { String::new() };
+    (unsaved || unseen, format!("{}{more}", t("chat.help.env")))
 }
 
 /// The slim bar of a terminal in a split.
@@ -306,7 +286,8 @@ pub fn bar(f: &Facts, starred: bool, rename: Option<AnyElement>, cx: &mut Contex
                 Err(word) => d.text_size(em(0.8)).font_weight(FontWeight::SEMIBOLD).child(word),
             })
     };
-    let env = cx.try_global::<Slots>().and_then(|s| s.env);
+    let env = env_facts(f, cx).0;
+    let chips = [worktrees::chip(f, true, cx), accounts::chip(f, true, cx)].map(|c| c.filter(|_| f.width > 34.0));
     let drag = PaneDrag(id, title.clone().into());
     div()
         .id("bar")
@@ -338,6 +319,7 @@ pub fn bar(f: &Facts, starred: bool, rename: Option<AnyElement>, cx: &mut Contex
             Some(field) => d.child(div().flex_1().min_w_0().child(field)),
             None => d.child(one_line(title).flex_1().when(f.focused, |d| d.font_weight(FontWeight::SEMIBOLD))),
         })
+        .children(chips.into_iter().flatten())
         .when_some(f.brief.as_ref(), |d, b| {
             d.when(f.width > 37.0, |d| d.child(div().flex().flex_none().max_w(em(16.0)).overflow_hidden().child(counts(b))))
                 .when(f.width > 27.0, |d| d.child(context(b, 36.0)))
@@ -345,15 +327,7 @@ pub fn bar(f: &Facts, starred: bool, rename: Option<AnyElement>, cx: &mut Contex
                 .child(small("read", Err(t("tabs.readButton")), t("tabs.speedRead"), c("accent-soft")).on_click(act(id, Workspace::speed_read, cx)))
                 .child(small("copy", Ok(icons::COPY), t("tabs.copyReply"), c("accent-soft")).on_click(act(id, Workspace::copy_reply, cx)))
         })
-        .when_some(env, |d, (open, news)| {
-            let folder = std::path::PathBuf::from(&f.cwd);
-            let dot = news(&folder, cx);
-            let session = f.session.clone();
-            d.child(small("env", Err(if dot { "env•".into() } else { "env".into() }), t("tabs.envFiles"), c("amber")).on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                open(&session, &folder, window, cx);
-            }))
-        })
+        .child(small("env", Err(if env { "env•".into() } else { "env".into() }), t("tabs.envFiles"), c("amber")).on_click(act(id, Workspace::env_files, cx)))
         .when(f.brief.is_some(), |d| {
             let help = t(if starred { "tabs.favorite.remove" } else { "tabs.favorite.add" });
             d.child(small("star", Ok(if starred { icons::STAR_FILL } else { icons::STAR }), help, c(if starred { "amber" } else { "accent-soft" })).on_click(act(id, Workspace::star, cx)))

@@ -20,5 +20,17 @@
   "reveal.mac": "Finder'da göster",
   "plainText": "Düz metin",
   "indent.spaces": "Boşluk: {n}",
-  "indent.tab": "Sekme boyutu: {n}"
+  "indent.tab": "Sekme boyutu: {n}",
+  "find.replace": "Değiştir",
+  "find.replaceAll": "Tümünü değiştir",
+  "find.case": "Büyük/küçük harf eşleştir",
+  "json.value": "Bir değer bekleniyor",
+  "json.name": "Çift tırnak içinde bir özellik adı bekleniyor",
+  "json.colon": "İki nokta bekleniyor",
+  "json.comma": "Virgül ya da kapanış ayracı bekleniyor",
+  "json.trailingComma": "Sonda fazladan virgül",
+  "json.string": "Metin kapatılmamış",
+  "json.comment": "Yorum kapatılmamış",
+  "json.end": "Kapanış ayracı eksik",
+  "json.endOfFile": "Dosyanın burada bitmesi bekleniyor"
 }

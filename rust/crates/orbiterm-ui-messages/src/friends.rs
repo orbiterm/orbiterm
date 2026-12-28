@@ -1,64 +1,94 @@
 //! The friends page: you, adding someone, the requests in and out, and everyone you know (cloud.js renderSocial).
 
+use crate::chat::cut;
 use crate::data::{self, Friend, Request};
-use crate::parts::{self, count_chip, dot, level_chip, marked, pic, rank_color, rich};
-use crate::store::{Messages, MessagesEvent};
+use crate::parts::{self, CHECK, NUDGE, Ring, act, admin_mark, count_chip, dot, level_and_rank, marked, portrait, rank_color, rich};
+use crate::store::{Messages, MessagesEvent, Place};
+use crate::{hooks, sans, u};
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{Input, InputEvent, InputState};
+use gpui_base::input::{Escape, Input, InputEvent, InputState};
 use orbiterm_base::{t, tp};
+use orbiterm_cloud::client::ApiError;
 use orbiterm_cloud::xp;
-use orbiterm_ui::controls::{Look, button, off, segments};
+use orbiterm_ui::controls::Look;
 use orbiterm_ui::menu::Menu;
+use orbiterm_ui::online::Online;
 use orbiterm_ui::pages::Page;
-use orbiterm_ui::{self as ui, c, ca, em, icons, one_line};
+use orbiterm_ui::shape::{pointer, spaced, upper};
+use orbiterm_ui::{self as ui, c, ca, icons, mono, one_line};
 use regex::Regex;
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::LazyLock;
+use std::time::Duration;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Seg {
-    All,
-    Online,
+const HANDLE_MAX: usize = 21;
+const SEARCH_MAX: usize = 40;
+const BUBBLE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v5a1.75 1.75 0 0 1-1.75 1.75H7.2L4.4 13.75v-2.5h-.9A1.75 1.75 0 0 1 1.75 9.5v-5A1.75 1.75 0 0 1 3.5 2.75z"/></svg>"#;
+const CLOCK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.5"/></svg>"#;
+
+static HANDLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.-]+( [A-Za-z0-9_.-]+)*#\d{1,4}$").expect("a fixed pattern"));
+static HAS_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#\d{1,4}$").expect("a fixed pattern"));
+
+/// What the last request came to, under the field until something else is typed.
+enum Said {
+    Asked(String),
+    Friends(String),
+    Error(String),
 }
 
-/// How what was typed in the add field reads.
+/// A card on the page, for the keys.
 #[derive(Clone, PartialEq)]
-enum Note {
-    None,
-    Ready,
-    NeedTag(String),
-    Sent(String),
-    Error(String),
+enum Card {
+    In(String),
+    Out(String),
+    Friend(String),
 }
 
 pub struct FriendsPage {
     store: Entity<Messages>,
     search: Entity<InputState>,
     add: Entity<InputState>,
-    seg: Seg,
-    note: Note,
+    online: bool,
+    said: Option<Said>,
     sending: bool,
-    add_clear: bool,
-    answering: HashSet<String>,
+    /// What a search with no friend in it put in the add field, and which search did: once for each, and taken back when a
+    /// search finds somebody.
+    filled: Option<String>,
+    filled_for: Option<String>,
     menu: Option<(Entity<Menu>, Subscription)>,
     scroll: ScrollHandle,
+    /// The page's width in points at the smallest text: how many cards stand beside each other.
+    width: f32,
+    /// Where each card was drawn, and the one the keys are on.
+    places: Rc<RefCell<Vec<(Card, Bounds<Pixels>)>>>,
+    at: Option<Card>,
+    /// The new requests stop being new a moment after they were seen here.
+    seen: Option<Task<()>>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
-static ADD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.-]+( [A-Za-z0-9_.-]+)*#\d{1,4}$").expect("a fixed pattern"));
-
-/// Names are compared without case and accents (ı as i).
-/// A request's refusal in words: cloud.request.err.<code>, else the generic error.
-fn error_text(e: &orbiterm_cloud::client::ApiError) -> String {
+/// A request's refusal in words.
+fn error_text(e: &ApiError) -> String {
     let key = format!("cloud.request.err.{}", e.code);
     let said = t(&key);
-    if said != key { said } else { e.message() }
+    if said == key { e.message() } else { said }
 }
 
 fn fold(s: &str) -> String {
-    s.to_lowercase().replace('ı', "i").chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).collect()
+    s.chars().flat_map(parts::fold).collect()
+}
+
+fn found(f: &Friend, query: &str) -> bool {
+    query.is_empty() || fold(&format!("{} {}", f.nick.as_deref().unwrap_or(""), f.handle())).contains(query)
+}
+
+/// The first letter in capitals ("online" → "Online").
+fn capital(s: &str) -> String {
+    let mut all = s.chars();
+    all.next().map(|f| upper(&f.to_string()) + all.as_str()).unwrap_or_default()
 }
 
 impl Focusable for FriendsPage {
@@ -81,101 +111,148 @@ impl FriendsPage {
     pub fn new(store: Entity<Messages>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("cloud.friends.search")));
         let add = cx.new(|cx| InputState::new(window, cx).placeholder(t("cloud.friends.addPlaceholder")));
-        let mut subs = vec![cx.observe(&store, |_, _, cx| cx.notify())];
-        subs.push(cx.subscribe(&store, |_, _, _: &MessagesEvent, cx| cx.notify()));
-        subs.push(cx.subscribe_in(&search, window, |this, input, ev: &InputEvent, window, cx| {
-            if let InputEvent::Change = ev {
-                this.searched(input.read(cx).value().to_string(), window, cx);
-            }
-        }));
-        subs.push(cx.subscribe_in(&add, window, |this, input, ev: &InputEvent, _, cx| match ev {
-            InputEvent::Change => {
-                this.typed(&input.read(cx).value(), cx);
-            }
-            InputEvent::PressEnter { .. } => this.send(cx),
-            _ => {}
-        }));
-        let page = FriendsPage { store, search, add, seg: Seg::All, note: Note::None, sending: false, add_clear: false, answering: HashSet::new(), menu: None, scroll: ScrollHandle::new(), focus: cx.focus_handle(), _subs: subs };
-        page.store.update(cx, |m, cx| {
-            if !m.loaded {
+        let mut subs = vec![
+            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&search, window, |this, input, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    shorten(input, SEARCH_MAX, window, cx);
+                    this.searched(window, cx);
+                }
+            }),
+            cx.subscribe_in(&add, window, |this, input, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    shorten(input, HANDLE_MAX, window, cx);
+                    if this.filled.as_deref() != Some(&*input.read(cx).value()) {
+                        this.filled = None;
+                    }
+                    this.said = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.send(window, cx),
+                _ => {}
+            }),
+        ];
+        // Your own card: only when what it shows is another.
+        if let Some(online) = Online::global(cx) {
+            let shown = |o: &Online| o.state.xp.as_ref().map(|x| (x.level, x.xp, x.today, x.total));
+            let mut last = shown(online.read(cx));
+            subs.push(cx.observe(&online, move |_, o, cx| {
+                let now = shown(o.read(cx));
+                if std::mem::replace(&mut last, now) != now {
+                    cx.notify();
+                }
+            }));
+        }
+        store.update(cx, |m, cx| {
+            if !m.loaded && !m.loading {
                 m.load(cx);
             }
+            m.load_me(cx);
         });
-        page
+        let width = window.viewport_size().width / window.rem_size() * ui::TEXT;
+        FriendsPage {
+            store,
+            search,
+            add,
+            online: false,
+            said: None,
+            sending: false,
+            filled: None,
+            filled_for: None,
+            menu: None,
+            scroll: ScrollHandle::new(),
+            width,
+            places: Rc::default(),
+            at: None,
+            seen: None,
+            focus: cx.focus_handle(),
+            _subs: subs,
+        }
     }
 
-    /// A search with no friend in it hands its name to "Add a friend", with # after it.
-    fn searched(&mut self, q: String, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = q.trim().to_owned();
-        let none = !typed.is_empty() && !self.matches(&typed, cx);
-        let current = self.add.read(cx).value().to_string();
-        if none && (current.is_empty() || current.ends_with('#')) {
-            let fill = if Regex::new(r"#\d{1,4}$").is_ok_and(|r| r.is_match(&typed)) { typed.clone() } else { format!("{}#", typed.split('#').next().unwrap_or("")) };
-            self.add.update(cx, |i, cx| i.set_value(fill, window, cx));
+    /// Puts the cursor in the search over your friends (⌘F, and the app's Find…). False when there is nobody to look for.
+    pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.store.read(cx).list.is_empty() {
+            return false;
+        }
+        self.search.update(cx, |s, cx| {
+            s.focus_handle(cx).focus(window, cx);
+            s.select_all(window, cx);
+        });
+        true
+    }
+
+    fn typed(&self, cx: &App) -> String {
+        self.search.read(cx).value().trim().to_owned()
+    }
+
+    /// A search with no friend in it hands its name to "Add a friend" with # after it, ready for their tag.
+    fn searched(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.typed(cx);
+        let query = fold(&typed);
+        let none = !typed.is_empty() && !self.store.read(cx).list.iter().any(|f| found(f, &query));
+        let now = self.add.read(cx).value().to_string();
+        let put = if none {
+            let free = now.is_empty() || self.filled.as_ref() == Some(&now);
+            if self.filled_for.as_ref() == Some(&typed) || !free {
+                None
+            } else {
+                self.filled_for = Some(typed.clone());
+                let name = if HAS_TAG.is_match(&typed) { typed } else { format!("{}#", typed.split('#').next().unwrap_or("")) };
+                Some(cut(&name, HANDLE_MAX))
+            }
+        } else {
+            self.filled_for = None;
+            self.filled.take().filter(|f| *f == now).map(|_| String::new())
+        };
+        if let Some(name) = put {
+            self.filled = Some(name.clone()).filter(|n| !n.is_empty());
+            self.said = None;
+            self.add.update(cx, |i, cx| i.set_value(name, window, cx));
         }
         cx.notify();
     }
 
-    fn matches(&self, q: &str, cx: &App) -> bool {
-        let q = fold(q);
-        self.store.read(cx).list.iter().any(|f| fold(&format!("{} {}{}", f.nick.clone().unwrap_or_default(), f.name, data::tag4(f.tag))).contains(&q))
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |i, cx| i.set_value("", window, cx));
+        self.searched(window, cx);
     }
 
-    fn typed(&mut self, v: &str, cx: &mut Context<Self>) {
-        let v = v.trim();
-        self.note = if v.is_empty() {
-            Note::None
-        } else if ADD_RE.is_match(v) {
-            Note::Ready
-        } else if let Some((name, tag)) = v.split_once('#') {
-            if !name.is_empty() && tag.is_empty() { Note::NeedTag(name.to_owned()) } else { Note::None }
-        } else {
-            Note::None
-        };
-        cx.notify();
-    }
-
-    fn send(&mut self, cx: &mut Context<Self>) {
-        let v = self.add.read(cx).value().trim().to_owned();
-        if self.sending || !ADD_RE.is_match(&v) {
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.add.read(cx).value().trim().to_owned();
+        if self.sending || !HANDLE.is_match(&handle) {
             return;
         }
         self.sending = true;
         cx.notify();
-        let sent = v.clone();
-        let page = cx.weak_entity();
+        let (page, window) = (cx.weak_entity(), window.window_handle());
         self.store.update(cx, |m, cx| {
-            m.request(
-                &v,
-                move |_, r, cx| {
-                    let _ = page.update(cx, |p, cx| {
-                        p.sending = false;
-                        p.add_clear = r.is_ok();
-                        p.note = match r {
-                            Ok(()) => Note::Sent(sent.clone()),
-                            Err(e) => Note::Error(error_text(&e)),
-                        };
-                        cx.notify();
+            let done = move |_: &mut Messages, r: Result<Option<String>, ApiError>, cx: &mut Context<Messages>| {
+                // The store is still being changed: the page looks at it when it is done.
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        page.update(cx, |p, cx| {
+                            p.sending = false;
+                            if r.is_ok() {
+                                p.filled = None;
+                                p.add.update(cx, |i, cx| i.set_value("", window, cx));
+                            }
+                            p.said = Some(match r {
+                                Ok(Some(friend)) => Said::Friends(friend),
+                                Ok(None) => Said::Asked(handle),
+                                Err(e) => Said::Error(error_text(&e)),
+                            });
+                            cx.notify();
+                        })
                     });
-                },
-                cx,
-            );
+                });
+            };
+            m.request(self.add.read(cx).value().trim(), done, cx);
         });
     }
 
-    /// The add field filled and its answer drawn, for a picture or a test by hand.
-    pub fn set_note(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.note = Note::Error(text.to_owned());
-        cx.notify();
-    }
-
-    /// Opens the menu of a friend where `at` is (a right click).
-    pub fn show_menu_for(&mut self, id: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_menu(id, at, window, cx);
-    }
-
     fn open_menu(&mut self, id: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = parts::open_friend_menu(&self.store, id, false, at, window, cx);
+        let menu = parts::person_menu(&self.store, id, Place::Friends, at, window, cx);
         let sub = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
             this.menu = None;
             cx.notify();
@@ -185,11 +262,7 @@ impl FriendsPage {
     }
 
     fn chat(&self, id: &str, cx: &mut Context<Self>) {
-        let id = id.to_owned();
-        self.store.update(cx, |m, cx| {
-            m.open(&id, cx);
-            cx.emit(MessagesEvent::Open(id.clone()));
-        });
+        self.store.update(cx, |m, cx| _ = m.open(Some(id), cx));
     }
 
     fn profile(&self, id: &str, cx: &mut Context<Self>) {
@@ -197,380 +270,871 @@ impl FriendsPage {
         self.store.update(cx, |_, cx| cx.emit(MessagesEvent::Profile(id)));
     }
 
+    fn answer(&self, id: &str, yes: bool, cx: &mut Context<Self>) {
+        self.store.update(cx, |m, cx| m.answer(id, yes, Place::Friends, cx));
+    }
+
+    // ----- the keys -----
+
+    fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (key, m) = (ev.keystroke.key.as_str(), ev.keystroke.modifiers);
+        if m.secondary(cx) && !m.shift && !m.alt && key == "f" {
+            if self.find(window, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if !self.focus.is_focused(window) || m.alt {
+            return;
+        }
+        match (key, self.at.clone()) {
+            ("enter", Some(Card::Friend(id))) => self.chat(&id, cx),
+            ("enter", Some(Card::In(id))) => self.answer(&id, true, cx),
+            ("backspace", Some(Card::In(id) | Card::Out(id))) if m.secondary(cx) => self.answer(&id, false, cx),
+            ("left" | "right" | "up" | "down", _) if !m.secondary(cx) && !m.control => self.step(key, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// To the nearest card that way, the line this one is on counting most.
+    fn step(&mut self, key: &str, cx: &mut Context<Self>) {
+        let places = self.places.borrow();
+        let from = self.at.as_ref().and_then(|a| places.iter().find(|p| p.0 == *a));
+        let next = match from {
+            None => places.first(),
+            Some((_, from)) => {
+                let (from, flat, sign) = (from.center(), matches!(key, "left" | "right"), if matches!(key, "left" | "up") { -1.0 } else { 1.0 });
+                places
+                    .iter()
+                    .filter_map(|p| {
+                        let to = p.1.center() - from;
+                        let (x, y) = (f32::from(to.x), f32::from(to.y));
+                        let (along, score) = if flat { (x, x.abs() + y.abs() * 4.0) } else { (y, y.abs() * 4.0 + x.abs()) };
+                        (along * sign >= 4.0).then_some((p, score))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|b| b.0)
+            }
+        };
+        let Some((card, bounds)) = next.cloned() else { return };
+        drop(places);
+        self.at = Some(card);
+        // Into view, no further than needed.
+        let (view, mut offset, room) = (self.scroll.bounds(), self.scroll.offset(), px(12.0));
+        if bounds.top() < view.top() + room {
+            offset.y += view.top() + room - bounds.top();
+        } else if bounds.bottom() > view.bottom() - room {
+            offset.y -= bounds.bottom() + room - view.bottom();
+        }
+        offset.y = offset.y.min(px(0.0));
+        self.scroll.set_offset(offset);
+        cx.notify();
+    }
+
+    /// Keeps where a card is drawn, and rings it while the keys are on it.
+    fn placed(&self, card: Card, d: Stateful<Div>, window: &Window) -> Stateful<Div> {
+        let (places, on) = (self.places.clone(), self.at.as_ref() == Some(&card) && self.focus.is_focused(window));
+        d.child(canvas(move |b, _, _| places.borrow_mut().push((card, b)), |_, _, _, _| {}).absolute().inset_0().size_full())
+            .when(on, |d| d.child(div().absolute().inset(u(-3.0)).rounded(u(12.0)).border_2().border_color(c("accent"))))
+    }
+
     // ----- the parts -----
 
-    fn me_card(&self, cx: &mut Context<Self>) -> Div {
-        let s = self.store.read(cx);
-        let me = s.me.clone();
-        let handle = format!("{}{}", me.name, data::tag4(me.tag));
-        let copy = handle.clone();
-        let level = 0;
-        let _ = level;
-        div()
-            .flex()
-            .flex_1()
-            .min_w(em(22.0))
-            .items_center()
-            .gap(em(1.0))
-            .h(em(8.0))
-            .px(em(1.0))
-            .rounded(em(0.6))
-            .border_1()
-            .border_color(ui::line())
-            .bg(c("panel"))
-            .child(pic(None, &me.name, 4.2, &me.status, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(em(0.2))
-                    .min_w_0()
-                    .child(div().flex().items_center().gap(em(0.4)).child(one_line(me.name.clone()).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(em(1.2))).child(div().text_color(c("dim")).child(data::tag4(me.tag))).when(me.admin, |d| d.child(parts::admin_mark())))
-                    .child(div().flex().items_center().gap(em(0.4)).text_color(c("txt3")).child(dot(&me.status, 0.7, c("panel"))).child(data::presence_label(&me.status, false)))
-                    .child(
-                        div()
-                            .id("me-copy")
-                            .mt(em(0.3))
-                            .flex()
-                            .items_center()
-                            .gap(em(0.4))
-                            .cursor_pointer()
-                            .text_color(c("accent-soft"))
-                            .hover(|s| s.text_color(c("hi")))
-                            .aria_label(t("cloud.friends.copyTip"))
-                            .tooltip(ui::tip(t("cloud.friends.copyTip")))
-                            .child(div().text_color(c("dim")).child(t("cloud.friends.yours")))
-                            .child(handle)
-                            .child(ui::icon(icons::COPY, 1.0, c("accent-soft")))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                                ui::layer::toast(tp("cloud.friends.copied", &[("text", &copy)]), cx);
-                            }),
-                    ),
-            )
-    }
-
-    fn add_card(&self, cx: &mut Context<Self>) -> Div {
-        let ready = ADD_RE.is_match(self.add.read(cx).value().trim());
-        let hint: Option<(Hsla, Div)> = match &self.note {
-            Note::None => None,
-            Note::Ready => Some((c("green"), div().child(t("cloud.friends.addReady")))),
-            Note::NeedTag(n) => Some((c("txt3"), rich(&tp("cloud.friends.addNeedTag", &[("name", n)]), c("txt3")))),
-            Note::Sent(h) => Some((c("green"), rich(&tp("cloud.friends.addSent", &[("handle", h)]), c("green")))),
-            Note::Error(e) => Some((c("red"), div().child(e.clone()))),
-        };
-        let go = button("add-send", t("cloud.friends.sendRequest"), Look::Main).child(ui::icon(icons::USER_PLUS, 1.1, c("ink")));
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(em(22.0))
-            .justify_center()
-            .gap(em(0.5))
-            .h(em(8.0))
-            .px(em(1.0))
-            .rounded(em(0.6))
-            .border_1()
-            .border_color(ui::line())
-            .bg(c("panel"))
-            .child(div().text_color(c("accent-soft")).font_weight(FontWeight::BOLD).child(t("cloud.friends.addTitle")))
-            .child(
-                div().flex().gap(em(0.5)).child(div().flex_1().child(ui::field(Input::new(&self.add)))).child(if ready && !self.sending { go.on_click(cx.listener(|this, _, _, cx| this.send(cx))) } else { off(go) }),
-            )
-            .child(div().h(em(1.4)).text_size(em(0.92)).when_some(hint, |d, (col, text)| d.text_color(col).child(text)))
-    }
-
-    fn request_card(&self, r: &Request, incoming: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let busy = self.answering.contains(&r.id);
-        let who = r.who.clone();
-        let id = r.id.clone();
-        let mut card = div()
-            .id(SharedString::from(format!("rq-{}", r.id)))
-            .flex()
-            .flex_col()
-            .gap(em(0.5))
-            .flex_none()
-            .w(em(if incoming { 23.0 } else { 20.0 }))
-            .p(em(0.9))
-            .rounded(em(0.6))
-            .border_1()
-            .when(!incoming, |d| d.border_dashed())
-            .border_color(if incoming { ui::line() } else { ca("amber", 0.6) })
-            .bg(c("panel"));
-        let when = data::request_when(r.at);
-        let fresh = data::now() - r.at < 86_400_000;
-        card = card.child(
+    fn me_card(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let who = self.store.read(cx).who("me", cx);
+        let x = Online::global(cx).and_then(|o| o.read(cx).state.xp.clone());
+        let hooks = hooks(cx);
+        let badges = hooks.badges.as_ref().and_then(|f| f(cx));
+        let shown = badges.as_ref().and_then(|b| b.shown.clone()).and_then(|(id, tier)| hooks.badge.as_ref().map(|f| f(&id, tier, 24.0 / ui::TEXT, cx)));
+        let shield = hooks.shield.as_ref().and_then(|f| f(cx));
+        let level = x.as_ref().map_or(0, |x| x.level);
+        let color = rank_color(level);
+        let on = !matches!(who.presence.as_str(), "offline" | "invisible");
+        let narrow = self.width <= 560.0;
+        let stat = |value: String, label: &str| {
             div()
                 .flex()
-                .items_center()
-                .gap(em(0.8))
-                .child(ui::controls::avatar(who.avatar.as_deref(), &who.name, 3.4, cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .flex_1()
-                        .child(div().flex().items_baseline().gap(em(0.3)).child(one_line(who.name.clone()).text_color(c("hi")).italic().font_weight(FontWeight::BOLD)).child(div().text_color(c("dim")).child(data::tag4(who.tag))))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(em(0.4))
-                                .when(who.level > 0, |d| d.child(level_chip(who.level)).child(div().text_size(em(0.88)).text_color(rank_color(who.level)).child(xp::rank(who.level).name())))
-                                .child(if incoming && fresh { ui::controls::pill(t("cloud.friends.new"), c("accent")) } else if incoming { div().text_color(c("dim")).text_size(em(0.88)).child(when.clone()) } else { div().max_w_full().overflow_hidden().child(ui::controls::pill(tp("cloud.friends.waitingChip", &[("when", &when)]), c("amber"))) }),
-                        ),
-                ),
-        );
-        if incoming {
-            let line = match &r.mutual {
-                Some((n, _)) if *n > 0 => tp("cloud.friends.mutual", &[("count", &n.to_string())]),
-                Some(_) => t("cloud.friends.mutualNone"),
-                None => String::new(),
-            };
-            if !line.is_empty() {
-                card = card.child(
-                    div().flex().items_center().gap(em(0.5)).text_size(em(0.88)).text_color(c("txt3")).when_some(r.mutual.clone().filter(|(n, _)| *n > 0), |d, (_, people)| {
-                        d.child(div().flex().children(people.into_iter().take(3).map(|p| div().ml(em(-0.3)).child(ui::controls::avatar(p.avatar.as_deref(), &p.name, 1.5, cx)))))
-                    }).child(line),
-                );
-            }
-        }
-        let st = self.store.clone();
-        let (acc, dec) = (id.clone(), id.clone());
-        let (st2, st3) = (st.clone(), st.clone());
-        let row = div().flex().gap(em(0.5)).mt(em(0.2));
-        let row = if incoming {
-            let a = button(SharedString::from(format!("acc-{id}")), t("cloud.friends.accept"), Look::Main).flex_1();
-            let d = button(SharedString::from(format!("dec-{id}")), t("cloud.friends.decline"), Look::Quiet).flex_1();
-            row.child(if busy { off(a) } else { a.on_click(cx.listener(move |this, _, _, cx| {
-                this.answering.insert(acc.clone());
-                let id = acc.clone();
-                st2.update(cx, |m, cx| m.accept(&id, cx));
-                cx.notify();
-            })) })
-            .child(if busy { off(d) } else { d.on_click(cx.listener(move |this, _, _, cx| {
-                this.answering.insert(dec.clone());
-                let id = dec.clone();
-                st3.update(cx, |m, cx| m.decline(&id, cx));
-                cx.notify();
-            })) })
-        } else {
-            let k = button(SharedString::from(format!("cancel-{id}")), t("cloud.friends.cancelRequest"), Look::Plain).flex_1();
-            row.child(if busy { off(k) } else { k.on_click(cx.listener(move |this, _, _, cx| {
-                this.answering.insert(dec.clone());
-                let id = dec.clone();
-                st.update(cx, |m, cx| m.decline(&id, cx));
-                cx.notify();
-            })) })
+                .flex_col()
+                .items_end()
+                .gap(u(2.0))
+                .child(div().font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(u(16.0)).line_height(u(20.0)).text_color(c("hi")).child(value))
+                .child(spaced(&upper(&t(label)), 0.07, u(10.5)).font_weight(FontWeight::SEMIBOLD).text_size(u(10.5)).line_height(u(12.0)).text_color(c("txt3")))
         };
-        card.child(row)
-    }
-
-    fn shelf(&self, title: String, cards: Vec<Stateful<Div>>) -> Div {
-        div().mt(em(1.2)).child(div().mb(em(0.6)).text_color(c("accent-soft")).font_weight(FontWeight::BOLD).child(title)).child(div().flex().flex_wrap().gap(em(0.8)).children(cards))
-    }
-
-    /// The line under a friend's name: what happened last, else how they are.
-    fn sub(&self, f: &Friend) -> Div {
-        let msg_at = f.last.as_ref().map_or(0, |l| l.at);
-        let atk_at = f.atk_last.map_or(0, |a| a.1);
-        let ndg_at = f.nudge.last.map_or(0, |n| n.1);
-        let ndg_new = f.nudge.last.is_some() && ndg_at > msg_at && ndg_at > atk_at;
-        let atk_new = !ndg_new && f.atk_last.is_some() && atk_at > msg_at;
-        let hot = (ndg_new && f.nudge.unread > 0) || (atk_new && f.atk_unseen > 0) || (f.last.is_some() && f.unread > 0);
-        let base = div().flex().items_center().gap(em(0.3)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(em(0.9)).text_color(if hot { c("hi") } else { c("txt3") });
-        if ndg_new {
-            let (mine, at) = f.nudge.last.unwrap_or((false, 0));
-            return base.child(ui::icon(icons::NUDGE, 1.0, c("accent-soft"))).child(one_line(format!("{} · {}", t(if mine { "cloud.friends.nudgeMine" } else { "cloud.friends.nudgeTheirs" }), data::age_short(at))));
-        }
-        if atk_new {
-            let (mine, at) = f.atk_last.unwrap_or((false, 0));
-            return base.child(ui::icon(icons::ROCKET, 1.0, c("accent-soft"))).child(one_line(format!("{} · {}", t(if mine { "cloud.friends.rocketMine" } else { "cloud.friends.rocketTheirs" }), data::age_short(at))));
-        }
-        if let Some(l) = &f.last {
-            return base.child(div().flex_none().text_color(c("accent-soft")).italic().child(t("cloud.friends.you")).when(!l.mine, |d| d.hidden())).child(one_line(data::preview(&l.body, l.sealed)));
-        }
-        if f.presence != "offline" {
-            let rank = if f.level > 0 { format!(" · {}", xp::rank(f.level).name()) } else { String::new() };
-            return base.text_color(parts::presence_color(&f.presence)).child(one_line(format!("{}{}", data::presence_label(&f.presence, f.afk), rank)));
-        }
-        let quiet = f.days.iter().rposition(|d| *d > 0).map(|i| f.days.len() - 1 - i);
-        let text = match quiet {
-            Some(0) => t("cloud.friends.activeToday"),
-            Some(1) => t("cloud.friends.activeYesterday"),
-            Some(n) => tp("cloud.friends.activeDays", &[("count", &n.to_string())]),
-            None => t("social.presence.offline"),
-        };
-        base.text_color(c("dim")).child(one_line(text))
-    }
-
-    fn tile(&self, f: &Friend, query: &str, cx: &mut Context<Self>) -> Stateful<Div> {
-        let id = f.id.clone();
-        let on = f.presence != "offline";
-        let count = f.unread_all();
-        let (open, chat_id, menu_id, prof) = (id.clone(), id.clone(), id.clone(), id.clone());
-        let name = f.nick.clone().unwrap_or_else(|| f.name.clone());
-        let tag = if f.nick.is_some() { format!("{}{}", f.name, data::tag4(f.tag)) } else { data::tag4(f.tag) };
-        let hover = ui::tip(t("cloud.friends.clickProfile"));
         div()
-            .id(SharedString::from(format!("fr-{id}")))
-            .group("tile")
-            .relative()
+            .id("me")
+            .group("me")
             .flex()
-            .gap(em(0.8))
-            .w(em(21.0))
-            .h(em(7.2))
-            .p(em(0.8))
-            .rounded(em(0.7))
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(u(18.0))
+            .h(u(108.0))
+            .px(u(22.0))
+            .overflow_hidden()
+            .rounded(u(12.0))
             .border_1()
-            .cursor_pointer()
-            .border_color(if on { ca("accent", 0.4) } else { ui::hair() })
-            .bg(if on { ca("accent", 0.06) } else { black().opacity(0.12) })
-            .hover(|s| s.border_color(c("accent-soft")).bg(ca("accent", 0.1)))
-            .aria_label(format!("{} {}", name, data::presence_label(&f.presence, f.afk)))
-            .tooltip(hover)
-            .child(pic(f.avatar.as_deref(), &f.name, 3.6, &f.presence, cx))
+            .border_color(ca("accent", 0.24))
+            .bg(linear_gradient(115.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(black().opacity(0.12), 0.6)))
+            .cursor(pointer())
+            .hover(|s| s.border_color(ca("accent", 0.55)))
+            .aria_label(t("cloud.me.cardTip"))
+            .tooltip(ui::tip(t("cloud.me.cardTip")))
+            .on_click(cx.listener(|this, _, _, cx| this.profile("me", cx)))
+            .child(portrait(who.avatar.as_deref(), &who.short, level, 68.0, if on { Ring::On } else { Ring::Off }, cx))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
+                    .gap(u(5.0))
                     .min_w_0()
-                    .gap(em(0.15))
                     .child(
                         div()
                             .flex()
-                            .items_baseline()
-                            .gap(em(0.3))
+                            .items_center()
+                            .gap(u(8.0))
                             .min_w_0()
-                            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("hi")).font_weight(FontWeight::BOLD).child(marked(&name, query)))
-                            .child(div().flex_none().text_size(em(0.82)).text_color(c("dim")).child(tag))
-                            .when(f.admin, |d| d.child(parts::admin_mark()))
-                            .child(div().flex_1())
-                            .when(count > 0, |d| d.child(count_chip(count, true))),
+                            .child(one_line(who.short.clone()).font_weight(FontWeight::SEMIBOLD).text_size(u(19.0)).line_height(u(24.0)).text_color(c("hi")))
+                            .child(div().flex_none().italic().font_weight(FontWeight::MEDIUM).text_size(u(15.0)).text_color(c("txt3")).child(data::tag4(who.tag)))
+                            .children(shown.map(|b| div().flex_none().child(b)))
+                            .children(level_and_rank(level, 12.5).into_iter().next()),
                     )
-                    .child(self.sub(f))
                     .child(
-                        div().flex().items_center().gap(em(0.4)).mt(em(0.2)).min_w_0().overflow_hidden().when(f.level > 0, |d| d.child(level_chip(f.level)).child(one_line(xp::rank(f.level).name()).text_size(em(0.85)).text_color(rank_color(f.level)))).child(div().flex_1()).when(f.last24 > 0, |d| {
-                            d.child(div().flex().items_baseline().gap(em(0.2)).text_size(em(0.85)).child(div().text_color(c("txt2")).font_weight(FontWeight::BOLD).child(data::active(f.last24))).child(div().text_color(c("dim")).text_size(em(0.8)).child(t("cloud.friends.h24"))))
-                        }),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(6.0))
+                            .text_size(u(12.5))
+                            .line_height(u(18.0))
+                            .text_color(c("txt3"))
+                            .child(dot(&who.presence, 7.0, c("panel")))
+                            .child(one_line(if level > 0 { format!("{} · {}", capital(&data::presence_label(&who.presence, false)), xp::rank(level).name()) } else { capital(&data::presence_label(&who.presence, false)) }))
+                            .children(shield),
+                    )
+                    .children(x.as_ref().map(|x| {
+                        let share = (xp::pct(x) / 100.0).clamp(0.0, 1.0) as f32;
+                        div().mt(u(4.0)).w(u(260.0)).max_w_full().h(u(4.0)).rounded(u(2.0)).bg(color.opacity(0.14)).child(div().h_full().w(relative(share)).rounded(u(2.0)).bg(color))
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(u(if self.width <= 1400.0 { 18.0 } else { 30.0 }))
+                    .when(!narrow, |d| d.children(x.as_ref().map(|x| stat(xp::dur(x.today), "cloud.me.today"))).children(x.as_ref().map(|x| stat(xp::hours(x.total), "cloud.me.total"))))
+                    .when(badges.as_ref().is_some_and(|b| b.medal), |d| {
+                        d.child(
+                            div()
+                                .id("medal")
+                                .px(u(9.0))
+                                .py(u(4.0))
+                                .rounded(u(4.0))
+                                .bg(linear_gradient(180.0, linear_color_stop(rgb(0xffe08a), 0.0), linear_color_stop(rgb(0xffb627), 1.0)))
+                                .text_color(rgb(0x2a1a00))
+                                .font_weight(FontWeight::BLACK)
+                                .text_size(u(10.0))
+                                .tooltip(ui::tip(t("cloud.me.medalTip")))
+                                .child(format!("★ {}", t("cloud.me.medal"))),
+                        )
+                    })
+                    .when(!narrow, |d| d.children(badges.as_ref().map(|b| stat(b.earned.to_string(), "cloud.me.badges"))))
+                    .child(act("me-go", None, t("cloud.friends.profile"), Look::Plain, 30.0).child(ui::icon(icons::CHEVRON_RIGHT, 1.0, c("txt"))).on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.profile("me", cx);
+                    }))),
+            )
+    }
+
+    fn add_card(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let value = self.add.read(cx).value().trim().to_owned();
+        let ready = HANDLE.is_match(&value);
+        let active = self.add.read(cx).focus_handle(cx).is_focused(window);
+        let handle = self.store.read(cx).who("me", cx).handle;
+        let copy = handle.clone();
+        let line = |icon: Option<&'static str>, col: &'static str, text: AnyElement| div().flex().items_center().gap(u(7.0)).min_w_0().text_color(c(col)).children(icon.map(|i| ui::icon(i, 14.0 / ui::TEXT, c(col)))).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text));
+        let note = match &self.said {
+            Some(Said::Asked(h)) => Some(line(Some(CHECK), "green", rich(&t("cloud.friends.addSent"), &[("handle", h)]).into_any_element())),
+            Some(Said::Friends(h)) => Some(line(Some(CHECK), "green", tp("leaderboard.nowFriends", &[("handle", h)]).into_any_element())),
+            Some(Said::Error(e)) => Some(line(None, "red", e.clone().into_any_element())),
+            None if ready => Some(line(Some(CHECK), "txt3", t("cloud.friends.addReady").into_any_element())),
+            None => value.strip_suffix('#').filter(|n| !n.is_empty()).map(|n| line(None, "txt3", rich(&t("cloud.friends.addNeedTag"), &[("name", n)]).into_any_element())),
+        };
+        let go = act("add-send", None, t("cloud.friends.sendRequest"), Look::Main, 34.0);
+        div()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(u(10.0))
+            .h(u(108.0))
+            .px(u(16.0))
+            .rounded(u(12.0))
+            .border_1()
+            .border_color(if active { c("accent") } else { ca("accent", 0.38) })
+            .bg(ca("accent", 0.06))
+            .map(|d| if self.width <= 1180.0 { d.w_full() } else { d.flex_none().w(u((self.width * 0.42).min(600.0))) })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.0))
+                    .min_w_0()
+                    .child(ui::icon(icons::USER_PLUS, 16.0 / ui::TEXT, c("accent-soft")))
+                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_size(u(13.5)).text_color(c("hi")).child(t("cloud.friends.addTitle")))
+                    .child(
+                        div().flex().items_center().gap(u(7.0)).min_w_0().ml_auto().text_size(u(12.0)).text_color(c("txt3")).child(div().flex_none().child(t("cloud.friends.yours"))).child(
+                            div()
+                                .id("copy-mine")
+                                .flex()
+                                .items_center()
+                                .gap(u(5.0))
+                                .min_w_0()
+                                .h(u(22.0))
+                                .px(u(8.0))
+                                .rounded(u(6.0))
+                                .border_1()
+                                .border_color(ca("accent", 0.28))
+                                .bg(black().opacity(0.2))
+                                .font_family(mono())
+                                .text_color(c("txt2"))
+                                .cursor(pointer())
+                                .hover(|s| s.border_color(ca("accent", 0.6)).text_color(c("hi")))
+                                .aria_label(t("cloud.friends.copyTip"))
+                                .tooltip(ui::tip(t("cloud.friends.copyTip")))
+                                .child(ui::icon(icons::COPY, 12.0 / ui::TEXT, c("txt2")))
+                                .child(one_line(handle))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                    ui::layer::toast(tp("cloud.friends.copied", &[("text", &copy)]), cx);
+                                }),
+                        ),
                     ),
             )
             .child(
-                div().absolute().right(em(0.6)).bottom(em(0.5)).flex().gap(em(0.2)).invisible().group_hover("tile", |s| s.visible()).child(
-                    ui::icon_button(SharedString::from(format!("p-{prof}")), icons::PEOPLE, t("cloud.friends.profile")).on_click(cx.listener(move |this, _, _, cx| this.profile(&prof, cx))),
-                ).child(
-                    ui::icon_button(SharedString::from(format!("m-{chat_id}")), icons::FEEDBACK, t("cloud.friends.messageTip")).on_click(cx.listener(move |this, _, _, cx| this.chat(&chat_id, cx))),
-                ),
+                div()
+                    .flex()
+                    .gap(u(8.0))
+                    .child(field(&self.add, active, 34.0))
+                    .child(if ready && !self.sending { go.on_click(cx.listener(|this, _, window, cx| this.send(window, cx))) } else { ui::controls::off(go) }),
             )
-            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                if ev.click_count() >= 2 {
-                    this.chat(&open, cx);
+            .children(note.map(|n| n.mt(u(-2.0)).text_size(u(12.0)).line_height(u(17.0))))
+    }
+
+    fn request_card(&self, r: &Request, incoming: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (going, fresh) = {
+            let s = self.store.read(cx);
+            (s.answering.contains(&r.id), s.fresh.contains(&r.id))
+        };
+        let p = &r.who;
+        let color = if incoming { "accent" } else { "amber" };
+        let name = |s: String| one_line(s).font_weight(FontWeight::SEMIBOLD).text_size(u(13.5)).line_height(u(18.0)).text_color(c("hi"));
+        let tag = |s: String| div().flex_none().italic().font_weight(FontWeight::MEDIUM).text_size(u(12.5)).text_color(c("txt3")).child(s);
+        let head = div()
+            .flex()
+            .gap(u(12.0))
+            .min_w_0()
+            .child(portrait(p.avatar.as_deref(), &p.name, p.level, if incoming { 48.0 } else { 44.0 }, if incoming { Ring::Off } else { Ring::Waiting }, cx))
+            .child(
+                div()
+                    .id("who")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(u(4.0))
+                    .min_w_0()
+                    .tooltip(ui::tip(t("cloud.friends.clickProfile")))
+                    .child(div().flex().items_center().gap(u(6.0)).min_w_0().child(name(p.name.clone())).child(tag(data::tag4(p.tag))).when(incoming && p.admin, |d| d.child(admin_mark())))
+                    .child(div().flex().items_center().gap(u(6.0)).min_w_0().children(level_and_rank(p.level, 12.5))),
+            )
+            .when(incoming, |d| {
+                d.child(div().flex_none().font_family(mono()).text_size(u(11.5)).line_height(relative(1.0)).text_color(c("txt3")).child(if fresh {
+                    div().flex().items_center().h(u(18.0)).px(u(6.0)).rounded(u(9.0)).bg(c("accent")).text_color(c("ink")).font_family(sans()).font_weight(FontWeight::BOLD).text_size(u(10.0)).child(t("cloud.friends.new"))
                 } else {
-                    this.profile(&prof2(&open), cx);
-                }
+                    div().child(data::request_when(r.at))
+                }))
+            });
+        let button = |id: &'static str, icon, label: &str, look, yes: bool, cx: &mut Context<Self>| {
+            let b = act(id, icon, t(label), look, 32.0).flex_1();
+            let id = r.id.clone();
+            if going {
+                return b;
+            }
+            b.on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.answer(&id, yes, cx);
             }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.open_menu(&menu_id, ev.position, window, cx)))
+        };
+        let buttons = div().flex().gap(u(8.0)).mt_auto();
+        let (line, buttons) = if incoming {
+            let mutual = r.mutual.as_ref().map(|(n, people)| {
+                if *n == 0 {
+                    return div().id("mutual").text_color(c("txt3")).child(t("cloud.friends.mutualNone"));
+                }
+                let known: Vec<Option<Friend>> = people.iter().map(|m| self.store.read(cx).friend(&m.id).cloned()).collect();
+                let names: Vec<String> = people.iter().zip(&known).map(|(m, f)| f.as_ref().and_then(|f| f.nick.clone()).unwrap_or_else(|| m.name.clone())).collect();
+                let faces: Vec<Div> = people
+                    .iter()
+                    .zip(&known)
+                    .enumerate()
+                    .map(|(i, (m, f))| {
+                        let url = m.avatar.as_deref().or(f.as_ref().and_then(|f| f.avatar.as_deref()));
+                        div().rounded_full().border_2().border_color(c("panel")).when(i > 0, |d| d.ml(u(-5.0))).child(parts::face(url, &m.name, f.as_ref().map_or(m.level, |f| f.level), 18.0, 9.0, cx))
+                    })
+                    .collect();
+                let d = div().id("mutual").flex().items_center().gap(u(7.0)).min_w_0().text_color(c("txt2")).child(div().flex().flex_none().children(faces)).child(one_line(tp("cloud.friends.mutual", &[("count", &n.to_string())])));
+                if names.is_empty() { d } else { d.tooltip(ui::tip(names.join(", "))) }
+            });
+            let row = buttons.child(button("accept", Some(CHECK), "cloud.friends.accept", Look::Main, true, cx)).child(button("decline", None, "cloud.friends.decline", Look::Plain, false, cx));
+            (mutual.map(|m| m.text_size(u(12.5)).line_height(u(18.0)).into_any_element()), row)
+        } else {
+            let chip = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(u(5.0))
+                .h(u(20.0))
+                .px(u(7.0))
+                .rounded(u(5.0))
+                .border_1()
+                .border_color(ca("amber", 0.4))
+                .bg(ca("amber", 0.1))
+                .text_color(c("amber"))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(u(11.5))
+                .whitespace_nowrap()
+                .child(ui::icon(CLOCK, 12.0 / ui::TEXT, c("amber")))
+                .child(tp("cloud.friends.waitingChip", &[("when", &data::age_short(r.at))]));
+            (Some(div().flex().child(chip).into_any_element()), buttons.child(button("cancel", None, "cloud.friends.cancelRequest", Look::Plain, false, cx)))
+        };
+        let person = p.id.clone();
+        let card = div()
+            .id(SharedString::from(format!("rq-{}", r.id)))
+            .relative()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(u(12.0))
+            .w(u(if incoming { 300.0 } else { 260.0 }))
+            .h(u(162.0))
+            .p(u(14.0))
+            .rounded(u(10.0))
+            .border_1()
+            .border_color(ca(color, if incoming { 0.55 } else { 0.45 }))
+            .cursor(pointer())
+            .map(|d| if incoming { d.bg(linear_gradient(100.0, linear_color_stop(ca("accent", 0.17), 0.0), linear_color_stop(ca("accent", 0.05), 0.8))) } else { d.border_dashed().bg(ca("amber", 0.035)) })
+            .hover(move |s| s.border_color(ca(color, 0.8)))
+            .when(fresh, |d| d.border_color(c("accent")).child(div().absolute().inset(u(-5.0)).rounded(u(15.0)).border(u(4.0)).border_color(ca("accent", 0.18))))
+            .when(going, |d| d.opacity(0.5))
+            .aria_label(if incoming { tp("cloud.friends.wantsYou", &[("handle", &p.handle())]) } else { p.handle() })
+            .on_click(cx.listener(move |this, _, _, cx| this.profile(&person, cx)))
+            .child(head)
+            .children(line)
+            .child(buttons);
+        let card = self.placed(if incoming { Card::In(r.id.clone()) } else { Card::Out(r.id.clone()) }, card, window);
+        if !fresh || crate::native::reduce_motion() {
+            return card.into_any_element();
+        }
+        card.with_animation(SharedString::from(format!("in-{}", r.id)), Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()), |d, p| d.opacity(p).top(u(-6.0 * (1.0 - p)))).into_any_element()
+    }
+
+    /// The requests: yours to answer first, then the ones you sent, side by side.
+    fn shelf(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (inc, out) = {
+            let s = self.store.read(cx);
+            (s.incoming.clone(), s.outgoing.clone())
+        };
+        if inc.is_empty() && out.is_empty() {
+            return None;
+        }
+        let mut row = div().id("requests").flex().flex_none().mt(u(16.0)).mx(u(-8.0)).pt(u(6.0)).px(u(8.0)).pb(u(8.0)).overflow_x_scroll();
+        row.style().restrict_scroll_to_axis = Some(true);
+        let mut both = [(inc, true), (out, false)].into_iter().filter(|l| !l.0.is_empty()).peekable();
+        while let Some((list, incoming)) = both.next() {
+            let (title, col, count) = if incoming { ("cloud.friends.requestsTitle", "accent-pale", "accent-soft") } else { ("cloud.friends.waitingTitle", "amber", "dim") };
+            let cards: Vec<AnyElement> = list.iter().map(|r| self.request_card(r, incoming, window, cx)).collect();
+            row = row.child(div().flex().flex_none().flex_col().gap(u(8.0)).child(section(&t(title), list.len().to_string(), c(col), c(count))).child(div().flex().gap(u(12.0)).children(cards)));
+            if both.peek().is_some() {
+                row = row.child(div().flex_none().w(px(1.0)).my(u(6.0)).mx(u(12.0)).bg(ca("accent", 0.18)));
+            }
+        }
+        Some(row)
+    }
+
+    /// The line under a friend's name: the newest of a nudge, a rocket and a message, else how they are.
+    fn sub(&self, f: &Friend) -> Div {
+        let msg = f.last.as_ref().map_or(0, |l| l.at);
+        let rocket = f.atk_last.map_or(0, |a| a.1);
+        let nudge = f.nudge.last.map_or(0, |n| n.1);
+        let base = div().flex().items_center().gap(u(4.0)).min_w_0().text_size(u(12.5)).line_height(u(17.0)).text_color(c("txt2"));
+        let bright = |d: Div, on: bool| if on { d.text_color(c("hi")).font_weight(FontWeight::SEMIBOLD) } else { d };
+        let line = |key: &str, at: i64| one_line(format!("{} · {}", t(key), data::age_short(at)));
+        if let Some((mine, at)) = f.nudge.last.filter(|_| nudge > msg && nudge > rocket) {
+            let col = if f.nudge.unread > 0 { "accent-soft" } else { "txt2" };
+            return bright(base, f.nudge.unread > 0).text_color(c(col)).child(ui::icon(NUDGE, 12.0 / ui::TEXT, c(col))).child(line(if mine { "cloud.friends.nudgeMine" } else { "cloud.friends.nudgeTheirs" }, at));
+        }
+        if let Some((mine, at)) = f.atk_last.filter(|_| rocket > msg) {
+            return bright(base, f.atk_unseen > 0).text_color(c("accent-soft")).child(div().flex_none().child("🚀")).child(line(if mine { "cloud.friends.rocketMine" } else { "cloud.friends.rocketTheirs" }, at));
+        }
+        if let Some(l) = &f.last {
+            return bright(base, f.unread > 0).when(l.mine, |d| d.child(div().flex_none().text_color(c("txt3")).child(t("cloud.friends.you").trim_end().to_owned()))).child(one_line(data::preview(&l.body, l.sealed)));
+        }
+        if f.on() {
+            let label = capital(&data::presence_label(f.seen(), f.afk));
+            return base.when(f.seen() == "online", |d| d.text_color(c("green"))).child(one_line(if f.level > 0 { format!("{label} · {}", xp::rank(f.level).name()) } else { label }));
+        }
+        let quiet = f.days.iter().rposition(|d| *d > 0).map(|i| f.days.len() - 1 - i);
+        base.text_color(c("txt3")).child(one_line(capital(&match quiet {
+            Some(0) => t("cloud.friends.activeToday"),
+            Some(1) => t("cloud.friends.activeYesterday"),
+            Some(n) => tp("cloud.friends.activeDays", &[("count", &n.to_string())]),
+            None => data::presence_label("offline", false),
+        })))
+    }
+
+    fn tile(&self, i: usize, f: &Friend, query: &str, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = f.on();
+        let joined = self.store.read(cx).joined.contains_key(&f.id);
+        let hooks = hooks(cx);
+        let [name, tag] = match &f.nick {
+            Some(nick) => marked(nick, " ", &f.handle(), query),
+            None => marked(&f.name, "", &data::tag4(f.tag), query),
+        };
+        let hover = if f.nick.is_some() { format!("{} · {}", f.handle(), t("cloud.friends.clickProfile")) } else { t("cloud.friends.clickProfile") };
+        let count = f.unread_all();
+        let badge = f.badge.as_ref().and_then(|(id, tier)| hooks.badge.as_ref().map(|b| b(id, *tier, 18.0 / ui::TEXT, cx)));
+        let id = |s: &str| SharedString::from(format!("{s}-{}", f.id));
+        let small = |name: &'static str, svg: &'static str, label: &str| {
+            div()
+                .id(name)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(u(26.0))
+                .rounded(u(4.0))
+                .border_1()
+                .border_color(ca("accent", 0.35))
+                .bg(c("bg"))
+                .cursor(pointer())
+                .hover(|s| s.border_color(c("accent")).bg(c("panel")))
+                .aria_label(t(label))
+                .tooltip(ui::tip(t(label)))
+                .child(ui::icon(svg, 15.0 / ui::TEXT, c("txt")))
+        };
+        let (a, b, m, p) = (f.id.clone(), f.id.clone(), f.id.clone(), f.id.clone());
+        let fire = (f.fire > 0).then_some(if f.fire >= 2 { 0x82beff } else { 0xff8008 });
+        let tile = div()
+            .id(id("fr"))
+            .group("tile")
+            .relative()
+            .flex()
+            .gap(u(12.0))
+            .min_w_0()
+            .h(u(84.0))
+            .p(u(12.0))
+            .rounded(u(10.0))
+            .border_1()
+            .cursor(pointer())
+            .map(|d| if on { d.border_color(ca("green", 0.45)).bg(linear_gradient(160.0, linear_color_stop(ca("green", 0.08), 0.0), linear_color_stop(black().opacity(0.16), 0.6))) } else { d.border_color(ca("accent", 0.12)).bg(black().opacity(0.16)) })
+            .when_some(fire, |d, col| {
+                let col: Hsla = rgb(col).into();
+                // The glow lies under the whole card: only its edge is to show.
+                d.border_color(col.opacity(0.85)).bg(c("panel")).shadow(vec![BoxShadow { color: col.opacity(0.4), offset: point(px(0.0), px(0.0)), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }])
+            })
+            .when(joined, |d| d.border_color(c("accent")).bg(ca("accent", 0.3)))
+            .hover(move |s| {
+                let s = s.border_color(ca("accent", 0.55));
+                // A see-through ground would show the whole glow behind the card.
+                if fire.is_some() { s } else { s.bg(ca("accent", 0.08)) }
+            })
+            .aria_label(format!("{}, {}", f.label(), data::presence_label(f.seen(), f.afk)))
+            .tooltip(ui::tip(match f.fire {
+                0 => hover,
+                1 => format!("{} · {hover}", t("leaderboard.fire.onFire")),
+                _ => format!("{} · {hover}", t("leaderboard.fire.hottest")),
+            }))
+            .children(hooks.tongues.as_ref().filter(|_| f.fire > 0).map(|t| div().absolute().inset_0().rounded(u(10.0)).overflow_hidden().child(t(f.fire, i as u32))))
+            .child(
+                portrait(f.avatar.as_deref(), &f.name, f.level, 44.0, if on { Ring::On } else { Ring::Off }, cx)
+                    .child(div().absolute().right(u(-5.5)).bottom(u(-5.5)).p(u(2.5)).rounded_full().bg(c("panel")).child(dot(f.seen(), 9.0, c("panel")))),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(u(3.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(5.0))
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .line_height(u(18.0))
+                            .child(div().min_w_0().overflow_hidden().text_ellipsis().font_weight(FontWeight::SEMIBOLD).text_size(u(13.5)).text_color(c("hi")).child(name))
+                            .child(div().map(|mut d| {
+                                d.style().flex_shrink = Some(4.0);
+                                d
+                            }).min_w_0().overflow_hidden().text_ellipsis().italic().font_weight(FontWeight::MEDIUM).text_size(u(12.5)).text_color(c("txt3")).child(tag))
+                            .when(f.admin, |d| d.child(admin_mark()))
+                            .children(badge.map(|b| div().flex_none().child(b)))
+                            .when(f.fire >= 2, |d| d.child(div().id("five").flex_none().text_size(u(11.0)).tooltip(ui::tip(t("leaderboard.fire.fiveDays"))).child("5🔥")))
+                            .when(count > 0, |d| d.child(div().ml_auto().pl(u(4.0)).flex_none().child(count_chip(count)))),
+                    )
+                    .child(self.sub(f))
+                    .child(
+                        div().flex().items_center().gap(u(8.0)).mt_auto().min_w_0().children(level_and_rank(f.level, 11.5)).child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(u(10.0))
+                                .ml_auto()
+                                .font_family(mono())
+                                .text_size(u(11.0))
+                                .line_height(relative(1.0))
+                                .text_color(c("txt3"))
+                                .children(f.last24.filter(|s| *s > 0).map(|s| {
+                                    div()
+                                        .id("last24")
+                                        .flex()
+                                        .items_center()
+                                        .gap(u(3.0))
+                                        .tooltip(ui::tip(t("cloud.friends.last24")))
+                                        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(11.5)).text_color(c("hi")).child(xp::dur(s)))
+                                        .child(div().font_family(sans()).font_weight(FontWeight::SEMIBOLD).text_size(u(9.5)).text_color(c("dim")).child(upper(&t("cloud.friends.h24"))))
+                                }))
+                                .children(f.last.as_ref().map(|l| data::day_month(l.at))),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("buttons")
+                    .absolute()
+                    .right(u(9.0))
+                    .bottom(u(8.0))
+                    .flex()
+                    .gap(u(5.0))
+                    .invisible()
+                    .group_hover("tile", |s| s.visible())
+                    // A click between them is not one on the card.
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .children(hooks.attack.as_ref().map(|h| h(&f.id, cx)))
+                    .child(small("profile", icons::PERSON, "cloud.friends.profile").on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.profile(&a, cx);
+                    })))
+                    .child(small("chat", BUBBLE, "cloud.friends.messageTip").on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.chat(&b, cx);
+                    }))),
+            )
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| if ev.click_count() >= 2 { this.chat(&p, cx) } else { this.profile(&p, cx) }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.open_menu(&m, ev.position, window, cx)));
+        self.placed(Card::Friend(f.id.clone()), tile, window)
+    }
+
+    /// The friends' own header: how many, all or online, and the search.
+    fn head(&self, by_text: usize, total: usize, online: usize, searching: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+        let active = self.search.read(cx).focus_handle(cx).is_focused(window);
+        let count = if searching { tp("cloud.friends.ofCount", &[("n", &by_text.to_string()), ("total", &total.to_string())]) } else { total.to_string() };
+        let seg = |id: &'static str, key: &str, n: usize, value: bool, cx: &mut Context<Self>| {
+            let on = self.online == value;
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(u(6.0))
+                .h(u(24.0))
+                .px(u(11.0))
+                .rounded(u(6.0))
+                .border_1()
+                .cursor(pointer())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(u(12.5))
+                .map(|d| if on { d.border_color(ca("accent", 0.45)).bg(ca("accent", 0.2)).text_color(c("hi")) } else { d.border_color(transparent_black()).text_color(c("txt3")).hover(|s| s.text_color(c("hi"))) })
+                .aria_label(t(key))
+                .aria_selected(on)
+                .child(t(key))
+                .child(div().font_family(mono()).text_size(u(11.0)).text_color(c("dim")).child(n.to_string()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.online = value;
+                    cx.notify();
+                }))
+        };
+        let search = field(&self.search, active || searching, 32.0)
+            .child(ui::icon(icons::FIND, 15.0 / ui::TEXT, c(if active || searching { "accent-soft" } else { "txt3" })).absolute().left(u(11.0)))
+            .pl(u(35.0))
+            .max_w(u(340.0))
+            .ml_auto()
+            .when(!searching, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(u(5.0))
+                        .rounded(u(4.0))
+                        .border_1()
+                        .border_color(ca("accent", 0.24))
+                        .bg(white().opacity(0.03))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(u(10.5))
+                        .line_height(u(16.0))
+                        .text_color(c("txt3"))
+                        .child(if cfg!(windows) { "Ctrl+F" } else { "⌘F" }),
+                )
+            })
+            .when(searching, |d| {
+                d.child(
+                    div()
+                        .id("clear")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(u(20.0))
+                        .rounded_full()
+                        .bg(ca("accent", 0.18))
+                        .cursor(pointer())
+                        .hover(|s| s.bg(ca("accent", 0.35)))
+                        .aria_label(t("cloud.friends.searchClear"))
+                        .tooltip(ui::tip(t("cloud.friends.searchClear")))
+                        .child(ui::icon(icons::CLOSE, 0.65, c("txt2")))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.clear_search(window, cx);
+                            this.find(window, cx);
+                        })),
+                )
+            });
+        div()
+            .flex()
+            .items_center()
+            .gap(u(14.0))
+            .mb(u(12.0))
+            .child(section(&t("cloud.friends.title"), count, c("txt3"), c("dim")))
+            .child(div().flex().flex_none().p(u(3.0)).rounded(u(8.0)).border_1().border_color(ca("accent", 0.2)).bg(black().opacity(0.25)).child(seg("all", "cloud.friends.segAll", total, false, cx)).child(seg("online", "cloud.friends.segOnline", online, true, cx)))
+            .child(search)
+    }
+
+    fn columns(&self) -> u16 {
+        match self.width {
+            w if w <= 560.0 => 1,
+            w if w <= 860.0 => 2,
+            w if w <= 1180.0 => 3,
+            w if w <= 1500.0 => 4,
+            _ => 5,
+        }
+    }
+
+    fn grid(&self) -> Div {
+        div().grid().grid_cols(self.columns()).gap(u(10.0))
     }
 }
 
-fn prof2(s: &str) -> String {
-    s.to_owned()
+/// Keeps a field to its longest, as the page's `maxlength` does.
+fn shorten(input: &Entity<InputState>, max: usize, window: &mut Window, cx: &mut App) {
+    let v = input.read(cx).value();
+    if v.encode_utf16().count() > max {
+        let v = cut(&v, max);
+        input.update(cx, |i, cx| {
+            let end = v.len();
+            i.set_value(v, window, cx);
+            i.set_selected_range(end..end, cx);
+        });
+    }
+}
+
+fn field(input: &Entity<InputState>, on: bool, height: f32) -> Div {
+    let state = input.clone();
+    div()
+        // Its padding and its icon put the cursor in it too.
+        .on_mouse_up(MouseButton::Left, move |_, window, cx| state.read(cx).focus_handle(cx).focus(window, cx))
+        .cursor_text()
+        .relative()
+        .flex()
+        .flex_1()
+        .items_center()
+        .gap(u(9.0))
+        .min_w_0()
+        .h(u(height))
+        .pl(u(11.0))
+        .pr(u(8.0))
+        .rounded(u(8.0))
+        .border_1()
+        .border_color(ca("accent", if on { 0.8 } else { 0.24 }))
+        .bg(black().opacity(if on { 0.42 } else { 0.34 }))
+        .font_family(sans())
+        .text_size(u(13.0))
+        .text_color(c("hi"))
+        .child(div().flex_1().min_w_0().child(Input::new(input)))
+}
+
+/// "FRIENDS 12"
+fn section(title: &str, count: String, col: Hsla, count_col: Hsla) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(8.0))
+        .h(u(26.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(u(11.0))
+        .text_color(col)
+        .child(spaced(&upper(title), 0.07, u(11.0)))
+        .child(div().font_family(mono()).text_color(count_col).child(count))
+}
+
+/// Cards of the friends' own size while they load, so nothing jumps when they come.
+fn skeleton(grid: Div) -> Div {
+    let bone = |w: f32, h: f32| div().w(relative(w)).h(u(h)).rounded(u(4.0)).bg(ca("accent", 0.1));
+    let widths = [(0.64, 0.40, 0.56), (0.52, 0.48, 0.62), (0.72, 0.36, 0.50), (0.58, 0.44, 0.66), (0.46, 0.52, 0.54)];
+    grid.mt(u(66.0)).children((0..10).map(|i| {
+        let (a, b, d) = widths[i % 5];
+        div()
+            .flex()
+            .gap(u(12.0))
+            .h(u(84.0))
+            .p(u(12.0))
+            .rounded(u(10.0))
+            .border_1()
+            .border_color(ca("accent", 0.12))
+            .bg(black().opacity(0.16))
+            .child(div().flex_none().size(u(44.0)).rounded(u(7.0)).bg(ca("accent", 0.1)))
+            .child(div().flex().flex_col().flex_1().gap(u(7.0)).pt(u(2.0)).child(bone(a, 13.0)).child(bone(d, 11.0)).child(bone(b, 11.0)))
+    }))
 }
 
 impl Render for FriendsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.add_clear {
-            self.add_clear = false;
-            self.add.update(cx, |i, cx| i.set_value("", window, cx));
-        }
-        let (list, incoming, outgoing, loaded, offline, unread) = {
+        let (list, loaded, offline, unread, fresh) = {
             let s = self.store.read(cx);
-            (s.list.clone(), s.incoming.clone(), s.outgoing.clone(), s.loaded, s.offline, s.unread())
+            (s.list.clone(), s.loaded, s.offline, s.unread(), !s.fresh.is_empty())
         };
-        let online = list.iter().filter(|f| f.presence != "offline").count();
-        let typed = self.search.read(cx).value().trim().to_owned();
-        let query = fold(&typed);
-        let by_text: Vec<&Friend> = list.iter().filter(|f| query.is_empty() || fold(&format!("{} {}{}", f.nick.clone().unwrap_or_default(), f.name, data::tag4(f.tag))).contains(&query)).collect();
-        let mut shown: Vec<&Friend> = by_text.iter().copied().filter(|f| f.presence != "offline").collect();
-        if self.seg == Seg::All {
-            shown.extend(by_text.iter().copied().filter(|f| f.presence == "offline"));
+        if !fresh {
+            self.seen = None;
+        } else if self.seen.is_none() {
+            self.seen = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let _ = this.update(cx, |p, cx| {
+                    p.store.update(cx, |m, cx| {
+                        m.fresh.clear();
+                        cx.notify();
+                    })
+                });
+            }));
         }
-        let meta = {
-            let m = tp(if list.len() == 1 { "cloud.friends.meta_one" } else { "cloud.friends.meta_other" }, &[("count", &list.len().to_string()), ("online", &online.to_string())]);
-            if unread > 0 { format!("{m} · {}", tp(if unread == 1 { "cloud.friends.unread_one" } else { "cloud.friends.unread_other" }, &[("count", &unread.to_string())])) } else { m }
+        self.places.borrow_mut().clear();
+        let typed = self.typed(cx);
+        let query = fold(&typed);
+        let online = list.iter().filter(|f| f.on()).count();
+        let by_text: Vec<&Friend> = list.iter().filter(|f| found(f, &query)).collect();
+        let mut shown: Vec<&Friend> = by_text.iter().copied().filter(|f| f.on()).collect();
+        if !self.online {
+            shown.extend(by_text.iter().copied().filter(|f| !f.on()));
+        }
+        let mut meta = String::new();
+        if loaded {
+            meta = tp("cloud.friends.meta", &[("count", &list.len().to_string()), ("online", &online.to_string())]);
+            if unread > 0 {
+                meta = format!("{meta} · {}", tp("cloud.friends.unread", &[("count", &unread.to_string())]));
+            }
+        }
+        let shelf = self.shelf(window, cx).filter(|_| loaded);
+        let hint = |icon: &'static str, title: String, text: Option<String>| {
+            div()
+                .flex()
+                .items_center()
+                .gap(u(16.0))
+                .p(u(18.0))
+                .rounded(u(10.0))
+                .bg(ca("accent", 0.05))
+                .child(div().flex().flex_none().items_center().justify_center().size(u(40.0)).rounded_full().bg(ca("accent", 0.13)).child(ui::icon(icon, 19.0 / ui::TEXT, c("accent-soft"))))
+                .child(div().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(14.5)).line_height(u(20.0)).text_color(c("hi")).child(title)).children(text.map(|t| div().text_color(c("txt2")).child(t))))
         };
-        let (outer, inner) = ui::controls::column("friends-scroll", &self.scroll, 84.0);
-        let in_cards: Vec<Stateful<Div>> = incoming.iter().map(|r| self.request_card(r, true, cx)).collect();
-        let out_cards: Vec<Stateful<Div>> = outgoing.iter().map(|r| self.request_card(r, false, cx)).collect();
-        let seg_now = self.seg;
-        let this = cx.entity();
-        let body: AnyElement = if !loaded && list.is_empty() {
-            if offline { ui::controls::empty(icons::PEOPLE, t("cloud.friends.title"), t("cloud.friends.offline")).into_any_element() } else { skeleton().into_any_element() }
+        let body: AnyElement = if !loaded {
+            if offline { div().mt(u(40.0)).text_center().text_color(c("dim")).child(t("cloud.friends.offline")).into_any_element() } else { skeleton(self.grid()).into_any_element() }
         } else if list.is_empty() {
-            ui::controls::empty(icons::PEOPLE, t("cloud.friends.emptyTitle"), t("cloud.friends.emptyBody")).into_any_element()
-        } else if shown.is_empty() {
-            let (title, body) = if !typed.is_empty() && by_text.is_empty() { (tp("cloud.friends.noMatchTitle", &[("query", &typed)]), Some(t("cloud.friends.noMatchBody"))) } else { (t("cloud.friends.noneOnline"), None) };
-            div().flex().items_center().gap(em(0.8)).p(em(1.2)).rounded(em(0.6)).border_1().border_color(ui::hair()).text_color(c("txt2")).child(ui::icon(icons::FIND, 1.6, c("dim"))).child(div().flex().flex_col().child(div().font_weight(FontWeight::BOLD).text_color(c("hi")).child(title)).when_some(body, |d, b| d.child(div().text_color(c("txt3")).child(b)))).into_any_element()
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .mt(u(90.0))
+                .text_center()
+                .child(div().flex().items_center().justify_center().size(u(92.0)).rounded_full().bg(ca("accent", 0.1)).child(div().flex().items_center().justify_center().size(u(72.0)).rounded_full().border_1().border_dashed().border_color(ca("accent", 0.35)).child(ui::icon(icons::PEOPLE, 34.0 / ui::TEXT, c("accent-soft")))))
+                .child(div().mt(u(18.0)).font_weight(FontWeight::BOLD).text_size(u(22.0)).line_height(u(28.0)).text_color(c("hi")).child(t("cloud.friends.emptyTitle")))
+                .child(div().mt(u(8.0)).max_w(u(500.0)).text_size(u(13.5)).line_height(u(20.0)).text_color(c("txt2")).child(t("cloud.friends.emptyBody")))
+                .child(div().flex().items_center().gap(u(6.0)).mt(u(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(ui::icon(icons::USER_PLUS, 15.0 / ui::TEXT, c("accent-soft"))).child(t("cloud.friends.emptyUp")))
+                .into_any_element()
+        } else if !shown.is_empty() {
+            let tiles: Vec<Stateful<Div>> = shown.iter().enumerate().map(|(i, f)| self.tile(i, f, &typed, window, cx)).collect();
+            self.grid().children(tiles).into_any_element()
+        } else if !typed.is_empty() && by_text.is_empty() {
+            let ours = self.filled.as_deref() == Some(&*self.add.read(cx).value());
+            hint(icons::FIND, tp("cloud.friends.noMatchTitle", &[("query", &typed)]), ours.then(|| t("cloud.friends.noMatchBody"))).into_any_element()
         } else {
-            let tiles: Vec<Stateful<Div>> = shown.iter().map(|f| self.tile(f, &typed, cx)).collect();
-            div().flex().flex_wrap().gap(em(0.7)).children(tiles).into_any_element()
+            hint(icons::PEOPLE, t("cloud.friends.noneOnline"), None).into_any_element()
         };
-        outer
+        let head = (loaded && !list.is_empty()).then(|| self.head(by_text.len(), list.len(), online, !typed.is_empty(), window, cx).mt(u(if shelf.is_some() { 14.0 } else { 22.0 })));
+        let (this, known) = (cx.weak_entity(), self.width);
+        ui::panel(t("cloud.view.friends"), meta)
+            .size_full()
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_action(cx.listener(|this, _: &gpui_base::input::Search, window, cx| {
+                this.find(window, cx);
+            }))
+            // Escape in the search empties it first.
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.menu.is_none() && this.search.read(cx).focus_handle(cx).is_focused(window) && !this.search.read(cx).value().is_empty() {
+                    cx.stop_propagation();
+                    this.clear_search(window, cx);
+                }
+            }))
             .child(
-                inner
+                div()
+                    .id("friends")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .font_family(sans())
+                    .text_size(u(13.0))
+                    .line_height(u(18.0))
+                    .text_color(c("txt"))
                     .child(
                         div()
-                            .pt(em(1.4))
-                            .pb(em(0.8))
-                            .flex()
-                            .items_baseline()
-                            .gap(em(1.0))
-                            .child(div().text_size(em(1.5)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(t("cloud.friends.title")))
-                            .child(div().text_color(c("txt3")).child(meta)),
-                    )
-                    .child(div().flex().flex_wrap().gap(em(0.9)).child(self.me_card(cx)).child(self.add_card(cx)))
-                    .when(!in_cards.is_empty(), |d| d.child(self.shelf(t("cloud.friends.requestsTitle"), in_cards)))
-                    .when(!out_cards.is_empty(), |d| d.child(self.shelf(t("cloud.friends.waitingTitle"), out_cards)))
-                    .when(!list.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .mt(em(1.6))
-                                .mb(em(0.8))
-                                .flex()
-                                .items_center()
-                                .gap(em(0.8))
-                                .child(div().text_color(c("accent-soft")).font_weight(FontWeight::BOLD).child(if query.is_empty() { list.len().to_string() } else { tp("cloud.friends.ofCount", &[("n", &by_text.len().to_string()), ("total", &list.len().to_string())]) }))
-                                .child(segments("fr-seg", &seg_now, &[(Seg::All, tp("cloud.friends.segAll", &[]).into()), (Seg::Online, format!("{} {}", t("cloud.friends.segOnline"), online).into())], {
-                                    let this = this.clone();
-                                    move |s, _, cx| {
-                                        let s = *s;
-                                        this.update(cx, |p, cx| {
-                                            p.seg = s;
-                                            cx.notify();
-                                        });
-                                    }
-                                }))
-                                .child(div().flex_1())
-                                .child(div().w(em(22.0)).relative().child(ui::field(Input::new(&self.search))).when(!typed.is_empty(), |d| {
-                                    d.child(
-                                        div().absolute().right(em(0.5)).top(em(0.45)).child(ui::icon_button("fr-clear", icons::CLOSE, t("cloud.friends.searchClear")).on_click(cx.listener(|this, _, window, cx| {
-                                            this.search.update(cx, |i, cx| i.set_value("", window, cx));
-                                        }))),
-                                    )
-                                })),
-                        )
-                    })
-                    .child(body),
+                            .relative()
+                            .px(u(22.0))
+                            .pt(u(18.0))
+                            .pb(u(22.0))
+                            .child(
+                                canvas(
+                                    move |b, window, cx| {
+                                        let width = (b.size.width / window.rem_size() * ui::TEXT).round();
+                                        if width != known {
+                                            cx.defer(move |cx| {
+                                                let _ = this.update(cx, |p, cx| {
+                                                    p.width = width;
+                                                    cx.notify();
+                                                });
+                                            });
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .w_full()
+                                .h(px(0.0)),
+                            )
+                            .child(div().flex().gap(u(16.0)).when(self.width <= 1180.0, |d| d.flex_col()).child(self.me_card(cx).when(self.width <= 1180.0, |d| d.flex_none())).child(self.add_card(window, cx)))
+                            .children(shelf)
+                            .children(head)
+                            .child(body),
+                    ),
             )
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
     }
 }
-
-fn skeleton() -> Div {
-    div().flex().flex_wrap().gap(em(0.7)).children((0..8).map(|_| div().w(em(21.0)).h(em(7.2)).rounded(em(0.7)).bg(white().opacity(0.05))))
-}
-

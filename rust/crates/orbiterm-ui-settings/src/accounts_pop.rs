@@ -1,43 +1,113 @@
-//! The Claude accounts popover: each account with what it has left, to put under the top bar's limits.
+//! The Claude accounts popover: each account with what it has left, to put under the top bar's limits. And how an account shows,
+//! in Settings too.
 
+use crate::kit::{self, sans, u};
+use crate::icons as mine;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{now_ms, t, tp};
 use orbiterm_model::accounts::ClaudeAccounts;
-use orbiterm_ui::controls::meter;
-use orbiterm_ui::{c, ca, em, fmt, hair, one_line};
+use orbiterm_ui::{c, ca, fmt, hair, icon, mono, shape};
 use serde_json::Value;
+use std::time::Duration;
+
+/// While it is open it follows the limits, which the chats' status lines write.
+const AGAIN: Duration = Duration::from_secs(10);
 
 /// "r, g, b" as a colour.
 pub fn hue_color(hue: &str) -> Hsla {
-    let n: Vec<f32> = hue.split(',').filter_map(|p| p.trim().parse::<f32>().ok()).collect();
-    if n.len() == 3 { rgb(((n[0] as u32) << 16) | ((n[1] as u32) << 8) | n[2] as u32).into() } else { c("accent") }
+    let n: Vec<u8> = hue.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    if let [r, g, b] = n[..] { rgb(u32::from_be_bytes([0, r, g, b])).into() } else { c("accent") }
 }
 
-/// What is left of a window, in percent.
+/// An account's mark: its letter on its colour.
+pub fn badge(a: &Value, size: f32) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(u(size))
+        .rounded_full()
+        .bg(hue_color(a["hue"].as_str().unwrap_or_default()))
+        .text_color(c("ink"))
+        .font_family(sans())
+        .font_weight(FontWeight::EXTRA_BOLD)
+        .text_size(u((size * 0.5).round()))
+        .child(a["initial"].as_str().unwrap_or("?").to_owned())
+}
+
+/// Whether the "default" tag sits on this account: the one new terminals open with.
+pub fn is_usual(a: &Value, all: &[Value]) -> bool {
+    let is = |a: &Value, key: &str| a[key].as_bool() == Some(true);
+    if all.iter().any(|x| is(x, "forNew")) { is(a, "forNew") } else { is(a, "isDefault") }
+}
+
+/// What is left of a window, in percent; None when it was never seen or has filled again since.
 fn left(window: &Value) -> Option<f64> {
-    window["pct"].as_f64().map(|p| (100.0 - p).clamp(0.0, 100.0))
+    if window["resetsAt"].as_f64().is_some_and(|at| at > 0.0 && at < now_ms()) {
+        return None;
+    }
+    window["pct"].as_f64().map(|used| (100.0 - used).clamp(0.0, 100.0))
 }
 
 fn level(left: f64) -> Hsla {
-    if left >= 50.0 { c("green") } else if left >= 20.0 { c("amber") } else { c("red") }
+    c(if left >= 50.0 { "green" } else if left >= 20.0 { "amber" } else { "red" })
 }
 
-/// "5h 80% · week 60%": what an account has left, or nothing when none is seen.
-pub fn limits_text(limits: &Value) -> String {
-    let part = |key: &str, name: &str| left(&limits[key]).map(|l| format!("{} {:.0}%", t(name), l));
-    [part("fiveHour", "accounts.lim.5h"), part("week", "accounts.lim.week")].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
+fn percent(left: Option<f64>) -> String {
+    left.map_or("\u{2014}".into(), |l| fmt::percent(l.round() / 100.0, 0))
+}
+
+/// "14:30", and with the day when it is far ("fri 18:00").
+fn reset_at(at: f64) -> String {
+    if at - now_ms() < 20.0 * 3_600_000.0 { fmt::hour(at) } else { format!("{} {}", crate::find::lower(fmt::weekday(at)), fmt::hour(at)) }
+}
+
+/// "5h 80% · week 60%", for a row in Settings.
+pub fn limits_line(limits: &Value) -> Div {
+    let part = |key: &str, name: &str| {
+        let l = left(&limits[key]);
+        div().flex().gap(u(5.0)).child(t(name)).child(div().text_color(c(if l.is_some_and(|l| l < 20.0) { "red" } else { "green" })).child(percent(l)))
+    };
+    div()
+        .flex()
+        .flex_none()
+        .gap(u(5.0))
+        .text_color(c("txt3"))
+        .font_family(mono())
+        .text_size(u(12.0))
+        .child(part("fiveHour", "accounts.lim.5h"))
+        .child("\u{b7}")
+        .child(part("week", "accounts.lim.week"))
 }
 
 pub struct AccountsPopover {
     focus: FocusHandle,
+    data: Value,
+    _follow: Task<()>,
 }
 
 impl EventEmitter<DismissEvent> for AccountsPopover {}
 
 impl AccountsPopover {
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        AccountsPopover { focus: cx.focus_handle() }
+        let follow = cx.spawn(async move |this, cx| {
+            loop {
+                let data = cx.background_executor().spawn(async { ClaudeAccounts::web_json() }).await;
+                let open = this.update(cx, |p: &mut Self, cx| {
+                    if p.data != data {
+                        p.data = data;
+                        cx.notify();
+                    }
+                });
+                if open.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(AGAIN).await;
+            }
+        });
+        AccountsPopover { focus: cx.focus_handle(), data: Value::Null, _follow: follow }
     }
 }
 
@@ -47,157 +117,158 @@ impl Focusable for AccountsPopover {
     }
 }
 
-impl Render for AccountsPopover {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let data = ClaudeAccounts::web_json();
-        let accounts = data["accounts"].as_array().cloned().unwrap_or_default();
-        let multiple = data["multiple"].as_bool().unwrap_or(false);
-        let seen = accounts.iter().filter_map(|a| a["limits"]["at"].as_f64()).fold(0.0, f64::max);
-        let now = now_ms();
-        let mut orgs: Vec<String> = Vec::new();
-        let blocks = accounts.iter().enumerate().map(|(i, a)| {
-            let org = a["orgId"].as_str().unwrap_or_default().to_owned();
-            let shared = !org.is_empty() && orgs.contains(&org);
-            if !org.is_empty() {
-                orgs.push(org);
-            }
-            let sub = {
-                let plan = a["plan"].as_str().filter(|p| !p.is_empty()).map(|p| tp("accounts.plan", &[("plan", p)]));
-                [a["email"].as_str().filter(|e| !e.is_empty()).map(str::to_owned), plan, a["orgName"].as_str().filter(|o| !o.is_empty()).map(str::to_owned)].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
-            };
-            let limits = &a["limits"];
-            let windows: Vec<AnyElement> = [("fiveHour", "accounts.w.5h"), ("week", "accounts.w.week")]
-                .into_iter()
-                .filter_map(|(key, name)| {
-                    let w = &limits[key];
-                    let l = left(w)?;
-                    let reset = w["resetsAt"].as_f64().filter(|r| *r > now).map(|r| fmt::duration(r - now));
-                    Some(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(em(0.7))
-                            .child(div().w(em(4.5)).flex_none().text_color(c("txt2")).child(t(name)))
-                            .child(div().flex_1().child(meter(l as f32 / 100.0, level(l))))
-                            .child(div().w(em(3.0)).flex_none().text_color(level(l)).font_weight(FontWeight::BOLD).flex().justify_end().child(format!("{l:.0}%")))
-                            .when_some(reset, |d, when| {
-                                d.child(div().flex_none().text_color(c("dim")).text_size(em(0.85)).child(tp(if l <= 0.0 { "accounts.fillsAgain" } else { "accounts.resets" }, &[("when", &when)])))
-                            })
-                            .into_any_element(),
-                    )
-                })
-                .collect();
+/// One window of a limit: its name, how much is left, when it fills again.
+fn window_row(name: &'static str, window: &Value) -> Option<Div> {
+    if window.is_null() {
+        return None;
+    }
+    let l = left(window);
+    let color = l.map_or(c("txt3"), level);
+    let when = window["resetsAt"].as_f64().filter(|_| l.is_some()).map(reset_at);
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap(u(8.0))
+            .ml(u(30.0))
+            .py(u(2.0))
+            .font_family(mono())
+            .text_size(u(12.0))
+            .child(div().flex_none().w(u(56.0)).text_color(c("dim")).child(t(name)))
+            .child(div().flex_1().h(u(5.0)).rounded(u(3.0)).overflow_hidden().bg(ca("dim2", 0.9)).child(div().h_full().w(relative(l.unwrap_or(0.0) as f32 / 100.0)).bg(color)))
+            .child(div().flex_none().w(u(41.6)).flex().justify_end().text_color(color).font_weight(FontWeight::BOLD).child(percent(l)))
+            .child(div().flex_none().w(u(102.4)).whitespace_nowrap().text_color(c("txt3")).text_size(u(11.0)).children(when.map(|w| tp(if l == Some(0.0) { "accounts.fillsAgain" } else { "accounts.resets" }, &[("when", &w)])))),
+    )
+}
+
+/// An account: its mark, its name and who it is.
+fn account(a: &Value, usual: bool) -> Div {
+    let text = |key: &str| a[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let sub = [text("email"), text("plan").map(|p| tp("accounts.plan", &[("plan", &p)])), text("orgName")].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+    div()
+        .flex()
+        .flex_col()
+        .pt(u(9.0))
+        .pb(u(8.0))
+        .border_t_1()
+        .border_color(hair())
+        .child(
             div()
                 .flex()
-                .flex_col()
-                .gap(em(0.5))
-                .py(em(0.8))
-                .when(i > 0, |d| d.border_t_1().border_color(hair()))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(em(0.7))
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(em(1.9))
-                                .rounded_full()
-                                .bg(hue_color(a["hue"].as_str().unwrap_or("")))
-                                .text_color(rgb(0x1a0d05))
-                                .font_weight(FontWeight::BOLD)
-                                .child(a["initial"].as_str().unwrap_or("?").to_owned()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(em(0.5))
-                                        .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(a["label"].as_str().unwrap_or_default().to_owned()))
-                                        .when(multiple && a["forNew"].as_bool().unwrap_or(false), |d| d.child(orbiterm_ui::controls::pill(t("accounts.default"), c("accent-soft")))),
-                                )
-                                .when(!sub.is_empty(), |d| d.child(one_line(sub).text_color(c("txt3")).text_size(em(0.88)))),
-                        ),
-                )
-                .children(windows.is_empty().then(|| div().text_color(c("dim")).text_size(em(0.9)).child(t("accounts.noLimits")).into_any_element()))
-                .children(windows)
-                .when(shared, |d| d.child(div().text_color(c("dim")).text_size(em(0.85)).child(t("accounts.sharedLimit"))))
-        });
-        let action = |id: &'static str, text: String, sub: Option<String>| {
+                .items_center()
+                .gap(u(8.0))
+                .child(badge(a, 22.0))
+                .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(text("label").unwrap_or_else(|| "Claude".into())))
+                .when(usual, |d| d.child(kit::tag(t("accounts.default")))),
+        )
+        .children((!sub.is_empty()).then(|| small(sub)))
+}
+
+fn small(text: String) -> Div {
+    div().mt(px(1.0)).mb(u(6.0)).ml(u(30.0)).text_color(c("txt3")).text_size(u(12.0)).child(text)
+}
+
+impl Render for AccountsPopover {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let accounts = self.data["accounts"].as_array().cloned().unwrap_or_default();
+        let several = accounts.len() > 1;
+        // Accounts of one organization have one limit: they stand together, with it under the last of them.
+        let mut pools: Vec<Vec<&Value>> = Vec::new();
+        for a in &accounts {
+            let org = a["orgId"].as_str().filter(|o| !o.is_empty());
+            match pools.iter_mut().find(|p| org.is_some() && p[0]["orgId"].as_str() == org) {
+                Some(pool) => pool.push(a),
+                None => pools.push(vec![a]),
+            }
+        }
+        let mut blocks: Vec<Div> = Vec::new();
+        let mut seen = 0.0f64;
+        for pool in &pools {
+            // The newest of what their status lines said.
+            let at = |a: &Value| a["limits"]["at"].as_f64().unwrap_or(0.0);
+            let limits = pool.iter().max_by(|a, b| at(a).total_cmp(&at(b))).map_or(&Value::Null, |a| {
+                seen = seen.max(at(a));
+                &a["limits"]
+            });
+            let windows: Vec<Div> = [window_row("accounts.w.5h", &limits["fiveHour"]), window_row("accounts.w.week", &limits["week"])].into_iter().flatten().collect();
+            blocks.extend(pool.iter().map(|a| account(a, several && is_usual(a, &accounts))));
+            if let Some(last) = blocks.pop() {
+                blocks.push(
+                    last.children(windows.is_empty().then(|| small(t("accounts.noLimits")).mb_0()))
+                        .children(windows)
+                        .children((pool.len() > 1).then(|| small(t("accounts.sharedLimit")).mb_0())),
+                );
+            }
+        }
+        let action = |id: &'static str, svg: &'static str, text: String, sub: Option<String>, add: bool| {
             div()
                 .id(id)
                 .flex()
-                .flex_col()
-                .px(em(0.5))
-                .py(em(0.45))
-                .rounded(em(0.3))
-                .cursor_pointer()
+                .items_center()
+                .gap(u(8.0))
+                .min_h(u(28.0))
+                .px(u(6.0))
+                .py(u(4.0))
+                .rounded(u(6.0))
+                .cursor(shape::pointer())
                 .text_color(c("accent-soft"))
-                .hover(|s| s.bg(ca("accent", 0.14)).text_color(c("hi")))
+                .hover(|s| s.bg(ca("accent", 0.12)).text_color(c("hi")))
+                .tab_index(0)
+                .focus_visible(|s| s.bg(ca("accent", 0.12)).text_color(c("hi")))
+                .role(Role::Button)
                 .aria_label(text.clone())
-                .child(text)
-                .when_some(sub, |d, s| d.child(div().text_color(c("dim")).text_size(em(0.85)).child(s)))
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    cx.emit(DismissEvent);
+                    window.defer(cx, move |window, cx| if add { crate::add_claude_account(window, cx) } else { crate::open_settings(Some("claude"), window, cx) });
+                }))
+                .child(icon(svg, 14.0 / orbiterm_ui::TEXT, c("accent-soft")))
+                .child(div().flex().flex_col().child(text).children(sub.map(|s| div().text_color(c("txt3")).text_size(u(11.0)).child(s))))
         };
-        let more = accounts.len() > 1;
+        let add = if several {
+            action("pop-add", mine::PLUS, t("accounts.add.more"), None, true)
+        } else {
+            action("pop-add", mine::PLUS, t("accounts.add.another"), Some(t("accounts.add.another.sub")), true)
+        };
         div()
             .id("accounts-popover")
             .track_focus(&self.focus)
-            .w(em(25.0))
-            .max_h(em(40.0))
+            .role(Role::Dialog)
+            .aria_label(t("accounts.limits.aria"))
+            .occlude()
+            .w(u(336.0))
+            .max_h(u(520.0))
             .overflow_y_scroll()
-            .p(em(1.0))
-            .rounded(em(1.0))
+            .px(u(16.0))
+            .pt(u(12.0))
+            .pb(u(8.0))
+            .rounded(u(12.0))
             .border_1()
             .border_color(ca("accent", 0.45))
-            .bg(c("panel").opacity(0.96))
+            .bg(c("surface").opacity(0.96))
             .shadow_lg()
             .text_color(c("txt"))
-            .aria_label(t("accounts.limits.aria"))
-            .on_key_down(cx.listener(|_, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" {
-                    cx.emit(DismissEvent);
+            .font_family(sans())
+            .text_size(u(13.0))
+            .line_height(relative(1.4))
+            .on_key_down(cx.listener(|_, ev: &KeyDownEvent, window, cx| {
+                match ev.keystroke.key.as_str() {
+                    "escape" => cx.emit(DismissEvent),
+                    "tab" if ev.keystroke.modifiers.shift => window.focus_prev(cx),
+                    "tab" => window.focus_next(cx),
+                    _ => return,
                 }
+                cx.stop_propagation();
             }))
             .child(
                 div()
                     .flex()
                     .items_baseline()
                     .justify_between()
-                    .pb(em(0.4))
-                    .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(t("accounts.limits.title")))
-                    .when(seen > 0.0, |d| d.child(div().text_color(c("dim")).text_size(em(0.85)).child(tp("accounts.asOf", &[("time", &fmt::time(seen))])))),
+                    .mb(u(4.0))
+                    .child(kit::caps(&t("accounts.limits.title")))
+                    .when(seen > 0.0, |d| d.child(div().text_color(c("txt3")).text_size(u(11.0)).child(tp("accounts.asOf", &[("time", &fmt::hour(seen))])))),
             )
             .children(blocks)
-            .child(
-                div()
-                    .mt(em(0.4))
-                    .pt(em(0.5))
-                    .border_t_1()
-                    .border_color(hair())
-                    .flex()
-                    .flex_col()
-                    .child(
-                        action(
-                            "pop-add",
-                            t(if more { "accounts.add.another" } else { "accounts.add.more" }),
-                            more.then(|| t("accounts.add.another.sub")),
-                        )
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            cx.emit(DismissEvent);
-                            crate::open_settings(Some("claude"), window, cx);
-                        })),
-                    )
-                    .child(action("pop-manage", t("accounts.manage"), None).on_click(cx.listener(|_, _, window, cx| {
-                        cx.emit(DismissEvent);
-                        crate::open_settings(Some("claude"), window, cx);
-                    }))),
-            )
+            .child(div().mt(u(2.0)).pt(u(4.0)).border_t_1().border_color(hair()).flex().flex_col().child(add).child(action("pop-manage", mine::DIAL, t("accounts.manage"), None, false)))
     }
 }

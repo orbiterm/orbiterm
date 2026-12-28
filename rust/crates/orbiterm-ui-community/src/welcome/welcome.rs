@@ -4,13 +4,14 @@
 
 use super::{err, machine, tag_text};
 use crate::chrome::{pk, pk_body, pk_button, pk_foot, pk_off, pk_title};
-use crate::common::open_url;
+use crate::common::{bold, marked, open_url};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::account::{self, AccountInfo};
 use orbiterm_cloud::cloud::{Outcome, State};
+use orbiterm_cloud::{ApiResult, Client};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use orbiterm_ui::{self as ui, c, ca, em, layer, mono};
 use std::ops::Range;
@@ -54,7 +55,9 @@ pub struct Welcome {
     blocked: bool,
     /// Opened with a token already (a restart halfway): the account says which step.
     resume: bool,
+    /// An account with its name was signed in to: the app takes it in, nothing more to ask.
     finished: bool,
+    done: bool,
     flash: bool,
     name: Option<Entity<InputState>>,
     email_in: Option<Entity<InputState>>,
@@ -66,7 +69,8 @@ pub struct Welcome {
 
 impl EventEmitter<Done> for Welcome {}
 
-/// What the app puts over its window while `needed(&state)`. Drop it on `Done`.
+/// What the app puts over its window while `needed(&state)`; it covers the window, so nothing beside it can be clicked. Drop
+/// it on `Done`.
 pub fn new(window: &mut Window, cx: &mut App) -> Entity<Welcome> {
     cx.new(|cx| Welcome::new(window, cx))
 }
@@ -93,6 +97,7 @@ impl Welcome {
             blocked: false,
             resume: registered,
             finished: false,
+            done: false,
             flash: false,
             name: None,
             email_in: None,
@@ -259,47 +264,34 @@ impl Welcome {
         .detach();
     }
 
-    /// A token to sign in with, taken the first time a sign-in starts. Whether there is one.
-    fn begin(&self, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+    /// Asks the server with a token to sign in with, taken first when there is none yet (the first time a sign-in starts).
+    fn ask_signing<T: Send + 'static>(&self, ask: impl FnOnce(&Client) -> ApiResult<T> + Send + 'static, cx: &mut Context<Self>) -> Task<Result<T, String>> {
         let registered = self.state_of(cx).registered == Some(true);
         let cloud = Online::global(cx).map(|o| o.read(cx).cloud.clone());
         cx.background_spawn(async move {
-            if registered {
-                return Ok(());
-            }
             let Some(cloud) = cloud else { return Err("offline".to_owned()) };
-            match cloud.begin() {
-                Outcome::Failed(code) => Err(code),
-                _ => Ok(()),
+            if !registered && let Outcome::Failed(code) = cloud.begin() {
+                return Err(code);
             }
+            ask(cloud.client()).map_err(|e| e.code)
         })
     }
 
     fn github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.go(Step::Github, window, cx);
         self.set_say(Tone::Wait, t("cloud.welcome.opening"), cx);
-        let begin = self.begin(cx);
-        let started = online::ask(cx, account::github_start);
-        let ok = cx.spawn_in(window, async move |this, cx| {
-            let begun = begin.await;
-            let reply = if begun.is_ok() { Some(started.await) } else { None };
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.step != Step::Github {
-                    return;
-                }
-                match (begun, reply) {
-                    (Err(code), _) => this.set_say(Tone::Bad, err(&code), cx),
-                    (_, Some(Err(e))) => this.set_say(Tone::Bad, err(&e.code), cx),
-                    (_, Some(Ok(url))) => {
-                        open_url(&url, cx);
-                        this.set_say(Tone::Wait, t("cloud.welcome.waiting"), cx);
-                        this.watch(window, cx);
-                    }
-                    _ => {}
+        let started = self.ask_signing(account::github_start, cx);
+        self.poll = Some(cx.spawn_in(window, async move |this, cx| {
+            let started = started.await;
+            let _ = this.update_in(cx, |this, window, cx| match started {
+                Err(code) => this.set_say(Tone::Bad, err(&code), cx),
+                Ok(url) => {
+                    open_url(&url, cx);
+                    this.set_say(Tone::Wait, t("cloud.welcome.waiting"), cx);
+                    this.watch(window, cx);
                 }
             });
-        });
-        self.poll = Some(ok);
+        }));
     }
 
     /// The browser comes back to the API, not here: the account is asked every 2 s, for 10 minutes, only while this step shows.
@@ -357,18 +349,20 @@ impl Welcome {
         }
         self.busy = true;
         self.set_say(Tone::Wait, t("cloud.welcome.sending"), cx);
-        let begin = self.begin(cx);
         let email = self.email.clone();
-        let sent = online::ask(cx, move |c| account::email_start(c, &email));
+        let sent = self.ask_signing(move |c| account::email_start(c, &email), cx);
+        let step = self.step;
         cx.spawn_in(window, async move |this, cx| {
-            let begun = begin.await;
-            let reply = if begun.is_ok() { Some(sent.await) } else { None };
+            let sent = sent.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                // Gone back meanwhile: the answer is for a step that isn't there.
+                if this.step != step {
+                    return;
+                }
                 this.busy = false;
-                match (begun, reply) {
-                    (Err(code), _) => this.set_say(Tone::Bad, err(&code), cx),
-                    (_, Some(Err(e))) => this.set_say(Tone::Bad, err(&e.code), cx),
-                    _ => {
+                match sent {
+                    Err(code) => this.set_say(Tone::Bad, err(&code), cx),
+                    Ok(_) => {
                         let email = this.email.clone();
                         this.go(Step::Code, window, cx);
                         this.set_say(Tone::Ok, tp("cloud.welcome.codeOnWay", &[("email", &email)]), cx);
@@ -470,9 +464,10 @@ impl Welcome {
 
     /// Whoever got through the welcome agreed to the Terms by doing so (the line under its buttons): the API records it now.
     fn finish(&mut self, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.finished, true) && self.poll.is_none() && self.say.is_none() {
-            // Already over once.
+        if std::mem::replace(&mut self.done, true) {
+            return;
         }
+        self.finished = true;
         self.poll = None;
         let ask = online::ask(cx, |c| {
             let a = account::get(c)?;
@@ -506,14 +501,9 @@ impl Welcome {
     }
 
     /// A sentence with words in it that act: `{mark}` in the text becomes the label, clickable.
-    fn linked(&self, id: &'static str, key: &str, params: &[(&str, &str)], links: Vec<(&str, String, Box<dyn Fn(&mut Window, &mut App)>)>, cx: &mut Context<Self>) -> AnyElement {
-        let _ = cx;
-        let mut p: Vec<(&str, String)> = params.iter().map(|(k, v)| (*k, (*v).to_owned())).collect();
-        for (mark, label, _) in &links {
-            p.push((mark, label.clone()));
-        }
-        let refs: Vec<(&str, &str)> = p.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let text = tp(key, &refs);
+    fn linked(&self, id: &'static str, key: &str, links: Vec<(&str, String, Box<dyn Fn(&mut Window, &mut App)>)>) -> AnyElement {
+        let params: Vec<(&str, &str)> = links.iter().map(|(mark, label, _)| (*mark, label.as_str())).collect();
+        let text = tp(key, &params);
         let mut marks = Vec::new();
         let mut ranges: Vec<Range<usize>> = Vec::new();
         let mut actions = Vec::new();
@@ -583,17 +573,15 @@ impl Welcome {
                 let terms = self.linked(
                     "w-terms",
                     "cloud.terms.line",
-                    &[],
                     vec![
                         ("terms", t("cloud.terms.terms"), Box::new(|_, cx| open_url(&format!("{LEGAL}/terms/"), cx))),
                         ("privacy", t("cloud.terms.privacy"), Box::new(|_, cx| open_url(&format!("{LEGAL}/privacy/"), cx))),
                     ],
-                    cx,
                 );
                 (
                     pk_body()
-                        .child(div().text_color(c("dim")).child(format!("> {}", t("cloud.welcome.link"))))
-                        .child(div().text_color(c("accent-soft")).child(format!("> {}", t("cloud.welcome.identify"))))
+                        .child(typed("w-link", format!("> {}", t("cloud.welcome.link")), c("dim"), 250.0))
+                        .child(typed("w-identify", format!("> {}", t("cloud.welcome.identify")), c("accent-soft"), 950.0))
                         .child(div().flex().flex_col().gap(px(8.0)).mt(px(14.0)).mb(px(6.0)).child(a).child(e).child(n))
                         .child(self.say_line())
                         .child(self.hint(t("cloud.welcome.haveAccount"), false))
@@ -609,10 +597,12 @@ impl Welcome {
                 let a = self.account.clone();
                 let mut body = pk_body();
                 if new {
-                    let who = a.as_ref().map(|a| a.github.clone().unwrap_or_else(|| a.email.clone().unwrap_or_default())).unwrap_or_default();
+                    let github = a.as_ref().and_then(|a| a.github.clone());
+                    let mark = if github.is_some() { ui::icon(GH, 1.1, c("txt2")).into_any_element() } else { div().child("@").into_any_element() };
+                    let who = github.or_else(|| a.as_ref().and_then(|a| a.email.clone())).unwrap_or_default();
                     body = body
                         .child(heading(t("cloud.welcome.newHead")))
-                        .child(div().mb(px(8.0)).text_color(c("txt2")).child(format!("{} {}{}", t("cloud.welcome.signedIn"), if a.as_ref().is_some_and(|a| a.github.is_some()) { "" } else { "@ " }, who)))
+                        .child(div().mb(px(8.0)).flex().items_center().gap(px(6.0)).text_color(c("txt2")).child(t("cloud.welcome.signedIn")).child(mark).child(ui::one_line(who).text_color(c("hi")).font_weight(FontWeight::BOLD)))
                         .child(div().mb(px(8.0)).text_color(c("txt2")).line_height(relative(1.5)).child(t("cloud.welcome.lastStep")));
                 } else {
                     body = body.child(heading(t("cloud.welcome.nameHead")));
@@ -625,7 +615,7 @@ impl Welcome {
                     .child(self.hint(tp("cloud.name.hint1", &[("max", &MAX.to_string())]), self.flash))
                     .child(self.hint(t("cloud.name.hint2"), false));
                 if new && let Some(hint) = a.as_ref().and_then(|a| a.email_hint.clone()) {
-                    let (text, bold) = bolds(&tp("cloud.welcome.hintOther", &[("email", &hint)]));
+                    let text = marked(&tp("cloud.welcome.hintOther", &[("email", &hint)]), bold(c("hi")));
                     let go = pk_button("w-hint", t("cloud.welcome.hintGo"), true).on_click(cx.listener(|this, _, window, cx| {
                         this.email = this.account.as_ref().and_then(|a| a.email_hint.clone()).unwrap_or_default();
                         this.send_code(window, cx);
@@ -644,7 +634,7 @@ impl Welcome {
                             .rounded(px(6.0))
                             .bg(ca("accent", 0.06))
                             .text_color(c("txt2"))
-                            .child(div().flex_1().min_w_0().child(StyledText::new(text).with_highlights(bold.into_iter().map(|r| (r, HighlightStyle { color: Some(c("hi")), font_weight: Some(FontWeight::BOLD), ..Default::default() })))))
+                            .child(div().flex_1().min_w_0().child(text))
                             .child(div().flex_none().child(go)),
                     );
                 }
@@ -664,13 +654,12 @@ impl Welcome {
                 (body, pk_foot().child(self.back_button(cx)).child(div().flex_1()).child(send))
             }
             Step::Code => {
-                let (text, bold) = bolds(&tp("cloud.welcome.codeSent", &[("email", &self.email)]));
+                let text = marked(&tp("cloud.welcome.codeSent", &[("email", &self.email)]), bold(c("hi")));
                 let again = me.clone();
                 let other = me.clone();
                 let links = self.linked(
                     "w-nocode",
                     "cloud.welcome.noCode",
-                    &[],
                     vec![
                         (
                             "again",
@@ -687,11 +676,10 @@ impl Welcome {
                             }),
                         ),
                     ],
-                    cx,
                 );
                 let mut body = pk_body()
                     .child(heading(t("cloud.welcome.codeHead")))
-                    .child(div().mb(px(8.0)).text_color(c("txt2")).line_height(relative(1.5)).child(StyledText::new(text).with_highlights(bold.into_iter().map(|r| (r, HighlightStyle { color: Some(c("hi")), font_weight: Some(FontWeight::BOLD), ..Default::default() })))));
+                    .child(div().mb(px(8.0)).text_color(c("txt2")).line_height(relative(1.5)).child(text));
                 if let Some(i) = self.code_in.clone() {
                     body = body.child(self.field("#", &i, None, window, cx).mt(px(4.0)));
                 }
@@ -704,7 +692,6 @@ impl Welcome {
                 let links = self.linked(
                     "w-notab",
                     "cloud.welcome.noTab",
-                    &[],
                     vec![(
                         "again",
                         t("cloud.welcome.openAgain"),
@@ -712,7 +699,6 @@ impl Welcome {
                             let _ = again.update(cx, |this, cx| this.github(window, cx));
                         }),
                     )],
-                    cx,
                 );
                 (
                     pk_body()
@@ -731,21 +717,14 @@ fn heading(text: String) -> Div {
     div().mb(px(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(text)
 }
 
-/// A catalog text with `<b>…</b>`: the text without the tags and the byte ranges that were bold.
-fn bolds(s: &str) -> (String, Vec<Range<usize>>) {
-    let mut out = String::new();
-    let mut ranges = Vec::new();
-    let mut rest = s;
-    while let Some(i) = rest.find("<b>") {
-        out.push_str(&rest[..i]);
-        rest = &rest[i + 3..];
-        let end = rest.find("</b>").unwrap_or(rest.len());
-        ranges.push(out.len()..out.len() + end);
-        out.push_str(&rest[..end]);
-        rest = rest.get(end + 4..).unwrap_or("");
-    }
-    out.push_str(rest);
-    (out, ranges)
+/// A line that types itself once, as at a console: `wait` ms, then its letters in 0.7 s.
+fn typed(id: &'static str, text: String, color: Hsla, wait: f32) -> impl IntoElement {
+    let total = wait + 700.0;
+    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+    div().mb(px(3.0)).whitespace_nowrap().text_color(color).with_animation(id, Animation::new(Duration::from_millis(total as u64)), move |line, at| {
+        let shown = ends[((at * total - wait).max(0.0) / 700.0 * (ends.len() - 1) as f32).round() as usize];
+        line.child(StyledText::new(text.clone()).with_highlights([(shown..text.len(), HighlightStyle { color: Some(transparent_black()), ..Default::default() })]))
+    })
 }
 
 impl Focusable for Welcome {
@@ -757,7 +736,6 @@ impl Focusable for Welcome {
 impl Render for Welcome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (body, foot) = self.body(window, cx);
-        let width = if self.step == Step::Pick { 38.4 } else { 38.4 };
         div()
             .id("welcome")
             .track_focus(&self.focus)
@@ -771,13 +749,15 @@ impl Render for Welcome {
             .bg(c("deep").opacity(0.78))
             .font_family(mono())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" && this.step != Step::Pick && !this.finished {
-                    this.go(Step::Pick, window, cx);
+                if ev.keystroke.key == "escape" {
                     cx.stop_propagation();
+                    if this.step != Step::Pick && !this.finished {
+                        this.go(Step::Pick, window, cx);
+                    }
                 }
             }))
             .child(
-                pk(width)
+                pk(38.4)
                     .id("welcome-box")
                     .role(Role::Dialog)
                     .aria_label("ORBITERM")

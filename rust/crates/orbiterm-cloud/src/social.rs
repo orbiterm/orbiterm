@@ -102,6 +102,30 @@ pub fn unblock(c: &Client, id: &str) -> ApiResult<Value> {
     c.delete(&format!("v1/social/blocks/{}", enc(id)))
 }
 
+// ----- an admin's powers (the API decides every one) -----
+
+/// Curbs someone's rockets for `minutes`: `kind` "ban", "slow" (one rocket every `cooldown_min`) or "shield" (no `reason`).
+pub fn admin_curb(c: &Client, id: &str, kind: &str, minutes: i64, cooldown_min: Option<u32>, reason: Option<&str>) -> ApiResult<Value> {
+    let mut body = json!({ "kind": kind, "minutes": minutes });
+    if let Some(n) = cooldown_min {
+        body["cooldownMin"] = json!(n);
+    }
+    if let Some(r) = reason {
+        body["reason"] = json!(r);
+    }
+    c.post(&format!("v1/social/admin/users/{}/curbs", enc(id)), &body)
+}
+
+pub fn admin_lift(c: &Client, id: &str, kind: &str) -> ApiResult<Value> {
+    c.delete(&format!("v1/social/admin/users/{}/curbs/{}", enc(id), enc(kind)))
+}
+
+/// Your own admin shield; answers whether it is on now.
+pub fn set_admin_shield(c: &Client, on: bool) -> ApiResult<bool> {
+    let r = c.call("PUT", "v1/social/admin/shield", Some(&json!({ "on": on })))?;
+    Ok(r.get("adminShield").and_then(Value::as_bool).unwrap_or(false))
+}
+
 // ----- shared notes and the shared env -----
 
 pub fn notes(c: &Client) -> ApiResult<Value> {
@@ -244,6 +268,29 @@ impl Friends {
         friends.into_iter().flatten().map(|f| count(f, "unread") + count(&f["attack"], "unseen") + count(&f["nudge"], "unread")).sum()
     }
 
+    /// What `nudge` answered: how long until the next one, its price and your balance, or the switch that kept it from going.
+    pub fn nudge_answer(&mut self, id: &str, r: &Value) {
+        let Some(s) = self.snap.as_mut().filter(|s| s.is_object()) else { return };
+        let (sent, why) = (r.get("sent") != Some(&Value::Bool(false)), text(r, "why"));
+        if r.get("balance").is_some_and(Value::is_number) && (count(r, "price") > 0 || why == "orb") {
+            part(&mut s["me"], "orb").extend([("nudgePrice".to_owned(), r["price"].clone()), ("balance".to_owned(), r["balance"].clone())]);
+        }
+        if why == "mine_off" {
+            part(s, "me").insert("nudges".into(), json!(false));
+        }
+        let Some(f) = friend(s, id) else { return };
+        let n = part(f, "nudge");
+        if sent || (matches!(why, "cooldown" | "unanswered") && truthy(r.get("readyAt"))) {
+            n.insert("readyAt".into(), r["readyAt"].clone());
+            n.insert("why".into(), json!(if why == "unanswered" { "unanswered" } else { "cooldown" }));
+        }
+        if sent {
+            n.insert("last".into(), json!({ "mine": true, "at": r["nudge"]["at"] }));
+        } else if matches!(why, "off" | "outdated" | "away") {
+            n.insert(why.to_owned(), json!(true));
+        }
+    }
+
     pub fn event(&mut self, ev: &Value) -> After {
         let kind = text(ev, "type");
         // (Re)connected: anything that happened while the line was down is in a fresh snapshot. The price or the rules
@@ -281,6 +328,12 @@ impl Friends {
                 }
             }
             "status" => _ = part(s, "me").insert("status".into(), ev["status"].clone()),
+            // Your ORB changed (an earn, a grant, a nudge's or an attack's price): `me.orb` is what greys the nudge button out.
+            "orb" => {
+                if let Some(o) = ev.get("orb").and_then(Value::as_object) {
+                    part(&mut s["me"], "orb").extend(o.clone());
+                }
+            }
             "attack_curbs" => _ = part(s, "me").insert("curbs".into(), ev.get("curbs").filter(|c| c.is_object()).cloned().unwrap_or_else(|| json!({}))),
             "attack_state" => {
                 let mine = text(&s["me"], "id") == id;

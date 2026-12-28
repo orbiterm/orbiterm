@@ -50,7 +50,6 @@ pub fn glyph(name: &str) -> char {
         "remote" => 0xeb3a,
         "split-horizontal" => 0xeb56,
         "diff-single" => 0xec22,
-        "circle-filled" => 0xea71,
         "open-preview" => 0xeb28,
         "edit" => 0xea73,
         "folder-opened" => 0xeaf7,
@@ -58,8 +57,10 @@ pub fn glyph(name: &str) -> char {
         "rocket" => 0xeb44,
         "search" => 0xea6d,
         "arrow-right" => 0xea9c,
-        "replace-all" => 0xeb3d,
+        "replace" => 0xeb3d,
+        "replace-all" => 0xeb3c,
         "case-sensitive" => 0xeab1,
+        // "circle-filled"
         _ => 0xea71,
     };
     char::from_u32(cp).unwrap_or('?')

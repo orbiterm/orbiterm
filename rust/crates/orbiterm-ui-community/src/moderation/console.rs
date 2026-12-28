@@ -5,18 +5,16 @@
 use super::mode::{Mode, ModeEvent};
 use super::parts::*;
 use super::words::{self, text, tp};
-use crate::common;
+use crate::common::{self, arrive, read_font, upper};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::now_ms;
-use orbiterm_cloud::client::{ApiResult, enc};
 use orbiterm_cloud::cloud::Link;
-use orbiterm_ui::online::{self, Online};
-use orbiterm_ui::{c, icon, layer, tip};
+use orbiterm_cloud::social;
+use orbiterm_ui::online::{self, Online, OnlineEvent};
+use orbiterm_ui::{icon, layer, tip};
 use serde_json::{Value, json};
-use std::cell::Cell;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const HOLD: Duration = Duration::from_millis(1100);
@@ -46,7 +44,7 @@ struct Form {
 
 #[derive(Clone)]
 enum Job {
-    Give { kind: Kind, dur: Dur, body: Value },
+    Give { kind: Kind, dur: Dur, cool: Option<u32>, reason: Option<String> },
     Lift(Kind),
 }
 
@@ -59,14 +57,16 @@ pub struct Console {
     mode: Entity<Mode>,
     form: Option<Form>,
     reason: Entity<InputState>,
-    sending: bool,
     fresh: Fresh,
     /// The press on the heavy button: since when, and how far (0 to 1).
     hold: Option<(Instant, u64)>,
     progress: f32,
     hold_gen: u64,
     just_held: bool,
-    width: Rc<Cell<f32>>,
+    /// 0: two columns, 1: one, 2: a very narrow one (the page's 46rem and 30rem).
+    tier: u8,
+    durs: FocusHandle,
+    cools: FocusHandle,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -82,10 +82,18 @@ impl Console {
     pub fn new(id: &str, name: &str, tag: i64, prof: Option<Value>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mode = Mode::global(cx);
         let reason = cx.new(|cx| InputState::new(window, cx));
-        let subs = vec![
+        // A profile just opened: "turned itself off" belonged to the one before.
+        mode.update(cx, |m, _| m.timed_out = false);
+        let mut subs = vec![
             cx.subscribe(&mode, |this: &mut Self, _, _: &ModeEvent, cx| {
                 this.form = None;
                 cx.notify();
+            }),
+            cx.observe(&mode, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.mode.update(cx, |m, cx| m.check(cx));
+                }
             }),
             cx.subscribe_in(&reason, window, |this: &mut Self, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
@@ -101,6 +109,16 @@ impl Console {
                 _ => {}
             }),
         ];
+        // The line to the server gone or back greys or frees the tiles.
+        if let Some(online) = Online::global(cx) {
+            let mut was = offline(cx);
+            subs.push(cx.subscribe(&online, move |_, _, event: &OnlineEvent, cx| {
+                if matches!(event, OnlineEvent::State) && offline(cx) != was {
+                    was = !was;
+                    cx.notify();
+                }
+            }));
+        }
         Console {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -109,13 +127,14 @@ impl Console {
             mode,
             form: None,
             reason,
-            sending: false,
             fresh: Fresh::None,
             hold: None,
             progress: 0.0,
             hold_gen: 0,
             just_held: false,
-            width: Rc::new(Cell::new(0.0)),
+            tier: 0,
+            durs: cx.focus_handle(),
+            cools: cx.focus_handle(),
             focus: cx.focus_handle(),
             _subs: subs,
         }
@@ -144,8 +163,8 @@ impl Console {
         p.and_then(|p| p.get("admin")).and_then(Value::as_bool) == Some(true) || self.view().and_then(|v| v.get("admin")).and_then(Value::as_bool) == Some(true)
     }
 
-    fn offline(&self, cx: &App) -> bool {
-        Online::global(cx).is_some_and(|o| o.read(cx).state.link == Link::Unreachable)
+    fn sending(&self, cx: &App) -> bool {
+        self.mode.read(cx).sending
     }
 
     // ---------- doing ----------
@@ -188,72 +207,53 @@ impl Console {
 
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.form else { return };
-        if self.sending {
+        if self.sending(cx) {
             return;
         }
         let reason = self.reason_text(cx).trim().to_owned();
         if f.act != Kind::Shield && reason.is_empty() {
             return self.reason.update(cx, |s, cx| s.focus(window, cx));
         }
-        let mut body = json!({ "kind": f.act.id(), "minutes": f.dur.minutes() });
-        if f.act == Kind::Slow {
-            body["cooldownMin"] = json!(f.cool);
-        }
-        if f.act != Kind::Shield {
-            body["reason"] = json!(reason);
-        }
         self.touch(cx);
         self.form = Some(Form { kb: false, ..f });
-        self.send(Job::Give { kind: f.act, dur: f.dur, body }, window, cx);
+        let job = Job::Give { kind: f.act, dur: f.dur, cool: (f.act == Kind::Slow).then_some(f.cool), reason: (f.act != Kind::Shield).then_some(reason) };
+        self.send(job, window, cx);
     }
 
     fn what_of(kind: Kind, dur: Dur) -> String {
-        format!("{} {}", words::dur_name(dur), words::kind_name(kind).to_lowercase())
+        format!("{} {}", words::dur_name(dur), words::kind_lower(kind))
     }
 
     fn send(&mut self, job: Job, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending {
+        if self.sending(cx) {
             return;
         }
-        self.sending = true;
-        self.mode.update(cx, |m, _| m.sending = true);
-        cx.notify();
-        let id = self.id.clone();
-        let j = job.clone();
-        let task = online::ask(cx, move |client| -> ApiResult<Value> {
-            match j {
-                Job::Give { body, .. } => client.call("POST", &format!("v1/social/admin/users/{}/curbs", enc(&id)), Some(&body)),
-                Job::Lift(k) => client.call("DELETE", &format!("v1/social/admin/users/{}/curbs/{}", enc(&id), k.id()), None),
-            }
+        let mode = self.mode.clone();
+        mode.update(cx, |m, cx| m.set_sending(true, cx));
+        let (id, j) = (self.id.clone(), job.clone());
+        let task = online::ask(cx, move |client| match j {
+            Job::Give { kind, dur, cool, reason } => social::admin_curb(client, &id, kind.id(), dur.minutes(), cool, reason.as_deref()),
+            Job::Lift(k) => social::admin_lift(client, &id, k.id()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let r = task.await;
-            let (msg, bad) = match &r {
-                Err(e) => {
-                    let why = common::error_text(&e.code);
-                    match &job {
-                        Job::Lift(_) => (why, true),
-                        Job::Give { kind, dur, .. } => (tp("admin.failed", &[("what", &Self::what_of(*kind, *dur)), ("why", &why)]), true),
-                    }
-                }
-                Ok(_) => match &job {
-                    Job::Lift(k) => (tp("admin.lifted", &[("what", &words::kind_name(*k))]), false),
-                    Job::Give { kind, dur, .. } => (tp("admin.done", &[("what", &text(&format!("admin.done.{}", kind.id()))), ("dur", &words::dur_name(*dur))]), false),
-                },
+            // Also when this console is gone by now: the answer is then only said.
+            mode.update(cx, |m, cx| m.set_sending(false, cx));
+            let said = match (&r, &job) {
+                (Err(e), Job::Lift(_)) => common::error_text(&e.code),
+                (Err(e), Job::Give { kind, dur, .. }) => tp("admin.failed", &[("what", &Self::what_of(*kind, *dur)), ("why", &common::error_text(&e.code))]),
+                (Ok(_), Job::Lift(k)) => tp("admin.lifted", &[("what", &words::kind_name(*k))]),
+                (Ok(_), Job::Give { kind, dur, .. }) => tp("admin.done", &[("what", &text(&format!("admin.done.{}", kind.id()))), ("dur", &words::dur_name(*dur))]),
             };
-            let ok = r.is_ok();
-            let _ = this.update_in(cx, |this, window, cx| this.sent(&job, ok, window, cx));
-            let _ = cx.update(|_, cx| if bad { layer::toast_error(msg, cx) } else { layer::toast(msg, cx) });
+            if r.is_ok() {
+                let _ = this.update_in(cx, |this, window, cx| this.sent(&job, window, cx));
+            }
+            cx.update(|_, cx| if r.is_ok() { layer::toast(said, cx) } else { layer::toast_error(said, cx) })
         })
-        .detach();
+        .detach_and_log_err(cx);
     }
 
-    fn sent(&mut self, job: &Job, ok: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.sending = false;
-        self.mode.update(cx, |m, _| m.sending = false);
-        if !ok {
-            return cx.notify();
-        }
+    fn sent(&mut self, job: &Job, window: &mut Window, cx: &mut Context<Self>) {
         let me = Online::global(cx).and_then(|o| o.read(cx).state.hacker_name.clone()).unwrap_or_default();
         if let Some(av) = self.prof.as_mut().and_then(|p| p.get_mut("adminView")).and_then(Value::as_object_mut) {
             let entry = match job {
@@ -263,15 +263,14 @@ impl Console {
                     }
                     json!({ "at": iso_now(), "fresh": true, "action": "attack_lift", "note": null, "detail": { "kind": k.id() }, "by": { "name": me } })
                 }
-                Job::Give { kind, body, .. } => {
+                Job::Give { kind, dur, cool, reason } => {
                     let now = now_ms();
-                    let minutes = body["minutes"].as_f64().unwrap_or(0.0);
-                    let curb = json!({ "kind": kind.id(), "endsAt": now + minutes * 60000.0, "createdAt": now, "reason": body.get("reason"), "cooldownMin": body.get("cooldownMin") });
+                    let curb = json!({ "kind": kind.id(), "endsAt": now + dur.minutes() as f64 * 60_000.0, "createdAt": now, "reason": reason, "cooldownMin": cool });
                     let curbs = av.entry("curbs").or_insert_with(|| json!({}));
                     if let Some(o) = curbs.as_object_mut() {
                         o.insert(kind.id().to_owned(), curb);
                     }
-                    json!({ "at": iso_now(), "fresh": true, "action": format!("attack_{}", kind.id()), "note": body.get("reason"), "detail": { "minutes": body.get("minutes"), "cooldownMin": body.get("cooldownMin") }, "by": { "name": me } })
+                    json!({ "at": iso_now(), "fresh": true, "action": format!("attack_{}", kind.id()), "note": reason, "detail": { "minutes": dur.minutes(), "cooldownMin": cool }, "by": { "name": me } })
                 }
             };
             let log = av.entry("log").or_insert_with(|| json!([]));
@@ -279,20 +278,15 @@ impl Console {
                 a.insert(0, entry);
             }
         }
-        match job {
-            // Given: the form closes (it would offer the same thing again).
-            Job::Give { kind, .. } => {
-                self.form = None;
-                self.fresh = Fresh::Curb(*kind);
-            }
-            Job::Lift(_) => {
-                self.form = None;
-                self.fresh = Fresh::Log;
-            }
-        }
+        // Given: the form closes (it would offer the same thing again).
+        self.form = None;
+        self.fresh = match job {
+            Job::Give { kind, .. } => Fresh::Curb(*kind),
+            Job::Lift(_) => Fresh::Log,
+        };
         self.reason.update(cx, |s, cx| s.set_value("", window, cx));
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            cx.background_executor().timer(Duration::from_millis(1600)).await;
             let _ = this.update(cx, |t, cx| {
                 t.fresh = Fresh::None;
                 cx.notify();
@@ -306,7 +300,7 @@ impl Console {
     // ---------- pressing and holding ----------
 
     fn hold_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.hold.is_some() || self.sending {
+        if self.hold.is_some() || self.sending(cx) {
             return;
         }
         self.touch(cx);
@@ -356,6 +350,10 @@ impl Console {
     }
 }
 
+fn offline(cx: &App) -> bool {
+    Online::global(cx).is_some_and(|o| o.read(cx).state.link == Link::Unreachable)
+}
+
 fn heavy(f: Form) -> bool {
     f.act == Kind::Ban && f.dur == Dur::D7
 }
@@ -367,7 +365,7 @@ fn iso_now() -> String {
 // ---------- drawing ----------
 
 fn heading(s: String) -> Div {
-    div().mb(rem(0.6)).text_color(orange()).font_weight(FontWeight::BOLD).text_size(fs(11.0)).child(s.to_uppercase())
+    div().mb(rem(0.6)).text_color(orange()).font_weight(FontWeight::BOLD).text_size(fs(11.0)).child(upper(&s))
 }
 
 fn small_button(id: impl Into<ElementId>, label: String, disabled: bool) -> Stateful<Div> {
@@ -384,13 +382,13 @@ fn small_button(id: impl Into<ElementId>, label: String, disabled: bool) -> Stat
         .border_1()
         .border_color(line())
         .text_color(cream(1.0))
-        .font_family(sans())
+        .font_family(read_font())
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(fs(13.0))
         .whitespace_nowrap()
         .aria_label(label.clone())
         .child(label);
-    if disabled { b.opacity(0.4).cursor_not_allowed() } else { b.cursor_pointer().hover(|s| s.bg(cream(0.13)).border_color(cream(0.4))) }
+    if disabled { b.opacity(0.4).cursor_default() } else { b.cursor_pointer().hover(|s| s.bg(cream(0.13)).border_color(cream(0.4))) }
 }
 
 fn skel(w: Pixels, h: Pixels) -> Div {
@@ -398,9 +396,8 @@ fn skel(w: Pixels, h: Pixels) -> Div {
 }
 
 impl Render for Console {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let narrow = self.width.get() > 0.0 && self.width.get() < 46.0 * 16.0;
-        let width = self.width.clone();
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = self.tier > 0;
         let this = cx.weak_entity();
         let name = self.name.clone();
         let region = tp("admin.region", &[("name", &name)]);
@@ -428,7 +425,7 @@ impl Render for Console {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(fs(15.0))
                     .child(text("admin.mode"))
-                    .child(div().text_color(txt2()).font_weight(FontWeight::MEDIUM).child(format!("· {name}")))
+                    .child(orbiterm_ui::one_line(format!("· {name}")).text_color(txt2()).font_weight(FontWeight::MEDIUM))
                     .child(div().text_color(txt3()).font_family(orbiterm_ui::mono()).text_size(fs(13.0)).child(self.tag.clone())),
             )
             .child(
@@ -449,7 +446,7 @@ impl Render for Console {
         } else if self.view().is_none() {
             div().px(rem(1.25)).pb(rem(1.125)).pt(rem(0.5)).text_color(txt2()).child(text("admin.noView")).into_any_element()
         } else {
-            self.full(narrow, window, cx)
+            self.full(narrow, cx)
         };
         div()
             .id("moderation-console")
@@ -469,23 +466,25 @@ impl Render for Console {
             .border_1()
             .border_color(line())
             .text_color(cream(1.0))
-            .font_family(sans())
+            .font_family(read_font())
             .text_size(fs(13.0))
             .role(Role::Region)
             .aria_label(region)
             .shadow_lg()
             .child(
+                // Its own width decides the layout.
                 canvas(
-                    move |bounds, _, _| {
-                        width.set(f32::from(bounds.size.width));
+                    move |bounds, window, cx| {
+                        let under = |n: f32| bounds.size.width < rem(n).to_pixels(window.rem_size());
+                        let tier = u8::from(under(46.0)) + u8::from(under(30.0));
+                        let _ = this.update(cx, |this, cx| {
+                            if this.tier != tier {
+                                this.tier = tier;
+                                cx.notify();
+                            }
+                        });
                     },
-                    {
-                        let this = this.clone();
-                        move |_, _, _, cx| {
-                            // The width decides the layout: draw again once it is known or has changed.
-                            let _ = this.update(cx, |_, _| {});
-                        }
-                    },
+                    |_, _, _, _| {},
                 )
                 .absolute()
                 .size_full(),
@@ -518,15 +517,16 @@ impl Console {
             .border_t_1()
             .border_color(hair())
             .child(heading(text("admin.act")))
-            .child(div().flex().gap(rem(1.5)).child(skel(px(232.0), px(52.0))).child(skel(px(232.0), px(52.0))));
+            .child(div().flex().gap(rem(1.5)).child(skel(px(232.0), px(52.0))).child(div().flex().gap(rem(0.5)).child(skel(px(232.0), px(52.0))).child(skel(px(232.0), px(52.0)))));
         div().flex().flex_col().child(div().flex().when(narrow, |d| d.flex_col()).child(left).child(right)).child(act).into_any_element()
     }
 
-    fn full(&mut self, narrow: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn full(&mut self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let name = self.name.clone();
         let other = self.other_admin();
-        let off = self.offline(cx);
-        let busy = self.sending || other || off;
+        let off = offline(cx);
+        let (sending, tiny) = (self.sending(cx), self.tier > 1);
+        let busy = sending || other || off;
         let view = self.view().cloned().unwrap_or(Value::Null);
         let rockets = |k: &str| view.pointer(&format!("/rockets7d/{k}")).and_then(Value::as_f64).unwrap_or(0.0) as i64;
         let pres = view.get("presence").and_then(Value::as_str).or_else(|| self.prof.as_ref().and_then(|p| p.get("presence")).and_then(Value::as_str)).unwrap_or("offline").to_owned();
@@ -542,9 +542,9 @@ impl Console {
             _ => rgb(0x7d7468),
         };
         let cell = |first: bool, label: String, value: AnyElement| {
-            div().flex_1().min_w_0().flex().flex_col().gap(px(2.0)).px(rem(0.875)).py(rem(0.58)).when(!first, |d| d.border_l_1().border_color(hair())).child(div().text_color(txt3()).font_weight(FontWeight::BOLD).text_size(fs(10.0)).whitespace_nowrap().child(label.to_uppercase())).child(value)
+            div().flex_1().min_w_0().flex().flex_col().gap(px(2.0)).px(rem(0.875)).py(rem(0.58)).when(!first, |d| if tiny { d.border_t_1() } else { d.border_l_1() }.border_color(hair())).child(div().text_color(txt3()).font_weight(FontWeight::BOLD).text_size(fs(10.0)).whitespace_nowrap().child(upper(&label))).child(value)
         };
-        let number = |n: i64, word: String| div().flex().items_baseline().gap(rem(0.375)).text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD).text_size(fs(17.0)).child(n.to_string()).child(div().text_color(txt2()).font_weight(FontWeight::MEDIUM).text_size(fs(13.0)).child(word)).into_any_element();
+        let number = |n: i64, word: String| div().flex().gap(rem(0.375)).line_height(rem(1.375)).text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD).text_size(fs(17.0)).child(n.to_string()).child(orbiterm_ui::one_line(word).mt(px(1.5)).text_color(txt2()).font_weight(FontWeight::MEDIUM).text_size(fs(13.0))).into_any_element();
         let status = div()
             .flex()
             .flex_col()
@@ -553,6 +553,7 @@ impl Console {
             .into_any_element();
         let strip = div()
             .flex()
+            .when(tiny, |d| d.flex_col())
             .rounded(rem(0.5))
             .bg(raise())
             .border_1()
@@ -584,7 +585,7 @@ impl Console {
             if active.is_empty() {
                 div().text_color(txt3()).child(text("admin.noCurbs")).into_any_element()
             } else {
-                let rows: Vec<AnyElement> = active.into_iter().map(|k| self.curb_row(k, &view, self.sending || off, cx)).collect();
+                let rows: Vec<AnyElement> = active.into_iter().map(|k| self.curb_row(k, &view, sending || off, cx)).collect();
                 div().flex().flex_col().gap(rem(0.5)).children(rows).into_any_element()
             }
         };
@@ -650,11 +651,11 @@ impl Console {
                         .child(div().text_color(if kind == Kind::Ban { red_text() } else { cream(1.0) }).font_weight(FontWeight::SEMIBOLD).child(title))
                         .child(orbiterm_ui::one_line(sub).text_color(txt3()).text_size(fs(12.0))),
                 );
+            let b = if narrow { b.flex_1().min_w(rem(12.0)) } else { b.w(rem(14.5)) };
             if busy {
-                b.opacity(0.4).cursor_not_allowed().w(rem(14.5))
+                b.opacity(0.4).cursor_default()
             } else {
                 b.cursor_pointer()
-                    .w(rem(14.5))
                     .hover(|s| s.bg(cream(0.08)).border_color(kind.lit(0.5)))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_form(kind, window, cx)))
             }
@@ -666,7 +667,7 @@ impl Console {
                 .gap(rem(0.375))
                 .min_w_0()
                 .map(|d| if first { d } else if narrow { d.pt(rem(0.875)).border_t_1().border_color(line()) } else { d.flex_1().pl(rem(1.5)).border_l_1().border_color(line()) })
-                .child(div().text_color(txt3()).font_weight(FontWeight::BOLD).text_size(fs(10.0)).child(label.to_uppercase()))
+                .child(div().text_color(txt3()).font_weight(FontWeight::BOLD).text_size(fs(10.0)).child(upper(&label)))
                 .child(div().flex().flex_wrap().gap(rem(0.5)).children(tiles))
         };
         let protect = vec![tile(Kind::Shield, cx)];
@@ -682,7 +683,7 @@ impl Console {
         if other {
             act = act.child(div().mt(rem(0.75)).text_color(txt2()).child(tp("admin.isAdmin", &[("name", &name)])));
         } else if let Some(f) = self.form {
-            act = act.child(self.form_view(f, narrow, window, cx));
+            act = act.child(arrive(("form-in", f.act as usize), 0, div().child(self.form_view(f, cx))));
         }
         let foot = div()
             .flex()
@@ -718,8 +719,8 @@ impl Console {
     fn curb_row(&self, k: Kind, view: &Value, locked: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = self.curb(k).cloned().unwrap_or(Value::Null);
         let now = now_ms();
-        let ends = c.get("endsAt").and_then(Value::as_f64).unwrap_or(now);
-        let created = c.get("createdAt").and_then(Value::as_f64);
+        let ends = c.get("endsAt").and_then(words::ms_of).unwrap_or(now);
+        let created = c.get("createdAt").and_then(words::ms_of);
         let total = (ends - created.unwrap_or(now)).max(1.0);
         let pct = ((ends - now) / total).clamp(0.0, 1.0) as f32;
         let by = view
@@ -735,7 +736,7 @@ impl Console {
         let left = tp("admin.left", &[("time", &words::left_text(ends - now))]);
         let what = words::kind_name(k);
         let fresh = self.fresh == Fresh::Curb(k);
-        let lift = {
+        let lift = |cx: &mut Context<Self>| {
             let b = small_button(("lift", k as usize), text("admin.lift"), locked).aria_label(tp("admin.lift.aria", &[("what", &what)]));
             if locked { b } else { b.on_click(cx.listener(move |this, _, window, cx| {
                 this.touch(cx);
@@ -743,7 +744,8 @@ impl Console {
                 this.send(Job::Lift(k), window, cx);
             })) }
         };
-        div()
+        let tiny = self.tier > 1;
+        let row = div()
             .relative()
             .flex()
             .items_start()
@@ -755,7 +757,7 @@ impl Console {
             .rounded(rem(0.5))
             .border_1()
             .border_color(hair())
-            .bg(if fresh { k.tint(0.26) } else { raise() })
+            .bg(raise())
             .child(kind_box(k))
             .child(
                 div()
@@ -766,22 +768,27 @@ impl Console {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_baseline()
-                            .gap(rem(0.5))
+                            .gap_x(rem(0.5))
                             .text_color(cream(1.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(what)
+                            .child(what.clone())
                             .when_some(cool, |d, n| d.child(div().text_color(txt2()).font_weight(FontWeight::MEDIUM).child(tp("admin.every", &[("n", &n.to_string())]))))
                             .child(div().id(("until", k as usize)).ml_auto().whitespace_nowrap().tooltip(tip(until)).child(left)),
                     )
-                    .child(div().text_color(txt3()).text_size(fs(12.0)).line_clamp(2).child(sub.join(" · "))),
+                    .child(div().text_color(txt3()).text_size(fs(12.0)).line_clamp(2).child(sub.join(" · ")))
+                    .when(tiny, |d| d.child(div().flex().mt(rem(0.375)).child(lift(cx)))),
             )
-            .child(div().flex_none().self_center().child(lift))
-            .child(div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(k.tint(0.14)).child(div().h_full().w(relative(pct)).bg(k.lit(0.7))))
-            .into_any_element()
+            .when(!tiny, |d| d.child(div().flex_none().self_center().child(lift(cx))))
+            .child(div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(k.tint(0.14)).child(div().h_full().w(relative(pct)).bg(k.lit(0.7))));
+        if !fresh {
+            return row.into_any_element();
+        }
+        row.with_animation(("curb-new", k as usize), Animation::new(Duration::from_millis(1200)).with_easing(ease_out_quint()), move |d, t| d.bg(k.tint(0.045 + 0.215 * (1.0 - t)))).into_any_element()
     }
 
-    fn log_item(&self, i: usize, l: &Value) -> impl IntoElement + use<> {
+    fn log_item(&self, i: usize, l: &Value) -> Stateful<Div> {
         let (line_text, mark) = words::log_line(l);
         let at = l.get("at").and_then(words::ms_of);
         let note = l.get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!("“{n}”"));
@@ -793,19 +800,19 @@ impl Console {
             .gap(rem(0.75))
             .py(rem(0.44))
             .when(i > 0, |d| d.border_t_1().border_color(hair()))
-            .child(div().flex_none().w(rem(4.75)).text_color(txt3()).font_family(orbiterm_ui::mono()).text_size(fs(12.0)).child(at.map(words::log_time).unwrap_or_default()))
+            .child(div().id("at").flex_none().w(rem(4.75)).text_color(txt3()).font_family(orbiterm_ui::mono()).text_size(fs(12.0)).when_some(at, |d, at| d.tooltip(tip(words::full(at))).child(words::log_time(at))))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .text_color(if fresh { orange() } else { txt2() })
-                    .child(marked(line_text, txt2(), marks))
+                    .child(StyledText::new(line_text).with_highlights(marks))
                     .when_some(note, |d, n| d.child(orbiterm_ui::one_line(n).text_color(txt3()).text_size(fs(12.0)))),
             )
     }
 
-    fn form_view(&mut self, f: Form, narrow: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let _ = window;
+    fn form_view(&mut self, f: Form, cx: &mut Context<Self>) -> AnyElement {
+        let (narrow, tiny) = (self.tier > 0, self.tier > 1);
         let name = self.name.clone();
         let needs = f.act != Kind::Shield;
         let reason = self.reason_text(cx);
@@ -835,10 +842,10 @@ impl Console {
         let durs: Vec<(Dur, SharedString)> = Dur::ALL.iter().map(|d| (*d, SharedString::from(words::dur_name(*d)))).collect();
         let this = cx.weak_entity();
         let t2 = this.clone();
-        let row = |label: String, control: Stateful<Div>| div().flex().when(narrow, |d| d.flex_col().gap(rem(0.25))).when(!narrow, |d| d.items_center().gap(rem(0.75))).child(div().flex_none().w(rem(6.75)).text_color(txt2()).font_weight(FontWeight::SEMIBOLD).child(label)).child(control);
+        let row = |label: String, control: Stateful<Div>| div().flex().map(|d| if tiny { d.flex_col().gap(rem(0.25)) } else { d.items_center().gap(rem(0.75)) }).child(div().flex_none().w(rem(6.75)).text_color(txt2()).font_weight(FontWeight::SEMIBOLD).child(label)).child(control);
         let mut fields = div().flex().flex_col().gap(rem(0.75)).min_w_0().child(row(
             text("admin.duration"),
-            choice("dur", text("admin.duration").into(), &f.dur, durs, hv, move |d, _, cx| {
+            choice("dur", text("admin.duration").into(), &f.dur, durs, hv, &self.durs, move |d, _, cx| {
                 let d = *d;
                 let _ = this.update(cx, |t, cx| {
                     if let Some(f) = t.form.as_mut() {
@@ -854,7 +861,7 @@ impl Console {
             let cools: Vec<(u32, SharedString)> = COOLS.iter().map(|n| (*n, SharedString::from(tp("admin.cool.n", &[("n", &n.to_string())])))).collect();
             fields = fields.child(row(
                 text("admin.cooldown"),
-                choice("cool", text("admin.cooldown").into(), &f.cool, cools, false, move |n, _, cx| {
+                choice("cool", text("admin.cooldown").into(), &f.cool, cools, false, &self.cools, move |n, _, cx| {
                     let n = *n;
                     let _ = t2.update(cx, |t, cx| {
                         if let Some(f) = t.form.as_mut() {
@@ -916,8 +923,7 @@ impl Console {
             fields = fields.child(
                 div()
                     .flex()
-                    .when(narrow, |d| d.flex_col().gap(rem(0.25)))
-                    .when(!narrow, |d| d.items_start().gap(rem(0.75)))
+                    .map(|d| if tiny { d.flex_col().gap(rem(0.25)) } else { d.items_start().gap(rem(0.75)) })
                     .child(div().flex_none().w(rem(6.75)).pt(rem(0.2)).text_color(txt2()).font_weight(FontWeight::SEMIBOLD).child(text("admin.reason")))
                     .child(div().flex().flex_col().gap(rem(0.375)).flex_1().min_w_0().child(chip_row).child(input).child(hint)),
             );
@@ -944,7 +950,7 @@ impl Console {
                             .flex_1()
                             .min_w_0()
                             .child(div().text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-                            .child(div().mt(px(1.0)).text_color(txt2()).text_size(fs(12.0)).child(marked(body_text, txt2(), marks))),
+                            .child(div().mt(px(1.0)).text_color(txt2()).text_size(fs(12.0)).child(StyledText::new(body_text).with_highlights(marks))),
                     ),
             );
 
@@ -1082,9 +1088,4 @@ impl Console {
 
 fn kind_box(k: Kind) -> Div {
     div().flex().flex_none().items_center().justify_center().size(rem(2.0)).rounded(rem(0.375)).bg(k.tint(0.14)).border_1().border_color(k.tint(0.32)).child(icon(k.icon(), 1.28, k.lit(1.0)))
-}
-
-#[allow(dead_code)]
-fn _unused(_: &App) -> Hsla {
-    c("txt")
 }

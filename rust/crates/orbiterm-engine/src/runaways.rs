@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use orbiterm_base::proc::{self, Info, Snapshot};
+use parking_lot::Mutex;
 use serde::Serialize;
 
 use crate::support::{home_str, is_claude, last_component, other_ai};
@@ -58,6 +59,8 @@ pub struct LiveSession {
 
 #[derive(Default)]
 pub struct Runaways {
+    /// What this build's session names start with: another Orbiterm's programs are its own business.
+    own_sessions: String,
     pub left: Vec<Left>,
     /// The runaways of the last look (Clean Up lists them with the programs).
     pub found: Vec<Item>,
@@ -123,6 +126,51 @@ fn is_script_runtime(name: &str) -> bool {
     ["pwsh", "powershell", "cmd", "bash", "sh", "zsh", "fish", "node", "ruby", "perl", "php", "java", "deno", "bun"].contains(&n) || n.starts_with("python")
 }
 
+/// What ran under this app's terminals (pid and start), from Clean Up's rounds: the one sure sign, once its terminal is
+/// gone, that a process was ours.
+static OURS: LazyLock<Mutex<HashMap<i32, u64>>> = LazyLock::new(Mutex::default);
+
+pub fn saw_ours(members: impl Iterator<Item = i32>, snap: &Snapshot) {
+    let mut ours = OURS.lock();
+    ours.retain(|pid, started| snap.infos.get(pid).is_some_and(|i| i.started == *started));
+    ours.extend(members.filter_map(|m| Some((m, snap.infos.get(&m)?.started))));
+}
+
+pub fn was_ours(pid: i32, started: u64) -> bool {
+    OURS.lock().get(&pid) == Some(&started)
+}
+
+/// Orbiterm itself, this one or the installed one: the app and what hosts its sessions.
+pub fn is_orbiterm(pid: i32) -> bool {
+    if pid == std::process::id() as i32 {
+        return true;
+    }
+    let name = proc::name(pid).unwrap_or_default().to_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    ["orbiterm", "atalay-terminal", "atalay's terminal"].contains(&name)
+        || ["atalay-terminal-host", "orbiterm-host"].iter().any(|h| name.starts_with(h))
+        || screen_session(pid, name).is_some_and(|s| s.starts_with("atl"))
+}
+
+/// The session a `screen` daemon runs (`screen -dmS atl-…`).
+fn screen_session(pid: i32, name: &str) -> Option<String> {
+    if !name.eq_ignore_ascii_case("screen") {
+        return None;
+    }
+    let args = proc::arguments(pid)?;
+    let at = args.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('S'))?;
+    args.get(at + 1).cloned()
+}
+
+/// The Orbiterm session a process says it runs in.
+fn session_name(pid: i32) -> Option<String> {
+    // Orbiterm alone sets the first; `screen` runs for others too.
+    proc::environment_variable(pid, "ORBITERM_SESSION").filter(|s| !s.is_empty()).or_else(|| {
+        let sty = proc::environment_variable(pid, "STY").and_then(|s| s.split_once('.').map(|(_, name)| name.to_owned()));
+        sty.or_else(|| screen_session(pid, &proc::name(pid).unwrap_or_default())).filter(|s| s.starts_with("atl"))
+    })
+}
+
 static BASE: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 fn seconds(at: Option<Instant>) -> f64 {
@@ -133,9 +181,35 @@ fn started_ms(i: &Info) -> f64 {
     (i.started / 1000) as f64
 }
 
+/// Whether ending `pid` and what it started would end Orbiterm, or a session of it.
+pub fn holds_orbiterm(pid: i32) -> bool {
+    is_orbiterm(pid) || proc::descendants(pid, 30).into_iter().any(is_orbiterm)
+}
+
 impl Runaways {
-    pub fn new() -> Self {
-        Runaways { json: "[]".into(), ..Default::default() }
+    /// `own_sessions`: what this build's session names start with ("atlr-").
+    pub fn new(own_sessions: String) -> Self {
+        Runaways { own_sessions, json: "[]".into(), ..Default::default() }
+    }
+
+    /// Whether an orphan belongs to another Orbiterm (the installed app may run beside this one): it, what it started or its
+    /// session's leader names a session that isn't ours. When nothing of it can be read (macOS hides Apple's own programs'
+    /// environment, Windows everyone's) and another Orbiterm runs, it may be that one's: left to it.
+    fn anothers(&self, pid: i32, leader: i32, tree: &[i32], snap: &Snapshot, beside: &mut Option<bool>) -> bool {
+        if snap.infos.get(&pid).is_some_and(|i| was_ours(pid, i.started)) {
+            return false;
+        }
+        let mut said = tree.iter().copied().take(40).chain([leader].into_iter().filter(|l| *l > 1)).filter_map(session_name).peekable();
+        if said.peek().is_some() {
+            return said.any(|s| !s.starts_with(&self.own_sessions));
+        }
+        if proc::environment_variable(pid, "PATH").or_else(|| proc::environment_variable(pid, "HOME")).is_some() {
+            return false;
+        }
+        *beside.get_or_insert_with(|| {
+            let me = std::process::id() as i32;
+            snap.infos.keys().any(|p| *p != me && is_orbiterm(*p) && session_name(*p).is_none_or(|s| !s.starts_with(&self.own_sessions)))
+        })
     }
 
     /// Looked at from MemoryWatch's round, every few seconds, with the one process snapshot it took (nothing scans twice).
@@ -164,6 +238,8 @@ impl Runaways {
         let mut roots: HashSet<i32> = HashSet::new();
         let mut items: Vec<Item> = Vec::new();
         let mut behind: Vec<Left> = Vec::new();
+        // Whether another Orbiterm runs, looked up once and only when something would be listed.
+        let mut beside: Option<bool> = None;
         for &pid in snap.pids.iter().filter(|p| **p > 1) {
             // Only yours, hanging off launchd (or with a parent gone), without a terminal.
             let Some(p) = infos.get(&pid) else { continue };
@@ -236,7 +312,9 @@ impl Runaways {
                 continue;
             }
             if let Some(item) = self.runaway(pid, p, &path, tree_cpu, tree_cpu_time, had_prev, wall) {
-                items.push(item);
+                if !self.anothers(pid, sid, &tree, snap, &mut beside) {
+                    items.push(item);
+                }
                 continue;
             }
             // While the AI session that started this process in its folder is still open, it isn't a closed terminal's
@@ -250,6 +328,9 @@ impl Runaways {
                     continue;
                 }
             } else if sid <= 1 || sid == pid || terminal_open {
+                continue;
+            }
+            if self.anothers(pid, sid, &tree, snap, &mut beside) {
                 continue;
             }
             behind.push(Left { pid, started, args: proc::arguments(pid).unwrap_or_else(|| vec![path.clone()]), cwd: proc_cwd.unwrap_or_else(|| home_str().to_owned()) });
@@ -290,12 +371,16 @@ impl Runaways {
 
     /// A car left behind, ended on the orbit, or the dashboard's End button: the process and everything it started,
     /// deepest first, asked to end, then killed after `grace` for what's still there. Only the process the page showed:
-    /// same pid, same start, yours. Blocks up to `grace` + 2 s: call it off the main thread.
+    /// same pid, same start, yours, and never a tree that holds Orbiterm. None: refused, or not that process any more.
+    /// Blocks up to `grace` + 2 s: call it off the main thread.
     pub fn end(pid: i32, started: f64, grace: Duration) -> Option<proc::Ended> {
         if pid <= 1 {
             return None;
         }
         let p = proc::info(pid).filter(|i| i.mine && (started_ms(i) - started).abs() < 1.0)?;
+        if holds_orbiterm(pid) {
+            return None;
+        }
         Some(proc::end_tree(pid, p.started, grace))
     }
 

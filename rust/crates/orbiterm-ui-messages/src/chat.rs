@@ -1,47 +1,105 @@
-//! The messages page and the chat window: tabs, the conversation as a virtual list, and the message box (messages.js CHAT).
+//! The chat window's inside: the tabs, the conversation as a virtual list, the card on hover and the message box
+//! (messages.js, the CHAT half).
 
-use crate::body::{self, Handlers};
-use crate::data::{self, Friend};
-use crate::emoji::{self, Closed, Picked, Picker};
-use crate::parts::{self, count_chip, presence_color};
-use crate::store::{Change, Draft, Entry, Messages, MessagesEvent, Msg, Nudge, Sent};
-use crate::text;
+use crate::body::{self, Part, Press, Read, Shown, Spot};
+use crate::data::{self, Friend, WhoXp};
+use crate::emoji::{self, Closed, Emoji, Picked, Picker};
+use crate::parts::{self, NUDGE, admin_mark, count_chip, dot, jolt, pic, presence_color, rank_color};
+use crate::store::{Change, Draft, Entry, Messages, MessagesEvent, Msg, Nudge, Place, Sent};
+use crate::{hooks, native, rem, sans, text, u};
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{InputEvent, Textarea, TextareaState};
+use gpui_base::input::{Copy, Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Paste, Textarea, TextareaState};
 use orbiterm_base::{t, tp};
-use orbiterm_cloud::messages::{self as api, Quote};
+use orbiterm_cloud::messages::Quote;
+use orbiterm_cloud::{orbs, xp};
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::pages::Page;
-use orbiterm_ui::{self as ui, c, ca, em, icons, mono, one_line};
+use orbiterm_ui::shape::pointer;
+use orbiterm_ui::{self as ui, c, ca, icons, layer, mono, one_line};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// The shake of a nudge: how long it lasts.
-const SHAKE_MS: u128 = 420;
+/// The longest text, and the longest code: with its fence it is 8000.
+const TEXT_MAX: usize = 2000;
+const CODE_MAX: usize = 7990;
+const TAB: f32 = 189.0;
+const MORE: f32 = 42.0;
+/// How long a new line slides in, its mark jolts, and the line a quote led to stays lit.
+const SLIDE: Duration = Duration::from_millis(250);
+const FLASH: Duration = Duration::from_millis(1200);
+const JOLT: Duration = Duration::from_millis(1600);
+
+/// The text selected in one message. `from` is what the first click took: a place, a word or a line.
+struct Selected {
+    key: String,
+    from: (Spot, Spot),
+    to: (Spot, Spot),
+    clicks: usize,
+    dragging: bool,
+}
+
+impl Selected {
+    fn range(&self) -> (Spot, Spot) {
+        (self.from.0.min(self.to.0), self.from.1.max(self.to.1))
+    }
+
+    fn is_empty(&self) -> bool {
+        let (a, b) = self.range();
+        a == b
+    }
+}
+
+/// The card of the person under the mouse, beside what it is about.
+struct Card {
+    who: String,
+    by: Bounds<Pixels>,
+    under: bool,
+}
 
 pub struct ChatPage {
     store: Entity<Messages>,
-    lists: HashMap<String, ListState>,
+    /// Whether it fills a window of its own: then its tabs drag that window and Esc closes a tab.
+    own: bool,
+    list: ListState,
     input: Entity<TextareaState>,
-    /// Whose draft the box holds now.
-    boxed: Option<String>,
-    reply: HashMap<String, Quote>,
-    picker: Option<(Entity<Picker>, Subscription)>,
+    /// The chat on the screen: whose draft the box holds.
+    shown: Option<String>,
+    holder: Option<(String, bool)>,
+    reply: Option<Quote>,
+    picker: Option<(Entity<Picker>, [Subscription; 2])>,
     menu: Option<(Entity<Menu>, Subscription)>,
-    suggest: Vec<(String, String)>,
+    suggest: Vec<&'static Emoji>,
     suggest_at: usize,
     code: bool,
     lang: String,
-    expanded: HashSet<String>,
-    shake: Option<Instant>,
-    /// When this page was last drawn: its clock runs only while it is in front.
-    drawn: Instant,
-    clock: Option<Task<()>>,
+    /// `/nudge` was sent from the box: it empties once the nudge went.
+    nudging: bool,
+    reads: HashMap<String, Rc<Read>>,
+    /// Code boxes shown whole, and the one just copied.
+    open: HashSet<String>,
+    copied: Option<(String, Task<()>)>,
+    /// The line under the mouse, whose tools show.
+    over: Option<String>,
+    on_tools: bool,
+    selected: Option<Selected>,
+    /// The drawn text of the message with the selection.
+    parts: Rc<RefCell<Vec<Part>>>,
+    wait_card: Option<Task<()>>,
+    card: Option<Card>,
+    fresh: Option<(String, Instant)>,
+    flash: Option<(String, Instant)>,
+    /// Tabs that were just nudged.
+    jolts: HashMap<String, Instant>,
+    /// The message a quote leads to, and how many older pages it took so far.
     jump: Option<(String, u8)>,
-    boxed_was_empty: bool,
+    width: Rc<Cell<Pixels>>,
+    clock: Option<Task<()>>,
+    drawn: Instant,
     focus: FocusHandle,
-    _subs: Vec<Subscription>,
+    _subs: [Subscription; 2],
 }
 
 impl Focusable for ChatPage {
@@ -53,8 +111,8 @@ impl Focusable for ChatPage {
 impl Page for ChatPage {
     fn title(&self, cx: &App) -> SharedString {
         let s = self.store.read(cx);
-        match s.front.as_deref().map(|f| s.name_of(f)) {
-            Some(n) if s.tabs.len() == 1 => n.into(),
+        match s.front.as_deref().filter(|_| s.tabs.len() == 1) {
+            Some(f) => s.name_of(f).into(),
             _ => t("cloud.friends.message").into(),
         }
     }
@@ -62,269 +120,356 @@ impl Page for ChatPage {
     fn icon(&self) -> &'static str {
         icons::FEEDBACK
     }
-
-    fn dirty(&self, cx: &App) -> bool {
-        !self.input.read(cx).value().trim().is_empty()
-    }
 }
 
 impl ChatPage {
     pub fn new(store: Entity<Messages>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 5).submit_on_enter(true).placeholder(t("messages.holder.message")));
-        let mut subs = Vec::new();
-        subs.push(cx.subscribe_in(&store, window, |this, _, ev: &MessagesEvent, window, cx| this.heard(ev, window, cx)));
-        subs.push(cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
-            InputEvent::Change => this.typed(window, cx),
-            InputEvent::PressEnter { secondary, shift } => this.entered(*secondary, *shift, window, cx),
-            _ => {}
-        }));
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 5).submit_on_enter(true));
+        let subs = [
+            cx.subscribe_in(&store, window, |this, _, ev: &MessagesEvent, window, cx| this.heard(ev, window, cx)),
+            cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.typed(window, cx);
+                }
+            }),
+        ];
+        let list = ListState::new(0, ListAlignment::Top, px(400.0));
+        let page = cx.weak_entity();
+        list.set_scroll_handler(move |_, _, cx| {
+            let _ = page.update(cx, |p, cx| p.hide_card(cx));
+        });
         let mut page = ChatPage {
             store,
-            lists: HashMap::new(),
+            own: false,
+            list,
             input,
-            boxed: None,
-            reply: HashMap::new(),
+            shown: None,
+            holder: None,
+            reply: None,
             picker: None,
             menu: None,
             suggest: Vec::new(),
             suggest_at: 0,
             code: false,
             lang: String::new(),
-            expanded: HashSet::new(),
-            shake: None,
-            drawn: Instant::now(),
-            clock: None,
+            nudging: false,
+            reads: HashMap::new(),
+            open: HashSet::new(),
+            copied: None,
+            over: None,
+            on_tools: false,
+            selected: None,
+            parts: Rc::default(),
+            wait_card: None,
+            card: None,
+            fresh: None,
+            flash: None,
+            jolts: HashMap::new(),
             jump: None,
-            boxed_was_empty: true,
+            width: Rc::default(),
+            clock: None,
+            drawn: Instant::now(),
             focus: cx.focus_handle(),
             _subs: subs,
         };
-        page.swap_draft(window, cx);
+        page.swap(window, cx);
         page
     }
 
-    fn front(&self, cx: &App) -> Option<String> {
-        self.store.read(cx).front.clone()
+    /// The box a message is written in.
+    pub fn input(&self) -> &Entity<TextareaState> {
+        &self.input
+    }
+
+    /// The same for a window of its own.
+    pub fn in_window(store: Entity<Messages>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut page = Self::new(store, window, cx);
+        page.own = true;
+        page
     }
 
     // ----- what the store says -----
 
     fn heard(&mut self, ev: &MessagesEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
-            MessagesEvent::Conv(id, change) => {
-                self.sync(id, *change, cx);
-                if matches!(change, Change::Head(_)) {
-                    self.continue_jump(cx);
+            MessagesEvent::Friends => self.swap(window, cx),
+            MessagesEvent::Conv(id, change) if self.shown.as_ref() == Some(id) => self.sync(change, window, cx),
+            MessagesEvent::Shake(id) if self.shown.as_ref() != Some(id) => _ = self.jolts.insert(id.clone(), Instant::now()),
+            MessagesEvent::Nudged(id) => {
+                if std::mem::take(&mut self.nudging) && self.shown.as_ref() == Some(id) && is_nudge(&self.input.read(cx).value()) {
+                    self.input.update(cx, |i, cx| i.set_value("", window, cx));
+                    self.keep_draft(cx);
                 }
             }
-            MessagesEvent::Shake(id) => {
-                if self.front(cx).as_deref() == Some(id) {
-                    self.shake = Some(Instant::now());
-                }
-            }
-            MessagesEvent::Friends => self.swap_draft(window, cx),
-            _ => {}
+            _ => return,
         }
         cx.notify();
     }
 
-    /// The list of a conversation, made when it is first wanted.
-    fn list(&mut self, id: &str, cx: &mut Context<Self>) -> ListState {
-        if let Some(l) = self.lists.get(id) {
-            return l.clone();
-        }
-        let count = self.store.read(cx).convs.get(id).map_or(0, |c| c.entries.len()) + 1;
-        let state = ListState::new(count, ListAlignment::Bottom, px(600.0));
-        state.set_follow_mode(FollowMode::Tail);
-        let (store, who) = (self.store.clone(), id.to_owned());
-        state.set_scroll_handler(move |ev, _, cx| {
-            if ev.visible_range.start <= 1 && ev.is_scrolled {
-                store.update(cx, |m, cx| m.load_older(&who, cx));
-            }
-        });
-        self.lists.insert(id.to_owned(), state.clone());
-        state
+    /// How many rows the list has: a row above the lines and one under them.
+    fn rows(&self, cx: &App) -> usize {
+        self.shown.as_ref().and_then(|id| self.store.read(cx).convs.get(id)).map_or(0, |c| c.entries.len()) + 2
     }
 
-    /// Makes the list of a conversation match what the store has, without moving what is on screen.
-    fn sync(&mut self, id: &str, change: Change, cx: &mut Context<Self>) {
-        let Some(state) = self.lists.get(id).cloned() else { return };
-        let have = state.item_count();
-        let want = self.store.read(cx).convs.get(id).map_or(0, |c| c.entries.len()) + 1;
+    fn to_newest(&self) {
+        self.list.scroll_to_end();
+        self.list.set_follow_mode(FollowMode::Tail);
+    }
+
+    fn sync(&mut self, change: &Change, window: &mut Window, cx: &mut Context<Self>) {
         match change {
             Change::Reset => {
-                state.reset(want);
-                state.scroll_to_end();
-                state.set_follow_mode(FollowMode::Tail);
+                self.list.reset(self.rows(cx));
+                self.to_newest();
             }
-            Change::Tail if want > have => state.splice(have..have, want - have),
-            Change::Head(n) => {
-                let top = state.logical_scroll_top();
-                if n > 0 {
-                    state.splice(1..1, n);
-                }
-                state.remeasure_items(0..1);
-                if top.item_ix <= 1 {
-                    state.scroll_to(ListOffset { item_ix: n + 1, offset_in_item: if top.item_ix == 1 { top.offset_in_item } else { px(0.0) } });
+            Change::Lines { at, now, fresh } => {
+                let at = at.start + 1..at.end + 1;
+                // The same number of lines: what is on the screen stays where it is.
+                if at.len() == *now { self.list.remeasure_items(at) } else { self.list.splice(at, *now) }
+                if let Some(key) = fresh {
+                    self.fresh = Some((key.clone(), Instant::now()));
+                    let mine = self.shown.as_ref().and_then(|id| self.store.read(cx).convs.get(id)?.entries.last()).is_some_and(|e| e.key() == *key && e.mine());
+                    if mine {
+                        self.to_newest();
+                    }
                 }
             }
-            _ => {
-                if want != have {
-                    state.reset(want);
-                    state.scroll_to_end();
-                } else {
-                    state.remeasure();
+            Change::Older(n) => {
+                let top = self.list.logical_scroll_top();
+                self.list.splice(1..1, *n);
+                if *n > 0 && top.item_ix == 0 {
+                    self.list.scroll_to(ListOffset { item_ix: n + 1, offset_in_item: px(0.0) });
+                }
+                if let Some((uuid, tries)) = self.jump.take() {
+                    if *n > 0 { self.jump_to(uuid, tries + 1, window, cx) } else { layer::toast(t("messages.jump.far"), cx) }
                 }
             }
         }
     }
 
-    /// Puts the draft of the chat in front into the box, and keeps the one that was there.
-    fn swap_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.front(cx);
-        if now == self.boxed {
+    /// Another chat came to the front: its draft into the box, its newest line in view.
+    fn swap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.store.read(cx).front.clone();
+        if now == self.shown {
             return;
         }
-        if let Some(old) = self.boxed.clone() {
-            self.save_draft(&old, cx);
-        }
-        self.boxed = now.clone();
-        let d = now.as_ref().map(|id| self.store.read(cx).draft(id)).unwrap_or_default();
-        self.code = d.code;
-        self.lang = d.lang;
-        self.picker = None;
+        self.shown = now.clone();
+        self.reads.clear();
+        self.open.clear();
+        (self.reply, self.jump, self.selected, self.over, self.fresh, self.flash) = (None, None, None, None, None, None);
+        self.nudging = false;
+        self.close_picker(false, window, cx);
         self.suggest.clear();
-        self.set_mode(self.code, window, cx);
-        let text = d.text;
-        self.input.update(cx, |i, cx| i.set_value(text, window, cx));
-        self.arm_clock(cx);
-    }
-
-    fn save_draft(&mut self, id: &str, cx: &mut Context<Self>) {
-        let d = Draft { text: self.input.read(cx).value().to_string(), code: self.code, lang: self.lang.clone() };
-        self.store.update(cx, |m, _| m.set_draft(id, d));
-    }
-
-    fn set_mode(&mut self, code: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.code = code;
-        let _ = window;
-        self.input.update(cx, |i, cx| {
-            i.set_submit_on_enter(!code, cx);
-            if code { i.set_auto_grow(3, 10, cx) } else { i.set_auto_grow(1, 5, cx) }
-        });
+        self.hide_card(cx);
+        if let Some(id) = &now {
+            self.jolts.remove(id);
+        }
+        let d = now.map(|id| self.store.read(cx).draft(&id)).unwrap_or_default();
+        self.set_mode(d.code, window, cx);
+        self.lang = d.lang;
+        self.write(d.text, window, cx);
+        self.list.reset(self.rows(cx));
+        self.to_newest();
+        self.focus_box(window, cx);
         cx.notify();
+    }
+
+    fn show_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.update(cx, |m, cx| m.show(id, cx));
+        self.focus_box(window, cx);
+    }
+
+    /// Goes through the tabs, round the end.
+    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let s = self.store.read(cx);
+        let Some(at) = s.tabs.iter().position(|t| Some(t) == s.front.as_ref()).filter(|_| s.tabs.len() > 1) else { return };
+        let next = s.tabs[(at as isize + by).rem_euclid(s.tabs.len() as isize) as usize].clone();
+        self.show_tab(&next, window, cx);
+    }
+
+    fn close_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.store.update(cx, |m, cx| m.close(id, cx));
     }
 
     // ----- the box -----
 
-    fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.typed_at(false, window, cx);
+    fn focus_box(&self, window: &mut Window, cx: &mut App) {
+        let f = self.input.read(cx).focus_handle(cx).clone();
+        window.focus(&f, cx);
     }
 
-    fn typed_at(&mut self, at_end: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (value, cursor) = {
-            let i = self.input.read(cx);
-            let v = i.value().to_string();
-            let c = if at_end { v.len() } else { i.cursor() };
-            (v, c)
-        };
-        let before = &value[..cursor.min(value.len())];
-        self.suggest = match emoji::typed_name(before) {
-            Some(name) => emoji::find(&name, 6).into_iter().map(|e| (e.ch.clone(), e.codes.first().cloned().unwrap_or_else(|| e.name.clone()))).collect(),
-            None => Vec::new(),
-        };
-        self.suggest_at = 0;
-        // Code pasted into an empty box goes as code.
-        if !self.code && value.lines().count() >= 3 && text::looks_like_code(&value) && value.len() > 40 && self.boxed_was_empty {
-            self.lang = text::guess_lang(&value);
-            self.set_mode(true, window, cx);
-        }
-        self.boxed_was_empty = value.is_empty();
-        if let Some(id) = self.boxed.clone() {
-            self.save_draft(&id, cx);
-        }
-        cx.notify();
+    /// Puts text in the box, with the caret after it.
+    fn write(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let end = text.len();
+        self.input.update(cx, |i, cx| {
+            i.set_value(text, window, cx);
+            i.set_selected_range(end..end, cx);
+        });
     }
 
-    fn entered(&mut self, secondary: bool, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.suggest.is_empty() {
-            self.take_suggestion(window, cx);
-            return;
-        }
-        if self.code {
-            if secondary {
-                // The box put a new line in for the key; it is not part of what is sent.
-                let v = self.input.read(cx).value().to_string();
-                let v = v.strip_suffix('\n').unwrap_or(&v).to_owned();
-                self.input.update(cx, |i, cx| i.set_value(v, window, cx));
-                self.send(window, cx);
-            }
-        } else if !shift {
-            self.send(window, cx);
+    fn keep_draft(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = &self.shown {
+            let d = Draft { text: self.input.read(cx).value().to_string(), code: self.code, lang: self.lang.clone() };
+            self.store.update(cx, |m, _| m.set_draft(id, d));
         }
     }
 
-    fn take_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((ch, _)) = self.suggest.get(self.suggest_at).cloned() else { return };
-        let (value, cursor) = {
-            let i = self.input.read(cx);
-            (i.value().to_string(), i.cursor())
-        };
-        let before = &value[..cursor.min(value.len())];
-        if let Some(at) = before.rfind(':') {
-            let new = format!("{}{} {}", &value[..at], ch, &value[cursor.min(value.len())..]);
-            self.input.update(cx, |i, cx| i.set_value(new, window, cx));
-        }
-        Messages::used_emoji(&ch);
+    fn set_mode(&mut self, code: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.code = code;
+        self.lang.clear();
         self.suggest.clear();
+        self.input.update(cx, |i, cx| {
+            i.set_submit_on_enter(!code, cx);
+            i.set_soft_wrap(!code, window, cx);
+            i.set_auto_grow(1, if code { 10 } else { 5 }, cx);
+        });
         cx.notify();
+    }
+
+    /// Code mode on or off, as its button and "Send as text" do. Text that is there already tells its language.
+    fn switch_mode(&mut self, code: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_mode(code, window, cx);
+        let text = self.input.read(cx).value();
+        if code && !text.trim().is_empty() {
+            self.lang = text::guess_lang(&text);
+        }
+        self.keep_draft(cx);
+        self.focus_box(window, cx);
+    }
+
+    fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let v = self.input.read(cx).value();
+        let max = if self.code { CODE_MAX } else { TEXT_MAX };
+        if v.encode_utf16().count() > max {
+            self.write(cut(&v, max), window, cx);
+        }
+        self.look_up(cx);
+        self.keep_draft(cx);
+        cx.notify();
+    }
+
+    /// The emoji whose name is being typed before the caret.
+    fn look_up(&mut self, cx: &mut Context<Self>) {
+        let i = self.input.read(cx);
+        let v = i.value();
+        let name = v.get(..i.cursor()).filter(|_| !self.code).and_then(emoji::typed_name);
+        let found = name.map(emoji::suggest).unwrap_or_default();
+        if self.suggest.iter().map(|e| &e.ch).ne(found.iter().map(|e| &e.ch)) {
+            self.suggest = found;
+            self.suggest_at = 0;
+            cx.notify();
+        }
+    }
+
+    fn take_suggestion(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.suggest.get(n).copied() else { return };
+        let i = self.input.read(cx);
+        let to = i.cursor();
+        let Some(from) = i.value().get(..to).and_then(|b| b.rfind(':')) else { return };
+        Messages::used_emoji(&e.ch);
+        self.insert(format!("{} ", e.ch), Some(from..to), window, cx);
+    }
+
+    /// Writes into the box where its caret is, or over a stretch of its text.
+    fn insert(&mut self, text: String, over: Option<std::ops::Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| {
+            if let Some(r) = over {
+                i.set_selected_range(r, cx);
+            }
+            i.replace(text, window, cx);
+        });
+        self.typed(window, cx);
+        self.suggest.clear();
+    }
+
+    fn can_write(&self, cx: &App) -> bool {
+        self.shown.as_ref().is_some_and(|id| self.store.read(cx).friend(id).is_some())
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.boxed.clone() else { return };
-        let raw = self.input.read(cx).value().to_string();
-        let text = raw.trim_end().to_owned();
+        let Some(id) = self.shown.clone().filter(|_| self.can_write(cx)) else { return };
+        let text = self.input.read(cx).value().to_string();
         if text.trim().is_empty() {
             return;
         }
-        if !self.code && text.trim() == "/nudge" {
-            self.input.update(cx, |i, cx| i.set_value("", window, cx));
-            self.store.update(cx, |m, cx| m.nudge(&id, cx));
-            return;
+        if !self.code && is_nudge(&text) {
+            self.nudging = true;
+            return self.store.update(cx, |m, cx| m.nudge(&id, cx));
         }
         let body = if self.code {
-            let lang = if self.lang.is_empty() { text::guess_lang(&text) } else { self.lang.clone() };
-            format!("```{lang}\n{}\n```", text.trim_matches('\n'))
+            let code = text.trim_end().trim_start_matches('\n');
+            let lang = if self.lang.is_empty() { text::guess_lang(code) } else { self.lang.clone() };
+            format!("```{lang}\n{code}\n```")
         } else {
-            text
+            text.trim().to_owned()
         };
-        if !api::length_ok(&body) {
-            ui::layer::toast_error(t("messages.note.too_long"), cx);
-            return;
-        }
-        let quote = self.reply.remove(&id).map(|q| (q, true));
-        self.store.update(cx, |m, cx| m.send(&id, body, quote, cx));
-        self.input.update(cx, |i, cx| i.set_value("", window, cx));
-        self.code = false;
-        self.lang.clear();
+        self.write(String::new(), window, cx);
         self.set_mode(false, window, cx);
-        self.suggest.clear();
-        self.store.update(cx, |m, _| m.set_draft(&id, Draft::default()));
+        self.keep_draft(cx);
+        let quote = self.reply.take();
+        self.store.update(cx, |m, cx| m.send(&id, body, quote, cx));
         cx.notify();
     }
 
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Code pasted into an empty box goes as code; "Send as text" undoes it.
+        let i = self.input.read(cx);
+        if self.code || !i.value().trim().is_empty() || !i.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()).filter(|t| text::looks_like_code(t)) else { return };
+        cx.stop_propagation();
+        self.set_mode(true, window, cx);
+        self.write(cut(&text.trim_end().replace("\r\n", "\n"), CODE_MAX), window, cx);
+        self.switch_mode(true, window, cx);
+    }
+
+    fn start_reply(&mut self, m: &Msg, window: &mut Window, cx: &mut Context<Self>) {
+        self.reply = Some(Quote { uuid: Some(m.uuid.clone()), who: if m.mine { "me" } else { "them" }.into(), text: text::quote_line(&m.body) });
+        self.focus_box(window, cx);
+        cx.notify();
+    }
+
+    fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.suggest.clear();
+        let picker = cx.new(|cx| Picker::new(window, cx));
+        let subs = [
+            // It stays open, for more than one.
+            cx.subscribe_in(&picker, window, |this, _, ev: &Picked, window, cx| {
+                this.insert(ev.0.clone(), None, window, cx);
+                this.focus_box(window, cx);
+            }),
+            cx.subscribe_in(&picker, window, |this, _, _: &Closed, window, cx| _ = this.close_picker(true, window, cx)),
+        ];
+        let f = picker.read(cx).focus_handle(cx);
+        window.focus(&f, cx);
+        self.picker = Some((picker, subs));
+        cx.notify();
+    }
+
+    fn close_picker(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let was = self.picker.take().is_some();
+        if was && back {
+            self.focus_box(window, cx);
+        }
+        cx.notify();
+        was
+    }
+
+    /// The nearest thing first: the card, the emoji, a suggestion, code mode, the reply; then the tab.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.menu.is_some() {
-            self.menu = None;
-        } else if self.picker.is_some() {
-            self.picker = None;
-            window.focus(&self.input.read(cx).focus_handle(cx).clone(), cx);
+        if layer::has_sheet(window, cx) {
+            return false;
+        }
+        self.hide_card(cx);
+        if self.menu.take().is_some() || self.close_picker(true, window, cx) {
         } else if !self.suggest.is_empty() {
             self.suggest.clear();
         } else if self.code {
-            self.set_mode(false, window, cx);
-        } else if let Some(id) = self.boxed.clone().filter(|i| self.reply.contains_key(i)) {
-            self.reply.remove(&id);
+            self.switch_mode(false, window, cx);
+        } else if self.reply.take().is_some() {
+        } else if let Some(id) = self.shown.clone().filter(|_| self.own) {
+            self.close_tab(&id, cx);
         } else {
             return false;
         }
@@ -332,151 +477,208 @@ impl ChatPage {
         true
     }
 
-    fn toggle_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker.take().is_some() {
-            window.focus(&self.input.read(cx).focus_handle(cx).clone(), cx);
-            cx.notify();
+    fn enter(&mut self, key: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.input.read(cx).focus_handle(cx).is_focused(window) {
             return;
         }
-        let picker = cx.new(|cx| Picker::new(window, cx));
-        let sub = cx.subscribe_in(&picker, window, |this, _, ev: &Picked, window, cx| {
-            let e = ev.0.clone();
-            this.input.update(cx, |i, cx| i.insert(e, window, cx));
-            this.picker = None;
-            window.focus(&this.input.read(cx).focus_handle(cx).clone(), cx);
-            cx.notify();
-        });
-        let sub2 = cx.subscribe_in(&picker, window, |this, _, _: &Closed, window, cx| {
-            this.picker = None;
-            window.focus(&this.input.read(cx).focus_handle(cx).clone(), cx);
-            cx.notify();
-        });
-        picker.update(cx, |p, cx| p.focus_search(window, cx));
-        let _ = sub2;
-        self.picker = Some((picker, sub));
-        cx.notify();
-    }
-
-    // ----- for whoever drives the page -----
-
-    /// Puts text in the box, in code mode or not.
-    pub fn set_text(&mut self, text: &str, code: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_mode(code, window, cx);
-        let text = text.to_owned();
-        self.input.update(cx, |i, cx| i.set_value(text, window, cx));
-        self.typed_at(true, window, cx);
-    }
-
-    /// Opens the emoji picker.
-    pub fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker.is_none() {
-            self.toggle_picker(window, cx);
-        }
-    }
-
-    /// Replies to a line of the chat in front.
-    pub fn reply_to(&mut self, uuid: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.front(cx) else { return };
-        let found = self.store.read(cx).convs.get(&id).and_then(|c| c.entries.iter().find_map(|e| if let Entry::Msg(m) = e { (m.uuid == uuid).then(|| quote_of(m, &id)) } else { None }));
-        if let Some(q) = found {
-            self.start_reply(&id, q, window, cx);
-        }
-    }
-
-    /// Scrolls the conversation in front by lines of the page (a picture of the middle of a long one).
-    pub fn scroll_by(&mut self, items: isize, cx: &mut Context<Self>) {
-        let Some(id) = self.front(cx) else { return };
-        if let Some(l) = self.lists.get(&id) {
-            let top = l.logical_scroll_top();
-            l.scroll_to(ListOffset { item_ix: (top.item_ix as isize + items).max(0) as usize, offset_in_item: px(0.0) });
-        }
-        cx.notify();
-    }
-
-    // ----- the clock of the nudge -----
-
-    /// While the nudge waits, the button counts down once a second: only as long as this page is drawn.
-    fn arm_clock(&mut self, cx: &mut Context<Self>) {
-        let waiting = self.front(cx).and_then(|id| {
-            let s = self.store.read(cx);
-            s.friend(&id).map(|f| matches!(s.nudge_state(f), Nudge::Wait(_) | Nudge::Streak(_)))
-        });
-        if waiting != Some(true) {
-            self.clock = None;
+        if !self.suggest.is_empty() && !key.shift && !key.secondary {
+            self.take_suggestion(self.suggest_at, window, cx);
+        } else if if self.code { key.secondary } else { !key.shift } {
+            self.send(window, cx);
+        } else {
             return;
         }
-        if self.clock.is_some() {
+        cx.stop_propagation();
+    }
+
+    fn arrow(&mut self, down: bool, cx: &mut Context<Self>) {
+        let n = self.suggest.len();
+        if n > 0 {
+            self.suggest_at = (self.suggest_at + if down { 1 } else { n - 1 }) % n;
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn tab_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.input.read(cx).focus_handle(cx).is_focused(window) {
             return;
         }
-        self.clock = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let go = this
-                    .update(cx, |p, cx| {
-                        let alive = p.drawn.elapsed() < Duration::from_secs(3);
-                        cx.notify();
-                        if !alive {
-                            p.clock = None;
-                        }
-                        alive
-                    })
-                    .unwrap_or(false);
-                if !go {
-                    break;
+        if !self.suggest.is_empty() {
+            self.take_suggestion(self.suggest_at, window, cx);
+        } else if self.code {
+            self.insert("  ".into(), None, window, cx);
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+    }
+
+    fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = &ev.keystroke.modifiers;
+        let by = match ev.keystroke.key.as_str() {
+            "tab" if m.control => if m.shift { -1 } else { 1 },
+            "pagedown" if m.control => 1,
+            "pageup" if m.control => -1,
+            "]" | "}" if m.platform && m.shift => 1,
+            "[" | "{" if m.platform && m.shift => -1,
+            "w" if m.secondary(cx) && !m.shift && self.own => {
+                if let Some(id) = self.shown.clone() {
+                    self.close_tab(&id, cx);
                 }
+                return cx.stop_propagation();
             }
+            "escape" => {
+                if self.escape(window, cx) {
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            k @ ("c" | "a") if m.secondary(cx) && !m.shift && self.focus.is_focused(window) => {
+                if k == "c" { self.copy(cx) } else { self.select_all(cx) }
+                return cx.stop_propagation();
+            }
+            _ => {
+                // Typing anywhere writes in the box.
+                if let Some(ch) = ev.keystroke.key_char.as_ref().filter(|ch| !m.control && !m.platform && !m.alt && !ch.chars().any(char::is_control))
+                    && self.focus.is_focused(window)
+                    && self.can_write(cx)
+                {
+                    self.focus_box(window, cx);
+                    self.insert(ch.clone(), None, window, cx);
+                    self.look_up(cx);
+                    cx.stop_propagation();
+                }
+                return;
+            }
+        };
+        self.step(by, window, cx);
+        cx.stop_propagation();
+    }
+
+    // ----- selecting -----
+
+    fn pressed(&mut self, key: &str, parts: &[Part], ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = body::spot(parts, ev.position) else { return };
+        let took = taken(parts, at, ev.click_count);
+        match &mut self.selected {
+            Some(s) if ev.modifiers.shift && s.key == key => (s.to, s.dragging) = (took, true),
+            s => *s = Some(Selected { key: key.to_owned(), from: took, to: took, clicks: ev.click_count, dragging: true }),
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn dragged(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(s) = self.selected.as_mut().filter(|s| s.dragging) else { return };
+        if ev.pressed_button != Some(MouseButton::Left) {
+            s.dragging = false;
+            return;
+        }
+        let parts = self.parts.borrow();
+        let Some(at) = body::spot(&parts, ev.position) else { return };
+        let to = taken(&parts, at, s.clicks);
+        if s.to != to {
+            s.to = to;
+            cx.notify();
+        }
+    }
+
+    fn copy(&self, cx: &mut App) {
+        if let Some(s) = self.selected.as_ref().filter(|s| !s.is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(body::selected_text(&self.parts.borrow(), s.range())));
+        }
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let parts = self.parts.borrow();
+        if let (Some(s), Some(last)) = (self.selected.as_mut(), parts.last()) {
+            s.from = Default::default();
+            s.to = (Spot::default(), Spot { part: parts.len() - 1, at: last.text.len() });
+            cx.notify();
+        }
+    }
+
+    // ----- a quote's message -----
+
+    fn jump_to(&mut self, uuid: String, tries: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.shown.clone() else { return };
+        let conv = self.store.read(cx).convs.get(&id);
+        let at = conv.and_then(|c| c.entries.iter().position(|e| e.msg().is_some_and(|m| m.uuid == uuid)));
+        if let Some(at) = at {
+            let ix = at + 1;
+            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.0) });
+            // Into the middle, once the rows around it are laid out.
+            let list = self.list.clone();
+            cx.on_next_frame(window, move |_, _, cx| {
+                let row = list.bounds_for_item(ix).map_or(px(0.0), |b| b.size.height);
+                list.scroll_by(-(list.viewport_bounds().size.height - row).max(px(0.0)) / 2.0);
+                cx.notify();
+            });
+            self.flash = Some((uuid, Instant::now()));
+            cx.notify();
+        } else if tries < 6 && conv.is_some_and(|c| c.more) {
+            self.jump = Some((uuid, tries));
+            self.store.update(cx, |m, cx| m.load_older(&id, cx));
+        } else {
+            layer::toast(t("messages.jump.far"), cx);
+        }
+    }
+
+    // ----- the card on hover -----
+
+    fn hovered(&mut self, who: &str, by: Bounds<Pixels>, under: bool, inside: bool, cx: &mut Context<Self>) {
+        if !inside {
+            return self.hide_card(cx);
+        }
+        let who = who.to_owned();
+        self.wait_card = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let _ = this.update(cx, |p, cx| {
+                if p.menu.is_none() && !p.store.read(cx).who(&who, cx).gone {
+                    p.card = Some(Card { who, by, under });
+                    cx.notify();
+                }
+            });
         }));
     }
 
-    // ----- jumping to a message -----
-
-    fn jump_to(&mut self, id: &str, uuid: &str, cx: &mut Context<Self>) {
-        let at = self.store.read(cx).convs.get(id).and_then(|c| c.entries.iter().position(|e| matches!(e, Entry::Msg(m) if m.uuid == uuid)));
-        match at {
-            Some(i) => {
-                if let Some(l) = self.lists.get(id) {
-                    l.scroll_to(ListOffset { item_ix: i + 1, offset_in_item: px(0.0) });
-                }
-                self.jump = None;
-            }
-            None => {
-                let more = self.store.read(cx).convs.get(id).is_some_and(|c| c.more);
-                if more {
-                    self.jump = Some((uuid.to_owned(), 0));
-                    self.store.update(cx, |m, cx| m.load_older(id, cx));
-                } else {
-                    ui::layer::toast(t("messages.jump.far"), cx);
-                }
-            }
+    fn hide_card(&mut self, cx: &mut Context<Self>) {
+        self.wait_card = None;
+        if self.card.take().is_some() {
+            cx.notify();
         }
     }
 
-    fn continue_jump(&mut self, cx: &mut Context<Self>) {
-        let Some((uuid, tries)) = self.jump.clone() else { return };
-        let Some(id) = self.front(cx) else { return };
-        if tries >= 6 {
-            self.jump = None;
-            ui::layer::toast(t("messages.jump.far"), cx);
-            return;
-        }
-        let found = self.store.read(cx).convs.get(&id).is_some_and(|c| c.entries.iter().any(|e| matches!(e, Entry::Msg(m) if m.uuid == uuid)));
-        if found {
-            self.jump_to(&id, &uuid, cx);
-        } else {
-            self.jump = Some((uuid, tries + 1));
-            if self.store.read(cx).convs.get(&id).is_some_and(|c| c.more) {
-                self.store.update(cx, |m, cx| m.load_older(&id, cx));
-            } else {
-                self.jump = None;
-                ui::layer::toast(t("messages.jump.far"), cx);
-            }
+    /// Ties an element to somebody: their card on hover, their page on a click, their menu on a right click.
+    fn about(&self, el: Stateful<Div>, who: &str, under: bool, click: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let by = Rc::new(Cell::new(Bounds::default()));
+        let (seen, id, menu_id, page_id) = (by.clone(), who.to_owned(), who.to_owned(), who.to_owned());
+        el.child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| {}).absolute().inset_0())
+            .on_hover(cx.listener(move |this, inside: &bool, _, cx| this.hovered(&id, by.get(), under, *inside, cx)))
+            .when(click, |d| {
+                d.cursor(pointer()).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.profile(&page_id, cx);
+                }))
+            })
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                let menu = parts::person_menu(&this.store, &menu_id, Place::Chat, ev.position, window, cx);
+                this.show_menu(menu, cx);
+            }))
+    }
+
+    fn profile(&mut self, who: &str, cx: &mut Context<Self>) {
+        self.hide_card(cx);
+        if !self.store.read(cx).who(who, cx).gone {
+            let who = who.to_owned();
+            self.store.update(cx, |_, cx| cx.emit(MessagesEvent::Profile(who)));
         }
     }
 
-    // ----- menus -----
-
-    fn show_menu(&mut self, items: Vec<Item>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = Menu::open(items, at, window, cx);
+    fn show_menu(&mut self, menu: Entity<Menu>, cx: &mut Context<Self>) {
+        self.hide_card(cx);
         let sub = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
             this.menu = None;
             cx.notify();
@@ -485,773 +687,1188 @@ impl ChatPage {
         cx.notify();
     }
 
-    fn message_menu(&mut self, id: &str, m: &Msg, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn message_menu(&mut self, m: &Msg, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let mut items = Vec::new();
-        let (this, who) = (cx.entity(), id.to_owned());
-        let quote = quote_of(m, &who);
-        items.push(Item::new(t("messages.menu.reply"), {
-            let this = this.clone();
-            let who = who.clone();
-            move |window, cx| this.update(cx, |p, cx| p.start_reply(&who, quote.clone(), window, cx))
-        }));
-        let plain = text::strip_code(&m.body);
-        if !plain.is_empty() && !m.sealed {
+        if m.can_reply() {
+            let (this, m) = (cx.entity(), m.clone());
+            items.push(Item::new(t("messages.menu.reply"), move |window, cx| this.update(cx, |p, cx| p.start_reply(&m, window, cx))));
+        }
+        if !m.sealed && !m.body.is_empty() {
             let body = m.body.clone();
-            items.push(Item::new(t("messages.menu.copyText"), move |_, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(body.clone()));
-                ui::layer::toast(t("common.copied"), cx);
-            }));
+            items.push(Item::new(t("messages.menu.copyText"), move |_, cx| copy_text(&body, cx)));
+            if let Some(code) = body::code_of(&m.body) {
+                items.push(Item::new(t("messages.menu.copyCode"), move |_, cx| copy_code(&code, cx)));
+            }
         }
-        let codes = body::code_of(&m.body);
-        if !codes.is_empty() {
-            let all = codes.join("\n\n");
-            items.push(Item::new(t("messages.menu.copyCode"), move |_, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(all.clone()));
-                ui::layer::toast(t("messages.codeCopied"), cx);
-            }));
+        if !items.is_empty() {
+            let menu = Menu::open(items, at, window, cx);
+            self.show_menu(menu, cx);
         }
-        self.show_menu(items, at, window, cx);
     }
 
-    fn start_reply(&mut self, id: &str, q: Quote, window: &mut Window, cx: &mut Context<Self>) {
-        self.reply.insert(id.to_owned(), q);
-        window.focus(&self.input.read(cx).focus_handle(cx).clone(), cx);
-        cx.notify();
+    // ----- the clock of the nudge -----
+
+    /// While the nudge waits its button counts down once a second, only as long as this is drawn.
+    fn arm_clock(&mut self, waiting: bool, cx: &mut Context<Self>) {
+        self.drawn = Instant::now();
+        if !waiting {
+            self.clock = None;
+        } else if self.clock.is_none() {
+            self.clock = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let on = this.update(cx, |p, cx| {
+                        let on = p.drawn.elapsed() < Duration::from_secs(3);
+                        if !on {
+                            p.clock = None;
+                        }
+                        cx.notify();
+                        on
+                    });
+                    if !matches!(on, Ok(true)) {
+                        break;
+                    }
+                }
+            }));
+        }
     }
 
-    // ----- drawing -----
+    // ----- drawing: the top -----
 
-    fn tab(&self, f: Option<&Friend>, id: &str, front: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (name, presence, level, unread, avatar, nudged) = match f {
-            Some(f) => (f.short(), f.presence.clone(), f.level, f.unread_all(), f.avatar.clone(), f.nudge.unread > 0),
-            None => (self.store.read(cx).name_of(id), "offline".into(), 0, 0, None, false),
+    fn tab(&self, id: &str, front: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (who, unread, nudged) = {
+            let s = self.store.read(cx);
+            (s.who(id, cx), !front && s.friend(id).is_some_and(|f| f.unread_all() > 0), !front && s.nudged.contains(id))
         };
-        let (show, close, menu_id) = (id.to_owned(), id.to_owned(), id.to_owned());
-        let sub = if f.is_none() {
-            Some(t("messages.tab.gone"))
-        } else if nudged && !front {
-            Some(t("messages.tab.nudged"))
-        } else {
-            None
+        let state = data::presence_label(&who.presence, who.afk);
+        let sub = match &who.xp {
+            _ if who.gone => t("messages.tab.gone"),
+            _ if nudged => t("messages.tab.nudged"),
+            Some(x) if !who.admin => format!("{state}{}", tp("messages.tab.lv", &[("level", &x.level.to_string())])),
+            _ => state,
         };
-        div()
-            .id(SharedString::from(format!("tab-{id}")))
+        let shake = self.jolts.get(id).and_then(|at| jolt(at.elapsed())).unwrap_or_default();
+        let group = SharedString::from(format!("tab-{id}"));
+        let (show, close, middle) = (id.to_owned(), id.to_owned(), id.to_owned());
+        let picture = div().id("pic").relative().flex_none().size(u(28.0)).mr(u(9.0)).child(pic(&who, 28.0, cx));
+        let name = div().id("name").min_w_0().child(one_line(who.short.clone())).text_size(u(12.0)).line_height(u(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(presence_color(&who.presence).opacity(if front { 1.0 } else { 0.85 }));
+        let page = |d: Stateful<Div>, cx: &mut Context<Self>| {
+            let id = id.to_owned();
+            d.when(front && !who.gone, |d| {
+                d.cursor(pointer()).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.profile(&id, cx);
+                }))
+            })
+        };
+        let (picture, name) = (page(picture, cx), page(name, cx).when(front, |d| d.hover(|s| s.underline())));
+        let base = div()
+            .id(group.clone())
+            .group(group.clone())
             .relative()
+            .left(u(shake.0 * 0.4))
+            .top(u(shake.1 * 0.4))
             .flex()
             .flex_none()
             .items_center()
-            .gap(em(0.6))
-            .w(em(15.5))
-            .h(em(2.9))
-            .px(em(0.7))
-            .rounded_t(em(0.5))
-            .cursor_pointer()
-            .when(front, |d| d.bg(ca("accent", 0.14)).border_t_2().border_color(c("accent")))
-            .when(!front, |d| d.hover(|s| s.bg(white().opacity(0.04))).when(unread > 0, |d| d.bg(ca("accent", 0.08))))
-            .aria_label(format!("{name}{}", if unread > 0 { format!(" ({unread})") } else { String::new() }))
-            .child(tab_pic(avatar.as_deref(), &name, &presence, cx))
+            .w(u(TAB))
+            .h(u(36.0))
+            .pl(u(10.0))
+            .pr(u(6.0))
+            .rounded_t(u(3.0))
+            .overflow_hidden()
+            .map(|d| if front { d.bg(ca("glass-top", 0.95)) } else { d.hover(|s| s.bg(ca("glass-top", 0.45))) })
+            .aria_label(format!("{}, {sub}", who.short))
+            // News in a tab at the back: the accent glows from its corner.
+            .when(unread, |d| {
+                d.child(div().absolute().right_0().bottom_0().w(u(110.0)).h_full().bg(linear_gradient(115.0, linear_color_stop(ca("accent", 0.0), 0.35), linear_color_stop(ca("accent", 0.42), 1.0))))
+                    .child(div().absolute().right(u(4.0)).bottom(u(4.0)).size(u(4.0)).rounded_full().bg(c("accent")))
+            })
+            .child(picture)
+            .child(
+                div().flex().flex_col().flex_1().min_w_0().child(name).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .text_size(u(10.0))
+                        .line_height(u(13.0))
+                        .text_color(if unread || nudged { c("accent-soft") } else { c("dim") })
+                        .when(who.admin, |d| d.child(admin_mark().ml_0().mr(u(5.0))))
+                        .child(one_line(sub)),
+                ),
+            )
             .child(
                 div()
+                    .id("x")
                     .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(one_line(format!("{name}{}", if level > 0 { tp("messages.tab.lv", &[("level", &level.to_string())]) } else { String::new() })).text_color(if front { c("hi") } else { c("txt2") }).font_weight(if unread > 0 { FontWeight::BOLD } else { FontWeight::NORMAL }))
-                    .when_some(sub, |d, s| d.child(one_line(s).text_size(em(0.82)).text_color(c("accent-soft")))),
-            )
-            .when(unread > 0 && !front, |d| d.child(count_chip(unread, true)))
-            .child(
-                ui::icon_button(SharedString::from(format!("tab-x-{id}")), icons::CLOSE, t("messages.tab.close"))
-                    .size(em(1.6))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(u(24.0))
+                    .ml(u(2.0))
+                    .rounded(u(3.0))
+                    .text_color(c("dim"))
+                    .cursor(pointer())
+                    .hover(|s| s.bg(ca("accent", 0.18)).text_color(c("hi")))
+                    .when(!front, |d| d.invisible().group_hover(group, |s| s.visible()))
+                    .aria_label(t("messages.tab.close"))
+                    .tooltip(ui::tip(t("messages.tab.closeTitle")))
+                    .child(ui::icon(icons::CLOSE, 0.72, c("dim")))
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.close_tab(&close, window, cx);
+                        this.close_tab(&close, cx);
                     })),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.store.update(cx, |m, cx| m.show(&show, cx));
-                this.swap_draft(window, cx);
-                window.focus(&this.input.read(cx).focus_handle(cx).clone(), cx);
-            }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                let items = parts::open_friend_menu(&this.store, &menu_id, true, ev.position, window, cx);
-                let sub = cx.subscribe(&items, |this, _, _: &DismissEvent, cx| {
-                    this.menu = None;
-                    cx.notify();
-                });
-                this.menu = Some((items, sub));
-                cx.notify();
-            }))
-            .on_mouse_down(MouseButton::Middle, cx.listener({
-                let id = id.to_owned();
-                move |this, _, window, cx| this.close_tab(&id, window, cx)
-            }))
-    }
-
-    fn close_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_draft(id, cx);
-        self.store.update(cx, |m, cx| m.close(id, cx));
-        self.swap_draft(window, cx);
-        self.lists.remove(id);
+            .on_click(cx.listener(move |this, _, window, cx| this.show_tab(&show, window, cx)))
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.close_tab(&middle, cx)));
+        self.about(base, id, true, false, cx)
     }
 
     fn bar(&self, cx: &mut Context<Self>) -> Div {
-        let (tabs, front, others) = {
+        let (tabs, front) = {
             let s = self.store.read(cx);
-            let others: Vec<Friend> = s.list.iter().filter(|f| f.unread_all() > 0 && s.front.as_deref() != Some(&f.id)).cloned().collect();
-            (s.tabs.clone(), s.front.clone(), others)
+            (s.tabs.clone(), s.front.clone())
         };
-        let friends: Vec<Option<Friend>> = tabs.iter().map(|id| self.store.read(cx).friend(id).cloned()).collect();
-        let strip = (!others.is_empty()).then(|| {
+        // As many as fit, the open one always among them; the rest behind ▾.
+        let room = self.width.get() / rem(cx) * ui::TEXT - 6.0 - 38.0 - 28.0;
+        let mut shown = tabs.clone();
+        if tabs.len() as f32 * TAB > room {
+            shown.truncate((((room - MORE) / TAB) as usize).max(1));
+            if let Some(f) = front.as_ref().filter(|f| !shown.contains(f)) {
+                shown.pop();
+                shown.push(f.clone());
+            }
+        }
+        let hidden: Vec<String> = tabs.into_iter().filter(|t| !shown.contains(t)).collect();
+        let news = hidden.iter().any(|id| self.store.read(cx).friend(id).is_some_and(|f| f.unread_all() > 0));
+        let more = (!hidden.is_empty()).then(|| {
             div()
+                .id("more")
                 .flex()
+                .flex_none()
                 .items_center()
-                .gap(em(0.6))
-                .px(em(0.8))
-                .h(em(2.3))
-                .bg(ca("accent", 0.06))
-                .border_b_1()
-                .border_color(ui::hair())
-                .child(div().text_size(em(0.88)).text_color(c("txt3")).child(t("messages.switch.label")))
-                .children(others.iter().take(6).map(|f| {
-                    let id = f.id.clone();
-                    div()
-                        .id(SharedString::from(format!("sw-{}", f.id)))
-                        .flex()
-                        .items_center()
-                        .gap(em(0.4))
-                        .px(em(0.6))
-                        .h(em(1.7))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(ca("accent", 0.45))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca("accent", 0.15)))
-                        .aria_label(f.short())
-                        .child(f.short())
-                        .child(count_chip(f.unread_all(), true))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.store.update(cx, |m, cx| m.open(&id, cx));
-                            this.swap_draft(window, cx);
-                        }))
+                .justify_center()
+                .w(u(MORE))
+                .h(u(36.0))
+                .rounded_t(u(3.0))
+                .cursor(pointer())
+                .hover(|s| s.bg(ca("glass-top", 0.45)))
+                .aria_label(t("messages.chat.moreTitle"))
+                .tooltip(ui::tip(t("messages.chat.moreTitle")))
+                .child(ui::icon(icons::CHEVRON_DOWN, 0.8, c(if news { "accent" } else { "dim" })))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    let items = hidden
+                        .iter()
+                        .map(|id| {
+                            let (page, id) = (cx.entity(), id.clone());
+                            let s = this.store.read(cx);
+                            let n = s.friend(&id).map_or(0, Friend::unread_all);
+                            let name = s.name_of(&id);
+                            Item::new(if n > 0 { format!("{name}  ·  {n}") } else { name }, move |window, cx| page.update(cx, |p, cx| p.show_tab(&id, window, cx)))
+                        })
+                        .collect();
+                    let menu = Menu::open(items, ev.position(), window, cx);
+                    this.show_menu(menu, cx);
                 }))
         });
-        let more = tabs.len() > 4;
-        div()
+        let tabs: Vec<AnyElement> = shown
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                // A thin line between two that aren't open.
+                let edge = i > 0 && front.as_ref() != Some(id) && front.as_ref() != shown.get(i - 1);
+                div().relative().flex_none().child(self.tab(id, front.as_ref() == Some(id), cx)).when(edge, |d| d.child(div().absolute().left_0().top(u(8.0)).bottom(u(8.0)).w(px(1.0)).bg(ca("dim2", 0.9)))).into_any_element()
+            })
+            .collect();
+        let width = self.width.clone();
+        let page = cx.weak_entity();
+        let bar = div()
+            .relative()
             .flex()
-            .flex_col()
             .flex_none()
+            .items_end()
+            .h(u(40.0))
+            .pt(u(4.0))
+            .pl(u(6.0))
+            .bg(ca("deep", 0.55))
+            .child(
+                canvas(
+                    move |b, _, cx| {
+                        if width.replace(b.size.width) != b.size.width {
+                            cx.defer(move |cx| _ = page.update(cx, |_, cx| cx.notify()));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(div().flex().flex_none().items_end().children(tabs))
+            .children(more)
+            // The window's top: it is dragged by it.
+            .child(div().id("top").flex_1().h_full().when(self.own, |d| d.window_control_area(WindowControlArea::Drag).on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())))
             .child(
                 div()
+                    .id("close-all")
                     .flex()
-                    .items_end()
-                    .h(em(3.2))
-                    .px(em(0.4))
-                    .pt(em(0.3))
-                    .gap(em(0.2))
-                    .border_b_1()
-                    .border_color(ui::hair())
-                    .child(div().flex().flex_1().min_w_0().overflow_hidden().gap(em(0.2)).children(tabs.iter().zip(friends.iter()).map(|(id, f)| self.tab(f.as_ref(), id, front.as_deref() == Some(id), cx))))
-                    .when(more, |d| {
-                        let tabs = tabs.clone();
-                        d.child(ui::icon_button("tabs-more", icons::DOTS, t("messages.chat.moreTitle")).on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                            let items: Vec<Item> = tabs
-                                .iter()
-                                .map(|id| {
-                                    let (st, who, entity) = (this.store.clone(), id.clone(), cx.entity());
-                                    let n = st.read(cx).friend(id).map_or(0, Friend::unread_all);
-                                    let label = format!("{}{}", st.read(cx).name_of(id), if n > 0 { format!("  ({n})") } else { String::new() });
-                                    Item::new(label, move |window, cx| {
-                                        st.update(cx, |m, cx| m.show(&who, cx));
-                                        entity.update(cx, |p, cx| p.swap_draft(window, cx));
-                                    })
-                                })
-                                .collect();
-                            this.show_menu(items, ev.position(), window, cx);
-                        })))
-                    }),
-            )
-            .children(strip)
+                    .flex_none()
+                    .self_center()
+                    .items_center()
+                    .justify_center()
+                    .size(u(28.0))
+                    .ml(u(4.0))
+                    .mr(u(6.0))
+                    .rounded(u(4.0))
+                    .cursor(pointer())
+                    .hover(|s| s.bg(ca("red", 0.3)))
+                    .aria_label(t("messages.chat.closeWindow"))
+                    .tooltip(ui::tip(t("messages.chat.closeAllTitle")))
+                    .child(ui::icon(icons::CLOSE, 0.9, c("dim")))
+                    .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |m, cx| m.close_all(cx)))),
+            );
+        div().flex().flex_col().flex_none().child(bar).child(div().h(u(4.0)).bg(ca("glass-top", 0.95))).children(self.switcher(cx))
     }
 
-    /// One line of the conversation.
-    fn row(&mut self, id: &str, ix: usize, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Other friends' unread messages, one click away.
+    fn switcher(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let s = self.store.read(cx);
+        let others: Vec<(String, String, String, i64)> = s.list.iter().filter(|f| f.unread_all() > 0 && !s.tabs.contains(&f.id)).map(|f| (f.id.clone(), f.short(), f.presence.clone(), f.unread_all())).collect();
+        if others.is_empty() {
+            return None;
+        }
+        let ground = c("bg");
+        Some(
+            div().id("switch").flex().flex_none().items_center().gap(u(6.0)).pt(u(6.0)).pb(u(2.0)).pl(u(14.0)).pr(u(10.0)).overflow_x_scroll().text_size(u(11.0)).child(div().flex_none().text_color(c("dim")).child(t("messages.switch.label"))).children(others.into_iter().map(|(id, name, presence, n)| {
+                div()
+                    .id(SharedString::from(format!("to-{id}")))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(u(5.0))
+                    .h(u(22.0))
+                    .px(u(8.0))
+                    .rounded(u(11.0))
+                    .border_1()
+                    .border_color(ca("accent", 0.3))
+                    .bg(ca("deep", 0.35))
+                    .cursor(pointer())
+                    .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
+                    .aria_label(name.clone())
+                    .child(dot(&presence, 7.0, ground))
+                    .child(name)
+                    .child(count_chip(n).h(u(15.0)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show_tab(&id, window, cx)))
+            })),
+        )
+    }
+
+    // ----- drawing: the lines -----
+
+    fn read_of(&mut self, key: &str, body: &str) -> Rc<Read> {
+        if let Some(r) = self.reads.get(key).filter(|r| r.is(body)) {
+            return r.clone();
+        }
+        let r = Rc::new(Read::new(body));
+        self.reads.insert(key.to_owned(), r.clone());
+        r
+    }
+
+    fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(id) = self.shown.clone() else { return div().into_any_element() };
         let store = self.store.clone();
         let s = store.read(cx);
-        let Some(conv) = s.convs.get(id) else { return div().into_any_element() };
+        let Some(conv) = s.convs.get(&id) else { return if ix == 0 { skeleton().into_any_element() } else { div().into_any_element() } };
+        let n = conv.entries.len();
         if ix == 0 {
-            return self.top_row(id, conv.loading, conv.failed, conv.more, conv.older, conv.entries.is_empty(), cx);
+            return self.first_row(&id, conv.more, conv.older, n == 0 && !conv.loaded, conv.failed, cx);
         }
-        let Some(entry) = conv.entries.get(ix - 1).cloned() else { return div().into_any_element() };
-        let meta = conv.meta.get(ix - 1).copied().unwrap_or_default();
-        let friend = s.friend(id).cloned();
-        let name = friend.as_ref().map(Friend::short).unwrap_or_else(|| t("messages.chat.them"));
-        let me_name = t("messages.you");
-        let key = entry.key();
-        let mut col = div().flex().flex_col().w_full().px(em(1.0));
+        if ix > n {
+            // Nothing written yet: a line says so, under a rocket or a nudge there may be.
+            let none = conv.loaded && conv.entries.iter().all(|e| e.msg().is_none());
+            let name = s.friend(&id).map(|f| f.name.clone()).unwrap_or_default();
+            return div().pb(u(16.0)).when(none, |d| d.child(said(tp("messages.empty", &[("name", &name)])))).into_any_element();
+        }
+        let (Some(entry), meta) = (conv.entries.get(ix - 1).cloned(), conv.meta.get(ix - 1).copied().unwrap_or_default()) else { return div().into_any_element() };
+        let last_rocket = conv.entries[ix..].iter().all(|e| !matches!(e, Entry::Attack { mine: false, .. })) && matches!(entry, Entry::Attack { mine: false, .. });
+        let after_line = ix > 1 && conv.entries[ix - 2].msg().is_none();
+        let name = s.name_of(&id);
+        let sliding = self.fresh.as_ref().filter(|(k, _)| *k == entry.key()).map(|(_, at)| at.elapsed());
+        let still = native::reduce_motion();
+        let slide = sliding.filter(|_| !still).map_or(1.0, |t| ease_out(t.as_secs_f32() / SLIDE.as_secs_f32()));
+        let mut col = div().flex().flex_col().w_full().pl(u(14.0)).pr(u(6.0));
         if meta.day {
-            col = col.child(rule(data::day_line(entry.at()), false));
+            col = col.child(day_rule(entry.at()));
         } else if meta.gap {
-            col = col.child(rule(String::new(), true));
+            col = col.child(div().h(px(1.0)).mt(u(12.0)).mb(u(4.0)).ml(u(33.0)).border_t_1().border_dashed().border_color(ca("dim2", 0.95)));
         }
         if meta.new_marker {
             col = col.child(new_marker());
         }
-        match entry {
-            Entry::Attack { mine, at, .. } => col.child(system_row(true, mine, at, &name)).into_any_element(),
-            Entry::Nudge { mine, at, .. } => col.child(system_row(false, mine, at, &name)).into_any_element(),
-            Entry::Msg(m) => {
-                let presence = friend.as_ref().map(|f| f.presence.clone()).unwrap_or_else(|| "offline".into());
-                let avatar = friend.as_ref().and_then(|f| f.avatar.clone());
-                let (who_color, who) = if m.mine { (c("accent-soft"), me_name) } else { (presence_color(&presence), name.clone()) };
-                let toggle_page = cx.entity();
-                let handlers = Handlers {
-                    expanded: &self.expanded,
-                    key: key.clone(),
-                    toggle: std::rc::Rc::new(move |k: String, _, cx: &mut App| {
-                        toggle_page.update(cx, |p, cx| {
-                            p.expanded.insert(k);
-                            if let Some(id) = p.store.read(cx).front.clone()
-                                && let Some(l) = p.lists.get(&id)
-                            {
-                                l.remeasure();
-                            }
-                            cx.notify();
-                        })
-                    }),
-                };
-                let sealed = m.sealed;
-                let jumbo = true;
-                let content: AnyElement = if sealed { div().italic().text_color(c("dim")).child(t("messages.sealed")).into_any_element() } else { body::body(&m.body, jumbo, &handlers, cx).into_any_element() };
-                let failed = matches!(&m.state, Sent::Failed(_));
-                let retryable = matches!(&m.state, Sent::Failed(code) if code != "not_friends" && code != "too_long");
-                let note = match &m.state {
-                    Sent::Failed(code) => Some(match code.as_str() {
-                        "offline" => t("messages.notSent.offline"),
-                        "not_friends" => t("messages.notSent.notFriends"),
-                        "too_long" => t("messages.note.too_long"),
-                        _ => t("messages.note.retry"),
-                    }),
-                    _ => None,
-                };
-                let group = SharedString::from(format!("msg-{ix}"));
-                let (m_menu, m_reply, m_copy, m_retry) = (m.clone(), m.clone(), m.clone(), m.clone());
-                let (who_id, who_id2, who_id3, who_id4) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
-                let head = meta.head.then(|| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(em(0.6))
-                        .mt(em(0.6))
-                        .child(msg_pic(avatar.as_deref(), &who, if m.mine { "online" } else { &presence }, cx))
-                        .child(div().font_weight(FontWeight::BOLD).text_color(who_color).child(who.clone()))
-                        .child(div().text_size(em(0.82)).text_color(c("dim")).child(data::stamp(m.at)))
-                });
-                let quote = m.reply.clone().map(|q| {
-                    let uuid = q.uuid.clone().unwrap_or_default();
-                    let who_q = if q.who == "me" { t("messages.you") } else { name.clone() };
-                    let target = who_id4.clone();
-                    div()
-                        .id(SharedString::from(format!("q-{ix}")))
-                        .flex()
-                        .flex_col()
-                        .mb(em(0.2))
-                        .pl(em(0.6))
-                        .border_l_2()
-                        .border_color(c("accent"))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca("accent", 0.08)))
-                        .aria_label(t("messages.showThat"))
-                        .child(div().text_size(em(0.85)).font_weight(FontWeight::BOLD).text_color(c("accent-soft")).child(who_q))
-                        .child(one_line(text::quote_line(&q.text)).text_size(em(0.9)).text_color(c("txt3")))
-                        .on_click(cx.listener(move |this, _, _, cx| this.jump_to(&target, &uuid, cx)))
-                });
-                col.child(
-                    div()
-                        .group(group.clone())
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .when(meta.head, |d| d.pt(em(0.2)))
-                        .children(head)
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("line-{ix}")))
-                                .relative()
-                                .pl(em(3.3))
-                                .pr(em(6.0))
-                                .py(em(0.1))
-                                .rounded(em(0.3))
-                                .hover(|s| s.bg(white().opacity(0.03)))
-                                .when(matches!(m.state, Sent::Sending), |d| d.opacity(0.55))
-                                .when(failed, |d| d.text_color(c("red")))
-                                .when(retryable, |d| d.cursor_pointer())
-                                .children(quote)
-                                .child(content)
-                                .when_some(note, |d, n| d.child(div().text_size(em(0.82)).text_color(c("red")).child(n)))
-                                .child(div().absolute().left(em(0.2)).top(em(0.2)).w(em(2.6)).text_size(em(0.78)).text_color(c("dim")).invisible().group_hover(group.clone(), |s| s.visible()).text_right().child(data::gutter(m.at)))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .right(em(0.3))
-                                        .top(em(-0.5))
-                                        .flex()
-                                        .gap(em(0.1))
-                                        .p(em(0.15))
-                                        .rounded(em(0.35))
-                                        .border_1()
-                                        .border_color(ui::line())
-                                        .bg(c("panel"))
-                                        .invisible()
-                                        .group_hover(group, |s| s.visible())
-                                        .child(ui::icon_button(SharedString::from(format!("rp-{ix}")), icons::REPLY, t("messages.tool.reply")).size(em(1.7)).on_click(cx.listener(move |this, _, window, cx| {
-                                            let q = quote_of(&m_reply, &who_id);
-                                            this.start_reply(&who_id, q, window, cx);
-                                        })))
-                                        .when(!m.sealed, |d| {
-                                            d.child(ui::icon_button(SharedString::from(format!("cp-{ix}")), icons::COPY, t("messages.tool.copy")).size(em(1.7)).on_click(move |_, _, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(m_copy.body.clone()));
-                                                ui::layer::toast(t("common.copied"), cx);
-                                            }))
-                                        }),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if retryable {
-                                        let uuid = m_retry.uuid.clone();
-                                        let who = who_id3.clone();
-                                        this.store.update(cx, |s, cx| s.retry(&who, &uuid, cx));
-                                    }
-                                }))
-                                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.message_menu(&who_id2, &m_menu, ev.position, window, cx))),
-                        ),
-                )
-                .into_any_element()
+        let line = match &entry {
+            Entry::Attack { mine, at, .. } | Entry::Nudge { mine, at, .. } => {
+                let rocket = matches!(entry, Entry::Attack { .. });
+                let shake = sliding.filter(|_| rocket || !mine).and_then(|t| jolt(t.checked_sub(Duration::from_millis(120))?)).filter(|_| !still).unwrap_or_default();
+                col = col.child(system_row(rocket, *mine, *at, &name, after_line, shake));
+                match hooks(cx).fire_back.filter(|_| last_rocket).and_then(|f| f(&id, cx)) {
+                    Some(b) => div().flex().flex_wrap().items_center().mt(u(2.0)).mb(u(10.0)).ml(u(33.0)).child(b),
+                    None => div(),
+                }
             }
-        }
-    }
-
-    fn top_row(&mut self, id: &str, loading: bool, failed: bool, more: bool, older: bool, empty: bool, cx: &mut Context<Self>) -> AnyElement {
-        let who = self.store.read(cx).name_of(id);
-        let target = id.to_owned();
-        if loading {
-            return skeleton().into_any_element();
-        }
-        if failed {
-            return div().p(em(1.5)).text_center().text_color(c("dim")).child(t("messages.loadFailed")).into_any_element();
-        }
-        if more {
-            return div()
-                .flex()
-                .justify_center()
-                .py(em(0.8))
-                .child(
-                    div()
-                        .id("earlier")
-                        .px(em(0.9))
-                        .h(em(2.0))
-                        .flex()
-                        .items_center()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(ui::hair())
-                        .text_size(em(0.9))
-                        .text_color(c("accent-soft"))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(c("hi")).border_color(c("accent-soft")))
-                        .aria_label(t("messages.earlierTitle"))
-                        .tooltip(ui::tip(t("messages.earlierTitle")))
-                        .child(if older { "…".to_owned() } else { t("messages.earlier") })
-                        .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |m, cx| m.load_older(&target, cx)))),
-                )
-                .into_any_element();
-        }
-        if empty {
-            return div().p(em(2.0)).text_center().text_color(c("dim")).child(tp("messages.empty", &[("name", &who)])).into_any_element();
-        }
-        div().h(em(0.8)).into_any_element()
-    }
-
-    fn composer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let (friend, state) = {
-            let s = self.store.read(cx);
-            (s.friend(id).cloned(), s.friend(id).map(|f| s.nudge_state(f)))
+            Entry::Msg(m) => {
+                if meta.head {
+                    let top = !(meta.day || meta.gap || meta.new_marker);
+                    col = col.child(self.head_row(&id, m, top, cx));
+                }
+                self.message_row(m, &name, window, cx)
+            }
         };
-        let gone = friend.is_none();
-        let name = friend.as_ref().map(Friend::short).unwrap_or_default();
-        let reply = self.reply.get(id).cloned();
-        let empty = self.input.read(cx).value().trim().is_empty();
-        let placeholder = if gone { t("messages.holder.gone") } else if self.code { t("messages.holder.code") } else { tp("messages.holder.message", &[("name", &name)]) };
-        self.input.update(cx, |i, cx| i.set_placeholder(placeholder, window, cx));
-        self.input.update(cx, |i, cx| i.set_disabled(gone, cx));
-        let nudge_btn = {
-            let st = state.unwrap_or(Nudge::NotFriends);
-            let ready = st == Nudge::Ready;
-            let left = match st {
-                Nudge::Wait(s) => Some((s.to_string(), s as f32 / 60.0)),
-                Nudge::Streak(s) => Some((format!("{}m", (s + 59) / 60), s as f32 / 600.0)),
-                _ => None,
-            };
-            let price = self.store.read(cx).me.nudge_price.filter(|_| matches!(st, Nudge::Ready | Nudge::Orb));
-            let why = {
-                let s = self.store.read(cx);
-                st.text(&name, s)
-            };
-            let label = if ready { tp("messages.ndg.aria.ready", &[("name", &name)]) } else { why.clone() };
-            let tip = if ready { tp("messages.ndg.title.ready", &[("name", &name)]) } else { why };
-            let id = id.to_owned();
+        col.child(line.relative().top(u(4.0 * (1.0 - slide))).opacity(slide)).into_any_element()
+    }
+
+    fn head_row(&self, id: &str, m: &Msg, apart: bool, cx: &mut Context<Self>) -> Div {
+        let who = self.store.read(cx).who(if m.mine { "me" } else { id }, cx);
+        let faint = if m.mine { 0.72 } else { 1.0 };
+        let picture = div().id(SharedString::from(format!("p-{}", m.uuid))).relative().flex_none().size(u(23.0)).mr(u(10.0)).opacity(faint).child(pic(&who, 23.0, cx));
+        let name = div()
+            .id(SharedString::from(format!("n-{}", m.uuid)))
+            .relative()
+            .min_w_0()
+            .opacity(faint)
+            .text_size(u(14.0))
+            .line_height(u(18.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(presence_color(&who.presence))
+            .hover(|s| s.underline())
+            .child(one_line(if m.mine && who.short.is_empty() { t("messages.me.short") } else { who.short.clone() }));
+        let click = !who.gone;
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .mt(u(if apart { 16.0 } else { 2.0 }))
+            .pt(u(4.0))
+            .child(self.about(picture, &who.id, false, click, cx))
+            .child(self.about(name, &who.id, false, click, cx))
+            .when(who.admin, |d| d.child(admin_mark()))
+            .child(
+                div()
+                    .id(SharedString::from(format!("t-{}", m.uuid)))
+                    .flex_none()
+                    .self_end()
+                    .ml(u(6.0))
+                    .text_size(u(10.0))
+                    .line_height(u(15.0))
+                    .text_color(c("dim"))
+                    .tooltip(ui::tip(data::full(m.at)))
+                    .child(data::stamp(m.at)),
+            )
+    }
+
+    fn message_row(&mut self, m: &Msg, name: &str, _: &mut Window, cx: &mut Context<Self>) -> Div {
+        let key = m.uuid.clone();
+        let over = self.over.as_ref() == Some(&key);
+        let failed = matches!(m.state, Sent::Failed(_));
+        let (words, parts) = if m.sealed {
+            (div().italic().text_size(u(14.0)).line_height(u(18.0)).text_color(c("dim")).child(t("messages.sealed")), Vec::new())
+        } else {
+            let read = self.read_of(&key, &m.body);
+            let page = cx.weak_entity();
+            let press = Rc::new(move |p: Press, _: &mut Window, cx: &mut App| _ = page.update(cx, |this, cx| this.pressed_code(p, cx)));
+            let selected = self.selected.as_ref().filter(|s| s.key == key).map(Selected::range);
+            body::draw(&read, read.jumbo && m.reply.is_none(), &Shown { key: &key, selected, open: &self.open, copied: self.copied.as_ref().map(|c| c.0.as_str()), press })
+        };
+        let keep = (self.selected.as_ref().is_some_and(|s| s.key == key)).then(|| (self.parts.clone(), parts.clone()));
+        let quote = m.reply.clone().map(|q| {
+            let uuid = q.uuid.clone().unwrap_or_default();
+            let who = if q.who == "me" { t("messages.you") } else { name.to_owned() };
             div()
-                .id("nudge")
+                .id(SharedString::from(format!("q-{key}")))
+                .flex()
+                .flex_col()
+                .self_start()
+                .max_w_full()
+                .gap(px(1.0))
+                .mt(u(2.0))
+                .mb(u(3.0))
+                .py(u(2.0))
+                .pl(u(8.0))
+                .pr(u(10.0))
+                .border_l_2()
+                .border_color(c("accent"))
+                .rounded_r(u(3.0))
+                .bg(ca("deep", 0.45))
+                .hover(|s| s.bg(ca("deep", 0.7)))
+                .text_size(u(12.0))
+                .line_height(u(16.0))
+                .cursor(pointer())
+                .aria_label(t("messages.showThat"))
+                .tooltip(ui::tip(t("messages.showThat")))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(who))
+                .child(one_line(if q.text.is_empty() { "…".to_owned() } else { q.text.replace('\n', " ") }).text_color(c("dim")))
+                .on_click(cx.listener(move |this, _, window, cx| this.jump_to(uuid.clone(), 0, window, cx)))
+        });
+        let note = match &m.state {
+            Sent::Failed(code) => Some(t(match code.as_str() {
+                "not_friends" => "messages.note.not_friends",
+                "too_long" => "messages.note.too_long",
+                _ => "messages.note.retry",
+            })),
+            _ => None,
+        };
+        let lit = self.flash.as_ref().filter(|(k, _)| *k == key).map_or(0.0, |(_, at)| {
+            let p = at.elapsed().as_secs_f32() / FLASH.as_secs_f32();
+            if p < 0.3 { 1.0 } else { 1.0 - ease_out((p - 0.3) / 0.7) }
+        });
+        let retry = m.can_retry().then(|| m.uuid.clone());
+        let (hover_key, down_key, menu_msg) = (key.clone(), key.clone(), m.clone());
+        div().child(
+            div()
+                .id(SharedString::from(format!("m-{key}")))
                 .relative()
                 .flex()
-                .items_center()
-                .justify_center()
-                .gap(em(0.3))
-                .min_w(em(2.4))
-                .h(em(2.4))
-                .px(em(0.4))
-                .rounded(em(0.4))
-                .border_1()
-                .border_color(if ready { ca("accent", 0.5) } else { ui::hair() })
-                .when(!ready, |d| d.opacity(0.6).cursor_not_allowed())
-                .when(ready, |d| d.cursor_pointer().hover(|s| s.bg(ca("accent", 0.18))))
-                .aria_label(label)
-                .tooltip(ui::tip(tip))
-                .child(ui::icon(icons::NUDGE, 1.2, if ready { c("accent-soft") } else { c("dim") }))
-                .when_some(price, |d, p| d.child(div().text_size(em(0.78)).text_color(c("txt3")).child(data::orb_text(p))))
-                .when_some(left, |d, (txt, share)| {
-                    d.child(div().text_size(em(0.8)).text_color(c("txt2")).child(txt)).child(div().absolute().left_0().bottom_0().h(px(2.0)).w(relative(share.clamp(0.0, 1.0))).bg(c("accent")))
+                .flex_col()
+                .min_w_0()
+                .py(u(1.5))
+                .pr(u(6.0))
+                .pl(u(33.0))
+                .rounded(u(3.0))
+                .when(over, |d| d.bg(ca("accent", 0.07)))
+                .when(lit > 0.0, |d| d.bg(ca("accent", 0.24 * lit)).child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(ca("accent", lit))))
+                .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                    if *inside {
+                        this.over = Some(hover_key.clone());
+                    } else if this.over.as_ref() == Some(&hover_key) && !this.on_tools {
+                        this.over = None;
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.message_menu(&menu_msg, ev.position, window, cx)))
+                .children(quote)
+                .child(
+                    words
+                        .id("words")
+                        .map(|d| if failed { d.text_color(c("red-soft")) } else if !m.sealed { d.text_color(c(if m.mine { "txt3" } else { "txt" })) } else { d })
+                        .when(m.state == Sent::Sending, |d| d.opacity(0.55))
+                        .cursor(if retry.is_some() { pointer() } else { CursorStyle::IBeam })
+                        .when(!parts.is_empty(), |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.pressed(&down_key, &parts, ev, window, cx))))
+                        .when_some(retry, |d, uuid| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                if this.selected.as_ref().is_none_or(Selected::is_empty)
+                                    && let Some(id) = &this.shown
+                                {
+                                    this.store.update(cx, |s, cx| s.retry(id, &uuid, cx));
+                                }
+                            }))
+                        }),
+                )
+                // Where the text of the selection is on the screen, for the mouse that drags over it.
+                .when_some(keep, |d, (slot, parts)| d.child(canvas(move |_, _, _| _ = slot.replace(parts), |_, _, _, _| {}).absolute().size_0()))
+                .when(over, |d| {
+                    d.child(div().absolute().left_0().top(u(3.0)).w(u(29.0)).flex().justify_end().whitespace_nowrap().font_family(mono()).text_size(u(9.5)).line_height(u(14.0)).text_color(c("dim")).child(data::gutter(m.at))).children(self.tools(m, cx))
                 })
-                .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |m, cx| m.nudge(&id, cx))))
-        };
-        let tool = |id: &'static str, svg: &'static str, label: String, on: bool| {
+                .children(note.map(|n| div().text_size(u(11.0)).line_height(u(15.0)).text_color(c("red")).child(n))),
+        )
+    }
+
+    /// Show the rest of a code box, or its code to the clipboard.
+    fn pressed_code(&mut self, p: Press, cx: &mut Context<Self>) {
+        match p {
+            Press::Open(key) => _ = self.open.insert(key),
+            Press::Copy(key, code) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(code));
+                let back = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(1500)).await;
+                    let _ = this.update(cx, |p, cx| {
+                        p.copied = None;
+                        cx.notify();
+                    });
+                });
+                self.copied = Some((key, back));
+            }
+        }
+        cx.notify();
+    }
+
+    /// A line's tools: reply, copy, copy its code.
+    fn tools(&self, m: &Msg, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let tool = |id: &'static str, svg: &'static str, label: &str| {
+            let label = t(label);
             div()
                 .id(id)
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(em(2.4))
-                .rounded(em(0.4))
-                .border_1()
-                .border_color(if on { c("accent") } else { ui::hair() })
-                .when(on, |d| d.bg(ca("accent", 0.18)))
-                .cursor_pointer()
-                .hover(|s| s.bg(ca("accent", 0.14)))
+                .size(u(24.0))
+                .rounded(u(3.0))
+                .cursor(pointer())
+                .hover(|s| s.bg(ca("accent", 0.2)))
                 .aria_label(label.clone())
                 .tooltip(ui::tip(label))
-                .child(ui::icon(svg, 1.2, if on { c("hi") } else { c("accent-soft") }))
+                .child(ui::icon(svg, 16.0 / ui::TEXT, c("txt3")))
         };
-        let can_send = !empty && !gone;
-        let send = div()
-            .id("send")
+        let mut all = Vec::new();
+        if m.can_reply() {
+            let m = m.clone();
+            all.push(tool("reply", icons::REPLY, "messages.tool.reply").on_click(cx.listener(move |this, _, window, cx| this.start_reply(&m, window, cx))));
+        }
+        if !m.sealed && !m.body.is_empty() {
+            let body = m.body.clone();
+            all.push(tool("copy", icons::COPY, "messages.tool.copy").on_click(move |_, _, cx| copy_text(&body, cx)));
+            if let Some(code) = body::code_of(&m.body) {
+                all.push(tool("code", icons::CODE_BRACKETS, "messages.tool.copyCode").on_click(move |_, _, cx| copy_code(&code, cx)));
+            }
+        }
+        (!all.is_empty()).then(|| {
+            div()
+                .id("tools")
+                .occlude()
+                .absolute()
+                .top(u(-15.0))
+                .right(u(8.0))
+                .flex()
+                .gap(u(2.0))
+                .p(u(4.0))
+                .rounded(u(4.0))
+                .border_1()
+                .border_color(ca("accent", 0.16))
+                .bg(linear_gradient(180.0, linear_color_stop(c("glass-top"), 0.0), linear_color_stop(c("panel"), 1.0)))
+                .shadow_lg()
+                .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                    this.on_tools = *inside;
+                    if !inside {
+                        this.over = None;
+                        cx.notify();
+                    }
+                }))
+                .children(all)
+        })
+    }
+
+    /// Above the lines: earlier messages, or why there are none.
+    fn first_row(&self, id: &str, more: bool, older: bool, absent: bool, failed: bool, cx: &mut Context<Self>) -> AnyElement {
+        let target = id.to_owned();
+        if absent {
+            return if failed { said(t("messages.loadFailed")).into_any_element() } else { skeleton().into_any_element() };
+        }
+        if !more {
+            return div().h(u(8.0)).into_any_element();
+        }
+        div()
+            .w_full()
             .flex()
-            .items_center()
             .justify_center()
-            .size(em(3.0))
-            .rounded(em(0.5))
-            .when(can_send, |d| d.bg(c("accent")).cursor_pointer().hover(|s| s.bg(c("accent-soft"))))
-            .when(!can_send, |d| d.bg(ca("accent", 0.2)).opacity(0.5).cursor_not_allowed())
-            .aria_label(t("messages.chat.send"))
-            .tooltip(ui::tip(t("messages.chat.sendTitle")))
-            .child(ui::icon(icons::SEND, 1.3, if can_send { c("ink") } else { c("txt3") }))
-            .when(can_send, |d| d.on_click(cx.listener(|this, _, window, cx| this.send(window, cx))));
-        let lang_label = if self.lang.is_empty() { t("messages.lang.guess") } else { text::lang_name(&self.lang) };
-        let reply_strip = reply.map(|q| {
+            .pt(u(12.0))
+            .pb(u(8.0))
+            .child(
+                div()
+                    .id("earlier")
+                    .px(u(12.0))
+                    .py(u(3.0))
+                    .rounded(u(10.0))
+                    .border_1()
+                    .border_color(ca("accent", 0.3))
+                    .text_size(u(11.0))
+                    .text_color(c("dim"))
+                    .cursor(pointer())
+                    .when(older, |d| d.opacity(0.6))
+                    .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
+                    .aria_label(t("messages.earlierTitle"))
+                    .tooltip(ui::tip(t("messages.earlierTitle")))
+                    .child(t("messages.earlier"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |m, cx| m.load_older(&target, cx)))),
+            )
+            .into_any_element()
+    }
+
+    // ----- drawing: the box -----
+
+    fn nudge_button(&mut self, id: &str, name: &str, state: Nudge, cx: &mut Context<Self>) -> Stateful<Div> {
+        let ready = state == Nudge::Ready;
+        let wait = match state {
+            Nudge::Wait(s) => Some((s.to_string(), s as f32 / 60.0)),
+            Nudge::Streak(s) => Some((format!("{}m", (s + 59) / 60), s as f32 / 600.0)),
+            _ => None,
+        };
+        let s = self.store.read(cx);
+        let price = s.me.nudge_price.filter(|_| matches!(state, Nudge::Ready | Nudge::Orb)).map(|p| orbs::orb_text(p, false));
+        let why = state.text(name, s);
+        let (label, title) = match (&state, &price) {
+            (Nudge::Ready, Some(p)) => {
+                let v = [("name", name), ("price", p.as_str())];
+                (tp("messages.ndg.aria.ready.price", &v), tp("messages.ndg.title.ready.price", &v))
+            }
+            (Nudge::Ready, None) => (tp("messages.ndg.aria.ready", &[("name", name)]), tp("messages.ndg.title.ready", &[("name", name)])),
+            (Nudge::Wait(s), _) => (tp("messages.ndg.aria.wait", &[("name", name), ("count", &s.to_string())]), why),
+            (Nudge::Streak(s), _) => (tp("messages.ndg.aria.streak", &[("name", name), ("count", &((s + 59) / 60).to_string())]), why),
+            _ => (tp("messages.ndg.aria.other", &[("name", name), ("why", why.trim_end_matches('.'))]), why),
+        };
+        let id = id.to_owned();
+        let col = c("txt3");
+        well_tool("nudge", label, title, false)
+            .relative()
+            .ml(u(4.0))
+            .gap(u(5.0))
+            .when(price.is_some(), |d| d.w_auto().pl(u(8.0)).pr(u(10.0)))
+            .map(|d| if ready { d.cursor(pointer()) } else { d.cursor(CursorStyle::Arrow) })
+            .when(wait.is_none(), |d| d.child(svg().data(NUDGE.as_bytes()).size(u(22.0)).flex_none().text_color(if ready { col } else { col.opacity(0.32) })))
+            .when_some(price, |d, p| d.child(div().font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(u(11.0)).line_height(relative(1.0)).text_color(if ready { c("accent-pale") } else { col.opacity(0.8) }).child(p)))
+            .when_some(wait, |d, (left, share)| d.child(ring(share)).child(div().font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(relative(1.0)).text_color(c("txt2")).child(left)))
+            .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |m, cx| m.nudge(&id, cx))))
+    }
+
+    fn composer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (name, state) = {
+            let s = self.store.read(cx);
+            (s.name_of(id), s.friend(id).map(|f| s.nudge_state(f)))
+        };
+        let gone = state.is_none();
+        self.arm_clock(matches!(state, Some(Nudge::Wait(_) | Nudge::Streak(_))), cx);
+        let holder = if gone { t("messages.holder.gone") } else if self.code { t("messages.holder.code") } else { tp("messages.holder.message", &[("name", &name)]) };
+        if self.holder.as_ref().is_none_or(|h| h.0 != holder || h.1 != gone) {
+            self.input.update(cx, |i, cx| {
+                i.set_placeholder(holder.clone(), window, cx);
+                i.set_disabled(gone, cx);
+            });
+            self.holder = Some((holder, gone));
+        }
+        let can_send = !gone && !self.input.read(cx).value().trim().is_empty();
+        let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
+        let nudge = state.map(|s| self.nudge_button(id, &name, s, cx));
+        let reply = self.reply.clone().map(|q| {
             let who = if q.who == "me" { t("messages.reply.self") } else { tp("messages.reply.to", &[("name", &name)]) };
-            let target = id.to_owned();
             div()
                 .flex()
+                .flex_none()
                 .items_center()
-                .gap(em(0.6))
-                .px(em(0.8))
-                .py(em(0.35))
+                .gap(u(8.0))
+                .mt(u(6.0))
+                .mx(u(6.0))
+                .py(u(4.0))
+                .pl(u(9.0))
+                .pr(u(4.0))
                 .border_l_2()
                 .border_color(c("accent"))
-                .bg(ca("accent", 0.07))
-                .child(ui::icon(icons::REPLY, 1.0, c("accent-soft")))
-                .child(div().flex().flex_col().flex_1().min_w_0().child(div().text_size(em(0.85)).font_weight(FontWeight::BOLD).text_color(c("accent-soft")).child(who)).child(one_line(text::quote_line(&q.text)).text_size(em(0.9)).text_color(c("txt3"))))
-                .child(ui::icon_button("unreply", icons::CLOSE, t("messages.chat.unreplyTitle")).size(em(1.7)).on_click(cx.listener(move |this, _, _, cx| {
-                    this.reply.remove(&target);
+                .rounded_r(u(3.0))
+                .bg(ca("deep", 0.45))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(u(12.0))
+                        .line_height(u(16.0))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(who))
+                        .child(one_line(if q.text.is_empty() { "…".to_owned() } else { q.text }).text_color(c("dim"))),
+                )
+                .child(ui::icon_button("unreply", icons::CLOSE, t("messages.chat.unreplyTitle")).on_click(cx.listener(|this, _, _, cx| {
+                    this.reply = None;
                     cx.notify();
                 })))
         });
         let code_bar = self.code.then(|| {
+            let small = |id: &'static str, title: &str, label: String| {
+                div()
+                    .id(id)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(u(5.0))
+                    .h(u(24.0))
+                    .px(u(8.0))
+                    .rounded(u(3.0))
+                    .border_1()
+                    .border_color(ca("accent", 0.35))
+                    .bg(ca("deep", 0.35))
+                    .text_color(c("txt"))
+                    .cursor(pointer())
+                    .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
+                    .aria_label(t(title))
+                    .tooltip(ui::tip(t(title)))
+                    .child(label)
+            };
+            let lang = if self.lang.is_empty() { t("messages.lang.guess") } else { text::lang_name(&self.lang) };
             div()
                 .flex()
+                .flex_none()
                 .items_center()
-                .gap(em(0.6))
-                .px(em(0.8))
-                .h(em(2.2))
-                .bg(black().opacity(0.2))
-                .text_size(em(0.88))
-                .child(div().text_color(c("accent-soft")).font_weight(FontWeight::BOLD).child(data::plain(&t("messages.chat.codeLabel"))))
-                .child(
-                    div()
-                        .id("lang")
-                        .px(em(0.5))
-                        .h(em(1.6))
-                        .flex()
-                        .items_center()
-                        .rounded(em(0.3))
-                        .border_1()
-                        .border_color(ui::hair())
-                        .text_color(c("txt2"))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(c("hi")))
-                        .aria_label(t("messages.chat.langTitle"))
-                        .tooltip(ui::tip(t("messages.chat.langTitle")))
-                        .child(lang_label)
-                        .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                            let mut items = vec![Item::new(t("messages.lang.guess"), {
-                                let e = cx.entity();
-                                move |_, cx| e.update(cx, |p, cx| {
-                                    p.lang.clear();
-                                    cx.notify();
-                                })
-                            })];
-                            for l in text::LANGS {
-                                let e = cx.entity();
-                                items.push(Item::new(text::lang_name(l), move |_, cx| e.update(cx, |p, cx| {
-                                    p.lang = l.to_owned();
-                                    cx.notify();
-                                })));
-                            }
-                            this.show_menu(items, ev.position(), window, cx);
-                        })),
-                )
-                .child(div().text_color(c("dim")).child(t("messages.chat.codeKeys")))
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .id("as-text")
-                        .px(em(0.5))
-                        .rounded(em(0.3))
-                        .text_color(c("accent-soft"))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(c("hi")))
-                        .aria_label(t("messages.chat.asTextTitle"))
-                        .tooltip(ui::tip(t("messages.chat.asTextTitle")))
-                        .child(t("messages.chat.asText"))
-                        .on_click(cx.listener(|this, _, window, cx| this.set_mode(false, window, cx))),
-                )
+                .gap(u(8.0))
+                .mt(u(6.0))
+                .mx(u(6.0))
+                .font_family(mono())
+                .text_size(u(11.0))
+                .text_color(c("dim"))
+                .child(div().font_weight(FontWeight::BOLD).text_color(c("accent")).child(data::plain(&t("messages.chat.codeLabel"), &[])))
+                .child(small("lang", "messages.chat.langTitle", lang).child(ui::icon(icons::CHEVRON_DOWN, 0.6, c("dim"))).on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                    let page = cx.entity();
+                    let pick = move |l: &'static str| {
+                        let page = page.clone();
+                        move |_: &mut Window, cx: &mut App| {
+                            page.update(cx, |p, cx| {
+                                p.lang = l.to_owned();
+                                p.keep_draft(cx);
+                                cx.notify();
+                            })
+                        }
+                    };
+                    let mut items = vec![Item::new(t("messages.lang.guess"), pick(""))];
+                    items.extend(text::LANGS.iter().map(|l| Item::new(text::lang_name(l), pick(l))));
+                    let menu = Menu::open(items, ev.position(), window, cx);
+                    this.show_menu(menu, cx);
+                })))
+                .child(one_line(t("messages.chat.codeKeys")).flex_1().text_color(c("faint")))
+                .child(small("as-text", "messages.chat.asTextTitle", t("messages.chat.asText")).on_click(cx.listener(|this, _, window, cx| this.switch_mode(false, window, cx))))
         });
         let suggest = (!self.suggest.is_empty()).then(|| {
-            div().flex().items_center().gap(em(0.4)).px(em(0.8)).py(em(0.3)).bg(black().opacity(0.2)).children(self.suggest.iter().enumerate().map(|(i, (ch, code))| {
-                let on = i == self.suggest_at;
+            let each = self.suggest.iter().enumerate().map(|(i, e)| {
                 div()
-                    .id(("sg", i))
+                    .id(("suggest", i))
                     .flex()
                     .items_center()
-                    .gap(em(0.3))
-                    .px(em(0.5))
-                    .h(em(1.9))
-                    .rounded(em(0.3))
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(ca("accent", 0.22)))
-                    .hover(|s| s.bg(ca("accent", 0.14)))
-                    .aria_label(code.clone())
-                    .child(div().font_family(crate::emoji_font()).text_size(em(1.3)).child(ch.clone()))
-                    .child(div().text_size(em(0.85)).text_color(c("txt3")).child(format!(":{code}")))
+                    .gap(u(5.0))
+                    .h(u(26.0))
+                    .px(u(8.0))
+                    .rounded(u(3.0))
+                    .border_1()
+                    .map(|d| if i == self.suggest_at { d.border_color(c("accent")).bg(ca("accent", 0.14)) } else { d.border_color(transparent_black()) })
+                    .hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.14)))
+                    .cursor(pointer())
+                    .aria_label(e.name.clone())
+                    .child(div().text_size(u(17.0)).child(e.ch.clone()))
+                    .child(format!(":{}", e.codes.first().unwrap_or(&e.name)))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.suggest_at = i;
-                        this.take_suggestion(window, cx);
+                        this.take_suggestion(i, window, cx);
+                        this.focus_box(window, cx);
                     }))
-            }))
-            .child(div().flex_1())
-            .child(div().text_size(em(0.8)).text_color(c("dim")).child(t("messages.emoji.pick")))
+            });
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .gap(u(4.0))
+                .mt(u(6.0))
+                .mx(u(6.0))
+                .p(u(4.0))
+                .rounded(u(4.0))
+                .border_1()
+                .border_color(ca("accent", 0.3))
+                .bg(ca("bg", 0.92))
+                .text_size(u(12.0))
+                .children(each)
+                .child(div().ml_auto().pr(u(4.0)).text_size(u(10.0)).text_color(c("faint")).child(t("messages.emoji.pick")))
         });
+        let send = div()
+            .id("send")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(u(40.0))
+            .m(u(3.0))
+            .rounded(u(3.0))
+            .aria_label(t("messages.chat.send"))
+            .tooltip(ui::tip(t("messages.chat.sendTitle")))
+            .child(ui::icon(icons::SEND, 20.0 / ui::TEXT, c(if can_send { "ink" } else { "dim" })))
+            .map(|d| {
+                if !can_send {
+                    return d.bg(ca("dim2", 0.45));
+                }
+                d.bg(linear_gradient(135.0, linear_color_stop(c("accent-soft"), 0.0), linear_color_stop(c("accent"), 1.0)))
+                    .cursor(pointer())
+                    .hover(|s| s.bg(c("accent-soft")))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.send(window, cx);
+                        this.focus_box(window, cx);
+                    }))
+            });
         let field = div()
+            .flex()
             .flex_1()
             .min_w_0()
-            .px(em(0.8))
-            .py(em(0.6))
-            .rounded(em(0.5))
+            .items_end()
+            .rounded(u(3.0))
             .border_1()
-            .border_color(ui::hair())
-            .bg(black().opacity(0.22))
-            .text_color(c("txt"))
-            .when(self.code, |d| d.font_family(mono()).text_size(em(0.95)))
-            .child(Textarea::new(&self.input));
-        let _ = window;
+            .border_color(if focused { ca("accent", 0.55) } else { ca("deep", 0.9) })
+            .bg(ca("deep", 0.8))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .my(u(2.0))
+                    .py(u(12.0))
+                    .pl(u(8.0))
+                    .pr(u(4.0))
+                    .text_color(c("hi"))
+                    .line_height(u(18.0))
+                    .map(|d| if self.code { d.font_family(mono()).text_size(u(12.0)) } else { d.text_size(u(14.0)) })
+                    .child(Textarea::new(&self.input)),
+            )
+            .child(send);
+        let picking = self.picker.is_some();
+        let well = div()
+            .flex()
+            .flex_none()
+            .gap(u(2.0))
+            .p(u(2.0))
+            .rounded(u(3.0))
+            .bg(ca("deep", 0.55))
+            .child(well_tool("emoji", t("messages.chat.emoji"), t("messages.chat.emojiTitle"), picking).cursor(pointer()).child(ui::icon(icons::SMILEY, 22.0 / ui::TEXT, c(if picking { "accent-soft" } else { "txt3" }))).on_click(cx.listener(|this, _, window, cx| {
+                if !this.close_picker(true, window, cx) {
+                    this.open_picker(window, cx);
+                }
+            })))
+            .child(
+                well_tool("code", t("messages.chat.code"), t("messages.chat.codeTitle"), self.code)
+                    .cursor(pointer())
+                    .child(ui::icon(icons::CODE_BRACKETS, 22.0 / ui::TEXT, c(if self.code { "accent-soft" } else { "txt3" })))
+                    .on_click(cx.listener(|this, _, window, cx| this.switch_mode(!this.code, window, cx))),
+            )
+            .children(nudge);
+        let tall = (window.viewport_size().height / rem(cx) * ui::TEXT - 150.0).clamp(120.0, 300.0);
         div()
             .relative()
             .flex()
             .flex_col()
             .flex_none()
             .border_t_1()
-            .border_color(ui::hair())
-            .children(reply_strip)
+            .border_color(ca("accent", 0.08))
+            .bg(ca("panel", 0.92))
+            .children(reply)
             .children(code_bar)
             .children(suggest)
+            .child(div().flex().items_end().gap(u(8.0)).pt(u(6.0)).px(u(6.0)).pb(u(8.0)).child(field).child(well))
+            .children(self.picker.as_ref().map(|(p, _)| div().absolute().right(u(6.0)).bottom(relative(1.0)).mb(u(4.0)).w(u(360.0)).max_w(relative(0.97)).h(u(tall)).child(p.clone())))
+    }
+
+    /// The small card of somebody: their picture, name and state, their time, their badge and level.
+    fn card(&self, card: &Card, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const W: f32 = 328.0;
+        let who = self.store.read(cx).who(&card.who, cx);
+        if who.gone {
+            return None;
+        }
+        let (k, view) = (rem(cx) / ui::TEXT, window.viewport_size());
+        let (w, gap, edge) = (k * W, k * 11.0, k * 8.0);
+        let high = k * 276.0;
+        let by = card.by;
+        let clamp = |v: Pixels, room: Pixels| v.min(room - edge).max(edge);
+        // Under a tab; else at the right of the picture or the name, or at its left when there is no room.
+        let (left, top) = if card.under {
+            (clamp(by.left(), view.width - w), by.bottom() + gap)
+        } else {
+            let mut left = by.right() + gap;
+            if left + w > view.width - edge {
+                left = by.left() - gap - w;
+            }
+            (if left < edge { clamp(by.left(), view.width - w) } else { left }, clamp(by.top() - k * 18.0, view.height - high))
+        };
+        let level = who.xp.as_ref().map_or(1, |x| x.level);
+        let ring = rank_color(level);
+        let state = presence_color(&who.presence);
+        let acts: Option<Vec<(String, String)>> = match &who.xp {
+            Some(x) if who.me => Some(vec![(t("messages.card.today"), xp::dur(x.today)), (t("messages.card.total"), xp::hours(x.total.unwrap_or(0)))]),
+            None if who.me => Some(Vec::new()),
+            Some(WhoXp { last24, week, total: Some(total), .. }) => {
+                Some(vec![(t("messages.card.last24"), last24.map_or("—".into(), xp::dur)), (t("messages.card.week"), tp("messages.card.days", &[("n", &week.to_string())])), (t("messages.card.total"), xp::hours(*total))])
+            }
+            _ => None,
+        };
+        let tag = if who.nick || who.me { who.handle.clone() } else { data::tag4(who.tag) };
+        let hooks = hooks(cx);
+        let badge = who.badge.as_ref().filter(|b| b.1 > 0).and_then(|(id, tier)| {
+            let art = hooks.badge.as_ref()?(id, *tier, 34.0 / ui::TEXT, cx);
+            let name = hooks.badge_name.as_ref().map(|f| f(id, cx)).unwrap_or_default();
+            let tier = hooks.tier_name.as_ref().map(|f| f(id, *tier, cx)).filter(|n| !n.is_empty()).unwrap_or_else(|| t("messages.card.displayed"));
+            Some((art, name, tier))
+        });
+        let small = |s: String| div().text_size(u(12.0)).text_color(c("dim")).child(s);
+        let face = pic(&who, 90.0, cx);
+        let body = div()
+            .w(u(W))
+            .rounded(u(4.0))
+            .overflow_hidden()
+            .border_1()
+            .border_color(ring.opacity(0.28))
+            .bg(linear_gradient(155.0, linear_color_stop(c("glass-top"), 0.0), linear_color_stop(c("panel"), 0.75)))
+            .shadow_lg()
+            .font_family(sans())
+            .child(
+                div().flex().items_center().gap(u(14.0)).pt(u(16.0)).px(u(16.0)).pb(u(18.0)).child(face).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(u(3.0))
+                        .min_w_0()
+                        .child(one_line(who.short.clone()).text_size(u(20.0)).line_height(u(24.0)).font_weight(FontWeight::LIGHT).text_color(state))
+                        .child(one_line(tag).text_size(u(12.0)).text_color(c("dim")))
+                        .child(div().text_size(u(14.0)).text_color(state).child(data::presence_label(&who.presence, who.afk))),
+                ),
+            )
+            .child(div().flex().items_center().gap(u(20.0)).min_h(u(64.0)).px(u(16.0)).py(u(10.0)).bg(ca("deep", 0.85)).map(|d| match acts {
+                None => d.child(small(t("messages.card.private")).italic()),
+                Some(a) => d.children(a.into_iter().map(|(k, v)| {
+                    div().flex().flex_col().gap(u(3.0)).child(div().text_size(u(10.0)).text_color(c("dim")).child(k)).child(div().font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(u(13.0)).text_color(c("hi")).child(v))
+                })),
+            }))
             .child(
                 div()
                     .flex()
-                    .items_end()
-                    .gap(em(0.6))
-                    .p(em(0.7))
-                    .child(div().flex().flex_col().gap(em(0.3)).child(tool("emoji-btn", icons::SMILEY, t("messages.chat.emojiTitle"), self.picker.is_some()).on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx)))).child(
-                        tool("code-btn", icons::CODE_BRACKETS, t("messages.chat.codeTitle"), self.code).on_click(cx.listener(|this, _, window, cx| {
-                            let on = !this.code;
-                            this.set_mode(on, window, cx);
-                        })),
-                    ))
-                    .child(field)
-                    .child(div().flex().flex_col().gap(em(0.3)).items_center().child(nudge_btn).child(send)),
+                    .items_center()
+                    .gap(u(10.0))
+                    .pt(u(12.0))
+                    .px(u(16.0))
+                    .pb(u(6.0))
+                    .map(|d| match badge {
+                        Some((art, name, tier)) => d.child(div().flex_none().size(u(34.0)).child(art)).child(div().flex().flex_col().flex_1().min_w_0().child(one_line(name).text_size(u(13.0)).font_weight(FontWeight::SEMIBOLD)).child(small(tier))),
+                        None => d.child(div().flex_1()),
+                    })
+                    .child(div().flex_none().text_size(u(11.0)).text_color(ring).child(xp::rank(level).name()))
+                    .child(div().flex().flex_none().items_center().justify_center().size(u(30.0)).rounded_full().border_2().border_color(ring).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(12.0)).line_height(relative(1.0)).text_color(c("hi")).child(level.to_string())),
             )
-            .when_some(self.picker.as_ref().map(|(p, _)| p.clone()), |d, p| d.child(deferred(anchored().anchor(Anchor::BottomLeft).position_mode(AnchoredPositionMode::Local).position(point(px(12.0), px(-4.0))).snap_to_window_with_margin(px(8.0)).child(div().child(p))).with_priority(2)))
+            .child(div().px(u(16.0)).pt(u(2.0)).pb(u(10.0)).text_size(u(11.0)).text_color(c("dim")).child(t(if who.me { "messages.card.hint.me" } else { "messages.card.hint.them" })));
+        Some(deferred(anchored().position(point(left, top)).snap_to_window_with_margin(edge).child(body)).with_priority(3).into_any_element())
     }
 }
 
-fn quote_of(m: &Msg, _id: &str) -> Quote {
-    Quote { uuid: Some(m.uuid.clone()), who: if m.mine { "me".into() } else { "them".into() }, text: api_cut(&m.body) }
+/// What a click takes: a place, a double one the word, a triple one the line.
+fn taken(parts: &[Part], at: Spot, clicks: usize) -> (Spot, Spot) {
+    if clicks < 2 { (at, at) } else { body::around(parts, at, clicks > 2) }
 }
 
-fn api_cut(s: &str) -> String {
+fn is_nudge(text: &str) -> bool {
+    text.trim().eq_ignore_ascii_case("/nudge")
+}
+
+/// The start of a text, as long as a box takes it: counted as the API does, in UTF-16.
+pub(crate) fn cut(s: &str, max: usize) -> String {
     let mut n = 0;
     s.chars()
         .take_while(|c| {
             n += c.len_utf16();
-            n <= api::QUOTE_MAX
+            n <= max
         })
         .collect()
 }
 
-fn tab_pic(url: Option<&str>, name: &str, presence: &str, cx: &mut App) -> Div {
-    div().relative().flex_none().child(ui::controls::avatar(url, name, 2.1, cx)).child(div().absolute().left_0().right_0().bottom(em(-0.2)).h(px(2.0)).rounded_full().bg(if presence == "offline" { ca("dim", 0.7) } else { presence_color(presence) }))
+fn copy_text(body: &str, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(body.to_owned()));
+    layer::toast(t("common.copied"), cx);
 }
 
-fn msg_pic(url: Option<&str>, name: &str, presence: &str, cx: &mut App) -> Div {
-    tab_pic(url, name, presence, cx).flex_none()
+fn copy_code(code: &str, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(code.to_owned()));
+    layer::toast(t("messages.codeCopied"), cx);
 }
 
-fn rule(label: String, dashed: bool) -> Div {
-    let line = || div().flex_1().h(px(1.0)).bg(ui::hair());
+fn ease_out(p: f32) -> f32 {
+    1.0 - (1.0 - p.clamp(0.0, 1.0)).powi(3)
+}
+
+fn said(text: String) -> Div {
+    div().px(u(20.0)).py(u(40.0)).text_size(u(13.0)).text_center().text_color(c("dim")).child(text)
+}
+
+/// One of the three buttons beside the box.
+fn well_tool(id: &'static str, label: String, title: String, on: bool) -> Stateful<Div> {
     div()
+        .id(id)
         .flex()
+        .flex_none()
         .items_center()
-        .gap(em(0.8))
-        .my(em(0.8))
-        .text_size(em(0.82))
-        .text_color(c("dim"))
-        .child(if dashed { div().flex_1().h(px(1.0)).border_t_1().border_dashed().border_color(ui::hair()) } else { line() })
-        .when(!label.is_empty(), |d| d.child(label).child(line()))
+        .justify_center()
+        .size(u(42.0))
+        .rounded(u(2.0))
+        .bg(if on { ca("accent", 0.22) } else { ca("glass-top", 0.55) })
+        .when(!on, |d| d.hover(|s| s.bg(ca("glass-top", 0.95))))
+        .aria_label(label)
+        .tooltip(ui::tip(title))
+}
+
+/// How much of a nudge's wait is left, as a ring.
+fn ring(share: f32) -> impl IntoElement {
+    canvas(|_, _, _| {}, move |b, _, window, _| {
+        let r = (b.size.width / 2.0) - px(1.0);
+        let mut arc = |from: f32, to: f32, color: Hsla| {
+            let mut path = PathBuilder::stroke(px(2.0));
+            let n = ((to - from) * 60.0).ceil().max(1.0) as usize;
+            for i in 0..=n {
+                let a = (from + (to - from) * i as f32 / n as f32) * std::f32::consts::TAU;
+                let p = b.center() + point(r * a.sin(), -r * a.cos());
+                if i == 0 { path.move_to(p) } else { path.line_to(p) }
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        };
+        let share = share.clamp(0.0, 1.0);
+        if share < 1.0 {
+            arc(share, 1.0, ca("dim2", 0.95));
+        }
+        if share > 0.0 {
+            arc(0.0, share, ca("accent-soft", 0.9));
+        }
+    })
+    .absolute()
+    .left(u(7.0))
+    .top(u(7.0))
+    .size(u(28.0))
+}
+
+fn day_rule(at: i64) -> Div {
+    let line = || div().h(px(1.0)).bg(ca("dim2", 0.85));
+    div().flex().items_center().h(u(18.0)).mt(u(12.0)).mb(u(6.0)).gap(u(8.0)).text_size(u(10.0)).whitespace_nowrap().text_color(c("dim")).child(line().flex_none().w(relative(0.2))).child(data::day_line(at)).child(line().flex_1())
 }
 
 fn new_marker() -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(em(0.8))
-        .my(em(0.5))
-        .text_size(em(0.82))
-        .text_color(c("accent"))
-        .font_weight(FontWeight::BOLD)
-        .child(div().flex_1().h(px(1.0)).bg(ca("accent", 0.6)))
-        .child(t("messages.newMessages"))
-        .child(div().flex_1().h(px(1.0)).bg(ca("accent", 0.6)))
+    let line = || div().h(px(1.0)).bg(ca("accent", 0.5));
+    let text = orbiterm_ui::shape::upper(&t("messages.newMessages"));
+    div().flex().items_center().gap(u(8.0)).mt(u(10.0)).mb(u(2.0)).text_size(u(10.0)).whitespace_nowrap().text_color(c("accent")).child(line().flex_none().w(relative(0.2))).child(text).child(line().flex_1())
 }
 
-/// A rocket's line or a nudge's: a round icon, who did it, the time.
-fn system_row(rocket: bool, mine: bool, at: i64, name: &str) -> Div {
+/// A rocket's line or a nudge's: a round mark, who did it, the time.
+fn system_row(rocket: bool, mine: bool, at: i64, name: &str, again: bool, shake: (f32, f32)) -> Div {
     let key = format!("messages.sys.{}{}", if rocket { "atk" } else { "ndg" }, if mine { ".mine" } else { "" });
-    let line = tp(&key, &[("name", name)]);
+    let (hot, amber): (Hsla, Hsla) = (rgb(0xff6a1a).into(), rgb(0xffb020).into());
+    let (ground, edge, ink) = match (rocket, mine) {
+        (true, _) => (hot.opacity(0.14), hot.opacity(0.55), amber),
+        (_, true) => (transparent_black(), ca("dim2", 0.95), c("txt3")),
+        _ => (ca("accent-soft", 0.13), ca("accent-soft", 0.4), c("accent-soft")),
+    };
     div()
         .flex()
         .items_center()
-        .gap(em(0.7))
-        .my(em(0.4))
-        .pl(em(0.2))
-        .child(div().flex().items_center().justify_center().size(em(1.9)).rounded_full().bg(ca("accent", 0.14)).child(ui::icon(if rocket { icons::ROCKET } else { icons::NUDGE }, 1.1, c("accent-soft"))))
-        .child(div().flex_1().min_w_0().child(parts::rich(&line, c("txt3"))))
-        .child(div().text_size(em(0.82)).text_color(c("dim")).child(data::clock(at)))
+        .gap(u(10.0))
+        .min_w_0()
+        .mt(u(if again { 6.0 } else { 14.0 }))
+        .mb(u(4.0))
+        .py(u(2.0))
+        .pr(u(6.0))
+        .child(
+            div()
+                .relative()
+                .left(u(shake.0 * 0.5))
+                .top(u(shake.1 * 0.5))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(u(23.0))
+                .rounded_full()
+                .border_1()
+                .border_color(edge)
+                .bg(ground)
+                .map(|d| if rocket { d.text_size(u(12.0)).line_height(relative(1.0)).child("🚀") } else { d.child(svg().data(NUDGE.as_bytes()).size(u(15.0)).text_color(ink)) }),
+        )
+        .child(div().min_w_0().text_size(u(13.0)).line_height(u(18.0)).text_color(c(if mine { "txt3" } else { "txt2" })).child(parts::rich(&t(&key), &[("name", name)])))
+        .child(div().id(SharedString::from(format!("s-{at}"))).flex_none().self_end().text_size(u(10.0)).line_height(u(15.0)).text_color(c("dim")).tooltip(ui::tip(data::full(at))).child(data::clock(at)))
 }
 
+/// The shapes of a conversation that is on its way.
 fn skeleton() -> Div {
-    let bar = |w: f32| div().h(em(0.8)).w(relative(w)).rounded(em(0.3)).bg(white().opacity(0.06));
-    div().flex().flex_col().gap(em(1.4)).p(em(1.2)).children([(vec![0.3, 0.6, 0.35]), (vec![0.22, 0.5]), (vec![0.28, 0.7, 0.55, 0.3])].into_iter().map(move |lines| {
-        div().flex().gap(em(0.8)).child(div().size(em(2.1)).rounded_full().bg(white().opacity(0.06))).child(div().flex().flex_col().flex_1().gap(em(0.5)).children(lines.into_iter().map(bar)))
+    let grey = || div().rounded(u(3.0)).bg(ca("dim2", 0.45));
+    let blocks: [(f32, &[f32]); 3] = [(92.0, &[0.64, 0.38]), (70.0, &[0.52]), (84.0, &[0.72, 0.58, 0.3])];
+    div().flex().flex_col().gap(u(20.0)).pt(u(14.0)).pl(u(14.0)).pr(u(6.0)).children(blocks.into_iter().map(|(name, lines)| {
+        div().flex().gap(u(9.0)).child(grey().flex_none().size(u(23.0))).child(div().flex().flex_col().flex_1().gap(u(8.0)).pt(u(6.0)).child(grey().h(u(10.0)).w(u(name))).children(lines.iter().map(|w| grey().h(u(9.0)).w(relative(*w)))))
     }))
 }
 
 impl Render for ChatPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.drawn = Instant::now();
-        self.arm_clock(cx);
-        let id = self.front(cx);
-        let shake = self.shake.map(|t| t.elapsed().as_millis()).filter(|ms| *ms < SHAKE_MS);
-        if shake.is_some() {
+        // Something moves only while one of these is on its way.
+        self.fresh.take_if(|f| f.1.elapsed() > JOLT);
+        self.flash.take_if(|f| f.1.elapsed() > FLASH);
+        self.jolts.retain(|_, at| at.elapsed() < JOLT);
+        if !native::reduce_motion() && (self.fresh.is_some() || !self.jolts.is_empty()) || self.flash.is_some() {
             window.request_animation_frame();
-        } else {
-            self.shake = None;
         }
-        let dx = shake.map_or(0.0, |ms| {
-            let k = 1.0 - ms as f32 / SHAKE_MS as f32;
-            (ms as f32 / 28.0).sin() * 7.0 * k
+        if self.list.item_count() != self.rows(cx) {
+            self.list.reset(self.rows(cx));
+            self.to_newest();
+        }
+        let card = self.card.take().and_then(|c| {
+            let drawn = self.card(&c, window, cx);
+            self.card = drawn.is_some().then_some(c);
+            drawn
         });
-        let gone = id.as_ref().is_some_and(|i| self.store.read(cx).friend(i).is_none());
-        let body: AnyElement = match id.clone() {
+        let body: AnyElement = match self.shown.clone() {
             None => ui::controls::empty(icons::FEEDBACK, t("cloud.friends.message"), t("messages.last.none")).into_any_element(),
             Some(id) => {
-                let state = self.list(&id, cx);
-                let who = id.clone();
-                let list_el = list(state, cx.processor(move |this, ix, window, cx| this.row(&who, ix, window, cx))).size_full();
+                let gone = self.store.read(cx).friend(&id).is_none();
+                let rows = list(self.list.clone(), cx.processor(|this, ix, window, cx| this.row(ix, window, cx))).size_full();
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(div().id("conversation").flex_1().min_h_0().child(list_el))
-                    .when(gone, |d| d.child(div().flex_none().px(em(1.0)).py(em(0.5)).bg(ca("amber", 0.12)).text_color(c("amber")).child(t("messages.chat.notFriends"))))
+                    .child(div().flex_1().min_h_0().child(rows))
+                    // Removed from friends: what was said stays, but nothing more goes out.
+                    .when(gone, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .mx(u(10.0))
+                                .mb(u(6.0))
+                                .px(u(10.0))
+                                .py(u(6.0))
+                                .rounded(u(4.0))
+                                .border_1()
+                                .border_color(ca("red", 0.45))
+                                .bg(ca("red", 0.08))
+                                .text_size(u(12.0))
+                                .text_center()
+                                .text_color(c("red"))
+                                .child(t("messages.chat.notFriends")),
+                        )
+                    })
                     .child(self.composer(&id, window, cx))
                     .into_any_element()
             }
         };
         div()
-            .id("chat-page")
+            .id("chat")
             .key_context("Chat")
             .track_focus(&self.focus)
             .relative()
             .flex()
             .flex_col()
             .size_full()
-            .left(px(dx))
-            .font_family(crate::sans())
+            .overflow_hidden()
+            .font_family(sans())
             .text_color(c("txt"))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                let k = ev.keystroke.key.as_str();
-                let m = &ev.keystroke.modifiers;
-                match k {
-                    "escape" if this.escape(window, cx) => cx.stop_propagation(),
-                    "tab" if this.code && !m.shift => {
-                        this.input.update(cx, |i, cx| i.insert("  ", window, cx));
-                        cx.stop_propagation();
-                    }
-                    "tab" if !this.suggest.is_empty() => {
-                        this.take_suggestion(window, cx);
-                        cx.stop_propagation();
-                    }
-                    "down" | "up" if !this.suggest.is_empty() => {
-                        let n = this.suggest.len();
-                        this.suggest_at = if k == "down" { (this.suggest_at + 1) % n } else { (this.suggest_at + n - 1) % n };
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                    "tab" if m.control => {
-                        let (tabs, front) = {
-                            let s = this.store.read(cx);
-                            (s.tabs.clone(), s.front.clone())
-                        };
-                        if let Some(at) = tabs.iter().position(|t| Some(t) == front.as_ref()) {
-                            let next = tabs[(at + if m.shift { tabs.len() - 1 } else { 1 }) % tabs.len()].clone();
-                            this.store.update(cx, |s, cx| s.show(&next, cx));
-                            this.swap_draft(window, cx);
-                        }
-                        cx.stop_propagation();
-                    }
-                    _ => {}
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.escape(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, key: &Enter, window, cx| this.enter(key, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.arrow(false, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.arrow(true, cx)))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| this.tab_key(window, cx)))
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| this.paste(window, cx)))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.key(ev, window, cx)))
+            .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| {
+                if matches!(ev.keystroke.key.as_str(), "left" | "right") {
+                    this.look_up(cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.dragged(ev, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
+                if let Some(s) = &mut this.selected {
+                    s.dragging = false;
+                }
+            }))
+            // A press anywhere else takes the selection away; the message's own comes after this one.
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                this.hide_card(cx);
+                if ev.button == MouseButton::Left && !ev.modifiers.shift && this.selected.take().is_some() {
+                    cx.notify();
                 }
             }))
             .child(self.bar(cx))
             .child(body)
+            .children(card)
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
     }
 }

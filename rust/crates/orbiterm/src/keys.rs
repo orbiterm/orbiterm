@@ -1,8 +1,8 @@
 //! The keys, as the user has them in Settings > Shortcuts, and the menu bar.
 
-use crate::desk;
-use crate::window::{BiggerText, DefaultText, SmallerText, ToggleChats, show_main};
+use crate::window::{BiggerText, DefaultText, SmallerText, ToggleChats, in_main, show_main};
 use crate::workspace::*;
+use crate::{accounts, cleanup, desk, joins, worktrees};
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_model::shortcuts::{DASHBOARD_ONLY, PANE_ACTIONS, Platform, Shortcuts, TAB_ACTIONS, split};
@@ -15,7 +15,7 @@ actions!(
     app,
     [
         Quit, Hide, HideOthers, Minimize, Zoom, ToggleFullScreen, CloseWindow, MergeAllWindows, Dashboard, ReloadDashboard, Settings, CleanUp, NewTerminal, NewWorktree,
-        MoveToWorktree, CreatePr, MergeWorktree, DeleteWorktree, NewFile, ShortcutsWheel, EnvFiles, ShowViktoria, KeyboardShortcuts, WhatsNew, Tips
+        MoveToWorktree, CreatePr, MergeWorktree, DeleteWorktree, ClaudeAccount, NewFile, ShortcutsWheel, EnvFiles, ShowViktoria, KeyboardShortcuts, WhatsNew, Tips
     ]
 );
 
@@ -31,6 +31,18 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &Dashboard, cx| cx.defer(show_main));
     cx.on_action(|_: &MergeAllWindows, cx| cx.defer(desk::merge_all));
+    cx.on_action(|_: &Settings, cx| in_main(cx, |window, cx| orbiterm_ui_settings::open_settings(None, window, cx)));
+    cx.on_action(|_: &WhatsNew, cx| in_main(cx, joins::whats_new));
+    cx.on_action(|_: &Tips, cx| in_main(cx, joins::tips));
+    cx.on_action(|_: &NewFile, cx| in_main(cx, orbiterm_ui_git::fileedit::new_file));
+    cx.on_action(|_: &CleanUp, cx| in_main(cx, cleanup::open));
+    cx.on_action(|_: &NewTerminal, cx| in_main(cx, |window, cx| orbiterm_ui_overlay::open_picker(Default::default(), window, cx)));
+    cx.on_action(|_: &NewWorktree, cx| in_main(cx, worktrees::new_of_front));
+    cx.on_action(|_: &MoveToWorktree, cx| in_main(cx, worktrees::move_front));
+    cx.on_action(|_: &CreatePr, cx| in_main(cx, |window, cx| worktrees::ship_front("create", window, cx)));
+    cx.on_action(|_: &MergeWorktree, cx| in_main(cx, |window, cx| worktrees::ship_front("merge", window, cx)));
+    cx.on_action(|_: &DeleteWorktree, cx| in_main(cx, |window, cx| worktrees::ship_front("delete", window, cx)));
+    cx.on_action(|_: &ReloadDashboard, cx| cx.refresh_windows());
     let on_window = |cx: &mut App, act: fn(&mut Window, &mut App)| {
         cx.defer(move |cx| {
             if let Some(w) = cx.active_window() {
@@ -42,6 +54,21 @@ pub fn init(cx: &mut App) {
     cx.on_action(move |_: &Zoom, cx| on_window(cx, |w, _| w.zoom_window()));
     cx.on_action(move |_: &ToggleFullScreen, cx| on_window(cx, |w, _| w.toggle_fullscreen()));
     cx.on_action(move |_: &CloseWindow, cx| on_window(cx, desk::close_window));
+    cx.on_action(move |_: &ClaudeAccount, cx| on_window(cx, accounts::menu_of_front));
+    cx.on_action(move |_: &ShortcutsWheel, cx| on_window(cx, |window, cx| orbiterm_ui_overlay::open_ring(window.mouse_position(), window, cx)));
+    cx.on_action(move |_: &EnvFiles, cx| {
+        on_window(cx, |window, cx| {
+            let front = desk::Desk::global(cx).read(cx).front(cx);
+            if let Some(w) = front {
+                w.update(cx, |w, cx| {
+                    if let Some(id) = w.front().map(|p| p.view.entity_id()) {
+                        w.env_files(id, window, cx);
+                    }
+                });
+            }
+        });
+    });
+    cx.on_action(move |_: &KeyboardShortcuts, cx| on_window(cx, orbiterm_ui_settings::open_cheatsheet));
     let theirs = cx.key_bindings().borrow().bindings().cloned().collect();
     cx.set_global(Theirs(theirs));
     bind(cx);
@@ -193,7 +220,7 @@ fn menus() -> Vec<Menu> {
             .collect()
     };
     let mut chat = of(&["newTerminal", "newWorktree", "moveToWorktree", "-", "createPR"]);
-    chat.extend([MenuItem::action(m("mergeInto"), MergeWorktree), MenuItem::action(m("deleteWorktree"), DeleteWorktree)]);
+    chat.extend([MenuItem::action(m("mergeInto"), MergeWorktree), MenuItem::action(m("deleteWorktree"), DeleteWorktree), MenuItem::separator(), MenuItem::action(m("claudeAccount"), ClaudeAccount)]);
     chat.extend(of(&["-", "newFile", "newTab", "newTabNext", "splitVertically", "splitHorizontally", "shortcutsWheel", "-", "closePane", "closeWindow", "undoClose"]));
     let mut edit = vec![MenuItem::os_action(m("cut"), gpui_base::input::Cut, OsAction::Cut), MenuItem::os_action(m("copy"), Copy, OsAction::Copy)];
     edit.extend(of(&["envFiles", "copyReply", "speedRead"]));

@@ -1,308 +1,358 @@
 //! Settings > Appearance: the theme, the companion, the interface's text, the terminals' text and the AIs' colours.
 
+use crate::fonts::{self, SIZES};
+use crate::kit::{self, Look, u};
 use crate::page::SettingsPage;
-use crate::{Changed, MascotAsset, host, kit};
+use crate::{Changed, MascotAsset, host};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{i18n, prefs, t, themes, tp};
+use orbiterm_base::{prefs, t, themes, tp};
 use orbiterm_model::aicolors;
+use orbiterm_model::shortcuts::Shortcuts;
 use orbiterm_model::termlook::TerminalFont;
 use orbiterm_term::settings as term;
-use orbiterm_ui::controls::{Look, Picked, Select, button, meter, segments, switch};
-use orbiterm_ui::{c, ca, em, hair, layer, shape};
+use orbiterm_ui::controls::{Picked, Select};
+use orbiterm_ui::{c, ca, fmt, layer, mono, shape};
 
 pub const UI_SCALES: [f64; 4] = [1.0, 1.1, 1.25, 1.4];
-const MONO_FAMILIES: [&str; 22] = [
-    "SF Mono", "Menlo", "Monaco", "JetBrains Mono", "Fira Code", "Cascadia Mono", "Cascadia Code", "MesloLGS NF", "CaskaydiaCove Nerd Font", "Hack",
-    "Source Code Pro", "IBM Plex Mono", "Consolas", "Courier New", "Andale Mono", "Roboto Mono", "Ubuntu Mono", "Iosevka", "Geist Mono", "Inconsolata",
-    "Fira Mono", "DejaVu Sans Mono",
+pub const MASCOT_CREDIT: &str = "Model: Mei Sakuraniwa \u{a9} ProjectCorelinjp";
+/// What the licences ask for (VRoid: that phrase; WalkLoop: its readme's form).
+const MASCOT_CREDITS: [&str; 3] = [
+    "Character animation credits to pixiv Inc.'s VRoid Project",
+    "モーション：WalkLoop_v1_MotionDa／AirisuAsbel（だらてん） https://daraten.booth.pm/",
+    "Motions: Sachi (sachi2222, CC0), rerofumi (CC0), Maron Yatsuhashi, miracorabo",
 ];
+/// Her model's size in megabytes, until a download says it.
+const MASCOT_MB: u64 = 34;
 
 pub struct State {
     font: Entity<Select>,
-    _subs: Vec<Subscription>,
+    /// Whether the AIs use the theme's colours: read from their own files, None until that is done.
+    ai: Option<bool>,
+    ai_busy: bool,
+    _sub: Subscription,
 }
 
 impl State {
     pub fn new(_: &mut Window, cx: &mut Context<SettingsPage>) -> Self {
-        let font = cx.new(|_| Select::new(font_options(), TerminalFont::picked(), t("settings.font")));
-        let sub = cx.subscribe(&font, |_, _, Picked(family): &Picked, cx| pick_font(family.as_ref(), cx));
-        State { font, _subs: vec![sub] }
+        let font = cx.new(|_| Select::new(font_options(), font_value(), t("settings.termFont.tip")));
+        let sub = cx.subscribe(&font, |_, _, Picked(family): &Picked, cx| {
+            if TerminalFont::set((!family.is_empty()).then_some(family.as_ref()), &term::has_font) {
+                terminal_changed(cx);
+            } else {
+                layer::toast_error(t("settings.toast.failed"), cx);
+            }
+        });
+        State { font, ai: None, ai_busy: false, _sub: sub }
     }
 
-    pub fn language_changed(&mut self, cx: &mut Context<SettingsPage>) {
-        let now = TerminalFont::picked();
-        self.font.update(cx, |s, cx| s.set(font_options(), now, cx));
+    /// The list of fonts again: found, picked or in another language.
+    pub fn fill(&mut self, cx: &mut Context<SettingsPage>) {
+        self.font.update(cx, |s, cx| s.set(font_options(), font_value(), cx));
     }
 }
 
-/// The picked family first ("as it is now"), then the monospace families this computer has.
+/// The usual family first, as it came; the others by name.
 fn font_options() -> Vec<(SharedString, SharedString)> {
-    let now = TerminalFont::picked();
-    let usual = TerminalFont::usual(None, &term::has_font);
-    let mut out: Vec<(SharedString, SharedString)> = vec![("".into(), format!("{usual}{}", t("fonts.asInIterm").trim_end_matches(|c: char| c == ' ')).replace(&t("fonts.asInIterm"), "").into())];
-    out[0].1 = if cfg!(target_os = "macos") && orbiterm_model::termlook::ITermLook::current().is_some() { format!("{usual}{}", t("fonts.asInIterm")).into() } else { usual.clone().into() };
-    for f in MONO_FAMILIES.iter().filter(|f| term::has_font(f) && **f != usual) {
-        out.push(((*f).into(), (*f).into()));
-    }
-    if !now.is_empty() && !out.iter().any(|(id, _)| *id == now) {
-        out.push((now.clone().into(), now.into()));
-    }
-    out
+    let (usual, from_iterm) = fonts::usual();
+    let first = if from_iterm { format!("{usual}{}", t("fonts.asInIterm")) } else { usual.clone() };
+    let now = [fonts::current()];
+    let others = fonts::families().unwrap_or(&now).iter().filter(|f| **f != usual);
+    std::iter::once(("".into(), first.into())).chain(others.map(|f| (f.clone().into(), f.clone().into()))).collect()
 }
 
-fn pick_font(family: &str, cx: &mut App) {
-    let family = (!family.is_empty()).then_some(family);
-    if !TerminalFont::set(family, &term::has_font) {
-        layer::toast_error(t("settings.toast.failed"), cx);
-        return;
-    }
-    apply_terminal(cx);
+fn font_value() -> SharedString {
+    let now = fonts::current();
+    if now == fonts::usual().0 { "".into() } else { now.into() }
 }
 
-/// The terminals take the font and size at once; the app is told too (it reads the cursor from the iTerm profile).
-fn apply_terminal(cx: &mut App) {
-    let family = TerminalFont::current(None, &term::has_font);
-    let size = terminal_size();
-    let now = (*term::get()).clone();
-    term::set(term::Settings { font_family: if term::has_font(&family) { family } else { now.font_family.clone() }, font_size: size, ..now });
+fn terminal_changed(cx: &mut App) {
     host(cx).terminal_look_changed(cx);
     crate::changed(Changed::TerminalLook, cx);
 }
 
-pub fn terminal_size() -> f32 {
-    prefs::number("terminalFontSize").filter(|s| *s >= 9.0).map_or_else(|| term::get().font_size, |s| s as f32).clamp(9.0, 24.0)
+pub fn mascot_on() -> bool {
+    prefs::bool("mascotEnabled", false)
 }
 
-fn set_terminal_size(n: f32, cx: &mut App) {
-    prefs::set("terminalFontSize", f64::from(n.clamp(9.0, 24.0)));
-    apply_terminal(cx);
+pub fn set_mascot(on: bool, cx: &mut App) {
+    prefs::set("mascotEnabled", on);
+    crate::changed(Changed::Pref("mascotEnabled"), cx);
 }
 
-/// Viktoria's rows: the download, the switch, Mischief and the credit. Also on the Themes page.
-pub fn mascot_rows(cx: &App) -> Vec<AnyElement> {
-    let asset = host(cx).mascot_asset();
-    let on = prefs::bool("mascotEnabled", false);
-    let level = prefs::number("mascotMischief").map_or(3, |n| n as i64).clamp(0, 3);
-    let slot: AnyElement = match asset {
-        MascotAsset::Ready => switch("mascot-on", on, t("settings.mascot.show"), |on, _, cx| {
-            prefs::set("mascotEnabled", on);
-            crate::changed(Changed::Pref("mascotEnabled"), cx);
+/// How naughty she is, 0 to 3, and the names of the levels.
+pub fn mischief() -> i64 {
+    prefs::number("mascotMischief").filter(|n| (0.0..=3.0).contains(n)).map_or(1, |n| n as i64)
+}
+
+pub fn mischief_names() -> Vec<(i64, SharedString)> {
+    (0..4).map(|i| (i, t(&format!("settings.mischief.{i}")).into())).collect()
+}
+
+pub fn set_mischief(level: &i64, _: &mut Window, cx: &mut App) {
+    prefs::set("mascotMischief", *level);
+    crate::changed(Changed::Pref("mascotMischief"), cx);
+}
+
+/// Whether she can be switched on: her model is here.
+pub fn mascot_ready(cx: &App) -> bool {
+    matches!(host(cx).mascot_asset(), None | Some(MascotAsset::Ready))
+}
+
+/// What stands where her switch goes while her model isn't here. Settings and the Themes page both show it.
+pub fn mascot_slot(cx: &App) -> Option<AnyElement> {
+    let get = |label: String| {
+        kit::button("mascot-get", label, Look::Main, true, |_, _, cx| {
+            host(cx).mascot_get(cx);
+            crate::redraw(cx);
         })
-        .into_any_element(),
-        MascotAsset::None | MascotAsset::Failed => div()
-            .flex()
-            .items_center()
-            .gap(em(0.8))
-            .when(asset == MascotAsset::Failed, |d| d.child(div().text_color(c("red")).child(t("cloud.mascot.failed"))))
-            .child(
-                button("mascot-get", if asset == MascotAsset::Failed { t("common.retry") } else { tp("cloud.mascot.get", &[("mb", "34")]) }, Look::Plain)
-                    .on_click(|_, _, cx| {
-                        host(cx).mascot_get(cx);
-                        crate::changed(Changed::Pref("mascotAsset"), cx);
-                    }),
-            )
-            .into_any_element(),
+    };
+    Some(match host(cx).mascot_asset()? {
+        MascotAsset::Ready => return None,
+        MascotAsset::Missing => get(tp("cloud.mascot.get", &[("mb", &MASCOT_MB.to_string())])).into_any_element(),
+        MascotAsset::Failed => {
+            div().flex().items_center().gap(u(12.0)).child(div().text_size(u(12.0)).child(t("cloud.mascot.failed"))).child(get(t("common.retry"))).into_any_element()
+        }
         MascotAsset::Downloading { got, total } => {
-            let share = if total > 0 { got as f32 / total as f32 } else { 0.0 };
+            let share = if total > 0 { (got as f32 / total as f32).min(1.0) } else { 0.0 };
+            let of = if total > 0 { (total + 524_288) / 1_048_576 } else { MASCOT_MB };
             div()
                 .flex()
                 .items_center()
-                .gap(em(0.8))
-                .child(div().w(em(10.0)).child(meter(share, c("accent"))))
-                .child(div().text_color(c("txt3")).child(format!("{} / {} MB", got / 1_048_576, if total > 0 { total / 1_048_576 } else { 34 })))
-                .child(orbiterm_ui::icon_button("mascot-cancel", orbiterm_ui::icons::CLOSE, t("cloud.mascot.cancel")).on_click(|_, _, cx| {
-                    host(cx).mascot_cancel(cx);
-                    crate::changed(Changed::Pref("mascotAsset"), cx);
-                }))
+                .gap(u(10.0))
+                .child(
+                    div()
+                        .id("mascot-bar")
+                        .role(Role::ProgressIndicator)
+                        .aria_label(t("cloud.mascot.downloading"))
+                        .w(u(120.0))
+                        .h(u(6.0))
+                        .rounded(u(3.0))
+                        .overflow_hidden()
+                        .bg(ca("accent", 0.18))
+                        .child(div().h_full().w(relative(share)).bg(c("accent"))),
+                )
+                .child(div().min_w(u(72.0)).text_size(u(12.0)).font_weight(FontWeight::SEMIBOLD).child(format!("{} / {of} MB", got / 1_048_576)))
+                .child(
+                    kit::button("mascot-cancel", "\u{2715}", Look::Plain, true, |_, _, cx| {
+                        host(cx).mascot_cancel(cx);
+                        crate::redraw(cx);
+                    })
+                    .size(u(28.0))
+                    .px_0()
+                    .aria_label(t("cloud.mascot.cancel")),
+                )
                 .into_any_element()
         }
-    };
-    let mut rows = vec![kit::line("Viktoria", t("settings.mascot.hint"), slot).into_any_element()];
-    if on && asset == MascotAsset::Ready {
-        let names: Vec<(i64, SharedString)> = (0..4).map(|i| (i, t(&format!("settings.mischief.{i}")).into())).collect();
-        rows.push(
-            kit::line(
-                t("settings.mascot.mischief"),
-                t("settings.mascot.mischiefHint"),
-                segments("mischief", &level, &names, |n, _, cx| {
-                    prefs::set("mascotMischief", *n);
-                    crate::changed(Changed::Pref("mascotMischief"), cx);
-                }),
-            )
-            .into_any_element(),
-        );
-        rows.push(
-            kit::line(
-                "",
-                "",
-                button("mascot-remove", tp("settings.mascot.remove", &[("size", "34 MB")]), Look::Quiet).on_click(|_, window, cx| {
-                    orbiterm_ui::ask::confirm(t("settings.mascot.remove").replace(" ({size})", ""), "", t("common.remove"), window, cx, |_, cx| {
-                        host(cx).mascot_remove(cx);
-                        crate::changed(Changed::Pref("mascotAsset"), cx);
-                    });
-                }),
-            )
-            .into_any_element(),
-        );
-        rows.push(kit::note("Model: Mei Sakuraniwa \u{a9} ProjectCorelinjp").into_any_element());
+    })
+}
+
+/// The mascot's group, and her credits under it while she is on.
+fn mascot(cx: &App) -> Div {
+    let on = mascot_on() && mascot_ready(cx);
+    let control = mascot_slot(cx).unwrap_or_else(|| kit::switch("mascot-on", on, true, t("settings.mascot.show"), |on, _, cx| set_mascot(on, cx)).into_any_element());
+    let mut rows = vec![kit::line("Viktoria", t("settings.mascot.hint"), control).into_any_element()];
+    if on {
+        let level = kit::segments("mischief", Some(&mischief()), &mischief_names(), true, set_mischief);
+        rows.push(kit::line(t("settings.mascot.mischief"), t("settings.mascot.mischiefHint"), level).into_any_element());
     }
-    rows
+    if host(cx).mascot_asset() == Some(MascotAsset::Ready) {
+        rows.push(
+            div()
+                .flex()
+                .pt(u(8.0))
+                .pb(u(4.0))
+                .child(
+                    div()
+                        .id("mascot-remove")
+                        .py(u(4.0))
+                        .cursor(shape::pointer())
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .text_color(c("dim"))
+                        .text_size(u(13.0))
+                        .underline()
+                        .hover(|s| s.text_color(c("hi")))
+                        .focus_visible(|s| s.text_color(c("hi")))
+                        .on_click(|_, _, cx| {
+                            host(cx).mascot_remove(cx);
+                            set_mascot(false, cx);
+                        })
+                        .child(tp("settings.mascot.remove", &[("size", &format!("{MASCOT_MB} MB"))])),
+                )
+                .into_any_element(),
+        );
+    }
+    let group = kit::group(t("settings.g.mascot"), rows);
+    if on { group.child(kit::note(div().flex().flex_col().child(MASCOT_CREDIT).children(MASCOT_CREDITS))) } else { group }
 }
 
 impl SettingsPage {
-    pub(crate) fn appearance(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Vec<(i32, AnyElement)> {
-        let theme = themes::chosen();
-        let mut out: Vec<(i32, AnyElement)> = Vec::new();
+    /// The fonts of this computer and the AIs' own settings, read in the background.
+    pub(crate) fn read_look(&mut self, cx: &mut Context<Self>) {
+        let text = cx.text_system().clone();
+        let known = fonts::families().is_some();
+        cx.spawn(async move |this, cx| {
+            let ai = cx.background_executor().spawn(async { aicolors::is_on() }).await;
+            let _ = this.update(cx, |p, cx| {
+                p.look.ai = Some(ai);
+                cx.notify();
+            });
+            if !known {
+                cx.background_executor().spawn(async move { fonts::find(&text) }).await;
+                let _ = this.update(cx, |p, cx| p.look.fill(cx));
+            }
+        })
+        .detach();
+    }
 
-        // The colours.
-        out.push((
-            10,
-            kit::group(
-                t("settings.g.colours"),
-                vec![
-                    kit::line(
-                        t("settings.theme"),
-                        t("settings.theme.hint"),
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(em(1.0))
-                            .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(theme.spec.name.clone()))
-                            .child(button("theme-change", t("settings.theme.change"), Look::Plain).on_click(|_, window, cx| crate::open_themes(window, cx))),
-                    )
-                    .into_any_element(),
-                ],
-            )
-            .into_any_element(),
-        ));
+    fn set_ai_colours(&mut self, on: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.look.ai_busy, true) {
+            return;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (done, now) = cx.background_executor().spawn(async move { (aicolors::set(on), aicolors::is_on()) }).await;
+            let _ = this.update(cx, |p, cx| {
+                p.look.ai_busy = false;
+                p.look.ai = Some(now);
+                if let Err(e) = done {
+                    tracing::warn!("AI colours: {e:#}");
+                    layer::toast_error(t("settings.toast.failed"), cx);
+                }
+                crate::changed(Changed::Pref("aiColors"), cx);
+            });
+        })
+        .detach();
+    }
 
-        // The companion.
-        out.push((20, kit::group(t("settings.g.mascot"), mascot_rows(cx)).into_any_element()));
+    pub(crate) fn appearance(&mut self, cx: &mut Context<Self>) -> Vec<(i32, AnyElement)> {
+        let theme = div()
+            .flex()
+            .items_center()
+            .gap(u(12.0))
+            .child(kit::value(themes::chosen().spec.name.clone()))
+            .child(kit::button("theme-change", t("settings.theme.change"), Look::Plain, true, |_, window, cx| crate::open_themes(window, cx)));
+        let colours = kit::group(t("settings.g.colours"), vec![kit::line(t("settings.theme"), t("settings.theme.hint"), theme).into_any_element()]);
 
         // The text of the interface.
-        let scale = prefs::number("uiScale").filter(|s| UI_SCALES.contains(s)).unwrap_or(1.0);
-        let sizes: Vec<(u32, SharedString)> = UI_SCALES.iter().map(|s| ((s * 100.0).round() as u32, format!("{}%", (s * 100.0).round() as u32).into())).collect();
-        let now = (scale * 100.0).round() as u32;
-        let font_now = prefs::string("uiFont").filter(|f| ["system", "rounded"].contains(&f.as_str())).unwrap_or_else(|| "mono".into());
-        let font_pick = div().flex().flex_none().p(em(0.15)).rounded(em(0.4)).border_1().border_color(hair()).bg(black().opacity(0.22)).children(["mono", "system", "rounded"].into_iter().map(|f: &'static str| {
-            let on = f == font_now;
-            let name: String = f.to_owned();
-            div()
-                .id(SharedString::from(format!("ui-font-{f}")))
-                .px(em(0.8))
-                .py(em(0.25))
-                .rounded(em(0.3))
-                .cursor_pointer()
-                .whitespace_nowrap()
-                .font_family(shape::family_of(f))
-                .aria_label(name.clone())
-                .map(|d| if on { d.bg(ca("accent", 0.26)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD) } else { d.text_color(c("txt3")).hover(|s| s.text_color(c("hi"))) })
-                .child(name)
-                .on_click(move |_, _, cx| {
-                    if f == "mono" { prefs::remove("uiFont") } else { prefs::set("uiFont", f) }
-                    crate::changed(Changed::InterfaceFont, cx);
-                })
-        }));
-        out.push((
-            30,
-            kit::group(
-                t("settings.g.dashText"),
-                vec![
-                    kit::line(
-                        t("settings.size"),
-                        t("settings.dashSize.hint"),
-                        segments("ui-size", &now, &sizes, |p, _, cx| {
-                            let scale = f64::from(*p) / 100.0;
-                            if scale == 1.0 { prefs::remove("uiScale") } else { prefs::set("uiScale", scale) }
-                            crate::changed(Changed::InterfaceSize, cx);
-                        }),
-                    )
-                    .into_any_element(),
-                    kit::line(t("settings.font"), t("settings.dashFont.hint"), font_pick).into_any_element(),
-                ],
-            )
-            .into_any_element(),
-        ));
+        let scale = |s: f64| (s * 100.0).round() as u32;
+        let sizes: Vec<(u32, SharedString)> = UI_SCALES.iter().map(|s| (scale(*s), fmt::percent(*s, 0).into())).collect();
+        let size = scale(prefs::number("uiScale").filter(|s| UI_SCALES.contains(s)).unwrap_or(1.0));
+        let size = kit::segments("ui-size", Some(&size), &sizes, true, |p, _, cx| {
+            prefs::set("uiScale", f64::from(*p) / 100.0);
+            crate::changed(Changed::InterfaceSize, cx);
+        });
+        // Their names are the same in every language, as in the app's own list.
+        let faces: Vec<(&'static str, SharedString)> = ["mono", "system", "rounded"].map(|f| (f, f.into())).to_vec();
+        let face = prefs::string("uiFont");
+        let face = faces.iter().map(|f| f.0).find(|f| face.as_deref() == Some(*f)).unwrap_or("mono");
+        let face = kit::segments("ui-font", Some(&face), &faces, true, |f, _, cx| {
+            prefs::set("uiFont", *f);
+            crate::changed(Changed::InterfaceFont, cx);
+        });
+        let interface = kit::group(
+            t("settings.g.dashText"),
+            vec![kit::line(t("settings.size"), t("settings.dashSize.hint"), size).into_any_element(), kit::line(t("settings.font"), t("settings.dashFont.hint"), face).into_any_element()],
+        );
 
-        // The text of the terminals.
-        let size = terminal_size();
-        let family = TerminalFont::current(None, &term::has_font);
-        let missing = {
-            let picked = TerminalFont::picked();
-            (!picked.is_empty() && !term::has_font(&picked)).then(|| tp("fonts.missing", &[("family", &picked), ("current", &family)]))
+        let ai = kit::switch("ai-colours", self.look.ai == Some(true), self.look.ai.is_some() && !self.look.ai_busy, t("settings.aiColours.tip"), {
+            let this = cx.weak_entity();
+            move |on, _, cx| {
+                let _ = this.update(cx, |p, cx| p.set_ai_colours(on, cx));
+            }
+        });
+        let advanced = kit::fold(
+            "fold-ai-colours",
+            t("settings.advanced"),
+            t("settings.g.aiColours"),
+            self.folds.contains("ai-colours"),
+            self.fold_toggle("ai-colours", cx),
+            vec![kit::line(t("settings.aiColours"), t("settings.aiColours.hint"), ai).into_any_element()],
+        );
+        vec![
+            (10, colours.into_any_element()),
+            (20, mascot(cx).into_any_element()),
+            (30, interface.into_any_element()),
+            (40, self.terminal_text().into_any_element()),
+            (50, advanced.into_any_element()),
+        ]
+    }
+
+    fn terminal_text(&self) -> Div {
+        let (size, family, picked) = (fonts::size(), fonts::current(), TerminalFont::picked());
+        let note = if !picked.is_empty() && picked != family { tp("fonts.missing", &[("family", &picked), ("current", &family)]) } else { t("fonts.note") };
+        let keys = Shortcuts::default();
+        let (big, small) = (keys.label(&keys.combo("biggerText")), keys.label(&keys.combo("smallerText")));
+        let hint = if big.is_empty() || small.is_empty() { t("fonts.hint") } else { tp("fonts.keyHint", &[("big", &big), ("small", &small)]) };
+        let step = |id: &'static str, sign: &'static str, by: f64, name: &str| {
+            let able = SIZES.contains(&(size + by));
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(u(33.6))
+                .h(u(32.0))
+                .map(|d| if by < 0.0 { d.rounded_l(u(6.0)) } else { d.rounded_r(u(6.0)) })
+                .role(Role::Button)
+                .aria_label(t(name))
+                .tooltip(orbiterm_ui::tip(t(name)))
+                .text_color(c("accent-soft"))
+                .text_size(u(17.6))
+                .map(|d| {
+                    if !able {
+                        return d.opacity(0.4);
+                    }
+                    d.cursor(shape::pointer())
+                        .tab_index(0)
+                        .hover(|s| s.bg(c("accent")).text_color(c("ink")))
+                        .focus_visible(|s| s.bg(ca("accent", 0.3)))
+                        .on_click(move |_, _, cx| {
+                            fonts::set_size(size + by);
+                            terminal_changed(cx);
+                        })
+                })
+                .child(sign)
         };
         let stepper = div()
             .flex()
-            .items_center()
-            .gap(em(0.5))
-            .child(button("size-less", "\u{2212}", Look::Plain).aria_label(t("fonts.smaller")).on_click(move |_, _, cx| set_terminal_size(size - 1.0, cx)))
-            .child(div().min_w(em(4.5)).flex().justify_center().text_color(c("hi")).child(tp("fonts.size", &[("n", &format!("{size:.0}"))])))
-            .child(button("size-more", "+", Look::Plain).aria_label(t("fonts.bigger")).on_click(move |_, _, cx| set_terminal_size(size + 1.0, cx)));
-        let (big, small) = if cfg!(target_os = "macos") { ("\u{2318}+", "\u{2318}\u{2212}") } else { ("Ctrl+", "Ctrl\u{2212}") };
-        let demo = div()
-            .my(em(0.6))
-            .px(em(1.0))
-            .py(em(0.8))
-            .rounded(em(0.5))
+            .rounded(u(7.0))
             .border_1()
-            .border_color(hair())
+            .border_color(ca("accent", 0.45))
+            .font_family(mono())
+            .child(step("size-less", "\u{2212}", -1.0, "fonts.smaller"))
+            .child(div().min_w(u(64.0)).flex().items_center().justify_center().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(13.0)).child(tp("fonts.size", &[("n", &size.to_string())])))
+            .child(step("size-more", "+", 1.0, "fonts.bigger"));
+        // A line of a terminal, in the font and at the size the terminals draw it.
+        let points = size as f32;
+        let demo = div()
+            .mt(u(2.0))
+            .mb(u(14.0))
+            .px(u(12.0))
+            .py(u(10.0))
+            .rounded(u(8.0))
+            .border_1()
+            .border_color(ca("accent", 0.22))
             .bg(c("code-bg"))
             .text_color(c("code-fg"))
-            .font_family(SharedString::from(term::terminal_font()))
-            .text_size(px(size))
+            .font_family(SharedString::from(if term::has_font(&family) { family } else { term::terminal_font() }))
+            .text_size(px(points))
+            .line_height(relative(1.35))
             .whitespace_nowrap()
             .overflow_hidden()
             .flex()
+            .items_center()
             .child(div().text_color(c("a2")).child("\u{276f} "))
             .child("claude ")
             .child(div().text_color(c("a3")).child("\"make the login page faster\""))
-            .child("  0O 1lI {}")
-            .child(div().ml(px(2.0)).w(px(size * 0.6)).h(px(size * 1.2)).bg(c("code-cursor")));
-        let ai_on = aicolors::is_on();
-        let folds = self.folds.contains("ai-colours");
-        out.push((
-            40,
-            kit::group(
-                t("settings.g.termText"),
-                vec![
-                    kit::line(t("settings.font"), format!("{}{}", t("settings.termFont.hint"), missing.map(|m| format!(" \u{b7} {m}")).unwrap_or_default()), div().min_w(em(14.0)).child(self.look.font.clone())).into_any_element(),
-                    kit::line(t("settings.size"), format!("{} \u{b7} {}", t("fonts.hint"), tp("fonts.keyHint", &[("big", big), ("small", small)])), stepper).into_any_element(),
-                    div().child(demo).into_any_element(),
-                ],
-            )
-            .into_any_element(),
-        ));
-        out.push((
-            50,
-            kit::fold(
-                "fold-ai-colours",
-                t("settings.advanced"),
-                t("settings.g.aiColours"),
-                folds,
-                self.fold_toggle("ai-colours", cx),
-                vec![kit::group(
-                    t("settings.g.aiColours"),
-                    vec![
-                        kit::line(
-                            t("settings.aiColours"),
-                            t("settings.aiColours.hint"),
-                            switch("ai-colours", ai_on, t("settings.aiColours.tip"), |on, _, cx| {
-                                if let Err(e) = aicolors::set(on) {
-                                    tracing::warn!("AI colours: {e:#}");
-                                    layer::toast_error(t("settings.toast.failed"), cx);
-                                }
-                                crate::changed(Changed::Pref("aiColors"), cx);
-                            }),
-                        )
-                        .into_any_element(),
-                    ],
-                )
-                .into_any_element()],
-            )
-            .into_any_element(),
-        ));
-        let _ = i18n::lang();
-        out
+            .child(div().ml(px(points * 1.6)).text_color(c("dim")).child("0O 1lI {}"));
+        kit::group(
+            t("settings.g.termText"),
+            vec![
+                kit::line(t("settings.font"), note, div().max_w(u(240.0)).child(self.look.font.clone())).into_any_element(),
+                div().child(kit::line(t("settings.size"), hint, stepper)).child(demo).into_any_element(),
+            ],
+        )
     }
 }

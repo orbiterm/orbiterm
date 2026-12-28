@@ -1,9 +1,8 @@
 //! The community feed (community.js, feed.js, feed-draw.js, Messages.swift's FeedPanel) and what goes with it: head to head
 //! with a friend and the weekly goal's moment.
 //!
-//! Today's feed is no page: it is a few lines in the top left corner that slide in, stay five seconds and dissolve. On the
-//! Mac they sit on a see-through panel over whatever app is in front; Windows draws them over the dashboard. Here they are
-//! a view (`KillFeed`) the main window places over its content, at the top left under the bar, with clicks passing through.
+//! The feed is no page: a few lines that slide in, stay five seconds and dissolve. `KillFeed` draws them; the app gives it a
+//! see-through window of its own at the top left corner of the screen, which never takes a click or the focus.
 
 pub mod goal;
 pub mod killfeed;

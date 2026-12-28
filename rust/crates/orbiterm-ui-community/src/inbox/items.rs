@@ -2,6 +2,8 @@
 
 use super::hooks;
 use super::model::{DAY, KEEP, Model, at_ms_key};
+use crate::common::{people, since as age};
+use crate::notes;
 use chrono::{Datelike, Local, TimeZone};
 use gpui::*;
 use orbiterm_base::{i18n::grouped, now_ms, prefs, t, tp};
@@ -56,7 +58,6 @@ pub struct Rel {
     pub version: String,
     pub notes: String,
     pub build: i64,
-    pub published: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -153,7 +154,7 @@ pub fn full_time(ms: f64) -> String {
 }
 
 pub fn ago_short(ms: f64) -> String {
-    if now_ms() - ms < DAY { fmt::ago(ms) } else { full_time(ms) }
+    if now_ms() - ms < DAY { age(ms) } else { full_time(ms) }
 }
 
 /// "last week" for two weeks, then "the week of 9 Nov".
@@ -161,12 +162,7 @@ pub fn week_word(start: &str, cap: bool) -> String {
     let Ok(d) = chrono::NaiveDate::parse_from_str(start, "%Y-%m-%d") else { return String::new() };
     let age = now_ms() - d.and_hms_opt(0, 0, 0).map_or(0.0, |x| x.and_utc().timestamp_millis() as f64);
     let w = if age < 14.0 * DAY { t("inbox.week.last") } else { tp("inbox.week.ofDate", &[("date", &fmt::day(d))]) };
-    if cap {
-        let mut ch = w.chars();
-        ch.next().map(|f| f.to_uppercase().collect::<String>() + ch.as_str()).unwrap_or_default()
-    } else {
-        w
-    }
+    if cap { crate::common::cap(&w) } else { w }
 }
 
 pub fn week_range(start: &str) -> String {
@@ -255,23 +251,24 @@ pub fn metal(id: &str, tier: i64, cx: &App) -> Hsla {
     hooks::get(cx).metal.clone().map_or_else(warm, |f| f(id, tier))
 }
 
-/// A badge's rarity as a number whatever the API sent.
-pub fn pct(v: &Value) -> i64 {
-    v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(0.0).round() as i64
+fn number(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
+/// A badge's rarity as the API wrote it ("4", "0.4"), whatever it sent.
+pub fn pct(v: &Value) -> String {
+    let n = number(v).unwrap_or(0.0).to_string();
+    if crate::common::lang() == "tr" { n.replace('.', ",") } else { n }
 }
 
 pub fn rare(v: &Value) -> bool {
-    !v.is_null() && v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).is_some_and(|r| r <= 5.0)
-}
-
-/// A list of names ("Ada, Lin, Sam"): the pages' conjunction has no key in the catalogs.
-fn names(list: &[String]) -> String {
-    list.join(", ")
+    number(v).is_some_and(|r| r <= 5.0)
 }
 
 // ---------- the items ----------
 
-fn comment_who(m: &Model, n: &Value) -> Who {
+/// Who wrote a comment: a friend as the app knows them, anyone else by the name and picture the notification carries.
+pub fn comment_who(m: &Model, n: &Value) -> Who {
     let p = &n["params"];
     let by = if p["by"].is_object() { p["by"].clone() } else { serde_json::json!({ "name": p["name"] }) };
     let mut w = who(m, &by);
@@ -334,16 +331,15 @@ pub fn collect(m: &Model, st: &State, build: i64, version: &str) -> Vec<Item> {
         it.all = cms;
         out.push(it);
     }
-    let rels: Vec<Rel> = if cfg!(windows) { Vec::new() } else { m.releases.iter().map(|r| Rel { version: r.version.clone(), notes: r.notes.clone(), build: r.build, published: crate::common::iso_ms(&r.published_at).unwrap_or(0.0) }).collect() };
-    let cur = current_release(&rels, version, build);
-    for (i, r) in rels.iter().enumerate() {
+    let cur = crate::notes::find(&m.releases, version, build);
+    for (i, r) in m.releases.iter().enumerate() {
         if build > 0 && r.build > build {
             continue;
         }
-        let is_cur = Some(i) == cur;
-        let mut it = Item::new(format!("r:{}", r.version), Kind::Release, Filter::News, r.published, is_cur && (m.wn_unread || m.rel_fresh), Value::Null);
-        it.rel = Some(r.clone());
-        it.current = is_cur;
+        let current = Some(i) == cur;
+        let mut it = Item::new(format!("r:{}", r.version), Kind::Release, Filter::News, crate::common::iso_ms(&r.published_at).unwrap_or(0.0), current && (m.wn_unread || m.rel_fresh), Value::Null);
+        it.rel = Some(Rel { version: r.version.clone(), notes: r.notes.clone(), build: r.build });
+        it.current = current;
         out.push(it);
     }
     if let Some(b) = m.badges.as_ref().and_then(|b| b["badges"].as_array()) {
@@ -373,7 +369,7 @@ pub fn collect(m: &Model, st: &State, build: i64, version: &str) -> Vec<Item> {
             }
             let what = l["kind"].as_str().unwrap_or_default().to_owned();
             let kind = if what == "goal" { Kind::Goal } else { Kind::Friend };
-            let mut it = Item::new(format!("f:{}", l["id"].as_str().unwrap_or_default()), kind, if kind == Kind::Goal { Filter::Friends } else { Filter::Friends }, at, at > since, l.clone());
+            let mut it = Item::new(format!("f:{}", l["id"].as_str().unwrap_or_default()), kind, Filter::Friends, at, at > since, l.clone());
             it.what = what.clone();
             if (what == "badge" || what == "fire") && l["mine"].as_bool() != Some(true) {
                 let key = format!("s:{what}:{}", day_number(at));
@@ -424,9 +420,9 @@ pub fn collect(m: &Model, st: &State, build: i64, version: &str) -> Vec<Item> {
     }
     out.sort_by(|a, b| b.at.total_cmp(&a.at));
     // An update waiting to go in: pinned above them all, never filtered out.
-    if let (Some(u), false) = (&st.update, cfg!(windows)) {
+    if let Some(u) = &st.update {
         let mut it = Item::new("u".into(), Kind::Update, Filter::News, 0.0, false, Value::Null);
-        it.rel = Some(Rel { version: u.version.clone(), notes: u.notes.clone(), build: u.build, published: 0.0 });
+        it.rel = Some(Rel { version: u.version.clone(), notes: u.notes.clone(), build: u.build });
         it.pinned = true;
         out.insert(0, it);
     }
@@ -471,7 +467,7 @@ pub fn friend_title(m: &Model, it: &Item, cx: &mut App) -> String {
 }
 
 /// What a badge's own line says about how it's earned (empty when the API gave none).
-fn badge_how(m: &Model, b: &Value) -> String {
+pub fn badge_how(m: &Model, b: &Value) -> String {
     m.badges.as_ref().and_then(|x| x["badges"].as_array()).and_then(|a| a.iter().find(|x| x["id"] == b["id"])).and_then(|x| x["how"].as_str()).unwrap_or_default().to_owned()
 }
 
@@ -484,7 +480,7 @@ pub fn friend_prev(m: &Model, it: &Item) -> String {
             if !how.is_empty() {
                 how
             } else if !b["rare"].is_null() {
-                tp("inbox.friend.badge.pct", &[("pct", &pct(&b["rare"]).to_string())])
+                tp("inbox.friend.badge.pct", &[("pct", &pct(&b["rare"]))])
             } else {
                 String::new()
             }
@@ -522,7 +518,7 @@ pub fn stack_people(m: &Model, it: &Item) -> Vec<Who> {
 pub fn stack_names(m: &Model, it: &Item) -> String {
     let ppl = stack_people(m, it);
     let v: Vec<String> = ppl.iter().map(|p| if ppl.iter().filter(|q| q.name == p.name).count() > 1 && p.tag.is_some() { format!("{}#{}", p.name, p.tag.unwrap_or(0)) } else { p.name.clone() }).collect();
-    names(&v)
+    people(&v)
 }
 
 fn stack_title(m: &Model, it: &Item) -> String {
@@ -536,6 +532,11 @@ fn stack_title(m: &Model, it: &Item) -> String {
     } else {
         tp(if days_ago(it.at) <= 0 { "inbox.stack.fire.today" } else { "inbox.stack.fire.past" }, &[("count", &ppl.len().to_string())])
     }
+}
+
+/// A shared note's name, its passwords and keys as dots, as the notes show them. None when it has none.
+pub fn note_title(n: &Value) -> Option<String> {
+    n["title"].as_str().filter(|s| !s.is_empty()).map(orbiterm_notes::secrets::veil)
 }
 
 pub fn guest(cx: &App) -> bool {
@@ -569,7 +570,7 @@ pub fn title_of(m: &Model, it: &Item, cx: &mut App) -> String {
         Kind::Goal => t("inbox.goal.title"),
         Kind::NoteInvite => {
             let from = if it.v["invitedBy"].is_object() { &it.v["invitedBy"] } else { &it.v["owner"] };
-            let title = it.v["title"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| t("inbox.noteInvite.fallback"));
+            let title = note_title(&it.v).unwrap_or_else(|| t("inbox.noteInvite.fallback"));
             tp("inbox.noteInvite.title", &[("name", &who(m, from).name), ("title", &title)])
         }
         Kind::EnvInvite => {
@@ -582,14 +583,16 @@ pub fn title_of(m: &Model, it: &Item, cx: &mut App) -> String {
 pub fn prev_of(m: &Model, it: &Item, cx: &mut App) -> String {
     match it.kind {
         Kind::Release => {
-            let (top, _) = arrange(it.rel.as_ref().map_or("", |r| r.notes.as_str()), &m.votes_for(it.rel.as_ref().map_or("", |r| r.version.as_str())));
-            top.iter().take(3).map(|l| {
-                let p = parts(&l.text).0;
-                if p.is_empty() { short_line(&l.text) } else { p }
-            }).collect::<Vec<_>>().join(" · ")
+            let r = it.rel.clone().unwrap_or_default();
+            let (top, _) = notes::arrange(&r.notes, &m.votes_for(&r.version));
+            let word = |l: &notes::Line| match notes::parts(&l.text) {
+                ("", _) => notes::short(&l.text),
+                (topic, _) => topic.to_owned(),
+            };
+            top.iter().take(3).map(word).collect::<Vec<_>>().join(" · ")
         }
         Kind::Update => t("inbox.release.restart"),
-        Kind::Dev => it.v["body"].as_str().unwrap_or_default().split("\n\n").next().unwrap_or_default().to_owned(),
+        Kind::Dev => it.v["body"].as_str().unwrap_or_default().split("\n\n").next().unwrap_or_default().replace('\n', " "),
         Kind::Comment => {
             let said = comment_plain(&it.v);
             if said.is_empty() { String::new() } else { format!("\u{201c}{said}\u{201d}") }
@@ -597,7 +600,7 @@ pub fn prev_of(m: &Model, it: &Item, cx: &mut App) -> String {
         Kind::Badge => {
             let b = &it.v;
             if !b["rare"].is_null() {
-                tp(if rare(&b["rare"]) { "inbox.badge.prev.rare" } else { "inbox.badge.prev" }, &[("pct", &pct(&b["rare"]).to_string())])
+                tp(if rare(&b["rare"]) { "inbox.badge.prev.rare" } else { "inbox.badge.prev" }, &[("pct", &pct(&b["rare"]))])
             } else {
                 b["how"].as_str().unwrap_or_default().to_owned()
             }

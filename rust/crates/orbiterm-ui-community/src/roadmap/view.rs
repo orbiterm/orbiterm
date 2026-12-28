@@ -3,11 +3,12 @@
 use super::art::*;
 use super::model::*;
 use super::{KEY, Roadmap};
-use crate::common::{ago, iso_ms};
+use crate::common::{iso_ms, people, read_font, upper};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_ui::{c, ca, fmt, icon, one_line, panel};
+use std::time::Duration;
 
 const WIDE: f32 = 1240.0;
 const NARROW: f32 = 700.0;
@@ -18,6 +19,19 @@ pub fn day(iso: &str) -> String {
         Some(ms) => format!("{}, {}", fmt::weekday(ms), fmt::day(chrono::DateTime::from_timestamp_millis(ms as i64).map(|d| d.with_timezone(&chrono::Local).date_naive()).unwrap_or_default())),
         None => String::new(),
     }
+}
+
+/// "5 min ago" for ten days, then the day (roadmap.js `ago`).
+pub fn ago(iso: &str) -> String {
+    match iso_ms(iso) {
+        Some(ms) if orbiterm_base::now_ms() - ms >= 864_000_000.0 => day(iso),
+        _ => crate::common::ago(iso),
+    }
+}
+
+/// The whole time, for the pointer over an "ago".
+pub fn full(iso: &str) -> String {
+    iso_ms(iso).map(crate::inbox::items::full_time).unwrap_or_default()
 }
 
 pub(crate) fn count(key: &str, n: i64) -> String {
@@ -42,10 +56,11 @@ impl Roadmap {
         let (poll, failed, board, board_gone, board_failed) = (store.poll.clone(), store.failed, store.board.clone(), store.board_gone, store.board_failed);
         let meta = t(if board_gone { "roadmap.meta.vote" } else { "roadmap.meta.board" });
         let body = match (&board, board_gone) {
-            (Some(b), false) => self.board_page(poll.as_ref(), failed, b, width, window, cx).into_any_element(),
-            _ => self.poll_page(poll.as_ref(), failed, board_failed && !board_gone, window, cx).into_any_element(),
+            (Some(b), false) => self.board_page(poll.as_ref(), failed, b, width, cx).into_any_element(),
+            _ => self.poll_page(poll.as_ref(), failed, board_failed && !board_gone, width, cx).into_any_element(),
         };
-        let layer = self.layer(window, cx);
+        self.phone = width <= 520.0;
+        let layer = self.layer(width, cx);
         panel(t("roadmap.tag"), meta)
             .size_full()
             .font_family(read_font())
@@ -68,7 +83,7 @@ impl Roadmap {
 
     // ---------- the poll alone ----------
 
-    fn poll_page(&mut self, poll: Option<&Poll>, failed: bool, board_failed: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn poll_page(&mut self, poll: Option<&Poll>, failed: bool, board_failed: bool, width: f32, cx: &mut Context<Self>) -> Div {
         let centered = |d: Div| d.max_w(p(820.0)).mx_auto().w_full();
         let mut page = div().flex().flex_col();
         match poll {
@@ -83,27 +98,17 @@ impl Roadmap {
             Some(po) => {
                 let (status, caption) = self.status_and_caption(po, false);
                 let head = centered(div().mt(p(26.0)).mb(p(24.0)).flex().flex_col().items_center().child(div().text_color(c("hi")).text_size(p(26.0)).font_weight(FontWeight::BOLD).child(t("roadmap.question"))).child(status).child(div().mt(p(8.0)).text_color(c("dim")).text_size(p(13.0)).child(caption)));
-                page = page.child(head).child(centered(self.poll_rows(po, Row::Big, window, cx))).child(centered(div()).child(self.made(po)));
+                page = page.child(head).child(centered(self.poll_rows(po, Row::Big, width, cx))).child(centered(div()).child(self.made(po)));
             }
         }
         let idea = centered(div().mt(p(34.0)).mb(p(18.0)).flex().items_center().justify_between().gap(p(18.0)).px(p(18.0)).py(p(14.0)).rounded(p(12.0)).border_1().border_dashed().border_color(ca("accent", 0.32)).text_color(c("txt2")).text_size(p(14.0)))
-            .child(div().flex_1().child(self.idea_text()))
+            .child(div().flex_1().child(rich(&t("roadmap.idea.box"), p(14.0), c("txt2"))))
             .child(self.ghost("idea-box", cx));
         page = page.child(idea);
         if board_failed {
             page = page.child(div().p(p(26.0)).text_center().text_size(p(15.0)).text_color(c("dim")).child(t("roadmap.page.boardOffline")));
         }
         page
-    }
-
-    /// "<b>Have an idea?</b> The good ones…": the bold first part, then the rest.
-    fn idea_text(&self) -> impl IntoElement {
-        let full = t("roadmap.idea.box");
-        let (bold, rest) = match (full.find("<b>"), full.find("</b>")) {
-            (Some(a), Some(b)) if b > a => (full[a + 3..b].to_owned(), full[b + 4..].to_owned()),
-            _ => (String::new(), full.replace(['<', '>'], "")),
-        };
-        div().child(div().child(StyledText::new(format!("{bold}{rest}")).with_highlights(vec![(0..bold.len(), HighlightStyle { color: Some(c("hi")), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })])))
     }
 
     fn ghost(&self, id: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -140,7 +145,9 @@ impl Roadmap {
         }));
         let base = div().flex().items_center().gap(p(if short { 7.0 } else { 9.0 })).mt(p(if short { 0.0 } else { 14.0 })).text_size(p(size)).text_color(c("txt2")).when(!short, |d| d.justify_center());
         let status = if self.nudge {
-            base.text_color(c("amber")).child(dots).child(t("roadmap.status.free"))
+            // A shake of the head, once for every tap too many.
+            let line = base.text_color(c("amber")).child(dots).child(t("roadmap.status.free")).with_animation(("rm-shake", self.nudges), Animation::new(Duration::from_millis(350)), |d, at| d.relative().left(px(5.0 * -(at * 5.0 * std::f32::consts::PI).sin() * (1.0 - at))));
+            div().child(line)
         } else if poll.revealed && k == n {
             base.text_color(c("green"))
                 .child(icon(CHECK, if short { 15.0 } else { 20.0 } / orbiterm_ui::TEXT, c("green")))
@@ -161,11 +168,17 @@ impl Roadmap {
         if poll.voters > 0 {
             parts.push(count("roadmap.caption.voters", poll.voters));
         }
-        (status, parts.join(" · ").replace(". · ", ". "))
+        (status.relative().child(self.spot("status")), parts.join(" · ").replace(". · ", ". "))
     }
 
-    fn poll_rows(&mut self, poll: &Poll, variant: Row, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let _ = window;
+    /// An empty layer over an element that notes where it is drawn, for `reveal`.
+    fn spot(&self, name: &'static str) -> impl IntoElement + use<> {
+        let spots = self.spots.clone();
+        canvas(move |at, _, _| _ = spots.borrow_mut().insert(name, at), |_, _, _, _| {}).absolute().inset_0().size_full()
+    }
+
+    fn poll_rows(&mut self, poll: &Poll, variant: Row, width: f32, cx: &mut Context<Self>) -> Div {
+        let grow = self.celebrate.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
         let total: i64 = poll.ballot.iter().map(|i| i.votes).sum();
         let small = variant != Row::Big;
         let rows = poll.ballot.iter().map(|it| {
@@ -200,7 +213,14 @@ impl Roadmap {
                 div().max_w(p(64.0 * 8.0)).text_color(c("txt2")).text_size(p(wsz)).line_height(relative(1.5)).child(StyledText::new(text).with_highlights(marks))
             });
             let meter = poll.revealed.then(|| {
-                div().h(p(if small { 6.0 } else { 8.0 })).w_full().rounded(p(4.0)).overflow_hidden().bg(ca("accent", 0.12)).child(div().h_full().w(relative(share as f32)).rounded(p(4.0)).bg(if top { c("amber") } else { c("accent-soft") }))
+                div().h(p(if small { 6.0 } else { 8.0 })).w_full().rounded(p(4.0)).overflow_hidden().bg(ca("accent", 0.12)).child({
+                    let bar = div().h_full().rounded(p(4.0)).bg(if top { c("amber") } else { c("accent-soft") });
+                    if grow {
+                        bar.with_animation(("rm-grow", id as usize), Animation::new(Duration::from_millis(900)).with_easing(ease_out_quint()), move |d, at| d.w(relative(share as f32 * at))).into_any_element()
+                    } else {
+                        bar.w(relative(share as f32)).into_any_element()
+                    }
+                })
             });
             let num = poll.revealed.then(|| {
                 let pct = div().text_color(c("hi")).font_family(orbiterm_ui::mono()).text_size(p(if small { 14.0 } else { 17.0 })).child(fmt::percent(share, 0));
@@ -226,10 +246,11 @@ impl Roadmap {
                     div().flex().items_start().gap(p(10.0)).child(check).child(main)
                 }
                 Row::Across => {
-                    let text = div().flex_1().min_w_0().flex().flex_col().gap(p(2.0)).child(title).children(why.map(|w| w.max_h(p(18.0)).overflow_hidden()));
-                    let bar = meter.map(|m| div().flex_none().w(relative(0.3)).min_w(p(90.0)).child(m));
+                    let text = div().flex_1().min_w_0().flex().flex_col().gap(p(2.0)).child(title).children(why.map(|w| w.line_clamp(1)));
+                    let phone = width <= 520.0;
+                    let bar = meter.map(|m| div().flex_none().map(|d| if phone { d.w_full() } else { d.w(relative(0.3)).min_w(p(90.0)) }).child(m));
                     let right = num.map(|(a, b)| div().flex_none().min_w(p(76.0)).flex().flex_row_reverse().items_center().justify_between().gap(p(8.0)).child(a).child(b));
-                    div().flex().items_center().gap(p(10.0)).child(check).child(div().flex_1().min_w_0().flex().items_center().gap(p(16.0)).child(text).children(bar)).children(right)
+                    div().flex().items_center().gap(p(10.0)).child(check).child(div().flex_1().min_w_0().flex().map(|d| if phone { d.flex_col().gap(p(7.0)) } else { d.items_center().gap(p(16.0)) }).child(text.when(phone, |d| d.w_full())).children(bar)).children(right)
                 }
             };
             let pad = match variant {
@@ -289,7 +310,7 @@ impl Roadmap {
                         .when(it.mine, |d| d.child(" · ").child(div().text_color(c("accent-soft")).child(t("roadmap.made.yours")))),
                 )
         };
-        let h3 = |text: String, first: bool| div().mt(p(if first { 0.0 } else { 22.0 })).mb(p(6.0)).text_color(c("dim")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).child(text.to_uppercase());
+        let h3 = |text: String, first: bool| div().mt(p(if first { 0.0 } else { 22.0 })).mb(p(6.0)).text_color(c("dim")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).child(upper(&text));
         let next: Vec<&Moved> = poll.moved.iter().filter(|i| i.status == "progress" || i.status == "planned").collect();
         let shipped: Vec<&Moved> = poll.moved.iter().filter(|i| i.status == "shipped").collect();
         if next.is_empty() && shipped.is_empty() {
@@ -310,7 +331,7 @@ impl Roadmap {
 
     // ---------- the board ----------
 
-    fn board_page(&mut self, poll: Option<&Poll>, failed: bool, b: &Board, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn board_page(&mut self, poll: Option<&Poll>, failed: bool, b: &Board, width: f32, cx: &mut Context<Self>) -> Div {
         let task = b.me.task.as_ref();
         let mine_item = task.and_then(|t| b.building.iter().find(|i| i.id == t.id));
         let open_line: AnyElement = if let (Some(t_), true) = (task, b.me.merges == 0) {
@@ -323,9 +344,9 @@ impl Roadmap {
         let mut building = b.building.clone();
         building.sort_by_key(|i| (!i.mine, i.team));
         let wide = width > WIDE;
-        let vote = self.vote_col(poll, failed, if wide { Row::Column } else { Row::Across }, window, cx);
+        let vote = self.vote_col(poll, failed, if wide { Row::Column } else { Row::Across }, width, cx);
         let open = self.column("open", open_line, &b.open, b.open.len() as i64, Some(self.open_empty(cx).into_any_element()), None, cx);
-        let build = self.column("build", div().child(t("build.col.build")).into_any_element(), &building, b.building.len() as i64, Some(div().p(p(20.0)).child(t("build.build.empty")).into_any_element()).map(|e| self.empty_box(e)), None, cx);
+        let build = self.column("build", div().child(t("build.col.build")).into_any_element(), &building, b.building.len() as i64, Some(self.empty_box(div().p(p(20.0)).child(t("build.build.empty")).into_any_element())), None, cx);
         let review = self.column("review", div().child(t("build.col.review")).into_any_element(), &b.review, b.review.len() as i64, None, None, cx);
         let total = b.shipped_count();
         let more = (total > b.shipped.len() as i64).then(|| {
@@ -345,27 +366,24 @@ impl Roadmap {
         } else {
             div().flex().flex_col().gap(p(8.0)).child(vote).child(open).child(build).child(review).child(shipped)
         };
-        let made = poll.map(|po| self.made(po)).filter(|_| true);
+        let made = poll.filter(|po| !po.moved.is_empty()).map(|po| self.made(po));
         div()
             .w_full()
             .max_w(p(1600.0))
             .mx_auto()
             .child(self.head(b, width, cx))
-            .children(mine_item.map(|it| self.mine_strip(it, b, cx)))
+            .children(mine_item.map(|it| self.mine_strip(it, b, width, cx)))
             .child(board)
             .children(made.map(|m| div().max_w(p(820.0)).mt(p(28.0)).child(m.mt(px(0.0)))))
     }
 
     fn empty_box(&self, inner: AnyElement) -> AnyElement {
-        div().p(p(0.0)).rounded(p(11.0)).border_1().border_dashed().border_color(ca("accent", 0.13)).text_color(c("txt2")).text_size(p(13.0)).text_center().child(inner).into_any_element()
+        div().rounded(p(11.0)).border_1().border_dashed().border_color(ca("accent", 0.13)).text_color(c("txt2")).text_size(p(13.0)).text_center().child(inner).into_any_element()
     }
 
     fn open_empty(&self, cx: &mut Context<Self>) -> Div {
         div().p(p(20.0)).px(p(12.0)).rounded(p(11.0)).border_1().border_dashed().border_color(ca("accent", 0.13)).text_color(c("txt2")).text_size(p(13.0)).line_height(relative(1.5)).flex().flex_col().items_center().text_center().child(t("build.open.empty.title")).child(div().text_color(c("txt3")).text_size(p(12.0)).child(t("build.open.empty.sub"))).child(
-            div().mt(p(12.0)).child(bld_btn("open-empty", t("build.open.empty.btn"), false, false).on_click(cx.listener(|this, _, _, cx| {
-                this.scroll.set_offset(point(px(0.0), px(0.0)));
-                cx.notify();
-            }))),
+            div().mt(p(12.0)).child(bld_btn("open-empty", t("build.open.empty.btn"), false, false).on_click(cx.listener(|this, _, _, cx| this.jump("vote", cx)))),
         )
     }
 
@@ -378,7 +396,7 @@ impl Roadmap {
                 .flex()
                 .items_center()
                 .gap(p(6.0))
-                .ml(p(12.0))
+                .when(width > 900.0, |d| d.ml(p(12.0)))
                 .text_color(c("txt3"))
                 .text_size(p(12.0))
                 .cursor_pointer()
@@ -389,7 +407,7 @@ impl Roadmap {
                 .on_click(|_, _, cx| crate::common::open_url(REPO, cx)),
         );
         let left = div().child(div().text_color(c("hi")).text_size(p(26.0)).font_weight(FontWeight::BOLD).child(t("build.head.title"))).child(div().mt(p(6.0)).text_color(c("txt2")).text_size(p(15.0)).line_height(relative(1.5)).child(t("build.head.sub")));
-        div().mt(p(20.0)).mb(p(16.0)).flex().gap(p(16.0)).map(|d| if width <= 900.0 { d.flex_col().items_start() } else { d.items_center().justify_between() }).child(left).child(side)
+        div().mt(p(if width <= 900.0 { 16.0 } else { 20.0 })).mb(p(16.0)).flex().gap(p(16.0)).map(|d| if width <= 900.0 { d.flex_col().items_start() } else { d.items_center().justify_between() }).child(left).child(side)
     }
 
     /// The people on it: who builds now, or who shipped.
@@ -399,7 +417,7 @@ impl Roadmap {
             me: bool,
             pic: Option<String>,
         }
-        fn people(items: &[&Job], you: bool) -> Vec<P> {
+        fn builders(items: &[&Job], you: bool) -> Vec<P> {
             let mut seen: Vec<String> = Vec::new();
             let mut out = Vec::new();
             for it in items {
@@ -423,10 +441,10 @@ impl Roadmap {
         }
         let mut building: Vec<&Job> = b.building.iter().chain(b.review.iter()).collect();
         building.sort_by_key(|i| !i.mine);
-        let a = people(&building, true);
+        let a = builders(&building, true);
         let few = a.len() < 2;
         let shipped: Vec<&Job> = b.shipped.iter().collect();
-        let done = people(&shipped, false);
+        let done = builders(&shipped, false);
         let who = if few { &done } else { &a };
         if who.is_empty() {
             return None;
@@ -435,10 +453,8 @@ impl Roadmap {
             let n: Vec<String> = l.iter().map(|x| if x.me { t("build.you") } else { x.name.clone() }).collect();
             if n.len() > 4 {
                 tp("build.people.more", &[("names", &n[..3].join(", ")), ("count", &(n.len() - 3).to_string())])
-            } else if n.len() > 1 {
-                format!("{} {} {}", n[..n.len() - 1].join(", "), if crate::common::lang() == "tr" { "ve" } else { "and" }, n[n.len() - 1])
             } else {
-                n.join("")
+                people(&n)
             }
         };
         let line = if few { count("build.people.few", b.shipped_count()) } else { count("build.people.many", a.len() as i64) };
@@ -468,20 +484,13 @@ impl Roadmap {
                 .child(stack)
                 .child(div().flex().flex_col().child(div().text_color(c("hi")).text_size(p(15.0)).font_weight(FontWeight::SEMIBOLD).child(line)).child(div().mt(px(2.0)).text_color(c("txt2")).text_size(p(13.0)).child(sub)))
                 .child(div().ml(p(4.0)).child(icon(GO, 12.0 / orbiterm_ui::TEXT, c("txt3"))))
-                .on_click(cx.listener(move |this, _, window, cx| this.jump(go, window, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.jump(go, cx)))
                 .into_any_element(),
         )
     }
 
-    /// A press on the people box (or "Vote on what's next"): the page goes to the top of the board, where the columns are.
-    pub(crate) fn jump(&mut self, _col: &str, _window: &mut Window, cx: &mut Context<Self>) {
-        // The columns sit side by side; the page only has to bring the board into view.
-        self.scroll.set_offset(point(px(0.0), px(-140.0)));
-        cx.notify();
-    }
-
     /// Your task, above the board: the code to paste in your pull request's title, and where the code is.
-    fn mine_strip(&mut self, it: &Job, b: &Board, cx: &mut Context<Self>) -> Div {
+    fn mine_strip(&mut self, it: &Job, b: &Board, width: f32, cx: &mut Context<Self>) -> Div {
         let Some(t_) = b.me.task.as_ref() else { return div() };
         let left = (t_.days - t_.day).max(0);
         let late = left <= 2;
@@ -490,18 +499,18 @@ impl Roadmap {
         let when = rich(&tp(if left == 1 { "build.mine.when_one" } else { "build.mine.when_other" }, &[("date", &date), ("count", &left.to_string())]), p(13.0), c("txt2"));
         let acts = div()
             .flex()
+            .when(width <= 900.0, |d| d.flex_wrap().w_full())
             .gap(p(8.0))
             .child(bld_btn("mine-post", t("build.mine.post"), false, false).on_click(cx.listener(move |this, _, window, cx| {
                 this.focus_compose = true;
                 this.pick(id, window, cx);
             })))
             .child(
-                bld_btn("mine-copy", format!("{} TASK-{id}", t("common.copy")), false, false)
+                bld_icon("mine-copy", COPY, format!("{} TASK-{id}", t("common.copy")), false)
                     .tooltip(orbiterm_ui::tip(t("build.mine.copyTitle")))
-                    .child(icon(COPY, 16.0 / orbiterm_ui::TEXT, c("accent-soft")))
                     .on_click(cx.listener(move |this, _, _, cx| this.copy(format!("TASK-{id}"), cx))),
             )
-            .child(bld_btn("mine-code", t("build.openCode"), !late, false).child(icon(GITHUB, 16.0 / orbiterm_ui::TEXT, if late { c("accent-soft") } else { c("ink") })).on_click(|_, _, cx| crate::common::open_url(REPO, cx)));
+            .child(bld_icon("mine-code", GITHUB, t("build.openCode"), !late).on_click(|_, _, cx| crate::common::open_url(REPO, cx)));
         let nudge = late.then(|| {
             let more = if t_.extended { String::new() } else { format!(" {}", t("build.nudge.more")) };
             div()
@@ -521,9 +530,7 @@ impl Roadmap {
                         .flex()
                         .gap(p(6.0))
                         .when(!t_.extended, |d| d.child(bld_btn("mine-extend", t("build.nudge.extend"), true, false).on_click(cx.listener(|this, _, _, cx| this.extend_task(cx)))))
-                        .child(bld_btn("mine-back", t("build.giveBack"), false, true).on_click(cx.listener(|this, _, window, cx| {
-                            this.give_back(window, cx);
-                        }))),
+                        .child(bld_btn("mine-back", t(if self.sure_back { "build.sureBack" } else { "build.giveBack" }), false, true).on_click(cx.listener(|this, ev, _, cx| this.give_back(ev, cx)))),
                 )
         });
         div()
@@ -539,12 +546,11 @@ impl Roadmap {
             .items_center()
             .justify_between()
             .gap(p(16.0))
-            
             .when(t_.day <= 1, |d| d.child(div().w_full().flex().items_center().gap(p(6.0)).text_color(c("hi")).text_size(p(14.0)).font_weight(FontWeight::SEMIBOLD).child(icon(CHECK_SMALL, 16.0 / orbiterm_ui::TEXT, c("accent"))).child(t("build.mine.yes"))))
             .child(
                 div()
-                    .child(div().text_color(c("accent")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).font_weight(FontWeight::BOLD).child(tp("build.mine.label", &[("id", &id.to_string())]).to_uppercase()))
-                    .child(div().id("mine-title").mt(p(2.0)).text_color(c("hi")).text_size(p(17.0)).font_weight(FontWeight::BOLD).cursor_pointer().aria_label(it.title.clone()).hover(|s| s.text_color(c("accent-soft"))).child(it.title.clone()).on_click(cx.listener(move |this, _, window, cx| this.pick(id, window, cx))))
+                    .child(div().text_color(c("accent")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).font_weight(FontWeight::BOLD).child(upper(&tp("build.mine.label", &[("id", &id.to_string())]))))
+                    .child(div().id("mine-title").mt(p(2.0)).text_color(c("hi")).text_size(p(17.0)).font_weight(FontWeight::BOLD).cursor_pointer().aria_label(it.title.clone()).hover(|s| s.underline()).child(it.title.clone()).on_click(cx.listener(move |this, _, window, cx| this.pick(id, window, cx))))
                     .when(!late, |d| d.child(div().mt(p(4.0)).child(when))),
             )
             .child(acts)
@@ -553,7 +559,7 @@ impl Roadmap {
 
     // ---------- columns and cards ----------
 
-    fn vote_col(&mut self, poll: Option<&Poll>, failed: bool, variant: Row, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn vote_col(&mut self, poll: Option<&Poll>, failed: bool, variant: Row, width: f32, cx: &mut Context<Self>) -> Div {
         let mut inner = div().flex().flex_col();
         let mut foot = div().mx(p(4.0)).mt(p(12.0)).mb(px(2.0));
         match poll {
@@ -566,12 +572,12 @@ impl Roadmap {
             }
             Some(po) => {
                 let (status, caption) = self.status_and_caption(po, true);
-                inner = inner.child(self.poll_rows(po, variant, window, cx));
+                inner = inner.child(self.poll_rows(po, variant, width, cx));
                 let across = variant == Row::Across;
                 foot = foot.when(across, |d| d.flex().flex_wrap().items_center().gap(p(16.0))).child(status).child(div().mt(p(5.0)).mb(p(10.0)).text_color(c("txt3")).text_size(p(12.0)).line_height(relative(1.45)).when(across, |d| d.flex_1().min_w(p(260.0)).m(px(0.0))).child(caption));
             }
         }
-        let ghost = self.ghost("idea-col", cx).w_full().h(p(34.0)).justify_center().text_size(p(13.0));
+        let ghost = self.ghost("idea-col", cx).justify_center().text_size(p(13.0)).map(|d| if variant == Row::Across { d.h(p(32.0)).ml_auto() } else { d.w_full().h(p(34.0)) });
         let foot = foot.child(ghost);
         let count_ = poll.map(|p_| p_.ballot.len());
         self.column_frame("vote", div().child(t("roadmap.question")).into_any_element(), count_.map(|n| n as i64), div().flex().flex_col().child(inner).child(foot))
@@ -590,7 +596,7 @@ impl Roadmap {
             .border_1()
             .border_color(ca("accent", 0.13))
             .bg(ca("accent", 0.02))
-            
+            .child(self.spot(kind))
             .when(matches!(kind, "build" | "review" | "shipped"), |d| d.child(div().absolute().top(px(-1.0)).left(p(8.0)).right(p(8.0)).h(px(2.0)).bg(color.opacity(0.55))))
             .child(
                 div()
@@ -600,6 +606,17 @@ impl Roadmap {
                     .child(div().mt(p(3.0)).text_color(c("txt3")).text_size(p(12.0)).line_height(relative(1.4)).child(line)),
             )
             .child(body)
+            .children(self.flash.filter(|(k, at)| *k == kind && at.elapsed() < Duration::from_millis(1400)).map(|(_, at)| {
+                // Lit for a moment, then it fades (`vb-flash`).
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(p(14.0))
+                    .border(px(1.5))
+                    .border_color(c("accent"))
+                    .shadow(vec![BoxShadow { color: ca("accent", 0.35), offset: point(px(0.0), px(0.0)), blur_radius: px(18.0), spread_radius: px(0.0), inset: false }])
+                    .with_animation(SharedString::from(format!("vb-flash-{at:?}")), Animation::new(Duration::from_millis(1400)), |d, at| d.opacity(((1.0 - at) / 0.6).min(1.0)))
+            }))
     }
 
     fn column(&mut self, kind: &'static str, line: AnyElement, items: &[Job], count_: i64, empty: Option<AnyElement>, after: Option<AnyElement>, cx: &mut Context<Self>) -> Div {
@@ -613,7 +630,6 @@ impl Roadmap {
         let id = it.id;
         let you = it.mine;
         let sub = |s: String| div().text_color(c("txt3")).text_size(p(11.5)).font_family(orbiterm_ui::mono()).child(s);
-        let dim = |s: String| div().child(s);
         let (m, who): (String, Div) = match kind {
             "open" => {
                 let m = tp(if it.votes == 1 { "build.card.open_one" } else { "build.card.open_other" }, &[("size", &size(it.size)), ("count", &it.votes.to_string())]);
@@ -654,8 +670,7 @@ impl Roadmap {
                 (m, self.builder(it, false, cx))
             }
         };
-        let _ = dim;
-        let up = (kind == "build" || kind == "review").then(|| it.last_update.as_ref().map(|u| up_line(u))).flatten();
+        let up = (kind == "build" || kind == "review").then(|| it.last_update.as_ref().map(up_line)).flatten();
         div()
             .id(("card", id as usize))
             .flex()
@@ -683,7 +698,7 @@ impl Roadmap {
     /// The builder on a card: their picture and name, a click on them opens their profile.
     fn builder(&mut self, it: &Job, you: bool, cx: &mut Context<Self>) -> Div {
         let name = it.who_name();
-        let inner = div().flex().items_center().gap(p(7.0)).child(if you { person_av("", 22.0, it.picture(), true, cx) } else { person_av(&name, 22.0, it.picture(), false, cx) }).child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(if you { t("build.you") } else { name.clone() }));
+        let inner = div().flex().items_center().gap(p(7.0)).child(if you { person_av("", 22.0, it.picture(), true, cx) } else { person_av(&name, 22.0, it.picture(), false, cx) }).child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).group_hover("pp", |s| s.underline()).child(if you { t("build.you") } else { name.clone() }));
         match it.by.as_ref().filter(|b| !it.team && !b.id.is_empty()) {
             Some(by) => {
                 let pid = by.id.clone();
@@ -691,10 +706,10 @@ impl Roadmap {
                 div().child(
                     inner
                         .id(("pp", it.id as usize))
+                        .group("pp")
                         .cursor_pointer()
                         .aria_label(tip.clone())
                         .tooltip(orbiterm_ui::tip(tip))
-                        .hover(|s| s.text_color(c("accent-soft")))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.open_profile(&pid, window, cx);

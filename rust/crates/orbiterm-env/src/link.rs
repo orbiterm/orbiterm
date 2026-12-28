@@ -3,6 +3,7 @@
 
 use crate::api::Msg;
 use crate::files;
+use crate::kit::{self, Role};
 use crate::merge::{effective, is_dangerous, same};
 use crate::sync::{EnvSync, root_of};
 use crate::types::{EnvInitial, EnvPerson, EnvRemote, EnvShare, Known, Snapshot};
@@ -49,6 +50,8 @@ pub struct Candidate {
     pub known: Known,
     /// The same repo (a remote in common); false: only the same name.
     pub same: bool,
+    /// A worktree of it: its `.git` is a file that points at the main repository.
+    pub worktree: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -77,6 +80,8 @@ pub struct LinkState {
     pub asking: bool,
     pub error: Option<Msg>,
     pub outcome: Option<Outcome>,
+    /// What this account is in the share; None before it is in.
+    pub role: Option<Role>,
     /// The share's values are here (an invite: only after "Add").
     pub accepted: bool,
     pub joined: bool,
@@ -219,6 +224,7 @@ impl LinkModel {
             asking: s.asking,
             error: s.error.clone(),
             outcome: s.outcome.clone(),
+            role: me.as_deref().filter(|me| s.joined && (s.share.owner.id == *me || s.share.members.iter().any(|m| m.id == *me))).map(|me| kit::role_of(&s.share, me)),
             accepted: s.snapshot.is_some(),
             joined: s.joined,
             can_leave: self.invite && Some(&s.share.owner.id) != me.as_ref(),
@@ -246,9 +252,10 @@ impl LinkModel {
             let share = m.st.lock().share.clone();
             let (same, hint) = m.sync.matches(&share, &roots);
             let first = m.preselect.clone().or_else(|| same.first().map(|k| k.root.clone()));
-            let found = |v: Vec<Known>, same| v.into_iter().map(move |known| Candidate { known, same });
+            let found = |v: Vec<Known>, same| v.into_iter().map(move |known| Candidate { worktree: std::path::Path::new(&known.root).join(".git").is_file(), known, same });
+            let candidates = found(same, true).chain(found(hint, false)).collect();
             m.change(|s| {
-                s.candidates = found(same, true).chain(found(hint, false)).collect();
+                s.candidates = candidates;
                 s.searched = true;
             });
             // A share this account is in: what adding would do can be said right away.

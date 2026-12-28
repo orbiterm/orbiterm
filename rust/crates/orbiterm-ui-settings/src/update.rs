@@ -1,27 +1,113 @@
 //! The update sheet: what is in the new version, and the button that installs it.
 
+use crate::kit::{self, Look, u};
+use crate::{general, host};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
-use orbiterm_ui::controls::{Look, button, meter, off};
-use orbiterm_ui::online::{Online, OnlineEvent};
-use orbiterm_ui::{c, ca, em, layer};
+use orbiterm_cloud::cloud::State;
+use orbiterm_ui::online::Online;
+use orbiterm_ui::{c, ca, layer};
+use std::ops::Range;
 
 pub struct UpdateSheet {
     focus: FocusHandle,
     _sub: Option<Subscription>,
 }
 
+struct Open(WeakEntity<UpdateSheet>);
+impl Global for Open {}
+
 pub fn open(window: &mut Window, cx: &mut App) {
+    let Some(online) = Online::global(cx).filter(|o| o.read(cx).state.update.is_some()) else { return };
+    if cx.try_global::<Open>().is_some_and(|o| o.0.upgrade().is_some()) {
+        return;
+    }
     let sheet = cx.new(|cx| {
-        let sub = Online::global(cx).map(|o| {
-            cx.subscribe(&o, |_, _, _: &OnlineEvent, cx| {
-                cx.notify();
-            })
+        // Without an update left to take there is nothing to show any more.
+        let sub = cx.observe_in(&online, window, |_, online, window, cx| {
+            let state = &online.read(cx).state;
+            if state.update.is_none() && state.updating.is_none() { layer::close_sheet(window, cx) } else { cx.notify() }
         });
-        UpdateSheet { focus: cx.focus_handle(), _sub: sub }
+        UpdateSheet { focus: cx.focus_handle(), _sub: Some(sub) }
     });
-    layer::sheet(sheet, window, cx);
+    cx.set_global(Open(sheet.downgrade()));
+    layer::sheet_bare(sheet, window, cx);
+}
+
+/// A release's lines for this platform. On the Mac a line for Windows goes ("Windows: ...", "(Windows only)") and one for the Mac
+/// loses its mark, which says nothing there.
+fn lines(notes: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in notes.lines() {
+        let line = line.trim().trim_start_matches(['-', '\u{2022}', '*']).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if cfg!(windows) {
+            out.push(line.to_owned());
+            continue;
+        }
+        if line.to_lowercase().strip_prefix("windows").is_some_and(|r| r.trim_start().starts_with(':')) {
+            continue;
+        }
+        let (mut text, mut other, mut from) = (line.to_owned(), false, 0);
+        while let Some(open) = text[from..].find('(').map(|i| i + from) {
+            let Some(close) = text[open..].find(')').map(|i| i + open) else { break };
+            let mark = text[open + 1..close].to_lowercase();
+            let mark = mark.trim();
+            let mark = mark.strip_prefix("yaln\u{131}zca ").or_else(|| mark.strip_prefix("sadece ")).unwrap_or(mark);
+            match mark.strip_suffix(" only").unwrap_or(mark).trim() {
+                "windows" => other = true,
+                "mac" | "macos" => {
+                    let start = text[..open].trim_end().len();
+                    text.replace_range(start..=close, "");
+                    from = start;
+                    continue;
+                }
+                _ => {}
+            }
+            from = close;
+        }
+        if !other {
+            out.push(text.trim().to_owned());
+        }
+    }
+    out
+}
+
+/// The links in a line: addresses, and "@name", which is somebody on GitHub.
+fn links(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut out: Vec<(Range<usize>, String)> = Vec::new();
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let rest = &text[at..];
+        if rest.starts_with("https://") || rest.starts_with("http://") {
+            let end = rest.find(|c: char| c.is_whitespace() || "<>\"'`".contains(c)).unwrap_or(rest.len());
+            // The sentence's punctuation isn't part of the link, nor a ")" opened before it.
+            let mut url = &rest[..end];
+            while url.ends_with(['.', ',', ';', ':', '!', '?', ']']) || (url.ends_with(')') && url.matches('(').count() < url.matches(')').count()) {
+                url = &url[..url.len() - 1];
+            }
+            if url.split_once("//").is_some_and(|(_, host)| !host.is_empty()) {
+                out.push((at..at + url.len(), url.to_owned()));
+            }
+            at += end;
+            continue;
+        }
+        let free = !text[..at].chars().next_back().is_some_and(|p| p.is_alphanumeric() || "_@./-".contains(p));
+        if c == '@' && free {
+            let name = rest[1..].split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).next().unwrap_or_default();
+            let after = rest[1 + name.len()..].chars().next();
+            if (1..=39).contains(&name.len()) && !name.starts_with('-') && !name.ends_with('-') && !after.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                out.push((at..at + 1 + name.len(), format!("https://github.com/{name}")));
+                at += 1 + name.len();
+                continue;
+            }
+        }
+        at += c.len_utf8();
+    }
+    out
 }
 
 impl Focusable for UpdateSheet {
@@ -31,60 +117,61 @@ impl Focusable for UpdateSheet {
 }
 
 impl Render for UpdateSheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let online = Online::global(cx);
-        let state = online.as_ref().map(|o| o.read(cx).state.clone());
-        let release = state.as_ref().and_then(|s| s.update.clone());
-        let version = release.as_ref().map(|r| r.version.clone()).unwrap_or_default();
-        let current = crate::host(cx).app_version();
-        let updating = state.as_ref().is_some_and(|s| s.updating.is_some());
-        let progress = state.as_ref().and_then(|s| s.update_progress);
-        let error = state.as_ref().and_then(|s| s.update_error.clone());
-        let lines: Vec<String> = release
-            .as_ref()
-            .map(|r| r.notes.lines().map(|l| l.trim().trim_start_matches(['-', '*', '\u{2022}']).trim().to_owned()).filter(|l| !l.is_empty()).collect())
-            .unwrap_or_default();
-        let forced = release.as_ref().is_some_and(|r| r.is_forced());
-        let ready = state.as_ref().is_some_and(|s| s.update_ready);
-        let _ = ready;
-        let now = {
-            let b = button("update-now", t(if updating { "cloud.update.updatingDots" } else { "cloud.update.now" }), Look::Main);
-            if updating || release.is_none() {
-                off(b)
-            } else {
-                b.on_click(|_, _, cx| {
-                    if let Some(o) = Online::global(cx) {
-                        o.read(cx).cloud.install_update();
-                    }
-                })
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state: State = Online::global(cx).map(|o| o.read(cx).state.clone()).unwrap_or_default();
+        let version = state.update.as_ref().map(|r| r.version.clone()).unwrap_or_default();
+        let busy = state.updating.is_some();
+        let mut notes = state.update.as_ref().map(|r| lines(&r.notes)).unwrap_or_default();
+        if notes.is_empty() {
+            notes.push(t("cloud.update.fixes"));
+        }
+        let rows = notes.into_iter().enumerate().map(|(i, line)| {
+            let (ranges, urls): (Vec<_>, Vec<_>) = links(&line).into_iter().unzip();
+            div()
+                .flex()
+                .gap(u(8.0))
+                .mb(u(7.0))
+                .pl(u(2.0))
+                .child(div().flex_none().text_color(c("green")).font_weight(FontWeight::BOLD).child("\u{203a}"))
+                .child(div().flex_1().min_w_0().text_color(c("hi")).child(kit::linked(("note", i), line, ranges, move |i, _, cx| host(cx).open_url(&urls[i], cx))))
+        });
+        let error = state.update_error.as_ref().filter(|_| !busy).map(|e| t(if e == "not_writable" { "cloud.update.notWritable" } else { "cloud.update.failed" }));
+        let now = kit::foot_button("update-now", t(if busy { "cloud.update.updatingDots" } else { "cloud.update.now" }), Look::Main, !busy, |_, _, cx| {
+            if let Some(o) = Online::global(cx) {
+                o.read(cx).cloud.install_update();
             }
-        };
-        layer::frame(t("cloud.update.title"), 44.0)
-            .track_focus(&self.focus)
-            .child(div().text_color(c("txt3")).child(format!("{current} \u{2192} {version}")))
-            .child(div().text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(em(0.9)).child(tp("cloud.update.whatsNew", &[("version", &version)])))
-            .child(
-                div()
-                    .id("update-notes")
-                    .max_h(em(20.0))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(em(0.4))
-                    .children(if lines.is_empty() { vec![t("cloud.update.fixes")] } else { lines }.into_iter().map(|l| {
-                        div().flex().gap(em(0.6)).child(div().flex_none().text_color(c("accent")).child("\u{2022}")).child(div().flex_1().min_w_0().child(l))
-                    })),
-            )
-            .when_some(progress.filter(|_| updating), |d, p| d.child(meter(p as f32, c("accent"))))
-            .when_some(error, |d, e| d.child(div().text_color(c("red")).child(t(if e == "not_writable" { "cloud.update.notWritable" } else { "cloud.update.failed" }))))
-            .child(div().text_color(ca("txt3", 1.0)).text_size(em(0.9)).child(t("cloud.update.restartNote")))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(em(0.6))
-                    .when(!forced, |d| d.child(button("update-later", t("cloud.update.later"), Look::Quiet).on_click(|_, window, cx| layer::close_sheet(window, cx))))
-                    .child(now),
-            )
+        });
+        // While it downloads and installs there is no way out: the app restarts at the end.
+        kit::over(!busy, &self.focus).child(
+            kit::sheet(u(460.0))
+                .aria_label(t("cloud.update.title"))
+                .child(
+                    kit::sheet_title(t("cloud.update.title"))
+                        .child(div().text_color(c("accent-soft")).child(format!("{} \u{2192}", host(cx).app_version())))
+                        .child(div().text_color(c("green")).child(version.clone())),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        .px(u(16.0))
+                        .py(u(14.0))
+                        .child(kit::caps(&tp("cloud.update.whatsNew", &[("version", &version)])).mb(u(7.0)))
+                        .child(div().id("update-notes").max_h(window.viewport_size().height * 0.42).overflow_y_scroll().children(rows))
+                        .children(state.update_progress.filter(|_| busy).map(|p| {
+                            div().mt(u(12.0)).mb(u(4.0)).h(u(6.0)).rounded(u(3.0)).overflow_hidden().bg(ca("accent", 0.15)).child(
+                                div().h_full().w(relative(p as f32)).rounded(u(3.0)).bg(linear_gradient(90.0, linear_color_stop(c("accent"), 0.0), linear_color_stop(c("amber"), 1.0))),
+                            )
+                        }))
+                        .children(general::updating(&state).map(|now| div().mt(u(6.0)).text_color(c("green")).child(now)))
+                        .children(error.map(|e| div().mt(u(6.0)).text_color(c("red")).child(e))),
+                )
+                .child(
+                    kit::sheet_foot(t("cloud.update.restartNote"))
+                        .child(kit::foot_button("update-later", t("cloud.update.later"), Look::Plain, !busy, |_, window, cx| layer::close_sheet(window, cx)))
+                        .child(now),
+                ),
+        )
     }
 }

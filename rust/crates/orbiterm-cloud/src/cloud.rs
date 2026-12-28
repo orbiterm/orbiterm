@@ -941,6 +941,11 @@ impl Cloud {
         }
     }
 
+    /// A switch kept with your XP was saved (`show`, `board`): here now, not at the next heartbeat.
+    pub fn change_xp(&self, change: impl FnOnce(&mut Xp)) {
+        self.update(|s| _ = s.xp.as_mut().map(change));
+    }
+
     /// Your ORB, the live copy of it.
     pub fn orb(&self) -> Option<Orb> {
         self.0.orb.lock().get().cloned()

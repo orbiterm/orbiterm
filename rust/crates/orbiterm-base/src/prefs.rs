@@ -38,6 +38,20 @@ fn store() -> &'static Mutex<Store> {
     })
 }
 
+type Tell = Box<dyn Fn(&str) + Send + Sync>;
+static WATCHER: OnceLock<Tell> = OnceLock::new();
+
+/// Tells the key of every setting that is set to something else or removed, on the thread that did it. One watcher only.
+pub fn watch(tell: impl Fn(&str) + Send + Sync + 'static) {
+    let _ = WATCHER.set(Box::new(tell));
+}
+
+fn told(key: &str) {
+    if let Some(tell) = WATCHER.get() {
+        tell(key);
+    }
+}
+
 pub fn get(key: &str) -> Option<Value> {
     store().lock().values.get(key).cloned()
 }
@@ -50,12 +64,16 @@ pub fn set(key: &str, value: impl Into<Value>) {
     }
     s.values.insert(key.to_owned(), value);
     save(&s);
+    drop(s);
+    told(key);
 }
 
 pub fn remove(key: &str) {
     let mut s = store().lock();
     if s.values.shift_remove(key).is_some() {
         save(&s);
+        drop(s);
+        told(key);
     }
 }
 

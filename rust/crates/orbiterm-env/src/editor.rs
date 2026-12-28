@@ -1,7 +1,7 @@
 //! The env view of a folder (mac `EnvModel`, `EnvPanel`, `EnvBands`): its env files, the one that is open and what is typed in
-//! it, saving and reloading with the "never overwrite what changed on disk" rule, the variables as rows with their values hidden
-//! until asked for, and what the shared env has to say about the file. A screen draws `state()` and calls the actions; none of
-//! them waits for the disk or the server.
+//! it, saving and reloading with the "never overwrite what changed on disk" rule, and what the shared env has to say about the
+//! file. A file opens straight in the text editor, as in VS Code, and nothing else. A screen draws `state()`, puts `text()` in its
+//! field and calls the actions; none of them waits for the disk or the server.
 
 use crate::actions::FileView;
 use crate::api::Msg;
@@ -10,9 +10,9 @@ use crate::files::{self, Bom, Content, Failure, Found, Kind, Line, LineKind};
 use crate::kit;
 use crate::streamer;
 use crate::sync::EnvSync;
-use crate::types::{EnvDeleted, EnvPerson, EnvRowInfo, EnvShare};
+use crate::types::{EnvDeleted, EnvPerson, EnvShare};
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,37 +41,9 @@ pub enum Phase {
 pub enum Notice {
     Saved,
     Reloaded,
-    CopiedAll,
     /// The file changed on disk while there were unsaved edits (a band asks: load it, or keep mine).
     ChangedOnDisk,
     Error(Msg),
-}
-
-/// A variable of the open file: its name and which one of that name it is (a name may stand twice).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct RowId {
-    pub key: String,
-    pub nth: usize,
-}
-
-#[derive(Clone, PartialEq)]
-pub struct Row {
-    pub id: RowId,
-    /// Its first line in the text, from 1.
-    pub line: usize,
-    pub enabled: bool,
-    /// Only while it is revealed; never while the streamer mode is on.
-    pub value: Option<String>,
-    pub copied: bool,
-    /// What the shared env says of it; None when the file isn't synced here.
-    pub shared: Option<EnvRowInfo>,
-}
-
-/// The value is a secret: Debug never shows it.
-impl std::fmt::Debug for Row {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Row").field("id", &self.id).field("line", &self.line).field("enabled", &self.enabled).field("revealed", &self.value.is_some()).finish_non_exhaustive()
-    }
 }
 
 /// A file in the list.
@@ -144,7 +116,9 @@ pub struct Band {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShareButton {
     pub linked: bool,
+    /// Everybody in it but me, by name; and the pictures on the button, me too.
     pub people: Vec<EnvPerson>,
+    pub faces: Vec<EnvPerson>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,7 +139,7 @@ impl SyncWord {
 }
 
 /// What the screen draws and which buttons work.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct EditorState {
     pub phase: Phase,
     /// The folder as the screen shows it, and the open file's path below it.
@@ -178,9 +152,7 @@ pub struct EditorState {
     pub query: String,
     pub file_count: usize,
     pub truncated: bool,
-    /// The text to show: what is typed, or its masked form while the streamer mode hides values.
-    pub text: String,
-    /// Goes up when the text is another one than the screen typed (a file opened, loaded again): the text field takes it.
+    /// Goes up when the text is another one than the screen typed (a file opened, loaded again): the field then takes `text()`.
     pub text_rev: u64,
     pub masked: bool,
     pub editable: bool,
@@ -189,8 +161,6 @@ pub struct EditorState {
     pub dirty: bool,
     pub saving: bool,
     pub can_save: bool,
-    pub rows: Vec<Row>,
-    pub all_revealed: bool,
     pub notice: Option<Notice>,
     /// The line of the last error: the text field shows it.
     pub reveal_line: Option<usize>,
@@ -205,10 +175,36 @@ pub struct EditorState {
     pub other_app: bool,
 }
 
-/// The text is a secret: Debug shows its size only.
-impl std::fmt::Debug for EditorState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EditorState").field("phase", &self.phase).field("text_bytes", &self.text.len()).field("dirty", &self.dirty).field("notice", &self.notice).field("bands", &self.bands).finish_non_exhaustive()
+/// The text for the field. It is a secret: no Debug.
+pub struct Text {
+    pub rev: u64,
+    /// The `rev` this document began at: another one is another file, or the streamer mode's masked text. The field then starts
+    /// afresh, so an undo never brings one's text into the other. The same one (loaded again) is one step to undo.
+    pub doc: u64,
+    /// What is typed, or its masked form while the streamer mode hides values.
+    pub text: String,
+}
+
+/// Who waits to hear whether a save went through. Always told, also when no thread could be started.
+struct Answer(Option<Box<dyn FnOnce(bool) + Send>>);
+
+impl Answer {
+    fn new(f: impl FnOnce(bool) + Send + 'static) -> Answer {
+        Answer(Some(Box::new(f)))
+    }
+
+    fn tell(mut self, saved: bool) {
+        if let Some(f) = self.0.take() {
+            f(saved);
+        }
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f(false);
+        }
     }
 }
 
@@ -226,6 +222,7 @@ struct Inner {
     base_draft: String,
     draft: String,
     text_rev: u64,
+    doc: u64,
     bom: Bom,
     /// The date of the file `base_text` is of.
     base: f64,
@@ -234,16 +231,17 @@ struct Inner {
     /// A save is on its way; asked again meanwhile (with force), it runs once more after it.
     saving: bool,
     save_again: Option<bool>,
+    /// Who asked for a save while one was on its way.
+    waiting: Vec<Answer>,
     notice: Option<Notice>,
     reveal_line: Option<usize>,
-    revealed: HashSet<RowId>,
-    reveal_all: bool,
-    copied: Option<RowId>,
     /// The names in the draft, a moment after the last key: what the shared env is asked about.
     keys: Vec<String>,
     /// The draft's lines, until it changes.
     parsed: Option<Arc<Vec<Line>>>,
     show_deleted: bool,
+    /// To open again once the folder is looked through.
+    last: Option<String>,
     /// The newest ask wins.
     scan_run: u64,
     load_run: u64,
@@ -258,8 +256,9 @@ pub struct EditorModel {
 }
 
 impl EditorModel {
-    /// The env view of a folder. The folder is looked through at once, on another thread.
-    pub fn new(sync: &Arc<EnvSync>, folder: &str) -> Arc<EditorModel> {
+    /// The env view of a folder. The folder is looked through at once, on another thread. `last`: the file that was open when the
+    /// view was left; it opens again.
+    pub fn new(sync: &Arc<EnvSync>, folder: &str, last: Option<String>) -> Arc<EditorModel> {
         let m = Arc::new(EditorModel {
             sync: sync.clone(),
             me: clock::owner(),
@@ -277,20 +276,20 @@ impl EditorModel {
                 base_draft: String::new(),
                 draft: String::new(),
                 text_rev: 0,
+                doc: 0,
                 bom: Bom::None,
                 base: 0.0,
                 lone_cr: false,
                 dirty: false,
                 saving: false,
                 save_again: None,
+                waiting: Vec::new(),
                 notice: None,
                 reveal_line: None,
-                revealed: HashSet::new(),
-                reveal_all: false,
-                copied: None,
                 keys: Vec::new(),
                 parsed: None,
                 show_deleted: false,
+                last,
                 scan_run: 0,
                 load_run: 0,
             }),
@@ -303,6 +302,16 @@ impl EditorModel {
 
     pub fn folder(&self) -> &str {
         &self.folder
+    }
+
+    /// Something typed isn't saved. Cheap: every head asks on every draw.
+    pub fn dirty(&self) -> bool {
+        self.tiny.lock().dirty
+    }
+
+    /// The open file's path below the folder.
+    pub fn open_file(&self) -> Option<String> {
+        self.tiny.lock().open.clone()
     }
 
     /// The open file when it has unsaved edits (the sync leaves such a file alone): the view's folder and the path below it.
@@ -387,6 +396,7 @@ impl EditorModel {
                             s.open = None;
                             s.phase = Phase::Picker;
                             m.tell_tiny(&s);
+                            only = s.last.take().filter(|l| s.files.iter().any(|f| f.rel == *l));
                         }
                     }
                 }
@@ -483,7 +493,12 @@ impl EditorModel {
         {
             let mut s = self.st.lock();
             let open = s.files.iter().find(|f| f.rel == rel).or(s.open.as_ref().filter(|f| f.rel == rel)).cloned();
+            let doc = s.doc;
+            let (again, deleted) = (say == Some(Notice::Reloaded), s.show_deleted);
             Self::clear(&mut s);
+            if again {
+                (s.doc, s.show_deleted) = (doc, deleted);
+            }
             s.lone_cr = c.text.replace("\r\n", "").contains('\r');
             s.base_draft = c.text.replace("\r\n", "\n");
             s.draft = s.base_draft.clone();
@@ -512,14 +527,12 @@ impl EditorModel {
         s.base_draft = String::new();
         s.draft = String::new();
         s.text_rev += 1;
+        s.doc = s.text_rev;
         s.lone_cr = false;
         s.dirty = false;
         s.save_again = None;
         s.notice = None;
         s.reveal_line = None;
-        s.revealed.clear();
-        s.reveal_all = false;
-        s.copied = None;
         s.keys.clear();
         s.parsed = None;
         s.show_deleted = false;
@@ -534,7 +547,7 @@ impl EditorModel {
     /// The view closes. What was typed is dropped, and nothing of the file stays in memory.
     pub fn close(self: &Arc<Self>) {
         self.forget(Phase::Empty);
-        for t in ["keys", "notice", "copied"] {
+        for t in ["keys", "notice"] {
             self.sync.clock.cancel((self.me, t));
         }
     }
@@ -550,12 +563,9 @@ impl EditorModel {
         self.sync.editor_settled(&self.folder);
     }
 
-    /// The view is on the screen, or not: only then is its file watched. Shown values hide when it leaves.
+    /// The view is on the screen, or not: only then is its file watched.
     pub fn set_visible(self: &Arc<Self>, visible: bool) {
         let was = std::mem::replace(&mut self.tiny.lock().visible, visible);
-        if !visible {
-            self.hide_all();
-        }
         if visible != was {
             self.sync.look_in(Duration::ZERO);
         }
@@ -563,20 +573,30 @@ impl EditorModel {
 
     // MARK: the text
 
-    /// What the text field holds now (it tells at every change). False when it isn't taken: the file is only read, or the text is
-    /// the masked one of the streamer mode, which is drawn and is never the file.
-    pub fn typed(self: &Arc<Self>, text: &str) -> bool {
+    /// What to put in the text field.
+    pub fn text(&self) -> Text {
+        let s = self.st.lock();
+        Text { rev: s.text_rev, doc: s.doc, text: if streamer::is_on() { masked_display(&s.draft) } else { s.draft.clone() } }
+    }
+
+    /// What the text field holds now (it tells at every change), typed into the text of `rev`. The answer is the `rev` the field
+    /// then shows. None when it isn't taken: the file is only read, another one is open, or the text is the masked one of the
+    /// streamer mode, which is drawn and is never the file.
+    pub fn typed(self: &Arc<Self>, rev: u64, text: &str) -> Option<u64> {
         // The field holds \n only; each line's own end is put back when it is saved.
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        {
+        let now = {
             let mut s = self.st.lock();
-            let taken = s.open.as_ref().is_some_and(|o| !o.hard_linked) && s.phase == Phase::Editor && !s.lone_cr && !streamer::is_on();
-            if !taken || text == s.draft {
-                return taken;
+            let taken = s.open.as_ref().is_some_and(|o| !o.hard_linked) && s.phase == Phase::Editor && !s.lone_cr && !streamer::is_on() && rev >= s.doc;
+            if !taken {
+                return None;
+            }
+            if text == s.draft {
+                return Some(s.text_rev);
             }
             let lines = files::parse(&text);
             if lines.iter().any(|l| l.kind == LineKind::Pair && l.value == DOTS) || text == masked_display(&s.draft) {
-                return false;
+                return None;
             }
             s.draft = text;
             s.parsed = Some(Arc::new(lines));
@@ -585,8 +605,14 @@ impl EditorModel {
             if s.notice == Some(Notice::Saved) {
                 s.notice = None;
             }
+            if rev != s.text_rev {
+                // The file was loaded again while this was typed: what is typed stays, and a save asks first.
+                s.base = 0.0;
+                s.notice = Some(Notice::ChangedOnDisk);
+            }
             self.tell_tiny(&s);
-        }
+            s.text_rev
+        };
         self.sync.notify();
         // The names are looked at a moment after the last key.
         if self.sync.link_for(&self.folder).is_some() {
@@ -595,16 +621,7 @@ impl EditorModel {
                 m.sync.notify();
             });
         }
-        true
-    }
-
-    /// The text field refused a text put in (it was typed in meanwhile): the file is another one now, so a save asks first.
-    pub fn remote_refused(&self) {
-        let mut s = self.st.lock();
-        s.base = 0.0;
-        s.notice = Some(Notice::ChangedOnDisk);
-        drop(s);
-        self.sync.notify();
+        Some(now)
     }
 
     fn lines(s: &mut Inner) -> Arc<Vec<Line>> {
@@ -622,48 +639,29 @@ impl EditorModel {
         self.save_then(force, |_| {});
     }
 
-    /// The same; `then` hears, on another thread, whether it is saved (for "Save before closing?").
+    /// The same; `then` hears, on another thread, whether it is saved (for "Save before closing?"). It is always told.
     pub fn save_then(self: &Arc<Self>, force: bool, then: impl FnOnce(bool) + Send + 'static) {
+        let then = Answer::new(then);
         let job = {
             let mut s = self.st.lock();
             if s.saving {
                 // One at a time: what is typed by then goes after it.
                 s.save_again = Some(force || s.save_again == Some(true));
-                None
-            } else {
-                match Self::to_save(&mut s) {
-                    Ok(j) => {
-                        s.saving = true;
-                        Some(j)
-                    }
-                    Err(None) => None,
-                    Err(Some(n)) => {
-                        drop(s);
-                        self.say(n);
-                        return then(false);
-                    }
-                }
+                s.waiting.push(then);
+                return;
             }
+            let job = Self::to_save(&mut s);
+            s.saving = job.is_ok();
+            job
         };
-        let Some((rel, text, draft, bom, base)) = job else {
-            // Answered when the one on its way is done.
-            if self.st.lock().saving {
-                let me = Arc::downgrade(self);
-                self.sync.work("env-save", move |_| {
-                    let answer = loop {
-                        std::thread::sleep(Duration::from_millis(20));
-                        let Some(m) = me.upgrade() else { break false };
-                        let s = m.st.lock();
-                        if !s.saving {
-                            break !s.dirty;
-                        }
-                    };
-                    then(answer);
-                });
-            } else {
-                then(false);
+        let (rel, text, draft, bom, base) = match job {
+            Ok(j) => j,
+            Err(n) => {
+                if let Some(n) = n {
+                    self.say(n);
+                }
+                return then.tell(false);
             }
-            return;
         };
         self.sync.notify();
         let started = self.work("env-save", move |m| {
@@ -672,9 +670,10 @@ impl EditorModel {
                 let (rel, text, draft, bom, base, force) = next;
                 let written = files::write(&text, bom, &rel, &m.folder, if force { None } else { Some(base) });
                 let mut again = None;
-                let notice = {
+                let done = {
                     let mut s = m.st.lock();
                     let same = s.open.as_ref().is_some_and(|o| o.rel == rel);
+                    let written_ok = written.is_ok();
                     let notice = match written {
                         Ok(w) => {
                             if let Some(l) = m.sync.link_for(&m.folder) {
@@ -697,28 +696,41 @@ impl EditorModel {
                         && let Ok(j) = Self::to_save(&mut s) {
                             again = Some((j.0, j.1, j.2, j.3, j.4, force));
                         }
-                    if again.is_none() {
+                    let waiting = if again.is_none() {
                         s.saving = false;
-                    }
-                    notice
+                        std::mem::take(&mut s.waiting)
+                    } else {
+                        Vec::new()
+                    };
+                    (notice, waiting, written_ok && !(same && s.dirty))
                 };
+                let (notice, waiting, saved) = done;
                 match notice {
                     Some(n) => m.say(n),
                     None => m.sync.notify(),
                 }
+                for a in waiting {
+                    a.tell(saved);
+                }
                 match again {
                     Some(a) => next = a,
-                    None => break,
+                    None => {
+                        then.tell(saved);
+                        break;
+                    }
                 }
             }
             m.update_keys();
             // What was saved goes out, and what was held back while editing applies.
             m.sync.editor_settled(&m.folder);
-            let saved = !m.st.lock().dirty;
-            then(saved);
         });
         if !started {
-            self.st.lock().saving = false;
+            let waiting = {
+                let mut s = self.st.lock();
+                s.saving = false;
+                std::mem::take(&mut s.waiting)
+            };
+            drop(waiting);
             self.say(Notice::Error(words(Failure::Failed)));
         }
     }
@@ -818,7 +830,7 @@ impl EditorModel {
     }
 
     fn say(self: &Arc<Self>, n: Notice) {
-        let passes = matches!(n, Notice::Saved | Notice::Reloaded | Notice::CopiedAll);
+        let passes = matches!(n, Notice::Saved | Notice::Reloaded);
         self.st.lock().notice = Some(n.clone());
         self.sync.clock.cancel((self.me, "notice"));
         if passes {
@@ -834,70 +846,14 @@ impl EditorModel {
         self.sync.notify();
     }
 
-    // MARK: rows: showing, hiding and copying a value
-
-    /// Shows a value, or hides it again. Never while the streamer mode is on.
-    pub fn toggle_reveal(&self, id: &RowId) {
-        if streamer::is_on() {
-            return;
-        }
-        let mut s = self.st.lock();
-        if !s.revealed.remove(id) {
-            s.revealed.insert(id.clone());
-        }
-        drop(s);
-        self.sync.notify();
-    }
-
-    pub fn reveal_all(&self, on: bool) {
-        if on && streamer::is_on() {
-            return;
-        }
-        let mut s = self.st.lock();
-        s.reveal_all = on;
-        s.revealed.clear();
-        drop(s);
-        self.sync.notify();
-    }
-
-    /// Every value hides: the view was left, or the streamer mode came on.
-    pub fn hide_all(&self) {
-        self.reveal_all(false);
-    }
-
-    /// The streamer mode was turned on or off.
-    pub fn streamer_changed(&self, on: bool) {
-        if on {
-            self.hide_all();
-        }
-        // The text field shows the other text now.
-        self.st.lock().text_rev += 1;
-        self.sync.notify();
-    }
-
-    /// A variable's value for the clipboard; the screen puts it there marked as a secret (`org.nspasteboard.ConcealedType`, on
-    /// Windows the history and cloud formats).
-    pub fn copy_value(self: &Arc<Self>, id: &RowId) -> Option<String> {
-        let value = {
+    /// The streamer mode was turned on or off: the text field shows the other text now, as another document.
+    pub fn streamer_changed(&self) {
+        {
             let mut s = self.st.lock();
-            let lines = Self::lines(&mut s);
-            let line = lines.iter().filter(|l| l.kind == LineKind::Pair && l.key == id.key).nth(id.nth)?;
-            s.copied = Some(id.clone());
-            files::canonical(line)
-        };
-        self.after("copied", Duration::from_millis(1200), |m| {
-            m.st.lock().copied = None;
-            m.sync.notify();
-        });
+            s.text_rev += 1;
+            s.doc = s.text_rev;
+        }
         self.sync.notify();
-        Some(value)
-    }
-
-    /// The whole text for "Copy all" (never the masked form), for the clipboard like `copy_value`.
-    pub fn copy_all(self: &Arc<Self>) -> String {
-        let t = self.st.lock().draft.clone();
-        self.say(Notice::CopiedAll);
-        t
     }
 
     pub fn toggle_deleted(&self) {
@@ -927,12 +883,6 @@ impl EditorModel {
         }
     }
 
-    pub fn set_only_me(&self, name: &str, on: bool) {
-        if let Some(rel) = self.open_rel() {
-            self.sync.set_local(&self.folder, &rel, name, on);
-        }
-    }
-
     /// Brings back what a friend changed or deleted (`version`: the row's or the deleted name's).
     pub fn restore(&self, name: &str, version: i64) {
         if let Some(rel) = self.open_rel() {
@@ -945,8 +895,7 @@ impl EditorModel {
     pub fn state(&self) -> EditorState {
         let masked = streamer::is_on();
         let link = self.sync.link_for(&self.folder);
-        let mut s = self.st.lock();
-        let lines = Self::lines(&mut s);
+        let s = self.st.lock();
         let mut out = EditorState {
             phase: s.phase,
             folder: streamer::folder_text(&self.folder),
@@ -957,7 +906,6 @@ impl EditorModel {
             query: s.query.clone(),
             file_count: s.files.len(),
             truncated: s.truncated,
-            text: if masked { masked_display(&s.draft) } else { s.draft.clone() },
             text_rev: s.text_rev,
             masked,
             editable: s.phase == Phase::Editor && !masked && !s.lone_cr && s.open.as_ref().is_some_and(|o| !o.hard_linked),
@@ -965,8 +913,6 @@ impl EditorModel {
             dirty: s.dirty,
             saving: s.saving,
             can_save: s.dirty && !s.saving && s.phase == Phase::Editor && s.open.as_ref().is_some_and(|o| !o.hard_linked),
-            rows: Vec::new(),
-            all_revealed: s.reveal_all && !masked,
             notice: s.notice.clone(),
             reveal_line: s.reveal_line,
             bands: Vec::new(),
@@ -979,13 +925,15 @@ impl EditorModel {
         };
         let listed = if s.phase == Phase::Picker { Self::listed(&s) } else { Vec::new() };
         let (selection, keys, lone_cr) = (s.selection, s.keys.clone(), s.lone_cr);
-        let (revealed, copied) = (s.revealed.clone(), s.copied.clone());
         drop(s);
 
         out.groups = self.groups(listed, selection);
         if let Some(l) = &link {
-            let me = self.sync.account_id();
-            out.share = ShareButton { linked: true, people: self.sync.shared_with(&l.share) };
+            out.share = ShareButton {
+                linked: true,
+                people: self.sync.shared_with(&l.share),
+                faces: std::iter::once(l.share.owner.clone()).chain(l.share.members.iter().filter(|m| m.owner != Some(true)).map(|m| m.person())).collect(),
+            };
             out.sync = Some(if !self.sync.online() {
                 SyncWord::Offline
             } else if self.sync.syncing() {
@@ -993,11 +941,9 @@ impl EditorModel {
             } else {
                 SyncWord::Synced
             });
-            debug_assert!(out.share.people.iter().all(|p| Some(&p.id) != me.as_ref()));
         }
         let view = out.open.as_ref().map(|o| self.sync.file_view(&self.folder, &o.rel, o.kind, &keys)).unwrap_or_default();
         out.bands = self.bands(&out, &view, link.as_ref().map(|l| l.share.id.as_str()), &keys, lone_cr);
-        out.rows = rows(&lines, &view, |id| !masked && (out.all_revealed || revealed.contains(id)), copied.as_ref());
         out.deleted = view.deleted;
         out.applied = view.applied;
         out
@@ -1027,26 +973,26 @@ impl EditorModel {
                 add(BandKind::Offer { share: Box::new(s), root }, Tone::Warn, text);
             }
         if let Some(m) = sync.ended() {
-            add(BandKind::Ended, Tone::Info, m);
+            add(BandKind::Ended, Tone::Warn, m);
         }
         if let Some((root, name)) = sync.linked_note()
             && sync.share_root(&self.folder).as_deref() == Some(root.as_str()) {
                 let folder = if st.masked { streamer::project(&root) } else { name };
-                add(BandKind::Linked, Tone::Info, Msg::with("env.share.linked", &[("folder", folder)]));
+                add(BandKind::Linked, Tone::Warn, Msg::with("env.share.linked", &[("folder", folder)]));
             }
         for path in sync.missing_files(&self.folder) {
             let text = Msg::with("env.share.err.fileMissing", &[("file", last(&path))]);
             add(BandKind::Missing { path }, Tone::Warn, text);
         }
         if let Some(m) = share.and_then(|id| sync.error_text(id)) {
-            add(BandKind::Error, Tone::Warn, m);
+            add(BandKind::Error, Tone::Danger, m);
         }
         let Some(open) = st.open.as_ref().filter(|_| st.phase == Phase::Editor) else { return out };
         if st.hard_linked {
-            add(BandKind::HardLinked, Tone::Warn, Msg::new(if cfg!(windows) { "env.locked.copy.w" } else { "env.locked.banner" }));
+            add(BandKind::HardLinked, Tone::Warn, Msg::new("env.locked.banner"));
         }
         if st.notice == Some(Notice::ChangedOnDisk) {
-            add(BandKind::ChangedOnDisk, Tone::Warn, Msg::new(if cfg!(windows) { "env.banner.conflict.w" } else { "env.changed.banner" }));
+            add(BandKind::ChangedOnDisk, Tone::Warn, Msg::new("env.changed.banner"));
         }
         if view.held > 0 {
             add(BandKind::Held { people: st.share.people.clone() }, Tone::Info, Msg::with("env.share.held", &[("count", view.held.to_string())]));
@@ -1058,7 +1004,7 @@ impl EditorModel {
         let unwritable = |name: &str, by: &str| Msg::with("env.share.unwritable", &[("by", by.to_owned()), ("key", name.to_owned())]);
         for (name, by, bad) in sync.held_names(&self.folder, &open.rel, keys) {
             if bad {
-                add(BandKind::Unwritable { name: name.clone() }, Tone::Warn, unwritable(&name, &by));
+                add(BandKind::Unwritable { name: name.clone() }, Tone::Danger, unwritable(&name, &by));
             } else {
                 add(BandKind::Danger { name: name.clone() }, Tone::Danger, danger(&name, &by));
             }
@@ -1070,7 +1016,7 @@ impl EditorModel {
         for name in keys {
             let Some(i) = view.rows.get(name) else { continue };
             if i.conflict && i.unwritable {
-                add(BandKind::Unwritable { name: name.clone() }, Tone::Warn, unwritable(name, &i.by));
+                add(BandKind::Unwritable { name: name.clone() }, Tone::Danger, unwritable(name, &i.by));
             } else if i.conflict && i.danger {
                 add(BandKind::Danger { name: name.clone() }, Tone::Danger, danger(name, &i.by));
             } else if i.conflict {
@@ -1086,22 +1032,6 @@ impl EditorModel {
         }
         out
     }
-}
-
-fn rows(lines: &[Line], view: &FileView, shown: impl Fn(&RowId) -> bool, copied: Option<&RowId>) -> Vec<Row> {
-    let mut nth: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut line = 1;
-    let mut out = Vec::new();
-    for l in lines {
-        if l.kind == LineKind::Pair {
-            let n = nth.entry(&l.key).or_default();
-            let id = RowId { key: l.key.clone(), nth: *n };
-            *n += 1;
-            out.push(Row { line, enabled: l.enabled, value: shown(&id).then(|| files::canonical(l)), copied: copied == Some(&id), shared: view.rows.get(&l.key).cloned(), id });
-        }
-        line += l.raw.matches('\n').count() + 1;
-    }
-    out
 }
 
 /// The words for a failure (`env.err.*`).

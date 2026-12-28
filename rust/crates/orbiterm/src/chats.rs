@@ -1,5 +1,6 @@
 //! The chats panel: the live sessions' cards on top, the saved chats by folder below.
 
+use crate::home::panels::waiting_text;
 use crate::hub::{Hub, HubEvent, keep_pref_set, pref_set};
 use crate::ui::{self, c, ca, em, fmt, icon, icons, kbd, menu, one_line};
 use gpui::prelude::*;
@@ -8,7 +9,8 @@ use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{now_ms, prefs, t, tp};
 use orbiterm_engine::view::SessionView;
 use orbiterm_model::chats_view::{self as view, Empty, FolderSection, ListView, PageState, RowItem, TermItem};
-use orbiterm_model::sidebar::{RowView, TermView};
+use orbiterm_model::sidebar::{RowView, SidebarModel, TermView};
+use orbiterm_model::trash::{self, Roots};
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -37,6 +39,8 @@ pub struct ChatsView {
     saved_shown: bool,
     menu: Option<(Entity<menu::Menu>, Subscription)>,
     scroll: ScrollHandle,
+    /// The shared envs' row, once their panel runs.
+    envs: Option<Subscription>,
     _subs: Vec<Subscription>,
 }
 
@@ -85,10 +89,18 @@ impl ChatsView {
             saved_shown: !prefs::bool("sidebarHidden", false),
             menu: None,
             scroll: ScrollHandle::new(),
+            envs: None,
             _subs: subs,
         };
         this.rebuild(cx);
         this
+    }
+
+    /// The env panel started: its row shows under the live cards.
+    pub fn follow_envs(&mut self, cx: &mut Context<Self>) {
+        let side = orbiterm_ui_env::side_feed(cx);
+        self.envs = Some(cx.observe(&side, |_, _, cx| cx.notify()));
+        cx.notify();
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
@@ -106,8 +118,12 @@ impl ChatsView {
 
     /// ⌘B: the saved chats fold away, the cards stay.
     pub fn toggle_saved(&mut self, cx: &mut Context<Self>) {
-        self.saved_shown = !self.saved_shown;
-        prefs::set("sidebarHidden", !self.saved_shown);
+        self.fold_saved(self.saved_shown, cx);
+    }
+
+    pub fn fold_saved(&mut self, folded: bool, cx: &mut Context<Self>) {
+        self.saved_shown = !folded;
+        prefs::set("sidebarHidden", folded);
         cx.notify();
     }
 
@@ -780,16 +796,6 @@ impl ChatsView {
     }
 }
 
-/// An AI's reason for waiting: its English prefix is data, shown in the user's language.
-fn waiting_text(w: &str) -> String {
-    for kind in ["approval", "question"] {
-        if let Some(what) = w.strip_prefix(kind).and_then(|r| r.strip_prefix(": ")) {
-            return tp(&format!("notify.waiting.prefix.{kind}"), &[("what", what)]);
-        }
-    }
-    w.to_owned()
-}
-
 /// A kind of tool call's colour.
 pub fn category(cat: &str) -> Hsla {
     c(match cat {
@@ -836,6 +842,7 @@ impl Render for ChatsView {
                     Empty::Blank => d.child(self.blank(cx)),
                 })
         });
+        let envs = self.envs.is_some().then(|| orbiterm_ui_env::side_row(cx)).flatten();
         let body = div()
             .id("chats-body")
             .flex_1()
@@ -849,6 +856,7 @@ impl Render for ChatsView {
             .when(self.list.picked > 0, |d| d.child(self.bulk_bar(cx)))
             .child(self.section(t(if cards.is_empty() { "chats.live.none" } else { "chats.live.h" }), None, None))
             .child(div().flex().flex_col().gap(px(7.0)).children(cards))
+            .children(envs)
             .when(!self.list.fold_hidden, |d| d.child(self.fold_bar(cx)))
             .children(saved);
         ui::panel(t("chats.tag"), meta)
@@ -856,4 +864,31 @@ impl Render for ChatsView {
             .child(body)
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
     }
+}
+
+/// Deleted chats go for good after 30 days. Looked at a minute after the start and every six hours.
+pub fn empty_trash(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_secs(60)).await;
+        loop {
+            let roots = Roots::for_user();
+            let hub = cx.update(|cx| Hub::global(cx));
+            if let Some(old) = cx.update(|cx| hub.read(cx).chats.trash_over()) {
+                let own = roots.clone();
+                let due = cx.background_spawn(async move { trash::due(&old, now_ms(), &own) }).await;
+                let mut chats = Vec::new();
+                cx.update(|cx| hub.update(cx, |h, cx| h.edit(cx, |m| {
+                    let ids = m.apply_due(&due);
+                    chats = m.begin_erase(&ids);
+                })));
+                if !chats.is_empty() {
+                    let gone = chats.clone();
+                    let failed = cx.background_spawn(async move { SidebarModel::erase_files(&gone, &roots) }).await;
+                    cx.update(|cx| hub.update(cx, |h, cx| h.edit(cx, |m| _ = m.finish_erase(&chats, &failed))));
+                }
+            }
+            cx.background_executor().timer(Duration::from_secs(6 * 60 * 60)).await;
+        }
+    })
+    .detach();
 }

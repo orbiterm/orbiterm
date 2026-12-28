@@ -2,6 +2,7 @@
 
 use crate::activity::Activity;
 use crate::chats::{ChatsEvent, ChatsView};
+use crate::cleanup;
 use crate::desk::{self, Desk, DeskEvent};
 use crate::home::Home;
 use crate::home::layout::Layout;
@@ -19,6 +20,9 @@ use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::launch::{self, AccountPick, Hosting, OpenFacts, OpenPlan};
 use orbiterm_model::trash::Roots;
 use orbiterm_term::session::{self, Launch};
+use orbiterm_ui::party;
+use orbiterm_ui_messages::banner::RequestBanner;
+use orbiterm_ui_messages::store::Messages;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -77,6 +81,52 @@ pub fn show_main(cx: &mut App) {
         cx.activate(true);
         let _ = handle.update(cx, |_, window, _| window.activate_window());
     }
+}
+
+/// Something of the main window's, which comes to the front for it.
+pub fn in_main(cx: &mut App, act: impl FnOnce(&mut Window, &mut App) + 'static) {
+    cx.defer(move |cx| {
+        show_main(cx);
+        if let Some(main) = main_window(cx) {
+            let _ = main.update(cx, |_, window, cx| act(window, cx));
+        }
+    });
+}
+
+/// The saved chats in the main window's list, folded or shown (the settings that follow the account).
+pub fn fold_chats(on: bool, cx: &mut App) {
+    if let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) {
+        let chats = main.read(cx).chats.clone();
+        chats.update(cx, |v, cx| v.fold_saved(on, cx));
+    }
+}
+
+/// The env panel started: the chats list shows its row.
+pub fn follow_envs(cx: &mut App) {
+    if let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) {
+        let chats = main.read(cx).chats.clone();
+        chats.update(cx, |v, cx| v.follow_envs(cx));
+    }
+}
+
+/// Something for the main window that doesn't bring it to the front.
+pub fn quietly(cx: &mut App, act: impl FnOnce(&mut Window, &mut App) + 'static) {
+    cx.defer(move |cx| {
+        if let Some(main) = main_window(cx) {
+            let _ = main.update(cx, |_, window, cx| act(window, cx));
+        }
+    });
+}
+
+/// A file of the user's, in the app's editor. `terminal`: it was clicked in one, not chosen in a repo.
+fn open_file(path: &Path, terminal: bool, window: &mut Window, cx: &mut App) {
+    let cwd = path.parent().unwrap_or(path).to_string_lossy();
+    orbiterm_ui_git::fileedit::open_file(&path.to_string_lossy(), None, &[], terminal, &cwd, window, cx);
+}
+
+/// Whether the main window is on the screen.
+pub fn shown(cx: &mut App) -> bool {
+    main_window(cx).is_some_and(|h| h.update(cx, |_, window, _| window.is_visible()).unwrap_or(false))
 }
 
 /// Closing the main window. On the Mac it only goes from the screen: everything in it goes on, and the Dock's icon brings it
@@ -192,8 +242,8 @@ impl Frame for Tabs {
         self.0.upgrade().map_or_else(|| paths::home().to_path_buf(), |w| w.read(cx).front_dir(cx))
     }
 
-    fn open_file(&self, path: &Path, _: &mut Window, cx: &mut App) {
-        cx.open_with_system(path);
+    fn open_file(&self, path: &Path, window: &mut Window, cx: &mut App) {
+        open_file(path, true, window, cx);
     }
 }
 
@@ -217,6 +267,10 @@ pub struct MainWindow {
     keeper: Keeper,
     /// The window was moved or sized: its place is written down once it rests.
     moved: Option<Task<()>>,
+    /// A sheet or a question is over it: the windows above it stepped aside.
+    covered: bool,
+    /// Somebody asks to be friends, under the top bar.
+    request: Entity<RequestBanner>,
     _subs: Vec<Subscription>,
 }
 
@@ -237,13 +291,22 @@ impl MainWindow {
         });
         window.focus(&workspace.focus_handle(cx), cx);
         Home::open(window, cx);
+        let request = cx.new(|cx| RequestBanner::new(Messages::init(cx), cx));
         let subs = vec![
+            // The friends page has the requests itself.
+            cx.observe(&workspace, |this, w, cx| {
+                let here = w.read(cx).front_page().is_some_and(|p| p == "friends");
+                this.request.update(cx, |r, cx| r.set_friends(here, cx));
+            }),
             cx.subscribe(&desk, |this, _, event: &DeskEvent, cx| match event {
                 DeskEvent::Changed => {
                     this.tell_shells(cx);
                     this.keep(cx);
                 }
-                DeskEvent::OpenFile(path) => cx.open_with_system(path),
+                DeskEvent::OpenFile(path) => {
+                    let path = path.clone();
+                    in_main(cx, move |window, cx| open_file(&path, true, window, cx));
+                }
             }),
             cx.subscribe(&hub, |this, _, event: &HubEvent, cx| match event {
                 HubEvent::State => {
@@ -260,6 +323,12 @@ impl MainWindow {
             }),
             cx.subscribe_in(&chats, window, Self::on_chats),
             cx.observe(&layout, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    orbiterm_ui_messages::chat_window::set_main(window, cx);
+                }
+                crate::joins::looked_at(cx);
+            }),
             cx.observe_window_bounds(window, |this, window, cx| {
                 let place = window.window_bounds();
                 this.moved = Some(cx.background_spawn({
@@ -291,7 +360,7 @@ impl MainWindow {
                 });
             });
         });
-        MainWindow { workspace, chats, top, activity, layout, hub, desk, handle, keeper: Keeper::default(), moved: None, _subs: subs }
+        MainWindow { workspace, chats, top, activity, layout, hub, desk, handle, keeper: Keeper::default(), moved: None, covered: false, request, _subs: subs }
     }
 
     fn keep(&mut self, cx: &mut Context<Self>) {
@@ -331,28 +400,37 @@ impl MainWindow {
 
     fn on_chats(&mut self, _: &Entity<ChatsView>, event: &ChatsEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            // Party mode's made-up sessions have no terminal: their red button takes them off the show.
+            ChatsEvent::Open { id, .. } if party::is_show(id) => {}
+            ChatsEvent::EndSession(id) if party::is_show(id) => self.hub.update(cx, |hub, cx| hub.end_show(id, cx)),
             ChatsEvent::Open { id, fork } => self.open_chat(id, *fork, window, cx),
             ChatsEvent::ShowTerminal(name) => {
                 desk::show(name, window, cx);
             }
             ChatsEvent::EndTerminal(name) => self.end_terminal(name.clone(), window, cx),
-            ChatsEvent::NewTerminal(cwd) => self.start(cwd, None, &AccountPick::Rule, window, cx),
+            ChatsEvent::NewTerminal(cwd) => {
+                self.start(cwd, None, &AccountPick::Rule, window, cx);
+            }
             ChatsEvent::OpenFolder => self.pick_folder(window, cx),
             ChatsEvent::EndSession(id) => self.ask_end(id.clone(), window, cx),
             ChatsEvent::Delete(ids) => self.ask_delete(ids, window, cx),
         }
     }
 
-    /// A new terminal in a folder, with an AI's command line (Claude's as what follows `claude`).
-    fn start(&mut self, cwd: &str, args: Option<Vec<String>>, account: &AccountPick, window: &mut Window, cx: &mut Context<Self>) {
+    /// A new terminal in a folder, with an AI's command line (Claude's as what follows `claude`): the name of the session it runs in.
+    pub fn start(&mut self, cwd: &str, args: Option<Vec<String>>, account: &AccountPick, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         if let Some((title, text)) = launch::folder_problem(cwd) {
-            return ask::say(title, text, window, cx);
+            ask::say(title, text, window, cx);
+            return None;
         }
         let account = launch::account_for(account, args.as_deref().unwrap_or_default(), cwd);
         let command = args.map(|a| if launch::is_other_ai(&a) { a } else { std::iter::once("claude".to_owned()).chain(a).collect() });
         let dir = account.and_then(|id| ClaudeAccounts::account(Some(&id))).and_then(|a| a.env_dir().map(PathBuf::from));
         let launch = Launch { cwd: cwd.into(), command, account_dir: dir };
-        self.workspace.update(cx, |w, cx| w.open(launch, false, window, cx));
+        self.workspace.update(cx, |w, cx| {
+            let id = w.open(launch, false, window, cx)?;
+            Some(w.pane(id)?.view.read(cx).session().name())
+        })
     }
 
     fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -396,7 +474,9 @@ impl MainWindow {
                     desk::show(&name, window, cx);
                 }
             }
-            OpenPlan::Start { cwd, args, account, .. } => self.start(&cwd, Some(args), &account, window, cx),
+            OpenPlan::Start { cwd, args, account, .. } => {
+                self.start(&cwd, Some(args), &account, window, cx);
+            }
             OpenPlan::FolderMissing { text, .. } => ask::say(t("dialog.projectFolderNotFound"), text, window, cx),
             OpenPlan::OtherApp { title, pid } => {
                 let owner = other_orbiterm(pid).unwrap_or_else(|| "Orbiterm".into());
@@ -587,6 +667,10 @@ fn other_orbiterm(pid: i32) -> Option<String> {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(ui::TEXT * look::ui_scale()));
+        let covered = ui::layer::has_sheet(window, cx) || ask::layer(window, cx).is_some();
+        if std::mem::replace(&mut self.covered, covered) != covered {
+            cx.defer(move |cx| crate::joins::step_aside(covered, cx));
+        }
         let chats_w = self.layout.read(cx).chats_width(window.viewport_size());
         div()
             .key_context("Main")
@@ -605,10 +689,11 @@ impl Render for MainWindow {
             .text_size(em(1.0))
             .font_family(mono())
             .on_action(cx.listener(|this, _: &ToggleChats, _, cx| this.chats.update(cx, |v, cx| v.toggle_saved(cx))))
-            .on_action(|_: &BiggerText, window, _| look::text_size(Some(1.0), window))
-            .on_action(|_: &SmallerText, window, _| look::text_size(Some(-1.0), window))
-            .on_action(|_: &DefaultText, window, _| look::text_size(None, window))
+            .on_action(|_: &BiggerText, window, cx| look::text_size(Some(1.0), window, cx))
+            .on_action(|_: &SmallerText, window, cx| look::text_size(Some(-1.0), window, cx))
+            .on_action(|_: &DefaultText, window, cx| look::text_size(None, window, cx))
             .child(still(&self.top, |s| s.h(top::height()).w_full().flex_none()))
+            .child(self.request.clone())
             .child(
                 div()
                     .flex_1()
@@ -621,6 +706,10 @@ impl Render for MainWindow {
                     .child(self.chats_line(cx))
                     .child(div().flex_1().min_w_0().h_full().border_1().border_color(ui::line()).child(still(&self.workspace, |s| s.size_full()))),
             )
+            .children(cleanup::alarm(cx))
+            .children(crate::start::tip(cx))
+            .children(ui::shape::watermark(window))
+            .children(crate::start::welcome(cx))
             .children(ui::layer::layers(window, cx))
             .children(ask::layer(window, cx))
     }

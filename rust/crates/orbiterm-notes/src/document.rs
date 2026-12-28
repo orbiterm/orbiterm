@@ -537,6 +537,12 @@ impl NoteDoc {
         out
     }
 
+    /// One block as it is now.
+    pub fn block(&self, id: &str) -> Option<Block> {
+        let txn = self.doc.transact();
+        Some(derive(&txn, id, &self.block_map(&txn, id)?))
+    }
+
     /// The blocks kept as JSON, the way notes are written to disk.
     pub fn to_plain(&self) -> Vec<Value> {
         self.list().iter().map(Block::plain).collect()

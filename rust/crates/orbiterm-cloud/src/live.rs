@@ -270,9 +270,9 @@ fn wait_for_next(inner: &Inner, waker: &wake::Waker, me: u64, lived: Duration) {
     }
 }
 
-type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
+pub(crate) type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
-fn tcp(socket: &Socket) -> Option<&TcpStream> {
+pub(crate) fn tcp(socket: &Socket) -> Option<&TcpStream> {
     match socket.get_ref() {
         MaybeTlsStream::Plain(s) => Some(s),
         MaybeTlsStream::Rustls(s) => Some(&s.sock),
@@ -286,9 +286,14 @@ fn connect(inner: &Inner, ticket: &str) -> anyhow::Result<Socket> {
     if let Some(proof) = inner.client.access().proof(ticket) {
         url.query_pairs_mut().append_pair("ak", &proof);
     }
+    open(&inner.client, &url, MAX_MESSAGE)
+}
+
+/// A WebSocket to one of the API's addresses; nothing blocks on it once it is open.
+pub(crate) fn open(client: &Client, url: &url::Url, max: usize) -> anyhow::Result<Socket> {
     let mut request = url.as_str().into_client_request()?;
-    request.headers_mut().insert("user-agent", inner.client.about().user_agent().parse()?);
-    for (k, v) in inner.client.gate_headers(&url) {
+    request.headers_mut().insert("user-agent", client.about().user_agent().parse()?);
+    for (k, v) in client.gate_headers(url) {
         request.headers_mut().insert(k, v.parse()?);
     }
     let host = url.host_str().ok_or_else(|| anyhow::anyhow!("no host"))?.trim_matches(['[', ']']).to_owned();
@@ -309,18 +314,18 @@ fn connect(inner: &Inner, ticket: &str) -> anyhow::Result<Socket> {
     // The handshake gets as long as a call does; after it nothing blocks on the socket.
     stream.set_read_timeout(Some(Duration::from_secs(15)))?;
     stream.set_write_timeout(Some(Duration::from_secs(15)))?;
-    let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
+    let config = WebSocketConfig::default().max_message_size(Some(max)).max_frame_size(Some(max));
     let (socket, _) = tungstenite::client_tls_with_config(request, stream, Some(config), None).map_err(|e| anyhow::anyhow!("handshake: {e}"))?;
     tcp(&socket).ok_or_else(|| anyhow::anyhow!("no stream"))?.set_nonblocking(true)?;
     Ok(socket)
 }
 
-fn would_block(e: &tungstenite::Error) -> bool {
+pub(crate) fn would_block(e: &tungstenite::Error) -> bool {
     matches!(e, tungstenite::Error::Io(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted))
 }
 
 /// Sent, or waiting in the socket's own buffer for `flush`; false: the line is dead.
-fn send(socket: &mut Socket, m: Message) -> bool {
+pub(crate) fn send(socket: &mut Socket, m: Message) -> bool {
     match socket.send(m) {
         Ok(()) => true,
         Err(e) => would_block(&e),
@@ -425,7 +430,7 @@ fn check_away(inner: &Inner, socket: &mut Socket, always: bool) -> Option<Instan
 }
 
 /// Waits for the socket or for another thread's word, whichever comes first.
-mod wake {
+pub(crate) mod wake {
     use std::net::TcpStream;
     use std::time::Duration;
 

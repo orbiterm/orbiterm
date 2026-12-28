@@ -80,8 +80,8 @@ pub fn width(row: &GraphRow) -> f32 {
     W * row.lanes_wide() as f32
 }
 
-/// Paints one commit's lanes and node into `bounds`.
-pub fn paint_row(window: &mut Window, bounds: Bounds<Pixels>, row: &GraphRow) {
+/// Paints one commit's lanes and node into `bounds`; `open`: its files are listed under it, and its line leads to them.
+pub fn paint_row(window: &mut Window, bounds: Bounds<Pixels>, row: &GraphRow, open: bool) {
     let scale = f32::from(bounds.size.height) / H;
     let p = Painter { at: bounds.origin, scale };
     let (input, output) = (&row.input, &row.output);
@@ -132,7 +132,7 @@ pub fn paint_row(window: &mut Window, bounds: Bounds<Pixels>, row: &GraphRow) {
         p.stroke(window, &[Cmd::M(rx, 0.0), Cmd::L(rx, H / 2.0)], look::lane(input[n].color), 1.0);
     }
     if !item.parent_ids.is_empty() {
-        p.stroke(window, &[Cmd::M(rx, H / 2.0), Cmd::L(rx, H)], color, 1.0);
+        p.stroke(window, &[Cmd::M(rx, H / 2.0), Cmd::L(rx, H)], color, if open { 3.0 } else { 1.0 });
     }
     match row.kind {
         RowKind::Head => {

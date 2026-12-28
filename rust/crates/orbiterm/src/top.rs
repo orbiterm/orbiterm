@@ -3,13 +3,24 @@
 use crate::home::layout::{Area, Layout};
 use crate::hub::{Hub, HubEvent};
 use crate::look;
-use crate::pages;
-use crate::ui::{self, c, ca, controls, em, fmt, icons, one_line};
+use crate::ui::{self, c, ca, controls, em, fmt, icons, layer, one_line};
+use crate::{me, pages, sync};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{now_ms, t, tp};
 use orbiterm_engine::view::{Event, EventC};
+use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::streamer;
+use orbiterm_ui::online::Online;
+use orbiterm_ui::sound;
+use orbiterm_ui_community::feedback::restrictions::{self, Tone};
+use orbiterm_ui_community::welcome::tips;
+use orbiterm_ui_community::welcome::update::{OpenUpdate, UpdateButton, open_update};
+use orbiterm_ui_messages::store::{Messages, MessagesEvent};
+use orbiterm_ui_profile::account::{AccountMenu, MenuEvent, MenuOptions, account_menu, err_text};
+use orbiterm_ui_profile::level::{Clicked, LevelChip};
+use orbiterm_ui_profile::orb::OrbChip;
+use orbiterm_ui_settings::AccountsPopover;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -19,14 +30,45 @@ const LIGHTS: f32 = 78.0;
 pub struct TopBar {
     hub: Entity<Hub>,
     layout: Entity<Layout>,
+    me: Entity<LevelChip>,
+    orb: Entity<OrbChip>,
+    update: Entity<UpdateButton>,
     panels: bool,
+    accounts: Option<(Entity<AccountsPopover>, Subscription)>,
+    /// The account menu, under your chip.
+    menu: Option<(Entity<AccountMenu>, [Subscription; 2])>,
     _subs: Vec<Subscription>,
 }
 
 impl TopBar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (hub, layout) = (Hub::global(cx), Layout::global(cx));
-        let subs = vec![cx.subscribe(&hub, |_, _, _: &HubEvent, cx| cx.notify()), cx.observe(&layout, |_, _, cx| cx.notify())];
+        let update = cx.new(UpdateButton::new);
+        let mut subs = vec![
+            cx.subscribe(&hub, |_, _, _: &HubEvent, cx| cx.notify()),
+            cx.observe(&layout, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&update, window, |_, _, _: &OpenUpdate, window, cx| open_update(window, cx)),
+        ];
+        if let Some(online) = Online::global(cx) {
+            subs.push(cx.observe(&online, |_, _, cx| cx.notify()));
+        }
+        let chip = cx.new(LevelChip::new);
+        let account = me::global(cx);
+        let picture = |bar: &Self, account: &Entity<me::Me>, cx: &mut Context<Self>| {
+            let url = account.read(cx).account.as_ref().filter(|a| a.signed_in).and_then(|a| a.avatar.clone());
+            bar.me.update(cx, |chip, cx| chip.set_avatar(url, cx));
+        };
+        subs.push(cx.observe(&account, move |this, account, cx| picture(this, &account, cx)));
+        subs.push(cx.subscribe_in(&chip, window, |this, _, clicked: &Clicked, window, cx| this.account_menu(clicked.at, window, cx)));
+        let friends = Messages::init(cx);
+        subs.push(cx.subscribe(&friends, |this, friends, event: &MessagesEvent, cx| {
+            if matches!(event, MessagesEvent::Friends) {
+                let status = friends.read(cx).me.status.clone();
+                this.me.update(cx, |chip, cx| chip.set_status(&status, cx));
+            }
+        }));
+        let limits = restrictions::model(cx);
+        subs.push(cx.subscribe(&limits, |_, _, _: &restrictions::Changed, cx| cx.notify()));
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 // On the second, so the clock never skips one.
@@ -42,7 +84,7 @@ impl TopBar {
             }
         })
         .detach();
-        TopBar { hub, layout, panels: false, _subs: subs }
+        TopBar { hub, layout, me: chip, orb: cx.new(OrbChip::new), update, panels: false, accounts: None, menu: None, _subs: subs }
     }
 
     fn counters(&self, cx: &App) -> Div {
@@ -149,6 +191,80 @@ impl TopBar {
         )
     }
 
+    fn account_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            return cx.notify();
+        }
+        let Some(account) = me::global(cx).read(cx).account.clone() else { return layer::toast_error(err_text("offline"), cx) };
+        let status = Messages::global(cx).map(|m| m.read(cx).me.status.clone()).filter(|s| !s.is_empty());
+        let options = MenuOptions { status, sync: account.signed_in.then(sync::enabled) };
+        let menu = account_menu(account, options, at, window, cx);
+        let subs = [
+            cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+                this.menu = None;
+                cx.notify();
+            }),
+            cx.subscribe_in(&menu, window, |_, _, event: &MenuEvent, window, cx| me::chosen(event, window, cx)),
+        ];
+        self.menu = Some((menu, subs));
+        cx.notify();
+    }
+
+    /// Your account is restricted, or an appeal was accepted: the chip after your name.
+    fn restricted(&self, cx: &mut App) -> Option<Stateful<Div>> {
+        let chip = restrictions::chip(cx)?;
+        let color = c(match chip.tone {
+            Tone::Full => "red",
+            Tone::On => "amber",
+            Tone::Ok => "green",
+        });
+        Some(
+            div()
+                .id("restricted")
+                .flex_none()
+                .px(em(0.55))
+                .py(em(0.12))
+                .rounded(em(0.35))
+                .border_1()
+                .border_color(color.opacity(0.6))
+                .bg(color.opacity(0.14))
+                .text_color(color)
+                .text_size(em(0.82))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .hover(|s| s.bg(color.opacity(0.26)))
+                .tooltip(ui::tip(chip.title))
+                .child(chip.word)
+                .on_click(|_, window, cx| restrictions::open(window, cx)),
+        )
+    }
+
+    /// With several Claude accounts, a click on the limits opens them.
+    fn with_accounts(&self, limits: Div, cx: &mut Context<Self>) -> Stateful<Div> {
+        let limits = limits.id("limits");
+        if !ClaudeAccounts::multiple() {
+            return limits;
+        }
+        limits
+            .relative()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.accounts.take().is_none() {
+                    let view = orbiterm_ui_settings::accounts_popover(window, cx);
+                    let closed = cx.subscribe(&view, |this, _, _: &DismissEvent, cx| {
+                        this.accounts = None;
+                        cx.notify();
+                    });
+                    this.accounts = Some((view, closed));
+                }
+                cx.notify();
+            }))
+            .when_some(self.accounts.as_ref(), |d, (view, _)| {
+                d.child(deferred(div().absolute().top_full().right_0().mt(px(6.0)).occlude().child(view.clone())).with_priority(2))
+            })
+    }
+
     /// The last prompts, searches, edits and subagents, the newest first.
     fn goes_by(&self, cx: &App) -> Div {
         let hub = self.hub.read(cx);
@@ -243,6 +359,9 @@ fn going(hub: &Hub, e: &Event) -> Option<String> {
 
 impl Render for TopBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = sound::pings();
+        let waiting = self.hub.read(cx).sessions().iter().any(|s| s.status == "waiting");
+        let named = Online::global(cx).is_some_and(|o| o.read(cx).state.hacker_name.is_some());
         let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { px(LIGHTS) } else { px(10.0) };
         let button = |id: &'static str, svg: &'static str, tip: String| {
             ui::icon_button(id, svg, tip).border_1().border_color(ui::line()).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -257,23 +376,30 @@ impl Render for TopBar {
             .pr(px(10.0))
             .border_b_1()
             .border_color(ui::line())
+            .relative()
             .bg(c("panel"))
+            .children(ui::shape::top_ground(waiting))
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |ev, window, _| {
                 if ev.click_count == 2 { window.titlebar_double_click() } else { window.start_window_move() }
             })
-            .child(div().flex_none().font_weight(FontWeight::BOLD).text_size(em(1.15)).text_color(c("hi")).child("ORBITERM"))
+            .child(if named {
+                div().flex().flex_none().items_center().gap(px(10.0)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.me.clone()).children(self.restricted(cx)).child(self.orb.clone()).children(self.menu.as_ref().map(|(m, _)| m.clone()))
+            } else {
+                div().flex_none().font_weight(FontWeight::BOLD).text_size(em(1.15)).text_color(c("hi")).child("ORBITERM")
+            })
             .child(div().flex_none().text_color(c("accent-soft")).text_size(em(1.15)).child(fmt::time(now_ms())))
             .child(self.counters(cx))
-            .children(self.limits(cx))
+            .children(self.limits(cx).map(|l| self.with_accounts(l, cx)))
             .child(self.goes_by(cx))
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .gap(px(6.0))
+                    .child(self.update.clone())
                     .child(
-                        ui::icon_main("new", icons::PLUS, t("app.newTerminal")).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(|_, window, cx| {
+                        ui::icon_main("new", icons::PLUS, t("app.newTerminal")).relative().child(tips::anchor("newchat")).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(|_, window, cx| {
                             if let Some(f) = pages::frame(cx) {
                                 f.open_terminal(&f.front_dir(cx), None, window, cx);
                             }
@@ -285,7 +411,13 @@ impl Render for TopBar {
                             cx.notify();
                         })))
                         .when(self.panels, |d| d.child(self.panels_menu(cx))),
-                    ),
+                    )
+                    .child(button("sound", if on { icons::SOUND_ON } else { icons::SOUND_OFF }, t(if on { "app.sound.on" } else { "app.sound.off" })).on_click(cx.listener(|_, _, _, cx| {
+                        sound::set_pings(!sound::pings());
+                        orbiterm_ui_settings::changed(orbiterm_ui_settings::Changed::Pref("soundOn"), cx);
+                        cx.notify();
+                    })))
+                    .child(button("settings", icons::GEAR, t("app.settings")).on_click(|_, window, cx| orbiterm_ui_settings::open_settings(None, window, cx))),
             )
     }
 }

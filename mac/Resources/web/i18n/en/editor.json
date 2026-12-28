@@ -20,5 +20,17 @@
   "reveal.mac": "Reveal in Finder",
   "plainText": "Plain Text",
   "indent.spaces": "Spaces: {n}",
-  "indent.tab": "Tab Size: {n}"
+  "indent.tab": "Tab Size: {n}",
+  "find.replace": "Replace",
+  "find.replaceAll": "Replace All",
+  "find.case": "Match Case",
+  "json.value": "Value expected",
+  "json.name": "Property name expected, in double quotes",
+  "json.colon": "Colon expected",
+  "json.comma": "Comma or closing bracket expected",
+  "json.trailingComma": "Trailing comma",
+  "json.string": "The string isn’t closed",
+  "json.comment": "The comment isn’t closed",
+  "json.end": "Closing bracket missing",
+  "json.endOfFile": "The end of the file was expected"
 }

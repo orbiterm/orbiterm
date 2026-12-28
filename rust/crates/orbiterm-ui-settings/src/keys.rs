@@ -1,24 +1,36 @@
-//! Settings > Shortcuts: every key of the app, searchable; click one to record a new key, with the conflicts told at once.
+//! Settings > Shortcuts: the Ring's card and every key of the app, searchable; click one to record a new key, with the conflicts
+//! told under it.
 
-use crate::page::{RECORDING, SettingsPage};
-use crate::{Changed, kit};
+use crate::kit::{self, Look, sans, u};
+use crate::page::SettingsPage;
+use crate::{Changed, find, icons as mine};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_model::shortcuts::{KeyPress, Platform, Recording, Row, Shortcuts};
-use orbiterm_ui::controls::{Look, button, segments, switch};
-use orbiterm_ui::{ask, c, ca, em, field, icon_button, kbd};
-use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use orbiterm_ui::{ask, c, ca, icon, line, mono, shape};
 use std::time::Duration;
 
+const WHEEL: &str = "shortcutsWheel";
+/// A key that never comes ends the recording.
+const WAIT: Duration = Duration::from_secs(10);
+
+/// A shortcut waiting for its new keys.
+struct Record {
+    id: String,
+    /// Every key press comes here first while this is held: the app's own shortcuts don't act on it.
+    _keys: Subscription,
+    _end: Task<()>,
+}
+
 pub struct State {
-    pub sc: Shortcuts,
+    sc: Shortcuts,
     search: Entity<InputState>,
     query: String,
-    rec: Option<String>,
-    msg: HashMap<String, String>,
+    recording: Option<Record>,
+    /// Why the last change didn't take, under the row it was for.
+    msg: Option<(String, String)>,
     _sub: Subscription,
 }
 
@@ -31,75 +43,26 @@ impl State {
                 cx.notify();
             }
         });
-        State { sc: Shortcuts::default(), search, query: String::new(), rec: None, msg: HashMap::new(), _sub: sub }
+        State { sc: Shortcuts::default(), search, query: String::new(), recording: None, msg: None, _sub: sub }
     }
 
-    pub fn cancel(&mut self) {
-        self.rec = None;
-        RECORDING.store(false, Ordering::Relaxed);
+    pub fn stop(&mut self) {
+        self.recording = None;
+        self.msg = None;
     }
 
-    pub fn is_recording(&self) -> bool {
-        self.rec.is_some()
-    }
-
-    pub fn search_empty(&self, _: &App) -> bool {
-        self.query.is_empty()
+    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        self.search.update(cx, |s, cx| s.focus(window, cx));
     }
 }
 
-/// A combo as its modifiers and its key ("cmd++" is the plus key).
-fn parts(combo: &str) -> (Vec<&str>, &str) {
-    let mut p: Vec<&str> = combo.split('+').collect();
-    if p.len() >= 2 && p.last() == Some(&"") {
-        p.pop();
-        let n = p.len() - 1;
-        p[n] = "+";
-    }
-    let key = p.pop().unwrap_or("");
-    (p, key)
+/// Whether the Ring's own keys may be a mouse button too: the Mac's; Windows has the middle button in its own setting.
+fn takes_mouse(id: &str) -> bool {
+    id == WHEEL && cfg!(target_os = "macos")
 }
 
-/// What a typed word means as a modifier, in this platform's combos.
-fn modifier(word: &str, platform: Platform) -> Option<&'static str> {
-    let m = match word {
-        "cmd" | "command" | "\u{2318}" => "cmd",
-        "shift" | "\u{21e7}" => "shift",
-        "opt" | "option" | "\u{2325}" => "opt",
-        "alt" => "alt",
-        "ctrl" | "control" | "\u{2303}" => "ctrl",
-        _ => return None,
-    };
-    Some(match (m, platform) {
-        ("opt" | "alt", Platform::Mac) => "opt",
-        ("opt" | "alt", Platform::Windows) => "alt",
-        (m, _) => m,
-    })
-}
-
-/// Whether a shortcut matches what was typed: modifier words and glyphs match keys only, a single letter matches the key or the
-/// start of a word of the name, anything else the name or the key.
-fn matches(row: &Row, query: &str, platform: Platform) -> bool {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    let (mods, key) = parts(&row.combo);
-    let title = row.title.to_lowercase();
-    q.split(|c: char| c.is_whitespace() || c == '+').filter(|w| !w.is_empty()).all(|w| {
-        if let Some(m) = modifier(w, platform) {
-            return mods.contains(&m);
-        }
-        if w.chars().count() == 1 {
-            return key == w || title.split(|c: char| !c.is_alphanumeric()).any(|x| x.starts_with(w));
-        }
-        title.contains(w) || key.contains(w) || row.label.to_lowercase().contains(w)
-    })
-}
-
-fn press(ev: &KeyDownEvent) -> KeyPress {
-    let m = ev.keystroke.modifiers;
-    let key = match ev.keystroke.key.as_str() {
+fn press(key: &str, m: Modifiers) -> KeyPress {
+    let key = match key {
         "escape" => "esc",
         "enter" => "return",
         k => k,
@@ -108,249 +71,411 @@ fn press(ev: &KeyDownEvent) -> KeyPress {
 }
 
 impl SettingsPage {
-    pub(crate) fn key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.keys.rec.clone() else {
-            if ev.keystroke.key == "escape" && !self.keys.query.is_empty() && self.pane == "shortcuts" {
-                self.keys.query.clear();
-                self.keys.msg.clear();
-                cx.stop_propagation();
-                cx.notify();
-            }
-            return;
-        };
-        // Whatever it is, the app's own keys don't get it.
-        cx.stop_propagation();
-        match self.keys.sc.record(&press(ev)) {
-            Recording::Pass => {}
-            Recording::Cancel => self.keys.cancel(),
-            Recording::Clear => self.set_combo(&id, "", cx),
-            Recording::Combo(combo) => self.set_combo(&id, &combo, cx),
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn mouse_down(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.keys.rec.clone() else { return };
-        if id != "shortcutsWheel" || !cfg!(target_os = "macos") {
+    /// Esc empties the search, or leaves a name as it was, before it does anything else.
+    pub(crate) fn key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.keystroke.key != "escape" {
             return;
         }
-        let m = ev.modifiers;
-        let p = KeyPress { key: String::new(), ctrl: m.control, alt: m.alt, shift: m.shift, meta: m.platform };
-        if let Some(combo) = Shortcuts::mouse_combo(2, &p) {
+        if self.pane == "claude" && self.renaming() {
+            self.end_rename(false, cx);
             cx.stop_propagation();
-            self.set_combo(&id, &combo, cx);
+        } else if self.pane == "shortcuts" && !self.keys.query.is_empty() {
+            self.keys.search.update(cx, |s, cx| s.set_value("", window, cx));
+            self.keys.query.clear();
+            cx.stop_propagation();
             cx.notify();
         }
     }
 
-    fn set_combo(&mut self, id: &str, combo: &str, cx: &mut Context<Self>) {
-        self.keys.cancel();
-        match self.keys.sc.set(id, combo) {
-            Some(error) => {
-                self.keys.msg.insert(id.to_owned(), error);
-            }
-            None => {
-                self.keys.msg.remove(id);
-                crate::changed(Changed::Shortcuts, cx);
-            }
+    pub(crate) fn mouse_down(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+        let Some(id) = self.keys.recording.as_ref().map(|r| r.id.clone()).filter(|id| takes_mouse(id)) else { return };
+        let button = match ev.button {
+            MouseButton::Middle => 2,
+            MouseButton::Navigate(NavigationDirection::Back) => 3,
+            MouseButton::Navigate(NavigationDirection::Forward) => 4,
+            _ => return,
+        };
+        if let Some(combo) = Shortcuts::mouse_combo(button, &press("", ev.modifiers)) {
+            cx.stop_propagation();
+            self.set_combo(&id, &combo, cx);
         }
     }
 
-    fn record(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.keys.rec = Some(id.to_owned());
-        self.keys.msg.remove(id);
-        RECORDING.store(true, Ordering::Relaxed);
-        // Ten seconds at most.
-        let id = id.to_owned();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(10)).await;
-            let _ = this.update(cx, |p, cx| {
-                if p.keys.rec.as_deref() == Some(id.as_str()) {
-                    p.keys.cancel();
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+    fn set_combo(&mut self, id: &str, combo: &str, cx: &mut Context<Self>) {
+        self.keys.stop();
+        match self.keys.sc.set(id, combo) {
+            Some(error) => self.keys.msg = Some((id.to_owned(), error)),
+            None => crate::changed(Changed::Shortcuts, cx),
+        }
         cx.notify();
     }
 
-    fn reset(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
-        self.keys.sc.reset(id);
-        match id {
-            Some(id) => {
-                self.keys.msg.remove(id);
+    fn record(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.keys.stop();
+        let here = window.window_handle().window_id();
+        let this = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle().window_id() != here {
+                return;
             }
-            None => self.keys.msg.clear(),
-        }
-        crate::changed(Changed::Shortcuts, cx);
+            cx.stop_propagation();
+            let k = press(&ev.keystroke.key, ev.keystroke.modifiers);
+            let _ = this.update(cx, |p, cx| {
+                let Some(id) = p.keys.recording.as_ref().map(|r| r.id.clone()) else { return };
+                match p.keys.sc.record(&k) {
+                    Recording::Pass => return,
+                    Recording::Cancel => p.keys.stop(),
+                    Recording::Clear => p.set_combo(&id, "", cx),
+                    Recording::Combo(combo) => p.set_combo(&id, &combo, cx),
+                }
+                cx.notify();
+            });
+        });
+        let end = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(WAIT).await;
+            let _ = this.update(cx, |p, cx| {
+                p.keys.stop();
+                cx.notify();
+            });
+        });
+        self.keys.recording = Some(Record { id: id.to_owned(), _keys: keys, _end: end });
+        cx.notify();
     }
 
-    /// The key cap: what it says, or "press keys…" while it records.
-    fn key_cap(&self, id: &str, label: &str, changed: bool, cx: &mut Context<Self>) -> Div {
-        let recording = self.keys.rec.as_deref() == Some(id);
-        let (rec_id, back_id) = (id.to_owned(), id.to_owned());
-        let hint = t(if id == "shortcutsWheel" && cfg!(target_os = "macos") { "cloud.keys.clickMouseHint" } else { "cloud.keys.clickHint" });
-        let text = if recording {
-            t(if id == "shortcutsWheel" && cfg!(target_os = "macos") { "cloud.keys.recordMouse" } else { "cloud.keys.record" })
-        } else if label.is_empty() {
-            "\u{2014}".to_owned()
-        } else {
-            label.to_owned()
-        };
-        let aria = if label.is_empty() { t("cloud.keys.noKeys") } else { label.to_owned() };
+    /// Changes something of the shortcuts and tells the app; an old message goes.
+    fn change_keys(&mut self, change: impl FnOnce(&Shortcuts), cx: &mut Context<Self>) {
+        self.keys.stop();
+        change(&self.keys.sc);
+        crate::changed(Changed::Shortcuts, cx);
+        cx.notify();
+    }
+
+    /// The search over the list; it stays in its place while the list scrolls.
+    pub(crate) fn search(&self) -> Div {
         div()
+            .mt(u(16.0))
             .flex()
             .items_center()
-            .gap(em(0.5))
-            .when(changed, |d| {
-                d.child(icon_button(SharedString::from(format!("back-{id}")), crate::icons::UNDO, tp("cloud.keys.backAria", &[("title", &aria)])).on_click(cx.listener(move |p, _, _, cx| p.reset(Some(&back_id), cx))))
+            .gap(u(10.0))
+            .h(u(36.0))
+            .px(u(12.0))
+            .rounded(u(8.0))
+            .border_1()
+            .border_color(ca("accent", 0.35))
+            .bg(c("surface"))
+            .child(icon(mine::SEARCH, 1.2, c("txt3")))
+            .child(div().id("search-field").aria_label(t("settings.keys.searchAria")).flex_1().min_w_0().child(Input::new(&self.keys.search)))
+    }
+
+    /// The arrow that puts a shortcut back as it came.
+    fn undo(&self, id: impl Into<ElementId>, name: String, cx: &mut Context<Self>, back: impl Fn(&Shortcuts) + 'static) -> Stateful<Div> {
+        let this = cx.weak_entity();
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(u(30.0))
+            .rounded(u(7.0))
+            .cursor(shape::pointer())
+            .text_color(c("dim"))
+            .text_size(u(16.0))
+            .font_family(mono())
+            .hover(|s| s.bg(ca("accent", 0.12)).text_color(c("accent")))
+            .tab_index(0)
+            .focus_visible(|s| s.bg(ca("accent", 0.12)).text_color(c("accent")))
+            .role(Role::Button)
+            .aria_label(name)
+            .tooltip(orbiterm_ui::tip(t("cloud.keys.back")))
+            .on_click(move |_, _, cx| {
+                let _ = this.update(cx, |p, cx| p.change_keys(&back, cx));
             })
+            .child("\u{21ba}")
+    }
+
+    /// The key cap: the keys as they are, or "press keys…" while it waits for new ones. `wide`: as wide as the Ring's choices.
+    fn cap(&self, row: &Row, wide: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let waits = self.keys.recording.as_ref().is_some_and(|r| r.id == row.id);
+        let mouse = takes_mouse(&row.id);
+        let text = match (waits, row.label.as_str()) {
+            (true, _) => t(if mouse { "cloud.keys.recordMouse" } else { "cloud.keys.record" }),
+            (false, "") => "\u{2014}".to_owned(),
+            (false, keys) => keys.to_owned(),
+        };
+        let id = row.id.clone();
+        div()
+            .id(SharedString::from(format!("cap-{id}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .h(u(30.0))
+            .map(|d| if wide { d.w(u(176.0)) } else { d.min_w(u(88.0)) })
+            .px(u(12.0))
+            .rounded(u(7.0))
+            .border_1()
+            .border_b_2()
+            .border_color(if waits { c("accent") } else { line() })
+            .bg(c("panel").opacity(0.9))
+            .text_color(if waits { c("accent") } else if row.label.is_empty() { c("dim2") } else { c("hi") })
+            .font_family(mono())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(u(13.0))
+            .whitespace_nowrap()
+            .cursor(shape::pointer())
+            .hover(|s| s.border_color(c("accent")))
+            .tab_index(0)
+            .focus_visible(|s| s.border_color(c("accent")))
+            .role(Role::Button)
+            .aria_label(format!("{}: {}", row.title, if row.label.is_empty() { t("cloud.keys.noKeys") } else { row.label.clone() }))
+            .tooltip(orbiterm_ui::tip(t(if mouse { "cloud.keys.clickMouseHint" } else { "cloud.keys.clickHint" })))
+            .on_click(cx.listener(move |p, _, window, cx| {
+                if p.keys.recording.as_ref().is_none_or(|r| r.id != id) {
+                    p.record(&id, window, cx);
+                }
+            }))
+            .child(text)
+    }
+
+    /// Why a change of this row didn't take; not while the list is searched.
+    fn problem(&self, id: &str) -> Option<Div> {
+        let (_, text) = self.keys.msg.as_ref().filter(|(of, _)| of == id && self.keys.query.trim().is_empty())?;
+        Some(
+            div()
+                .mb(u(10.0))
+                .px(u(10.0))
+                .py(u(7.0))
+                .rounded(u(6.0))
+                .border_l_3()
+                .border_color(c("red"))
+                .bg(ca("red", 0.1))
+                .text_color(c("red"))
+                .text_size(u(13.0))
+                .child(text.clone()),
+        )
+    }
+
+    /// How the Ring opens: a click of the trackpad (the Mac) or of the middle button (Windows) first, then keys.
+    fn wheel_card(&self, wheel: &Row, cx: &mut Context<Self>) -> Div {
+        let small = |text: String| div().text_color(c("txt3")).text_size(u(12.0)).child(text);
+        let this = cx.weak_entity();
+        let (first, second, way, undo) = if self.keys.sc.platform == Platform::Mac {
+            let now = Shortcuts::ring_fingers();
+            let way = choices(&[(4, "cloud.ring.seg.four"), (3, "cloud.ring.seg.three"), (0, "common.off")], &now, move |n, cx| {
+                let _ = this.update(cx, |p, cx| p.change_keys(|_| Shortcuts::set_ring_fingers(n), cx));
+            });
+            let undo = (now != 4).then(|| self.undo("back-fingers", t("cloud.ring.trackpadBack"), cx, |_| Shortcuts::set_ring_fingers(4)));
+            ("cloud.ring.trackpadClick", "cloud.ring.keysOrMouse", way, undo)
+        } else {
+            let now = ring_mouse();
+            let way = choices(&[("ctrl", "cloud.ring.seg.ctrl"), ("plain", "cloud.ring.seg.middle"), ("off", "common.off")], &now, move |m, cx| {
+                let _ = this.update(cx, |p, cx| p.change_keys(|_| Shortcuts::set_ring_mouse(m), cx));
+            });
+            let undo = (now != "ctrl").then(|| self.undo("back-mouse", t("cloud.ring.middleBack"), cx, |_| Shortcuts::set_ring_mouse("ctrl")));
+            ("cloud.ring.middleClick", "cloud.ring.keys", way, undo)
+        };
+        let off = if self.keys.sc.platform == Platform::Mac { Shortcuts::ring_fingers() == 0 } else { ring_mouse() == "off" };
+        let help = if off && wheel.label.is_empty() {
+            tp("cloud.ring.openFromMenu", &[("path", &menu_path(if cfg!(windows) { "menu.title.file" } else { "menu.title.chat" }, "menu.shortcutsWheel"))])
+        } else if self.keys.sc.platform == Platform::Mac {
+            t(&format!("cloud.ring.help.{}", Shortcuts::ring_fingers()))
+        } else {
+            t(&format!("cloud.ring.mouse.{}", ring_mouse()))
+        };
+        let how = |name: &str, undo: Option<Stateful<Div>>, control: AnyElement| div().flex().items_center().justify_end().gap(u(8.0)).child(small(t(name))).children(undo).child(control);
+        let back = wheel.changed.then(|| self.undo("back-wheel", tp("cloud.keys.backAria", &[("title", &wheel.title)]), cx, |sc| sc.reset(Some(WHEEL))));
+        div()
+            .mt(u(16.0))
+            .flex()
+            .items_center()
+            .gap(u(16.0))
+            .px(u(16.0))
+            .py(u(14.0))
+            .rounded(u(10.0))
+            .border_1()
+            .border_color(ca("accent", 0.2))
+            .bg(black().opacity(0.24))
+            .child(div().relative().flex_none().size(u(58.0)).child(icon(mine::WHEEL_GROUND, 58.0 / orbiterm_ui::TEXT, c("panel"))).child(div().absolute().inset_0().child(icon(mine::WHEEL, 58.0 / orbiterm_ui::TEXT, c("accent")))))
             .child(
                 div()
-                    .id(SharedString::from(format!("cap-{id}")))
-                    .min_w(em(6.0))
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .justify_center()
-                    .px(em(0.9))
-                    .py(em(0.35))
-                    .rounded(em(0.4))
-                    .border_1()
-                    .cursor_pointer()
-                    .when(recording, |d| d.border_color(c("accent")).bg(ca("accent", 0.18)).text_color(c("accent-soft")))
-                    .when(!recording, |d| d.border_color(ca("accent", 0.4)).bg(black().opacity(0.25)).text_color(c("hi")).hover(|s| s.border_color(c("accent-soft"))))
-                    .aria_label(aria)
-                    .tooltip(orbiterm_ui::tip(hint))
-                    .on_click(cx.listener(move |p, _, _, cx| p.record(&rec_id, cx)))
-                    .child(text),
+                    .flex_col()
+                    .gap(u(3.0))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(t("menu.shortcutsWheel")))
+                    .child(div().text_color(c("txt3")).text_size(u(12.5)).child(t("cloud.ring.lead")))
+                    .child(small(help)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(u(6.0))
+                    .child(how(first, undo, way.into_any_element()))
+                    .child(how(second, back, self.cap(wheel, true, cx).into_any_element())),
             )
     }
 
-    pub(crate) fn shortcuts(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Vec<(i32, AnyElement)> {
-        let mut out: Vec<(i32, AnyElement)> = Vec::new();
-        let platform = self.keys.sc.platform;
-        let all = self.keys.sc.list();
-        let q = self.keys.query.clone();
-
-        // The search stays at the top.
-        out.push((0, div().mb(em(1.2)).child(field(Input::new(&self.keys.search))).into_any_element()));
-
-        // The shortcut wheel.
-        let wheel = all.iter().find(|r| r.id == "shortcutsWheel").cloned();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let show_wheel = wheel.as_ref().is_some_and(|r| q.is_empty() || matches(r, &q, platform) || t("menu.shortcutsWheel").to_lowercase().contains(&q.to_lowercase()));
-        if show_wheel {
-            let (seg, help): (AnyElement, String) = if platform == Platform::Mac {
-                let n = Shortcuts::ring_fingers();
-                let opts: Vec<(i64, SharedString)> = vec![(4, t("cloud.ring.seg.four").into()), (3, t("cloud.ring.seg.three").into()), (0, t("common.off").into())];
-                (
-                    segments("ring-fingers", &n, &opts, |n, _, cx| {
-                        Shortcuts::set_ring_fingers(*n);
-                        crate::changed(Changed::Shortcuts, cx);
-                    })
-                    .into_any_element(),
-                    t(&format!("cloud.ring.help.{n}")),
-                )
-            } else {
-                let m = Shortcuts::ring_mouse();
-                let opts: Vec<(&'static str, SharedString)> = vec![("ctrl", t("cloud.ring.seg.ctrl").into()), ("plain", t("cloud.ring.seg.middle").into()), ("off", t("common.off").into())];
-                let now: &'static str = match m.as_str() {
-                    "plain" => "plain",
-                    "off" => "off",
-                    _ => "ctrl",
-                };
-                (
-                    segments("ring-mouse", &now, &opts, |m, _, cx| {
-                        Shortcuts::set_ring_mouse(m);
-                        crate::changed(Changed::Shortcuts, cx);
-                    })
-                    .into_any_element(),
-                    t(&format!("cloud.ring.mouse.{now}")),
-                )
+    /// Esc and the close shortcut swap places: a switch a step in under "Close the tab or pane", asked about before it goes on.
+    fn esc_row(&self, close: &str, cx: &mut Context<Self>) -> Div {
+        let cmd = if close.is_empty() { t("cloud.keys.close") } else { close.to_owned() };
+        let title = tp("cloud.keys.swap", &[("cmd", &cmd)]);
+        let hint = if close.is_empty() { t("cloud.keys.swapNone") } else { tp("cloud.keys.swapHint", &[("keys", close)]) };
+        let this = cx.weak_entity();
+        let has_keys = !close.is_empty();
+        let switch = kit::switch("esc-closes", Shortcuts::esc_closes(), true, title.clone(), move |on, window, cx| {
+            let this = this.clone();
+            let set = move |on: bool, cx: &mut App| {
+                let _ = this.update(cx, |p, cx| p.change_keys(|_| Shortcuts::set_esc_closes(on), cx));
             };
-            rows.push(kit::line(t("menu.shortcutsWheel"), t("cloud.ring.lead"), seg).into_any_element());
-            rows.push(kit::note(help).into_any_element());
-            if let Some(w) = &wheel {
-                let cap = self.key_cap("shortcutsWheel", &w.label, w.changed, cx);
-                rows.push(kit::line(t(if platform == Platform::Mac { "cloud.ring.keysOrMouse" } else { "cloud.ring.keys" }), "", cap).into_any_element());
-                if let Some(e) = self.keys.msg.get("shortcutsWheel") {
-                    rows.push(div().pb(em(0.6)).text_color(c("red")).child(e.clone()).into_any_element());
-                }
+            if !on {
+                return set(false, cx);
             }
-            out.push((10, kit::group(t("menu.shortcutsWheel"), rows).into_any_element()));
+            let send = if has_keys { tp("cloud.keys.askSend", &[("cmd", &cmd)]) } else { t("cloud.keys.swapNone") };
+            // Return takes Cancel, so it isn't turned on unread.
+            ask::ask(
+                tp("cloud.keys.askTitle", &[("cmd", &cmd)]),
+                format!("{} {send}", tp("cloud.keys.askBody", &[("cmd", &cmd)])),
+                vec![(t("common.cancel"), ask::Kind::Plain), (t("cloud.keys.askSwap"), ask::Kind::Plain)],
+                window,
+                cx,
+                move |answer, _, cx| {
+                    if answer == Some(1) {
+                        set(true, cx);
+                    }
+                },
+            );
+        });
+        kit::sub(title, hint, switch)
+    }
+
+    pub(crate) fn shortcuts(&mut self, cx: &mut Context<Self>) -> Vec<(i32, AnyElement)> {
+        let mut out: Vec<(i32, AnyElement)> = Vec::new();
+        let all = self.keys.sc.list();
+        let words = find::words(&self.keys.query);
+        let mac = self.keys.sc.platform == Platform::Mac;
+
+        if let Some(wheel) = all.iter().find(|r| r.id == WHEEL) {
+            let what = format!("ring shortcut wheel chats {} {}", if mac { "3-finger 4-finger click trackpad" } else { "middle mouse click touchpad" }, find::lower(&wheel.label));
+            if find::matches(&words, &what, &find::keys([wheel.label.as_str()])) {
+                out.push((10, self.wheel_card(wheel, cx).into_any_element()));
+                out.extend(self.problem(WHEEL).map(|p| (11, p.mt(u(8.0)).mb_0().into_any_element())));
+            }
         }
 
         // The groups, in the order of the list.
-        let swap_on = Shortcuts::esc_closes();
-        let close_label = all.iter().find(|r| r.id == "closePane").map(|r| r.label.clone()).unwrap_or_default();
-        let mut order: Vec<String> = Vec::new();
-        for r in all.iter().filter(|r| r.id != "shortcutsWheel") {
-            if !order.contains(&r.group) {
-                order.push(r.group.clone());
+        let mut groups: Vec<(&str, Vec<AnyElement>)> = Vec::new();
+        for r in all.iter().filter(|r| r.id != WHEEL) {
+            let at = groups.iter().position(|(name, _)| *name == r.group).unwrap_or_else(|| {
+                groups.push((&r.group, Vec::new()));
+                groups.len() - 1
+            });
+            let close = r.id == "closePane";
+            let what = find::lower(&format!("{} {} {}{}", r.title, r.group, r.label, if close { " esc escape" } else { "" }));
+            if find::matches(&words, &what, &find::keys([r.label.as_str()])) {
+                let id = r.id.clone();
+                let back = r.changed.then(|| self.undo(SharedString::from(format!("back-{id}")), tp("cloud.keys.backAria", &[("title", &r.title)]), cx, move |sc| sc.reset(Some(&id))));
+                let row = div()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.0))
+                    .min_h(u(44.0))
+                    .py(u(6.0))
+                    .child(div().flex_1().min_w_0().child(r.title.clone()))
+                    .children(back)
+                    .child(self.cap(r, false, cx));
+                groups[at].1.push(div().child(row).children(self.problem(&r.id)).into_any_element());
+            }
+            if close && find::matches(&words, &format!("{} swap esc and close escape", find::lower(&t("cloud.keys.swapFind"))), "esc escape") {
+                groups[at].1.push(self.esc_row(&r.label, cx).into_any_element());
             }
         }
-        let mut any = show_wheel;
-        for (gi, group) in order.iter().enumerate() {
-            let mut rows: Vec<AnyElement> = Vec::new();
-            for r in all.iter().filter(|r| r.id != "shortcutsWheel" && &r.group == group && matches(r, &q, platform)) {
-                let cap = self.key_cap(&r.id, &r.label, r.changed, cx);
-                rows.push(
-                    div()
-                        .child(kit::line(r.title.clone(), "", cap))
-                        .when_some(self.keys.msg.get(&r.id).cloned(), |d, e| d.child(div().pb(em(0.6)).text_color(c("red")).child(e)))
-                        .into_any_element(),
-                );
-                if r.id == "closePane" {
-                    let (hint, enabled) = if close_label.is_empty() { (t("cloud.keys.swapNone"), false) } else { (tp("cloud.keys.swapHint", &[("keys", &close_label)]), true) };
-                    let sw = switch("esc-closes", swap_on, tp("cloud.keys.swap", &[("cmd", &close_label)]), move |on, window, cx| {
-                        let label = Shortcuts::default().label(&Shortcuts::default().combo("closePane"));
-                        if on && enabled {
-                            ask::ask(
-                                tp("cloud.keys.askTitle", &[("cmd", &label)]),
-                                format!("{}\n{}", tp("cloud.keys.askBody", &[("cmd", &label)]), tp("cloud.keys.askSend", &[("cmd", &label)])),
-                                vec![(t("common.cancel"), ask::Kind::Plain), (t("cloud.keys.askSwap"), ask::Kind::Main)],
-                                window,
-                                cx,
-                                |answer, _, cx| {
-                                    if answer == Some(1) {
-                                        Shortcuts::set_esc_closes(true);
-                                        crate::changed(Changed::Shortcuts, cx);
-                                    }
-                                },
-                            );
-                        } else if !on {
-                            Shortcuts::set_esc_closes(false);
-                            crate::changed(Changed::Shortcuts, cx);
-                        }
-                    });
-                    rows.push(kit::sub(kit::line(tp("cloud.keys.swap", &[("cmd", &close_label)]), hint, if enabled { sw.into_any_element() } else { sw.opacity(0.4).into_any_element() })).into_any_element());
-                }
-            }
-            if !rows.is_empty() {
-                any = true;
-                out.push((20 + gi as i32, kit::group(group.clone(), rows).into_any_element()));
-            }
+        for (name, rows) in groups.into_iter().filter(|(_, rows)| !rows.is_empty()) {
+            out.push((20, kit::group(name.to_owned(), rows).into_any_element()));
         }
-        if !any {
-            out.push((20, kit::note(tp("cloud.keys.noMatch", &[("query", &q)])).into_any_element()));
+        if out.is_empty() {
+            let none = tp("cloud.keys.noMatch", &[("query", self.keys.query.trim())]);
+            out.push((30, div().mt(u(20.0)).mx(u(2.0)).text_color(c("txt3")).child(none).into_any_element()));
         }
 
-        // The footer: where to see them all, and the way back.
-        let anything = all.iter().any(|r| r.changed);
-        let seen = "?".to_owned();
+        // Where to see them all, and the way back.
+        let sheet = all.iter().find(|r| r.id == "keyboardShortcuts").map(|r| r.label.clone()).unwrap_or_default();
+        let changed = all.iter().any(|r| r.changed) || Shortcuts::esc_closes() || if mac { Shortcuts::ring_fingers() != 4 } else { ring_mouse() != "ctrl" };
+        let this = cx.weak_entity();
         out.push((
             100,
             div()
+                .mt(u(18.0))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(em(1.0))
-                .child(div().flex().items_center().gap(em(0.4)).text_color(c("txt3")).child(t("cloud.keys.seeAllWith").split("<kbd>").next().unwrap_or_default().to_owned()).child(kbd(seen)))
-                .when(anything, |d| {
-                    d.child(button("reset-all", t("cloud.keys.resetAll"), Look::Plain).tooltip(orbiterm_ui::tip(t("cloud.keys.resetAllTip"))).on_click(cx.listener(|p, _, _, cx| p.reset(None, cx))))
+                .gap(u(12.0))
+                .child(see_all(&sheet))
+                .when(changed, |d| {
+                    d.child(
+                        kit::button("reset-all", t("cloud.keys.resetAll"), Look::Plain, true, move |_, _, cx| {
+                            let _ = this.update(cx, |p, cx| p.change_keys(|sc| sc.reset(None), cx));
+                        })
+                        .tooltip(orbiterm_ui::tip(t("cloud.keys.resetAllTip"))),
+                    )
                 })
                 .into_any_element(),
         ));
         out
     }
+}
+
+fn ring_mouse() -> &'static str {
+    match Shortcuts::ring_mouse().as_str() {
+        "plain" => "plain",
+        "off" => "off",
+        _ => "ctrl",
+    }
+}
+
+fn menu_path(menu: &str, item: &str) -> String {
+    format!("{} \u{203a} {}", t(menu), t(item))
+}
+
+/// "see them all any time with [key]", or in which menu when that has no keys.
+fn see_all(keys: &str) -> Div {
+    let note = kit::note(div()).mt_0();
+    if keys.is_empty() {
+        return note.child(tp("cloud.keys.seeAllMenu", &[("path", &menu_path("menu.title.help", "menu.keyboardShortcuts"))]));
+    }
+    let text = tp("cloud.keys.seeAllWith", &[("keys", keys)]);
+    let (before, rest) = text.split_once("<kbd>").unwrap_or((&text, ""));
+    let (key, after) = rest.split_once("</kbd>").unwrap_or((rest, ""));
+    let cap = div().px(u(6.0)).py(px(1.0)).rounded(u(4.0)).border_1().border_b_2().border_color(ca("accent", 0.35)).text_color(c("hi")).font_family(mono()).text_size(u(12.0)).child(key.to_owned());
+    note.flex().items_center().gap(u(5.0)).child(before.trim().to_owned()).child(cap).child(after.trim().to_owned())
+}
+
+/// The Ring card's own small choice of three.
+fn choices<T: Copy + PartialEq + 'static>(all: &[(T, &'static str)], now: &T, pick: impl Fn(T, &mut App) + Clone + 'static) -> Div {
+    div().flex().w(u(176.0)).h(u(30.0)).p(px(2.0)).rounded(u(7.0)).border_1().border_color(line()).bg(c("panel").opacity(0.9)).children(all.iter().enumerate().map(|(i, (value, name))| {
+        let (value, on, pick) = (*value, value == now, pick.clone());
+        div()
+            .id(("ring", i))
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(u(5.0))
+            .cursor(shape::pointer())
+            .font_family(sans())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(u(12.5))
+            .whitespace_nowrap()
+            .tab_index(0)
+            .role(Role::RadioButton)
+            .aria_label(t(name))
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .map(|d| if on { d.bg(ca("accent", 0.18)).text_color(c("accent")) } else { d.text_color(c("dim")).hover(|s| s.text_color(c("hi"))) })
+            .focus_visible(|s| s.text_color(c("hi")))
+            .on_click(move |_, _, cx| pick(value, cx))
+            .child(t(name))
+    }))
 }

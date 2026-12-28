@@ -26,7 +26,7 @@ pub enum Event {
     Saved(bool),
     /// An AI reached for the notes without being allowed (the board's chip gets a dot).
     AiAsked { by: String, need: String },
-    /// An AI is in a note (state "reading" or "writing") or left it ("idle", by `key`).
+    /// An AI is in a note (state "reading" or "writing"; "waiting" for a pause in the user's typing) or left it ("idle", by `key`).
     AiHere { id: String, by: String, state: String, key: String, label: String, ttl: u64 },
     /// A note was deleted: an undo waits a few seconds.
     Deleted { id: String },
@@ -70,6 +70,39 @@ pub struct NoteRow {
     pub chars: usize,
     pub version: String,
     pub preview: String,
+}
+
+/// A note on the board.
+#[derive(Debug, Clone)]
+pub struct Card {
+    pub id: String,
+    /// Its first line, else `name`.
+    pub title: String,
+    pub name: String,
+    pub changed: f64,
+    pub pinned: bool,
+    pub in_window: bool,
+    /// (folder, name)
+    pub project: Option<(String, String)>,
+    pub shared: Option<Value>,
+    pub ai_hidden: bool,
+    /// Its first forty blocks.
+    pub lines: Vec<Block>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Brief {
+    /// Its first line with words in it, else `given`.
+    pub name: String,
+    /// The name it was made with ("note3").
+    pub given: String,
+    pub changed: f64,
+    pub pinned: bool,
+    pub in_window: bool,
+    pub project: Option<String>,
+    /// The sharing fields (`id`, `me`, `owner`, `members`).
+    pub shared: Option<Value>,
+    pub ai_hidden: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -687,6 +720,81 @@ impl Library {
             .collect()
     }
 
+    /// What the board's tiles show, in its order: every note as it was last taken from its document (that is never older than a
+    /// save), so a long note being written isn't read out for it.
+    pub fn cards(&self) -> Vec<Card> {
+        const LINES: usize = 40;
+        let st = self.st.lock();
+        st.notes
+            .iter()
+            .map(|n| {
+                let id = id_of(n).to_owned();
+                let blocks = Self::last_taken(&st, n);
+                let some = blocks.iter().filter_map(|b| crate::document::spec_of(b, "")).filter(|b| crate::document::is_known(&b.kind));
+                Card {
+                    title: note::name_of(n, &blocks[..blocks.len().min(LINES)]),
+                    name: n.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    changed: note::at_of(n),
+                    pinned: id == st.pinned,
+                    in_window: st.out.contains(&id),
+                    project: note::project_of(n.get("project")).map(|p| (p["dir"].as_str().unwrap_or("").to_owned(), p["name"].as_str().unwrap_or("").to_owned())),
+                    shared: n.get("shared").cloned(),
+                    ai_hidden: ai_off(n),
+                    lines: some.take(LINES).collect(),
+                    id,
+                }
+            })
+            .collect()
+    }
+
+    fn last_taken<'a>(st: &'a State, n: &'a Note) -> &'a [Value] {
+        match st.docs.get(id_of(n)).filter(|o| !o.doc.waiting()) {
+            Some(o) => &o.bound,
+            None => n.get("blocks").and_then(Value::as_array).map_or(&[], Vec::as_slice),
+        }
+    }
+
+    /// The notes with `query` in their name or text.
+    pub fn search(&self, query: &str) -> HashSet<String> {
+        let q = query.trim().to_lowercase();
+        let st = self.st.lock();
+        let text = |b: &Value| b.get("text").and_then(Value::as_str).map(str::to_lowercase).unwrap_or_default();
+        let has = |n: &Note| {
+            let list = Self::last_taken(&st, n);
+            note::name_of(n, list).to_lowercase().contains(&q) || list.iter().any(|b| text(b).contains(&q)) || (q.contains('\n') && list.iter().map(text).collect::<Vec<_>>().join("\n").contains(&q))
+        };
+        st.notes.iter().filter(|n| has(n)).map(|n| id_of(n).to_owned()).collect()
+    }
+
+    /// The AI change the user can still be told of ("Claude Code edited …"): the newest one whose note is still there.
+    pub fn last_ai_note(&self) -> Option<AiRecord> {
+        let st = self.st.lock();
+        st.ai_log.iter().rev().find(|a| Self::index(&st, &a.id).is_some()).cloned()
+    }
+
+    /// The name of the note that was deleted last, while it can come back.
+    pub fn deleted_name(&self) -> Option<String> {
+        let st = self.st.lock();
+        let g = st.gone.as_ref().filter(|g| g.at.elapsed() <= UNDO)?;
+        Some(note::name_of(&g.note, &note::blocks_in(&g.note)))
+    }
+
+    /// What a note's own strip shows of it besides its text: cheap, asked on every draw.
+    pub fn brief(&self, id: &str) -> Option<Brief> {
+        let st = self.st.lock();
+        let n = st.notes.iter().find(|n| id_of(n) == id)?;
+        Some(Brief {
+            name: note::name_of(n, Self::last_taken(&st, n)),
+            given: n.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
+            changed: note::at_of(n),
+            pinned: st.pinned == id,
+            in_window: st.out.contains(id),
+            project: note::project_of(n.get("project")).and_then(|p| p["name"].as_str().map(str::to_owned)),
+            shared: n.get("shared").cloned(),
+            ai_hidden: ai_off(n),
+        })
+    }
+
     /// The whole note as JSON (a copy).
     pub fn note(&self, id: &str) -> Option<Note> {
         let st = self.st.lock();
@@ -1147,6 +1255,9 @@ impl Library {
             return self.visited(id, || self.apply_checked(id, op, text, old, new, version, by));
         }
         // An addition goes in at once. Anything that rewrites waits for a pause in typing.
+        if op != "append" && Self::typing(&self.st.lock()) {
+            self.announce(Event::AiHere { id: id.to_owned(), by: by.to_owned(), state: "waiting".into(), key: String::new(), label: String::new(), ttl: 10 });
+        }
         if op != "append" && !self.pause() {
             return Err(AgentError::new("busy", "The user is typing in this note right now. Try again in a few seconds."));
         }
@@ -1288,6 +1399,11 @@ impl Library {
         let rec = st.last_ai.clone().filter(|a| a.id == id && orbiterm_base::now_ms() - a.at < 600_000.0)?;
         let blocks = Self::blocks_of(&st, id)?;
         (hash_of(&note::markdown_of(&blocks)) == rec.after).then_some(rec)
+    }
+
+    /// The last change an AI made to any note, whether or not the note still reads that way.
+    pub fn last_ai(&self) -> Option<AiRecord> {
+        self.st.lock().last_ai.clone()
     }
 
     /// The strip's Undo: takes back what the AI did, and nothing else.

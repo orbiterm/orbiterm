@@ -1,16 +1,61 @@
-//! The share sheet: who is in a shared note, add people, stop sharing or leave.
+//! The share sheet over a note: pick friends, see who is in it and who is here now, invite, remove, stop sharing or leave.
 
-use crate::{c, em};
+use crate::panel::{NotePanel, face_color};
+use crate::signin::{SignIn, SignedIn};
+use crate::state;
+use crate::transfer;
+use crate::trust::{Tone, face};
+use crate::{c, ca, glyph, pt};
 use gpui::prelude::*;
 use gpui::*;
+use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{t, tp};
-use orbiterm_ui::controls::{button, Look};
+use orbiterm_cloud::{account, social};
+use orbiterm_notes::sync::Sharing;
+use orbiterm_ui::online::ask;
+use orbiterm_ui::{layer, shape};
 use serde_json::Value;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+/// A shared note has room for this many.
+const ROOM: usize = 8;
+
+#[derive(Clone)]
+struct Friend {
+    id: String,
+    name: String,
+    tag: i64,
+    avatar: Option<String>,
+    /// False: they need an account before they can open a shared note.
+    signed_in: bool,
+}
+
+#[derive(Clone, PartialEq)]
+enum Asks {
+    Remove(String),
+    Stop,
+    Leave,
+}
 
 pub struct ShareSheet {
-    focus: FocusHandle,
+    panel: WeakEntity<NotePanel>,
     note: String,
+    focus: FocusHandle,
+    find: Entity<InputState>,
+    friends: Vec<Friend>,
+    chosen: BTreeSet<String>,
+    risky: bool,
+    adding: bool,
+    busy: bool,
+    keep: bool,
+    asks: Option<Asks>,
+    error: Option<String>,
+    sign_in: Option<(Entity<SignIn>, Subscription)>,
+    _subs: Vec<Subscription>,
 }
+
+impl EventEmitter<DismissEvent> for ShareSheet {}
 
 impl Focusable for ShareSheet {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -18,77 +63,555 @@ impl Focusable for ShareSheet {
     }
 }
 
-pub fn open(note: &str, window: &mut Window, cx: &mut App) {
-    let note = note.to_owned();
-    let view = cx.new(|cx| ShareSheet { focus: cx.focus_handle(), note });
-    orbiterm_ui::layer::sheet(view, window, cx);
+/// What an error from the sharing says.
+pub(crate) fn error_text(code: &str) -> String {
+    let code = if code == "offline" { return t("notes.si.err.offline") } else { code };
+    let keys = [format!("notes.sheet.err.{code}"), format!("errors.{code}")];
+    keys.iter().find_map(|k| crate::known(k)).unwrap_or_else(|| t("common.error.generic"))
 }
 
-/// What an error from the sharing says (its codes are `errors.*`).
-pub fn error_text(code: &str) -> String {
-    let key = format!("notes.sheet.err.{code}");
-    let s = t(&key);
-    if s == key { t("notes.share.stillShared") } else { s }
+fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn is(v: &Value, key: &str) -> bool {
+    v.get(key) == Some(&Value::Bool(true))
+}
+
+/// A quiet button: only words.
+pub(crate) fn link(id: impl Into<ElementId>, label: String) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .min_h(pt(28.0))
+        .px(pt(8.0))
+        .rounded(pt(5.0))
+        .text_color(c("txt2"))
+        .cursor(shape::pointer())
+        .hover(|s| s.bg(ca("accent", 0.18)).text_color(c("hi")))
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .child(label)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Plain,
+    Go,
+    Off,
+    Danger,
+    Quiet,
+}
+
+fn button(id: &'static str, label: String, kind: Kind) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(pt(28.0))
+        .px(pt(12.0))
+        .rounded(pt(6.0))
+        .border_1()
+        .border_color(match kind {
+            Kind::Go | Kind::Off => c("accent"),
+            Kind::Danger => c("red"),
+            _ => crate::line(),
+        })
+        .text_color(c(match kind {
+            Kind::Go | Kind::Off => "hi",
+            Kind::Danger => "red",
+            Kind::Quiet => "dim",
+            Kind::Plain => "txt",
+        }))
+        .when(matches!(kind, Kind::Go | Kind::Off), |d| d.bg(ca("accent", 0.22)))
+        .map(|d| if kind == Kind::Off { d.opacity(0.45) } else { d.cursor(shape::pointer()).hover(|s| s.border_color(c("accent")).text_color(c("hi"))) })
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .child(label)
+}
+
+fn tick(on: bool) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(pt(13.0))
+        .rounded(pt(3.0))
+        .border_1()
+        .border_color(c(if on { "accent" } else { "txt3" }))
+        .when(on, |d| d.bg(c("accent")).child(crate::panel::svg_icon(glyph::CHECK, 10.0, c("ink"))))
+}
+
+impl NotePanel {
+    pub(crate) fn toggle_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.take().is_some() {
+            self.focus_text(window, cx);
+            return cx.notify();
+        }
+        let Some(note) = self.id.clone() else { return };
+        let panel = cx.entity().downgrade();
+        let sheet = cx.new(|cx| ShareSheet::new(note, panel, window, cx));
+        let closed = cx.subscribe_in(&sheet, window, |this, _, _: &DismissEvent, window, cx| {
+            this.sheet = None;
+            this.focus_text(window, cx);
+            cx.notify();
+        });
+        self.sheet = Some((sheet, closed));
+        cx.notify();
+    }
+}
+
+impl ShareSheet {
+    fn new(note: String, panel: WeakEntity<NotePanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder(t("notes.sheet.find")));
+        let mut subs = vec![cx.subscribe(&find, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        })];
+        // The note's people, its line and who is here.
+        subs.extend(panel.upgrade().map(|p| cx.observe(&p, |_, _, cx| cx.notify())));
+        let lib = state::library(cx);
+        let shared = lib.as_ref().is_some_and(|l| l.shared_of(&note).is_some());
+        let risky = !shared && lib.is_some_and(|l| l.blocks(&note).is_some_and(|b| b.iter().any(|b| !orbiterm_notes::secrets::secrets_in(b.get("text").and_then(Value::as_str).unwrap_or("")).is_empty())));
+        let mut me = ShareSheet {
+            panel,
+            note,
+            focus: cx.focus_handle(),
+            find,
+            friends: Vec::new(),
+            chosen: BTreeSet::new(),
+            risky,
+            adding: false,
+            busy: false,
+            keep: true,
+            asks: None,
+            error: None,
+            sign_in: None,
+            _subs: subs,
+        };
+        me.load_friends(cx);
+        if !shared {
+            let asked = ask(cx, account::get);
+            cx.spawn_in(window, async move |this, cx| {
+                if asked.await.is_ok_and(|a| !a.signed_in) {
+                    let _ = this.update_in(cx, |s, window, cx| s.ask_sign_in(window, cx));
+                }
+            })
+            .detach();
+            me.find.update(cx, |f, cx| f.focus(window, cx));
+        } else {
+            window.focus(&me.focus, cx);
+        }
+        me
+    }
+
+    fn load_friends(&mut self, cx: &mut Context<Self>) {
+        let got = ask(cx, social::snapshot);
+        cx.spawn(async move |this, cx| {
+            let Ok(v) = got.await else { return };
+            let _ = this.update(cx, |s, cx| {
+                s.friends = v.get("friends").and_then(Value::as_array).into_iter().flatten().map(friend).collect();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Without an account the sheet asks for one, before friends are picked.
+    fn ask_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let card = cx.new(|_| SignIn::new());
+        let done = cx.subscribe_in(&card, window, |this, _, _: &SignedIn, _, cx| {
+            (this.sign_in, this.error) = (None, None);
+            this.load_friends(cx);
+            if let Some(n) = state::global(cx) {
+                n.update(cx, |n, cx| n.signed_in(cx));
+            }
+            cx.notify();
+        });
+        self.sign_in = Some((card, done));
+        cx.notify();
+    }
+
+    fn fail(&mut self, code: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.asks = None;
+        self.error = Some(error_text(code));
+        if code == "sign_in" {
+            self.ask_sign_in(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A call to the server, off this thread; `done` runs here when it worked.
+    fn call(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&Sharing) -> Result<(), String> + Send + 'static,
+        done: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(sharing): Option<Arc<Sharing>> = state::sharing(cx) else { return self.fail("offline", window, cx) };
+        (self.busy, self.error) = (true, None);
+        cx.notify();
+        let ran = cx.background_spawn(async move { call(&sharing) });
+        cx.spawn_in(window, async move |this, cx| {
+            let ran = ran.await;
+            let _ = this.update_in(cx, |s, window, cx| match ran {
+                Ok(()) => {
+                    s.busy = false;
+                    done(s, window, cx);
+                    cx.notify();
+                }
+                Err(code) => s.fail(&code, window, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.chosen.is_empty() {
+            return;
+        }
+        let (note, them): (String, Vec<String>) = (self.note.clone(), self.chosen.iter().cloned().collect());
+        self.call(window, cx, move |s| s.share(&note, &them).map_err(|e| e.to_string()), |s, _, cx| {
+            s.chosen.clear();
+            transfer::send_own(&s.note, cx);
+        });
+    }
+
+    fn invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.chosen.is_empty() {
+            return;
+        }
+        let (note, them): (String, Vec<String>) = (self.note.clone(), self.chosen.iter().cloned().collect());
+        self.call(window, cx, move |s| s.invite(&note, &them).map_err(|e| e.to_string()), |s, window, cx| {
+            s.chosen.clear();
+            s.find.update(cx, |f, cx| f.set_value("", window, cx));
+        });
+    }
+
+    fn remove(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let note = self.note.clone();
+        self.call(window, cx, move |s| s.remove_member(&note, &id).map_err(|e| e.to_string()), |s, _, _| s.asks = None);
+    }
+
+    /// Stops the sharing, or leaves the note. Its files come to this computer first: the server's copies go with it.
+    fn end(&mut self, mine: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let (note, keep) = (self.note.clone(), mine || self.keep);
+        (self.busy, self.error) = (true, None);
+        cx.notify();
+        let here = if keep { transfer::copy_here(&note, cx) } else { Task::ready(Ok(())) };
+        cx.spawn_in(window, async move |this, cx| {
+            let here = here.await;
+            let _ = this.update_in(cx, |s, window, cx| {
+                if let Err(code) = here {
+                    (s.busy, s.asks) = (false, None);
+                    s.error = Some(t(if code == "download_limit" { "notes.file.say.download_limit" } else { "notes.file.copyFail" }));
+                    return cx.notify();
+                }
+                let end = move |s: &Sharing| if mine { s.stop_sharing(&note) } else { s.leave(&note, keep) }.map_err(|e| e.to_string());
+                s.call(window, cx, end, move |_, _, cx| {
+                    if keep {
+                        layer::toast(t(if mine { "notes.share.stopped" } else { "notes.share.left" }), cx);
+                    }
+                    cx.emit(DismissEvent);
+                });
+            });
+        })
+        .detach();
+    }
+
+    // ---------- drawing ----------
+
+    fn picker(&self, taken: &[String], cx: &mut Context<Self>) -> Div {
+        let q = self.find.read(cx).value().trim().to_lowercase();
+        let pool: Vec<Friend> = self
+            .friends
+            .iter()
+            .filter(|f| !taken.contains(&f.id) && (q.is_empty() || format!("{}#{}", f.name, f.tag).to_lowercase().contains(&q)))
+            .cloned()
+            .collect();
+        let none = pool.is_empty().then(|| div().mx(pt(4.0)).my(pt(6.0)).text_color(c("dim")).child(t(if self.friends.is_empty() { "notes.sheet.noFriends" } else { "notes.sheet.noMatch" })));
+        let rows: Vec<AnyElement> = pool
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let on = self.chosen.contains(&f.id);
+                let color = face_color(&f.id, "", None);
+                let id = f.id.clone();
+                row(("friend", i))
+                    .cursor(shape::pointer())
+                    .hover(|s| s.bg(ca("accent", 0.1)))
+                    .role(Role::CheckBox)
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                    .aria_label(f.name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.chosen.remove(&id) {
+                            this.chosen.insert(id.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(tick(on))
+                    .child(face(&f.name, color, f.avatar.as_deref(), 22.0, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().flex().gap(pt(4.0)).child(orbiterm_ui::one_line(f.name.clone())).child(small(format!("#{:04}", f.tag))))
+                            .when(!f.signed_in, |d| d.child(small(t("notes.sheet.needsSignIn")).text_color(c("dim")))),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .child(div().mb(pt(4.0)).child(orbiterm_ui::field(Input::new(&self.find))))
+            .child(div().id("friends").max_h(pt(150.0)).overflow_y_scroll().mb(pt(8.0)).children(none).children(rows))
+    }
+
+    fn new_share(&self, d: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let d = d.child(heading(t("notes.sheet.title")));
+        if let Some((card, _)) = &self.sign_in {
+            return d.child(card.clone());
+        }
+        let n = self.chosen.len();
+        let label = match (self.busy, n) {
+            (true, _) => t("notes.sheet.sharing"),
+            (_, 0) => t("notes.share.btn"),
+            _ => tp(if self.risky { "notes.sheet.shareAnyway" } else { "notes.sheet.shareWith" }, &[("count", &n.to_string())]),
+        };
+        let can = n > 0 && !self.busy;
+        d.child(div().mb(pt(10.0)).text_color(c("txt2")).child(t("notes.sheet.explain")))
+            .when(self.risky, |d| d.child(div().mb(pt(10.0)).px(pt(9.0)).py(pt(7.0)).rounded(pt(6.0)).bg(ca("accent", 0.14)).text_color(c("hi")).text_size(pt(11.5)).child(t("notes.sheet.risky"))))
+            .child(self.picker(&[], cx))
+            .children(self.error_line())
+            .child(acts().child(button("share-go", label, if can { Kind::Go } else { Kind::Off }).when(can, |d| d.on_click(cx.listener(|this, _, window, cx| this.share(window, cx))))))
+    }
+
+    fn error_line(&self) -> Option<AnyElement> {
+        self.error.clone().map(|e| div().id("share-error").role(Role::Alert).my(pt(6.0)).text_color(c("red")).text_size(pt(11.5)).child(e).into_any_element())
+    }
+
+    fn shared(&self, d: Stateful<Div>, sh: &Value, panel: &Entity<NotePanel>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let me = state::me(cx).or_else(|| Some(text(sh, "me").to_owned()));
+        let mine = is(sh, "mine");
+        let members: Vec<Value> = sh.get("members").and_then(Value::as_array).cloned().unwrap_or_default();
+        let chip = panel.read(cx).chip(cx);
+        let note = panel.read(cx).brief.clone();
+
+        let here: Vec<AnyElement> = panel
+            .read(cx)
+            .here()
+            .to_vec()
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let words = panel.read(cx).editor().and_then(|e| e.read(cx).words_at(&p.id));
+                let place = words.as_ref().map_or_else(|| t("notes.sheet.inNote"), |w| tp("notes.sheet.onText", &[("text", w)]));
+                let avatar = members.iter().find(|m| text(m, "id") == p.id).and_then(|m| m.get("avatar")?.as_str().map(str::to_owned));
+                let id = p.id.clone();
+                row(("here", i))
+                    .child(face(&p.name, p.color, avatar.as_deref(), 22.0, cx))
+                    .child(div().flex_1().min_w_0().flex().gap(pt(4.0)).child(div().flex_none().child(p.name.clone())).child(div().min_w_0().child(orbiterm_ui::one_line(place).text_size(pt(11.0)).text_color(c("txt2")))))
+                    .when(words.is_some(), |d| {
+                        d.cursor(shape::pointer()).hover(|s| s.bg(ca("accent", 0.12))).role(Role::Button).aria_label(p.name.clone()).on_click(cx.listener(move |this, _, window, cx| {
+                            let id = id.clone();
+                            let _ = this.panel.update(cx, |p, cx| p.go_to(&id, window, cx));
+                            cx.emit(DismissEvent);
+                        }))
+                    })
+                    .into_any_element()
+            })
+            .collect();
+
+        let people: Vec<AnyElement> = members.iter().enumerate().map(|(i, m)| self.member(i, m, mine, me.as_deref(), face_color(text(m, "id"), "", note.as_ref()), cx)).collect();
+        let taken: Vec<String> = members.iter().map(|m| text(m, "id").to_owned()).collect();
+        let n = self.chosen.len();
+
+        let foot = match &self.asks {
+            Some(Asks::Stop) => question(t("notes.sheet.stopQ"), t("notes.sheet.stopText"))
+                .child(self.yes_no("share-stop-yes", t("notes.sheet.stop"), cx, |this, window, cx| this.end(true, window, cx))),
+            Some(Asks::Leave) => question(t("notes.sheet.leaveQ"), String::new())
+                .child(
+                    div()
+                        .id("share-keep")
+                        .flex()
+                        .items_start()
+                        .gap(pt(9.0))
+                        .mt(pt(4.0))
+                        .mb(pt(10.0))
+                        .cursor(shape::pointer())
+                        .role(Role::CheckBox)
+                        .aria_toggled(if self.keep { Toggled::True } else { Toggled::False })
+                        .aria_label(t("notes.sheet.keepCopy"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.keep = !this.keep;
+                            cx.notify();
+                        }))
+                        .child(div().pt(pt(2.0)).child(tick(self.keep)))
+                        .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("hi")).child(t("notes.sheet.keepCopy"))).child(small(t("notes.sheet.keepCopyText")))),
+                )
+                .child(self.yes_no("share-leave-yes", t("notes.sheet.leave"), cx, |this, window, cx| this.end(false, window, cx))),
+            _ => acts().child(button("share-end", t(if mine { "notes.sheet.stop" } else { "notes.sheet.leave" }), Kind::Quiet).on_click(cx.listener(move |this, _, _, cx| {
+                this.asks = Some(if mine { Asks::Stop } else { Asks::Leave });
+                cx.notify();
+            }))),
+        };
+
+        d.child(heading(t("notes.sheet.sharedTitle")))
+            .children(chip.map(|k| div().mb(pt(8.0)).text_color(c("txt3")).child(if k.tone == Tone::Big { t("notes.sheet.bigLine") } else { k.tip })))
+            .when(!here.is_empty(), |d| {
+                d.child(
+                    div()
+                        .mb(pt(8.0))
+                        .pb(pt(6.0))
+                        .border_b_1()
+                        .border_color(crate::hair())
+                        .child(div().mb(pt(2.0)).text_size(pt(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("txt3")).child(shape::upper(&t("notes.sheet.hereNow"))))
+                        .children(here),
+                )
+            })
+            .child(div().mb(pt(8.0)).children(people))
+            .when(mine && members.len() < ROOM, |d| {
+                d.child(link("share-add", format!("{} {}", if self.adding { "▾" } else { "▸" }, t("notes.sheet.add"))).text_color(c("accent")).px(px(0.0)).aria_expanded(self.adding).on_click(cx.listener(|this, _, window, cx| {
+                    this.adding = !this.adding;
+                    if this.adding {
+                        this.find.update(cx, |f, cx| f.focus(window, cx));
+                    }
+                    cx.notify();
+                })))
+                .when(self.adding, |d| {
+                    d.child(self.picker(&taken, cx)).when(n > 0, |d| {
+                        d.child(div().flex().mb(pt(10.0)).child(
+                            button("share-invite", tp("notes.sheet.invite", &[("count", &n.to_string())]), if self.busy { Kind::Off } else { Kind::Go }).on_click(cx.listener(|this, _, window, cx| this.invite(window, cx))),
+                        ))
+                    })
+                })
+            })
+            .children(self.error_line())
+            .child(foot)
+    }
+
+    fn member(&self, i: usize, m: &Value, mine: bool, me: Option<&str>, color: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let (id, name) = (text(m, "id").to_owned(), text(m, "name").to_owned());
+        let (owner, invited) = (is(m, "owner"), is(m, "invited"));
+        if self.asks == Some(Asks::Remove(id.clone())) {
+            return question(tp("notes.sheet.removeQ", &[("name", &name)]), t(if invited { "notes.sheet.removeInvite" } else { "notes.sheet.removeCopy" }))
+                .child(self.yes_no("share-remove-yes", t("common.remove"), cx, move |this, window, cx| this.remove(id.clone(), window, cx)))
+                .into_any_element();
+        }
+        let mut tag = format!("#{:04}", m.get("tag").and_then(Value::as_i64).unwrap_or(0));
+        if me == Some(&id) {
+            tag = format!("{tag} · {}", t("notes.sheet.you"));
+        }
+        let role = if owner { t("notes.sheet.owner") } else if invited { t("notes.sheet.invited") } else { String::new() };
+        let avatar = m.get("avatar").and_then(Value::as_str);
+        row(("member", i))
+            .child(face(&name, color, avatar, 22.0, cx))
+            .child(div().flex_1().min_w_0().flex().items_baseline().gap(pt(4.0)).child(orbiterm_ui::one_line(name.clone())).child(small(tag).flex_none()))
+            .child(small(role))
+            .when(mine && !owner, |d| {
+                d.child(link(("remove", i), t("common.remove")).aria_label(tp("notes.sheet.removeAria", &[("name", &name)])).on_click(cx.listener(move |this, _, _, cx| {
+                    this.asks = Some(Asks::Remove(id.clone()));
+                    cx.notify();
+                })))
+            })
+            .into_any_element()
+    }
+
+    fn yes_no(&self, id: &'static str, yes: String, cx: &mut Context<Self>, run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Div {
+        acts()
+            .child(button(id, yes, if self.busy { Kind::Off } else { Kind::Danger }).on_click(cx.listener(move |this, _, window, cx| {
+                if !this.busy {
+                    run(this, window, cx);
+                }
+            })))
+            .child(button("share-cancel", t("common.cancel"), Kind::Plain).on_click(cx.listener(|this, _, _, cx| {
+                this.asks = None;
+                cx.notify();
+            })))
+    }
+}
+
+fn friend(v: &Value) -> Friend {
+    let nick = text(v, "nick");
+    Friend {
+        id: text(v, "id").to_owned(),
+        name: if nick.is_empty() { text(v, "name") } else { nick }.to_owned(),
+        tag: v.get("tag").and_then(Value::as_i64).unwrap_or(0),
+        avatar: v.get("avatar").and_then(Value::as_str).map(str::to_owned),
+        signed_in: v.get("signedIn") != Some(&Value::Bool(false)),
+    }
+}
+
+fn heading(s: String) -> Div {
+    div().mb(pt(6.0)).text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")).child(s)
+}
+
+fn small(s: String) -> Div {
+    div().text_size(pt(11.0)).text_color(c("txt2")).child(s)
+}
+
+fn row(id: impl Into<ElementId>) -> Stateful<Div> {
+    div().id(id).flex().items_center().gap(pt(8.0)).min_h(pt(30.0)).px(pt(4.0)).py(pt(2.0)).rounded(pt(6.0))
+}
+
+fn acts() -> Div {
+    div().flex().flex_wrap().gap(pt(8.0)).justify_end().mt(pt(6.0))
+}
+
+fn question(title: String, body: String) -> Div {
+    div()
+        .mt(pt(6.0))
+        .pt(pt(8.0))
+        .border_t_1()
+        .border_color(crate::hair())
+        .child(div().mb(pt(8.0)).child(div().font_weight(FontWeight::BOLD).child(title)).when(!body.is_empty(), |d| d.child(body)))
 }
 
 impl Render for ShareSheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (lib, sharing) = (crate::state::library(cx), crate::state::sharing(cx));
-        let shared = lib.as_ref().and_then(|l| l.shared_of(&self.note));
-        let shared_id = shared.as_ref().and_then(|s| s.get("id").and_then(Value::as_str).map(str::to_owned));
-        let here: Vec<String> = match (&sharing, &shared_id) {
-            (Some(s), Some(id)) => s.presence(id).as_array().map(|a| a.iter().filter_map(|m| m.get("name").and_then(Value::as_str).map(str::to_owned)).collect()).unwrap_or_default(),
-            _ => Vec::new(),
-        };
-        let members: Vec<(String, String)> = shared
-            .as_ref()
-            .and_then(|s| s.get("members"))
-            .and_then(Value::as_array)
-            .map(|a| a.iter().map(|m| (m.get("name").and_then(Value::as_str).unwrap_or("?").to_owned(), m.get("role").and_then(Value::as_str).unwrap_or("").to_owned())).collect())
-            .unwrap_or_default();
-        let owner = shared.as_ref().and_then(|s| s.get("owner")).and_then(Value::as_bool).unwrap_or(false);
-        let note = self.note.clone();
-        let mut f = orbiterm_ui::layer::frame(t("notes.sheet.title"), 30.0).track_focus(&self.focus);
-        if sharing.is_none() {
-            f = f.child(div().text_color(c("txt2")).child(t("notes.si.text.share")));
-        } else if shared.is_none() {
-            f = f.child(div().text_color(c("txt2")).child(t("notes.sheet.explain"))).child(div().text_color(c("red")).text_size(em(0.9)).child(t("notes.sheet.risky")));
-        } else {
-            f = f
-                .child(div().text_color(c("dim")).child(tp("notes.sheet.hereNow", &[("names", &here.join(", "))])))
-                .children(members.iter().map(|(n, r)| div().flex().justify_between().child(div().text_color(c("hi")).child(n.clone())).child(div().text_color(c("dim")).child(r.clone()))));
-        }
-        let stop = {
-            let (sharing, note) = (sharing.clone(), note.clone());
-            move |keep: bool| {
-                let (sharing, note) = (sharing.clone(), note.clone());
-                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    let (sharing, note) = (sharing.clone(), note.clone());
-                    let work = move || {
-                        let Some(s) = sharing else { return Ok(()) };
-                        let r = if owner { s.stop_sharing(&note) } else { s.leave(&note, keep) };
-                        r.map_err(|e| e.to_string())
-                    };
-                    cx.spawn(async move |cx| {
-                        let r = cx.background_spawn(async move { work() }).await;
-                        cx.update(|cx| {
-                            if let Err(e) = r {
-                                orbiterm_ui::layer::toast_error(error_text(&e), cx);
-                            }
-                        });
-                    })
-                    .detach();
-                    orbiterm_ui::layer::close_sheet(window, cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let room = window.viewport_size();
+        let sheet = div()
+            .id("share-sheet")
+            .track_focus(&self.focus)
+            .occlude()
+            .w(pt(330.0))
+            .max_w(room.width - px(16.0))
+            .max_h((room.height - px(44.0)).max(px(120.0)))
+            .overflow_y_scroll()
+            .px(pt(14.0))
+            .py(pt(12.0))
+            .rounded(pt(10.0))
+            .border_1()
+            .border_color(ca("accent", 0.4))
+            .bg(c("surface"))
+            .shadow_lg()
+            .font_family(".SystemUIFont")
+            .text_size(pt(12.0))
+            .line_height(pt(17.4))
+            .text_color(c("txt"))
+            .role(Role::Dialog)
+            .aria_label(t("notes.sheet.title"))
+            .on_key_down(cx.listener(|_, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    cx.emit(DismissEvent);
                 }
-            }
-        };
-        f.child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(em(0.6))
-                .when(shared.is_some(), |d| d.child(button("share-stop", t(if owner { "notes.sheet.stop" } else { "notes.sheet.leave" }), Look::Danger).on_click(stop(true))))
-                .child(button("share-close", t("common.close"), Look::Main).on_click(|_, window, cx| orbiterm_ui::layer::close_sheet(window, cx))),
-        )
+            }))
+            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)));
+        let Some(panel) = self.panel.upgrade() else { return sheet };
+        let shared = panel.read(cx).shared().cloned();
+        match shared {
+            Some(sh) => self.shared(sheet, &sh, &panel, cx),
+            None => self.new_share(sheet, cx),
+        }
     }
 }

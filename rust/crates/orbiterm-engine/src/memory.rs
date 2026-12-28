@@ -20,7 +20,8 @@ pub const MIB: u64 = 1 << 20;
 pub struct MemState {
     pub ram: u64,
     pub swap: u64,
-    /// kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical (Windows: 1, or 2 on its low-memory signal).
+    /// kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical (Windows: 2 on its low-memory signal, 4 when
+    /// the load or the commit charge reaches 95%).
     pub level: i32,
     pub app: u64,
     pub wired: u64,
@@ -134,18 +135,52 @@ pub fn read() -> MemState {
         avail_virt: u64,
         avail_ext: u64,
     }
+    /// PERFORMANCE_INFORMATION: counts in pages.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Perf {
+        size: u32,
+        commit: usize,
+        limit: usize,
+        peak: usize,
+        phys: usize,
+        avail: usize,
+        cache: usize,
+        kernel: usize,
+        paged: usize,
+        nonpaged: usize,
+        page: usize,
+        handles: u32,
+        processes: u32,
+        threads: u32,
+    }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GlobalMemoryStatusEx(m: *mut Msex) -> i32;
+        fn K32GetPerformanceInfo(p: *mut Perf, size: u32) -> i32;
+        fn CreateMemoryResourceNotification(kind: i32) -> *mut std::ffi::c_void;
+        fn QueryMemoryResourceNotification(h: *mut std::ffi::c_void, state: *mut i32) -> i32;
     }
+    // Windows' own low-memory signal, opened once.
+    static LOW: LazyLock<usize> = LazyLock::new(|| unsafe { CreateMemoryResourceNotification(0) } as usize);
     let mut m = Msex { length: size_of::<Msex>() as u32, load: 0, total_phys: 0, avail_phys: 0, total_page: 0, avail_page: 0, total_virt: 0, avail_virt: 0, avail_ext: 0 };
     let mut s = MemState { level: 1, ..Default::default() };
     if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 {
+        let used = m.total_phys.saturating_sub(m.avail_phys);
+        let mut p = Perf { size: size_of::<Perf>() as u32, ..Default::default() };
+        let known = unsafe { K32GetPerformanceInfo(&mut p, size_of::<Perf>() as u32) } != 0;
+        let bytes = |pages: usize| if known { pages as u64 * p.page as u64 } else { 0 };
         s.ram = m.total_phys;
-        s.app = m.total_phys.saturating_sub(m.avail_phys);
-        // What the commit charge holds beyond the physical memory is paged out, as the Mac's swap.
-        s.swap = (m.total_page.saturating_sub(m.avail_page)).saturating_sub(m.total_phys);
-        s.level = if m.load >= 90 { 2 } else { 1 };
+        // The kernel's share is the "wired" part; the rest is the most the apps can hold.
+        s.wired = bytes(p.kernel).min(used);
+        s.app = used - s.wired;
+        // The commit charge past the physical memory: what the page file has to hold.
+        s.swap = bytes(p.commit).saturating_sub(bytes(p.phys));
+        let mut low = 0;
+        if *LOW != 0 {
+            unsafe { QueryMemoryResourceNotification(*LOW as *mut _, &mut low) };
+        }
+        s.level = if m.load >= 95 || (p.limit > 0 && p.commit as f64 >= 0.95 * p.limit as f64) { 4 } else if low != 0 { 2 } else { 1 };
     }
     s
 }

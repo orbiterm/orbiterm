@@ -1,7 +1,7 @@
 //! A note as its file keeps it (a JSON object: every field it was read with stays, those this version doesn't know of too) and
 //! the rules that read it in: names, ids, version, the fields the user's own links add (notes.js `keepNote`, `migrate`).
 
-use crate::document::{is_known, Block};
+use crate::document::Block;
 use crate::markdown::{to_text, unlink};
 use crate::secrets::veil_of;
 use crate::util::{is_uuid, valid_id};
@@ -164,15 +164,24 @@ pub fn markdown_of(blocks: &[Value]) -> String {
 
 /// A note's name: its first line with words in it, whatever kind of block holds it; an empty note is its noteN.
 pub fn name_of(n: &Note, blocks: &[Value]) -> String {
-    for b in blocks {
-        let Some(spec) = crate::document::spec_of(b, "") else { continue };
-        if is_known(&spec.kind) && spec.kind != "divider" && !spec.text.trim().is_empty() {
-            let veiled = veil_of(&spec.text, &spec.hide, &spec.show);
-            let line = unlink(&veiled).trim().split('\n').next().unwrap_or("").trim().to_owned();
-            return crate::util::cut16(&line, 80);
-        }
+    match blocks.iter().filter_map(|b| title_in(&crate::document::spec_of(b, "")?)).next() {
+        Some(t) => t,
+        None => n.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
     }
-    n.get("name").and_then(Value::as_str).unwrap_or("").to_owned()
+}
+
+/// The first line with words in it ("" when there is none).
+pub fn title_of(blocks: &[Block]) -> String {
+    blocks.iter().find_map(title_in).unwrap_or_default()
+}
+
+fn title_in(b: &Block) -> Option<String> {
+    if !b.has_text() || b.text.trim().is_empty() {
+        return None;
+    }
+    let veiled = veil_of(&b.text, &b.hide, &b.show);
+    let line = unlink(&veiled).trim().split('\n').next().unwrap_or("").trim().to_owned();
+    Some(crate::util::cut16(&line, 80))
 }
 
 /// A note made v4: ids for the blocks that have none, nothing else touched, only when the text still reads the same.

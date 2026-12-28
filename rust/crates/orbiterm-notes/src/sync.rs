@@ -105,6 +105,11 @@ impl Joined {
         self.line(|p| p.set_cursor(c));
     }
 
+    /// My AI while it works in the note: `{ by, s: "working" | "waiting" }` or None.
+    pub fn set_ai(&self, a: Option<Value>) {
+        self.line(|p| p.set_ai(a));
+    }
+
     /// The others in the note: (client id, state JSON).
     pub fn others(&self) -> Vec<(u64, String)> {
         let mut out = vec![];

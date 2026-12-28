@@ -116,11 +116,50 @@ fn image_type(ext: &str) -> Option<&'static str> {
     })
 }
 
+/// A file a Markdown preview may show: a picture by its name, and not on another computer.
+pub fn is_picture(p: &str) -> bool {
+    !is_unc(p) && Path::new(p).extension().is_some_and(|e| image_type(&e.to_string_lossy().to_lowercase()).is_some())
+}
+
 /// A picture a Markdown file shows, as a data: address.
 pub fn image(p: &str) -> Option<String> {
     let ext = Path::new(p).extension()?.to_string_lossy().to_lowercase();
     let kind = image_type(&ext)?;
     Some(format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes_of(p)?)))
+}
+
+/// The app a file opens in otherwise (VS Code, for most), for "Open in ...". None: the system doesn't say.
+#[cfg(target_os = "macos")]
+pub fn app_name(p: &str) -> Option<String> {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(p));
+    let class = AnyClass::get(c"NSWorkspace")?;
+    // SAFETY: two of NSWorkspace's own methods, with the types they take and return; any thread may ask them.
+    let app: Option<Retained<NSURL>> = unsafe {
+        let workspace: Retained<AnyObject> = objc2::msg_send![class, sharedWorkspace];
+        objc2::msg_send![&*workspace, URLForApplicationToOpenURL: &*url]
+    };
+    let name = NSFileManager::defaultManager().displayNameAtPath(&*app?.path()?).to_string();
+    Some(name.strip_suffix(".app").unwrap_or(&name).to_string())
+}
+
+#[cfg(windows)]
+pub fn app_name(p: &str) -> Option<String> {
+    use windows::Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
+    use windows_core::{HSTRING, PCWSTR, PWSTR};
+    let ext = HSTRING::from(format!(".{}", Path::new(p).extension()?.to_string_lossy()));
+    let mut out = [0u16; 260];
+    let mut n = out.len() as u32;
+    // SAFETY: `out` is `n` characters long, and both live through the call.
+    let r = unsafe { AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_FRIENDLYAPPNAME, &ext, PCWSTR::null(), Some(PWSTR(out.as_mut_ptr())), &mut n) };
+    (r.is_ok() && n > 1).then(|| String::from_utf16_lossy(&out[..n as usize - 1]))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn app_name(_: &str) -> Option<String> {
+    None
 }
 
 /// A file the editor shows as Markdown, with its preview.
@@ -321,7 +360,7 @@ pub fn file_from_url(url: &str) -> Option<String> {
     (!p.is_empty() && Path::new(&p).exists()).then(|| tidy(&p))
 }
 
-pub(crate) fn percent_decode(s: &str) -> String {
+pub fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let hex = |c: u8| (c as char).to_digit(16);
     let mut out = Vec::with_capacity(b.len());

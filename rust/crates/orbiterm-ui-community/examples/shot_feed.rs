@@ -7,7 +7,8 @@ use orbiterm_ui_community::feed::line::Line;
 use orbiterm_ui_community::feed::{KillFeed, Person, Rivalry};
 use serde_json::json;
 use std::collections::HashMap;
-use std::time::Duration;
+
+mod stage;
 
 struct Scene {
     feed: Entity<KillFeed>,
@@ -42,49 +43,33 @@ fn main() {
         ui::init(cx);
         orbiterm_base::themes::preview(&theme);
         orbiterm_base::i18n::set(&lang);
-        let bounds = Bounds { origin: point(px(0.0), px(0.0)), size: size(px(w), px(h)) };
-        let options = WindowOptions { show: false, focus: false, window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let window = cx
-            .open_window(options, |window, cx| {
-                window.set_rem_size(px(12.5));
-                let feed = cx.new(KillFeed::new);
-                let lines = if scene == 1 {
-                    json!([
-                        {"id":"1","kind":"badge","who":{"id":"a","name":"Mira"},"badge":{"id":"tenure","name":"Veteran","tier":3,"tiered":true,"rare":4.2}},
-                        {"id":"2","kind":"top","who":{"id":"b","name":"kahramanX"}},
-                        {"id":"3","kind":"goal","hours":1240},
-                        {"id":"4","kind":"fire","tier":2,"who":{"id":"c","name":"Owen Watts"}}
-                    ])
-                } else {
-                    json!([
-                        {"id":"5","kind":"top","mine":true,"who":{"id":"me","name":"You"}},
-                        {"id":"6","kind":"fires","n":12},
-                        {"id":"7","kind":"fire","tier":1,"who":{"id":"d","name":"Emir"}},
-                        {"id":"8","kind":"badge","who":{"id":"e","name":"atalay","admin":true},"badge":{"id":"merge-shark","name":"Merge Shark","tier":1,"tiered":false,"rare":0.8}}
-                    ])
-                };
-                feed.update(cx, |f, cx| {
-                    f.set_nicks(HashMap::from([("a".to_owned(), "Mira ✦".to_owned())]), cx);
-                    for l in lines.as_array().unwrap() {
-                        f.show_now(Line::from_json(l).unwrap(), cx);
-                    }
-                });
-                let friend = Person { id: "a".into(), name: "Mira".into(), level: 34, avatar: None };
-                let me = Person { id: "me".into(), name: "atalay".into(), level: 21, avatar: None };
-                let h2h = cx.new(|_| Rivalry::with_data(friend, me, json!({"you": 3, "them": 1, "week": {"you": 1270, "them": 850}})));
-                cx.new(|_| Scene { feed, h2h })
-            })
-            .expect("window");
-        let window: AnyWindowHandle = window.into();
-        cx.spawn(async move |cx| {
-            for _ in 0..12 {
-                cx.background_executor().timer(Duration::from_millis(100)).await;
-                let _ = window.update(cx, |_, window, cx| window.draw(cx).clear(cx));
-            }
-            let image = window.update(cx, |_, window, _| window.render_to_image()).expect("window").expect("image");
-            image.save(&out).expect("png");
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
+        stage::show(out, w, h, cx, |_, cx| {
+            let feed = cx.new(KillFeed::new);
+            let lines = if scene == 1 {
+                json!([
+                    {"id":"1","kind":"badge","who":{"id":"a","name":"Mira"},"badge":{"id":"tenure","name":"Veteran","tier":3,"tiered":true,"rare":4.2}},
+                    {"id":"2","kind":"top","who":{"id":"b","name":"kahramanX"}},
+                    {"id":"3","kind":"goal","hours":1240},
+                    {"id":"4","kind":"fire","tier":2,"who":{"id":"c","name":"Owen Watts"}}
+                ])
+            } else {
+                json!([
+                    {"id":"5","kind":"top","mine":true,"who":{"id":"me","name":"You"}},
+                    {"id":"6","kind":"fires","n":12},
+                    {"id":"7","kind":"fire","tier":1,"who":{"id":"d","name":"Emir"}},
+                    {"id":"8","kind":"badge","who":{"id":"e","name":"atalay","admin":true},"badge":{"id":"merge-shark","name":"Merge Shark","tier":1,"tiered":false,"rare":0.8}}
+                ])
+            };
+            feed.update(cx, |f, cx| {
+                f.set_nicks(HashMap::from([("a".to_owned(), "Mira ✦".to_owned())]), cx);
+                for l in lines.as_array().unwrap() {
+                    f.show_now(Line::from_json(l).unwrap(), cx);
+                }
+            });
+            let friend = Person { id: "a".into(), name: "Mira".into(), level: 34, avatar: None };
+            let me = Person { id: "me".into(), name: "atalay".into(), level: 21, avatar: None };
+            let h2h = cx.new(|_| Rivalry::with_data(friend, me, json!({"you": 3, "them": 1, "week": {"you": 1270, "them": 850}})));
+            cx.new(|_| Scene { feed, h2h })
+        });
     });
 }

@@ -4,33 +4,23 @@ use crate::codicon::ci;
 use crate::look::{self, u};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_ui::{c, ca, hair, line, tip};
-use std::cell::RefCell;
+use orbiterm_ui::{c, line, tip};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
-/// An action label of the toolbars: an icon with the tooltip that names it. Give it `.on_click`.
+/// An action label of the toolbars: an icon with the tooltip that names it, brighter under the mouse. Give it `act`.
 pub fn al(id: impl Into<ElementId>, name: &str, label: String) -> Stateful<Div> {
-    let label = SharedString::from(label);
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .p(u(3.0))
-        .rounded(u(6.0))
-        .cursor_pointer()
-        .aria_label(label.clone())
-        .tooltip(tip(label))
-        .hover(|s| s.bg(look::tool_hover()))
-        .child(ci(name, look::icon_color()))
+    bare(id, label).child(hot(ci(name, look::icon_color())))
 }
 
-/// A toggle: an action label whose icon turns the accent colour while it is on.
-pub fn al_toggle(id: impl Into<ElementId>, name: &str, label: String, on: bool) -> Stateful<Div> {
+/// The same around whatever it is given.
+pub fn bare(id: impl Into<ElementId>, label: String) -> Stateful<Div> {
     let label = SharedString::from(label);
     div()
         .id(id)
+        .group("al")
         .flex()
         .flex_none()
         .items_center()
@@ -39,10 +29,29 @@ pub fn al_toggle(id: impl Into<ElementId>, name: &str, label: String, on: bool) 
         .cursor_pointer()
         .aria_label(label.clone())
         .tooltip(tip(label))
-        .when(on, |d| d.bg(look::selected()))
         .hover(|s| s.bg(look::tool_hover()))
-        .child(ci(name, if on { c("accent") } else { look::icon_color() }))
 }
+
+/// An icon that lights up with the label around it.
+pub fn hot(icon: Div) -> Div {
+    icon.group_hover("al", |s| s.text_color(look::icon_hi()))
+}
+
+/// A toggle: an action label whose icon is lit while it is on.
+pub fn al_toggle(id: impl Into<ElementId>, name: &str, label: String, on: bool) -> Stateful<Div> {
+    if on { bare(id, label).bg(look::selected()).child(ci(name, c("accent"))) } else { al(id, name, label) }
+}
+
+/// What a button in a row or a header does: the row under it doesn't take the click too.
+pub trait Act: StatefulInteractiveElement + Sized {
+    fn act<V: 'static>(self, cx: &Context<V>, f: impl Fn(&mut V, &ClickEvent, &mut Window, &mut Context<V>) + 'static) -> Self {
+        self.on_click(cx.listener(move |this, ev, window, cx| {
+            cx.stop_propagation();
+            f(this, ev, window, cx)
+        }))
+    }
+}
+impl<T: StatefulInteractiveElement> Act for T {}
 
 thread_local! {
     static ICONS: RefCell<HashMap<&'static str, Arc<Image>>> = RefCell::new(HashMap::new());
@@ -60,18 +69,15 @@ pub fn file_icon(path: &str) -> impl IntoElement {
     div().flex_none().w(u(16.0)).h(u(22.0)).mr(u(6.0)).flex().items_center().child(img(image).size(u(16.0)))
 }
 
-/// One of the window's two panels: its frame, with the lit corners the dashboard has.
-pub fn card() -> Div {
+/// One of the page's two panels: its frame. `corners` go in last, over everything.
+pub fn frame() -> Div {
+    div().relative().flex().min_w_0().min_h_0().border_1().border_color(line())
+}
+
+/// The lit corners of a panel, as the dashboard's have them.
+pub fn corners() -> [Div; 2] {
     let corner = || div().absolute().size(px(8.0)).border_color(c("accent"));
-    div()
-        .relative()
-        .flex()
-        .min_w_0()
-        .min_h_0()
-        .border_1()
-        .border_color(line())
-        .child(corner().top(px(-1.0)).left(px(-1.0)).border_t_2().border_l_2())
-        .child(corner().bottom(px(-1.0)).right(px(-1.0)).border_b_2().border_r_2())
+    [corner().top(px(-1.0)).left(px(-1.0)).border_t_2().border_l_2(), corner().bottom(px(-1.0)).right(px(-1.0)).border_b_2().border_r_2()]
 }
 
 /// A count in a round badge (Changes: 12).
@@ -92,11 +98,27 @@ pub fn count_badge(n: usize) -> Div {
         .child(n.to_string())
 }
 
-/// The line between two parts (`--border-soft`).
-pub fn soft_line() -> Hsla {
-    hair()
-}
+/// A list forgets the heights its rows were said to have whenever its width changes (the first draw too), and then takes
+/// what it hasn't drawn for nothing: its height and its jumps come out wrong. This, drawn after the list, says them again.
+#[derive(Clone, Default)]
+pub struct Heights(Rc<Cell<f32>>);
 
-pub fn dim() -> Hsla {
-    ca("txt", 0.7)
+impl Heights {
+    pub fn keep<V: 'static>(&self, list: &ListState, row: f32, cx: &Context<V>) -> impl IntoElement + use<V> {
+        let (width, list, view) = (self.0.clone(), list.clone(), cx.weak_entity());
+        canvas(
+            move |_, _, cx| {
+                let now = f32::from(list.viewport_bounds().size.width);
+                if width.replace(now) != now {
+                    let _ = list.with_uniform_item_height(px(row));
+                    // The rulers were drawn from the old ones.
+                    cx.defer(move |cx| {
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+    }
 }

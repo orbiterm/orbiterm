@@ -10,4 +10,4 @@ mod parts;
 mod quick;
 pub mod restrictions;
 
-pub use compose::{FeedbackWindow, open, shot_view};
+pub use compose::{FeedbackWindow, open};

@@ -1,5 +1,6 @@
 //! The drawings of this page (the web page's inline SVGs) and the small shared pieces of its look.
 
+use crate::common::{letter, read_font};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_ui::{c, ca, em, icon};
@@ -37,11 +38,6 @@ ic!(HP_ON_TRACK, "0 0 16 16", "1.5", r#"<circle cx="8" cy="8" r="6.25"/><path d=
 ic!(HP_AT_RISK, "0 0 16 16", "1.5", r#"<path d="M8 2.2 14.2 13H1.8z"/><path d="M8 6.3v3.2M8 11.2v.01" stroke-width="1.6"/>"#);
 pub const HP_OFF_TRACK_BOX: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="3" fill="#000"/></svg>"##;
 ic!(HP_OFF_TRACK_X, "0 0 16 16", "1.6", r#"<path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8"/>"#);
-
-/// The page's reading font: the system's, not the app's monospace.
-pub fn read_font() -> SharedString {
-    if cfg!(target_os = "macos") { ".SystemUIFont".into() } else { "Segoe UI".into() }
-}
 
 /// A size in the web page's pixels, in em of the app's text (12.5 px), so it grows with the text setting.
 pub fn p(px_: f32) -> Rems {
@@ -103,11 +99,7 @@ pub fn health_color(kind: &str) -> Hsla {
 
 /// A person's round letter, the picture over it when there is one. `you` draws the viewer's own letter in the accent.
 pub fn person_av(name: &str, size: f32, picture: Option<&str>, you: bool, cx: &mut App) -> Div {
-    let letter = if you {
-        orbiterm_base::t("build.you").chars().next().map(|l| l.to_uppercase().to_string()).unwrap_or_default()
-    } else {
-        name.chars().next().map(|l| l.to_uppercase().to_string()).unwrap_or_else(|| "?".into())
-    };
+    let letter = if you { letter(&orbiterm_base::t("build.you")) } else { letter(name) };
     let pic = picture.and_then(|u| orbiterm_ui::pictures::picture(u, (size * 3.0) as u32, cx));
     div()
         .relative()
@@ -162,7 +154,13 @@ pub fn bld_btn(id: impl Into<ElementId>, label: impl Into<SharedString>, primary
                 d.border_color(ca("accent", 0.5)).text_color(c("accent-soft")).hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.08)).text_color(c("hi")))
             }
         })
-        .child(label)
+        .when(!label.is_empty(), |d| d.child(label))
+}
+
+/// The same with its icon in front of the words.
+pub fn bld_icon(id: impl Into<ElementId>, ic: &'static str, label: impl Into<SharedString>, primary: bool) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    bld_btn(id, "", primary, false).aria_label(label.clone()).child(icon(ic, 16.0 / orbiterm_ui::TEXT, c(if primary { "ink" } else { "accent-soft" }))).child(label)
 }
 
 /// The same, but one that can't be used now.

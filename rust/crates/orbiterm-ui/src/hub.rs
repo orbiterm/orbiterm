@@ -1,5 +1,6 @@
 //! What the screens show: the engine's news and the chats list, kept in one place for every window.
 
+use crate::modes::{self, ModesChanged};
 use gpui::*;
 use orbiterm_base::proc::{self, Pid};
 use orbiterm_base::{now_ms, prefs};
@@ -7,6 +8,7 @@ use orbiterm_engine::view::{Event, NativeEvent, SessionBrief, SessionView, State
 use orbiterm_engine::{ClaudeAccountInfo, Engine, EngineEvent, Host};
 use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::names::ChatNames;
+use crate::party::{self, Show};
 use orbiterm_model::sidebar::{SidebarModel, Snapshot, TermRow};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -88,8 +90,19 @@ pub struct Hub {
     pub chats: SidebarModel,
     /// The chats list as it is drawn, taken again after each change.
     pub list: Snapshot,
+    /// What the screens show: the engine's day, with party mode's show in it while it is on. The app makes the real texts up
+    /// itself as it draws (streamer mode), so only the show's own are made up here.
     pub state: Option<Arc<StateView>>,
+    /// What the engine says, as it is: for what must keep the real sessions (pings, the chats list, clean-up).
+    pub raw: Option<Arc<StateView>>,
+    /// The log as shown, with the show's lines in it.
     pub log: VecDeque<Event>,
+    /// The log as it is.
+    pub raw_log: VecDeque<Event>,
+    /// Party mode's show while it is on, and which run of it the timer is for.
+    show: Option<Show>,
+    show_run: u64,
+    show_ticks: u64,
     shells: Vec<Shell>,
     colors: RefCell<HashMap<String, usize>>,
     /// Each live session's last calls and lines, with when they came (`calls_of`).
@@ -108,6 +121,7 @@ impl Hub {
 
     /// Starts the engine. `read_only`: it installs nothing in the AIs' settings (a look at real data, a second Orbiterm).
     pub fn init(read_only: bool, cx: &mut App) {
+        let modes = modes::global(cx);
         let (engine, news) = Engine::channel(Arc::new(AppHost { read_only }));
         engine.start();
         let hub = cx.new(|cx| {
@@ -136,7 +150,23 @@ impl Hub {
             .detach();
             let mut chats = SidebarModel::new();
             let list = chats.snapshot();
-            Hub { engine: Arc::new(engine), chats, list, state: None, log: VecDeque::new(), shells: Vec::new(), colors: RefCell::default(), calls: HashMap::new() }
+            // A mode switched in the map's corner or anywhere else.
+            cx.subscribe(&modes, |hub, _, _: &ModesChanged, cx| hub.modes_changed(cx)).detach();
+            Hub {
+                engine: Arc::new(engine),
+                chats,
+                list,
+                state: None,
+                raw: None,
+                log: VecDeque::new(),
+                raw_log: VecDeque::new(),
+                show: None,
+                show_run: 0,
+                show_ticks: 0,
+                shells: Vec::new(),
+                colors: RefCell::default(),
+                calls: HashMap::new(),
+            }
         });
         cx.set_global(Global_(hub));
     }
@@ -146,12 +176,15 @@ impl Hub {
         for e in batch {
             match e {
                 EngineEvent::Init { state: s, log, .. } => {
-                    self.state = Some(s);
-                    self.log = log.into_iter().filter(Event::is_logged).collect();
+                    modes::learn(&s);
+                    self.raw = Some(s);
+                    self.raw_log = log.into_iter().filter(Event::is_logged).collect();
+                    self.log = self.raw_log.clone();
                     (state, events) = (true, true);
                 }
                 EngineEvent::State { state: s, briefs, .. } => {
-                    self.state = Some(s);
+                    modes::learn(&s);
+                    self.raw = Some(s);
                     self.calls.retain(|id, _| briefs.iter().any(|b| b.live && b.id == *id));
                     self.chats.set_briefs(briefs.into_iter().map(|b| (b.id.clone(), b)).collect());
                     (state, chats) = (true, true);
@@ -178,8 +211,12 @@ impl Hub {
                 }
             }
         }
-        while self.log.len() > LOG_LINES {
-            self.log.pop_front();
+        while self.raw_log.len() > LOG_LINES {
+            self.raw_log.pop_front();
+        }
+        self.trim_log();
+        if state {
+            self.reshow();
         }
         if chats {
             self.refresh(cx);
@@ -196,12 +233,140 @@ impl Hub {
     /// A call's result goes to the line of its call.
     fn log_event(&mut self, e: Event) {
         if e.k == "result" {
+            for log in [&mut self.raw_log, &mut self.log] {
+                if let Some(line) = log.iter_mut().rev().find(|l| l.k == "tool" && l.id == e.id) {
+                    (line.ok, line.d, line.m) = (e.ok, e.d, e.m.clone());
+                }
+            }
+        } else if e.is_logged() {
+            self.raw_log.push_back(e.clone());
+            self.log.push_back(e);
+        }
+    }
+
+    /// The shown log keeps 220 lines, 380 while the show is on (its own go first: the real ones stay).
+    fn trim_log(&mut self) {
+        let keep = if self.show.is_some() { 380 } else { LOG_LINES };
+        while self.log.len() > keep {
+            match self.log.iter().position(|e| party::is_show(&e.s)) {
+                Some(i) => self.log.remove(i),
+                None => self.log.pop_front(),
+            };
+        }
+    }
+
+    /// What is shown, made again from what the engine said and the show.
+    fn reshow(&mut self) {
+        self.state = match (&self.raw, &self.show) {
+            (Some(raw), Some(show)) => Some(Arc::new(party::view(raw, show))),
+            (raw, _) => raw.clone(),
+        };
+    }
+
+    /// A mode was switched: the show starts or stops at once, and what is shown is made again.
+    fn modes_changed(&mut self, cx: &mut Context<Self>) {
+        match (party::on(), self.show.is_some()) {
+            (true, false) => {
+                self.show = Some(Show::start(now_ms()));
+                self.show_run += 1;
+                self.run_show(cx);
+            }
+            (false, true) => {
+                // Its lines in the log go with it.
+                self.show = None;
+                self.log = self.raw_log.clone();
+            }
+            _ => {}
+        }
+        self.reshow();
+        cx.emit(HubEvent::State);
+        cx.emit(HubEvent::Events);
+        cx.emit(HubEvent::Chats);
+        cx.notify();
+    }
+
+    /// The show's timer: a step four times a second, the picture twice. It ends with the show.
+    fn run_show(&mut self, cx: &mut Context<Self>) {
+        let run = self.show_run;
+        cx.spawn(async move |this: WeakEntity<Hub>, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                match this.update(cx, |hub, cx| hub.step_show(run, cx)) {
+                    Ok(true) => {}
+                    _ => break,
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn step_show(&mut self, run: u64, cx: &mut Context<Self>) -> bool {
+        let Some(show) = self.show.as_mut().filter(|_| run == self.show_run) else { return false };
+        let lines = show.step(now_ms());
+        let news = !lines.is_empty();
+        for e in lines {
+            self.show_line(e);
+        }
+        self.show_ticks += 1;
+        if news {
+            self.trim_log();
+            cx.emit(HubEvent::Events);
+        }
+        if self.show_ticks.is_multiple_of(2) {
+            self.reshow();
+            cx.emit(HubEvent::State);
+        }
+        cx.notify();
+        true
+    }
+
+    /// One of the show's lines: the shown log only, never the real one.
+    fn show_line(&mut self, e: Event) {
+        if e.k == "result" {
             if let Some(line) = self.log.iter_mut().rev().find(|l| l.k == "tool" && l.id == e.id) {
                 (line.ok, line.d, line.m) = (e.ok, e.d, e.m);
             }
-        } else if e.is_logged() {
+        } else {
             self.log.push_back(e);
         }
+    }
+
+    /// A card's red button on one of the show's sessions: it just goes.
+    pub fn end_show(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(show) = self.show.as_mut() {
+            show.end(id);
+            self.reshow();
+            cx.emit(HubEvent::State);
+            cx.notify();
+        }
+    }
+
+    /// The engine's day as the map's page gets it while a mode is on: every text made up (streamer mode's names), with the
+    /// show in it. `None` while neither mode is on: the page then reads the engine's own.
+    pub fn page_state(&self) -> Option<serde_json::Value> {
+        if !modes::names_on() {
+            return None;
+        }
+        let made = modes::made_up_state(self.raw.as_ref()?);
+        let shown = match &self.show {
+            Some(show) => party::view(&made, show),
+            None => made,
+        };
+        let mut json = serde_json::to_value(&shown).ok()?;
+        // A file keeps its own path as its key; what the page shows of it is its made-up one.
+        if let Some(files) = json["files"].as_array_mut() {
+            for f in files {
+                if let Some(p) = f["p"].as_str().filter(|p| !party::is_show_file(p)).map(str::to_owned) {
+                    f["shown"] = format!("~/code/{}", orbiterm_model::streamer::fake("file", &p)).into();
+                }
+            }
+        }
+        Some(json)
+    }
+
+    /// A log line as the map's page gets it: made up while a mode is on.
+    pub fn page_event(&self, e: &Event) -> Event {
+        if modes::names_on() { modes::made_up_event(e) } else { e.clone() }
     }
 
     /// The list again, after a change to what it is made of; told only when it differs.
@@ -258,8 +423,14 @@ impl Hub {
         }
     }
 
+    /// The sessions as shown: the real ones and the show's.
     pub fn sessions(&self) -> &[SessionView] {
         self.state.as_ref().map_or(&[], |s| &s.sessions)
+    }
+
+    /// The real sessions only.
+    pub fn raw_sessions(&self) -> &[SessionView] {
+        self.raw.as_ref().map_or(&[], |s| &s.sessions)
     }
 
     /// The live session in one of the app's terminals.

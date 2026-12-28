@@ -1,0 +1,235 @@
+//! What comes over the screen: a level-up, the flames, a ship on its way, the alarm of a program that burns a core. The screens
+//! of `orbiterm-ui-moments` draw them; here they get their windows, each only while there is something to show, and are told what
+//! the app knows. The cards of the corner stand with the others (corner.rs).
+
+use crate::hub::{Hub, HubEvent};
+use crate::panel::{self, Spot};
+use crate::ui::online::Online;
+use crate::window::in_main;
+use crate::{cleanup, joins, look};
+use gpui::prelude::*;
+use gpui::*;
+use orbiterm_engine::view::StateView;
+use orbiterm_model::streamer;
+use orbiterm_ui_community::inbox;
+use orbiterm_ui_messages::MyBadges;
+use orbiterm_ui_messages::store::{Messages, MessagesEvent};
+use orbiterm_ui_moments::model::{Clash, Runaway};
+use orbiterm_ui_moments::show::Show;
+use orbiterm_ui_moments::{Alarm, MomentEvent, Moments, Screen, What, attack};
+use orbiterm_ui_profile::{badge_art, badges, profile};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Kind {
+    /// A level-up or a badge: it takes the clicks and the keys.
+    Takeover,
+    Flames,
+    Alarm,
+    Ship,
+}
+
+#[derive(Default)]
+struct Stage {
+    open: HashMap<Kind, AnyWindowHandle>,
+    /// Keys do nothing until then.
+    locked: Option<Instant>,
+    /// The files two chats write, as last seen; None before the first look: what was so at the start is no news.
+    clashes: Option<HashSet<String>>,
+}
+impl Global for Stage {}
+
+/// Once the line to the server is there.
+pub fn init(cx: &mut App) {
+    badge_art::hook();
+    cx.set_global(Stage::default());
+    let moments = orbiterm_ui_moments::init(cx);
+    cx.subscribe(&moments, |moments, event: &MomentEvent, cx| match event.clone() {
+        // The corner's window looks at the cards itself.
+        MomentEvent::Show { .. } | MomentEvent::Hide => {}
+        MomentEvent::Takeover { on } => show(Kind::Takeover, on.then_some((0.0, 0.0)), &moments, cx),
+        MomentEvent::Flames { on } => show(Kind::Flames, on.then_some((0.0, 0.0)), &moments, cx),
+        MomentEvent::Attack { on } => show(Kind::Ship, on.then_some((0.0, 0.0)), &moments, cx),
+        MomentEvent::Alarm { size } => show(Kind::Alarm, size, &moments, cx),
+        MomentEvent::Lock { ms } => cx.global_mut::<Stage>().locked = (ms > 0).then(|| Instant::now() + Duration::from_millis(ms.min(4000))),
+        MomentEvent::Open(what) => open(what, cx),
+        MomentEvent::Orb(orb) => {
+            if let Some(online) = Online::global(cx) {
+                online.read(cx).cloud.take_orb(&orb);
+            }
+        }
+    })
+    .detach();
+    let skips = moments.downgrade();
+    cx.intercept_keystrokes(move |_, _, cx| {
+        let stage = cx.global_mut::<Stage>();
+        if stage.locked.take_if(|t| *t <= Instant::now()).is_none() && stage.locked.is_some() {
+            return cx.stop_propagation();
+        }
+        if stage.open.contains_key(&Kind::Takeover) {
+            cx.stop_propagation();
+            let _ = skips.update(cx, |m, cx| m.skip(cx));
+        }
+    })
+    .detach();
+
+    let messages = Messages::init(cx);
+    let tell = moments.clone();
+    let friends = move |messages: &Entity<Messages>, cx: &mut App| {
+        let (snap, showing) = messages.read_with(cx, |m, _| (m.raw().clone(), m.showing()));
+        tell.update(cx, |m, cx| {
+            m.set_snapshot(&snap, cx);
+            m.set_showing(showing, cx);
+        });
+    };
+    friends(&messages, cx);
+    cx.subscribe(&messages, move |messages, event: &MessagesEvent, cx| {
+        if matches!(event, MessagesEvent::Friends | MessagesEvent::Open(_)) {
+            friends(&messages, cx);
+        }
+    })
+    .detach();
+    cleanup::on_runaways(
+        |found, cx| {
+            let list = found.iter().map(|r| Runaway { pid: r.pid.into(), started: r.started, cpu: r.cpu }).collect();
+            if let Some(m) = Moments::global(cx) {
+                m.update(cx, |m, cx| m.set_runaways(list, cx));
+            }
+        },
+        cx,
+    );
+    let hub = Hub::global(cx);
+    cx.subscribe(&hub, |hub, event: &HubEvent, cx| {
+        if matches!(event, HubEvent::State)
+            && let Some(state) = hub.read(cx).raw.clone()
+        {
+            clashes(&state, cx);
+        }
+    })
+    .detach();
+    profile::on_attack(|id, _, cx| attack::press(id, cx), cx);
+    let own = badges::store(cx);
+    own.update(cx, |s, cx| s.want_mine(cx));
+    let told = messages.downgrade();
+    cx.observe(&own, move |_, cx| {
+        let _ = told.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
+    orbiterm_ui_messages::set_hooks(
+        orbiterm_ui_messages::Hooks {
+            tongues: Some(Rc::new(|fire, place| orbiterm_ui_profile::flame::tongues(fire, place as f32, 3, 0.9).into_any_element())),
+            badge: Some(Rc::new(|id, tier, side, cx| badge_art::view(id, tier, side, cx).into_any_element())),
+            badge_name: Some(Rc::new(|id, cx| badge_art::name(id, "", cx))),
+            tier_name: Some(Rc::new(|id, tier, cx| badge_art::tier_name(id, tier, None, cx))),
+            badges: Some(Rc::new(move |cx| my_badges(&own, cx))),
+            shield: Some(Rc::new(attack::shield_chip)),
+            attack: Some(Rc::new(attack::button)),
+            attack_item: Some(Rc::new(attack::item)),
+            fire_back: Some(Rc::new(attack::fire_back_row)),
+            scale: Some(look::ui_scale),
+            ..Default::default()
+        },
+        cx,
+    );
+}
+
+/// Your badges, for your card among the friends: none without an account.
+fn my_badges(store: &Entity<badges::Store>, cx: &App) -> Option<MyBadges> {
+    Online::global(cx).filter(|o| o.read(cx).state.registered == Some(true))?;
+    let store = store.read(cx);
+    let mine = store.mine()?;
+    let earned = mine["badges"].as_array().map_or(0, |l| l.iter().filter(|b| b["tier"].as_i64().unwrap_or(0) > 0).count());
+    Some(MyBadges { earned: earned as i64, shown: store.displayed(), medal: mine["prestige"]["can"] == true })
+}
+
+/// The app came to the front, or went behind others.
+pub fn set_front(front: bool, cx: &mut App) {
+    if let Some(m) = Moments::global(cx) {
+        m.update(cx, |m, cx| m.set_focus(front, cx));
+    }
+}
+
+/// Whether one of them holds the screen: nothing else of the app moves its windows then.
+pub fn hold_screen(cx: &App) -> bool {
+    cx.try_global::<Stage>().is_some_and(|s| !s.open.is_empty())
+}
+
+/// Opens a window for `kind`, moves it when it is there, or closes it (no size).
+fn show(kind: Kind, size: Option<(f32, f32)>, moments: &Entity<Moments>, cx: &mut App) {
+    let Some(size) = size else {
+        if let Some(handle) = cx.global_mut::<Stage>().open.remove(&kind) {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            held(cx);
+        }
+        return;
+    };
+    let through = matches!(kind, Kind::Flames | Kind::Ship);
+    let spot = if kind == Kind::Alarm { Spot::Middle } else { Spot::Whole };
+    if let Some(handle) = cx.global::<Stage>().open.get(&kind).copied() {
+        return panel::stand(handle, spot, size, through, cx);
+    }
+    let moments = moments.clone();
+    let made = panel::open(spot, size, through, cx, move |_, cx| match kind {
+        Kind::Takeover | Kind::Flames => cx.new(|cx| Screen::new(moments, cx)).into(),
+        Kind::Alarm => cx.new(|cx| Alarm::new(moments, cx)).into(),
+        Kind::Ship => cx.new(|cx| Show::new(moments, cx)).into(),
+    });
+    if let Some(handle) = made {
+        cx.global_mut::<Stage>().open.insert(kind, handle);
+        held(cx);
+    }
+}
+
+/// While one of them holds the screen a nudge neither shakes nor buzzes.
+fn held(cx: &mut App) {
+    let on = hold_screen(cx);
+    if let Some(messages) = Messages::global(cx) {
+        messages.update(cx, |m, _| m.held = on);
+    }
+}
+
+/// A click on one of them.
+fn open(what: What, cx: &mut App) {
+    in_main(cx, move |window, cx| match what {
+        What::Profile => profile::open("me", window, cx),
+        What::Comments => profile::open_comments(window, cx),
+        What::Notifications => inbox::open(window, cx),
+        What::Danger => {
+            crate::home::Home::open(window, cx);
+            cleanup::open_runaways(cx);
+        }
+        What::Clash => crate::home::Home::open(window, cx),
+        What::Chat(friend) => joins::chat_with(&friend, window, cx),
+        What::Note(id) => orbiterm_ui_notes::open_shared(&id, window, cx),
+        What::NoteDeclined(_) => {}
+        What::Env { id, open } => orbiterm_ui_env::invite(&id, open, window, cx),
+    });
+}
+
+/// Files two chats write now: a new one is told in the corner until it is over.
+fn clashes(state: &StateView, cx: &mut App) {
+    let Some(moments) = Moments::global(cx) else { return };
+    let hub = Hub::global(cx);
+    let name = |id: &String| hub.read(cx).session_name(id);
+    let now: Vec<Clash> = state
+        .files
+        .iter()
+        .filter(|f| f.collision)
+        .map(|f| Clash { key: f.p.clone(), file: if streamer::on() { streamer::fake("file", &f.short) } else { f.short.clone() }, path: f.p.clone(), chats: f.clash.iter().map(name).collect() })
+        .collect();
+    let keys: HashSet<String> = now.iter().map(|c| c.key.clone()).collect();
+    let Some(before) = cx.global_mut::<Stage>().clashes.replace(keys.clone()) else { return };
+    if before == keys {
+        return;
+    }
+    moments.update(cx, |m, cx| {
+        for c in now.into_iter().filter(|c| !before.contains(&c.key)) {
+            m.add_clash(c, cx);
+        }
+        for key in before.difference(&keys) {
+            m.clash_over(key, cx);
+        }
+    });
+}

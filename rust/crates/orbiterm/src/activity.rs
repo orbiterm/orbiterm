@@ -1,12 +1,17 @@
 //! The bar of icons at the far left: the app's screens, each opened as a tab.
 
 use crate::home::Home;
+use crate::joins;
 use crate::pages;
 use crate::ui::{self, c, ca, icon, icons};
 use crate::workspace::{HOME, Workspace};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::t;
+use orbiterm_base::{t, tp};
+use orbiterm_ui_community::welcome::tips;
+use orbiterm_ui_community::{inbox, roadmap};
+use orbiterm_ui_messages::store::{Messages, MessagesEvent};
+use orbiterm_ui_profile::leaderboard;
 
 pub struct Place {
     /// The page's key: its icon is lit while that tab is in front.
@@ -14,35 +19,65 @@ pub struct Place {
     pub icon: &'static str,
     /// The tooltip's text key.
     pub tip: &'static str,
+    /// The shortcut the tooltip names, on the Mac and on Windows.
+    pub keys: Option<(&'static str, &'static str)>,
     pub open: fn(&mut Window, &mut App),
     /// The number on its corner; 0 shows none.
-    pub badge: fn(&App) -> usize,
+    pub badge: fn(&mut App) -> usize,
     /// At the bar's foot.
     pub foot: bool,
 }
 
-fn none(_: &App) -> usize {
+/// The icons a tip of the day sits beside.
+const TIPS: [&str; 2] = ["notes", "themes"];
+
+fn none(_: &mut App) -> usize {
     0
 }
 
 pub fn places() -> Vec<Place> {
-    vec![Place { key: HOME, icon: icons::DASHBOARD, tip: "git.ab.dash", open: Home::open, badge: none, foot: false }]
+    let place = |key, icon, tip, open, badge| Place { key, icon, tip, keys: None, open, badge, foot: false };
+    vec![
+        place(HOME, icons::DASHBOARD, "git.ab.dash", Home::open as fn(&mut Window, &mut App), none as fn(&mut App) -> usize),
+        Place { keys: Some(("⌃⇧G", "Ctrl+Shift+G")), ..place(orbiterm_ui_git::KEY, icons::SOURCE_CONTROL, "git.ab.git", orbiterm_ui_git::open, none) },
+        place("notes", icons::NOTES, "git.ab.notes", orbiterm_ui_notes::open, none),
+        place(roadmap::KEY, icons::ROCKET, "git.ab.roadmap", roadmap::open, |cx| roadmap::badge(cx).map_or(0, |(n, _)| n)),
+        place("friends", icons::PEOPLE, "git.ab.friends", joins::friends, joins::unread),
+        place(leaderboard::KEY, icons::TROPHY, "git.ab.board", leaderboard::open, none),
+        place("themes", icons::PALETTE, "git.ab.themes", orbiterm_ui_settings::open_themes, none),
+        place(inbox::KEY, icons::BELL, "git.ab.notifications", inbox::open, inbox::unread),
+        Place { foot: true, ..place("feedback", icons::FEEDBACK, "git.ab.feedback", joins::feedback, none) },
+    ]
 }
 
 pub struct Activity {
-    _tabs: Option<Subscription>,
+    _again: Vec<Subscription>,
 }
 
 impl Activity {
     pub fn new(workspace: &Entity<Workspace>, cx: &mut Context<Self>) -> Self {
-        Activity { _tabs: Some(cx.observe(workspace, |_, _, cx| cx.notify())) }
+        let (store, inbox) = (roadmap::store(cx), inbox::Model::global(cx));
+        let mut again = vec![
+            cx.observe(workspace, |_, _, cx| cx.notify()),
+            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.subscribe(&inbox, |_, _, _: &inbox::ModelEvent, cx| cx.notify()),
+        ];
+        if let Some(messages) = Messages::global(cx) {
+            again.push(cx.subscribe(&messages, |_, _, event: &MessagesEvent, cx| {
+                if matches!(event, MessagesEvent::Friends) {
+                    cx.notify();
+                }
+            }));
+        }
+        Activity { _again: again }
     }
 }
 
 impl Render for Activity {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let front = pages::frame(cx).and_then(|f| f.front_page(cx));
-        let place = |p: Place| {
+        let place = |p: Place, cx: &mut Context<Self>| {
+            let tip = p.keys.map_or_else(|| t(p.tip), |(mac, win)| tp(p.tip, &[("keys", if cfg!(target_os = "macos") { mac } else { win })]));
             let on = front.as_deref().is_some_and(|f| f == p.key || f.strip_prefix(p.key).is_some_and(|r| r.starts_with(':')));
             let badge = (p.badge)(cx);
             let open = p.open;
@@ -56,11 +91,17 @@ impl Render for Activity {
                 .size(px(36.0))
                 .rounded(px(6.0))
                 .cursor_pointer()
-                .aria_label(SharedString::from(t(p.tip)))
+                .aria_label(tip.clone())
                 .when(on, |d| d.bg(ca("accent", 0.18)))
                 .hover(|s| s.bg(ca("accent", 0.1)))
-                .tooltip(ui::tip(t(p.tip)))
-                .on_click(move |_, window, cx| open(window, cx))
+                .tooltip(ui::tip(tip))
+                .on_click(move |_, window, cx| {
+                    if TIPS.contains(&p.key) {
+                        tips::used(p.key, cx);
+                    }
+                    open(window, cx);
+                })
+                .when(TIPS.contains(&p.key), |d| d.child(tips::anchor(p.key)))
                 .child(icon(p.icon, 1.55, c(if on { "accent" } else { "txt3" })))
                 .when(badge > 0, |d| {
                     d.child(
@@ -91,8 +132,8 @@ impl Render for Activity {
             .border_1()
             .border_color(ui::line())
             .bg(c("panel"))
-            .children(top.into_iter().map(&place))
+            .children(top.into_iter().map(|p| place(p, cx)).collect::<Vec<_>>())
             .child(div().flex_1())
-            .children(foot.into_iter().map(&place))
+            .children(foot.into_iter().map(|p| place(p, cx)).collect::<Vec<_>>())
     }
 }

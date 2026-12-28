@@ -145,7 +145,7 @@ impl Next {
     fn event(e: Event) -> Next {
         Next { jobs: vec![], events: vec![e] }
     }
-    fn and(mut self, other: Next) -> Next {
+    pub fn and(mut self, other: Next) -> Next {
         self.jobs.extend(other.jobs);
         self.events.extend(other.events);
         self

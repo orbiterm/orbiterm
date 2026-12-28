@@ -9,6 +9,8 @@ struct Sheet {
     window: WindowId,
     view: AnyView,
     before: Option<FocusHandle>,
+    /// A view that fills the window and keeps its own keys and closing (the Ring, the folder picker): no dim, no padding.
+    bare: bool,
 }
 
 struct Toast {
@@ -38,7 +40,21 @@ pub fn sheet<V: Render + Focusable>(view: Entity<V>, window: &mut Window, cx: &m
     let layers = cx.global::<Global_>().0.clone();
     let before = window.focused(cx);
     let focus = view.focus_handle(cx);
-    let sheet = Sheet { window: window.window_handle().window_id(), view: view.into(), before };
+    let sheet = Sheet { window: window.window_handle().window_id(), view: view.into(), before, bare: false };
+    layers.update(cx, |l, cx| {
+        l.sheets.push(sheet);
+        cx.notify();
+    });
+    window.focus(&focus, cx);
+    window.refresh();
+}
+
+/// Shows a view that covers the whole window and brings its own dimming, keys and closing (it ends with `close_sheet`).
+pub fn sheet_bare<V: Render + Focusable>(view: Entity<V>, window: &mut Window, cx: &mut App) {
+    let layers = cx.global::<Global_>().0.clone();
+    let before = window.focused(cx);
+    let focus = view.focus_handle(cx);
+    let sheet = Sheet { window: window.window_handle().window_id(), view: view.into(), before, bare: true };
     layers.update(cx, |l, cx| {
         l.sheets.push(sheet);
         cx.notify();
@@ -107,6 +123,10 @@ pub fn layers(window: &Window, cx: &App) -> Vec<AnyElement> {
     let l = cx.global::<Global_>().0.read(cx);
     let mut out: Vec<AnyElement> = Vec::new();
     for s in l.sheets.iter().filter(|s| s.window == id) {
+        if s.bare {
+            out.push(deferred(div().id("sheet-bare").absolute().inset_0().occlude().font_family(mono()).child(s.view.clone())).with_priority(1).into_any_element());
+            continue;
+        }
         out.push(
             deferred(
                 div()

@@ -52,7 +52,7 @@ impl std::fmt::Display for StoreError {
             Self::BadRequest => f.write_str(&t("notewin.err.badRequest")),
             Self::KeyProtect => f.write_str(&t("notewin.err.keyProtect")),
             Self::KeyDamaged => f.write_str(&t("notewin.err.keyDamaged")),
-            Self::ReadOnly => f.write_str("the notes are open read-only"),
+            Self::ReadOnly => f.write_str(&t("notewin.err.readOnly")),
             Self::Io(e) => write!(f, "{e}"),
         }
     }

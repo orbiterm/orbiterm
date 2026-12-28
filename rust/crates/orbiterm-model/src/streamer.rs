@@ -31,6 +31,11 @@ static NAMES: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| {
     })
 });
 
+/// All the made-up texts of one kind (empty when the kind is unknown): what party mode picks from at random.
+pub fn names(kind: &str) -> &'static [String] {
+    NAMES.get(kind).map_or(&[], |l| l.as_slice())
+}
+
 /// A made-up one of `kind` for `real` (FNV-1a over its UTF-16 units, as app.js picks).
 pub fn fake(kind: &str, real: &str) -> String {
     if real.is_empty() {
