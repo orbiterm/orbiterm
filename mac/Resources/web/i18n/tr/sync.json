@@ -22,6 +22,7 @@
   "label.caveman": "caveman",
   "label.updateRightAway": "güncellemeleri hemen kur",
   "label.chats.worktreeNudge": "ikinci AI için worktree öner",
+  "label.chats.notifyDone": "sohbet işini bitirince köşede göster",
   "label.notes.ai": "AI ve notlarım",
   "label.discord.presence": "Discord durumu",
   "label.discord.active": "Discord'da aktif süre",

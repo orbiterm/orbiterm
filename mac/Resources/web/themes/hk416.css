@@ -34,7 +34,7 @@
   }
 
   /* High contrast badge ink */
-  .yc.idle .b, .yc.waiting .b, .pill.waiting, .mb.update .mb-tag, .mb.wait .mb-tag, #p-call.hot .tag {
+  .yc.idle .b, .yc.waiting .b, .pill.waiting, .mb.update .mb-tag, .mb.wait .mb-tag, .mb.done .mb-tag, #p-call.hot .tag {
     color: #0f1012;
     text-shadow: none;
   }

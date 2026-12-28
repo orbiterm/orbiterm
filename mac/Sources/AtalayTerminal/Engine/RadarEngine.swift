@@ -3132,6 +3132,8 @@ final class RadarEngine {
             brief.model = O.model.isEmpty ? O.tool : O.model
             brief.effort = O.effort
             brief.fresh = O.prompt.isEmpty && O.title.isEmpty && O.turns == 0
+            brief.guessed = O.turnOpen == nil
+            brief.turnHere = O.turnStart > 0 && O.turnStart >= O.firstTs
             brief.ctx = O.ctx
             brief.ctxMax = O.ctxMax
             brief.tools = O.tools

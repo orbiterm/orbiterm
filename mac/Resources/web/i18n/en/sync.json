@@ -22,6 +22,7 @@
   "label.caveman": "caveman",
   "label.updateRightAway": "install updates right away",
   "label.chats.worktreeNudge": "suggest a worktree for a second AI",
+  "label.chats.notifyDone": "show in the corner when a chat finishes",
   "label.notes.ai": "AI and my notes",
   "label.discord.presence": "Discord status",
   "label.discord.active": "active time on Discord",

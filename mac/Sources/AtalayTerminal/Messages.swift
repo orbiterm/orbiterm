@@ -10,8 +10,9 @@ import WebKit
 /// ⌘V, ⌘C, ⌘X and ⌘A work in all of them through `editKey`. Chats sit among the terminals pinned above the dashboard,
 /// so whichever window was clicked last is on top, and like them they step aside while a dashboard menu is open.
 /// The notices also say when a new version of the app is out; a click on that one shows the dashboard's "what's new".
-/// And when a chat needs the user (an approval) while the app is behind other windows (WaitNotifier): that notice
-/// stays until the chat moves on, and a click on it opens the chat.
+/// And when a chat needs the user (an approval) while they are not looking at it (WaitNotifier): that notice
+/// stays until the chat moves on or they look at it, and a click on it opens the chat. A chat that finished gets a
+/// calmer one that leaves by itself.
 /// And 5 minutes before a forced update restarts the app over running chats (Cloud.maybeRestart): when, with a way to
 /// restart now.
 /// A level-up takes the notices panel over the whole screen, keys locked for its first moments and then any key ending
@@ -251,7 +252,10 @@ final class MessagePanel: NSObject, WKScriptMessageHandler, WKNavigationDelegate
 
     /// A chat waiting for the user while the app is behind (WaitNotifier): sid, title, folder and what it waits for.
     /// It stays in the corner until `waitOver`.
-    func wait(_ notice: [String: String]) {
+    /// `quiet`: with the app in front the dashboard's own sound (its Settings switch) already says it, so this one doesn't.
+    func wait(_ notice: [String: String], quiet: Bool = false) {
+        var notice: [String: Any] = notice
+        if quiet { notice["quiet"] = true }
         guard let data = try? JSONSerialization.data(withJSONObject: notice), let json = String(data: data, encoding: .utf8) else { return }
         run("window.__messages && __messages.wait && __messages.wait(\(json))")
     }
@@ -259,6 +263,17 @@ final class MessagePanel: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     /// That chat moved on (answered, or the app came to the front): its notice goes.
     func waitOver(_ sid: String) {
         run("window.__messages && __messages.waitOver && __messages.waitOver(\(Self.literal(sid)))")
+    }
+
+    /// A chat finished its turn while the user looks elsewhere (WaitNotifier): the same fields. It leaves by itself.
+    func done(_ notice: [String: String]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: notice), let json = String(data: data, encoding: .utf8) else { return }
+        run("window.__messages && __messages.done && __messages.done(\(json))")
+    }
+
+    /// That chat started again, ended or is being looked at: its finished notice goes.
+    func doneOver(_ sid: String) {
+        run("window.__messages && __messages.doneOver && __messages.doneOver(\(Self.literal(sid)))")
     }
 
     /// Two chats writing the same file (files.heat's collision, from the dashboard page): the file, its path and the

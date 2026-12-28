@@ -22,20 +22,21 @@ enum ITerm {
         return nil
     }
 
+    /// The app a process runs under (its terminal: iTerm2, Terminal, Warp, Ghostty, VS Code…).
+    static func hostApp(of pid: Int32) -> NSRunningApplication? {
+        var cur = pid
+        for _ in 0..<12 {
+            guard let parent = Proc.parent(cur), parent > 1 else { return nil }
+            if let a = NSRunningApplication(processIdentifier: parent), a.bundleIdentifier != nil { return a }
+            cur = parent
+        }
+        return nil
+    }
+
     /// Brings the terminal a process runs in to the front: its iTerm2 session or Terminal tab, or else the app it runs
     /// under (Warp, Ghostty, VS Code…). For a planet of a session running outside the app.
     static func reveal(pid: Int32) {
-        guard let tty = Proc.info(pid)?.tty else { return }
-        var cur = pid, app: NSRunningApplication?
-        for _ in 0..<12 {
-            guard let parent = Proc.parent(cur), parent > 1 else { break }
-            if let a = NSRunningApplication(processIdentifier: parent), a.bundleIdentifier != nil {
-                app = a
-                break
-            }
-            cur = parent
-        }
-        guard let app else { return }
+        guard let tty = Proc.info(pid)?.tty, let app = hostApp(of: pid) else { return }
         let script: String?
         switch app.bundleIdentifier {
         case "com.googlecode.iterm2":

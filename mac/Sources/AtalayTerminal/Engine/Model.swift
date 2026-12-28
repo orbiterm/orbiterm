@@ -280,6 +280,10 @@ struct SessionBrief: Equatable {
     var effort = ""
     /// No prompt sent yet (the chat is still empty): only then can it be moved to a worktree for nothing (WorktreeNudge.swift).
     var fresh = false
+    /// Another AI's status is only a guess from its CPU, its records not found yet (RadarEngine.otherStatus): a change in it is no news.
+    var guessed = false
+    /// Another AI's last recorded turn began in this process, not in the saved conversation it resumed.
+    var turnHere = false
     var ctx = 0
     var ctxMax = 0.0
     var cost = 0.0

@@ -96,6 +96,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         }
                 MessagePanel.onOpenWait = { [weak self] sid in self?.openFromNotice(sid) }
+                WaitNotifier.shared.host = self
         runaways.onChange = { [weak self] json in
             self?.radar.push("runaways", json)
             MessagePanel.notices.runaways(json)
@@ -445,6 +446,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case "whatsNewRead": UserDefaults.standard.removeObject(forKey: Self.whatsNewKey)
         case "mascotThemeGuard":
             Mascot.shared.onThemeChooserOpened()
+        case "notifyDone":
+            WaitNotifier.showFinished = (msg["on"] as? NSNumber)?.boolValue ?? true
+            if !WaitNotifier.showFinished { WaitNotifier.shared.dropFinished() }
         case "worktreeNudge":
             WorktreeNudge.enabled = (msg["on"] as? NSNumber)?.boolValue ?? true
             if !WorktreeNudge.enabled { for c in chats.values { c.hud.nudge = nil } }
@@ -879,7 +883,38 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func terminalFocused(window id: String) {
         activeTerminalWindow = id
         pushActiveSession()
+        lookingChanged()
     }
+
+    /// What the user can see changed (a tab, a pane, a window, the front app): the notices of chats now in view go.
+    func lookingChanged() { WaitNotifier.shared.recheck() }
+
+    /// The user is looking at this chat: the app is in front and its pane is on screen in one of our windows (found by the
+    /// process's ancestry, so an AI started through a wrapper counts). A chat that isn't in a window of ours, or has none
+    /// open, is never looked at for a needs-you notice. For a finished one in another terminal app: some app up its process
+    /// chain (VS Code and iTerm2 run shells under helper processes) is the front app; and when no app can be told (tmux), it
+    /// counts as looked at, as no notice is better than a wrong one.
+    func isLooking(_ b: SessionBrief, finished: Bool) -> Bool {
+        guard let pid = b.pid else { return false }
+        if NSApp.isActive, chats.values.contains(where: { $0.isInView(hosting: pid) }) { return true }
+        // One of ours, but not on screen: listed, not looked at.
+        if b.host == "app" || chat(for: b) != nil || !finished { return false }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        var cur = pid, known = false
+        for _ in 0..<24 {
+            guard let parent = Proc.parent(cur), parent > 1 else { break }
+            if parent == getpid() { return false }
+            if parent == front { return true }
+            if NSRunningApplication(processIdentifier: parent)?.bundleIdentifier != nil { known = true }
+            cur = parent
+        }
+        return !known
+    }
+
+    func liveBrief(_ id: String) -> SessionBrief? { briefs[id] }
+
+    /// A chat moving to another Claude account restarts its AI under the same conversation: not a finished turn.
+    func isSwitching(_ b: SessionBrief) -> Bool { chat(for: b)?.hud.switching[b.id] != nil }
 
     /// Marks in the sidebar the chat of the terminal touched last. The dashboard's top bar shows every AI at once and
     /// follows no chat.
@@ -1030,7 +1065,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func pushCloud() {
         guard let data = try? JSONSerialization.data(withJSONObject: Cloud.shared.json), let js = String(data: data, encoding: .utf8) else { return }
         radar.push("cloud", js)
-        radar.webView.evaluateJavaScript("window.__worktreeNudge = \(WorktreeNudge.enabled)", completionHandler: nil)
+        radar.webView.evaluateJavaScript("window.__worktreeNudge = \(WorktreeNudge.enabled); window.__notifyDone = \(WaitNotifier.showFinished)", completionHandler: nil)
     }
 
     /// Another theme (the theme screen): the window's own background and the sidebar's divider; the page, the sidebar
@@ -2125,6 +2160,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Panes came or went in a window: the dashboard learns their shells (now, and once new ones have started).
     func panesChanged() {
         syncShells()
+        lookingChanged()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.syncShells() }
     }
 
@@ -2201,6 +2237,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         pushWinOpen()
         pushActiveSession()
         Mascot.shared.pushTerminalsNow()
+        lookingChanged()
     }
 
     private func syncShells() {

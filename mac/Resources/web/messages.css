@@ -55,7 +55,7 @@
 .mb-actions button.go:hover { background: var(--accent-soft); color: var(--ink); }
 
 /* thin strips, no buttons (a click opens what they're about): a friend came online, a new version of the app */
-.mb.peek.online, .mb.peek.update, .mb.peek.note { width: auto; max-width: 372px; cursor: pointer; }
+.mb.peek.online, .mb.peek.update, .mb.peek.note, .mb.peek.done { width: auto; max-width: 372px; cursor: pointer; }
 .mb.online .mb-head, .mb.update .mb-head, .mb.note .mb-head { padding-right: 12px; }
 .mb.online:hover, .mb.update:hover, .mb.note:hover { filter: brightness(1.15); }
 .mb.note .mb-who small { white-space: normal; }
@@ -81,6 +81,17 @@
 .mb.wait .mb-border { background: conic-gradient(from var(--ang), var(--warn), var(--amber), var(--accent), var(--warn)); animation-duration: 2.4s; }
 .mb.wait .mb-x { margin-left: auto; }
 .mb.wait .mb-text { padding-bottom: 11px; }
+/* a chat that finished: the same card as one that needs you, but in the "your turn" colour (cyan) and not an alarm; it leaves by itself */
+.mb.done { --glow: var(--cyan-rgb); cursor: pointer; }
+.mb.done:hover { filter: brightness(1.15); }
+.mb.done .mb-tag { flex: none; white-space: nowrap; background: var(--cyan); }
+.mb.done .mb-border { background: conic-gradient(from var(--ang), var(--cyan), var(--accent), var(--cyan)); }
+.mb.done .mb-x { margin-left: 0; }
+.mb.done .mb-who { flex: 0 1 auto; }
+.mb.done .dn-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mb.done .dn-verb { flex: none; color: var(--hi); }
+.mb.done .mb-who small { flex: 0 3 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mb.done .dn-more { flex: none; margin-left: auto; padding: 0 2px; color: var(--cyan); font-weight: 700; }
 /* two chats writing the same file: as a chat that needs you, in red */
 .mb.clash { --glow: var(--red-rgb); }
 .mb.clash .mb-tag { background: var(--red); }

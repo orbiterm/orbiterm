@@ -124,8 +124,13 @@ window.Settings = (() => {
         : '');
 
     const chats =
-      (window.__sound
-        ? group(T('settings.g.sound'), row(T('settings.sound'), T('settings.sound.hint'), sw('st-sound', t('settings.sound.tip'), !!window.__sound.on())))
+      (window.__sound || typeof window.__notifyDone === 'boolean'
+        ? group(T('settings.g.sound'),
+            (window.__sound ? row(T('settings.sound'), T('settings.sound.hint'), sw('st-sound', t('settings.sound.tip'), !!window.__sound.on())) : '') +
+            // Only where the app answers the switch (the Mac app sets window.__notifyDone).
+            (typeof window.__notifyDone === 'boolean'
+              ? row(T('settings.finished'), T('settings.finished.hint'), sw('st-finished' + (window.__notifyDone ? ' on' : ''), t('settings.finished.tip'), window.__notifyDone))
+              : ''))
         : '') +
       // Only where the app answers the switch (the Mac app sets window.__worktreeNudge): Windows has no worktrees yet.
       (typeof window.__worktreeNudge === 'boolean'
@@ -401,6 +406,14 @@ window.Settings = (() => {
       wtn.classList.toggle('on', on);
       wtn.setAttribute('aria-checked', String(on));
       window.webkit?.messageHandlers?.radar?.postMessage({ type: 'worktreeNudge', on });
+    };
+    const fin = page.querySelector('.st-finished');
+    if (fin) fin.onclick = () => {
+      const on = fin.getAttribute('aria-checked') !== 'true';
+      window.__notifyDone = on;
+      fin.classList.toggle('on', on);
+      fin.setAttribute('aria-checked', String(on));
+      window.webkit?.messageHandlers?.radar?.postMessage({ type: 'notifyDone', on });
     };
     const snd = page.querySelector('.st-sound');
     if (snd) snd.onclick = () => {

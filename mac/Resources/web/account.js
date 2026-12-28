@@ -843,6 +843,16 @@ window.Account = (() => {
     { key: 'rtk', cat: 'other', def: true, set: (v) => saversCall({ type: 'set', which: 'rtk', on: v }) },
     { key: 'caveman', cat: 'other', def: true, set: (v) => saversCall({ type: 'set', which: 'caveman', on: v }) },
     { key: 'updateRightAway', cat: 'other', def: false, set: (v) => cloud({ type: 'updateRightAway', on: v }).then((s) => s && window.Cloud?.render(s)) },
+    // Mac only for now (Windows has no such note yet): left out of the list there, so its value stays in the account untouched.
+    ...(PLAT === 'mac'
+      ? [{
+          key: 'chats.notifyDone', cat: 'other', def: true,
+          set: (v) => {
+            window.__notifyDone = v !== false;
+            radarPost({ type: 'notifyDone', on: v !== false });
+          },
+        }]
+      : []),
     {
       key: 'chats.worktreeNudge', cat: 'other', def: true,
       set: (v) => {
@@ -920,6 +930,7 @@ window.Account = (() => {
       language: I18N.setting,
       'mascot.enabled': typeof window.__mascotEnabled === 'boolean' ? window.__mascotEnabled : undefined,
       'mascot.mischief': Number.isFinite(mis) && window.__mascotMischief !== undefined ? mis : undefined,
+      'chats.notifyDone': typeof window.__notifyDone === 'boolean' ? window.__notifyDone : undefined,
       'chats.worktreeNudge': typeof window.__worktreeNudge === 'boolean' ? window.__worktreeNudge : undefined,
       'notes.ai': nai && nai.mode in rank ? nai.mode : undefined,
       'discord.presence': dc && typeof dc.on === 'boolean' ? dc.on : undefined,

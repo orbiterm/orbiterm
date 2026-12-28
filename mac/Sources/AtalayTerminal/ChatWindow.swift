@@ -1846,6 +1846,21 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         }
     }
 
+    /// The pane a process runs in is on screen right now (WaitNotifier): this window shown and not minimized, moved to another
+    /// Space or fully covered, its tab the one in front (split panes of it all count), the pane not hidden by a zoom and no
+    /// env view over it.
+    func isInView(hosting pid: Int32) -> Bool {
+        guard let w = window, isShown, !hiding, w.isVisible, !w.isMiniaturized, w.occlusionState.contains(.visible), !envShown else { return false }
+        var cur = pid
+        for _ in 0..<8 {
+            let tv = cur == shellPid ? terminal : extras.first(where: { $0.shellPid == cur })?.terminal
+            if let tv { return !tv.isHiddenOrHasHiddenAncestor && terminals(in: activeTab).contains { $0 === tv } }
+            guard let parent = Proc.parent(cur), parent > 1 else { return false }
+            cur = parent
+        }
+        return false
+    }
+
     private func reveal(_ tv: ChatTerminalView) {
         if zoomed, tv !== focusedTerminal { _ = toggleZoom() }
         if let t = tabs.indices.first(where: { i in terminals(in: i).contains { $0 === tv } }), t != activeTab { selectTab(t) }
@@ -2455,6 +2470,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         dimInactive()
         for tv in terminals(in: activeTab) { extra(of: tv)?.fit() }
         fitSession()
+        manager?.lookingChanged()
         return true
     }
 

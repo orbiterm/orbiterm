@@ -82,6 +82,9 @@ window.Messages = (() => {
   let alertOn = null;
   const queue = []; // notices waiting for the one on screen (an update, the daily bonus)
   const waits = new Map(); // chats that need you (below), session id -> { sid, title, folder, what }, the newest last
+  const dones = new Map(); // chats that finished while you looked elsewhere (below), the same fields, the newest last
+  const DONE_STALE_MS = 60_000;
+  const STAYS = ['updated', 'fired']; // cards that stay until closed: a finished chat's goes over them, and they come back
   const clashes = new Map(); // files two chats are writing (below), path -> { key, file, path, chats }, the newest last
   const clashShut = new Set(); // collisions put away with ×: they don't pop up again until they're over
   let restartDue = null; // a required update's restart over running chats (below), { version, at }, until it's put away
@@ -116,7 +119,8 @@ window.Messages = (() => {
     return !!ta && (ta.value.trim() !== '' || (document.hasFocus() && document.activeElement === ta));
   };
   // Goes once its time is up, unless you're writing a reply in it: then it waits for you.
-  const autoHide = () => (replying() ? (peekTimer = setTimeout(autoHide, 3000)) : hidePeek());
+  // (The finished chats' card takes all of them with it: it said them once.)
+  const autoHide = () => (replying() ? (peekTimer = setTimeout(autoHide, 3000)) : (peek && peek.kind === 'done' && dones.clear(), hidePeek()));
 
   function showPeek(p) {
     // The who-fired-at-me card with nothing left to show (seen elsewhere meanwhile): nothing to put up, and what waited
@@ -162,9 +166,15 @@ window.Messages = (() => {
   }
 
   // What comes after a notice: a required update's restart first, then a chat that needs you, then two chats writing
-  // the same file, then the queue.
-  const nextPeek = () =>
-    restartDue ? showRestart() : waits.size ? showWait() : clashes.size ? showClash() : queue.length && showPeek(queue.shift());
+  // the same file, then the queue, then the chats that finished. Those go before the two cards that stay until closed.
+  function nextPeek() {
+    if (restartDue) return showRestart();
+    if (waits.size) return showWait();
+    if (clashes.size) return showClash();
+    dropOldDones();
+    if (dones.size && (!queue.length || STAYS.includes(queue[0].kind))) return showDone();
+    if (queue.length) showPeek(queue.shift());
+  }
 
   function hidePeek() {
     clearTimeout(peekTimer);
@@ -329,6 +339,18 @@ window.Messages = (() => {
         `<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}">×</button></div>` +
         `<div class="mb-text">${esc(w.what)}</div></div>`
       );
+    } else if (p.kind === 'done') {
+      // A chat that finished while you looked elsewhere: the "your turn" colour, which one, where, how many more. A click opens it.
+      const w = p.item;
+      return (
+        `<div class="mb peek done in" data-act="done" title="${esc(t('messages.openChat'))}"><div class="mb-border"></div>` +
+        `<div class="mb-head"><span class="mb-tag">${esc(t('messages.done.tag'))}</span>` +
+        // The title gives way (an ellipsis), then the folder; "finished" and the count never do.
+        `<span class="mb-who"><span class="dn-name">${esc(w.title)}</span><span class="dn-verb">${esc(t('messages.done.verb'))}</span>` +
+        `<small>${esc(w.folder)}</small></span>` +
+        `${p.more ? `<span class="dn-more" title="${esc(t('messages.done.more', { count: p.more }))}" aria-label="${esc(t('messages.done.more', { count: p.more }))}">+${p.more}</span>` : ''}` +
+        `<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}">×</button></div></div>`
+      );
     } else if (p.kind === 'clash') {
       // Two chats writing the same file (files.heat's collision): which file, which chats, how many more. A click shows
       // the dashboard.
@@ -415,6 +437,7 @@ window.Messages = (() => {
       if (act === 'close') {
         // Put away: the chats waiting now don't pop up again (another question in one of them does).
         if (peek.kind === 'wait') waits.clear();
+        if (peek.kind === 'done') dones.clear();
         // The same for the collisions now: one pops up again only once it was over and began again.
         if (peek.kind === 'clash') shutClashes();
         // A required update's restart: the notice goes, the restart still comes when it said.
@@ -438,6 +461,13 @@ window.Messages = (() => {
         waits.delete(sid);
         hidePeek();
         // Swift brings that chat to the front (its terminal, for one running outside the app).
+        return post({ type: 'openWait', sid });
+      }
+      if (act === 'done') {
+        const sid = peek.item.sid;
+        dones.delete(sid);
+        hidePeek();
+        // The same as a chat that needs you: Swift brings that chat to the front.
         return post({ type: 'openWait', sid });
       }
       if (act === 'update') {
@@ -754,8 +784,8 @@ window.Messages = (() => {
     if (peek && peek.kind !== 'wait') {
       // A reply being written stays; this comes right after it (hidePeek).
       if (replying()) return;
-      // A collision's notice comes back from its own list (nextPeek), as it stands then.
-      if (peek.kind !== 'clash') queue.unshift(peek);
+      // A collision's notice comes back from its own list (nextPeek), as it stands then; so does a finished chat's.
+      if (peek.kind !== 'clash' && peek.kind !== 'done') queue.unshift(peek);
     }
     const all = [...waits.values()];
     showPeek({ kind: 'wait', item: all[all.length - 1], more: all.length - 1 });
@@ -765,13 +795,46 @@ window.Messages = (() => {
     if (!NOTICES || !w || !w.sid) return;
     waits.delete(w.sid);
     waits.set(w.sid, w);
-    Sfx.play('wait');
+    // Quiet when the app is in front: the dashboard's own sound (its Settings switch) already says it, not twice.
+    if (!w.quiet) Sfx.play('wait');
     showWait();
   }
 
   function waitOver(sid) {
     if (!NOTICES || !waits.delete(sid) || !peek || peek.kind !== 'wait') return;
     if (waits.size) showWait();
+    else hidePeek();
+  }
+
+  // A chat finished its turn while you look at something else (Swift's WaitNotifier decides when). Good news, not an alarm:
+  // it waits behind everything that needs you, and anything else on screen, leaves by itself after as long as a friend's
+  // message does, and is held back on do-not-disturb (dropped, not saved for later). The newest on top, how many more with it.
+  // No sound of its own: the dashboard's "done" ping is the one.
+  // One that waited long behind other notices is old news by now.
+  function dropOldDones() {
+    for (const [k, v] of dones) if (Date.now() - v.at > DONE_STALE_MS) dones.delete(k);
+  }
+  function showDone() {
+    dropOldDones();
+    // Over the "updated" note and the who-fired-at-me card, which stay until closed (showPeek puts them back after); behind
+    // everything else.
+    if (!dones.size || takeover || alertOn || (peek && peek.kind !== 'done' && !STAYS.includes(peek.kind))) return;
+    const all = [...dones.values()];
+    showPeek({ kind: 'done', item: all[all.length - 1], more: all.length - 1 });
+  }
+
+  function addDone(w) {
+    if (!NOTICES || !w || !w.sid || (window.Social && Social.dnd())) return;
+    dones.delete(w.sid);
+    w.at = Date.now();
+    dones.set(w.sid, w);
+    showDone();
+  }
+
+  // It started again, ended, or you look at it now.
+  function doneOver(sid) {
+    if (!NOTICES || !dones.delete(sid) || !peek || peek.kind !== 'done') return;
+    if (dones.size) showDone();
     else hidePeek();
   }
 
@@ -784,7 +847,8 @@ window.Messages = (() => {
     if (peek && (peek.kind === 'wait' || peek.kind === 'restart')) return;
     if (peek && peek.kind !== 'clash') {
       if (replying()) return;
-      queue.unshift(peek);
+      // A finished chat's card comes back from its own list (nextPeek).
+      if (peek.kind !== 'done') queue.unshift(peek);
     }
     const all = [...clashes.values()];
     showPeek({ kind: 'clash', item: all[all.length - 1], more: all.length - 1 });
@@ -826,7 +890,7 @@ window.Messages = (() => {
       // A reply being written stays; this comes right after it (hidePeek).
       if (replying()) return;
       // A chat that needs you, or a collision, comes back from its own list (nextPeek).
-      if (peek.kind !== 'wait' && peek.kind !== 'clash') queue.unshift(peek);
+      if (peek.kind !== 'wait' && peek.kind !== 'clash' && peek.kind !== 'done') queue.unshift(peek);
     }
     showPeek({ kind: 'restart', version: restartDue.version, at: restartDue.at });
   }
@@ -1079,7 +1143,7 @@ window.Messages = (() => {
     takeover = null;
     sizeNotes();
     // Another level-up or badge waiting plays first; notices (a chat that needs you, the daily bonus) come after the last.
-    if (!peek && !pending && !badgesWaiting) nextPeek();
+    if ((!peek || peek.kind === 'done') && !pending && !badgesWaiting) nextPeek();
     setTimeout(play, badgesWaiting ? 250 : 600);
     setTimeout(ignite, 700);
   }
@@ -3472,7 +3536,7 @@ window.Messages = (() => {
       if (draft.reply) return clearReply();
       closeTab(current);
     // The who-fired-at-me card: Esc closes it as its × does (seen), wherever the focus is in the panel.
-    } else if (NOTICES && peek) peek.kind === 'fired' ? seenAll() : hidePeek();
+    } else if (NOTICES && peek) peek.kind === 'fired' ? seenAll() : (peek.kind === 'done' && dones.clear(), hidePeek());
   });
 
   Social.on((ev) => {
@@ -3562,7 +3626,7 @@ window.Messages = (() => {
     alertBox.innerHTML = '';
     document.body.classList.remove('danger-on');
     sizeNotes();
-    if (!takeover && !peek) nextPeek();
+    if (!takeover && (!peek || peek.kind === 'done')) nextPeek();
   }
 
   if (NOTICES) {
@@ -3608,6 +3672,8 @@ window.Messages = (() => {
     runaways: (list) => setRunaways(list),
     wait: (w) => addWait(w),
     waitOver: (sid) => waitOver(sid),
+    done: (w) => addDone(w),
+    doneOver: (sid) => doneOver(sid),
     clash: (c) => addClash(c),
     clashOver: (key) => clashOver(key),
     restart: (r) => addRestart(r),
