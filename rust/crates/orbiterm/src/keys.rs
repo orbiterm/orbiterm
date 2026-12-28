@@ -2,7 +2,7 @@
 
 use crate::window::{BiggerText, DefaultText, SmallerText, ToggleChats, in_main, show_main};
 use crate::workspace::*;
-use crate::{accounts, cleanup, desk, joins, worktrees};
+use crate::{accounts, cleanup, desk, joins, ui, worktrees};
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_model::shortcuts::{DASHBOARD_ONLY, PANE_ACTIONS, Platform, Shortcuts, TAB_ACTIONS, split};
@@ -43,8 +43,18 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &CreatePr, cx| in_main(cx, |window, cx| worktrees::ship_front("create", window, cx)));
     cx.on_action(|_: &MergeWorktree, cx| in_main(cx, |window, cx| worktrees::ship_front("merge", window, cx)));
     cx.on_action(|_: &DeleteWorktree, cx| in_main(cx, |window, cx| worktrees::ship_front("delete", window, cx)));
+    // The Edit menu's own, where a text field or a note has the keyboard: a terminal takes them itself.
+    cx.on_action(|_: &Copy, cx| to_text(gpui_base::input::Copy.boxed_clone(), cx));
+    cx.on_action(|_: &Paste, cx| to_text(gpui_base::input::Paste.boxed_clone(), cx));
+    cx.on_action(|_: &SelectAll, cx| to_text(gpui_base::input::SelectAll.boxed_clone(), cx));
+    cx.on_action(|_: &Find, cx| {
+        if !crate::window::find(cx) {
+            cx.propagate();
+        }
+    });
     cx.on_action(|_: &ReloadDashboard, cx| {
         cx.refresh_windows();
+        orbiterm_web::map::reload(cx);
         orbiterm_web::mascot::reload(cx);
     });
     cx.on_action(|_: &ShowViktoria, cx| crate::window::in_main(cx, crate::companion::toggle));
@@ -74,9 +84,35 @@ pub fn init(cx: &mut App) {
         });
     });
     cx.on_action(move |_: &KeyboardShortcuts, cx| on_window(cx, orbiterm_ui_settings::open_cheatsheet));
+    macro_rules! of_tabs {
+        ($($action:ty)*) => { $(cx.on_action(|a: &$action, cx| to_tabs(a.boxed_clone(), cx));)* };
+    }
+    of_tabs!(NewTab NewTabNext ClosePane NextTab PreviousTab MoveTabLeft MoveTabRight SelectTab SplitVertically SplitHorizontally NextPane PreviousPane UndoClose);
+    of_tabs!(PaneAbove PaneBelow PaneLeft PaneRight DividerUp DividerDown DividerLeft DividerRight MaximizePane MoveTabToNewWindow CopyReply SpeedRead);
     let theirs = cx.key_bindings().borrow().bindings().cloned().collect();
     cx.set_global(Theirs(theirs));
     bind(cx);
+}
+
+/// A key or a menu of the tabs, while something beside them has the keyboard (the chats' search): they take it all the same.
+fn to_tabs(action: Box<dyn Action>, cx: &mut App) {
+    cx.defer(move |cx| {
+        let Some(active) = cx.active_window() else { return };
+        let Some(tabs) = desk::Desk::global(cx).read(cx).in_window(active) else { return };
+        let _ = active.update(cx, |_, window, cx| {
+            if !ui::layer::has_sheet(window, cx) && ui::ask::layer(window, cx).is_none() {
+                tabs.focus_handle(cx).dispatch_action(action.as_ref(), window, cx);
+            }
+        });
+    });
+}
+
+fn to_text(action: Box<dyn Action>, cx: &mut App) {
+    cx.defer(move |cx| {
+        if let Some(active) = cx.active_window() {
+            let _ = active.update(cx, |_, window, cx| window.dispatch_action(action, cx));
+        }
+    });
 }
 
 /// The action with this id in the list of shortcuts.
@@ -187,6 +223,7 @@ pub fn bind(cx: &mut App) {
     add("cmd-c", "ctrl-shift-c", Copy.boxed_clone(), terminal);
     add("cmd-v", "ctrl-shift-v", Paste.boxed_clone(), terminal);
     add("cmd-a", "ctrl-shift-a", SelectAll.boxed_clone(), terminal);
+    add("", "ctrl-f", Find.boxed_clone(), Some("!Terminal"));
     add("", "ctrl-tab", NextTab.boxed_clone(), Some("tabs"));
     add("", "ctrl-shift-tab", PreviousTab.boxed_clone(), Some("tabs"));
     for n in 1..=9 {

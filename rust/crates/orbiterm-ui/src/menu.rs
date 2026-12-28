@@ -44,6 +44,8 @@ impl Menu {
     pub fn open(items: Vec<Item>, at: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<Menu> {
         let menu = cx.new(|cx| Menu { items, at, focus: cx.focus_handle(), picked: None });
         window.focus(&menu.read(cx).focus.clone(), cx);
+        // Else the click that opens it gives the keys to the view it lies over.
+        window.prevent_default();
         menu
     }
 

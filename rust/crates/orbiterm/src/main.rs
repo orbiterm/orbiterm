@@ -1,7 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use gpui::*;
-use orbiterm_app::{init, joins, server, window, window::MainWindow, window_options};
+use orbiterm_app::{args, init, joins, server, single, window, window::MainWindow, window_options};
 
 fn main() {
     // Started as the host of the terminals (Windows): they go on in it while the app is closed.
@@ -15,6 +15,10 @@ fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("ORBITERM_LOG").unwrap_or_else(|_| "warn,orbiterm=info".into()))
         .init();
+    if !single::only_one() {
+        args::hand_over();
+        return;
+    }
     #[cfg(windows)]
     {
         orbiterm_term::host::warm_up(&orbiterm_model::session::prefix());
@@ -36,6 +40,7 @@ fn main() {
         match opened {
             Ok(main) => {
                 let _ = main.update(cx, |_, window, cx| joins::online(window, cx));
+                args::init(cx);
             }
             Err(e) => {
                 tracing::error!("cannot open the window: {e:#}");

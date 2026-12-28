@@ -43,11 +43,18 @@ fn none(_: &mut App) -> usize {
     0
 }
 
+/// The files with changes in all the repos.
+fn changed(cx: &mut App) -> usize {
+    let text = orbiterm_ui_git::badge(cx);
+    // "99+".
+    text.parse().unwrap_or(if text.is_empty() { 0 } else { 100 })
+}
+
 pub fn places() -> Vec<Place> {
     let place = |key, icon, tip, open, badge| Place { key, icon, tip, keys: None, open, badge, foot: false };
     vec![
         place(HOME, icons::DASHBOARD, "git.ab.dash", Home::open as fn(&mut Window, &mut App), none as fn(&mut App) -> usize),
-        Place { keys: Some(("⌃⇧G", "Ctrl+Shift+G")), ..place(orbiterm_ui_git::KEY, icons::SOURCE_CONTROL, "git.ab.git", orbiterm_ui_git::open, none) },
+        Place { keys: Some(("⌃⇧G", "Ctrl+Shift+G")), ..place(orbiterm_ui_git::KEY, icons::SOURCE_CONTROL, "git.ab.git", orbiterm_ui_git::open, changed) },
         place("notes", icons::NOTES, "git.ab.notes", orbiterm_ui_notes::open, none),
         place(roadmap::KEY, icons::ROCKET, "git.ab.roadmap", roadmap::open, |cx| roadmap::badge(cx).map_or(0, |(n, _)| n)),
         place("friends", icons::PEOPLE, "git.ab.friends", joins::friends, joins::unread),
@@ -65,7 +72,9 @@ pub struct Activity {
 impl Activity {
     pub fn new(workspace: &Entity<Workspace>, cx: &mut Context<Self>) -> Self {
         let (store, inbox) = (roadmap::store(cx), inbox::Model::global(cx));
+        let git = orbiterm_ui_git::last(cx);
         let mut again = vec![
+            cx.observe(&git, |_, _, cx| cx.notify()),
             cx.observe(workspace, |_, _, cx| cx.notify()),
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe(&inbox, |_, _, _: &inbox::ModelEvent, cx| cx.notify()),

@@ -146,9 +146,14 @@ impl Hub {
             cx.spawn(async move |this: WeakEntity<Hub>, cx| {
                 loop {
                     cx.background_executor().timer(Duration::from_secs(2)).await;
-                    if this.update(cx, |hub, cx| if cx.active_window().is_some() { hub.look_at_shells(cx) }).is_err() {
-                        break;
-                    }
+                    let Ok(plain) = this.update(cx, |hub, cx| cx.active_window().map(|_| hub.plain_shells())) else { break };
+                    let Some(plain) = plain else { continue };
+                    // Windows reads the list of all processes for it, some milliseconds for each terminal.
+                    let rows = cx.background_spawn(async move { rows_of(plain) }).await;
+                    let _ = this.update(cx, |hub, cx| {
+                        let still: HashSet<String> = hub.plain_shells().into_iter().map(|s| s.name).collect();
+                        hub.show_shells(rows.into_iter().filter(|r| still.contains(&r.id)).collect(), cx);
+                    });
                 }
             })
             .detach();
@@ -285,6 +290,7 @@ impl Hub {
             _ => {}
         }
         self.reshow();
+        self.list = self.chats.snapshot();
         cx.emit(HubEvent::State);
         cx.emit(HubEvent::Events);
         cx.emit(HubEvent::Chats);
@@ -410,20 +416,17 @@ impl Hub {
     }
 
     /// The terminals with no AI in them, and what runs in each.
-    fn look_at_shells(&mut self, cx: &mut Context<Self>) {
+    pub fn look_at_shells(&mut self, cx: &mut Context<Self>) {
+        let rows = rows_of(self.plain_shells());
+        self.show_shells(rows, cx);
+    }
+
+    fn plain_shells(&self) -> Vec<Shell> {
         let with_ai: HashSet<&str> = self.chats.briefs.values().filter(|b| b.live).filter_map(|b| b.tab.as_deref()).collect();
-        let rows: Vec<TermRow> = self
-            .shells
-            .iter()
-            .filter(|s| !with_ai.contains(s.name.as_str()))
-            .map(|s| TermRow {
-                id: s.name.clone(),
-                cwd: s.pid.and_then(proc::cwd).map_or_else(|| s.cwd.clone(), |p| p.to_string_lossy().into_owned()),
-                title: String::new(),
-                job: s.pid.and_then(job).unwrap_or_default(),
-                shown: s.shown,
-            })
-            .collect();
+        self.shells.iter().filter(|s| !with_ai.contains(s.name.as_str())).cloned().collect()
+    }
+
+    fn show_shells(&mut self, rows: Vec<TermRow>, cx: &mut Context<Self>) {
         if rows != self.chats.terminals {
             self.chats.terminals = rows;
             self.refresh(cx);
@@ -480,6 +483,17 @@ impl Hub {
     pub fn since(s: &SessionView) -> f64 {
         now_ms() - if s.status_since > 0.0 { s.status_since } else { s.last_ts }
     }
+}
+
+fn rows_of(shells: Vec<Shell>) -> Vec<TermRow> {
+    let row = |s: Shell| TermRow {
+        cwd: s.pid.and_then(proc::cwd).map_or(s.cwd, |p| p.to_string_lossy().into_owned()),
+        title: String::new(),
+        job: s.pid.and_then(job).unwrap_or_default(),
+        shown: s.shown,
+        id: s.name,
+    };
+    shells.into_iter().map(row).collect()
 }
 
 /// The program in front in a shell, if it isn't the shell itself.

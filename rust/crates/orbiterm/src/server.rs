@@ -145,7 +145,8 @@ pub fn init(cx: &mut App) {
                 host.interrupts.store(busy, Ordering::Relaxed);
                 let hub = Hub::global(cx).read(cx);
                 let shells = hub.shell_pids();
-                host.live.store(!shells.is_empty(), Ordering::Relaxed);
+                // Those in the session host outlive the restart.
+                host.live.store(orbiterm_term::session::live().iter().any(|s| !s.in_host()), Ordering::Relaxed);
                 // A Claude at work says nothing new while it thinks; it is work all the same.
                 note_work(hub);
                 shells

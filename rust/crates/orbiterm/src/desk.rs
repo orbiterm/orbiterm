@@ -2,7 +2,7 @@
 
 use crate::look;
 use crate::ui::{self, ask, c, em, mono, one_line};
-use crate::window::window_title_bar;
+use crate::window::{BiggerText, DefaultText, SmallerText, window_title_bar};
 use crate::workspace::{Cargo, Side, Workspace, WorkspaceEvent};
 use crate::window_options;
 use gpui::prelude::*;
@@ -29,7 +29,8 @@ pub struct Desk {
 pub enum DeskEvent {
     /// Terminals came, went or moved, or another one is in front.
     Changed,
-    OpenFile(PathBuf),
+    /// At a line of it.
+    OpenFile(PathBuf, Option<u32>),
 }
 
 impl EventEmitter<DeskEvent> for Desk {}
@@ -63,7 +64,7 @@ impl Desk {
                     cx.defer(move |cx| close(&workspace, cx));
                 }
             }
-            WorkspaceEvent::OpenFile(path) => cx.emit(DeskEvent::OpenFile(path.clone())),
+            WorkspaceEvent::OpenFile(path, line) => cx.emit(DeskEvent::OpenFile(path.clone(), *line)),
         });
         self.places.push(Place { window: window.window_handle(), workspace: workspace.clone(), bounds: window.bounds(), _events: events });
     }
@@ -76,6 +77,11 @@ impl Desk {
     pub fn front(&self, cx: &App) -> Option<Entity<Workspace>> {
         let active = cx.active_window();
         self.places.iter().find(|p| Some(p.window) == active).or(self.places.first()).map(|p| p.workspace.clone())
+    }
+
+    /// The terminals in this window, if it is one of ours.
+    pub fn in_window(&self, window: AnyWindowHandle) -> Option<Entity<Workspace>> {
+        self.places.iter().find(|p| p.window == window).map(|p| p.workspace.clone())
     }
 
     fn look_at_bounds(&mut self, cx: &mut App) {
@@ -188,6 +194,17 @@ pub fn placed(saved: &Value, cx: &App) -> Option<Bounds<Pixels>> {
     (seen && w > 200.0 && h > 150.0).then(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
 }
 
+/// A closed window comes back with the tabs it had.
+pub fn open_all(cargos: Vec<Cargo>, bounds: Bounds<Pixels>, cx: &mut App) {
+    cx.defer(move |cx| {
+        open_with(bounds, cx, move |w, window, cx| {
+            for cargo in cargos {
+                w.load(cargo, Spot::Tab(None), window, cx);
+            }
+        });
+    });
+}
+
 /// A window of the last run, with the terminals that were in it.
 pub fn reopen(restored: Vec<Restored>, layout: Value, cx: &mut App) {
     let bounds = placed(&layout["bounds"], cx).unwrap_or_else(|| Bounds::centered(None, size(px(900.0), px(600.0)), cx));
@@ -212,7 +229,8 @@ fn open_with(bounds: Bounds<Pixels>, cx: &mut App, fill: impl FnOnce(&mut Worksp
         });
         let view = cx.new(|cx| {
             let looked = cx.observe_window_activation(window, |_, _, cx| crate::joins::looked_at(cx));
-            TabsWindow { _again: [cx.observe(&workspace, |_, _, cx| cx.notify()), looked], workspace }
+            let lost = cx.on_focus_lost(window, |this: &mut TabsWindow, window, cx| this.workspace.update(cx, |w, cx| w.catch_focus(window, cx)));
+            TabsWindow { _subs: [cx.observe(&workspace, |_, _, cx| cx.notify()), looked, lost], workspace }
         });
         cx.new(|cx| gpui_base::Root::new(view, window, cx))
     });
@@ -230,10 +248,11 @@ fn close(workspace: &Entity<Workspace>, cx: &mut App) {
         return;
     }
     let place = desk.update(cx, |d, _| d.places.remove(at));
-    let panes = workspace.update(cx, |w, _| w.empty());
+    let bounds = own.update(cx, |_, window, _| window.bounds()).unwrap_or_default();
+    let (shape, panes) = workspace.update(cx, |w, _| (w.shape(bounds), w.empty()));
     let main = desk.read(cx).places.first().map(|p| (p.window, p.workspace.clone()));
     if let Some((window, main)) = main {
-        let _ = window.update(cx, |_, window, cx| main.update(cx, |w, cx| w.keep(panes, window, cx)));
+        let _ = window.update(cx, |_, window, cx| main.update(cx, |w, cx| w.keep(panes, shape, window, cx)));
     }
     let _ = place.window.update(cx, |_, window, _| window.remove_window());
     desk.update(cx, |_, cx| cx.emit(DeskEvent::Changed));
@@ -272,7 +291,7 @@ pub fn merge_all(cx: &mut App) {
 
 struct TabsWindow {
     workspace: Entity<Workspace>,
-    _again: [Subscription; 2],
+    _subs: [Subscription; 3],
 }
 
 impl Render for TabsWindow {
@@ -282,6 +301,9 @@ impl Render for TabsWindow {
         window.set_window_title(&title);
         div()
             .key_context("Tabs")
+            .on_action(|_: &BiggerText, window, cx| look::text_size(Some(1.0), window, cx))
+            .on_action(|_: &SmallerText, window, cx| look::text_size(Some(-1.0), window, cx))
+            .on_action(|_: &DefaultText, window, cx| look::text_size(None, window, cx))
             .relative()
             .size_full()
             .flex()

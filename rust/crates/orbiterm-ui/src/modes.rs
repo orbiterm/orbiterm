@@ -60,6 +60,8 @@ pub(crate) fn changed(cx: &mut App) {
     let (streamer, party) = (names_on(), crate::party::on());
     streamer::set_on(streamer);
     global(cx).update(cx, |_, cx| cx.emit(ModesChanged { streamer, party }));
+    // Whatever shows a name reads it as it draws.
+    cx.refresh_windows();
 }
 
 // ---------- the dashboard's Streamer, over the engine's data ----------
@@ -137,7 +139,8 @@ fn call(p: &Pending) -> Pending {
     Pending { l: label(&p.c, Some(&p.n), &p.l), ..p.clone() }
 }
 
-fn session(s: &SessionView) -> SessionView {
+/// A session as a screen may show it while the names are made up; its ids stay.
+pub fn made_up_session(s: &SessionView) -> SessionView {
     let mut s = s.clone();
     s.name = name(&s.name);
     s.title = fake("title", &s.title);
@@ -166,7 +169,7 @@ fn session(s: &SessionView) -> SessionView {
 /// (rows, collisions, a cleared panel's counts): only what is shown changes.
 pub fn made_up_state(raw: &StateView) -> StateView {
     let mut s = raw.clone();
-    s.sessions = raw.sessions.iter().map(session).collect();
+    s.sessions = raw.sessions.iter().map(made_up_session).collect();
     s.research = raw
         .research
         .iter()

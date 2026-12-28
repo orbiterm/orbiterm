@@ -10,7 +10,6 @@ use orbiterm_notes::attachments;
 use orbiterm_notes::line::{LineEvents, NotesServer, Socket, SocketEvent, Ticket};
 use orbiterm_notes::sync::Sharing;
 use orbiterm_ui_notes as notes;
-use parking_lot::{Condvar, Mutex};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -62,27 +61,18 @@ impl NotesServer for Server {
     }
 }
 
-/// Files of shared notes, to and from the server's storage. Blocking.
-pub struct Files {
-    client: Client,
-    /// Downloads under way: the API streams two at a time to an account.
-    busy: Mutex<u8>,
-    free: Condvar,
-}
+/// Files of shared notes, to and from the server's storage.
+struct Files(Client);
 
-impl Files {
-    pub fn new(client: Client) -> Files {
-        Files { client, busy: Mutex::new(0), free: Condvar::new() }
-    }
-
+impl notes::transfer::Files for Files {
     /// The API checks and signs, the bytes go straight to the storage with the headers it signed, the API looks at what
     /// arrived. The attachment's id, or the API's code.
-    pub fn upload(&self, data: &[u8], sha: &str, note: &str, name: &str, mime: &str) -> Result<String, String> {
+    fn upload(&self, data: &[u8], sha: &str, note: &str, name: &str, mime: &str) -> Result<String, String> {
         if sha256_hex(data) != sha {
             return Err("changed".into());
         }
         let ask = json!({ "name": name, "size": data.len(), "mime": mime, "sha256": sha });
-        let made = self.client.call("POST", &format!("v1/notes/{note}/attachments"), Some(&ask)).map_err(|e| e.code)?;
+        let made = self.0.call("POST", &format!("v1/notes/{note}/attachments"), Some(&ask)).map_err(|e| e.code)?;
         let id = made["id"].as_str().ok_or("bad_answer")?.to_owned();
         // The same file is in this note already: nothing to send.
         if made["done"] == true {
@@ -98,29 +88,16 @@ impl Files {
             Err(ureq::Error::Status(status, _)) => return Err(format!("put_{status}")),
             Err(_) => return Err("offline".into()),
         }
-        self.client.call("POST", &format!("v1/attachments/{id}/done"), Some(&json!({}))).map_err(|e| e.code)?;
+        self.0.call("POST", &format!("v1/attachments/{id}/done"), Some(&json!({}))).map_err(|e| e.code)?;
         Ok(id)
     }
 
     /// The bytes with their SHA-256 and the server's name for the file, checked against what the API says it has.
-    pub fn download(&self, att: &str) -> Result<(Vec<u8>, String, Option<String>), String> {
-        let mut busy = self.busy.lock();
-        while *busy >= 2 {
-            self.free.wait(&mut busy);
-        }
-        *busy += 1;
-        drop(busy);
-        let got = self.fetch(att);
-        *self.busy.lock() -= 1;
-        self.free.notify_one();
-        got
-    }
-
-    fn fetch(&self, att: &str) -> Result<(Vec<u8>, String, Option<String>), String> {
+    fn download(&self, att: &str) -> Result<(Vec<u8>, String, Option<String>), String> {
         let path = format!("v1/attachments/{att}/file");
         let mut tries = 0;
         let (data, headers) = loop {
-            match self.client.file_data(&path, MAX_FILE) {
+            match self.0.file_data(&path, MAX_FILE) {
                 Ok(got) => break got,
                 // Another computer of the account has both places.
                 Err(e) if e.code == "too_many_downloads" && tries < 40 => {
@@ -162,7 +139,8 @@ impl Global for Shared {}
 pub fn init(cx: &mut App) {
     let (Some(library), Some(online)) = (notes::state::library(cx), Online::global(cx)) else { return };
     let client = online.read(cx).cloud.client().clone();
-    let sharing = Sharing::new(library, Arc::new(Server(client)));
+    let sharing = Sharing::new(library, Arc::new(Server(client.clone())));
+    notes::set_files(Arc::new(Files(client)), cx);
     notes::set_sharing(sharing.clone(), cx);
     cx.set_global(Shared(sharing.clone()));
     cx.subscribe(&online, move |online, event: &OnlineEvent, cx| match event {

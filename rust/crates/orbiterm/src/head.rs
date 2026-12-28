@@ -266,7 +266,7 @@ pub fn bar(f: &Facts, starred: bool, rename: Option<AnyElement>, cx: &mut Contex
     let id = f.id;
     let status = f.status();
     let ink = c(if f.focused { "accent-soft" } else { "dim" });
-    let title = if f.brief.is_some() && streamer::on() { streamer::fake("title", &f.title) } else { f.title.clone() };
+    let title = if streamer::on() { streamer::fake(if f.brief.is_some() { "title" } else { "project" }, &f.title) } else { f.title.clone() };
     let small = |name: &'static str, face: Result<&'static str, String>, help: String, color: Hsla| {
         div()
             .id(name)

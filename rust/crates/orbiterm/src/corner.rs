@@ -8,6 +8,7 @@ use crate::window::in_main;
 use crate::{joins, look, ui};
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_base::prefs;
 use orbiterm_ui_community::inbox;
 use orbiterm_ui_community::welcome::update::{NoticeEvent as BuildEvent, Notices, open_update};
 use orbiterm_ui_messages::notice::{NoticeEvent, NoticeStack, WIDTH_EM};
@@ -46,8 +47,37 @@ pub fn is(window: AnyWindowHandle, cx: &App) -> bool {
     cx.try_global::<Open>().is_some_and(|o| o.1 == window)
 }
 
+/// A newer build than the last run's: it came by itself, maybe while the user was away. The card says so once, its notes stay
+/// unread until they are opened.
+pub fn after_update(cx: &mut App) {
+    let build = i64::from(crate::server::build());
+    if build == 0 {
+        return;
+    }
+    let kept = |key: &str| prefs::number(key).unwrap_or(0.0) as i64;
+    let last = kept("lastRunBuild");
+    if last > 0 && build > last {
+        prefs::set(UNREAD, build);
+        updated(crate::server::VERSION, build, cx);
+    }
+    prefs::set("lastRunBuild", build);
+    let inbox = inbox::Model::global(cx);
+    if kept(UNREAD) > 0 {
+        inbox.update(cx, |m, cx| m.set_whats_new_unread(true, cx));
+    }
+    cx.subscribe(&inbox, |_, event: &inbox::ModelEvent, _| {
+        if matches!(event, inbox::ModelEvent::WhatsNewRead) {
+            prefs::remove(UNREAD);
+        }
+    })
+    .detach();
+}
+
+/// The build whose notes weren't opened yet.
+const UNREAD: &str = "whatsNewUnread";
+
 /// A version that came by itself: the card says so.
-pub fn updated(version: &str, build: i64, cx: &mut App) {
+fn updated(version: &str, build: i64, cx: &mut App) {
     if let Some(corner) = cx.try_global::<Open>().and_then(|o| o.0.upgrade()) {
         let builds = corner.read(cx).builds.clone();
         builds.update(cx, |b, cx| b.updated(version, build, cx));
@@ -84,6 +114,7 @@ impl Corner {
                     let friend = friend.clone();
                     in_main(cx, move |window, cx| joins::chat_with(&friend, window, cx));
                 }
+                NoticeEvent::Chat(id) if crate::window::show_outside(id, cx) => {}
                 NoticeEvent::Chat(id) => {
                     let id = id.clone();
                     in_main(cx, move |window, cx| ui::pages::open_chat(&id, window, cx));

@@ -27,6 +27,9 @@ pub struct Board {
     /// Everyone's hours this week and your share of them; with friends, theirs and yours day by day (`circle`).
     pub community: Option<Value>,
     pub circle: Option<Value>,
+    /// Whether a past week is written down; nothing for a running one.
+    #[serde(rename = "final")]
+    pub is_final: Option<bool>,
     /// The week it shows (its Monday), and the first and the current one there is a board for.
     pub week: Option<String>,
     pub weeks: Option<Weeks>,

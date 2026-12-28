@@ -287,6 +287,11 @@ impl Ship {
         self.inner.lock().busy.get(top).cloned()
     }
 
+    /// What one of the worktrees is busy with now ("Merging…").
+    pub fn doing(&self) -> Option<String> {
+        self.inner.lock().busy.values().next().cloned()
+    }
+
     /// Whether a push, merge or delete is under way (a quit waits for them).
     pub fn running(&self) -> bool {
         *self.jobs.lock() > 0

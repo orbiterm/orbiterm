@@ -3,7 +3,7 @@
 use crate::desk::{self, Desk, Spot};
 use crate::head::{self, Facts};
 use crate::hub::Hub;
-use crate::{accounts, pages, worktrees};
+use crate::{accounts, outside, pages, worktrees};
 use crate::reader::{self, Reader};
 use crate::ui::{self, c, ca, em, icon, icons, line, menu, mono, one_line};
 use gpui::prelude::*;
@@ -14,6 +14,7 @@ use orbiterm_engine::view::SessionBrief;
 use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::launch::{self, AccountPick};
 use orbiterm_model::session::{self, Restored};
+use orbiterm_model::shortcuts::Shortcuts;
 use orbiterm_model::streamer;
 use orbiterm_term::session::Launch;
 use orbiterm_term::terminal::{cell_size, grid_size};
@@ -47,6 +48,34 @@ const STARTING: Duration = Duration::from_secs(15);
 /// The key of the first tab, the dashboard: it stays where it is and has no ×.
 pub const HOME: &str = "home";
 
+thread_local! {
+    /// The last Esc that closed a terminal, or came right after one.
+    static ESC_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The last ⌘W that became an Esc.
+    static ESC_ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// That Esc is on its way to the terminal: it isn't one to close it.
+    static ESC_SENT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What ending a copy says while the Claude it was copied from still runs in its iTerm2 tab: that one ends too.
+pub fn copied_text(ids: &[EntityId], cx: &mut App) -> Option<String> {
+    let pid = ids.iter().find_map(|id| outside::original_of(*id, cx))?;
+    let busy = Hub::global(cx).read(cx).chats.briefs.values().any(|b| b.pid == Some(pid) && b.status == "busy");
+    Some(tp("chat.copiedStops", &[("busy", &if busy { t("chat.copiedStops.busy") } else { String::new() })]))
+}
+
+/// A real Esc to the terminal that has the keys. A held ⌘W doesn't go on sending it: twice opens the AI's rewind.
+fn send_esc(window: &mut Window, cx: &mut App) {
+    if ESC_ASKED.replace(Some(Instant::now())).is_some_and(|at| at.elapsed() < Duration::from_millis(120)) {
+        return;
+    }
+    window.defer(cx, |window, cx| {
+        ESC_SENT.set(true);
+        window.dispatch_keystroke(Keystroke { key: "escape".into(), ..Default::default() }, cx);
+        ESC_SENT.set(false);
+    });
+}
+
 pub struct Pane {
     pub view: Entity<TerminalView>,
     /// The AI in it, from the engine's news.
@@ -78,7 +107,8 @@ impl Side {
 }
 
 /// A tab's terminals: one, or a row or a column of nodes with the share each takes.
-enum Node {
+#[derive(Clone)]
+pub enum Node {
     Leaf(EntityId),
     Split { axis: Axis, children: Vec<(Node, f32)> },
 }
@@ -122,6 +152,23 @@ impl Node {
                 Err(new)
             }
         }
+    }
+
+    /// The terminal beside `at` in its own split, and the side of it that `at` is on.
+    fn beside(&self, at: EntityId) -> Option<(EntityId, Side)> {
+        let Node::Split { axis, children } = self else { return None };
+        let Some(i) = children.iter().position(|(n, _)| matches!(n, Node::Leaf(id) if *id == at)) else {
+            return children.iter().find_map(|(n, _)| n.beside(at));
+        };
+        let mut near = Vec::new();
+        children[if i > 0 { i - 1 } else { 1 }].0.leaves(&mut near);
+        let side = match (axis, i > 0) {
+            (Axis::Horizontal, true) => Side::Right,
+            (Axis::Horizontal, false) => Side::Left,
+            (Axis::Vertical, true) => Side::Down,
+            (Axis::Vertical, false) => Side::Up,
+        };
+        Some((*near.first()?, side))
     }
 
     /// Takes a terminal out; its room goes to the ones beside it. True when nothing is left.
@@ -198,12 +245,20 @@ impl Tab {
     }
 }
 
+/// What ⇧⌘T brings back, with the place it had.
+pub enum Shut {
+    /// A terminal: its tab's tree and the tab's number.
+    Pane { id: EntityId, root: Node, tab: usize },
+    /// A window: its tabs, each with the terminal that was in front.
+    Window { tabs: Vec<(Node, EntityId)>, bounds: Bounds<Pixels> },
+}
+
 pub enum WorkspaceEvent {
     /// Terminals came, went or moved.
     Changed,
     /// Another terminal is in front.
     Front,
-    OpenFile(PathBuf),
+    OpenFile(PathBuf, Option<u32>),
 }
 
 pub struct Workspace {
@@ -212,6 +267,8 @@ pub struct Workspace {
     pub active: usize,
     /// Closed with ⌘W and still running, the latest last.
     pub parked: Vec<Pane>,
+    /// Where they and the closed windows were, the latest last.
+    shut: Vec<Shut>,
     focus: FocusHandle,
     menu: Option<(Entity<menu::Menu>, Subscription)>,
     /// Where each terminal was drawn last: the way to the one above, below or beside.
@@ -299,6 +356,7 @@ impl Workspace {
             tabs: Vec::new(),
             active: 0,
             parked: Vec::new(),
+            shut: Vec::new(),
             focus: cx.focus_handle(),
             menu: None,
             drawn: Vec::new(),
@@ -366,12 +424,18 @@ impl Workspace {
         let id = view.entity_id();
         match event {
             TerminalEvent::TitleChanged => cx.notify(),
+            // Env edits over it that aren't saved keep its place until the user is done with them.
+            TerminalEvent::Ended if self.env_dirty(id, cx) => {}
             // `exit` or Ctrl-D: the terminal goes, as in every terminal app.
-            TerminalEvent::Ended => self.close(id, window, cx),
+            TerminalEvent::Ended => {
+                outside::copy_gone(id, false, cx);
+                self.close(id, window, cx);
+            }
             TerminalEvent::ContextMenu(at) => self.terminal_menu(view.clone(), *at, window, cx),
-            TerminalEvent::OpenFile(path) => cx.emit(WorkspaceEvent::OpenFile(path.clone())),
+            TerminalEvent::OpenFile { path, line, .. } => cx.emit(WorkspaceEvent::OpenFile(path.clone(), *line)),
+            TerminalEvent::OpenLink(target) => crate::openlink::open(target, window, cx),
             TerminalEvent::SelectionChanged => self.show_selection(id, view.read(cx).selected_text(), cx),
-            TerminalEvent::Bell | TerminalEvent::Typed => {}
+            TerminalEvent::Bell | TerminalEvent::Typed | TerminalEvent::Copied(_) => {}
         }
     }
 
@@ -414,21 +478,114 @@ impl Workspace {
             }
             None => self.take_off(id, window, cx),
         };
+        outside::copy_gone(id, true, cx);
         if let Some(pane) = pane {
             pane.view.read(cx).session().end();
         }
     }
 
-    pub fn close_at(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        self.close(id, window, cx);
+    /// The same from the chats list or the clean up. False: unsaved env edits over it are asked about first.
+    pub fn close_at(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let go = !self.env_holds(&[id], window, cx);
+        if go {
+            self.close(id, window, cx);
+        }
+        go
     }
 
     /// ⌘W: a terminal goes off the screen and what runs in it goes on, until it is opened again or ended.
     pub fn park(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.tabs.iter().position(|t| t.panes().contains(&id)).map(|tab| Shut::Pane { id, root: self.tabs[tab].root.clone(), tab });
         if let Some(pane) = self.take_off(id, window, cx) {
+            self.remember(place);
             pane.view.clone().update(cx, |v, _| v.blur());
             self.parked.push(pane);
         }
+    }
+
+    fn remember(&mut self, shut: Option<Shut>) {
+        self.shut.extend(shut);
+        if self.shut.len() > 30 {
+            self.shut.remove(0);
+        }
+    }
+
+    /// ⇧⌘T: what was closed last comes back where it was. False: nothing is left to bring back.
+    pub fn undo_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        while let Some(last) = self.shut.pop() {
+            match last {
+                Shut::Pane { id, root, tab } if self.parked.iter().any(|p| p.view.entity_id() == id) => {
+                    self.unpark_at(id, root, tab, window, cx);
+                    return true;
+                }
+                Shut::Window { tabs, bounds } if tabs.iter().any(|t| self.has_parked(&t.0)) => {
+                    let cargos = tabs.into_iter().filter_map(|(root, active)| self.cargo_of(root, active)).collect();
+                    desk::open_all(cargos, bounds, cx);
+                    cx.emit(WorkspaceEvent::Changed);
+                    return true;
+                }
+                // Ended or opened again meanwhile.
+                _ => {}
+            }
+        }
+        // One of the last run's, whose place nobody knows.
+        let last = self.parked.last().map(|p| p.view.entity_id());
+        if let Some(id) = last {
+            self.unpark(id, window, cx);
+        }
+        last.is_some()
+    }
+
+    fn has_parked(&self, root: &Node) -> bool {
+        let mut ids = Vec::new();
+        root.leaves(&mut ids);
+        self.parked.iter().any(|p| ids.contains(&p.view.entity_id()))
+    }
+
+    /// The closed terminals of a tab, with its tree as far as they still wait here.
+    fn cargo_of(&mut self, mut root: Node, active: EntityId) -> Option<Cargo> {
+        let mut ids = Vec::new();
+        root.leaves(&mut ids);
+        let (panes, stay): (Vec<Pane>, Vec<Pane>) = std::mem::take(&mut self.parked).into_iter().partition(|p| ids.contains(&p.view.entity_id()));
+        self.parked = stay;
+        let here: Vec<EntityId> = panes.iter().map(|p| p.view.entity_id()).collect();
+        for gone in ids.iter().filter(|id| !here.contains(id)) {
+            root.remove(*gone);
+        }
+        let active = if here.contains(&active) { active } else { *here.first()? };
+        Some(Cargo { root, active, panes })
+    }
+
+    /// Back into its split when the rest of it is as it was left, else beside its old neighbour, else as the tab it was.
+    fn unpark_at(&mut self, id: EntityId, root: Node, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.parked.iter().position(|p| p.view.entity_id() == id) else { return };
+        let pane = self.parked.remove(at);
+        self.panes.push(pane);
+        let mut rest = Vec::new();
+        root.leaves(&mut rest);
+        rest.retain(|other| *other != id);
+        let near = root.beside(id);
+        let same = |t: &Tab| {
+            let now = t.panes();
+            !rest.is_empty() && now.len() == rest.len() && rest.iter().all(|r| now.contains(r))
+        };
+        let back = if let Some(t) = self.tabs.iter_mut().find(|t| same(t)) {
+            (t.root, t.maximized) = (root, false);
+            true
+        } else if let Some((near, side)) = near
+            && let Some(t) = self.tabs.iter_mut().find(|t| t.panes().contains(&near))
+        {
+            t.maximized = false;
+            t.root.join(near, side, Node::Leaf(id)).is_ok()
+        } else {
+            false
+        };
+        if !back {
+            let first = usize::from(self.tabs.first().is_some_and(|t| t.page.as_ref().is_some_and(|p| p.key == HOME)));
+            self.tabs.insert(tab.clamp(first, self.tabs.len()), Tab::terminal(id));
+        }
+        self.focus_pane(id, window, cx);
+        cx.emit(WorkspaceEvent::Changed);
     }
 
     /// A terminal closed with ⌘W comes back, in a tab of its own.
@@ -444,6 +601,8 @@ impl Workspace {
     fn take_off(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> Option<Pane> {
         let at = self.panes.iter().position(|p| p.view.entity_id() == id)?;
         let pane = self.panes.remove(at);
+        self.drop_reader(|over| over == id, cx);
+        self.rename = self.rename.take().filter(|r| r.0 != id);
         if let Some(i) = self.tabs.iter().position(|t| t.panes().contains(&id)) {
             let tab = &mut self.tabs[i];
             if tab.root.remove(id) {
@@ -470,6 +629,10 @@ impl Workspace {
     /// The key of the page in front, if a page is.
     pub fn front_page(&self) -> Option<SharedString> {
         self.tabs.get(self.active)?.page.as_ref().map(|p| p.key.clone())
+    }
+
+    pub fn page(&self, key: &str) -> Option<crate::pages::Handle> {
+        self.tabs.iter().filter_map(|t| t.page.as_ref()).find(|p| p.key == key).cloned()
     }
 
     /// Brings an open page's tab to the front. False: there is none with this key.
@@ -523,11 +686,12 @@ impl Workspace {
                 }
             }
         };
-        if !self.runs(&tabs, cx) {
+        let copied = copied_text(&ids, cx);
+        if copied.is_none() && !self.runs(&tabs, cx) {
             return close(self, window, cx);
         }
         let this = cx.weak_entity();
-        ui::ask::confirm(t(title), t(text), t(yes), window, cx, move |window, cx| {
+        ui::ask::confirm(t(title), copied.unwrap_or_else(|| t(text)), t(yes), window, cx, move |window, cx| {
             let _ = this.update(cx, |w, cx| close(w, window, cx));
         });
     }
@@ -544,7 +708,11 @@ impl Workspace {
                 }
             });
         }
-        for id in self.tabs.get(i).map(Tab::panes).unwrap_or_default() {
+        let ids = self.tabs.get(i).map(Tab::panes).unwrap_or_default();
+        if self.env_holds(&ids, window, cx) {
+            return;
+        }
+        for id in ids {
             self.close(id, window, cx);
         }
     }
@@ -561,6 +729,9 @@ impl Workspace {
             }
         }
         self.active = i;
+        // It reads only where it is seen.
+        let shown = self.tabs[i].panes();
+        self.drop_reader(|over| !shown.contains(&over), cx);
         self.strip.scroll_to_item(i);
         self.focus_front(window, cx);
         cx.emit(WorkspaceEvent::Front);
@@ -569,9 +740,54 @@ impl Workspace {
 
     fn focus_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.tabs.get(self.active).and_then(|t| t.page.as_ref()).map(|p| p.focus(cx));
-        match page.or_else(|| self.front().map(|p| p.view.focus_handle(cx))) {
-            Some(handle) => window.focus(&handle, cx),
-            None => window.focus(&self.focus.clone(), cx),
+        let front = self.front().map(|p| {
+            // What lies over a terminal has the keys: else they would go to the program under it.
+            let reader = self.reader.as_ref().filter(|r| r.0 == p.view.entity_id()).map(|r| r.1.focus_handle(cx));
+            reader.or_else(|| Some(p.env.as_ref()?.0.focus_handle(cx))).unwrap_or_else(|| p.view.focus_handle(cx))
+        });
+        window.focus(&page.or(front).unwrap_or_else(|| self.focus.clone()), cx);
+    }
+
+    /// The keys go from something that closes back to the front, unless a click took them elsewhere meanwhile.
+    fn focus_back(&mut self, from: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        if window.focused(cx).is_none_or(|f| f == *from) {
+            self.focus_front(window, cx);
+        }
+    }
+
+    /// What had the keys is gone from the window (a menu, a field): they go to the front, or no shortcut works until a click.
+    pub fn catch_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Nothing has them on purpose after `window.blur`. Under a sheet or a question they would reach the AI behind it.
+        if window.focused(cx).is_some() && !ui::layer::has_sheet(window, cx) && ui::ask::layer(window, cx).is_none() {
+            self.focus_front(window, cx);
+        }
+    }
+
+    /// The terminal that has the keys itself, not its find bar or what lies over it.
+    fn typing(&self, window: &Window, cx: &App) -> Option<EntityId> {
+        self.front().filter(|p| p.view.focus_handle(cx).is_focused(window)).map(|p| p.view.entity_id())
+    }
+
+    /// Settings > Shortcuts > Swap Esc and Close: Esc does in a terminal what ⌘W does, and ⌘W sends it an Esc.
+    fn esc_closes(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ESC_SENT.get() || ev.keystroke.key != "escape" || ev.keystroke.modifiers.modified() || !Shortcuts::esc_closes() {
+            return;
+        }
+        let Some(id) = self.typing(window, cx) else { return };
+        cx.stop_propagation();
+        // Held, or pressed again right after, it would stop the AI that comes in front next.
+        let soon = ESC_AT.replace(Some(Instant::now())).is_some_and(|at| at.elapsed() < Duration::from_millis(500));
+        if !ev.is_held && !soon {
+            self.park(id, window, cx);
+        }
+    }
+
+    /// A click into a terminal of a split: it is the one in front now.
+    fn clicked(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(self.active).filter(|t| t.page.is_none() && t.active != id) {
+            tab.active = id;
+            cx.emit(WorkspaceEvent::Front);
+            cx.notify();
         }
     }
 
@@ -647,20 +863,29 @@ impl Workspace {
 
     /// Opens the speed reader over a terminal, or closes it.
     pub fn speed_read(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reader.take().is_some_and(|r| r.0 == id) {
-            self.focus_front(window, cx);
-            return cx.notify();
+        let same = self.reader.as_ref().is_some_and(|r| r.0 == id);
+        self.drop_reader(|_| true, cx);
+        if same {
+            return self.focus_front(window, cx);
         }
         let Some(session) = self.brief(id).map(|b| b.id.clone()) else { return };
         let reader = cx.new(|cx| Reader::new(session, cx));
         reader.focus_handle(cx).focus(window, cx);
-        let closed = cx.subscribe_in(&reader, window, |this, _, _: &reader::Closed, window, cx| {
+        let closed = cx.subscribe_in(&reader, window, |this, reader, _: &reader::Closed, window, cx| {
             this.reader = None;
-            this.focus_front(window, cx);
+            this.focus_back(&reader.focus_handle(cx), window, cx);
             cx.notify();
         });
         self.reader = Some((id, reader, closed));
         cx.notify();
+    }
+
+    /// Closes the speed reader when it is over one of these terminals.
+    fn drop_reader(&mut self, over: impl FnOnce(EntityId) -> bool, cx: &mut Context<Self>) {
+        if let Some((_, reader, _)) = self.reader.take_if(|r| over(r.0)) {
+            reader.update(cx, |r, cx| r.close(cx));
+            cx.notify();
+        }
     }
 
     /// Shows the env files of a terminal's folder over it, or goes back to the terminal (asking about edits not saved).
@@ -672,8 +897,11 @@ impl Workspace {
         let editor = env::editor(&session.current_dir().to_string_lossy(), &session.name(), window, cx);
         editor.focus_handle(cx).focus(window, cx);
         let closed = cx.subscribe_in(&editor, window, move |this, _, _: &env::Closed, window, cx| {
-            if let Some(p) = this.pane_mut(id) {
-                p.env = None;
+            let Some(p) = this.pane_mut(id) else { return };
+            p.env = None;
+            // Its shell ended meanwhile.
+            if p.view.read(cx).session().finished() {
+                return this.close(id, window, cx);
             }
             this.focus_front(window, cx);
             cx.notify();
@@ -698,9 +926,13 @@ impl Workspace {
         true
     }
 
+    fn env_dirty(&self, id: EntityId, cx: &App) -> bool {
+        self.pane(id).and_then(|p| p.env.as_ref()).is_some_and(|e| e.0.read(cx).dirty())
+    }
+
     /// Env edits over one of these terminals that aren't saved: they are asked about, and what would close them doesn't go on.
     fn env_holds(&mut self, ids: &[EntityId], window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let held = ids.iter().copied().find(|id| self.pane(*id).and_then(|p| p.env.as_ref()).is_some_and(|e| e.0.read(cx).dirty()));
+        let held = ids.iter().copied().find(|id| self.env_dirty(*id, cx));
         held.is_some_and(|id| {
             self.focus_pane(id, window, cx);
             self.leave_env(id, window, cx)
@@ -750,11 +982,12 @@ impl Workspace {
         if self.env_holds(&[id], window, cx) {
             return;
         }
-        if !self.pane_runs(id, cx) {
+        let copied = copied_text(&[id], cx);
+        if copied.is_none() && !self.pane_runs(id, cx) {
             return self.close(id, window, cx);
         }
         let this = cx.weak_entity();
-        ui::ask::confirm(t("chat.closePane.title"), t("chat.runsStops"), t("chat.pane.close"), window, cx, move |window, cx| {
+        ui::ask::confirm(t("chat.closePane.title"), copied.unwrap_or_else(|| t("chat.runsStops")), t("chat.pane.close"), window, cx, move |window, cx| {
             let _ = this.update(cx, |w, cx| w.close(id, window, cx));
         });
     }
@@ -777,7 +1010,7 @@ impl Workspace {
                     p.named = (!typed.is_empty()).then_some(typed);
                     cx.emit(WorkspaceEvent::Changed);
                 }
-                this.focus_front(window, cx);
+                this.focus_back(&field.focus_handle(cx), window, cx);
                 cx.notify();
             }
         });
@@ -918,13 +1151,13 @@ impl Workspace {
     /// A tab can go to another window: a terminal's, when something else stays here.
     /// Another tab stays here, and no env edits that aren't saved are in it: they belong to this window.
     fn can_leave(&self, i: usize, cx: &App) -> bool {
-        let dirty = |id: EntityId| self.pane(id).and_then(|p| p.env.as_ref()).is_some_and(|e| e.0.read(cx).dirty());
-        !self.tabs.get(i).is_some_and(|t| t.panes().into_iter().any(dirty)) && self.tabs.len() > 1 && self.tabs.get(i).is_some_and(|t| t.page.is_none())
+        !self.tabs.get(i).is_some_and(|t| t.panes().into_iter().any(|id| self.env_dirty(id, cx))) && self.tabs.len() > 1 && self.tabs.get(i).is_some_and(|t| t.page.is_none())
     }
 
-    /// Takes a tab with its terminals out of this window. None: a page's, or there is no such tab.
+    /// Takes a tab with its terminals out of this window. None: a page's, there is no such tab, or env edits hold it.
     pub fn unload_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<Cargo> {
-        if self.tabs.get(i)?.page.is_some() {
+        let tab = self.tabs.get(i)?;
+        if tab.page.is_some() || self.env_holds(&tab.panes(), window, cx) {
             return None;
         }
         let tab = self.tabs.remove(i);
@@ -934,9 +1167,12 @@ impl Workspace {
         Some(self.unload(tab.root, tab.active, window, cx))
     }
 
-    /// Takes one terminal out of its split.
+    /// Takes one terminal out of its split, unless env edits hold it.
     pub fn unload_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> Option<Cargo> {
         self.pane(id)?;
+        if self.env_holds(&[id], window, cx) {
+            return None;
+        }
         self.lift(id);
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         Some(self.unload(Node::Leaf(id), id, window, cx))
@@ -945,7 +1181,7 @@ impl Workspace {
     fn unload(&mut self, root: Node, active: EntityId, window: &mut Window, cx: &mut Context<Self>) -> Cargo {
         let mut ids = Vec::new();
         root.leaves(&mut ids);
-        self.reader = self.reader.take().filter(|r| !ids.contains(&r.0));
+        self.drop_reader(|over| ids.contains(&over), cx);
         self.rename = self.rename.take().filter(|r| !ids.contains(&r.0));
         let (gone, stay) = std::mem::take(&mut self.panes).into_iter().partition(|p| ids.contains(&p.view.entity_id()));
         self.panes = stay;
@@ -982,6 +1218,11 @@ impl Workspace {
         cx.emit(WorkspaceEvent::Changed);
     }
 
+    /// The tabs of a window that closes, to bring it back with.
+    pub fn shape(&self, bounds: Bounds<Pixels>) -> Shut {
+        Shut::Window { tabs: self.tabs.iter().filter(|t| t.page.is_none()).map(|t| (t.root.clone(), t.active)).collect(), bounds }
+    }
+
     /// Every terminal of a window that closes.
     pub fn empty(&mut self) -> Vec<Pane> {
         (self.reader, self.rename) = (None, None);
@@ -990,7 +1231,8 @@ impl Workspace {
     }
 
     /// The terminals of a closed window wait here, running, as those closed with ⌘W do.
-    pub fn keep(&mut self, panes: Vec<Pane>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn keep(&mut self, panes: Vec<Pane>, shape: Shut, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember(Some(shape));
         for mut p in panes {
             p._events = cx.subscribe_in(&p.view, window, Self::on_terminal);
             p.view.clone().update(cx, |v, _| v.blur());
@@ -1144,9 +1386,9 @@ impl Workspace {
 
     pub fn show_menu(&mut self, items: Vec<menu::Item>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let menu = menu::Menu::open(items, at, window, cx);
-        let gone = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
+        let gone = cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
             this.menu = None;
-            this.focus_front(window, cx);
+            this.focus_back(&menu.focus_handle(cx), window, cx);
             cx.notify();
         });
         self.menu = Some((menu, gone));
@@ -1191,10 +1433,16 @@ impl Workspace {
 
     fn tab_menu(&mut self, i: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
+        // Tabs may come and go while the menu is open: this one is known by a terminal in it.
+        let Some(inside) = self.tabs.get(i).map(|t| t.active) else { return };
         let with = |key: &str, act: fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)| {
             let this = this.clone();
             menu::Item::new(t(key), move |window, cx| {
-                let _ = this.update(cx, |w, cx| act(w, i, window, cx));
+                let _ = this.update(cx, |w, cx| {
+                    if let Some(i) = w.tabs.iter().position(|t| t.panes().contains(&inside)) {
+                        act(w, i, window, cx);
+                    }
+                });
             })
         };
         let mut items = Vec::new();
@@ -1218,6 +1466,8 @@ impl Workspace {
         }));
         if self.tabs.len() > 1 {
             items.push(with("chat.tab.closeOthers", |w, i, window, cx| {
+                // The tab that stays is the one shown afterwards.
+                w.select(i, window, cx);
                 let others = (0..w.tabs.len()).filter(|o| *o != i && w.tabs[*o].page.as_ref().is_none_or(|p| p.key != HOME)).collect();
                 w.ask_close_tabs(others, "chat.closeOthers.title", "chat.runsStopsMany", "chat.closeTabs.ok", window, cx);
             }));
@@ -1478,6 +1728,7 @@ impl Workspace {
                     .min_h_0()
                     .relative()
                     .overflow_hidden()
+                    .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.clicked(id, cx)))
                     .child(view)
                     .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
                         if let Some((at, side)) = this.zone {
@@ -1513,6 +1764,8 @@ impl Workspace {
                         .absolute()
                         .size_full(),
                     )
+                    // What a terminal shows can't be swapped for made-up text: it goes on under this.
+                    .when(streamer::on(), |d| d.child(div().absolute().inset_0().bg(c("surface"))))
                     .children(env)
                     .children(reader)
                     .when_some(badge, |d, b| {
@@ -1690,7 +1943,13 @@ impl Render for Workspace {
             .flex_col()
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(false, window, cx)))
             .on_action(cx.listener(|this, _: &NewTabNext, window, cx| this.new_tab(true, window, cx)))
+            // A click on a bar or a button leaves the keys with the terminal.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .capture_key_down(cx.listener(Self::esc_closes))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
+                if Shortcuts::esc_closes() && this.typing(window, cx).is_some() {
+                    return send_esc(window, cx);
+                }
                 match this.front().map(|p| p.view.entity_id()) {
                     Some(id) if this.leave_env(id, window, cx) => {}
                     Some(id) => this.park(id, window, cx),
@@ -1698,8 +1957,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &UndoClose, window, cx| {
-                if let Some(id) = this.parked.last().map(|p| p.view.entity_id()) {
-                    this.unpark(id, window, cx);
+                if !this.undo_close(window, cx) {
+                    // The windows that were closed wait in the main one.
+                    cx.defer(crate::window::undo_close);
                 }
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(1, window, cx)))

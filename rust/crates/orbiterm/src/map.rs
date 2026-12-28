@@ -11,10 +11,16 @@ use orbiterm_engine::support::tildify;
 use orbiterm_ui::online::{Online, OnlineEvent};
 use orbiterm_web::map;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+thread_local! {
+    /// Only one feeds: the map closed and opened again within two seconds would keep the one before.
+    static FEED: RefCell<Option<Task<()>>> = const { RefCell::new(None) };
+}
 
 struct ForMap;
 
@@ -63,7 +69,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
 /// Every two seconds while the map is open: the terminals without an AI (one with an AI is a session on the orbit) and how long
 /// nobody has touched the computer.
 fn feed(cx: &mut App) {
-    cx.spawn(async move |cx| {
+    FEED.set(Some(cx.spawn(async move |cx| {
         let (mut before, mut told) = (Use::new(), String::new());
         while cx.update(|cx| map::is_open(cx)) {
             let (shells, left) = cx.update(|cx| (plain_shells(cx), cleanup::found(cx).1));
@@ -78,8 +84,7 @@ fn feed(cx: &mut App) {
             told = json;
             cx.background_executor().timer(Duration::from_secs(2)).await;
         }
-    })
-    .detach();
+    })));
 }
 
 /// The names and shells of the terminals no AI runs in, the closed ones that go on too.

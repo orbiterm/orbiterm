@@ -160,6 +160,11 @@ pub fn panel(tag: impl Into<SharedString>, meta: impl Into<SharedString>) -> Div
 
 /// The same for a theme that numbers its tracks ("01 TAG"): `n` is this panel's number, ignored by the other themes.
 pub fn panel_numbered(tag: impl Into<SharedString>, meta: impl Into<SharedString>, n: Option<usize>) -> Div {
+    panel_with(tag, meta, n, Vec::new())
+}
+
+/// The same with buttons at the right of its header (`header_button`).
+pub fn panel_with(tag: impl Into<SharedString>, meta: impl Into<SharedString>, n: Option<usize>, buttons: Vec<AnyElement>) -> Div {
     let meta_color = shape::meta_color().unwrap_or_else(|| c("dim"));
     div()
         .relative()
@@ -182,9 +187,15 @@ pub fn panel_numbered(tag: impl Into<SharedString>, meta: impl Into<SharedString
                 .children(shape::header_ground())
                 .child(shape::tag(tag, n))
                 .child(div().flex_1())
-                .child(one_line(meta).px(px(7.0)).text_color(meta_color).text_size(em(0.9))),
+                .child(one_line(meta).px(px(7.0)).text_color(meta_color).text_size(em(0.9)))
+                .children(buttons),
         )
         .children(shape::corner_marks())
+}
+
+/// A button in a panel's header, as high as it.
+pub fn header_button(id: impl Into<ElementId>, svg_text: &'static str, label: String) -> Stateful<Div> {
+    icon_button(id, svg_text, label).h_full().rounded_none()
 }
 
 /// A text field's frame.

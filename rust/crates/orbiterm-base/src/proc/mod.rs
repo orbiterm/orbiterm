@@ -107,6 +107,11 @@ impl Seen {
     }
 }
 
+/// A process as it is now, to be known again later.
+pub fn seen(pid: Pid) -> Option<Seen> {
+    info(pid).map(|i| Seen { pid, started: i.started })
+}
+
 /// A process and everything under it that is this user's, deepest first.
 pub fn tree(root: Pid) -> Vec<Seen> {
     fn walk(pid: Pid, depth: usize, out: &mut Vec<Seen>) {

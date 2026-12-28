@@ -3,6 +3,7 @@
   "card.sub_one": "{count} card · {min} min",
   "card.sub_other": "{count} cards · {min} min",
   "card.watch": "Watch",
+  "coach": "<b>Your Orbited</b> is here now. Watch it again any time.",
   "icon.title": "Orbited {season} · watch your season again",
   "icon.label": "Orbited {season}: watch your season again",
   "slide.intro.head": "Your first season.",

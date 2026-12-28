@@ -153,7 +153,8 @@ pub fn read(cx: &mut App, done: impl FnOnce(Vec<Restored>, Option<Value>, &mut A
     let snapshot = SessionSnapshot::read();
     let looping = session::begin_restore(snapshot.is_some());
     if snapshot.is_none() && !cfg!(windows) {
-        return done(Vec::new(), None, cx);
+        // Once the window that asks isn't being updated any more.
+        return cx.defer(move |cx| done(Vec::new(), None, cx));
     }
     cx.spawn(async move |cx| {
         let (back, layout) = cx

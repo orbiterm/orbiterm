@@ -117,8 +117,11 @@ pub fn day_year(d: NaiveDate) -> String {
     format!("{}{} {}", day(d), if i18n::lang() == "tr" { "" } else { "," }, d.year())
 }
 
-/// "Nov 9 – 15", "9 – 15 Kas"; both months when they differ.
+/// "Nov 9 – 15", "9 – 15 Kas"; both months when they differ, and both years.
 pub fn range(a: NaiveDate, b: NaiveDate) -> String {
+    if a.year() != b.year() {
+        return format!("{} – {}", day_year(a), day_year(b));
+    }
     match (a.month() == b.month(), i18n::lang() == "tr") {
         (true, true) => format!("{} – {}", a.day(), day(b)),
         (true, false) => format!("{} – {}", day(a), b.day()),

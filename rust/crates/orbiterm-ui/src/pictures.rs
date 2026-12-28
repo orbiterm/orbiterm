@@ -4,24 +4,26 @@
 use gpui::*;
 use image::{Frame, imageops::FilterType};
 use orbiterm_base::paths;
+use orbiterm_cloud::client::is_picture;
 use sha2::{Digest, Sha256};
 use smallvec::SmallVec;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Bytes one picture may have.
 const BIGGEST: u64 = 8 * 1024 * 1024;
 /// Pictures kept in memory; the ones not drawn for the longest go first.
 const KEPT: usize = 160;
+const AGAIN: Duration = Duration::from_secs(300);
 
 enum Picture {
     Coming,
     Here(Arc<RenderImage>),
-    /// It can't be read: not asked again until the app starts the next time.
-    Gone,
+    /// It couldn't be read then: asked again after `AGAIN`, the network may be back.
+    Gone(Instant),
 }
 
 #[derive(Default)]
@@ -33,19 +35,23 @@ impl Global for Pictures {}
 
 /// The picture at `url`, at most `side` pixels on its longer side. None until it is there; the windows are drawn again then.
 pub fn picture(url: &str, side: u32, cx: &mut App) -> Option<Arc<RenderImage>> {
-    if !url.starts_with("https://") {
+    if !url.starts_with("http") {
         return None;
     }
     let pictures = cx.default_global::<Pictures>();
     pictures.clock += 1;
     let now = pictures.clock;
     let key = (url.to_owned(), side);
-    if let Some((picture, used)) = pictures.all.get_mut(&key) {
-        *used = now;
-        return match picture {
-            Picture::Here(image) => Some(image.clone()),
-            _ => None,
-        };
+    match pictures.all.get_mut(&key) {
+        Some((Picture::Gone(at), _)) if at.elapsed() > AGAIN => {}
+        Some((picture, used)) => {
+            *used = now;
+            return match picture {
+                Picture::Here(image) => Some(image.clone()),
+                _ => None,
+            };
+        }
+        None => {}
     }
     pictures.all.insert(key.clone(), (Picture::Coming, now));
     let old: Vec<Arc<RenderImage>> = if pictures.all.len() > KEPT {
@@ -67,7 +73,7 @@ pub fn picture(url: &str, side: u32, cx: &mut App) -> Option<Arc<RenderImage>> {
                 Ok(image) => Picture::Here(Arc::new(image)),
                 Err(e) => {
                     tracing::debug!("a picture could not be read: {e}");
-                    Picture::Gone
+                    Picture::Gone(Instant::now())
                 }
             };
             let pictures = cx.default_global::<Pictures>();
@@ -87,13 +93,27 @@ fn file_of(url: &str) -> PathBuf {
 }
 
 fn load(url: &str, side: u32) -> Result<RenderImage, Box<dyn std::error::Error + Send + Sync>> {
-    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).redirects(3).https_only(true).build());
+    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).redirects(0).build());
     let file = file_of(url);
     let bytes = match std::fs::read(&file) {
         Ok(bytes) => bytes,
         Err(_) => {
+            let mut at = url::Url::parse(url)?;
+            let mut tries = 0;
+            // Every address on the way is checked, not only the first.
+            let answer = loop {
+                if tries > 3 || !is_picture(&at) {
+                    return Err("not an address for pictures".into());
+                }
+                let answer = AGENT.request_url("GET", &at).call()?;
+                match answer.header("location").filter(|_| (300..400).contains(&answer.status())) {
+                    Some(next) => at = at.join(next)?,
+                    None => break answer,
+                }
+                tries += 1;
+            };
             let mut bytes = Vec::new();
-            AGENT.get(url).call()?.into_reader().take(BIGGEST + 1).read_to_end(&mut bytes)?;
+            answer.into_reader().take(BIGGEST + 1).read_to_end(&mut bytes)?;
             if bytes.len() as u64 > BIGGEST {
                 return Err("too big".into());
             }

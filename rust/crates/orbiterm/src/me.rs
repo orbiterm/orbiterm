@@ -132,7 +132,8 @@ pub fn chosen(event: &MenuEvent, window: &mut Window, cx: &mut App) {
                 let got = ask.await;
                 cx.update(|cx| match got {
                     // The browser does the rest; the line tells when it is done.
-                    Ok(url) => cx.open_url(&url),
+                    Ok(url) if url.starts_with("https://github.com/login/oauth/authorize?") => cx.open_url(&url),
+                    Ok(_) => {}
                     Err(e) => layer::toast_error(err_text(&e.code), cx),
                 });
             })

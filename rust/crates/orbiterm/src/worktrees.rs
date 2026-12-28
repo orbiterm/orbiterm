@@ -304,7 +304,7 @@ pub fn button(f: &Facts, _: &mut App) -> Option<AnyElement> {
     let face = ship.face(&tree.top, streamer::on(), create_keys())?;
     let busy = ship.busy(&tree.top);
     let (can, soft) = (busy.is_none() && face.enabled, c("accent-soft"));
-    let (top, session) = (tree.top.clone(), f.session.clone());
+    let (top, session, asks) = (tree.top.clone(), f.session.clone(), f.session.clone());
     let main = div()
         .id("ship")
         .flex()
@@ -319,7 +319,7 @@ pub fn button(f: &Facts, _: &mut App) -> Option<AnyElement> {
             let top = tree.top.clone();
             d.cursor_pointer().hover(|s| s.bg(ca("accent", 0.14)).text_color(c("hi"))).on_click(move |_, window, cx| {
                 cx.stop_propagation();
-                git::ship_action(face.kind, &top, window, cx);
+                step(face.kind, &top, &asks, window, cx);
             })
         })
         .child(busy.unwrap_or(face.label));
@@ -359,14 +359,20 @@ pub fn button(f: &Facts, _: &mut App) -> Option<AnyElement> {
     )
 }
 
+/// A step of a worktree from the head of one of its chats: "Ask … to fix" goes to that chat.
+fn step(id: &str, top: &str, session: &str, window: &mut Window, cx: &mut App) {
+    let chat = Hub::global(cx).read(cx).brief_in(session).map(|b| b.id.clone());
+    git::ship_action_from(id, top, chat.as_deref(), window, cx);
+}
+
 fn open_menu(session: &str, top: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let mut items = Vec::new();
     for i in model_source::ship().items(top, streamer::on(), create_keys()) {
         if i.after {
             items.push(menu::Item::Separator);
         }
-        let top = top.to_owned();
-        items.push(if i.enabled { menu::Item::new(i.title, move |window, cx| git::ship_action(i.id, &top, window, cx)) } else { menu::Item::Off(i.title.into()) });
+        let (top, from) = (top.to_owned(), session.to_owned());
+        items.push(if i.enabled { menu::Item::new(i.title, move |window, cx| step(i.id, &top, &from, window, cx)) } else { menu::Item::Off(i.title.into()) });
     }
     desk::with(session, window, cx, |w, _, window, cx| w.show_menu(items, at, window, cx));
 }
@@ -466,8 +472,8 @@ pub fn move_front(window: &mut Window, cx: &mut App) {
 
 /// Chat > Create Pull Request…, Merge…, Delete…: for the worktree of the terminal in front.
 pub fn ship_front(id: &'static str, window: &mut Window, cx: &mut App) {
-    match front(cx).and_then(|(_, cwd)| linked(&cwd)) {
-        Some(i) => git::ship_action(id, &i.top, window, cx),
+    match front(cx).and_then(|(name, cwd)| Some((name, linked(&cwd)?))) {
+        Some((name, i)) => step(id, &i.top, &name, window, cx),
         None => layer::toast(t("wtship.err.notWorktree"), cx),
     }
 }

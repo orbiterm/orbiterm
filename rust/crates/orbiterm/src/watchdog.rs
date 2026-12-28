@@ -14,22 +14,27 @@ struct Beat {
     last: Mutex<Instant>,
 }
 
-struct Watching(Arc<Beat>);
+struct Watching {
+    beat: Arc<Beat>,
+    /// Only one beats at a time: going behind and coming back within its second would leave the old one going on too.
+    beating: Option<Task<()>>,
+}
 impl Global for Watching {}
 
 /// `front`: whether one of the app's windows is. Behind others the system slows the app down, which looks like a hang.
 pub fn set_front(front: bool, cx: &mut App) {
     if let Some(w) = cx.try_global::<Watching>() {
-        *w.0.last.lock() = Instant::now();
-        if !w.0.front.swap(front, Ordering::Relaxed) && front {
-            beat(cx);
+        *w.beat.last.lock() = Instant::now();
+        if !w.beat.front.swap(front, Ordering::Relaxed) && front {
+            let beating = beat(cx);
+            cx.global_mut::<Watching>().beating = Some(beating);
         }
     }
 }
 
 pub fn init(cx: &mut App) {
     let beat = Arc::new(Beat { front: AtomicBool::new(false), last: Mutex::new(Instant::now()) });
-    cx.set_global(Watching(beat.clone()));
+    cx.set_global(Watching { beat: beat.clone(), beating: None });
     let _ = std::thread::Builder::new().name("watchdog".into()).spawn(move || {
         let mut told = false;
         let mut woke = Instant::now();
@@ -53,17 +58,16 @@ pub fn init(cx: &mut App) {
 }
 
 /// Once a second while the app is in front.
-fn beat(cx: &mut App) {
+fn beat(cx: &App) -> Task<()> {
     cx.spawn(async move |cx| {
         while cx.update(|cx| {
-            let w = &cx.global::<Watching>().0;
+            let w = &cx.global::<Watching>().beat;
             *w.last.lock() = Instant::now();
             w.front.load(Ordering::Relaxed)
         }) {
             cx.background_executor().timer(Duration::from_secs(1)).await;
         }
     })
-    .detach();
 }
 
 fn report(silent: Duration) {

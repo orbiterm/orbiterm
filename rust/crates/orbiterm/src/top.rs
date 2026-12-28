@@ -4,7 +4,7 @@ use crate::home::layout::{Area, Layout};
 use crate::hub::{Hub, HubEvent};
 use crate::look;
 use crate::ui::{self, c, ca, controls, em, fmt, icons, layer};
-use crate::{me, pages, sync};
+use crate::{me, sync};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{now_ms, t, tp};
@@ -397,11 +397,7 @@ impl Render for TopBar {
                     .gap(px(6.0))
                     .child(self.update.clone())
                     .child(
-                        ui::icon_main("new", icons::PLUS, t("app.newTerminal")).relative().child(tips::anchor("newchat")).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(|_, window, cx| {
-                            if let Some(f) = pages::frame(cx) {
-                                f.open_terminal(&f.front_dir(cx), None, window, cx);
-                            }
-                        }),
+                        ui::icon_main("new", icons::PLUS, t("app.newTerminal")).relative().child(tips::anchor("newchat")).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(|_, window, cx| orbiterm_ui_overlay::open_picker(Default::default(), window, cx)),
                     )
                     .child(
                         div().relative().child(button("panels", icons::DASHBOARD, t("layout.menu.title")).on_click(cx.listener(|this, _, _, cx| {

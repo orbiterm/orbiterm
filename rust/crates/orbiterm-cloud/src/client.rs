@@ -88,6 +88,29 @@ pub fn is_api(base: &Url, url: &Url) -> bool {
     a == b && url.host_str().map(str::to_lowercase) == base.host_str().map(str::to_lowercase) && port(url, a) == port(base, b)
 }
 
+/// Whether a picture of a person may be read from `url`: the API's own avatars, the public part of the files bucket and
+/// GitHub's avatars. Any other address would tell its owner who looks at whom, and from where.
+pub fn is_picture(url: &Url) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let path = url.path().to_ascii_lowercase();
+    if path.contains('\\') || path.contains("%5c") || path.split('/').any(|s| matches!(s.replace("%2e", ".").as_str(), "." | "..")) {
+        return false;
+    }
+    if is_api(&api_url(), url) {
+        return path.starts_with("/v1/avatars/");
+    }
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    url.scheme() == "https"
+        && url.port().is_none()
+        && match host.as_str() {
+            "orbiterm-files.s3.eu-central-1.amazonaws.com" => path.starts_with("/public/"),
+            "avatars.githubusercontent.com" => true,
+            _ => host.ends_with(".orbiterm.dev") && path.starts_with("/v1/avatars/"),
+        }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Errors
 

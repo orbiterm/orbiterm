@@ -199,6 +199,7 @@ pub fn init(cx: &mut App) {
         Changed::Theme | Changed::InterfaceFont => look::apply(),
         Changed::Shortcuts | Changed::Language => keys::bind(cx),
         Changed::Pref("mcpMode") => mcp::refresh(cx),
+        Changed::Pref("powerSaveAuto") => orbiterm_web::map::power_changed(cx),
         Changed::Pref("endSessionsOnQuit") => orbiterm_term::host::set_end_on_drop(crate::quit::end_on_quit()),
         Changed::Pref("cleanupSuggest" | "cleanupSwapGB" | "cleanupIdleHours") => orbiterm_ui_overlay::watch::look_now(),
         Changed::Pref("claudeAccounts" | "soundOn") | Changed::InterfaceSize => cx.refresh_windows(),
@@ -293,6 +294,7 @@ pub fn online(window: &mut Window, cx: &mut App) {
     chats::empty_trash(cx);
     moments::init(cx);
     corner::init(cx);
+    corner::after_update(cx);
     crate::map::init(cx);
     companion::init(window, cx);
     feed::init(cx);

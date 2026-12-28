@@ -5241,9 +5241,10 @@ dependencies = [
  "smallvec",
  "tracing",
  "tracing-subscriber",
+ "ttf-parser",
  "url",
- "usvg",
  "uuid",
+ "wry",
 ]
 
 [[package]]
@@ -5311,6 +5312,7 @@ dependencies = [
  "sha2 0.10.9",
  "tracing",
  "url",
+ "webview2-com",
  "windows-sys 0.61.2",
  "wry",
 ]

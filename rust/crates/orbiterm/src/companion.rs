@@ -27,6 +27,8 @@ thread_local! {
     /// Where the things she can tap were drawn last, in the main window.
     static MARKS: RefCell<BTreeMap<String, Bounds<Pixels>>> = const { RefCell::new(BTreeMap::new()) };
     static UP: Cell<bool> = const { Cell::new(false) };
+    /// One look at a time, however fast she is switched off and on.
+    static LOOKING: RefCell<Option<Task<()>>> = const { RefCell::new(None) };
 }
 
 /// Lies over a thing she can tap or stand on and remembers where it is, while she is up.
@@ -179,15 +181,14 @@ fn wake(cx: &mut App) {
     }
     // The marks are only made while she is up.
     cx.refresh_windows();
-    cx.spawn(async move |cx| {
+    LOOKING.set(Some(cx.spawn(async move |cx| {
         let (mut told, mut typed, mut beat) = (Value::Null, HashMap::new(), 0u32);
         while UP.get() {
             cx.update(|cx| look(&mut told, &mut typed, beat.is_multiple_of(8), cx));
             beat += 1;
             cx.background_executor().timer(Duration::from_millis(250)).await;
         }
-    })
-    .detach();
+    })));
 }
 
 fn look(told: &mut Value, typed: &mut HashMap<String, f64>, slow: bool, cx: &mut App) {

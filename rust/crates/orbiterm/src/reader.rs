@@ -408,7 +408,7 @@ impl Reader {
     }
 
     /// Leaves; how much was read goes to the reading statistics, once.
-    fn close(&mut self, cx: &mut Context<Self>) {
+    pub fn close(&mut self, cx: &mut Context<Self>) {
         self.next = None;
         if !self.told && !self.words.is_empty() {
             self.told = true;

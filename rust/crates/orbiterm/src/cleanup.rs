@@ -384,5 +384,7 @@ fn end_chat(sid: &str, cx: &mut App) -> bool {
     let pid = hub.read(cx).chats.briefs.get(sid).filter(|b| b.live && b.status == "idle").and_then(|b| b.pid);
     let Some(name) = pid.and_then(session::hosting).map(|s| s.name()) else { return false };
     let Some(main) = crate::window::main_window(cx) else { return false };
-    main.update(cx, |_, window, cx| desk::with(&name, window, cx, |w, id, window, cx| w.close(id, window, cx))).unwrap_or(false)
+    let mut ended = false;
+    let _ = main.update(cx, |_, window, cx| desk::with(&name, window, cx, |w, id, window, cx| ended = w.close_at(id, window, cx)));
+    ended
 }

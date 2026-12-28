@@ -256,7 +256,10 @@ fn open(what: What, cx: &mut App) {
 fn clashes(state: &StateView, cx: &mut App) {
     let Some(moments) = Moments::global(cx) else { return };
     let hub = Hub::global(cx);
-    let name = |id: &String| hub.read(cx).session_name(id);
+    let name = |id: &String| {
+        let name = hub.read(cx).session_name(id);
+        if streamer::on() { orbiterm_ui::modes::name(&name) } else { name }
+    };
     let now: Vec<Clash> = state
         .files
         .iter()

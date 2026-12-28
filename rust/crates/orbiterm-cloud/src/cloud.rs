@@ -289,6 +289,8 @@ struct Inner {
     live: Live,
     usage_at: Mutex<Option<Instant>>,
     sending_usage: AtomicBool,
+    /// Started with `--update`: this run puts a new build in without waiting for the user to be away.
+    at_once: AtomicBool,
     beside_read: Mutex<Option<Instant>>,
     looked_at: Mutex<Option<Instant>>,
 }
@@ -343,6 +345,7 @@ impl Cloud {
                 asked: Default::default(),
                 usage_at: Mutex::default(),
                 sending_usage: AtomicBool::new(false),
+                at_once: AtomicBool::new(false),
                 beside_read: Mutex::default(),
                 looked_at: Mutex::default(),
             }
@@ -1086,6 +1089,12 @@ impl Cloud {
         }
     }
 
+    /// The same as the switch of Settings, for this run only.
+    pub fn update_at_once(&self) {
+        self.0.at_once.store(true, Ordering::Relaxed);
+        self.ask(|a| a.policy = true);
+    }
+
     pub fn set_update_right_away(&self, on: bool) {
         prefs::set("updateRightAway", on);
         self.update(|s| s.update_right_away = on);
@@ -1284,7 +1293,7 @@ impl Cloud {
     fn restart_policy(&self) {
         let (offer, right_away) = {
             let s = self.0.state.lock();
-            (s.update.clone(), s.update_right_away)
+            (s.update.clone(), s.update_right_away || self.0.at_once.load(Ordering::Relaxed))
         };
         let staged = {
             let u = self.0.updater.lock();

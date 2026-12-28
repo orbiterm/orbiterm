@@ -7,7 +7,7 @@ use crate::desk::{self, Desk, DeskEvent};
 use crate::home::Home;
 use crate::home::layout::Layout;
 use crate::hub::{Hub, HubEvent, Shell};
-use crate::look;
+use crate::{look, outside};
 use crate::pages::{Frame, Handle};
 use crate::restore::{self, Keeper};
 use crate::top::{self, TopBar};
@@ -18,9 +18,10 @@ use gpui::*;
 use orbiterm_base::{paths, proc, t, tp};
 use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::launch::{self, AccountPick, Hosting, OpenFacts, OpenPlan};
+use orbiterm_model::streamer;
 use orbiterm_model::trash::Roots;
 use orbiterm_term::session::{self, Launch};
-use orbiterm_ui::party;
+use orbiterm_ui::{modes, party};
 use orbiterm_ui_messages::banner::RequestBanner;
 use orbiterm_ui_messages::store::Messages;
 use serde_json::{Value, json};
@@ -132,9 +133,52 @@ pub fn quietly(cx: &mut App, act: impl FnOnce(&mut Window, &mut App) + 'static) 
 }
 
 /// A file of the user's, in the app's editor. `terminal`: it was clicked in one, not chosen in a repo.
-fn open_file(path: &Path, terminal: bool, window: &mut Window, cx: &mut App) {
+fn open_file(path: &Path, line: Option<u32>, terminal: bool, window: &mut Window, cx: &mut App) {
     let cwd = path.parent().unwrap_or(path).to_string_lossy();
-    orbiterm_ui_git::fileedit::open_file(&path.to_string_lossy(), None, &[], terminal, &cwd, window, cx);
+    orbiterm_ui_git::fileedit::open_file(&path.to_string_lossy(), line, &[], terminal, &cwd, window, cx);
+}
+
+/// ⌘F outside a terminal: the search of the chats, on Friends the search of the friends. False: the screen in front has a
+/// search of its own.
+pub fn find(cx: &mut App) -> bool {
+    let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) else { return false };
+    let this = main.read(cx);
+    if cx.active_window().is_some_and(|w| w != this.handle) {
+        return false;
+    }
+    match this.workspace.read(cx).front_page().as_deref() {
+        None | Some(crate::workspace::HOME) => {
+            let chats = this.chats.clone();
+            in_main(cx, move |window, cx| {
+                if !ui::layer::has_sheet(window, cx) {
+                    chats.update(cx, |c, cx| c.find(window, cx));
+                }
+            });
+        }
+        Some("friends") => {
+            let page = this.workspace.read(cx).page("friends").and_then(|p| p.view.downcast::<orbiterm_ui_messages::friends::FriendsPage>().ok());
+            in_main(cx, move |window, cx| _ = page.map(|p| p.update(cx, |p, cx| p.find(window, cx))));
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// ⇧⌘T in a window with nothing of its own to bring back: what was closed last, the other windows too.
+pub fn undo_close(cx: &mut App) {
+    if let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) {
+        let (workspace, handle) = (main.read(cx).workspace.clone(), main.read(cx).handle);
+        let _ = handle.update(cx, |_, window, cx| workspace.update(cx, |w, cx| w.undo_close(window, cx)));
+    }
+}
+
+/// A chat that runs in another app's terminal, brought to the front there. False: it runs in ours, in another Orbiterm, or
+/// not at all.
+pub fn show_outside(id: &str, cx: &mut App) -> bool {
+    let brief = Hub::global(cx).read(cx).chats.briefs.get(id).filter(|b| b.live && b.tab.is_none()).cloned();
+    let Some(pid) = brief.and_then(|b| b.pid).filter(|pid| session::hosting(*pid).is_none() && other_orbiterm(*pid).is_none()) else { return false };
+    outside::show(pid);
+    true
 }
 
 /// Whether the main window is on the screen.
@@ -204,10 +248,29 @@ pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
     Some(main.read(cx).handle)
 }
 
-/// What a restart would cut off for good: the programs in the terminals that no AI chat brings back.
-pub fn interrupted(cx: &App) -> Vec<String> {
-    let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) else { return Vec::new() };
-    main.read(cx).hub.read(cx).chats.terminals.iter().filter(|t| !t.job.is_empty()).map(|t| t.job.clone()).collect()
+/// What a restart would cut off for good: AI chats at work or waiting for the user, one that can't be resumed, and jobs in the
+/// plain terminals. The session host's terminals (Windows) outlive a restart.
+pub fn interrupted(cx: &mut App) -> Vec<String> {
+    let hub = Hub::global(cx);
+    // In the background the hub looks at the plain terminals only when the engine has news.
+    hub.update(cx, |hub, cx| hub.look_at_shells(cx));
+    let hub = hub.read(cx);
+    let mut live: Vec<String> = session::live().iter().filter(|s| !s.in_host()).map(|s| s.name()).collect();
+    live.sort();
+    let one = |name: String| {
+        let Some(b) = hub.brief_in(&name) else {
+            return hub.chats.terminals.iter().find(|t| t.id == name).map(|t| t.job.clone()).filter(|job| !job.is_empty());
+        };
+        let what = fmt::clip(if b.title.is_empty() { &b.name } else { &b.title }, 40);
+        let key = match b.status.as_str() {
+            "idle" if b.id.starts_with("ai:") && b.conv_id.is_none() => "window.restart.noResume",
+            "idle" => return None,
+            "waiting" => "window.restart.waiting",
+            _ => "window.restart.working",
+        };
+        Some(tp(key, &[("what", &what)]))
+    };
+    live.into_iter().filter_map(one).collect()
 }
 
 /// What the screens reach of this window. They ask while something of theirs is being updated, so the answer waits its turn
@@ -256,7 +319,7 @@ impl Frame for Tabs {
     }
 
     fn open_file(&self, path: &Path, window: &mut Window, cx: &mut App) {
-        open_file(path, true, window, cx);
+        open_file(path, None, true, window, cx);
     }
 }
 
@@ -316,13 +379,16 @@ impl MainWindow {
                     this.tell_shells(cx);
                     this.keep(cx);
                 }
-                DeskEvent::OpenFile(path) => {
-                    let path = path.clone();
-                    in_main(cx, move |window, cx| open_file(&path, true, window, cx));
+                DeskEvent::OpenFile(path, line) => {
+                    let (path, line) = (path.clone(), *line);
+                    in_main(cx, move |window, cx| open_file(&path, line, true, window, cx));
                 }
             }),
             cx.subscribe(&hub, |this, _, event: &HubEvent, cx| match event {
                 HubEvent::State => {
+                    if cx.active_window().is_some() {
+                        orbiterm_ui_git::look_for_badge(cx);
+                    }
                     this.name_tabs(cx);
                     this.tell_shells(cx);
                     this.keep(cx);
@@ -336,6 +402,7 @@ impl MainWindow {
             }),
             cx.subscribe_in(&chats, window, Self::on_chats),
             cx.observe(&layout, |_, _, cx| cx.notify()),
+            cx.on_focus_lost(window, |this, window, cx| this.workspace.update(cx, |w, cx| w.catch_focus(window, cx))),
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
                     orbiterm_ui_messages::chat_window::set_main(window, cx);
@@ -464,6 +531,10 @@ impl MainWindow {
 
     /// A chat of the list: shown where it runs, else resumed in a new terminal.
     pub fn open_chat(&mut self, id: &str, fork: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Another AI has no conversation to take over from its terminal: that comes to the front.
+        if !fork && id.starts_with("ai:") && show_outside(id, cx) {
+            return;
+        }
         let model = &self.hub.read(cx).chats;
         let brief = model.briefs.get(id).cloned();
         let live = model.briefs.values().find(|b| b.live && b.conv_id.as_deref() == Some(id)).cloned();
@@ -489,13 +560,23 @@ impl MainWindow {
                     desk::show(&name, window, cx);
                 }
             }
-            OpenPlan::Start { cwd, args, account, .. } => {
-                self.start(&cwd, Some(args), &account, window, cx);
+            OpenPlan::Start { cwd, args, account, origin_pid, .. } => {
+                let from = origin_pid.and_then(outside::original);
+                if let (Some(name), Some(from)) = (self.start(&cwd, Some(args), &account, window, cx), from)
+                    && let Some(view) = desk::view_of(&name, cx)
+                {
+                    outside::copied(view.entity_id(), from, cx);
+                }
             }
             OpenPlan::FolderMissing { text, .. } => ask::say(t("dialog.projectFolderNotFound"), text, window, cx),
             OpenPlan::OtherApp { title, pid } => {
                 let owner = other_orbiterm(pid).unwrap_or_else(|| "Orbiterm".into());
-                ask::say(tp("dialog.otherApp.title", &[("title", &title), ("owner", &owner)]), t("dialog.otherApp.body"), window, cx);
+                let buttons = vec![(t("dialog.otherApp.show"), Kind::Main), (t("common.cancel"), Kind::Plain)];
+                ask::ask(tp("dialog.otherApp.title", &[("title", &title), ("owner", &owner)]), t("dialog.otherApp.body"), buttons, window, cx, move |answer, _, _| {
+                    if answer == Some(0) {
+                        outside::show(pid);
+                    }
+                });
             }
             OpenPlan::AskElsewhere { title, busy, move_start, copy } => {
                 let (text, _) = launch::elsewhere_text(busy);
@@ -520,7 +601,7 @@ impl MainWindow {
         cx.spawn_in(window, async move |this, cx| {
             let ended = cx
                 .background_spawn(async move {
-                    let seen = proc::tree(pid).into_iter().next();
+                    let seen = proc::seen(pid);
                     proc::end_one(pid, false);
                     for step in 0..40 {
                         if !seen.as_ref().is_some_and(proc::Seen::alive) {
@@ -554,7 +635,7 @@ impl MainWindow {
     fn end_terminal(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let runs = session::named(&name).and_then(|s| s.pid()).is_some_and(|p| !proc::children(p).is_empty());
         let end = move |window: &mut Window, cx: &mut App| {
-            desk::with(&name, window, cx, Workspace::close_at);
+            desk::with(&name, window, cx, |w, id, window, cx| _ = w.close_at(id, window, cx));
         };
         if runs {
             ask::confirm(t("chat.endTerminal.title"), t("chat.runsStops"), t("chat.endTerminal.ok"), window, cx, end);
@@ -578,9 +659,13 @@ impl MainWindow {
             "waiting" => t("app.end.waiting"),
             _ => String::new(),
         };
-        let title = tp("app.end.title", &[("name", &fmt::clip(if s.title.is_empty() { &s.name } else { &s.title }, 60))]);
+        let (name, called) = if modes::names_on() { (modes::name(&s.name), streamer::fake("title", &s.title)) } else { (s.name.clone(), s.title.clone()) };
+        let title = tp("app.end.title", &[("name", &fmt::clip(if called.is_empty() { &name } else { &called }, 60))]);
+        let terminal = hub.chats.briefs.get(&id).and_then(|b| b.tab.clone());
+        let copied = terminal.and_then(|name| desk::view_of(&name, cx)).and_then(|view| crate::workspace::copied_text(&[view.entity_id()], cx));
+        let text = copied.unwrap_or_else(|| tp("app.end.text", &[("where", &place), ("busy", &busy)]));
         let this = cx.weak_entity();
-        ask::confirm(title, tp("app.end.text", &[("where", &place), ("busy", &busy)]), t("app.end.ok"), window, cx, move |window, cx| {
+        ask::confirm(title, text, t("app.end.ok"), window, cx, move |window, cx| {
             let _ = this.update(cx, |this, cx| this.end_session(&id, window, cx));
         });
     }
@@ -609,7 +694,11 @@ impl MainWindow {
         let brief = self.hub.read(cx).chats.briefs.get(id).filter(|b| b.live).cloned();
         let pid = brief.as_ref().and_then(|b| b.pid);
         let own = brief.as_ref().and_then(|b| b.tab.clone());
-        if own.is_some_and(|name| desk::with(&name, window, cx, Workspace::close_at)) {
+        let mut ended = true;
+        if own.is_some_and(|name| desk::with(&name, window, cx, |w, id, window, cx| ended = w.close_at(id, window, cx))) {
+            if !ended {
+                return;
+            }
         } else if let Some(pid) = pid {
             // Another AI ends with all it started: Codex's launcher left its own program running.
             let all: Vec<i32> = if id.starts_with("ai:") { proc::descendants(pid, 6).into_iter().rev().chain([pid]).collect() } else { vec![pid] };

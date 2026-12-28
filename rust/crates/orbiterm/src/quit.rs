@@ -115,7 +115,7 @@ async fn jobs_done(cx: &mut AsyncApp) -> bool {
     let ship = orbiterm_git::model_source::ship();
     while ship.running() && since.elapsed() < Duration::from_secs(180) {
         if since.elapsed().as_secs().is_multiple_of(8) {
-            cx.update(|cx| layer::toast(tp("dialog.quit.finishing", &[("what", &t("dialog.quit.worktreeBusy"))]), cx));
+            cx.update(|cx| layer::toast(tp("dialog.quit.finishing", &[("what", &ship.doing().unwrap_or_else(|| t("dialog.quit.worktreeBusy")))]), cx));
             cx.background_executor().timer(Duration::from_millis(700)).await;
         }
         cx.background_executor().timer(Duration::from_millis(300)).await;
