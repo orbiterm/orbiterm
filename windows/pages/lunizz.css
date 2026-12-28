@@ -1,0 +1,32 @@
+/* LuNiZz in the Windows app's chat and terminal windows and their tabs (the dashboard's part is web/themes/lunizz.css,
+   the Mac's chat windows Lunizz.swift): thin lines instead of glowing boxes, square corners, the context bar solid where
+   it's full and dotted where it isn't. Only while LuNiZz is the theme. */
+@container style(--theme-id: lunizz) {
+  *:not(.ring):not([class*="spin"]), *::before, *::after { border-radius: 0 !important; }
+  #hud, #bar, body.pane-split #hud { background: transparent; box-shadow: none; }
+  #hud, #bar { border-bottom-color: var(--line); }
+  body:has(> #term) { background: radial-gradient(120% 85% at 100% 0%, #3d5072 0%, #303c5b 38%, transparent 78%), var(--code-bg); }
+  body:has(> #term) #title, #project { color: var(--accent); letter-spacing: 0.06em; text-transform: uppercase; }
+  #dot { box-shadow: none; }
+  #pill { padding-inline: 0; border: 0; background: transparent; }
+  #hud button { border-color: var(--line); }
+
+  /* a split's strips and the tabs: a frame of one line, the accent's where the keys go */
+  body.pane-split #hud, .chip { border-color: var(--line-soft); background: transparent; }
+  body.pane-split:not(.pane-off) #hud, .chip.on { border-color: var(--accent); background: transparent; }
+
+  /* █████▒▒▒▒▒ */
+  #ctx .bar, .chip .ctx .bar { overflow: hidden; background: transparent; }
+  #ctx .bar { height: 8px; }
+  #ctx .bar span, .chip .ctx .bar span { background: var(--accent); box-shadow: none; }
+  #ctx .bar span::after, .chip .ctx .bar span::after {
+    content: ''; position: absolute; top: 0; bottom: 0; left: 100%; width: 100vw; background: inherit; opacity: 0.6;
+    mask: repeating-conic-gradient(#000 0 25%, transparent 0 50%) 0 0 / 2px 2px;
+  }
+  /* between two terminals: two lines of stacked │ characters */
+  .gap::after { background: var(--line); }
+  .gap.row:not(:hover):not(.drag)::after {
+    width: 4px;
+    background: linear-gradient(var(--line) 0 16px, transparent 16px) 0 0 / 1px 18px repeat-y, linear-gradient(var(--line) 0 16px, transparent 16px) 100% 0 / 1px 18px repeat-y;
+  }
+}

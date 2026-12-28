@@ -330,6 +330,10 @@ final class PaneSplitView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let visible = shown
+        if Lunizz.on {
+            for i in visible.dropLast() { Lunizz.divide(gap(after: i), vertical: isVertical) }
+            return
+        }
         NSColor(hex: Theme.accentHex, alpha: 0.45).setFill()
         for i in visible.dropLast() {
             let g = gap(after: i)
@@ -779,6 +783,11 @@ final class PaneTitleBar: NSView, NSTextFieldDelegate {
         let t = ThemeStore.shared
         layer?.borderColor = NSColor(hex: Theme.accentHex, alpha: focused ? 0.6 : 0.18).cgColor
         layer?.backgroundColor = focused ? NSColor(hex: Theme.accentHex, alpha: 0.16).cgColor : NSColor.black.withAlphaComponent(0.28).cgColor
+        layer?.cornerRadius = Lunizz.on ? 0 : 4
+        if Lunizz.on {
+            layer?.borderColor = (focused ? Theme.accent : Lunizz.ruleSoft).cgColor
+            layer?.backgroundColor = NSColor.clear.cgColor
+        }
         // The figures take the theme's colours again (set() skips an unchanged state).
         if let s = stats {
             counts.attributedStringValue = tabStatsLine(s)
@@ -994,6 +1003,11 @@ private final class TabChip: NSView, NSTextFieldDelegate {
         layer?.borderWidth = 1
         layer?.borderColor = NSColor(hex: Theme.accentHex, alpha: active ? 0.75 : 0.22).cgColor
         layer?.backgroundColor = active ? NSColor(hex: Theme.accentHex, alpha: 0.2).cgColor : NSColor.black.withAlphaComponent(0.28).cgColor
+        if Lunizz.on {
+            layer?.cornerRadius = 0
+            layer?.borderColor = (active ? Theme.accent : Lunizz.ruleSoft).cgColor
+            layer?.backgroundColor = NSColor.clear.cgColor
+        }
         label.stringValue = number <= 9 ? "\(number)  \(title)" : title
         label.font = Theme.mono(11, active ? .semibold : .regular)
         label.textColor = ThemeStore.shared.color(active ? "--accent-soft" : "--dim")
@@ -1036,7 +1050,7 @@ private final class TabChip: NSView, NSTextFieldDelegate {
         plate.isHidden = star.isHidden || !on
         if let l = plate.layer {
             let amber = ThemeStore.shared.color("--amber")
-            l.cornerRadius = 6
+            l.cornerRadius = Lunizz.on ? 0 : 6
             l.borderWidth = 1
             l.backgroundColor = amber.withAlphaComponent(0.15).cgColor
             l.borderColor = amber.withAlphaComponent(0.45).cgColor
@@ -1253,6 +1267,14 @@ private final class CtxMeter: NSView {
     var frac = 0.0 { didSet { if frac != oldValue { needsDisplay = true } } }
 
     override func draw(_ dirtyRect: NSRect) {
+        if Lunizz.on {
+            let color = Lunizz.fill(frac), full = (bounds.width * frac).rounded()
+            color.setFill()
+            NSRect(x: 0, y: 0, width: full, height: bounds.height).fill()
+            color.withAlphaComponent(0.6).setFill()
+            for r in Lunizz.dots(in: CGRect(x: full, y: 0, width: bounds.width - full, height: bounds.height)) { r.fill(using: .sourceOver) }
+            return
+        }
         NSColor.white.withAlphaComponent(0.08).setFill()
         bounds.fill()
         guard frac > 0 else { return }

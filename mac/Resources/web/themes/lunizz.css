@@ -1,0 +1,112 @@
+/* LuNiZz (themes.json): a terminal dashboard drawn in characters. Navy with a steel light in the top right corner; every
+   panel a frame of thin lines with its title standing in the top one, each title its own colour; bars that are solid
+   where they're full and dotted where they aren't (a terminal's █ and ▒); states as plain coloured words; square corners,
+   one monospace face. Every rule applies only while LuNiZz is the theme, so the other themes look as they did.
+   The rules sit under a container named on the root (as emir.css), so they reach the map's tag too; the map itself keeps
+   its own look. A page without hooks.js (note, feed) has no data-theme: the name is always on there and the style()
+   condition alone decides. No font of its own: Menlo on the Mac, Cascadia Mono or Consolas on Windows. */
+
+:root[data-theme="lunizz"], :root:not([data-theme]) { container-name: lunizz; }
+
+@container lunizz style(--theme-id: lunizz) {
+  body { background: radial-gradient(120% 85% at 100% 0%, #3d5072 0%, #303c5b 38%, transparent 78%), var(--bg); }
+  body::before, body::after { display: none; }
+  /* square corners, all but the window's lights, spinners and the shows with a look of their own (the recap, an attack) */
+  :not(.lights > i, [class*="spin"], .wv-root *, .wr-root *, .wr-remote *, #attackbox *),
+  :not(.wv-root *, .wr-root *, .wr-remote *, #attackbox *)::before, :not(.wv-root *, .wr-root *, .wr-remote *, #attackbox *)::after { border-radius: 0 !important; }
+
+  /* ---------- frames: ┌─ TITLE ───── what it counts ─┐ ---------- */
+  .panel, .card, #top, #ticker, #mapwrap, #activity { background: transparent; }
+  .panel { border-color: transparent; }
+  #activity::before, #activity::after, #git .vs-card::before, #git .vs-card::after { display: none; }
+  #activity, #git { --ui: var(--font); --side: transparent; --window: transparent; }
+  #git .vs-edcard { background: transparent; }
+  /* Menlo is wider: "geri bildirim" has to fit the strip */
+  #activity .vs-ab.vs-ab-foot::after { font-size: 6.5px; letter-spacing: 0; }
+  /* a note's tile: its own state (picked, under the pointer) in the frame's lines, not in a second frame round them */
+  .np-tile:not(.np-lifted) { border-color: transparent !important; box-shadow: none; }
+  .np-tile.cur, .np-tile:hover { --line: var(--accent); }
+  /* the sides are drawn like stacked │ characters, with a hair of air between two rows; the foot is one line */
+  .panel::before {
+    inset: 9px -1px -1px; width: auto; height: auto; border: 0;
+    background:
+      linear-gradient(var(--line) 0 16px, transparent 16px) 0 0 / 1px 18px repeat-y,
+      linear-gradient(var(--line) 0 16px, transparent 16px) 100% 0 / 1px 18px repeat-y,
+      linear-gradient(var(--line), var(--line)) 0 100% / 100% 1px no-repeat;
+  }
+  /* the top line, in three pieces: before the title, from the title to the count, after the count */
+  .panel > header { gap: 7px; padding-right: 15px; border-bottom: 0; }
+  .panel > header::before { content: ""; order: -1; flex: 0 0 9px; height: 1px; margin-left: -1px; background: var(--line); }
+  .panel > header::after { position: static; order: 1; flex: 1 1 10px; min-width: 10px; height: 1px; background: var(--line); transform: none; animation: none; }
+  .panel::after { top: 9px; right: -1px; bottom: auto; width: 10px; height: 1px; border: 0; background: var(--line); }
+  .panel > header > :not(.tag) { order: 2; }
+  .panel > header .meta { margin-left: 0; padding-right: 0; color: var(--txt2); }
+
+  /* titles: plain letters in the panel's own colour */
+  .panel > header .tag, #app #chats > header .tag, .maptag span {
+    padding: 0; background: transparent; color: var(--t, var(--accent));
+    letter-spacing: 0.06em; text-transform: uppercase; text-shadow: 0 0 9px color-mix(in srgb, var(--t, var(--accent)) 45%, transparent);
+  }
+  #app #chats > header .tag:hover { background: transparent; color: var(--hi); }
+  .maptag { left: 10px; }
+  .maptag span { --t: var(--violet); }
+  #p-research { --t: var(--sky); }
+  #p-notes { --t: var(--lime); }
+  #p-files { --t: var(--amber); }
+  #p-log { --t: var(--warn); }
+  #p-spend { --t: var(--sky); }
+  #p-call { --t: var(--violet); }
+  #p-call.hot { --t: var(--warn); }
+  #p-files.clash { --t: var(--red); --line: rgba(var(--red-rgb), 0.8); }
+  #p-files.clash > header .tag, #p-call.hot .tag { background: transparent; }
+  /* a note's name is its writer's own text: as written */
+  .tag.np-name, .tag.npw-name { letter-spacing: normal; text-transform: none; }
+
+  /* ---------- bars: █████▒▒▒▒▒ ---------- */
+  .bar, .lim-b, .fh .bars, .mixbar, .wk .prog, .rm-meter, .pf-bar, .ps-nbar, .bdg-bar, .mas-bar, .nf-bar-xp, .up-bar, #top .id-xp { overflow: hidden; background: transparent !important; }
+  .bar, .limits .lim-b, .fh .bars { height: 8px; }
+  .mixbar { height: 10px; }
+  .wk .prog { height: 6px; }
+  #top .id-xp { height: 6px; }
+  .pf-bar { border: 0; }
+  .pf-bar::after { display: none; }
+  .bar > i, .lim-b > i, .rm-meter > i, .pf-bar > i, .ps-nbar > i, .bdg-bar > i, .mas-bar > i, .nf-bar-xp > i, .up-bar > i, #top .id-xp > i { box-shadow: none !important; }
+  .rm-meter > i, .pf-bar > i, .ps-nbar > i, .bdg-bar > i, .mas-bar > i, .nf-bar-xp > i, .up-bar > i { position: relative; }
+  /* what's left of the bar, in the fill's own colour as dots: it starts where the fill ends and the track cuts it off */
+  .bar > i::after, .lim-b > i::after, .rm-meter > i::after, .pf-bar > i::after, .ps-nbar > i::after, .bdg-bar > i::after, .mas-bar > i::after,
+  .nf-bar-xp > i::after, .up-bar > i::after, #top .id-xp > i::after {
+    content: ""; position: absolute; top: 0; bottom: 0; left: 100%; width: 100vw; background: inherit; opacity: 0.6;
+    -webkit-mask: repeating-conic-gradient(#000 0 25%, transparent 0 50%) 0 0 / 2px 2px;
+    mask: repeating-conic-gradient(#000 0 25%, transparent 0 50%) 0 0 / 2px 2px;
+  }
+  /* bars of several colours, or none yet: the rest is dim dots */
+  .fh .bars, .mixbar, .wk .prog { background: repeating-conic-gradient(rgba(176, 168, 200, 0.26) 0 25%, transparent 0 50%) 0 0 / 2px 2px !important; }
+  /* the little charts, as rows of blocks */
+  .card svg.spark { -webkit-mask: linear-gradient(#000 0 2px, transparent 2px) 0 100% / 100% 3px; mask: linear-gradient(#000 0 2px, transparent 2px) 0 100% / 100% 3px; }
+
+  /* ---------- states: plain coloured words, no boxes ---------- */
+  .pill, .sl-st, .ch .kind, .sl-ai { padding: 0; border: 0; background: transparent !important; font-weight: 700; }
+  .pill.waiting, .sl-st.s-waiting { color: var(--warn); }
+  .sl-row.is-front .sl-st.s-busy { color: var(--accent); }
+  .sl-row.is-front .sl-st.s-idle { color: var(--cyan); }
+  .rf .k, .yc .b, .flag { padding: 0; background: transparent !important; }
+  .rf .k.search { color: var(--sky); }
+  .rf .k.fetch { color: var(--blue); }
+  .yc.waiting .b { color: var(--warn); }
+  .yc.idle .b { color: var(--cyan); }
+  .flag { color: var(--amber); }
+  .flag.clash { color: var(--red); }
+
+  /* ---------- cards and lines ---------- */
+  .card { border-color: var(--line-soft); }
+  .card::before { width: 2px; box-shadow: none; }
+  .card:hover { transform: none; border-color: var(--line); }
+  .card.st-waiting { border-color: var(--warn); }
+  .ln.prompt { background: rgba(247, 169, 59, 0.15); }
+  .ln.prompt .txt { color: var(--hi); }
+  .spend-big, .kpi.hot b { text-shadow: none; }
+  .sq { width: 4px; height: 12px; opacity: 1; }
+  .sq.err { box-shadow: none; }
+  .topbtn { border-color: var(--line); color: var(--txt2); }
+  .topbtn:hover { box-shadow: none; }
+}

@@ -3,6 +3,10 @@
 Each version's lines are its release notes: the app lists them on its "what's new" screen
 (`app/scripts/release.sh <version> "<one line per change>"`).
 
+## Next
+
+- Theme: LuNiZz, a dashboard drawn in characters. Navy with mint, violet and orange, panels framed in thin lines with the title in the frame, bars that turn to dots where they're empty; the terminals, their tabs and split lines follow it
+
 ## 0.31.0
 
 - Profile comments, Steam's way: friends can sign your profile, 6 per page with View all, emoji, spoilers and a warning before a link opens. Settings picks who may comment (everyone, friends, no one), and each new comment brings a notice

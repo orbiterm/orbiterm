@@ -23,7 +23,11 @@ enum Theme {
     static var accent: NSColor { store.color("--accent") }
 
     static func mono(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
-        NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+        // LuNiZz has one face everywhere, the pages' (themes.json --font).
+        if store.current.id == Lunizz.id, let menlo = NSFont(name: weight.rawValue >= NSFont.Weight.semibold.rawValue ? "Menlo-Bold" : "Menlo-Regular", size: size) {
+            return menlo
+        }
+        return NSFont.monospacedSystemFont(ofSize: size, weight: weight)
     }
 
     // SwiftUI palette: the dashboard page's tokens.
@@ -96,6 +100,7 @@ extension Color {
 
 extension Font {
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: .monospaced)
+        if ThemeStore.shared.current.id == Lunizz.id { return .custom("Menlo", fixedSize: size).weight(weight) }
+        return .system(size: size, weight: weight, design: .monospaced)
     }
 }

@@ -166,7 +166,7 @@ struct ChatHeaderView: View {
             let status = hud.status
             let hex = Theme.statusHex[status] ?? Theme.endedHex
             ZStack(alignment: .topLeading) {
-                if Mur47.on { Mur47Backdrop() } else { HeaderBackdrop(hex: hex) }
+                if Mur47.on { Mur47Backdrop() } else if Lunizz.on { LunizzBackdrop() } else { HeaderBackdrop(hex: hex) }
                 VStack(alignment: .leading, spacing: 0) {
                     TitleRow(hud: hud, now: tl.date, status: status, hex: hex)
                         .frame(height: 32)
@@ -223,7 +223,7 @@ private struct TitleRow: View {
                     .foregroundColor(color)
                     .shadow(color: color, radius: 6)
                 if !narrow {
-                    Text(name)
+                    Text(Lunizz.on ? name.uppercased() : name)
                         .font(.mono(12, .bold))
                         .foregroundColor(Theme.cAccent)
                         .shadow(color: Theme.cAccent.opacity(0.6), radius: 6)
@@ -278,8 +278,8 @@ private struct StatusPill: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 2)
             .foregroundColor(waiting ? Theme.cInk : color)
-            .background(waiting ? color : color.opacity(0.14))
-            .overlay(RoundedRectangle(cornerRadius: 3).stroke(color, lineWidth: 1))
+            .background(waiting ? color : color.opacity(Lunizz.on ? 0 : 0.14))
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(color, lineWidth: Lunizz.on ? 0 : 1))
             .shadow(color: color.opacity(0.6), radius: 8)
             .opacity(waiting && Int(now.timeIntervalSinceReferenceDate) % 2 == 0 ? 0.45 : 1)
             .hoverTag(waitingFor ?? "", hex: hex, side: .left)
@@ -416,9 +416,9 @@ private struct HUDRow: View {
         .font(.mono(10.5))
         .lineLimit(1)
         .padding(.horizontal, 12)
-        .background(Color.black.opacity(0.16))
-        .overlay(alignment: .top) { Rectangle().fill(Color(hex: hex, opacity: 0.18)).frame(height: 1) }
-        .overlay(alignment: .bottom) { Rectangle().fill(Color(hex: hex, opacity: 0.35)).frame(height: 1) }
+        .background(Color.black.opacity(Lunizz.on ? 0 : 0.16))
+        .overlay(alignment: .top) { Rectangle().fill(Lunizz.on ? .clear : Color(hex: hex, opacity: 0.18)).frame(height: 1) }
+        .overlay(alignment: .bottom) { Rectangle().fill(Lunizz.on ? Lunizz.cRule : Color(hex: hex, opacity: 0.35)).frame(height: 1) }
     }
 }
 
@@ -430,14 +430,18 @@ private struct ContextBar: View {
         let frac = ctxMax > 0 ? min(1, Double(ctx) / ctxMax) : 0
         HStack(spacing: 6) {
             Text(L("chat.hud.ctx")).foregroundColor(Theme.cDim)
-            ZStack(alignment: .leading) {
-                Rectangle().fill(Color.white.opacity(0.08))
-                Rectangle()
-                    .fill(LinearGradient(colors: [Theme.cAccent, Theme.cAmber], startPoint: .leading, endPoint: .trailing))
-                    .frame(width: 110 * frac)
-                    .shadow(color: Theme.cAccent.opacity(0.7), radius: 4)
+            if Lunizz.on {
+                LunizzBar(frac: frac).frame(width: 110, height: 8)
+            } else {
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Color.white.opacity(0.08))
+                    Rectangle()
+                        .fill(LinearGradient(colors: [Theme.cAccent, Theme.cAmber], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: 110 * frac)
+                        .shadow(color: Theme.cAccent.opacity(0.7), radius: 4)
+                }
+                .frame(width: 110, height: 6)
             }
-            .frame(width: 110, height: 6)
             Text("\(fmtTok(ctx))\(ctxMax > 0 ? " / " + fmtTok(Int(ctxMax)) : "")").foregroundColor(Theme.cText)
         }
     }
@@ -585,8 +589,10 @@ struct ChatTickerView: View {
             .frame(maxHeight: .infinity)
         }
         .frame(height: 26)
-        .background(Color.black.opacity(0.2))
-        .overlay(alignment: .top) { Rectangle().fill(Color(hex: Theme.statusHex[hud.status] ?? Theme.endedHex, opacity: 0.3)).frame(height: 1) }
+        .background(Color.black.opacity(Lunizz.on ? 0 : 0.2))
+        .overlay(alignment: .top) {
+            Rectangle().fill(Lunizz.on ? Lunizz.cRule : Color(hex: Theme.statusHex[hud.status] ?? Theme.endedHex, opacity: 0.3)).frame(height: 1)
+        }
     }
 
     private func statusText(_ status: String) -> String {
@@ -703,7 +709,8 @@ final class NeonBorderView: NSView {
             CGRect(x: b.width - w, y: t, width: w, height: max(0, b.height - 2 * t)),
         ]
         let d = hypot(b.width, b.height) * 1.05
-        let path = CGPath(roundedRect: b.insetBy(dx: 1.25, dy: 1.25), cornerWidth: 12, cornerHeight: 12, transform: nil)
+        let radius: CGFloat = Lunizz.on ? 0 : 12
+        let path = CGPath(roundedRect: b.insetBy(dx: 1.25, dy: 1.25), cornerWidth: radius, cornerHeight: radius, transform: nil)
         let shadowPath = path.copy(strokingWithWidth: 2, lineCap: .round, lineJoin: .round, miterLimit: 1)
         for (s, r) in zip(strips, rects) {
             s.clip.frame = r
@@ -735,6 +742,12 @@ final class NeonBorderView: NSView {
         case "idle", "terminal": colors = [h("--cyan"), h("--idle-deep"), h("--violet"), h("--cyan")]; spin = 9; glowHex = h("--cyan")
         default: colors = [h("--dim2"), h("--ended-deep"), h("--dim2")]; spin = 0; glowHex = h("--dim2")
         }
+        // LuNiZz: a frame drawn in one line, still and without a glow; the accent's while the AI works, else the other lines'.
+        let line = Lunizz.on
+        if line {
+            colors = Array(repeating: status == "busy" ? h("--accent") : h("--rule"), count: 2)
+            spin = 0
+        }
         // One start time for all four strips, so the spin and the pulse stay in step and the seams stay invisible.
         let start = CACurrentMediaTime()
         for s in strips {
@@ -749,9 +762,13 @@ final class NeonBorderView: NSView {
                 a.beginTime = s.gradient.convertTime(start, from: nil)
                 s.gradient.add(a, forKey: "spin")
             }
+            s.ringMask.lineWidth = line ? 1.5 : 2.5
+            s.gradient.opacity = line ? 0.75 : 1
+            s.glow.isHidden = line
             s.glow.strokeColor = NSColor(hex: glowHex, alpha: 0.5).cgColor
             s.glow.shadowColor = NSColor(hex: glowHex).cgColor
             s.glow.removeAnimation(forKey: "pulse")
+            if line { continue }
             let p = CABasicAnimation(keyPath: "shadowOpacity")
             p.fromValue = 0.2
             p.toValue = 0.95
@@ -768,6 +785,7 @@ final class NeonBorderView: NSView {
         let status = current
         current = ""
         setStatus(status)
+        relayout()
     }
 }
 
@@ -1118,6 +1136,15 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         backdrop.layer?.backgroundColor = bg.withAlphaComponent(Self.windowOpacity).cgColor
         warmTint.colors = zip([bg.blended(withFraction: 0.12, of: Theme.accent) ?? bg, bg, bg], [0.3, 0.22, 0.3] as [CGFloat])
             .map { $0.withAlphaComponent($1).cgColor }
+        warmTint.startPoint = CGPoint(x: 0, y: 1)
+        warmTint.endPoint = CGPoint(x: 1, y: 0)
+        container.layer?.cornerRadius = Lunizz.on ? 0 : 12
+        if Lunizz.on {
+            // The dashboard's steel light, in the top right corner.
+            warmTint.colors = [(0x3D5072, 0.9), (0x303C5B, 0.6), (0x232945, 0)].map { NSColor(hex: $0.0, alpha: $0.1).cgColor }
+            warmTint.startPoint = CGPoint(x: 1, y: 1)
+            warmTint.endPoint = CGPoint(x: 0.25, y: 0.1)
+        }
         selectionBadge.textColor = Theme.accent
         dropZone.layer?.backgroundColor = NSColor(hex: Theme.accentHex, alpha: 0.2).cgColor
         dropZone.layer?.borderColor = NSColor(hex: Theme.accentHex, alpha: 0.9).cgColor
