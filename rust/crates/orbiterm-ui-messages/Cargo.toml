@@ -1,0 +1,23 @@
+[package]
+name = "orbiterm-ui-messages"
+description = "Orbiterm's friends and messages screens"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiterm-base.workspace = true
+orbiterm-cloud.workspace = true
+orbiterm-ui.workspace = true
+gpui.workspace = true
+gpui-base.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+regex.workspace = true
+uuid.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+gpui_platform.workspace = true
+tracing-subscriber.workspace = true

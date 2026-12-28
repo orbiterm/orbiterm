@@ -10,11 +10,9 @@ fn main() {
     gpui_platform::application().run(|cx| {
         // The installed Orbiterm owns the AIs' hooks and status line for as long as this one is a trial.
         init(true, cx);
-        cx.on_app_quit(|_| async { orbiterm_term::session::end_all() }).detach();
         let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
         let opened = cx.open_window(window_options(bounds), |window, cx| {
             let main = cx.new(|cx| MainWindow::new(window, cx));
-            main.read(cx).workspace.clone().update(cx, |w, cx| w.new_tab(false, window, cx));
             cx.new(|cx| gpui_base::Root::new(main, window, cx))
         });
         if let Err(e) = opened {

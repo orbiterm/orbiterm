@@ -2,10 +2,13 @@
 //! stay in memory; they are shown one row at a time on request and never while the streamer mode is on.
 
 use crate::api::Msg;
+use crate::clock;
+use crate::merge::iso_secs;
 use crate::streamer;
 use crate::sync::EnvSync;
-use crate::types::EnvLogEntry;
+use crate::types::{EnvLogEntry, EnvMember, EnvPerson};
 use chrono::{Datelike, Local, TimeZone};
+use orbiterm_base::i18n::t;
 use parking_lot::Mutex;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -29,56 +32,90 @@ impl HistoryFilter {
     }
 }
 
+const KNOWN: [&str; 19] = [
+    "created", "invited", "joined", "declined", "invite_cancelled", "invite_expired", "removed", "left", "admin_on", "admin_off", "admin_off_self",
+    "file_added", "file_removed", "var_added", "var_changed", "var_on", "var_off", "var_deleted", "var_restored",
+];
+
 /// What a row says after the API's kind: a flag turned on or off, an expired invite, an admin who stepped down. The i18n key is
 /// `env.history.k.<this>`.
-pub fn row_key(e: &EnvLogEntry) -> String {
+pub fn row_key(e: &EnvLogEntry) -> &'static str {
     let enabled_only = e.old_enabled != e.new_enabled && e.new_enabled.is_some() && (e.old == e.new || e.old.is_none() || e.new.is_none());
-    if e.kind == "invite_cancelled" && e.actor.is_none() {
-        return "invite_expired".into();
+    match e.kind.as_str() {
+        "invite_cancelled" if e.actor.is_none() => "invite_expired",
+        "admin_off" if e.actor.is_some() && e.actor.as_ref().map(|a| &a.id) == e.target.as_ref().map(|t| &t.id) => "admin_off_self",
+        "var_changed" if enabled_only => if e.new_enabled == Some(true) { "var_on" } else { "var_off" },
+        k => KNOWN.into_iter().find(|x| *x == k).unwrap_or("other"),
     }
-    if e.kind == "admin_off" && e.actor.is_some() && e.actor.as_ref().map(|a| &a.id) == e.target.as_ref().map(|t| &t.id) {
-        return "admin_off_self".into();
-    }
-    if e.kind == "var_changed" && enabled_only {
-        return if e.new_enabled == Some(true) { "var_on".into() } else { "var_off".into() };
-    }
-    const KNOWN: &[&str] = &[
-        "created", "invited", "joined", "declined", "invite_cancelled", "removed", "left", "admin_on", "admin_off", "file_added", "file_removed",
-        "var_added", "var_changed", "var_on", "var_off", "var_deleted", "var_restored", "invite_expired", "admin_off_self", "other", "other",
-    ];
-    if KNOWN.contains(&e.kind.as_str()) { e.kind.clone() } else { "other".into() }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Day {
     Today,
     Yesterday,
+    /// The screen writes it as the system does ("3 December 2026").
     Date { year: i32, month: u32, day: u32 },
+    /// The server's time can't be read.
+    Unknown,
+}
+
+/// What a row shows of its value.
+#[derive(Clone, PartialEq)]
+pub enum Value {
+    /// No value belongs to this line (people, files, a name turned on or off).
+    None,
+    /// The server no longer has it, or it is from before this account joined.
+    NotKept,
+    /// Dots and an eye (`toggle`); `old`: a value before it, drawn struck through.
+    Hidden { old: bool, new: bool },
+    /// The inner None: that one wasn't kept.
+    Shown { old: Option<Option<String>>, new: Option<Option<String>> },
+}
+
+/// The value is a secret: Debug never shows it.
+impl std::fmt::Debug for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Value::None => "None",
+            Value::NotKept => "NotKept",
+            Value::Hidden { .. } => "Hidden",
+            Value::Shown { .. } => "Shown",
+        })
+    }
 }
 
 /// One row to draw.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HistoryRow {
-    pub entry: EnvLogEntry,
-    /// `env.history.k.<key>`
-    pub key: String,
+    pub id: String,
+    /// What happened (`row_key`): the row's icon.
+    pub key: &'static str,
+    /// The sentence, and its parts for a screen that styles them (`streamer`'s made-up names already in them).
+    pub text: Msg,
+    pub actor: Option<EnvPerson>,
+    pub target: Option<EnvPerson>,
+    pub name: Option<String>,
+    pub path: Option<String>,
     pub day: Day,
     /// Seconds since the epoch.
     pub at: Option<f64>,
-    pub revealed: bool,
+    pub value: Value,
+    /// "Restore" (`confirm`, then `restore`): only the newest change or deletion of a variable, for 14 days.
+    pub restorable: bool,
     pub confirming: bool,
+    /// Just brought back: washed in the accent for a moment.
     pub restored: bool,
-    /// The version "Restore" brings back; None when the row can't be restored.
-    pub restorable: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
 pub struct HistoryState {
     pub rows: Vec<HistoryRow>,
+    /// "Show older" (`older`).
     pub more: bool,
     pub loading: bool,
     pub loaded: bool,
     pub error: Option<Msg>,
+    /// This account is no longer in the share.
     pub gone: bool,
     pub filter: HistoryFilter,
     /// Nothing at all (the empty page), or nothing of the chosen kind.
@@ -100,13 +137,16 @@ struct Inner {
     restored: Option<String>,
     last_refresh: Option<Instant>,
     want: bool,
-    timer_on: bool,
+    /// Seconds to wait after a failure.
     backoff: f64,
-    closed: bool,
+    open: bool,
+    /// What the newest lines were asked for at: another one asks again.
+    seen: Option<(i64, Vec<EnvMember>)>,
 }
 
 pub struct HistoryModel {
     sync: Arc<EnvSync>,
+    me: u64,
     pub id: String,
     st: Mutex<Inner>,
 }
@@ -115,6 +155,7 @@ impl HistoryModel {
     pub fn new(sync: &Arc<EnvSync>, id: &str) -> Arc<HistoryModel> {
         Arc::new(HistoryModel {
             sync: sync.clone(),
+            me: clock::owner(),
             id: id.to_owned(),
             st: Mutex::new(Inner {
                 entries: Vec::new(),
@@ -129,49 +170,60 @@ impl HistoryModel {
                 restored: None,
                 last_refresh: None,
                 want: false,
-                timer_on: false,
                 backoff: 0.0,
-                closed: false,
+                open: true,
+                seen: None,
             }),
         })
     }
 
-    pub fn close(&self) {
-        self.st.lock().closed = true;
+    fn change(&self, f: impl FnOnce(&mut Inner)) {
+        f(&mut self.st.lock());
+        self.sync.notify();
+    }
+
+    /// The history is on the screen, or not: only then the server is asked. Shown values hide when it leaves.
+    pub fn set_open(self: &Arc<Self>, open: bool) {
+        self.change(|s| {
+            s.open = open;
+            if !open {
+                s.revealed.clear();
+                s.confirming = None;
+            }
+        });
+        if open {
+            self.refresh();
+        }
     }
 
     pub fn set_filter(&self, f: HistoryFilter) {
-        self.st.lock().filter = f;
-        self.sync.notify();
+        self.change(|s| s.filter = f);
     }
 
-    /// Streamer mode turned on: every shown value hides at once and the open confirm closes.
+    /// The streamer mode was turned on or off: every shown value hides at once and the open confirm closes.
     pub fn streamer_changed(&self, on: bool) {
-        if on {
-            let mut s = self.st.lock();
-            s.revealed.clear();
-            s.confirming = None;
-        }
-        self.sync.notify();
+        self.change(|s| {
+            if on {
+                s.revealed.clear();
+                s.confirming = None;
+            }
+        });
     }
 
+    /// Shows a row's value, or hides it again.
     pub fn toggle(&self, id: &str) {
-        if streamer::is_on() {
-            return;
+        if !streamer::is_on() {
+            self.change(|s| {
+                if !s.revealed.remove(id) {
+                    s.revealed.insert(id.to_owned());
+                }
+            });
         }
-        let mut s = self.st.lock();
-        if !s.revealed.remove(id) {
-            s.revealed.insert(id.to_owned());
-        }
-        drop(s);
-        self.sync.notify();
     }
 
+    /// Opens a row's "Bring back?", or closes it.
     pub fn confirm(&self, id: Option<&str>) {
-        let mut s = self.st.lock();
-        s.confirming = if s.confirming.as_deref() == id { None } else { id.map(str::to_owned) };
-        drop(s);
-        self.sync.notify();
+        self.change(|s| s.confirming = if s.confirming.as_deref() == id { None } else { id.map(str::to_owned) });
     }
 
     /// Asks for the newest lines. Asks that come while one runs or inside 1.5 s are not lost: one more run follows them.
@@ -183,41 +235,46 @@ impl HistoryModel {
     fn pump(self: &Arc<Self>) {
         let wait = {
             let mut s = self.st.lock();
-            if !s.want || s.loading || s.gone || s.closed {
+            if !s.want || s.loading || s.gone || !s.open {
                 return;
             }
             let since = s.last_refresh.map_or(f64::MAX, |t| t.elapsed().as_secs_f64());
             let wait = s.backoff.max(1.5) - since;
-            if wait > 0.0 {
-                if !s.timer_on {
-                    s.timer_on = true;
-                    let me = self.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_secs_f64(wait));
-                        me.st.lock().timer_on = false;
-                        me.pump();
-                    });
-                }
-                return;
+            if wait <= 0.0 {
+                s.want = false;
+                s.last_refresh = Some(Instant::now());
+                s.loading = true;
             }
-            s.want = false;
-            s.last_refresh = Some(Instant::now());
-            s.loading = true;
             wait
         };
-        let _ = wait;
-        let me = self.clone();
-        std::thread::spawn(move || {
-            me.load();
-            {
-                let mut s = me.st.lock();
+        if wait > 0.0 {
+            let me = Arc::downgrade(self);
+            return self.sync.after((self.me, "pump"), Duration::from_secs_f64(wait), move |_| {
+                if let Some(m) = me.upgrade() {
+                    m.pump();
+                }
+            });
+        }
+        self.sync.notify();
+        self.work(|m| {
+            m.load();
+            m.change(|s| {
                 s.loading = false;
                 s.loaded = true;
-            }
-            me.sync.notify();
-            me.pump();
+            });
+            m.pump();
         });
-        self.sync.notify();
+    }
+
+    fn work(self: &Arc<Self>, f: impl FnOnce(&Arc<Self>) + Send + 'static) {
+        let me = self.clone();
+        if !self.sync.work("env-history", move |_| f(&me)) {
+            self.change(|s| {
+                s.loading = false;
+                s.loaded = true;
+                s.error = Some(Msg::new("env.share.err.failed"));
+            });
+        }
     }
 
     fn id_num(e: &EnvLogEntry) -> i64 {
@@ -228,7 +285,7 @@ impl HistoryModel {
     fn load(&self) {
         let mut r = self.sync.log(&self.id, None, 50);
         if r.gone {
-            return self.mark_gone();
+            return Self::mark_gone(&mut self.st.lock());
         }
         if let Some(e) = r.error {
             return self.fail(e, false);
@@ -237,7 +294,7 @@ impl HistoryModel {
             let mut s = self.st.lock();
             s.error = None;
             s.backoff = 0.0;
-            s.entries.first().and_then(|e| e.id.parse::<i64>().ok())
+            s.entries.first().map(Self::id_num)
         };
         let Some(old_top) = old_top else {
             let mut s = self.st.lock();
@@ -245,24 +302,26 @@ impl HistoryModel {
             s.more = r.more;
             return;
         };
-        let mut fresh: Vec<EnvLogEntry> = r.entries.iter().filter(|e| Self::id_num(e) > old_top).cloned().collect();
+        let mut fresh: Vec<EnvLogEntry> = Vec::new();
         let mut pages = 1;
-        while r.more && r.entries.last().is_some_and(|l| Self::id_num(l) > old_top) {
+        loop {
+            let last = r.entries.last().map(|l| (l.id.clone(), Self::id_num(l)));
+            fresh.extend(r.entries.into_iter().filter(|e| Self::id_num(e) > old_top));
+            let Some((last, _)) = last.filter(|l| r.more && l.1 > old_top) else { break };
             if pages >= 6 {
+                // Too much came in between: the list starts again from these, with "Show older" under them.
                 let mut s = self.st.lock();
                 s.entries = fresh;
                 s.more = true;
                 return;
             }
-            let last = r.entries.last().map(|l| l.id.clone());
-            r = self.sync.log(&self.id, last.as_deref(), 50);
+            r = self.sync.log(&self.id, Some(&last), 50);
             if r.gone {
-                return self.mark_gone();
+                return Self::mark_gone(&mut self.st.lock());
             }
             if let Some(e) = r.error {
                 return self.fail(e, true);
             }
-            fresh.extend(r.entries.iter().filter(|e| Self::id_num(e) > old_top).cloned());
             pages += 1;
         }
         let mut s = self.st.lock();
@@ -274,13 +333,10 @@ impl HistoryModel {
         let mut s = self.st.lock();
         s.error = Some(e);
         s.backoff = if s.backoff == 0.0 { 1.5 } else { (s.backoff * 2.0).min(30.0) };
-        if retry {
-            s.want = true;
-        }
+        s.want |= retry;
     }
 
-    fn mark_gone(&self) {
-        let mut s = self.st.lock();
+    fn mark_gone(s: &mut Inner) {
         s.gone = true;
         s.entries.clear();
         s.more = false;
@@ -292,105 +348,107 @@ impl HistoryModel {
     pub fn older(self: &Arc<Self>) {
         let last = {
             let mut s = self.st.lock();
-            let Some(last) = s.entries.last().map(|e| e.id.clone()) else { return };
-            if s.loading {
-                return;
-            }
+            let Some(last) = s.entries.last().map(|e| e.id.clone()).filter(|_| !s.loading && !s.gone) else { return };
             s.loading = true;
             last
         };
-        let me = self.clone();
-        std::thread::spawn(move || {
-            let r = me.sync.log(&me.id, Some(&last), 50);
-            {
-                let mut s = me.st.lock();
+        self.sync.notify();
+        self.work(move |m| {
+            let r = m.sync.log(&m.id, Some(&last), 50);
+            m.change(|s| {
                 s.loading = false;
                 if r.gone {
-                    drop(s);
-                    me.mark_gone();
-                } else if let Some(e) = r.error {
-                    s.error = Some(e);
-                } else {
-                    s.error = None;
+                    return Self::mark_gone(s);
+                }
+                s.error = r.error;
+                if s.error.is_none() {
                     let known: HashSet<String> = s.entries.iter().map(|e| e.id.clone()).collect();
                     s.entries.extend(r.entries.into_iter().filter(|e| !known.contains(&e.id)));
                     s.more = r.more;
                 }
-            }
-            me.sync.notify();
-            me.pump();
+            });
+            m.pump();
         });
     }
 
-    /// "Restore" on a row after the confirm: the variable comes back through the share, then the history is asked again.
+    /// "Restore" on a row after the confirm: the variable comes back through the share, then the history is asked again (the share's
+    /// counter moved).
     pub fn restore(self: &Arc<Self>, entry_id: &str) {
-        let (path, name, base) = {
-            let s = self.st.lock();
-            let Some(e) = s.entries.iter().find(|e| e.id == entry_id) else { return };
-            let (Some(p), Some(n)) = (e.path.clone(), e.name.clone()) else { return };
-            let Some(v) = self.sync.restorable_version(&self.id, &p, &n) else { return };
-            (p, n, v)
-        };
-        {
-            let mut s = self.st.lock();
+        let found = self.st.lock().entries.iter().find(|e| e.id == entry_id).and_then(|e| Some((e.path.clone()?, e.name.clone()?)));
+        let Some((path, name)) = found else { return };
+        let Some(base) = self.sync.restorable_version(&self.id, &path, &name).filter(|_| !streamer::is_on()) else { return self.confirm(None) };
+        self.change(|s| {
             s.confirming = None;
             s.restored = Some(entry_id.to_owned());
-        }
-        self.sync.restore_in_share(&self.id, &path, &name, base);
-        self.sync.notify();
-        let me = self.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1500));
-            me.st.lock().restored = None;
-            me.sync.notify();
         });
-        self.refresh();
+        self.sync.restore_in_share(&self.id, &path, &name, base);
+        let me = Arc::downgrade(self);
+        self.sync.after((self.me, "restored"), Duration::from_millis(1500), move |_| {
+            if let Some(m) = me.upgrade() {
+                m.change(|s| s.restored = None);
+            }
+        });
     }
 
-    pub fn state(&self) -> HistoryState {
+    /// What the screen draws. When the share changed since the last time, its newest lines are asked for.
+    pub fn state(self: &Arc<Self>) -> HistoryState {
+        let share = self.sync.share(&self.id).filter(|s| !s.is_pending());
+        let now = share.map(|s| (s.seq, s.members));
+        let ask = {
+            let mut s = self.st.lock();
+            if now.is_none() && !s.gone {
+                Self::mark_gone(&mut s);
+            }
+            let new = now.is_some() && s.open && s.seen != now;
+            if new {
+                s.seen = now;
+            }
+            new
+        };
+        if ask {
+            self.refresh();
+        }
         let s = self.st.lock();
         let streamer = streamer::is_on();
-        // Only the newest change or deletion of a variable can be brought back.
-        let mut seen: HashSet<(String, String)> = HashSet::new();
+        let mut newest: HashSet<(&str, &str)> = HashSet::new();
         let today = Local::now().date_naive();
         let mut rows = Vec::new();
         for e in &s.entries {
-            let restorable = (|| {
-                if e.kind != "var_changed" && e.kind != "var_deleted" {
-                    return None;
-                }
-                let (p, n) = (e.path.clone()?, e.name.clone()?);
-                if !seen.insert((p.clone(), n.clone())) {
-                    return None;
-                }
-                self.sync.restorable_version(&self.id, &p, &n)
-            })();
+            let variable = e.path.as_deref().zip(e.name.as_deref());
+            let first = matches!(e.kind.as_str(), "var_changed" | "var_deleted") && variable.is_some_and(|v| newest.insert(v));
             if !s.filter.keeps(e) {
                 continue;
             }
-            let at = crate::merge::iso_secs(&e.at);
-            let day = at
-                .and_then(|t| Local.timestamp_opt(t as i64, 0).single())
-                .map(|d| {
-                    let d = d.date_naive();
-                    if d == today {
-                        Day::Today
-                    } else if today.pred_opt() == Some(d) {
-                        Day::Yesterday
-                    } else {
-                        Day::Date { year: d.year(), month: d.month(), day: d.day() }
-                    }
-                })
-                .unwrap_or(Day::Today);
+            let key = row_key(e);
+            let at = iso_secs(&e.at);
+            let shown = s.revealed.contains(&e.id) && !streamer;
+            let restorable = first && !streamer && variable.is_some_and(|(p, n)| self.sync.restorable_version(&self.id, p, n).is_some());
+            let who = |p: &Option<EnvPerson>| p.as_ref().map_or_else(|| t("env.history.deleted"), |p| p.name.clone());
+            let name = e.name.as_deref().map(streamer::alias_name);
+            let path = e.path.as_deref().map(streamer::alias_path);
             rows.push(HistoryRow {
-                key: row_key(e),
-                day,
+                id: e.id.clone(),
+                text: Msg::with(
+                    &format!("env.history.k.{key}"),
+                    &[
+                        ("actor", who(&e.actor)),
+                        ("target", who(&e.target)),
+                        ("name", name.clone().unwrap_or_default()),
+                        ("path", path.clone().unwrap_or_default()),
+                        ("count", e.count.unwrap_or(0).to_string()),
+                    ],
+                ),
+                key,
+                actor: e.actor.clone(),
+                target: e.target.clone(),
+                name,
+                path,
+                day: at.map_or(Day::Unknown, |at| day_of(at, today)),
                 at,
-                revealed: s.revealed.contains(&e.id) && !streamer,
-                confirming: s.confirming.as_deref() == Some(e.id.as_str()),
-                restored: s.restored.as_deref() == Some(e.id.as_str()),
+                value: value_of(e, key, shown),
                 restorable,
-                entry: e.clone(),
+                confirming: restorable && s.confirming.as_deref() == Some(e.id.as_str()),
+                restored: s.restored.as_deref() == Some(e.id.as_str()),
             });
         }
         HistoryState {
@@ -406,4 +464,30 @@ impl HistoryModel {
             streamer,
         }
     }
+}
+
+fn day_of(at: f64, today: chrono::NaiveDate) -> Day {
+    let Some(d) = Local.timestamp_opt(at as i64, 0).single().map(|d| d.date_naive()) else { return Day::Unknown };
+    if d == today {
+        Day::Today
+    } else if today.pred_opt() == Some(d) {
+        Day::Yesterday
+    } else {
+        Day::Date { year: d.year(), month: d.month(), day: d.day() }
+    }
+}
+
+fn value_of(e: &EnvLogEntry, key: &str, shown: bool) -> Value {
+    if !matches!(e.kind.as_str(), "var_added" | "var_changed" | "var_deleted" | "var_restored") || matches!(key, "var_on" | "var_off") {
+        return Value::None;
+    }
+    if e.old.is_none() && e.new.is_none() {
+        return Value::NotKept;
+    }
+    let (old, new) = match e.kind.as_str() {
+        "var_added" => (false, true),
+        "var_deleted" => (true, false),
+        _ => (e.old.is_some(), true),
+    };
+    if shown { Value::Shown { old: old.then(|| e.old.clone()), new: new.then(|| e.new.clone()) } } else { Value::Hidden { old, new } }
 }

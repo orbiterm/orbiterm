@@ -2,7 +2,7 @@
 //! map's place is in the middle; the panels around it are moved, hidden and sized by the user (`layout`).
 
 pub mod layout;
-mod panels;
+pub(crate) mod panels;
 
 use crate::hub::{Hub, HubEvent};
 use crate::pages::Page;

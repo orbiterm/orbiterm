@@ -1,0 +1,229 @@
+//! What the console is drawn with: its fixed colours (the admin plate's: terminal black, cream, orange, like the plate and
+//! DANGER, not themed), its icons, the plate and the choice of a few.
+
+use gpui::prelude::*;
+use gpui::*;
+use orbiterm_ui::{em, mono};
+use std::rc::Rc;
+
+pub fn bg() -> Hsla {
+    rgb(0x0f0907).into()
+}
+pub fn cream(a: f32) -> Hsla {
+    Hsla::from(rgb(0xfff1de)).opacity(a)
+}
+pub fn orange() -> Hsla {
+    rgb(0xff8a1a).into()
+}
+pub fn ink() -> Hsla {
+    rgb(0x1a0d00).into()
+}
+pub fn txt2() -> Hsla {
+    rgb(0xd9c3a8).into()
+}
+pub fn txt3() -> Hsla {
+    rgb(0xb39a82).into()
+}
+pub fn amber() -> Hsla {
+    rgb(0xffd23f).into()
+}
+pub fn red_text() -> Hsla {
+    rgb(0xff8a8a).into()
+}
+pub fn red(a: f32) -> Hsla {
+    Hsla::from(rgb(0xff4d4d)).opacity(a)
+}
+pub fn line() -> Hsla {
+    cream(0.16)
+}
+pub fn hair() -> Hsla {
+    cream(0.09)
+}
+pub fn raise() -> Hsla {
+    cream(0.045)
+}
+
+/// The page's rem is 16 px and the app's text 12.5 pt: CSS rem to the kit's em.
+pub fn rem(n: f32) -> Rems {
+    em(n * 1.28)
+}
+
+/// CSS pixels of text to the kit's em.
+pub fn fs(px_: f32) -> Rems {
+    em(px_ / 12.5)
+}
+
+/// The system's sans, which the console uses where the app's mono would show otherwise.
+pub fn sans() -> SharedString {
+    if cfg!(windows) { "Segoe UI".into() } else { ".SystemUIFont".into() }
+}
+
+macro_rules! ic {
+    ($name:ident, $body:literal) => {
+        pub const $name: &str = concat!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"#000\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\">",
+            $body,
+            "</svg>"
+        );
+    };
+}
+ic!(SHIELD, r#"<path d="M8 1.5 13.5 3.5v4c0 3.2-2.3 5.6-5.5 7-3.2-1.4-5.5-3.8-5.5-7v-4z"/>"#);
+ic!(SLOW, r#"<circle cx="8" cy="8.5" r="5.5"/><path d="M8 5.5v3l2 1.25M6.25 1.5h3.5"/>"#);
+ic!(BAN, r#"<circle cx="8" cy="8" r="6"/><path d="M3.9 3.9l8.2 8.2"/>"#);
+ic!(EYE, r#"<path d="M1.75 8s2.25-4.25 6.25-4.25S14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z"/><circle cx="8" cy="8" r="1.75"/><path d="M2.5 13.5l11-11"/>"#);
+ic!(BELL, r#"<path d="M4 7a4 4 0 0 1 8 0c0 3 1.25 4 1.25 4H2.75S4 10 4 7z"/><path d="M6.75 13.25a1.4 1.4 0 0 0 2.5 0"/>"#);
+ic!(WARN, r#"<path d="M8 2.25 14.25 13H1.75z"/><path d="M8 6.5v3M8 11.4v.1"/>"#);
+
+/// A kind of curb: the colours of its icon box and rule (the CSS's `--k` and `--kt`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Shield,
+    Slow,
+    Ban,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Ban, Kind::Slow, Kind::Shield];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Kind::Shield => "shield",
+            Kind::Slow => "slow",
+            Kind::Ban => "ban",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.id() == s)
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Kind::Shield => SHIELD,
+            Kind::Slow => SLOW,
+            Kind::Ban => BAN,
+        }
+    }
+
+    /// The tint of its box (`--k`) at an opacity.
+    pub fn tint(self, a: f32) -> Hsla {
+        match self {
+            Kind::Shield => cream(a),
+            Kind::Slow => amber().opacity(a),
+            Kind::Ban => red(a),
+        }
+    }
+
+    /// The colour of its icon and its lit edges (`--kt`).
+    pub fn lit(self, a: f32) -> Hsla {
+        match self {
+            Kind::Shield => cream(a),
+            Kind::Slow => amber().opacity(a),
+            Kind::Ban => red_text().opacity(a),
+        }
+    }
+}
+
+/// How long a curb lasts, as the form offers it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Dur {
+    H1,
+    H24,
+    D7,
+}
+
+impl Dur {
+    pub const ALL: [Dur; 3] = [Dur::H1, Dur::H24, Dur::D7];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Dur::H1 => "1h",
+            Dur::H24 => "24h",
+            Dur::D7 => "7d",
+        }
+    }
+
+    pub fn minutes(self) -> i64 {
+        match self {
+            Dur::H1 => 60,
+            Dur::H24 => 1440,
+            Dur::D7 => 10080,
+        }
+    }
+
+    /// What a form opens on.
+    pub fn default_for(kind: Kind) -> Dur {
+        if kind == Kind::Shield { Dur::H24 } else { Dur::H1 }
+    }
+}
+
+/// The admin plate "root#": the word in mono on terminal black, and the orange cell of the caret. The page slants it by 12
+/// degrees; this one stands straight.
+pub fn plate(h_rem: f32, fs_px: f32) -> Div {
+    let h = rem(h_rem);
+    div()
+        .flex()
+        .flex_none()
+        .items_stretch()
+        .h(h)
+        .bg(bg())
+        .border_1()
+        .border_color(cream(0.26))
+        .child(div().flex().items_center().px(rem(0.35)).font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(fs(fs_px)).text_color(cream(1.0)).child("root"))
+        .child(div().flex().items_center().justify_center().w(rem(h_rem * 0.68)).bg(orange()).text_color(ink()).font_family(mono()).font_weight(FontWeight::BOLD).text_size(fs(fs_px)).child("#"))
+}
+
+/// A choice of a few in the console's colours: the picked one on an orange thumb, red when it is the heavy one.
+pub fn choice<T: Clone + PartialEq + 'static>(
+    id: &'static str,
+    label: SharedString,
+    now: &T,
+    all: Vec<(T, SharedString)>,
+    heavy: bool,
+    pick: impl Fn(&T, &mut Window, &mut App) + 'static,
+) -> Div {
+    let pick = Rc::new(pick);
+    div()
+        .flex()
+        .flex_none()
+        .p(px(2.0))
+        .rounded(rem(0.5))
+        .bg(cream(0.06))
+        .border_1()
+        .border_color(line())
+        .role(Role::RadioGroup)
+        .aria_label(label)
+        .children(all.into_iter().enumerate().map(|(i, (value, text))| {
+            let on = &value == now;
+            let (v, pick) = (value.clone(), pick.clone());
+            div()
+                .id((id, i))
+                .flex()
+                .items_center()
+                .justify_center()
+                .min_w(rem(4.5))
+                .h(rem(1.55))
+                .px(rem(0.7))
+                .rounded(rem(0.4))
+                .cursor_pointer()
+                .whitespace_nowrap()
+                .font_family(sans())
+                .text_size(fs(13.0))
+                .aria_label(text.clone())
+                .map(|d| {
+                    if on {
+                        d.bg(if heavy { red(0.36) } else { orange().opacity(0.4) }).border_1().border_color(if heavy { red(0.6) } else { orange().opacity(0.55) }).text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD)
+                    } else {
+                        d.border_1().border_color(gpui::transparent_black()).text_color(txt2()).hover(|s| s.text_color(cream(1.0)))
+                    }
+                })
+                .child(text)
+                .on_click(move |_, window, cx| pick(&v, window, cx))
+        }))
+}
+
+/// A text with one stretch in other colours: "{by} gave a rocket ban" with the name bold and cream.
+pub fn marked(text: String, base: Hsla, marks: Vec<(std::ops::Range<usize>, HighlightStyle)>) -> StyledText {
+    let _ = base;
+    StyledText::new(text).with_highlights(marks)
+}

@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 
 struct Store {
     path: PathBuf,
+    /// The file is there and can't be read now: nothing is written over it.
+    unreadable: bool,
     values: Map<String, Value>,
 }
 
@@ -14,6 +16,7 @@ fn store() -> &'static Mutex<Store> {
     static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
     STORE.get_or_init(|| {
         let path = crate::paths::data().join("settings.json");
+        let mut unreadable = false;
         let values = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
                 Ok(Value::Object(map)) => map,
@@ -23,9 +26,15 @@ fn store() -> &'static Mutex<Store> {
                     Map::new()
                 }
             },
-            Err(_) => Map::new(),
+            Err(e) => {
+                unreadable = e.kind() != std::io::ErrorKind::NotFound;
+                if unreadable {
+                    tracing::error!("the settings can't be read, changes are not kept: {e}");
+                }
+                Map::new()
+            }
         };
-        Mutex::new(Store { path, values })
+        Mutex::new(Store { path, unreadable, values })
     })
 }
 
@@ -51,6 +60,9 @@ pub fn remove(key: &str) {
 }
 
 fn save(s: &Store) {
+    if s.unreadable {
+        return;
+    }
     let bytes = serde_json::to_vec_pretty(&s.values).unwrap_or_default();
     if let Err(e) = crate::paths::write_private(&s.path, &bytes) {
         tracing::warn!("cannot save settings: {e}");

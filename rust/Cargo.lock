@@ -4104,7 +4104,9 @@ dependencies = [
  "gpui-pre-platform",
  "orbiterm-base",
  "orbiterm-engine",
+ "orbiterm-git",
  "orbiterm-model",
+ "orbiterm-notes",
  "orbiterm-term",
  "orbiterm-ui",
  "parking_lot",
@@ -4311,6 +4313,138 @@ dependencies = [
  "smallvec",
  "tracing",
  "ureq",
+]
+
+[[package]]
+name = "orbiterm-ui-community"
+version = "0.40.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "chrono",
+ "gpui-base",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "image",
+ "orbiterm-base",
+ "orbiterm-cloud",
+ "orbiterm-term",
+ "orbiterm-ui",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "orbiterm-ui-git"
+version = "0.40.0"
+dependencies = [
+ "async-channel",
+ "gpui-base",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "orbiterm-base",
+ "orbiterm-engine",
+ "orbiterm-git",
+ "orbiterm-term",
+ "orbiterm-ui",
+ "parking_lot",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "orbiterm-ui-messages"
+version = "0.40.0"
+dependencies = [
+ "chrono",
+ "gpui-base",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "orbiterm-base",
+ "orbiterm-cloud",
+ "orbiterm-ui",
+ "parking_lot",
+ "regex",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "orbiterm-ui-notes"
+version = "0.40.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "dirs 6.0.0",
+ "gpui-base",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "orbiterm-base",
+ "orbiterm-cloud",
+ "orbiterm-notes",
+ "orbiterm-term",
+ "orbiterm-ui",
+ "parking_lot",
+ "serde_json",
+ "smallvec",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "orbiterm-ui-profile"
+version = "0.40.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "chrono",
+ "gpui-base",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "image",
+ "orbiterm-base",
+ "orbiterm-cloud",
+ "orbiterm-term",
+ "orbiterm-ui",
+ "parking_lot",
+ "regex",
+ "resvg",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "orbiterm-ui-settings"
+version = "0.40.0"
+dependencies = [
+ "chrono",
+ "gpui-base",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "orbiterm-base",
+ "orbiterm-cloud",
+ "orbiterm-engine",
+ "orbiterm-model",
+ "orbiterm-notes",
+ "orbiterm-term",
+ "orbiterm-ui",
+ "orbiterm-usage",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

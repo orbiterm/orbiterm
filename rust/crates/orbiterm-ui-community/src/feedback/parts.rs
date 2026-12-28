@@ -1,0 +1,139 @@
+//! What the feedback screens share: sizes, icons, the words for an error code, dates, and the pieces of the `.pk` window.
+
+use crate::chrome;
+use gpui::prelude::*;
+use gpui::*;
+use orbiterm_base::{t, tp};
+use orbiterm_ui::{self as ui, c, ca, em};
+
+/// A CSS rem as the app's em: the page's root is 16px, the app's text 12.5.
+pub fn rem(n: f32) -> Rems {
+    em(n * 1.28)
+}
+
+macro_rules! ic {
+    ($name:ident, $view:literal, $width:literal, $body:literal) => {
+        pub const $name: &str = concat!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"", $view,
+            "\" fill=\"none\" stroke=\"#000\" stroke-width=\"", $width,
+            "\" stroke-linecap=\"round\" stroke-linejoin=\"round\">", $body, "</svg>"
+        );
+    };
+}
+
+ic!(PLUS, "0 0 16 16", "1.6", r#"<path d="M8 3v10M3 8h10"/>"#);
+ic!(X, "0 0 16 16", "2", r#"<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>"#);
+ic!(PLAY, "0 0 16 16", "0", r##"<path fill="#000" d="M5.2 3.4v9.2a.6.6 0 0 0 .9.5l7.3-4.6a.6.6 0 0 0 0-1L6.1 2.9a.6.6 0 0 0-.9.5z"/>"##);
+ic!(CHECK, "0 0 16 16", "2.4", r#"<path d="M3.5 8.4l2.9 2.9 6.1-6.4"/>"#);
+ic!(WARN, "0 0 16 16", "1.6", r##"<path d="M8 2.2 14.3 13H1.7z"/><path d="M8 6.4v3.1"/><circle fill="#000" stroke="none" cx="8" cy="11.3" r=".55"/>"##);
+ic!(SAME, "0 0 16 16", "1.6", r#"<rect x="2.5" y="4.5" width="7.5" height="9" rx="1.4"/><path d="M6 4.5V3.6c0-.8.6-1.4 1.4-1.4h4.7c.8 0 1.4.6 1.4 1.4v6.3c0 .8-.6 1.4-1.4 1.4H10"/>"#);
+ic!(DROP, "0 0 24 24", "1.4", r#"<path d="M12 3.5v10.5M7.8 10l4.2 4.2 4.2-4.2"/><path d="M3.5 14.5v3.2c0 1.2 1 2.3 2.3 2.3h12.4c1.3 0 2.3-1 2.3-2.3v-3.2"/>"#);
+ic!(LEFT, "0 0 16 16", "1.6", r#"<path d="M10 3.5 5.5 8l4.5 4.5"/>"#);
+ic!(RIGHT, "0 0 16 16", "1.6", r#"<path d="M6 3.5 10.5 8 6 12.5"/>"#);
+ic!(BUBBLE, "0 0 24 24", "1.6", r##"<path d="M5 4.5h14a2 2 0 0 1 2 2V15a2 2 0 0 1-2 2h-7.5L6.5 21v-4H5a2 2 0 0 1-2-2V6.5a2 2 0 0 1 2-2z"/><circle fill="#000" stroke="none" cx="8.2" cy="10.8" r="1.1"/><circle fill="#000" stroke="none" cx="12" cy="10.8" r="1.1"/><circle fill="#000" stroke="none" cx="15.8" cy="10.8" r="1.1"/>"##);
+ic!(SHIELD, "0 0 24 24", "1.6", r##"<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/><path d="M12 8v5"/><circle fill="#000" stroke="none" cx="12" cy="16.2" r="0.6"/>"##);
+
+/// "6.5 MB" or "320 KB" (cloud.js `fbkSize`).
+pub fn size_text(n: u64) -> String {
+    if n >= 1_048_576 { format!("{:.1} MB", n as f64 / 1_048_576.0) } else { format!("{} KB", ((n as f64 / 1024.0).round() as u64).max(1)) }
+}
+
+/// "1:05".
+pub fn dur_text(s: f64) -> String {
+    let n = s.max(0.0).round() as u64;
+    format!("{}:{:02}", n / 60, n % 60)
+}
+
+/// A long name loses its middle: file names differ at their end.
+pub fn mid(name: &str, n: usize) -> String {
+    let c: Vec<char> = name.chars().collect();
+    if c.len() <= n {
+        return name.to_owned();
+    }
+    let tail = c.len().min((n as f32 * 0.72).round() as usize);
+    c[..n - 1 - tail.min(n - 1)].iter().collect::<String>() + "…" + &c[c.len() - tail..].iter().collect::<String>()
+}
+
+/// A file's type from its name's end, in capitals ("PNG"), empty when it has none.
+pub fn type_of(name: &str) -> String {
+    if name.contains('.') { name.rsplit('.').next().unwrap_or_default().to_uppercase() } else { String::new() }
+}
+
+pub fn machine() -> &'static str {
+    if cfg!(windows) { "PC" } else { "Mac" }
+}
+
+/// An API or app error code as a friendly line: `errors.<code>`, else the generic one (cloud.js `errMsg`).
+pub fn err_msg(code: &str) -> String {
+    let key = format!("errors.{code}");
+    let found = tp(&key, &[("machine", machine())]);
+    if code.is_empty() || found == key { t("common.error.generic") } else { found }
+}
+
+/// The same for the places that know a ban's end (`feedback_banned`) (cloud.js `errorText`).
+pub fn error_text(code: &str, until: Option<&str>) -> String {
+    if code == "feedback_banned" {
+        return match until.map(long_date).filter(|d| !d.is_empty()) {
+            Some(d) => tp("errors.feedback_banned.until", &[("date", &d)]),
+            None => t("errors.feedback_banned"),
+        };
+    }
+    err_msg(code)
+}
+
+/// "11 Dec 2026 · 15:20", or empty for no date.
+pub fn long_date(iso: &str) -> String {
+    use chrono::{Datelike, Local, TimeZone, Timelike};
+    let Some(ms) = crate::common::iso_ms(iso) else { return String::new() };
+    let Some(d) = Local.timestamp_millis_opt(ms as i64).single() else { return String::new() };
+    format!("{} {} {} · {:02}:{:02}", d.day(), ui::fmt::month(d.date_naive()), d.year(), d.hour(), d.minute())
+}
+
+/// A text with one `{name}` that is drawn in an element of its own (a bold file name, a key): the text before, the element,
+/// the text after. The cut is made where the value stood.
+pub fn with_piece(key: &str, name: &str, params: &[(&str, &str)], piece: impl IntoElement) -> Div {
+    let mark = format!("\u{1}{name}\u{1}");
+    let mut all = params.to_vec();
+    all.push((name, &mark));
+    let text = tp(key, &all);
+    let mut parts = text.splitn(2, mark.as_str());
+    let before = parts.next().unwrap_or_default().to_owned();
+    let after = parts.next().unwrap_or_default().to_owned();
+    div().flex().flex_wrap().items_baseline().child(before).child(piece).child(after)
+}
+
+/// The window's title bar: the three lights (only the red one does anything), the icon and the name.
+pub fn title_bar(icon: &'static str, name: String, close: impl Fn(&mut Window, &mut App) + 'static) -> Div {
+    let light = |color: u32| div().size(px(12.0)).rounded_full().bg(rgb(color)).flex_none();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(9.0))
+        .h(px(34.0))
+        .px(px(14.0))
+        .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.0), 1.0)))
+        .child(
+            div()
+                .flex()
+                .gap(px(8.0))
+                .mr(px(4.0))
+                .child(
+                    light(0xff5f57)
+                        .id("light-close")
+                        .cursor_pointer()
+                        .aria_label(t("common.close"))
+                        .tooltip(ui::tip(t("common.close")))
+                        .on_click(move |_, window, cx| close(window, cx)),
+                )
+                .child(light(0xfebc2e))
+                .child(light(0x28c840)),
+        )
+        .child(ui::icon(icon, 1.3, c("accent")))
+        .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(SharedString::from(name.to_uppercase())))
+}
+
+/// The `.pk` frame with a title bar, for a feedback window of `width_em`.
+pub fn window(width_em: f32, title: Div) -> Div {
+    chrome::pk(width_em).child(title)
+}

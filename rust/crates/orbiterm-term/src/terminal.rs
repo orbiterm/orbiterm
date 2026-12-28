@@ -588,6 +588,10 @@ impl TerminalView {
         }
     }
 
+    pub fn selected_text(&self) -> Option<String> {
+        self.grid.borrow().vt.selection_text()
+    }
+
     pub fn selection(&self) -> Option<vt::SelectionPositions> {
         self.grid.borrow().vt.selection_positions()
     }
@@ -801,6 +805,29 @@ impl TerminalView {
         }
         drop(g);
         cx.notify();
+    }
+
+    /// Everything the terminal holds, its history too, as text: a wrapped line is one line.
+    pub fn whole_text(&self) -> String {
+        let g = self.grid.borrow();
+        let (mut text, mut from) = (String::new(), 0);
+        loop {
+            let part = g.vt.text_rows(from, u64::MAX);
+            if part.rows.is_empty() {
+                break;
+            }
+            from += part.rows.len() as u64;
+            for row in part.rows {
+                let line: String = row.cells.iter().map(|c| if c.text.is_empty() { " " } else { c.text.as_str() }).collect();
+                if row.wrapped {
+                    text.push_str(&line);
+                } else {
+                    text.push_str(line.trim_end());
+                    text.push('\n');
+                }
+            }
+        }
+        text
     }
 
     pub fn text_rows(&self, from: u64, count: u64) -> vt::TextRows {

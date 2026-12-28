@@ -33,7 +33,7 @@ pub fn cat_color(cat: &str) -> Hsla {
     })
 }
 
-fn cat_label(cat: &str) -> String {
+pub fn cat_label(cat: &str) -> String {
     if CATS.contains(&cat) { t(&format!("app.cat.{cat}")) } else { cat.to_owned() }
 }
 

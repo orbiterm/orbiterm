@@ -106,12 +106,9 @@ impl AcctNote {
     pub fn tail_text(&self) -> String {
         match &self.kind {
             AcctNoteKind::Limit { fills, to, other_out, .. } => {
+                // With an account to go on with, its button says so.
                 let f = tp("claudeAccounts.limit.fills", &[("when", fills)]);
-                match (to, other_out) {
-                    (Some(to), _) => f + &tp("claudeAccounts.limit.continue", &[("label", &to.label)]),
-                    (None, Some(o)) => format!("{f} {o}"),
-                    (None, None) => f,
-                }
+                if let (None, Some(o)) = (to, other_out) { format!("{f} {o}") } else { f }
             }
             AcctNoteKind::Low { to, idle, .. } => tp(if *idle { "claudeAccounts.limit.continue" } else { "claudeAccounts.low.switchEnd" }, &[("label", &to.label)]),
             AcctNoteKind::Went { from_label, fills, .. } => fills.as_ref().map(|f| tp("claudeAccounts.went.fills", &[("from", from_label), ("when", f)])).unwrap_or_default(),
@@ -123,7 +120,7 @@ impl AcctNote {
     pub fn spoken(&self) -> String {
         match &self.kind {
             AcctNoteKind::Went { from_label, fills, .. } => self.main_text() + &tp("claudeAccounts.went.fills", &[("from", from_label), ("when", &fills.clone().unwrap_or_else(|| t("claudeAccounts.fills.later")))]),
-            AcctNoteKind::Limit { to: None, other_out, .. } => format!("{} {}", self.main_text() + &tp("claudeAccounts.limit.fills", &[("when", &limit_fills(&self.kind))]), other_out.clone().unwrap_or_default()),
+            AcctNoteKind::Limit { to: Some(to), .. } => self.main_text() + &self.tail_text() + &tp("claudeAccounts.limit.continue", &[("label", &to.label)]),
             _ => self.main_text() + &self.tail_text(),
         }
     }
@@ -166,13 +163,6 @@ impl AcctNote {
             AcctNoteKind::Went { .. } => Some(t("claudeAccounts.help.dismiss")),
             AcctNoteKind::Switching { .. } => None,
         }
-    }
-}
-
-fn limit_fills(k: &AcctNoteKind) -> String {
-    match k {
-        AcctNoteKind::Limit { fills, .. } => fills.clone(),
-        _ => String::new(),
     }
 }
 
@@ -244,6 +234,31 @@ pub struct AcctHud {
     pub went_at: f64,
     /// Sessions whose new Claude is on its way, with the pid they had.
     pub switching: HashMap<String, i32>,
+}
+
+impl AcctHud {
+    /// Before `decide_note`, at every change of the pane's brief: what is over goes. A "went on" note stays until the next prompt (and
+    /// 30 s while the new Claude hasn't registered yet); "Not now" on a limit note lasts until a normal reply came. True: the note
+    /// stays as it is now, nothing to decide.
+    pub fn settle(&mut self, brief: Option<&SessionBrief>, now: f64) -> bool {
+        let went = self.note.as_ref().is_some_and(|n| matches!(n.kind, AcctNoteKind::Went { .. }));
+        let Some(b) = brief.filter(|b| b.live) else {
+            if !(self.hold || went && now - self.went_at < 30_000.0) {
+                self.note = None;
+            }
+            return true;
+        };
+        if went && b.status == "busy" && b.status_since > self.went_at {
+            self.note = None;
+        }
+        if went || self.hold {
+            return true;
+        }
+        if !b.limit_hit {
+            self.limit_quiet.remove(&b.id);
+        }
+        false
+    }
 }
 
 /// The chip: the account a pane runs with, what it has left, whether it is out, and a waiting switch.

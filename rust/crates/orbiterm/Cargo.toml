@@ -16,7 +16,9 @@ path = "src/main.rs"
 [dependencies]
 orbiterm-base.workspace = true
 orbiterm-engine.workspace = true
+orbiterm-git.workspace = true
 orbiterm-model.workspace = true
+orbiterm-notes.workspace = true
 orbiterm-term.workspace = true
 orbiterm-ui.workspace = true
 gpui.workspace = true

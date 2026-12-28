@@ -13,6 +13,7 @@ use notify::{RecursiveMode, Watcher};
 use orbiterm_base::paths;
 use orbiterm_usage::ledger::{Days, Ledger};
 use orbiterm_usage::{codex_hooks, cursor_hooks, cursor_usage, limits};
+use parking_lot::Mutex;
 use serde_json::Value;
 
 use crate::chat_paths::cursor_home;
@@ -31,7 +32,9 @@ pub(crate) enum Cmd {
     Dismiss(String, Option<i32>),
     RefreshHistory,
     RepublishNames,
-    Paths(Vec<PathBuf>),
+    /// The watcher put the first of some changed paths in the engine's list.
+    Paths,
+    EventsLost,
     CodexUsage(Option<Value>),
     AgyUsage(Option<Value>),
     CursorUsage(cursor_usage::Outcome),
@@ -176,6 +179,10 @@ const TOGETHER: Duration = Duration::from_millis(400);
 /// The state goes out at most this often while things happen, and this often when nothing does (its figures by time).
 const BUSY: Duration = Duration::from_secs(1);
 const QUIET: Duration = Duration::from_secs(5);
+/// How often every transcript's time is looked at again, for a change the watcher didn't tell. FSEvents says when it lost
+/// some, so there it is only a net under the net; on Windows nothing says so. (A little under the minutes it stands for:
+/// the timer that asks may come a moment early.)
+const RESCAN: Duration = Duration::from_secs(if cfg!(windows) { 50 } else { 590 });
 
 struct Timer {
     every: Duration,
@@ -188,14 +195,18 @@ struct Runner {
     rx: mpsc::Receiver<Cmd>,
     timers: Vec<Timer>,
     watcher: Option<notify::RecommendedWatcher>,
-    /// Changed paths collected while the watcher delivers them (FSEvents' 0.2 s latency).
-    paths: Vec<PathBuf>,
+    /// Folders to watch that aren't there yet (an AI that isn't installed).
+    unwatched: Vec<PathBuf>,
+    last_rescan: Instant,
+    /// Changed paths, put there by the watcher's thread and taken a moment after the first (FSEvents' 0.2 s latency in the
+    /// Swift engine): a burst wakes the engine once.
+    paths: Arc<Mutex<Vec<PathBuf>>>,
     paths_due: Option<Instant>,
 }
 
 impl Runner {
     fn new(st: State, rx: mpsc::Receiver<Cmd>) -> Self {
-        Runner { st, rx, timers: Vec::new(), watcher: None, paths: Vec::new(), paths_due: None }
+        Runner { st, rx, timers: Vec::new(), watcher: None, unwatched: Vec::new(), last_rescan: Instant::now(), paths: Arc::default(), paths_due: None }
     }
 
     fn run(mut self) {
@@ -221,7 +232,7 @@ impl Runner {
             }
             if self.paths_due.is_some_and(|d| d <= now) {
                 self.paths_due = None;
-                let paths = std::mem::take(&mut self.paths);
+                let paths = std::mem::take(&mut *self.paths.lock());
                 self.on_paths(paths);
             }
             if self.publish_due().is_some_and(|d| d <= Instant::now()) {
@@ -277,10 +288,10 @@ impl Runner {
                 st.publish_state();
                 st.publish_history();
             }
-            Cmd::Paths(p) => {
-                self.paths.extend(p);
+            Cmd::Paths => {
                 self.paths_due.get_or_insert(Instant::now() + Duration::from_millis(200));
             }
+            Cmd::EventsLost => st.after(1.0, Job::Rescan),
             Cmd::CodexUsage(fresh) => {
                 st.usage.codex_pending = false;
                 if let Some(fresh) = fresh {
@@ -355,6 +366,28 @@ impl Runner {
             Job::CodexWaitChanged => st.codex_wait_changed(),
             Job::FlushEvents => st.flush_events(),
             Job::ReadLedger => st.read_ledger(),
+            Job::Rescan => {
+                tracing::info!("the watcher lost events: looking at everything again");
+                self.rescan();
+                let st = &mut self.st;
+                st.poll_registry();
+                st.codex_changed();
+                st.codex_wait_changed();
+                st.agy_changed();
+                st.cursor_changed();
+                st.scan_history(false);
+            }
+        }
+    }
+
+    /// Reads on every transcript written since the last time.
+    fn rescan(&mut self) {
+        self.last_rescan = Instant::now();
+        let st = &mut self.st;
+        let since = st.last_scan - 5000.0;
+        st.last_scan = now_ms();
+        for fp in st.collect_files(since) {
+            st.pump(&fp);
         }
     }
 
@@ -376,10 +409,10 @@ impl Runner {
                 }
             }
             Tick::Collect => {
-                let since = st.last_scan - 5000.0;
-                st.last_scan = now_ms();
-                for fp in st.collect_files(since) {
-                    st.pump(&fp);
+                let more = self.watch_more();
+                let watched = self.watcher.is_some() && !self.unwatched.iter().any(|p| p.as_os_str() == self.st.projects.as_str());
+                if more || !watched || self.last_rescan.elapsed() >= RESCAN {
+                    self.rescan();
                 }
             }
             Tick::History => st.scan_history(false),
@@ -409,6 +442,7 @@ impl Runner {
             cursor_hooks::install();
         }
         let t0 = Instant::now();
+        st.last_scan = now_ms();
         st.poll_registry();
         let n = st.index_today();
         st.settle_rings();
@@ -418,8 +452,9 @@ impl Runner {
         st.send_init();
         st.scan_history(true);
         self.start_watch();
+        // What was written while the index ran, before anyone watched.
+        self.rescan();
         let st = &mut self.st;
-        st.last_scan = now_ms();
         st.refresh_codex_usage();
         st.refresh_agy_usage();
         st.refresh_cursor_usage();
@@ -448,15 +483,26 @@ impl Runner {
 
     fn start_watch(&mut self) {
         let tx = self.st.cmd.clone();
+        let paths = self.paths.clone();
         let handler = move |res: notify::Result<notify::Event>| match res {
             Ok(ev) => {
-                if !ev.paths.is_empty() {
-                    let _ = tx.send(Cmd::Paths(ev.paths));
+                if ev.need_rescan() {
+                    let _ = tx.send(Cmd::EventsLost);
+                }
+                let mut list = paths.lock();
+                let first = list.is_empty();
+                for p in ev.paths {
+                    if list.last() != Some(&p) {
+                        list.push(p);
+                    }
+                }
+                if first && !list.is_empty() {
+                    let _ = tx.send(Cmd::Paths);
                 }
             }
             Err(e) => tracing::warn!("watcher: {e}"),
         };
-        let mut watcher = match notify::recommended_watcher(handler) {
+        let watcher = match notify::recommended_watcher(handler) {
             Ok(w) => w,
             Err(e) => return tracing::error!("cannot watch files: {e}"),
         };
@@ -473,13 +519,26 @@ impl Runner {
         watched.push(cursor_hooks::dir());
         watched.push(cursor_home().join("chats"));
         watched.push(cursor_home().join("projects"));
-        for p in watched {
-            if p.exists()
-                && let Err(e) = watcher.watch(&p, RecursiveMode::Recursive) {
-                    tracing::warn!("cannot watch {}: {e}", p.display());
-                }
-        }
         self.watcher = Some(watcher);
+        self.unwatched = watched;
+        self.watch_more();
+    }
+
+    /// Watches the folders that are there by now; whether there were any. Claude, or another AI, may be installed, or a
+    /// second account added, while the app runs.
+    fn watch_more(&mut self) -> bool {
+        let Some(watcher) = &mut self.watcher else { return false };
+        let before = self.unwatched.len();
+        self.unwatched.retain(|p| {
+            if !p.exists() {
+                return true;
+            }
+            if let Err(e) = watcher.watch(p, RecursiveMode::Recursive) {
+                tracing::warn!("cannot watch {}: {e}", p.display());
+            }
+            false
+        });
+        self.unwatched.len() < before
     }
 
     fn on_paths(&mut self, mut paths: Vec<PathBuf>) {

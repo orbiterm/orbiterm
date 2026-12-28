@@ -1,0 +1,86 @@
+//! VS Code's icon font, by name: the same code points the page draws (git.js `CP`).
+
+use gpui::prelude::*;
+use gpui::*;
+
+/// The font file of the page's own `codicon.ttf` (Microsoft, CC BY 4.0).
+pub const FONT: &[u8] = include_bytes!("../../../../mac/Resources/web/codicon.ttf");
+
+/// Adds the font to the text system. Once, before the first window.
+pub fn load(cx: &mut App) {
+    if let Err(e) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(FONT)]) {
+        tracing::warn!("the icon font was not loaded: {e:#}");
+    }
+}
+
+pub fn glyph(name: &str) -> char {
+    let cp = match name {
+        "chevron-down" => 0xeab4,
+        "chevron-right" => 0xeab6,
+        "repo" => 0xea62,
+        "repo-selected" => 0xec69,
+        "git-branch" => 0xec6f,
+        "check" => 0xeab2,
+        "refresh" => 0xeb37,
+        "ellipsis" => 0xea7c,
+        "add" => 0xea60,
+        "remove" => 0xeb3b,
+        "discard" => 0xeae2,
+        "go-to-file" => 0xea94,
+        "cloud" => 0xebaa,
+        "cloud-upload" => 0xeac3,
+        "sync" => 0xea77,
+        "arrow-up" => 0xeaa1,
+        "arrow-down" => 0xea9a,
+        "close" => 0xea76,
+        "tag" => 0xea66,
+        "source-control" => 0xea68,
+        "files" => 0xeaf0,
+        "git-fetch" => 0xecb2,
+        "collapse-all" => 0xeac5,
+        "target" => 0xebf8,
+        "bell" => 0xeaa2,
+        "error" => 0xea87,
+        "warning" => 0xea6c,
+        "repo-pull" => 0xeb40,
+        "repo-push" => 0xeb41,
+        "git-commit" => 0xeafc,
+        "whitespace" => 0xeb7d,
+        "map" => 0xec05,
+        "remote" => 0xeb3a,
+        "split-horizontal" => 0xeb56,
+        "diff-single" => 0xec22,
+        "circle-filled" => 0xea71,
+        "open-preview" => 0xeb28,
+        "edit" => 0xea73,
+        "folder-opened" => 0xeaf7,
+        "save" => 0xeb4b,
+        "rocket" => 0xeb44,
+        "search" => 0xea6d,
+        "arrow-right" => 0xea9c,
+        "replace-all" => 0xeb3d,
+        "case-sensitive" => 0xeab1,
+        _ => 0xea71,
+    };
+    char::from_u32(cp).unwrap_or('?')
+}
+
+/// An icon of VS Code's, 16 px high like the page's, in the colour it is given.
+pub fn ci(name: &str, color: Hsla) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(crate::look::u(16.0))
+        .font_family("codicon")
+        .text_size(crate::look::u(16.0))
+        .line_height(relative(1.0))
+        .text_color(color)
+        .child(glyph(name).to_string())
+}
+
+/// The same, with the size of its own.
+pub fn ci_sized(name: &str, px_size: f32, color: Hsla) -> Div {
+    ci(name, color).size(crate::look::u(px_size)).text_size(crate::look::u(px_size))
+}

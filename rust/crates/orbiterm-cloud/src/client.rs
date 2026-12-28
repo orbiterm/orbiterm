@@ -578,17 +578,17 @@ impl Client {
         }
     }
 
-    /// The API no longer takes `used` (401 unauthorized): it goes, unless another one came meanwhile. The file is put aside
-    /// (`….old`), not deleted: it was the only key to an account that never signed in.
-    pub(crate) fn drop_token(&self, used: &str) {
+    /// The API no longer takes `used` (401 unauthorized): it goes, unless another one came meanwhile. With `aside` the file is
+    /// kept under another name (`….old`): it was the only key to an account that never signed in.
+    pub(crate) fn drop_token(&self, used: &str, aside: bool) {
         let mut t = self.0.token.lock();
         if t.as_deref() != Some(used) {
             return;
         }
         *t = None;
-        let mut aside = self.0.token_file.clone().into_os_string();
-        aside.push(".old");
-        if std::fs::rename(&self.0.token_file, aside).is_err() {
+        let mut old = self.0.token_file.clone().into_os_string();
+        old.push(".old");
+        if !aside || std::fs::rename(&self.0.token_file, old).is_err() {
             let _ = std::fs::remove_file(&self.0.token_file);
         }
     }

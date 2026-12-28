@@ -1,0 +1,171 @@
+//! The drawings of this page (the web page's inline SVGs) and the small shared pieces of its look.
+
+use gpui::prelude::*;
+use gpui::*;
+use orbiterm_ui::{c, ca, em, icon};
+
+macro_rules! ic {
+    ($name:ident, $view:literal, $width:literal, $body:literal) => {
+        pub const $name: &str = concat!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"", $view,
+            "\" fill=\"none\" stroke=\"#000\" stroke-width=\"", $width,
+            "\" stroke-linecap=\"round\" stroke-linejoin=\"round\">", $body, "</svg>"
+        );
+    };
+}
+
+ic!(CHECK, "0 0 16 16", "2.8", r#"<path d="M3.2 8.5 6.5 11.6 12.8 4.8"/>"#);
+ic!(CHECK_SMALL, "0 0 16 16", "1.8", r#"<path d="M3.2 8.5 6.5 11.6 12.8 4.8"/>"#);
+ic!(X, "0 0 16 16", "1.8", r#"<path d="M4 4l8 8M12 4l-8 8"/>"#);
+ic!(COPY, "0 0 24 24", "1.8", r#"<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>"#);
+ic!(BELL, "0 0 24 24", "1.8", r#"<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 21h4"/>"#);
+ic!(LOCK, "0 0 24 24", "1.8", r#"<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>"#);
+ic!(INFO, "0 0 24 24", "1.8", r#"<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.01"/>"#);
+ic!(GO, "0 0 7 12", "1.8", r#"<path d="M1 1l5 5-5 5"/>"#);
+pub const GITHUB: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#000"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55v-2.1c-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.78 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.77.11 3.06.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.42.36.79 1.07.79 2.16v3.2c0 .31.21.67.79.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>"##;
+
+// A status icon fills up as a task moves right.
+ic!(ST_VOTE, "0 0 16 16", "1.5", r#"<circle cx="8" cy="8" r="6.25"/><path d="M5.2 9.2 8 6.4l2.8 2.8" stroke-width="1.6"/>"#);
+ic!(ST_OPEN, "0 0 16 16", "1.5", r#"<circle cx="8" cy="8" r="6.25" stroke-dasharray="2.6 2"/>"#);
+pub const ST_BUILD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.5"><circle cx="8" cy="8" r="6.25"/><path d="M8 3.5a4.5 4.5 0 0 1 0 9z" fill="#000" stroke="none"/></svg>"##;
+pub const ST_REVIEW: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.5"><circle cx="8" cy="8" r="6.25"/><path d="M8 3.5a4.5 4.5 0 1 1-4.5 4.5H8z" fill="#000" stroke="none"/></svg>"##;
+pub const ST_SHIPPED_DISC: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#000"/></svg>"##;
+ic!(ST_SHIPPED_TICK, "0 0 16 16", "1.7", r#"<path d="M5 8.3 7.1 10.4 11 5.9"/>"#);
+
+// Health.
+ic!(HP_ON_TRACK, "0 0 16 16", "1.5", r#"<circle cx="8" cy="8" r="6.25"/><path d="M5.2 8.4 7.2 10.4 10.9 6" stroke-width="1.6"/>"#);
+ic!(HP_AT_RISK, "0 0 16 16", "1.5", r#"<path d="M8 2.2 14.2 13H1.8z"/><path d="M8 6.3v3.2M8 11.2v.01" stroke-width="1.6"/>"#);
+pub const HP_OFF_TRACK_BOX: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="3" fill="#000"/></svg>"##;
+ic!(HP_OFF_TRACK_X, "0 0 16 16", "1.6", r#"<path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8"/>"#);
+
+/// The page's reading font: the system's, not the app's monospace.
+pub fn read_font() -> SharedString {
+    if cfg!(target_os = "macos") { ".SystemUIFont".into() } else { "Segoe UI".into() }
+}
+
+/// A size in the web page's pixels, in em of the app's text (12.5 px), so it grows with the text setting.
+pub fn p(px_: f32) -> Rems {
+    em(px_ / orbiterm_ui::TEXT)
+}
+
+/// A status icon at `size` px in a colour. Shipped is a disc with the check cut out of it.
+pub fn status_icon(kind: &str, size: f32, color: Hsla) -> AnyElement {
+    let one = |svg: &'static str| icon(svg, size / orbiterm_ui::TEXT, color).into_any_element();
+    match kind {
+        "vote" => one(ST_VOTE),
+        "open" => one(ST_OPEN),
+        "build" => one(ST_BUILD),
+        "review" => one(ST_REVIEW),
+        _ => div()
+            .relative()
+            .flex_none()
+            .size(p(size))
+            .child(icon(ST_SHIPPED_DISC, size / orbiterm_ui::TEXT, color).absolute().top_0().left_0())
+            .child(icon(ST_SHIPPED_TICK, size / orbiterm_ui::TEXT, c("panel")).absolute().top_0().left_0())
+            .into_any_element(),
+    }
+}
+
+/// The colour of a status ("--c" of the columns).
+pub fn status_color(kind: &str) -> Hsla {
+    match kind {
+        "build" => c("amber"),
+        "review" => c("violet"),
+        "shipped" => c("green"),
+        _ => c("txt3"),
+    }
+}
+
+/// A health icon at `size` px.
+pub fn health_icon(kind: &str, size: f32, color: Hsla) -> AnyElement {
+    let one = |svg: &'static str| icon(svg, size / orbiterm_ui::TEXT, color).into_any_element();
+    match kind {
+        "at_risk" => one(HP_AT_RISK),
+        "off_track" => div()
+            .relative()
+            .flex_none()
+            .size(p(size))
+            .child(icon(HP_OFF_TRACK_BOX, size / orbiterm_ui::TEXT, color).absolute().top_0().left_0())
+            .child(icon(HP_OFF_TRACK_X, size / orbiterm_ui::TEXT, c("panel")).absolute().top_0().left_0())
+            .into_any_element(),
+        _ => one(HP_ON_TRACK),
+    }
+}
+
+/// The health's colour (`[data-h]` --hc).
+pub fn health_color(kind: &str) -> Hsla {
+    match kind {
+        "at_risk" => c("accent-soft"),
+        "off_track" => c("accent"),
+        _ => c("txt2"),
+    }
+}
+
+/// A person's round letter, the picture over it when there is one. `you` draws the viewer's own letter in the accent.
+pub fn person_av(name: &str, size: f32, picture: Option<&str>, you: bool, cx: &mut App) -> Div {
+    let letter = if you {
+        orbiterm_base::t("build.you").chars().next().map(|l| l.to_uppercase().to_string()).unwrap_or_default()
+    } else {
+        name.chars().next().map(|l| l.to_uppercase().to_string()).unwrap_or_else(|| "?".into())
+    };
+    let pic = picture.and_then(|u| orbiterm_ui::pictures::picture(u, (size * 3.0) as u32, cx));
+    div()
+        .relative()
+        .flex_none()
+        .size(p(size))
+        .rounded_full()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(read_font())
+        .font_weight(FontWeight::BOLD)
+        .text_size(p(size * 0.45))
+        .when(you, |d| d.bg(c("accent")).text_color(c("ink")))
+        .when(!you, |d| d.bg(ca("accent", 0.18)).text_color(c("accent-soft")))
+        .when(pic.is_some(), |d| d.text_color(gpui::transparent_black()))
+        .child(letter)
+        .when_some(pic, |d, pic| d.child(img(pic).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)))
+}
+
+/// The dashed circle of "nobody yet".
+pub fn nobody(size: f32) -> Div {
+    div().flex_none().size(p(size)).rounded_full().border_dashed().border_color(c("txt3")).border(px(1.5))
+}
+
+/// A small button of the page, as `.bld-btn`: a frame, the accent text; `primary` filled.
+pub fn bld_btn(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool, plain: bool) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(p(7.0))
+        .min_h(p(36.0))
+        .px(p(if plain { 8.0 } else { 16.0 }))
+        .rounded(p(9.0))
+        .border_1()
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .font_family(read_font())
+        .text_size(p(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .aria_label(label.clone())
+        .map(|d| {
+            if primary {
+                d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).hover(|s| s.bg(c("accent-soft")))
+            } else if plain {
+                d.border_color(gpui::transparent_black()).text_color(c("txt3")).hover(|s| s.text_color(c("hi")))
+            } else {
+                d.border_color(ca("accent", 0.5)).text_color(c("accent-soft")).hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.08)).text_color(c("hi")))
+            }
+        })
+        .child(label)
+}
+
+/// The same, but one that can't be used now.
+pub fn bld_off(b: Stateful<Div>) -> Stateful<Div> {
+    b.opacity(0.5).cursor_default()
+}

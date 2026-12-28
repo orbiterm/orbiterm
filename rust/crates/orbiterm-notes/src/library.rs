@@ -167,7 +167,8 @@ pub trait Live: Send + Sync {
     fn visit(&self, id: &str, f: &mut dyn FnMut()) -> bool;
 }
 
-/// Dropped, it keeps what isn't kept yet; an app that ends without dropping it calls `close()`.
+/// The app calls `close()` before it quits: a thread may still hold the library then, and what isn't kept yet is only written
+/// by that, or when the last holder lets go.
 pub struct Library {
     pub store: Arc<Store>,
     st: Mutex<State>,
@@ -527,7 +528,11 @@ impl Library {
         false
     }
 
-    fn adopt(st: &mut State, n: Note, at: usize) {
+    /// A note put in, never under the id of one that is here (each has one file): it gets an id of its own then.
+    fn adopt(st: &mut State, mut n: Note, at: usize) {
+        if Self::index(st, id_of(&n)).is_some() {
+            n.insert("id".into(), crate::util::new_id().into());
+        }
         let had = note::blocks_in(&n).iter().filter_map(|b| b.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
         st.orig_ids.insert(id_of(&n).to_owned(), had);
         let at = at.min(st.notes.len());
@@ -1639,9 +1644,13 @@ impl Library {
         self.board();
     }
 
-    /// A note put first on the board (one somebody shared with this account).
-    pub fn add_note(&self, n: Note) {
-        Self::adopt(&mut self.st.lock(), n, 0);
+    /// A note put first on the board (one somebody shared with this account). Its id (another one when a note here has its own).
+    pub fn add_note(&self, n: Note) -> String {
+        let mut st = self.st.lock();
+        Self::adopt(&mut st, n, 0);
+        let id = id_of(&st.notes[0]).to_owned();
+        drop(st);
         self.board();
+        id
     }
 }

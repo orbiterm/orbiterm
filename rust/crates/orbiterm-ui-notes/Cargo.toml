@@ -1,0 +1,26 @@
+[package]
+name = "orbiterm-ui-notes"
+description = "Orbiterm's notes screens and editor"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiterm-base.workspace = true
+orbiterm-notes.workspace = true
+orbiterm-cloud.workspace = true
+orbiterm-ui.workspace = true
+gpui.workspace = true
+gpui-base.workspace = true
+anyhow.workspace = true
+async-channel.workspace = true
+dirs.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+orbiterm-term.workspace = true
+gpui_platform.workspace = true
+tracing-subscriber.workspace = true

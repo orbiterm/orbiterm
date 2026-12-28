@@ -1,25 +1,28 @@
 //! "Where do the files go?" (mac `LinkModel`): the folder of this computer a share is tied to, a preview of what adding does to
-//! each file (names and counts only, never values), and the final link.
+//! each file (names and counts only, never values), and the final link. Git, the disk and the server are asked on other threads.
 
 use crate::api::Msg;
 use crate::files;
 use crate::merge::{effective, is_dangerous, same};
 use crate::sync::{EnvSync, root_of};
-use crate::types::{EnvInitial, EnvShare, Known, Snapshot};
+use crate::types::{EnvInitial, EnvPerson, EnvRemote, EnvShare, Known, Snapshot};
 use parking_lot::Mutex;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Preview {
     pub path: String,
     pub creates: bool,
-    /// The folder the file would go in, when it isn't there.
+    /// The folder the file would go in, when it isn't there: the file is left out.
     pub no_folder: Option<String>,
     pub total: usize,
     pub same: usize,
+    /// Names whose value differs here: "Theirs" or "Mine" each (`set_keep`).
     pub different: Vec<String>,
+    /// Names only here: they stay here.
     pub mine: Vec<String>,
+    /// Names that make programs run code: added only when ticked (`set_add`).
     pub danger: Vec<String>,
     /// An invite not accepted yet: the share's values aren't here, so only whether the file is here is known.
     pub blind: bool,
@@ -41,7 +44,7 @@ pub enum Phase {
     Done,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
     pub known: Known,
     /// The same repo (a remote in common); false: only the same name.
@@ -51,23 +54,48 @@ pub struct Candidate {
 #[derive(Clone, Debug)]
 pub struct LinkState {
     pub share: EnvShare,
+    /// Who the invite is from (else the owner).
+    pub from: EnvPerson,
+    /// As the screen shows it (made up in streamer mode).
+    pub title: String,
     pub candidates: Vec<Candidate>,
+    /// The chosen folder; `picked`: it is none of the candidates.
     pub root: Option<String>,
+    pub picked: bool,
     pub previews: Vec<Preview>,
+    /// The chosen folder is being looked at.
+    pub checking: bool,
+    /// The names set to "Mine" and the dangerous ones to add, as `path\u{1}name` (`keeps`, `adds`).
     pub keep_mine: HashSet<String>,
     pub danger: HashSet<String>,
+    /// The folder belongs to another share, or the installed Orbiterm syncs it.
     pub linked_elsewhere: bool,
     pub searched: bool,
     pub phase: Phase,
-    /// Accepted, and some names differ (or would run code): the choices are shown, a second "Add" adds.
+    pub can_add: bool,
+    /// Some names differ (or would run code) that weren't on the screen before: a second "Add" adds.
     pub asking: bool,
     pub error: Option<Msg>,
     pub outcome: Option<Outcome>,
+    /// The share's values are here (an invite: only after "Add").
     pub accepted: bool,
+    pub joined: bool,
     pub can_leave: bool,
+    /// "I don't want this" asks to be sure.
     pub leaving: bool,
     pub leave_busy: bool,
     pub leave_error: Option<Msg>,
+    /// The step is over: its window closes.
+    pub closed: bool,
+}
+
+impl LinkState {
+    pub fn keeps(&self, path: &str, n: &str) -> bool {
+        self.keep_mine.contains(&key(path, n))
+    }
+    pub fn adds(&self, path: &str, n: &str) -> bool {
+        self.danger.contains(&key(path, n))
+    }
 }
 
 struct Inner {
@@ -77,6 +105,9 @@ struct Inner {
     candidates: Vec<Candidate>,
     root: Option<String>,
     previews: Vec<Preview>,
+    checking: bool,
+    /// Names that differ or run code and were on the screen as such: what "Add" was pressed on.
+    seen: HashSet<String>,
     keep_mine: HashSet<String>,
     danger: HashSet<String>,
     linked_elsewhere: bool,
@@ -88,14 +119,20 @@ struct Inner {
     leaving: bool,
     leave_busy: bool,
     leave_error: Option<Msg>,
+    closed: bool,
+    /// The newest choice wins.
     run: u64,
 }
+
+/// Hears how the step ended: added, or closed without adding.
+type End = Box<dyn Fn(Option<Outcome>) + Send + Sync>;
 
 pub struct LinkModel {
     sync: Arc<EnvSync>,
     preselect: Option<String>,
     /// Opened by an invite: only then may "I don't want this" leave the share.
     pub invite: bool,
+    end: Mutex<Option<End>>,
     st: Mutex<Inner>,
 }
 
@@ -103,19 +140,27 @@ fn key(path: &str, n: &str) -> String {
     format!("{path}\u{1}{n}")
 }
 
+/// The names of the previews that ask for an answer.
+fn questions(previews: &[Preview]) -> HashSet<String> {
+    previews.iter().flat_map(|p| p.different.iter().chain(&p.danger).map(|n| key(&p.path, n))).collect()
+}
+
 impl LinkModel {
-    fn make(sync: &Arc<EnvSync>, share: EnvShare, snapshot: Option<Snapshot>, joined: bool, preselect: Option<String>, invite: bool) -> Arc<LinkModel> {
-        Arc::new(LinkModel {
+    fn make(sync: &Arc<EnvSync>, share: EnvShare, preselect: Option<String>, invite: bool, end: Option<End>) -> Arc<LinkModel> {
+        let m = Arc::new(LinkModel {
             sync: sync.clone(),
             preselect,
             invite,
+            end: Mutex::new(end),
             st: Mutex::new(Inner {
+                joined: !share.is_pending(),
                 share,
-                snapshot,
-                joined,
+                snapshot: None,
                 candidates: Vec::new(),
                 root: None,
                 previews: Vec::new(),
+                checking: false,
+                seen: HashSet::new(),
                 keep_mine: HashSet::new(),
                 danger: HashSet::new(),
                 linked_elsewhere: false,
@@ -127,296 +172,375 @@ impl LinkModel {
                 leaving: false,
                 leave_busy: false,
                 leave_error: None,
+                closed: false,
                 run: 0,
             }),
-        })
+        });
+        m.load();
+        m
     }
 
-    /// An accepted share (an invite accepted elsewhere, or an offer's "Add here"), with its variables pulled.
-    pub fn accepted(sync: &Arc<EnvSync>, share: EnvShare, snapshot: Snapshot, preselect: Option<String>, invite: bool) -> Arc<LinkModel> {
-        Self::make(sync, share, Some(snapshot), true, preselect, invite)
+    /// A share this account is in: an offer's "Add here" (its folder is `preselect`), or "Choose folder" in the hub. Its variables
+    /// are pulled here.
+    pub fn for_share(sync: &Arc<EnvSync>, share: EnvShare, preselect: Option<String>) -> Arc<LinkModel> {
+        Self::make(sync, share, preselect, false, None)
     }
 
-    /// A waiting invite: nothing accepted, nothing pulled.
+    /// An invite's "Open": nothing is accepted, and nothing pulled, before `add`.
     pub fn for_invite(sync: &Arc<EnvSync>, share: EnvShare) -> Arc<LinkModel> {
-        let joined = !share.is_pending();
-        Self::make(sync, share, None, joined, None, true)
+        Self::make(sync, share, None, true, None)
+    }
+
+    /// The same inside the hub, which takes over when it ends.
+    pub(crate) fn in_hub(sync: &Arc<EnvSync>, share: EnvShare, preselect: Option<String>, invite: bool, end: End) -> Arc<LinkModel> {
+        Self::make(sync, share, preselect, invite, Some(end))
     }
 
     pub fn state(&self) -> LinkState {
+        let me = self.sync.account_id();
         let s = self.st.lock();
         LinkState {
+            from: s.share.invited_by.clone().unwrap_or_else(|| s.share.owner.clone()),
+            title: crate::streamer::shown(&s.share.title),
             share: s.share.clone(),
             candidates: s.candidates.clone(),
+            picked: s.root.as_ref().is_some_and(|r| !s.candidates.iter().any(|c| c.known.root == *r)),
             root: s.root.clone(),
             previews: s.previews.clone(),
+            checking: s.checking,
             keep_mine: s.keep_mine.clone(),
             danger: s.danger.clone(),
             linked_elsewhere: s.linked_elsewhere,
             searched: s.searched,
             phase: s.phase,
+            can_add: s.phase == Phase::Choosing && s.root.is_some() && !s.linked_elsewhere && !s.checking && !s.closed,
             asking: s.asking,
             error: s.error.clone(),
             outcome: s.outcome.clone(),
             accepted: s.snapshot.is_some(),
-            can_leave: self.invite && Some(&s.share.owner.id) != self.sync.account_id().as_ref(),
+            joined: s.joined,
+            can_leave: self.invite && Some(&s.share.owner.id) != me.as_ref(),
             leaving: s.leaving,
             leave_busy: s.leave_busy,
             leave_error: s.leave_error.clone(),
+            closed: s.closed,
         }
     }
 
-    /// Looks for the folders that fit (runs git, on another thread) and picks the one the offer named or the first same repo.
-    pub fn load(self: &Arc<Self>) {
+    fn change(&self, f: impl FnOnce(&mut Inner)) {
+        f(&mut self.st.lock());
+        self.sync.notify();
+    }
+
+    fn work(self: &Arc<Self>, f: impl FnOnce(&Arc<Self>) + Send + 'static) -> bool {
         let me = self.clone();
-        std::thread::spawn(move || {
-            let roots = me.sync.known_roots();
-            let share = me.st.lock().share.clone();
-            let (same, hint) = me.sync.matches(&share, &roots);
-            let first = same.first().map(|k| k.root.clone());
-            {
-                let mut s = me.st.lock();
-                s.candidates = same.into_iter().map(|k| Candidate { known: k, same: true }).chain(hint.into_iter().map(|k| Candidate { known: k, same: false })).collect();
+        self.sync.work("env-link", move |_| f(&me))
+    }
+
+    /// Looks for the folders that fit and picks the one the offer named, or the first of the same repo.
+    fn load(self: &Arc<Self>) {
+        let started = self.work(|m| {
+            let roots = m.sync.known_roots();
+            let share = m.st.lock().share.clone();
+            let (same, hint) = m.sync.matches(&share, &roots);
+            let first = m.preselect.clone().or_else(|| same.first().map(|k| k.root.clone()));
+            let found = |v: Vec<Known>, same| v.into_iter().map(move |known| Candidate { known, same });
+            m.change(|s| {
+                s.candidates = found(same, true).chain(found(hint, false)).collect();
                 s.searched = true;
+            });
+            // A share this account is in: what adding would do can be said right away.
+            if m.st.lock().joined {
+                match m.sync.pull_snapshot(&share.id) {
+                    Ok(snap) => m.st.lock().snapshot = Some(snap),
+                    // "Add" asks again.
+                    Err(e) => m.st.lock().error = Some(e),
+                }
             }
-            me.sync.notify();
-            if let Some(p) = me.preselect.clone().or(first) {
-                me.choose(&p);
+            let chosen = m.st.lock().root.clone();
+            if let Some(p) = chosen.or(first) {
+                m.look_at(&p);
             }
+            m.sync.notify();
         });
+        if !started {
+            self.change(|s| s.searched = true);
+        }
     }
 
     /// A folder was chosen (a candidate, or one picked with the system's folder dialog).
     pub fn choose(self: &Arc<Self>, path: &str) {
-        if self.st.lock().phase != Phase::Choosing {
-            return;
-        }
-        let r = root_of(path);
-        let other = self.sync.linked_roots().get(&r).cloned();
         {
             let mut s = self.st.lock();
-            if other.as_ref().is_some_and(|o| *o != s.share.id) {
-                s.linked_elsewhere = true;
-                drop(s);
-                self.sync.notify();
+            if s.phase != Phase::Choosing {
                 return;
             }
-            s.linked_elsewhere = false;
-            s.root = Some(r.clone());
-            s.keep_mine.clear();
-            s.danger.clear();
-            s.error = None;
-            s.asking = false;
+            s.checking = true;
+            s.run += 1;
         }
         self.sync.notify();
-        let me = self.clone();
-        std::thread::spawn(move || me.compute(&r));
+        let p = path.to_owned();
+        if !self.work(move |m| m.look_at(&p)) {
+            self.change(|s| s.checking = false);
+        }
+    }
+
+    /// Makes `path` the chosen folder and says what adding would do there.
+    fn look_at(self: &Arc<Self>, path: &str) {
+        let run = {
+            let mut s = self.st.lock();
+            if s.phase != Phase::Choosing {
+                return;
+            }
+            s.run += 1;
+            s.checking = true;
+            s.run
+        };
+        let r = root_of(path);
+        self.sync.look_around();
+        let id = self.st.lock().share.id.clone();
+        let not_free = self.sync.not_free(&r, Some(&id));
+        {
+            let mut s = self.st.lock();
+            if s.run != run {
+                return;
+            }
+            s.linked_elsewhere = not_free;
+            if not_free {
+                s.checking = false;
+                drop(s);
+                return self.sync.notify();
+            }
+            if s.root.as_deref() != Some(r.as_str()) {
+                s.keep_mine.clear();
+                s.danger.clear();
+            }
+            s.root = Some(r.clone());
+            s.previews.clear();
+            s.seen.clear();
+            s.asking = false;
+            if s.joined && s.snapshot.is_some() {
+                s.error = None;
+            }
+        }
+        let previews = self.compute(&r);
+        self.change(|s| {
+            if s.run == run {
+                s.seen = questions(&previews);
+                s.previews = previews;
+                s.checking = false;
+            }
+        });
     }
 
     /// What adding would do to each file of the share in `root`. Names and counts only.
-    fn compute(&self, root: &str) {
-        let (mine, paths, snap) = {
-            let mut s = self.st.lock();
-            s.run += 1;
-            (s.run, s.share.paths(), s.snapshot.clone())
+    fn compute(&self, root: &str) -> Vec<Preview> {
+        let (paths, snap) = {
+            let s = self.st.lock();
+            (s.share.paths(), s.snapshot.clone())
         };
-        let mut out = Vec::new();
-        for path in paths {
-            let mut p = Preview { path: path.clone(), ..Default::default() };
-            let theirs: Vec<(&String, &crate::types::EnvRemote)> = snap.as_ref().and_then(|s| s.get(&path)).map(|m| m.iter().filter(|(_, r)| !r.deleted).collect()).unwrap_or_default();
+        let one = |path: String| {
+            let mut p = Preview::default();
+            let theirs: Vec<(&String, &EnvRemote)> = snap.as_ref().and_then(|s| s.get(&path)).map(|m| m.iter().filter(|(_, r)| !r.deleted).collect()).unwrap_or_default();
             p.total = theirs.len();
             match files::read(&path, root) {
+                Ok(_) if snap.is_none() => p.blind = true,
                 Ok(c) => {
                     let eff = effective(&files::parse(&c.text), None, None);
-                    if snap.is_none() {
-                        p.blind = true;
-                    } else {
-                        for (n, r) in &theirs {
-                            let l = eff.get(*n);
-                            let same_ = l.is_some_and(|l| same(Some(&l.value), r.value.as_deref()) && l.enabled == r.enabled);
-                            if same_ {
-                                p.same += 1;
-                            } else if l.is_some() {
-                                p.different.push((*n).clone());
-                            }
-                            if !same_ && is_dangerous(n) {
-                                p.danger.push((*n).clone());
-                            }
+                    for (n, r) in &theirs {
+                        let l = eff.get(*n);
+                        let same_ = l.is_some_and(|l| same(Some(&l.value), r.value.as_deref()) && l.enabled == r.enabled);
+                        if same_ {
+                            p.same += 1;
+                        } else if l.is_some() {
+                            p.different.push((*n).clone());
                         }
-                        let names: HashSet<&String> = theirs.iter().map(|(n, _)| *n).collect();
-                        p.mine = eff.keys().filter(|k| !names.contains(k)).cloned().collect();
-                        p.mine.sort();
+                        if !same_ && is_dangerous(n) {
+                            p.danger.push((*n).clone());
+                        }
                     }
+                    let names: HashSet<&String> = theirs.iter().map(|(n, _)| *n).collect();
+                    p.mine = eff.keys().filter(|k| !names.contains(k)).cloned().collect();
                 }
                 Err(_) => {
                     p.creates = true;
-                    if let Some((dir, _)) = path.rsplit_once('/')
-                        && !std::path::Path::new(root).join(dir).is_dir() {
-                            p.no_folder = Some(dir.to_owned());
-                        }
+                    p.no_folder = path.rsplit_once('/').map(|(dir, _)| dir.to_owned()).filter(|dir| !std::path::Path::new(root).join(dir).is_dir());
                     p.danger = theirs.iter().filter(|(n, _)| is_dangerous(n)).map(|(n, _)| (*n).clone()).collect();
-                    p.danger.sort();
                 }
             }
-            out.push(p);
-        }
-        {
-            let mut s = self.st.lock();
-            if s.run != mine || s.root.as_deref() != Some(root) {
-                return;
-            }
-            s.previews = out;
-        }
-        self.sync.notify();
-    }
-
-    pub fn keeps(&self, path: &str, n: &str) -> bool {
-        self.st.lock().keep_mine.contains(&key(path, n))
-    }
-    pub fn set_keep(&self, path: &str, n: &str, on: bool) {
-        let mut s = self.st.lock();
-        if on { s.keep_mine.insert(key(path, n)) } else { s.keep_mine.remove(&key(path, n)) };
-        drop(s);
-        self.sync.notify();
-    }
-    pub fn adds(&self, path: &str, n: &str) -> bool {
-        self.st.lock().danger.contains(&key(path, n))
-    }
-    pub fn set_add(&self, path: &str, n: &str, on: bool) {
-        let mut s = self.st.lock();
-        if on { s.danger.insert(key(path, n)) } else { s.danger.remove(&key(path, n)) };
-        drop(s);
-        self.sync.notify();
-    }
-
-    /// "Add to my project". An invite is accepted here (this is what says yes), its variables pulled once; when names differ
-    /// from this folder's (or would run code) the choices are shown first and a second press adds. Then the folder is linked.
-    pub fn add(self: &Arc<Self>) -> Option<Outcome> {
-        let (root, accepted) = {
-            let mut s = self.st.lock();
-            let root = s.root.clone()?;
-            if s.phase != Phase::Choosing {
-                return None;
-            }
-            s.error = None;
-            (root, s.snapshot.is_some())
+            p.path = path;
+            p
         };
-        if accepted {
-            return self.finish(&root);
-        }
-        self.st.lock().phase = Phase::Adding;
-        self.sync.notify();
-        let id = self.st.lock().share.id.clone();
-        let me = self.clone();
-        std::thread::spawn(move || {
-            let r = me.sync.accept_invite(&id);
-            {
-                let mut s = me.st.lock();
-                if let Some(sh) = r.share {
-                    s.share = sh;
-                    s.joined = true;
-                }
-                let Some(snap) = r.snapshot else {
-                    s.phase = Phase::Choosing;
-                    s.error = Some(r.error.unwrap_or_else(|| Msg::new("env.share.err.failed")));
-                    drop(s);
-                    me.sync.notify();
-                    return;
-                };
-                s.snapshot = Some(snap);
-            }
-            me.compute(&root);
-            let still = me.st.lock().root.as_deref() == Some(root.as_str());
-            if !still {
-                me.st.lock().phase = Phase::Choosing;
-                me.sync.notify();
-                return;
-            }
-            let ask = me.st.lock().previews.iter().any(|p| !p.different.is_empty() || !p.danger.is_empty());
-            if ask {
-                let mut s = me.st.lock();
-                s.phase = Phase::Choosing;
-                s.asking = true;
-                drop(s);
-                me.sync.notify();
-            } else {
-                me.finish(&root);
+        paths.into_iter().map(one).collect()
+    }
+
+    /// "Mine" (on) or "Theirs" for a name that differs.
+    pub fn set_keep(&self, path: &str, n: &str, on: bool) {
+        self.change(|s| {
+            if s.phase == Phase::Choosing {
+                if on { s.keep_mine.insert(key(path, n)) } else { s.keep_mine.remove(&key(path, n)) };
             }
         });
-        None
     }
 
-    fn finish(&self, root: &str) -> Option<Outcome> {
-        let (id, previews, keep, danger) = {
+    /// The tick of a name that makes programs run code.
+    pub fn set_add(&self, path: &str, n: &str, on: bool) {
+        self.change(|s| {
+            if s.phase == Phase::Choosing {
+                if on { s.danger.insert(key(path, n)) } else { s.danger.remove(&key(path, n)) };
+            }
+        });
+    }
+
+    /// "Add to my project". An invite is accepted here (this is what says yes) and its variables pulled once. The files are looked
+    /// at once more; when a name differs (or would run code) that wasn't on the screen as such, it is shown first and a second
+    /// press adds. Then the folder is linked.
+    pub fn add(self: &Arc<Self>) {
+        let root = {
+            let mut s = self.st.lock();
+            let Some(root) = s.root.clone().filter(|_| s.phase == Phase::Choosing && !s.linked_elsewhere && !s.checking && !s.closed) else { return };
+            s.error = None;
+            s.phase = Phase::Adding;
+            root
+        };
+        self.sync.notify();
+        let failed = |s: &mut Inner, e: Msg| {
+            s.phase = Phase::Choosing;
+            s.error = Some(e);
+        };
+        let started = self.work(move |m| {
+            let (id, joined, pulled) = {
+                let s = m.st.lock();
+                (s.share.id.clone(), s.joined, s.snapshot.is_some())
+            };
+            if !pulled {
+                let got = if joined {
+                    m.sync.pull_snapshot(&id)
+                } else {
+                    let r = m.sync.accept_invite(&id);
+                    if let Some(sh) = r.share {
+                        let mut s = m.st.lock();
+                        s.share = sh;
+                        s.joined = true;
+                    }
+                    r.snapshot.ok_or_else(|| r.error.unwrap_or_else(|| Msg::new("env.share.err.failed")))
+                };
+                match got {
+                    Ok(snap) => m.st.lock().snapshot = Some(snap),
+                    Err(e) => return m.change(|s| failed(s, e)),
+                }
+            }
+            let previews = m.compute(&root);
+            let asks = questions(&previews);
+            {
+                let mut s = m.st.lock();
+                let new = !asks.is_subset(&s.seen);
+                s.previews = previews;
+                s.seen = asks;
+                if new {
+                    s.phase = Phase::Choosing;
+                    s.asking = true;
+                    drop(s);
+                    return m.sync.notify();
+                }
+            }
+            m.finish(&id, &root);
+        });
+        if !started {
+            self.change(|s| failed(s, Msg::new("env.share.err.failed")));
+        }
+    }
+
+    fn finish(&self, id: &str, root: &str) {
+        let (previews, keep, danger, seen) = {
             let s = self.st.lock();
-            (s.share.id.clone(), s.previews.clone(), s.keep_mine.clone(), s.danger.clone())
+            (s.previews.clone(), s.keep_mine.clone(), s.danger.clone(), s.seen.clone())
         };
         let mut mine = HashSet::new();
         let mut kept: Vec<String> = Vec::new();
         for p in &previews {
-            for n in &p.different {
-                if keep.contains(&key(&p.path, n)) {
-                    mine.insert(key(&p.path, n));
+            let chosen: Vec<&String> = p.different.iter().filter(|n| keep.contains(&key(&p.path, n))).collect();
+            mine.extend(chosen.iter().map(|n| key(&p.path, n)));
+            for n in chosen.into_iter().chain(&p.mine) {
+                if !kept.contains(n) {
                     kept.push(n.clone());
                 }
             }
-            kept.extend(p.mine.iter().cloned());
         }
-        self.sync.link(&id, root, EnvInitial { auto: false, link: true, mine, danger }, false);
-        let ok: Vec<&Preview> = previews.iter().filter(|p| p.no_folder.is_none()).collect();
-        let mut dedup: Vec<String> = Vec::new();
-        for k in kept {
-            if !dedup.contains(&k) {
-                dedup.push(k);
-            }
+        if !self.sync.link(id, root, EnvInitial { auto: false, link: true, mine, danger, seen }, false) {
+            // Linked to something else since (or by the installed app), or the share is gone.
+            let taken = self.sync.not_free(root, Some(id));
+            return self.change(|s| {
+                s.phase = Phase::Choosing;
+                s.linked_elsewhere = taken;
+                s.error = (!taken).then(|| Msg::new("env.share.err.failed"));
+            });
         }
-        let done = Outcome {
-            root: root.to_owned(),
-            updated: ok.iter().filter(|p| !p.creates).map(|p| p.path.clone()).collect(),
-            created: ok.iter().filter(|p| p.creates).map(|p| p.path.clone()).collect(),
-            kept: dedup,
-        };
-        {
-            let mut s = self.st.lock();
+        let paths = |creates| previews.iter().filter(|p| p.no_folder.is_none() && p.creates == creates).map(|p| p.path.clone()).collect();
+        let done = Outcome { root: root.to_owned(), updated: paths(false), created: paths(true), kept };
+        self.change(|s| {
             s.outcome = Some(done.clone());
             s.phase = Phase::Done;
+            // The values have done their work.
+            s.snapshot = Some(Snapshot::new());
+        });
+        self.ended(Some(done));
+    }
+
+    fn ended(&self, how: Option<Outcome>) {
+        let end = self.end.lock().take();
+        if let Some(f) = end {
+            f(how);
         }
-        self.sync.notify();
-        Some(done)
+    }
+
+    /// "Later", or the window's close button: nothing changes.
+    pub fn close(&self) {
+        self.change(|s| s.closed = true);
+        self.ended(None);
     }
 
     pub fn ask_leave(&self, on: bool) {
-        self.st.lock().leaving = on;
-        self.sync.notify();
+        self.change(|s| {
+            s.leaving = on;
+            s.leave_error = None;
+        });
     }
 
     /// "I don't want this", once sure: a waiting invite is declined; an accepted one is left (for every computer of this
-    /// account). True when the window may close.
-    pub fn leave(self: &Arc<Self>) -> bool {
-        let (can, joined, id, busy) = {
-            let s = self.st.lock();
-            (self.invite && Some(&s.share.owner.id) != self.sync.account_id().as_ref(), s.joined, s.share.id.clone(), s.leave_busy)
-        };
-        if !can || busy {
-            return false;
-        }
-        if !joined {
-            let _ = self.sync.invite(&id, "decline");
-            return true;
-        }
-        {
+    /// account). The step closes when the server said yes.
+    pub fn leave(self: &Arc<Self>) {
+        let me = self.sync.account_id();
+        let (joined, id) = {
             let mut s = self.st.lock();
+            if !self.invite || me.is_none() || Some(&s.share.owner.id) == me.as_ref() || s.leave_busy || s.phase != Phase::Choosing {
+                return;
+            }
             s.leave_busy = true;
             s.leave_error = None;
-        }
-        let me = self.sync.account_id().unwrap_or_default();
-        let r = self.sync.remove_member(&id, &me);
-        let mut s = self.st.lock();
-        s.leave_busy = false;
-        s.leave_error = r.clone();
-        drop(s);
+            (s.joined, s.share.id.clone())
+        };
         self.sync.notify();
-        r.is_none()
+        let started = self.work(move |m| {
+            let e = match me {
+                Some(me) if joined => m.sync.remove_member(&id, &me),
+                _ => m.sync.decline_invite(&id),
+            };
+            m.change(|s| {
+                s.leave_busy = false;
+                s.leave_error = e.clone();
+                s.leaving = e.is_some();
+            });
+            if e.is_none() {
+                m.close();
+            }
+        });
+        if !started {
+            self.change(|s| {
+                s.leave_busy = false;
+                s.leave_error = Some(Msg::new("env.share.err.failed"));
+            });
+        }
     }
 
     /// "Not here": this folder only; the share stays everywhere else and the offer for this folder is not made again.
@@ -428,5 +552,6 @@ impl LinkModel {
         if let Some(r) = root {
             self.sync.dismiss_offer(&id, &r);
         }
+        self.close();
     }
 }

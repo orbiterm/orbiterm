@@ -472,7 +472,8 @@ impl ChatsView {
                 let id = clicked.clone();
                 let keys = ev.modifiers();
                 if keys.shift {
-                    this.edit(cx, |m| m.pick_up_to(&id));
+                    let shown = this.list.shown_ids();
+                    this.edit(cx, |m| m.pick_among(&id, &shown));
                 } else if keys.secondary(cx) || this.list.picked > 0 {
                     this.edit(cx, |m| m.pick(&id));
                 } else {

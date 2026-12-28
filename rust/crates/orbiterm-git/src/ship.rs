@@ -359,8 +359,30 @@ struct Base {
 struct Caches {
     base: HashMap<String, Base>,
     ever: HashSet<String>,
+    /// The commit a branch was at when its log held none of its own yet: asked again once it moves.
+    never: HashMap<String, String>,
+    /// What two commits have between them, by their names: it never changes.
+    between: HashMap<(String, String), Between>,
+    /// The files, lines added and lines removed from one commit to another.
+    stat: HashMap<(String, String), (u32, u64, u64)>,
     lines: HashMap<String, (f64, u64, u64)>,
     auth: HashMap<String, (bool, Option<String>, f64)>,
+}
+
+/// Where a branch left its base, and the commits each has since.
+#[derive(Debug, Clone, Default)]
+struct Between {
+    merge_base: String,
+    behind: u32,
+    ahead: u32,
+}
+
+/// `map` with one more, emptied first when it has grown large.
+fn put<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>, k: K, v: V) {
+    if map.len() > 500 {
+        map.clear();
+    }
+    map.insert(k, v);
 }
 
 static C: Mutex<Option<Caches>> = Mutex::new(None);
@@ -391,6 +413,7 @@ pub fn forget_ship(top: &str) {
     with(|c| {
         c.base.retain(|key, _| !key.starts_with(&k));
         c.ever.retain(|key| !key.starts_with(&k));
+        c.never.retain(|key, _| !key.starts_with(&k));
     });
 }
 
@@ -431,6 +454,8 @@ pub fn gh_auth(gh: &str, host: &str, force: bool) -> (bool, Option<String>) {
 #[derive(Debug, Clone, Serialize)]
 pub struct Wt {
     pub path: String,
+    /// The commit it is on.
+    pub head: String,
     pub branch: Option<String>,
     pub locked: bool,
     pub prunable: bool,
@@ -442,10 +467,12 @@ pub fn worktree_list(dir: &str) -> Option<Vec<Wt>> {
     for raw in read(dir, &["worktree", "list", "--porcelain"])?.split('\n') {
         let l = raw.trim_end_matches('\r');
         if let Some(p) = l.strip_prefix("worktree ") {
-            out.push(Wt { path: fsx::standard(p), branch: None, locked: false, prunable: false });
+            out.push(Wt { path: fsx::standard(p), head: String::new(), branch: None, locked: false, prunable: false });
         } else if let Some(cur) = out.last_mut() {
             if let Some(b) = l.strip_prefix("branch refs/heads/") {
                 cur.branch = Some(b.into());
+            } else if let Some(h) = l.strip_prefix("HEAD ") {
+                cur.head = h.into();
             } else if l == "locked" || l.starts_with("locked ") {
                 cur.locked = true;
             } else if l == "prunable" || l.starts_with("prunable ") {
@@ -561,6 +588,8 @@ pub fn worktree_status(top: &str, known: Option<&WorktreeStatus>, strict: bool) 
     let raw = st.out_str();
     let raw: Vec<&str> = raw.split('\0').collect();
     let mut untracked: Vec<String> = vec![];
+    // Files git keeps that differ from the last commit.
+    let mut changed = 0;
     let mut ab: Option<(u32, u32)> = None;
     let mut i = 0;
     while i < raw.len() {
@@ -592,6 +621,7 @@ pub fn worktree_status(top: &str, known: Option<&WorktreeStatus>, strict: bool) 
                     10
                 };
                 let f: Vec<&str> = e.split(' ').collect();
+                changed += 1;
                 file = if f.len() > n { f[n..].join(" ") } else { String::new() };
                 if e.starts_with("2 ") {
                     i += 1;
@@ -631,28 +661,57 @@ pub fn worktree_status(top: &str, known: Option<&WorktreeStatus>, strict: bool) 
     s.base_folder = wts.iter().find(|w| w.branch.as_deref() == Some(s.base.as_str())).map(|w| w.path.clone());
 
     if !s.base_rev.is_empty() {
-        let base = s.base_ref();
-        s.merge_base = text(&dir, &["merge-base", &base, "HEAD"]);
-        let counts = text(&dir, &["rev-list", "--left-right", "--count", &format!("{base}...HEAD")]);
-        let c: Vec<&str> = counts.split_whitespace().collect();
-        if c.len() == 2 {
-            s.behind = c[0].parse().unwrap_or(0);
-            s.ahead = c[1].parse().unwrap_or(0);
-        }
+        let ask = |base: &str, head: &str| {
+            let counts = text(&dir, &["rev-list", "--left-right", "--count", &format!("{base}...{head}")]);
+            let (behind, ahead) = counts.split_once('\t').unwrap_or_default();
+            Between { merge_base: text(&dir, &["merge-base", base, head]), behind: behind.parse().unwrap_or(0), ahead: ahead.parse().unwrap_or(0) }
+        };
+        // The list just named the commit a base with a folder is on: with the same two commits the answer is the same.
+        let tip = wts.iter().find(|w| s.base_rev == s.base && w.branch.as_deref() == Some(s.base.as_str())).map(|w| w.head.clone()).filter(|h| !h.is_empty());
+        let b = match tip.map(|tip| (tip, s.local_sha.clone())) {
+            Some(k) => with(|c| c.between.get(&k).cloned()).unwrap_or_else(|| {
+                let b = ask(&k.0, &k.1);
+                if !b.merge_base.is_empty() {
+                    with(|c| put(&mut c.between, k, b.clone()));
+                }
+                b
+            }),
+            None => ask(&s.base_ref(), "HEAD"),
+        };
+        (s.merge_base, s.behind, s.ahead) = (b.merge_base, b.behind, b.ahead);
     }
 
     // +added -removed since the base: tracked files (committed or not) by numstat, new files by their lines (Source
     // Control's way); a new file's lines are counted once per change of its time and size.
     let mut files = 0;
-    let against = if s.merge_base.is_empty() { "HEAD".to_string() } else { s.merge_base.clone() };
-    for l in lines(read(&dir, &["diff", "--numstat", "--no-ext-diff", "--no-textconv", &against])) {
-        let c: Vec<&str> = l.split('\t').collect();
-        if c.len() < 3 {
-            continue;
+    let numstat = |of: &[&str]| {
+        let mut sum = (0, 0, 0);
+        let args: Vec<&str> = ["diff", "--numstat", "--no-ext-diff", "--no-textconv"].iter().chain(of).copied().collect();
+        for l in lines(read(&dir, &args)?.into()) {
+            let c: Vec<&str> = l.split('\t').collect();
+            if c.len() >= 3 {
+                sum.0 += 1;
+                sum.1 += c[0].parse::<u64>().unwrap_or(0);
+                sum.2 += c[1].parse::<u64>().unwrap_or(0);
+            }
         }
-        files += 1;
-        s.add += c[0].parse().unwrap_or(0);
-        s.del += c[1].parse().unwrap_or(0);
+        Some(sum)
+    };
+    let sum = if changed > 0 {
+        numstat(&[if s.merge_base.is_empty() { "HEAD" } else { &s.merge_base }])
+    } else if s.merge_base.is_empty() || s.merge_base == s.local_sha {
+        None
+    } else {
+        // Nothing but commits: from one to the other, asked once.
+        let k = (s.merge_base.clone(), s.local_sha.clone());
+        with(|c| c.stat.get(&k).copied()).or_else(|| {
+            let sum = numstat(&[&k.0, &k.1])?;
+            with(|c| put(&mut c.stat, k, sum));
+            Some(sum)
+        })
+    };
+    if let Some((f, add, del)) = sum {
+        (files, s.add, s.del) = (f, s.add + add, s.del + del);
     }
     for rel in untracked.iter().take(200) {
         files += 1;
@@ -685,11 +744,12 @@ pub fn worktree_status(top: &str, known: Option<&WorktreeStatus>, strict: bool) 
     s.files = files;
 
     if !s.detached {
-        if with(|c| c.ever.contains(&key)) {
-            s.ever_committed = true;
-        } else if text(&dir, &["rev-list", "-g", "--count", &s.branch_ref()]).parse::<u64>().unwrap_or(0) > 1 {
-            s.ever_committed = true;
+        let (ever, never) = with(|c| (c.ever.contains(&key), c.never.get(&key) == Some(&s.local_sha)));
+        s.ever_committed = ever || (!never && text(&dir, &["rev-list", "-g", "--count", &s.branch_ref()]).parse::<u64>().unwrap_or(0) > 1);
+        if s.ever_committed {
             with(|c| c.ever.insert(key));
+        } else {
+            with(|c| put(&mut c.never, key, s.local_sha.clone()));
         }
     }
     if let Some(gh) = gh_path() {

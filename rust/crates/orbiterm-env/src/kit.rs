@@ -102,6 +102,11 @@ pub fn when_text(secs: i64) -> String {
     ago_text((Local::now().timestamp() - secs).max(0))
 }
 
+/// The key of a sentence that says "this Mac": its `.w` form ("this PC") on Windows.
+pub fn os_key(key: &str) -> String {
+    if cfg!(windows) { format!("{key}.w") } else { key.to_owned() }
+}
+
 /// "5 minutes ago".
 pub fn ago_text(age: i64) -> String {
     use orbiterm_base::i18n::{t, tp};

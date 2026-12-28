@@ -7,7 +7,7 @@ use crate::api::Msg;
 use crate::files;
 use crate::merge::{effective, is_dangerous, is_uuid, iso_secs, sendable};
 use crate::streamer;
-use crate::sync::{EnvSync, State, key3};
+use crate::sync::{EnvSync, key3};
 use crate::types::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -582,7 +582,13 @@ impl EnvSync {
             at: None,
             undo: true,
         };
-        self.st.lock().remote.entry(id.to_owned()).or_default().entry(path.to_owned()).or_default().insert(name.to_owned(), c.clone());
+        {
+            let mut st = self.st.lock();
+            if !st.store.shares.contains_key(id) {
+                return;
+            }
+            st.remote.entry(id.to_owned()).or_default().entry(path.to_owned()).or_default().insert(name.to_owned(), c.clone());
+        }
         // Written like any remote change; a name this computer changed meanwhile becomes a conflict instead.
         if let Some(sh) = self.share(id) {
             let batch = BTreeMap::from([(path.to_owned(), vec![(name.to_owned(), c)])]);
@@ -806,16 +812,16 @@ impl EnvSync {
         self.share(&id).filter(EnvShare::is_pending)
     }
 
-    /// Says no to a waiting invite; the error text when it did not work, None when it is gone.
+    /// Says no to a waiting invite; the error text when it did not work, None when it is gone. Only a waiting one: for a share this
+    /// account accepted (on another computer, a moment ago) the same call would leave it everywhere.
     pub(crate) fn decline_invite(self: &Arc<Self>, raw_id: &str) -> Option<Msg> {
         let id = raw_id.to_lowercase();
-        if !is_uuid(&id) {
-            return Some(Msg::new("env.share.err.failed"));
+        let waiting = self.waiting_invite(raw_id);
+        let failed = Some(Msg::new("env.share.err.failed"));
+        let Some(me) = self.account_id().filter(|_| is_uuid(&id)) else { return failed };
+        if waiting.is_none() {
+            return if self.share(&id).is_some() || !self.online() { failed } else { None };
         }
-        if self.account_id().is_none() {
-            self.identify();
-        }
-        let Some(me) = self.account_id() else { return Some(Msg::new("env.share.err.failed")) };
         let r = self.call("DELETE", &format!("v1/env/shares/{id}/members/{me}"), None);
         if let Some(e) = r.error {
             return Some(Self::error_message(&e));

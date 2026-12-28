@@ -735,10 +735,14 @@ impl EnvSync {
         self.look_around();
         let new = self.st.lock().account_id.as_deref() != Some(me.as_str());
         // Read before the lock; what waits to be written of this very account goes first.
-        let store = new.then(|| {
+        let store = if new {
             self.save_now();
-            self.read_store(&me)
-        });
+            // Not read: nothing is synced now (an empty state would be saved over it), and it is tried again at the next refresh.
+            let Some(store) = self.read_store(&me) else { return false };
+            Some(store)
+        } else {
+            None
+        };
         let want_avatar = {
             let mut st = self.st.lock();
             st.friends = friends;
@@ -994,18 +998,18 @@ impl EnvSync {
         orbiterm_base::paths::data().join("EnvSync").join(&self.host).join(format!("{safe}.json"))
     }
 
-    fn read_store(&self, account: &str) -> EnvStore {
+    /// None: the file is there and can't be read now (too many open files, a disk that sleeps).
+    fn read_store(&self, account: &str) -> Option<EnvStore> {
         let path = self.state_path(account);
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(EnvStore::default()),
             Err(e) => {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    tracing::warn!("cannot read the env sync state: {e}");
-                }
-                return EnvStore::default();
+                tracing::warn!("cannot read the env sync state: {e}");
+                return None;
             }
         };
-        match serde_json::from_slice::<EnvStore>(&bytes) {
+        Some(match serde_json::from_slice::<EnvStore>(&bytes) {
             Ok(s) if s.v == 1 => s,
             // Kept aside: it says which names are "Only me".
             other => {
@@ -1015,7 +1019,7 @@ impl EnvSync {
                 }
                 EnvStore::default()
             }
-        }
+        })
     }
 
     /// The state is to be saved: written whole and atomically by the env thread at once, so no caller waits for the disk.
@@ -1337,7 +1341,17 @@ impl EnvSync {
                     action
                 };
                 match action {
-                    Some(a) => a(s),
+                    Some(a) => {
+                        // The installed app may have linked the folder since the button was pressed.
+                        s.look_around();
+                        let ours = {
+                            let st = s.st.lock();
+                            st.store.shares.get(&sid).is_some_and(|x| x.links.iter().any(|l| !st.is_taken(&l.root)))
+                        };
+                        if ours {
+                            a(s);
+                        }
+                    }
                     None => s.run_share(&sid),
                 }
             }
@@ -1836,8 +1850,10 @@ impl EnvSync {
             *state = original.clone();
             let mut reappeared = job.reappeared;
             let mut created = false;
-            let read = match files::read(path, root) {
-                Ok(c) => c,
+            let read = match read_settled(path, root) {
+                Ok(Some(c)) => c,
+                // Still being written: the watch comes back to it.
+                Ok(None) => return skipped(state),
                 Err(Failure::NotAllowed) => {
                     let there = std::fs::symlink_metadata(std::path::Path::new(root).join(path)).is_ok();
                     if there {
@@ -2268,6 +2284,22 @@ impl EnvSync {
 /// A folder's own name.
 pub(crate) fn name_of(root: &str) -> String {
     std::path::Path::new(root).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Reads a file once nobody writes to it: a program that empties a file and then fills it leaves half of it for a moment, and
+/// the other half would go to the friends as deleted. None: written to all the time.
+fn read_settled(path: &str, root: &str) -> Result<Option<files::Content>, Failure> {
+    const STILL: f64 = 0.5;
+    for _ in 0..6 {
+        let c = files::read(path, root)?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        let age = now - c.mtime;
+        if c.ours || !(0.0..STILL).contains(&age) {
+            return Ok(Some(c));
+        }
+        std::thread::sleep(Duration::from_secs_f64(STILL - age + 0.01));
+    }
+    Ok(None)
 }
 
 /// Sets a line to the server's value, then looks at the file again: it must be that line that stands for the name now (a

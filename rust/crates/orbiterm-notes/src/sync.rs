@@ -653,6 +653,8 @@ impl Sharing {
         if let Some(id) = self.library.find_shared(sid) {
             return self.set_meta(&id, json!({ "members": list_of(v, "members"), "ai": v.get("ai") == Some(&true.into()) }));
         }
+        // Left a moment ago, and in it again.
+        self.ending.lock().remove(sid);
         let acct = self.account.lock().clone().or_else(|| self.ask_account()).unwrap_or_default();
         let mut view = v.as_object().cloned().unwrap_or_default();
         view.insert("mine".into(), (!acct.is_empty() && v.get("owner").map(|o| text(o, "id")) == Some(&acct)).into());
@@ -662,9 +664,10 @@ impl Sharing {
         n.insert("id".into(), sid.into());
         n.insert("at".into(), (orbiterm_base::now_ms() as i64).into());
         n.insert("shared".into(), shared);
-        self.since.lock().insert(sid.to_owned(), Instant::now());
-        self.library.add_note(n);
-        self.peek(sid);
+        // (A copy kept when this account left the note before has its id: this one gets another.)
+        let id = self.library.add_note(n);
+        self.since.lock().insert(id.clone(), Instant::now());
+        self.peek(&id);
     }
 
     /// The server's list, once the account's line is (re)connected: what happened while it was down (a removal, a new note). Only
@@ -695,7 +698,8 @@ impl Sharing {
                 }
             }
         }
-        for v in mine_in {
+        // One left while the list was on its way isn't added again.
+        for v in mine_in.into_iter().filter(|v| !self.is_ending(text(v, "id"))) {
             self.add_shared(v);
         }
     }

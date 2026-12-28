@@ -1,0 +1,159 @@
+//! What comes back after an update's restart or a crash: the terminals with the AI chats in them, and the tabs and splits they
+//! were in.
+
+use crate::hub::Hub;
+use crate::workspace::Workspace;
+use gpui::*;
+use orbiterm_base::proc::{self, Pid};
+use orbiterm_base::{now_ms, paths};
+use orbiterm_engine::support::{is_claude, other_ai};
+use orbiterm_model::launch::{self, Tool};
+use orbiterm_model::session::{self, LiveSession, NearestBrief, Restored, SessionSnapshot, SessionState};
+use orbiterm_term::session::Session;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Writes down what runs, whenever it changes.
+#[derive(Default)]
+pub struct Keeper {
+    /// Off until this launch has read what the last one left.
+    ready: bool,
+    states: HashMap<String, SessionState>,
+    last: Option<(SessionSnapshot, Value)>,
+}
+
+impl Keeper {
+    pub fn keep(&mut self, workspace: &Entity<Workspace>, hub: &Entity<Hub>, cx: &App) {
+        if self.ready {
+            self.write("running", workspace, hub, cx);
+        }
+    }
+
+    fn write(&mut self, reason: &str, workspace: &Entity<Workspace>, hub: &Entity<Hub>, cx: &App) {
+        let workspace = workspace.read(cx);
+        let sessions: Vec<Arc<Session>> = workspace.panes.iter().chain(&workspace.parked).map(|p| p.view.read(cx).session()).collect();
+        self.states.retain(|name, _| sessions.iter().any(|s| s.name() == *name));
+        let live = sessions.iter().filter_map(|s| self.look(s, hub.read(cx))).collect();
+        let now = (session::current_snapshot(reason, live), workspace.layout(cx));
+        if self.last.as_ref() == Some(&now) {
+            return;
+        }
+        if let Err(e) = now.0.write() {
+            tracing::warn!("cannot write down the open terminals: {e:#}");
+        }
+        if let Err(e) = paths::write_private(&layout_path(), now.1.to_string().as_bytes()) {
+            tracing::warn!("cannot write down the tabs: {e}");
+        }
+        self.last = Some(now);
+    }
+
+    fn look(&mut self, s: &Session, hub: &Hub) -> Option<LiveSession> {
+        let (name, shell, start) = (s.name(), s.pid()?, s.launch());
+        let brief = hub.brief_in(&name);
+        let state = self.states.entry(name.clone()).or_insert_with(|| {
+            let args = start.command.as_ref().map(|c| if c.first().is_some_and(|p| p == "claude") { &c[1..] } else { &c[..] });
+            SessionState { ai: launch::resuming(args), ai_seen: false, started: now_ms() }
+        });
+        let nearest = brief.map(|b| NearestBrief { id: b.id.clone(), name: b.name.clone(), conv_id: b.conv_id.clone() });
+        let known = nearest.as_ref().and_then(|b| if b.id.starts_with("ai:") { tool_named(&b.name) } else { Some(Tool::Claude) });
+        session::inspect(state, nearest.as_ref(), |tool| known == Some(tool) || runs(shell, tool), now_ms());
+        Some(LiveSession {
+            name,
+            cwd: start.cwd.to_string_lossy().into_owned(),
+            shell_cwd: proc::cwd(shell).map(|p| p.to_string_lossy().into_owned()),
+            account: start.account_dir.and_then(|d| account_in(&d)),
+            ai: state.ai.clone(),
+            brief_cwd: brief.map(|b| b.cwd.clone()),
+            brief_title: brief.map(|b| b.title.clone()),
+        })
+    }
+
+    /// The app is on its way out. For an update everything is written once more, with what each terminal showed; else nothing
+    /// comes back.
+    pub fn leave(&mut self, for_update: bool, workspace: &Entity<Workspace>, hub: &Entity<Hub>, cx: &App) {
+        // Before this launch has read what the last one left, the files are that one's.
+        if !std::mem::take(&mut self.ready) {
+            return;
+        }
+        session::end_restore_mark();
+        if !for_update {
+            SessionSnapshot::delete();
+            let _ = std::fs::remove_file(layout_path());
+            return;
+        }
+        self.write("update", workspace, hub, cx);
+        let w = workspace.read(cx);
+        for pane in w.panes.iter().chain(&w.parked) {
+            let view = pane.view.read(cx);
+            if let Err(e) = session::save_history(&view.session().name(), &view.whole_text(), 0) {
+                tracing::warn!("cannot keep a terminal's text: {e}");
+            }
+        }
+    }
+}
+
+fn tool_named(name: &str) -> Option<Tool> {
+    match name {
+        "Codex" => Some(Tool::Codex),
+        "Antigravity" => Some(Tool::Agy),
+        "Cursor" => Some(Tool::Cursor),
+        _ => None,
+    }
+}
+
+fn runs(shell: Pid, tool: Tool) -> bool {
+    proc::descendants(shell, 6).into_iter().any(|p| match tool {
+        Tool::Claude => is_claude(p),
+        _ => other_ai(p).and_then(tool_named) == Some(tool),
+    })
+}
+
+fn account_in(dir: &std::path::Path) -> Option<String> {
+    let all = orbiterm_model::accounts::ClaudeAccounts::all();
+    all.into_iter().find(|a| a.dir.as_deref().is_some_and(|d| std::path::Path::new(d) == dir)).map(|a| a.id)
+}
+
+fn layout_path() -> PathBuf {
+    paths::data().join(format!("tabs-{}.json", session::prefix().trim_end_matches('-')))
+}
+
+/// Starts again what the last run left, once, when the window opens. `done` gets the sessions and the tabs they were in.
+pub fn read(cx: &mut App, done: impl FnOnce(Vec<Restored>, Option<Value>, &mut App) + 'static) {
+    let snapshot = SessionSnapshot::read();
+    let looping = session::begin_restore(snapshot.is_some());
+    let Some(snapshot) = snapshot else { return done(Vec::new(), None, cx) };
+    cx.spawn(async move |cx| {
+        let (snapshot, elsewhere, layout) = cx
+            .background_spawn(async move {
+                let registry = paths::claude().join("sessions");
+                let elsewhere = session::running_elsewhere(&snapshot, &registry);
+                let layout = std::fs::read(layout_path()).ok().and_then(|b| serde_json::from_slice(&b).ok());
+                (snapshot, elsewhere, layout)
+            })
+            .await;
+        cx.update(|cx| done(session::plan_restore(&snapshot, &elsewhere, looping, &Default::default()), layout, cx));
+        // A run that lives this long isn't one that dies of what it restored.
+        cx.background_executor().timer(Duration::from_secs(60)).await;
+        session::end_restore_mark();
+    })
+    .detach();
+}
+
+impl Keeper {
+    pub fn begin(&mut self) {
+        self.ready = true;
+    }
+}
+
+/// What a restored terminal shows first: what the last run kept of it, then why it is a new shell, dimmed.
+pub fn first_text(r: &Restored) -> String {
+    let mut text = String::new();
+    for line in session::take_history(&r.name) {
+        text.push_str(&line);
+        text.push_str("\r\n");
+    }
+    format!("{text}\x1b[2m{}\x1b[0m\r\n\r\n", r.notice)
+}

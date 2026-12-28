@@ -215,6 +215,7 @@ struct Status {
     branch: String,
     /// Commits ahead of and behind the upstream, when there is one.
     track: Option<(i64, i64)>,
+    renamed: bool,
     /// The letters of the index and the work tree (" " for none), and the file.
     entries: Vec<(char, char, String)>,
 }
@@ -240,6 +241,7 @@ fn status_of(out: &str) -> Status {
             [b'2', b' ', ..] => {
                 // The name it had before.
                 fields.next();
+                s.renamed = true;
                 9
             }
             [b'u', b' ', ..] => 10,
@@ -257,10 +259,22 @@ fn status_of(out: &str) -> Status {
 fn state(root: &str, members: &[Session], written: &HashMap<String, Vec<String>>) -> Option<Repo> {
     let out = git(root, &["status", "--porcelain=v2", "--branch", "--ahead-behind", "-z", "--untracked-files=all"], &Opts::read(6).max(8 << 20)).filter(|r| r.ok())?;
     let st = status_of(&out.out_str());
-    // The counts, asked for only where something changed.
-    let counts = |any: bool, args: &[&str]| if any { numstat(read(root, args).as_deref()) } else { HashMap::new() };
-    let index = counts(st.entries.iter().any(|e| e.0 != ' ' && e.0 != '?'), &["diff", "--cached", "--numstat", "-z", "--no-ext-diff", "--no-textconv"]);
-    let work = counts(st.entries.iter().any(|e| e.1 != ' ' && e.1 != '?'), &["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv"]);
+    // The counts, asked for only where something changed, and of those files only: without their names git goes through the
+    // whole folder once more. (Names from before a rename aren't in the list: then it does.)
+    let counts = |side: fn(&(char, char, String)) -> char, args: &[&str]| {
+        let names: Vec<&str> = st.entries.iter().filter(|e| !matches!(side(e), ' ' | '?')).map(|e| e.2.as_str()).collect();
+        if names.is_empty() {
+            return HashMap::new();
+        }
+        let mut a = args.to_vec();
+        if names.len() <= 200 && !st.renamed && names.iter().map(|n| n.len() + 3).sum::<usize>() < 16_000 {
+            a.push("--");
+            a.extend(names);
+        }
+        numstat(read(root, &a).as_deref())
+    };
+    let index = counts(|e| e.0, &["diff", "--cached", "--numstat", "-z", "--no-ext-diff", "--no-textconv"]);
+    let work = counts(|e| e.1, &["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv"]);
     let mut files = vec![];
     for (x, y, file) in st.entries {
         let abs = format!("{root}/{file}");
@@ -408,11 +422,12 @@ pub fn repos(src: &Sources) -> Vec<Repo> {
     listed
 }
 
-/// `f` for each item, a few at a time (each is a git process: thirty at once only wait for each other), in the same order.
+/// `f` for each item, a few at a time, in the same order. Each is a git process that asks the disk about every file: more than
+/// four at once only wait for each other (measured on a Mac: as long with eight, and a third more CPU).
 fn each<T: Send>(items: &[String], f: impl Fn(&str) -> T + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
     let done = Mutex::new((0..items.len()).map(|_| None).collect::<Vec<Option<T>>>());
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8).min(items.len());
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 4).min(items.len());
     std::thread::scope(|sc| {
         for _ in 0..workers {
             sc.spawn(|| {

@@ -2,9 +2,12 @@
 
 pub mod activity;
 pub mod chats;
+pub mod head;
 pub mod home;
 pub mod keys;
 pub mod look;
+pub mod quit;
+pub mod restore;
 pub mod top;
 pub mod window;
 pub mod workspace;
@@ -25,6 +28,8 @@ pub fn init(read_only: bool, cx: &mut App) {
     hub::Hub::init(read_only, cx);
     ui::init(cx);
     keys::init(cx);
+    quit::init(cx);
+    orbiterm_git::model_source::install();
 }
 
 pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {

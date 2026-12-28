@@ -9,7 +9,7 @@ use orbiterm_term::terminal::{ClearBuffer, Copy, Find, FindNext, FindPrevious, P
 actions!(app, [Quit, Hide, HideOthers, Minimize, Zoom, ToggleFullScreen]);
 
 pub fn init(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| crate::quit::quit(false, cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     let on_window = |cx: &mut App, act: fn(&mut Window)| {

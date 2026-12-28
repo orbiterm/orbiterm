@@ -54,7 +54,7 @@ Copy the built program into the scratchpad before running it, and end it after 6
 - Several agents build in this workspace at once and the user is working on the same Mac: `export CARGO_BUILD_JOBS=4` and
   start cargo with `nice -n 15`. Build only your own crate (`-p`), never the whole workspace. When another crate is broken for a
   moment by its author's half edit, wait a minute and try again; don't repair it.
-- A new crate: write `src/lib.rs` first and `Cargo.toml` last. Take dependencies from the workspace (`x.workspace = true`).
+- A folder in `crates/` without a `Cargo.toml` or a `src/lib.rs` stops every build here: a new crate gets both in the same step, before anything else. Take dependencies from the workspace (`x.workspace = true`).
 - The logic crates are being reviewed right now: read the current source of a function before you call it, and check again at
   the end. If the logic you need is missing or wrong, say it in the report; don't write a second copy of it.
 - No network git (`fetch`, `push`, `pull`, `clone`, `ls-remote` against https), no `gh`, no `/usr/bin/security`: each opens a

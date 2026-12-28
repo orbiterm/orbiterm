@@ -90,6 +90,11 @@ unsafe fn build_classes() {
                 sel!(applicationShouldHandleReopen:hasVisibleWindows:),
                 should_handle_reopen as extern "C-unwind" fn(_, Sel, *mut AnyObject, Bool) -> Bool,
             );
+            // ORBITERM: the app may ask before it quits.
+            decl.add_method(
+                sel!(applicationShouldTerminate:),
+                should_terminate as extern "C-unwind" fn(_, Sel, *mut AnyObject) -> usize,
+            );
             decl.add_method(
                 sel!(applicationWillTerminate:),
                 will_terminate as extern "C-unwind" fn(_, Sel, *mut AnyObject),
@@ -1437,6 +1442,19 @@ extern "C-unwind" fn should_handle_reopen(
         }
     }
     Bool::YES
+}
+
+// ORBITERM: asked on every way out (⌘Q, the Dock, a logout). `false` keeps the app open; it quits again itself when it is ready.
+static BEFORE_QUITTING: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+
+/// ORBITERM: sets what is asked before the app terminates.
+pub fn ask_before_quitting(may_quit: fn() -> bool) {
+    let _ = BEFORE_QUITTING.set(may_quit);
+}
+
+extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
+    // NSTerminateNow, NSTerminateCancel
+    usize::from(BEFORE_QUITTING.get().is_none_or(|may_quit| may_quit()))
 }
 
 extern "C-unwind" fn will_terminate(this: &AnyObject, _: Sel, _: *mut AnyObject) {

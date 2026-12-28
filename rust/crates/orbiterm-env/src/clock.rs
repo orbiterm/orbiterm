@@ -144,10 +144,12 @@ mod sys {
     /// The most descriptors held for watching (an app started from the Dock may hold 256 in all).
     const MOST: usize = 64;
 
+    /// A descriptor, and the device and inode it is of.
+    type Held = (OwnedFd, (i32, u64));
+
     pub struct Watch {
         kq: Option<OwnedFd>,
-        /// By path: the descriptor and the device and inode it is of.
-        held: Mutex<HashMap<PathBuf, (OwnedFd, (i32, u64))>>,
+        held: Mutex<HashMap<PathBuf, Held>>,
     }
 
     fn event(ident: usize, filter: i16, flags: u16, fflags: u32) -> libc::kevent {

@@ -1,14 +1,24 @@
 //! The tabs and the terminals split inside them.
 
+use crate::head::{self, Facts};
+use crate::hub::Hub;
 use crate::pages;
 use crate::ui::{self, c, ca, em, icon, icons, line, menu, mono, one_line};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{paths, proc, t, tp};
+use gpui_base::input::{Input, InputEvent, InputState};
+use orbiterm_engine::view::SessionBrief;
+use orbiterm_model::accounts::ClaudeAccounts;
+use orbiterm_model::session::{self, Restored};
+use orbiterm_model::streamer;
 use orbiterm_term::session::Launch;
 use orbiterm_term::{Session, TerminalEvent, TerminalView};
+use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 actions!(
     workspace,
@@ -23,26 +33,19 @@ actions!(
 #[action(namespace = workspace, no_json)]
 pub struct SelectTab(pub usize);
 
-/// Each build keeps its own session names, so it never ends another's.
-pub const SESSION_PREFIX: &str = "atlr-";
+/// How long an AI that was asked for may take to show up before its terminal is only a terminal.
+const STARTING: Duration = Duration::from_secs(15);
 
 /// The key of the first tab, the dashboard: it stays where it is and has no ×.
 pub const HOME: &str = "home";
 
-/// What runs in a terminal, for its tab: filled in from the engine's news.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PaneInfo {
-    /// "busy", "idle", "waiting", or empty for a plain terminal.
-    pub status: String,
-    pub title: String,
-    pub tool: String,
-}
-
 pub struct Pane {
     pub view: Entity<TerminalView>,
-    pub info: PaneInfo,
+    /// The AI in it, from the engine's news.
+    pub brief: Option<SessionBrief>,
     /// A name typed by hand; it stays over the chat's own.
     pub named: Option<String>,
+    opened: Instant,
     _events: Subscription,
 }
 
@@ -78,22 +81,35 @@ impl Node {
         }
     }
 
-    /// Puts `new` beside `at`; in a split of the same direction it becomes one more child, with half of its neighbour's room.
-    fn split(&mut self, at: EntityId, axis: Axis, new: EntityId) -> bool {
+    /// Puts `new` at a side of `at`; in a split of the same direction it becomes one more child, with half of its neighbour's
+    /// room. Given back when `at` isn't here.
+    fn join(&mut self, at: EntityId, side: Side, new: Node) -> Result<(), Node> {
+        let axis = side.axis();
         match self {
             Node::Leaf(id) if *id == at => {
-                *self = Node::Split { axis, children: vec![(Node::Leaf(at), 0.5), (Node::Leaf(new), 0.5)] };
-                true
+                let mut children = vec![(Node::Leaf(at), 0.5), (new, 0.5)];
+                if !side.forward() {
+                    children.reverse();
+                }
+                *self = Node::Split { axis, children };
+                Ok(())
             }
-            Node::Leaf(_) => false,
+            Node::Leaf(_) => Err(new),
             Node::Split { axis: own, children } => {
                 if *own == axis && let Some(i) = children.iter().position(|(n, _)| matches!(n, Node::Leaf(id) if *id == at)) {
                     let half = children[i].1 / 2.0;
                     children[i].1 = half;
-                    children.insert(i + 1, (Node::Leaf(new), half));
-                    return true;
+                    children.insert(if side.forward() { i + 1 } else { i }, (new, half));
+                    return Ok(());
                 }
-                children.iter_mut().any(|(n, _)| n.split(at, axis, new))
+                let mut new = new;
+                for (n, _) in children {
+                    match n.join(at, side, new) {
+                        Ok(()) => return Ok(()),
+                        Err(back) => new = back,
+                    }
+                }
+                Err(new)
             }
         }
     }
@@ -191,6 +207,16 @@ pub struct Workspace {
     /// Where each terminal was drawn last: the way to the one above, below or beside.
     drawn: Vec<(EntityId, Bounds<Pixels>)>,
     strip: ScrollHandle,
+    hub: Entity<Hub>,
+    /// A name being typed: the terminal it is kept with, whether on its tab (else on its bar), the field.
+    rename: Option<(EntityId, bool, Entity<InputState>, Subscription)>,
+    /// The note in a terminal's corner: how much is selected, or was just copied.
+    badge: Option<(EntityId, SharedString)>,
+    badge_gone: Option<Task<()>>,
+    /// Draws the clocks of the terminals in front again.
+    tick: Option<Task<()>>,
+    /// Where a dragged tab or terminal would go: beside this terminal, at this side of it.
+    zone: Option<(EntityId, Side)>,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -214,20 +240,25 @@ impl Render for DividerDrag {
     }
 }
 
-struct TabDrag(usize, SharedString);
+/// A tab on its way, by the terminal in front of it.
+struct TabDrag(EntityId, SharedString);
+
+/// A terminal of a split on its way.
+pub struct PaneDrag(pub EntityId, pub SharedString);
+
+fn dragged(name: &SharedString) -> Div {
+    div().px(em(0.9)).py(em(0.4)).rounded(em(0.35)).border_1().border_color(line()).bg(c("panel")).text_color(c("hi")).font_family(mono()).child(name.clone())
+}
 
 impl Render for TabDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(em(0.9))
-            .py(em(0.4))
-            .rounded(em(0.35))
-            .border_1()
-            .border_color(line())
-            .bg(c("panel"))
-            .text_color(c("hi"))
-            .font_family(mono())
-            .child(self.1.clone())
+        dragged(&self.1)
+    }
+}
+
+impl Render for PaneDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        dragged(&self.1)
     }
 }
 
@@ -242,6 +273,12 @@ impl Workspace {
             menu: None,
             drawn: Vec::new(),
             strip: ScrollHandle::new(),
+            hub: Hub::global(cx),
+            rename: None,
+            badge: None,
+            badge_gone: None,
+            tick: None,
+            zone: None,
         }
     }
 
@@ -264,7 +301,7 @@ impl Workspace {
     }
 
     fn start(&mut self, launch: Launch, history: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
-        let name = format!("{SESSION_PREFIX}{}", uuid::Uuid::new_v4());
+        let name = format!("{}{}", session::prefix(), uuid::Uuid::new_v4());
         // The size of the terminal in front, so the shell (and the AI in it) starts at about its size instead of drawing twice.
         let (cols, rows) = self.front().map_or((100, 30), |p| p.view.read(cx).session().size());
         match Session::start(&name, launch, cols, rows) {
@@ -280,7 +317,7 @@ impl Workspace {
         let view = cx.new(|cx| TerminalView::new(session, history, cx));
         let events = cx.subscribe_in(&view, window, Self::on_terminal);
         let id = view.entity_id();
-        self.panes.push(Pane { view, info: PaneInfo::default(), named: None, _events: events });
+        self.panes.push(Pane { view, brief: None, named: None, opened: Instant::now(), _events: events });
         id
     }
 
@@ -292,7 +329,8 @@ impl Workspace {
             TerminalEvent::Ended => self.close(id, window, cx),
             TerminalEvent::ContextMenu(at) => self.terminal_menu(view.clone(), *at, window, cx),
             TerminalEvent::OpenFile(path) => cx.emit(WorkspaceEvent::OpenFile(path.clone())),
-            TerminalEvent::Bell | TerminalEvent::Typed | TerminalEvent::SelectionChanged => {}
+            TerminalEvent::SelectionChanged => self.show_selection(id, view.read(cx).selected_text(), cx),
+            TerminalEvent::Bell | TerminalEvent::Typed => {}
         }
     }
 
@@ -311,11 +349,16 @@ impl Workspace {
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(front) = self.front().map(|p| p.view.entity_id()) else { return };
         let launch = Launch { cwd: self.front_dir(cx), ..Default::default() };
+        self.split_with(launch, axis, window, cx);
+    }
+
+    /// One more terminal beside the one in front.
+    pub fn split_with(&mut self, launch: Launch, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(front) = self.front().map(|p| p.view.entity_id()) else { return };
         let Some(new) = self.start(launch, "", window, cx) else { return };
         let tab = &mut self.tabs[self.active];
-        tab.root.split(front, axis, new);
+        let _ = tab.root.join(front, if axis == Axis::Horizontal { Side::Right } else { Side::Down }, Node::Leaf(new));
         tab.maximized = false;
         self.focus_pane(new, window, cx);
         cx.emit(WorkspaceEvent::Changed);
@@ -497,13 +540,260 @@ impl Workspace {
         true
     }
 
-    pub fn set_info(&mut self, id: EntityId, info: PaneInfo, cx: &mut Context<Self>) {
+    pub fn set_brief(&mut self, id: EntityId, brief: Option<SessionBrief>, cx: &mut Context<Self>) {
         if let Some(p) = self.pane_mut(id)
-            && p.info != info
+            && p.brief != brief
         {
-            p.info = info;
+            p.brief = brief;
             cx.notify();
         }
+    }
+
+    // ---------- what the heads' buttons and menus do ----------
+
+    fn brief(&self, id: EntityId) -> Option<&SessionBrief> {
+        self.pane(id)?.brief.as_ref()
+    }
+
+    /// How much is selected in a terminal, in its corner.
+    fn show_selection(&mut self, id: EntityId, text: Option<String>, cx: &mut Context<Self>) {
+        self.badge = text.filter(|t| !t.is_empty()).map(|text| {
+            let lines = text.trim_end_matches('\n').lines().count().max(1);
+            (id, tp("chat.selection", &[("count", &lines.to_string()), ("chars", &text.chars().count().to_string())]).into())
+        });
+        self.badge_gone = None;
+        cx.notify();
+    }
+
+    fn say_copied(&mut self, id: EntityId, lines: usize, cx: &mut Context<Self>) {
+        self.badge = Some((id, tp("chat.copied.lines", &[("count", &lines.to_string())]).into()));
+        self.badge_gone = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(2600)).await;
+            let _ = this.update(cx, |w, cx| {
+                w.badge = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The AI's last reply onto the clipboard, the whole of it: on the terminal a reply can only be selected as far as it fits.
+    pub fn copy_reply(&mut self, id: EntityId, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(read) = self.brief(id).map(|b| head::last_reply(self.hub.read(cx), b)) else { return };
+        cx.spawn(async move |this, cx| {
+            let Some(text) = cx.background_spawn(async move { read() }).await else { return };
+            let _ = this.update(cx, |w, cx| {
+                let lines = text.lines().count().max(1);
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                w.say_copied(id, lines, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn speed_read(&mut self, _id: EntityId, _: &mut Window, _cx: &mut Context<Self>) {}
+
+    /// The chat's star in the list, on or off.
+    pub fn star(&mut self, id: EntityId, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.brief(id).map(|b| b.conv_id.clone().unwrap_or_else(|| b.id.clone())) else { return };
+        self.hub.update(cx, |hub, cx| {
+            if let Some(item) = hub.chats.items.iter().find(|i| i.id == chat).cloned() {
+                hub.edit(cx, |m| m.toggle_favorite(&item));
+            }
+        });
+        cx.notify();
+    }
+
+    /// The head's End button: asks, then the terminal goes with what runs in it.
+    pub fn ask_end(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let (title, text, yes) = match self.brief(id) {
+            Some(b) if b.id.starts_with("ai:") => ("chat.endChat.title", tp("chat.toolStops", &[("tool", &b.name)]), "chat.endChat.ok"),
+            Some(_) => ("chat.endChat.title", t("chat.claudeStops"), "chat.endChat.ok"),
+            None if self.pane_runs(id, cx) => ("chat.closeTerminal.title", t("chat.shellStops"), "chat.closeTerminal.ok"),
+            None => return self.close(id, window, cx),
+        };
+        let this = cx.weak_entity();
+        ui::ask::confirm(t(title), text, t(yes), window, cx, move |window, cx| {
+            let _ = this.update(cx, |w, cx| w.close(id, window, cx));
+        });
+    }
+
+    fn pane_runs(&self, id: EntityId, cx: &App) -> bool {
+        self.pane(id).and_then(|p| p.view.read(cx).session().pid()).is_some_and(|shell| !proc::children(shell).is_empty())
+    }
+
+    /// The × of a terminal in a split.
+    pub fn ask_close_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pane_runs(id, cx) {
+            return self.close(id, window, cx);
+        }
+        let this = cx.weak_entity();
+        ui::ask::confirm(t("chat.closePane.title"), t("chat.runsStops"), t("chat.pane.close"), window, cx, move |window, cx| {
+            let _ = this.update(cx, |w, cx| w.close(id, window, cx));
+        });
+    }
+
+    /// Types a name for a terminal, on its tab or on its bar. Empty goes back to the automatic one.
+    pub fn start_rename(&mut self, id: EntityId, on_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.pane(id) else { return };
+        let title = self.title(pane, cx);
+        let field = cx.new(|cx| InputState::new(window, cx).default_value(title.clone()));
+        field.update(cx, |f, cx| {
+            f.focus(window, cx);
+            f.select_all(window, cx);
+        });
+        let watch = cx.subscribe_in(&field, window, move |this, field, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) && this.rename.take().is_some() {
+                let typed = field.read(cx).value().trim().to_owned();
+                if typed != title
+                    && let Some(p) = this.pane_mut(id)
+                {
+                    p.named = (!typed.is_empty()).then_some(typed);
+                    cx.emit(WorkspaceEvent::Changed);
+                }
+                this.focus_front(window, cx);
+                cx.notify();
+            }
+        });
+        self.rename = Some((id, on_tab, field, watch));
+        cx.notify();
+    }
+
+    fn rename_field(&self, id: EntityId, on_tab: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (_, _, field, _) = self.rename.as_ref().filter(|r| r.0 == id && r.1 == on_tab)?;
+        let field = field.clone();
+        Some(
+            div()
+                .id("rename")
+                .w_full()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.rename = None;
+                        this.focus_front(window, cx);
+                        cx.notify();
+                    }
+                }))
+                .aria_label(SharedString::from(t("tabs.tabName")))
+                .child(Input::new(&field))
+                .into_any_element(),
+        )
+    }
+
+    /// A chat got a new name in the list: a name typed by hand for its terminal gives way to it.
+    pub fn chat_renamed(&mut self, chat: &str, cx: &mut Context<Self>) {
+        for p in self.panes.iter_mut().chain(&mut self.parked) {
+            if p.brief.as_ref().is_some_and(|b| b.id == chat || b.conv_id.as_deref() == Some(chat)) {
+                p.named = None;
+            }
+        }
+        cx.emit(WorkspaceEvent::Changed);
+        cx.notify();
+    }
+
+    pub fn pane_menu(&mut self, id: EntityId, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let with = |key: &str, act: fn(&mut Workspace, EntityId, &mut Window, &mut Context<Workspace>)| {
+            let this = this.clone();
+            menu::Item::new(t(key), move |window, cx| {
+                let _ = this.update(cx, |w, cx| act(w, id, window, cx));
+            })
+        };
+        let items = vec![
+            with("chat.pane.rename", |w, id, window, cx| w.start_rename(id, false, window, cx)),
+            with("chat.pane.moveTab", |w, id, window, cx| w.pane_to_tab(id, None, window, cx)),
+            menu::Item::Separator,
+            with("chat.pane.close", Workspace::ask_close_pane),
+        ];
+        self.show_menu(items, at, window, cx);
+    }
+
+    /// Takes a terminal out of its tab without ending it; a tab left empty goes.
+    fn lift(&mut self, id: EntityId) {
+        let Some(i) = self.tabs.iter().position(|t| t.panes().contains(&id)) else { return };
+        let tab = &mut self.tabs[i];
+        if tab.root.remove(id) {
+            self.tabs.remove(i);
+            if self.active > i {
+                self.active -= 1;
+            }
+        } else if tab.active == id {
+            tab.active = tab.panes()[0];
+        }
+        if let Some(tab) = self.tabs.get_mut(i) {
+            tab.maximized = false;
+        }
+    }
+
+    /// A terminal of a split gets a tab of its own, at `slot` or after the one it was in.
+    fn pane_to_tab(&mut self, id: EntityId, slot: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.tabs.iter().position(|t| t.panes().contains(&id)) else { return };
+        if self.tabs[from].panes().len() < 2 {
+            return;
+        }
+        self.lift(id);
+        let first = usize::from(self.tabs.first().is_some_and(|t| t.page.as_ref().is_some_and(|p| p.key == HOME)));
+        let at = slot.unwrap_or(from + 1).clamp(first, self.tabs.len());
+        self.tabs.insert(at, Tab::terminal(id));
+        self.select(at, window, cx);
+        cx.emit(WorkspaceEvent::Changed);
+    }
+
+    /// A tab (by the terminal in front of it) or one terminal goes into the tab shown, at a side of `target`.
+    fn drop_beside(&mut self, moved: EntityId, whole_tab: bool, target: EntityId, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.zone = None;
+        let Some(from) = self.tabs.iter().position(|t| t.active == moved || t.panes().contains(&moved)) else { return };
+        let node = if whole_tab {
+            if self.tabs[from].page.is_some() || self.tabs[from].panes().contains(&target) {
+                return cx.notify();
+            }
+            let tab = self.tabs.remove(from);
+            if self.active > from {
+                self.active -= 1;
+            }
+            tab.root
+        } else {
+            if moved == target {
+                return cx.notify();
+            }
+            self.lift(moved);
+            Node::Leaf(moved)
+        };
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.panes().contains(&target)) else { return };
+        tab.maximized = false;
+        let _ = tab.root.join(target, side, node);
+        self.focus_pane(moved, window, cx);
+        cx.emit(WorkspaceEvent::Changed);
+        cx.notify();
+    }
+
+    /// The side of a terminal nearest to the pointer, for what is dragged over it.
+    fn drag_over(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let zone = self.drawn.iter().find(|(_, b)| b.contains(&at)).map(|(id, b)| {
+            let (x, y) = ((at.x - b.left()) / b.size.width, (at.y - b.top()) / b.size.height);
+            let sides = [(x, Side::Left), (1.0 - x, Side::Right), (y, Side::Up), (1.0 - y, Side::Down)];
+            (*id, sides.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).map_or(Side::Right, |s| s.1))
+        });
+        if zone != self.zone {
+            self.zone = zone;
+            cx.notify();
+        }
+    }
+
+    fn facts(&self, id: EntityId, focused: bool, window: &Window, cx: &App) -> Option<Facts> {
+        let pane = self.pane(id)?;
+        let s = pane.view.read(cx).session();
+        let started = s.launch().command.and_then(|c| c.into_iter().next());
+        // Asked for and not seen yet: named until it shows or a while has passed.
+        let starting = started.filter(|_| pane.brief.is_none() && pane.opened.elapsed() < STARTING).map(|c| match c.as_str() {
+            "codex" => "codex",
+            "agy" => "antigravity",
+            "cursor-agent" => "cursor",
+            _ => "claude",
+        });
+        let width = self.drawn.iter().find(|(p, _)| *p == id).map_or(72.0, |(_, b)| b.size.width / window.rem_size());
+        Some(Facts { id, session: s.name(), title: self.title(pane, cx), cwd: s.current_dir().to_string_lossy().into_owned(), brief: pane.brief.clone(), focused, starting, width })
     }
 
     fn step_tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -620,11 +910,19 @@ impl Workspace {
                 let _ = this.update(cx, |w, cx| act(w, i, window, cx));
             })
         };
-        let mut items = vec![with("chat.tab.newRight", |w, i, window, cx| {
+        let mut items = Vec::new();
+        if self.tabs.get(i).is_some_and(|t| t.page.is_none()) {
+            items.push(with("chat.tab.rename", |w, i, window, cx| {
+                if let Some(id) = w.tabs.get(i).and_then(|t| t.panes().first().copied()) {
+                    w.start_rename(id, true, window, cx);
+                }
+            }));
+        }
+        items.push(with("chat.tab.newRight", |w, i, window, cx| {
             w.select(i, window, cx);
             let cwd = w.front_dir(cx);
             w.open(Launch { cwd, ..Default::default() }, true, window, cx);
-        })];
+        }));
         items.push(menu::Item::Separator);
         items.push(with("chat.tab.close", |w, i, window, cx| {
             w.ask_close_tabs(vec![i], "chat.closeTab.title", "chat.runsStops", "chat.tab.close", window, cx);
@@ -644,8 +942,8 @@ impl Workspace {
         if let Some(named) = &pane.named {
             return named.clone();
         }
-        if !pane.info.title.is_empty() {
-            return pane.info.title.clone();
+        if let Some(b) = &pane.brief {
+            return if b.title.is_empty() { b.name.clone() } else { b.title.clone() };
         }
         let cwd = view.session().cwd();
         if cwd == paths::home() { "~".into() } else { cwd.file_name().map_or_else(|| cwd.display().to_string(), |n| n.to_string_lossy().into_owned()) }
@@ -656,11 +954,22 @@ impl Workspace {
             let front = i == self.active;
             let title = match &tab.page {
                 Some(page) => page.title(cx),
-                None => self.title(self.pane(tab.active)?, cx).into(),
+                None => {
+                    // A name typed for the tab stays with its first terminal, whichever is in front.
+                    let named = tab.panes().first().and_then(|id| self.pane(*id)?.named.clone());
+                    match named {
+                        Some(n) => n.into(),
+                        None => {
+                            let pane = self.pane(tab.active)?;
+                            let title = self.title(pane, cx);
+                            if !streamer::on() { title.into() } else if pane.brief.is_some() { streamer::fake("title", &title).into() } else { streamer::fake("project", &title).into() }
+                        }
+                    }
+                }
             };
             let home = tab.page.as_ref().is_some_and(|p| p.key == HOME);
             // The most urgent of its terminals: one that needs you shows whichever is in front.
-            let statuses: Vec<&str> = tab.panes().iter().filter_map(|id| Some(self.pane(*id)?.info.status.as_str())).collect();
+            let statuses: Vec<&str> = tab.panes().iter().filter_map(|id| Some(self.pane(*id)?.brief.as_ref()?.status.as_str())).collect();
             let status = ["waiting", "busy", "idle"].into_iter().find(|s| statuses.contains(s)).unwrap_or("");
             let mark = match status {
                 _ if tab.page.is_some() => icon(tab.page.as_ref().map_or("", |p| p.icon), 1.0, if front { c("accent-soft") } else { c("txt3") }),
@@ -671,6 +980,8 @@ impl Workspace {
             };
             let count = tab.panes().len();
             let label = title.clone();
+            let front_pane = tab.active;
+            let named_by = tab.page.is_none().then(|| tab.panes().first().copied()).flatten();
             Some(
                 div()
                     .id(("tab", i))
@@ -683,7 +994,7 @@ impl Workspace {
                     .when(!home, |d| d.min_w(em(9.0)))
                     .max_w(em(20.0))
                     .pl(em(0.9))
-                    .pr(em(0.4))
+                    .pr(em(if home { 0.9 } else { 0.4 }))
                     .border_r_1()
                     .border_color(ui::hair())
                     .cursor_pointer()
@@ -692,14 +1003,32 @@ impl Workspace {
                     .when(!front, |d| d.hover(|s| s.bg(ca("accent", 0.07)).text_color(c("txt"))))
                     .tooltip(ui::tip(title.clone()))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        if ev.is_middle_click() { this.close_tab(i, window, cx) } else { this.select(i, window, cx) }
+                        if ev.is_middle_click() {
+                            this.close_tab(i, window, cx);
+                        } else {
+                            this.select(i, window, cx);
+                            if ev.click_count() == 2
+                                && let Some(id) = named_by
+                            {
+                                this.start_rename(id, true, window, cx);
+                            }
+                        }
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.tab_menu(i, ev.position, window, cx)))
-                    .on_drag(TabDrag(i, label), |drag, _, _, cx| cx.new(|_| TabDrag(drag.0, drag.1.clone())))
+                    .when(!home, |d| d.on_drag(TabDrag(front_pane, label), |drag, _, _, cx| cx.new(|_| TabDrag(drag.0, drag.1.clone()))))
                     .drag_over::<TabDrag>(|s, _, _, _| s.bg(ca("accent", 0.2)))
-                    .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| this.move_tab(drag.0, i, cx)))
+                    .drag_over::<PaneDrag>(|s, _, _, _| s.bg(ca("accent", 0.2)))
+                    .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
+                        if let Some(from) = this.tabs.iter().position(|t| t.active == drag.0) {
+                            this.move_tab(from, i, cx);
+                        }
+                    }))
+                    .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| this.pane_to_tab(drag.0, Some(i + 1), window, cx)))
                     .child(mark)
-                    .child(one_line(title).flex_1())
+                    .map(|d| match named_by.and_then(|id| self.rename_field(id, true, cx)) {
+                        Some(field) => d.child(div().flex_1().min_w(em(8.0)).child(field)),
+                        None => d.child(one_line(title).flex_1()),
+                    })
                     .when(tab.page.as_ref().is_some_and(|p| p.dirty(cx)), |d| d.child(div().flex_none().size(em(0.5)).rounded_full().bg(c("amber"))))
                     .when(count > 1, |d| d.child(div().flex_none().text_color(c("dim")).text_size(em(0.85)).child(count.to_string())))
                     .when(!home, |d| d.child(
@@ -731,24 +1060,140 @@ impl Workspace {
             )
     }
 
+    /// The tabs as they stand, by the terminals' session names, for the next launch.
+    pub fn layout(&self, cx: &App) -> Value {
+        let name = |id: &EntityId| self.pane(*id).map(|p| p.view.read(cx).session().name());
+        fn node(n: &Node, name: &impl Fn(&EntityId) -> Option<String>) -> Value {
+            match n {
+                Node::Leaf(id) => json!(name(id)),
+                Node::Split { axis, children } => json!({
+                    "column": *axis == Axis::Vertical,
+                    "parts": children.iter().map(|(n, share)| json!([node(n, name), share])).collect::<Vec<_>>(),
+                }),
+            }
+        }
+        let tabs: Vec<Value> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.page.is_none())
+            .map(|(i, t)| json!({ "root": node(&t.root, &name), "active": name(&t.active), "front": i == self.active }))
+            .collect();
+        let named: HashMap<String, String> = self.panes.iter().chain(&self.parked).filter_map(|p| Some((p.view.read(cx).session().name(), p.named.clone()?))).collect();
+        let parked: Vec<String> = self.parked.iter().map(|p| p.view.read(cx).session().name()).collect();
+        json!({ "tabs": tabs, "names": named, "parked": parked })
+    }
+
+    /// The terminals of the last run start again, in the tabs and splits they were in; one the tabs don't know gets its own.
+    pub fn restore(&mut self, restored: Vec<Restored>, layout: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut ids: HashMap<String, EntityId> = HashMap::new();
+        let mut order = Vec::new();
+        for r in restored {
+            let command = r.args.clone().map(|a| if orbiterm_model::launch::is_other_ai(&a) { a } else { std::iter::once("claude".to_owned()).chain(a).collect() });
+            let account = r.account.as_deref().and_then(|id| ClaudeAccounts::account(Some(id)));
+            let launch = Launch { cwd: PathBuf::from(&r.cwd), command, account_dir: account.and_then(|a| a.env_dir().map(PathBuf::from)) };
+            match Session::start(&r.name, launch, 100, 30) {
+                Ok(s) => {
+                    let id = self.adopt(s, &crate::restore::first_text(&r), window, cx);
+                    order.push(id);
+                    ids.insert(r.name, id);
+                }
+                Err(e) => tracing::error!("cannot start a terminal again: {e:#}"),
+            }
+        }
+        let layout = layout.unwrap_or_default();
+        fn node(v: &Value, ids: &HashMap<String, EntityId>) -> Option<Node> {
+            if let Some(name) = v.as_str() {
+                return ids.get(name).map(|id| Node::Leaf(*id));
+            }
+            let parts = v.get("parts")?.as_array()?;
+            let mut children: Vec<(Node, f32)> = parts.iter().filter_map(|p| Some((node(p.get(0)?, ids)?, p.get(1)?.as_f64()?.clamp(0.01, 1.0) as f32))).collect();
+            let total: f32 = children.iter().map(|(_, s)| s).sum();
+            children.iter_mut().for_each(|(_, s)| *s /= total);
+            match children.len() {
+                0 => None,
+                1 => Some(children.remove(0).0),
+                _ => Some(Node::Split { axis: if v["column"] == true { Axis::Vertical } else { Axis::Horizontal }, children }),
+            }
+        }
+        for (name, given) in layout["names"].as_object().into_iter().flatten() {
+            if let (Some(id), Some(given)) = (ids.get(name), given.as_str())
+                && let Some(p) = self.pane_mut(*id)
+            {
+                p.named = Some(given.to_owned());
+            }
+        }
+        let mut front = None;
+        for tab in layout["tabs"].as_array().into_iter().flatten() {
+            let Some(root) = node(&tab["root"], &ids) else { continue };
+            let mut leaves = Vec::new();
+            root.leaves(&mut leaves);
+            // A terminal is in one place only, whatever the file says.
+            if leaves.iter().any(|id| !order.contains(id)) {
+                continue;
+            }
+            order.retain(|id| !leaves.contains(id));
+            let active = tab["active"].as_str().and_then(|n| ids.get(n)).copied().filter(|id| leaves.contains(id)).unwrap_or(leaves[0]);
+            if tab["front"] == true {
+                front = Some(self.tabs.len());
+            }
+            self.tabs.push(Tab { root, active, maximized: false, page: None });
+        }
+        for name in layout["parked"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if let Some(id) = ids.get(name)
+                && order.contains(id)
+                && let Some(at) = self.panes.iter().position(|p| p.view.entity_id() == *id)
+            {
+                order.retain(|o| o != id);
+                let pane = self.panes.remove(at);
+                self.parked.push(pane);
+            }
+        }
+        self.tabs.extend(order.into_iter().map(Tab::terminal));
+        if let Some(front) = front {
+            self.select(front, window, cx);
+        }
+        cx.emit(WorkspaceEvent::Changed);
+        cx.notify();
+    }
+
     pub fn new_tab(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = self.front_dir(cx);
         self.open(Launch { cwd, ..Default::default() }, next, window, cx);
     }
 
-    fn node(&self, node: &Node, many: bool, front: EntityId, cx: &mut Context<Self>) -> AnyElement {
+    fn node(&self, node: &Node, many: bool, front: EntityId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match node {
             Node::Leaf(id) => {
                 if let Some(page) = self.tabs.iter().filter_map(|t| t.page.as_ref()).find(|p| p.view.entity_id() == *id) {
                     return page.view.clone().into_any_element();
                 }
                 let Some(pane) = self.pane(*id) else { return div().into_any_element() };
+                let (view, session) = (pane.view.clone(), pane.view.read(cx).name.clone());
                 let (id, this) = (*id, cx.weak_entity());
-                div()
-                    .size_full()
+                let Some(facts) = self.facts(id, id == front, window, cx) else { return div().into_any_element() };
+                let starred = head::starred(&facts, self.hub.read(cx));
+                let rename = self.rename_field(id, false, cx);
+                let head = if many { head::bar(&facts, starred, rename, cx).into_any_element() } else { head::head(&facts, starred, window, cx).into_any_element() };
+                let note = cx.try_global::<head::Slots>().and_then(|s| s.note).and_then(|n| n(&session, window, cx));
+                let zone = self.zone.filter(|z| z.0 == id && cx.has_active_drag()).map(|z| z.1);
+                let badge = self.badge.as_ref().filter(|b| b.0 == id).map(|b| b.1.clone());
+                let body = div()
+                    .flex_1()
+                    .min_h_0()
                     .relative()
                     .overflow_hidden()
-                    .child(pane.view.clone())
+                    .child(view)
+                    .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
+                        if let Some((at, side)) = this.zone {
+                            this.drop_beside(drag.0, true, at, side, window, cx);
+                        }
+                    }))
+                    .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
+                        if let Some((at, side)) = this.zone {
+                            this.drop_beside(drag.0, false, at, side, window, cx);
+                        }
+                    }))
                     // Which one has the keyboard, only when there are several.
                     .when(many, |d| {
                         d.child(
@@ -773,7 +1218,20 @@ impl Workspace {
                         .absolute()
                         .size_full(),
                     )
-                    .into_any_element()
+                    .when_some(badge, |d, b| {
+                        d.child(div().absolute().right(em(1.2)).bottom(em(0.6)).px(em(0.4)).rounded(em(0.25)).bg(c("accent")).text_color(c("ink")).text_size(em(0.85)).child(b))
+                    })
+                    .when_some(zone, |d, side| {
+                        let half = relative(0.5);
+                        let z = div().absolute().border_2().border_color(c("accent")).bg(ca("accent", 0.22));
+                        d.child(match side {
+                            Side::Left => z.left_0().top_0().h_full().w(half),
+                            Side::Right => z.right_0().top_0().h_full().w(half),
+                            Side::Up => z.top_0().left_0().w_full().h(half),
+                            Side::Down => z.bottom_0().left_0().w_full().h(half),
+                        })
+                    });
+                div().size_full().flex().flex_col().overflow_hidden().child(head).children(note).child(body).into_any_element()
             }
             Node::Split { axis, children } => {
                 let axis = *axis;
@@ -785,7 +1243,7 @@ impl Workspace {
                     if i > 0 {
                         row = row.child(self.divider(&children[i - 1].0, child, axis, cx));
                     }
-                    let mut cell = div().min_w_0().min_h_0().flex_basis(relative(0.0)).child(self.node(child, many, front, cx));
+                    let mut cell = div().min_w_0().min_h_0().flex_basis(relative(0.0)).child(self.node(child, many, front, window, cx));
                     cell.style().flex_grow = Some(*share);
                     cell.style().flex_shrink = Some(1.0);
                     row = row.child(cell);
@@ -878,12 +1336,12 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.tabs.get(self.active).map(Tab::panes).unwrap_or_default();
         self.drawn.retain(|(id, _)| shown.contains(id));
         let body = match self.tabs.get(self.active) {
-            Some(tab) if tab.maximized => self.node(&Node::Leaf(tab.active), false, tab.active, cx),
-            Some(tab) => self.node(&tab.root, shown.len() > 1, tab.active, cx),
+            Some(tab) if tab.maximized => self.node(&Node::Leaf(tab.active), false, tab.active, window, cx),
+            Some(tab) => self.node(&tab.root, shown.len() > 1, tab.active, window, cx),
             None => div()
                 .size_full()
                 .flex()
@@ -910,6 +1368,16 @@ impl Render for Workspace {
                 )
                 .into_any_element(),
         };
+        let front = self.tabs.get(self.active).filter(|t| t.page.is_none()).and_then(|t| self.facts(t.active, true, window, cx));
+        let foot = front.as_ref().map(|f| head::foot(f, self.hub.read(cx)));
+        // The clocks go on only while they are drawn: a window that isn't shown doesn't ask for the next second.
+        let counts = shown.iter().any(|id| self.facts(*id, false, window, cx).is_some_and(|f| head::ticks(&f)));
+        self.tick = counts.then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(head::TICK).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+        });
         div()
             .track_focus(&self.focus)
             .key_context("Workspace")
@@ -958,8 +1426,11 @@ impl Render for Workspace {
                 }
             }))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DividerDrag>, _, cx| this.drag_divider(ev, cx)))
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<TabDrag>, _, cx| this.drag_over(ev.event.position, cx)))
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<PaneDrag>, _, cx| this.drag_over(ev.event.position, cx)))
             .child(self.tab_strip(cx))
             .child(div().flex_1().min_h_0().bg(c(if self.tabs.get(self.active).is_some_and(|t| t.page.is_some()) { "bg" } else { "code-bg" })).child(body))
+            .children(foot)
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
     }
 }

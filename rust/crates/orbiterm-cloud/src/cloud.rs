@@ -783,6 +783,7 @@ impl Cloud {
         self.update(|s| s.beside = now);
         if now {
             *self.0.beside_read.lock() = None;
+            self.no_offer();
         } else {
             // This app speaks for the computer from here on: a new line says again what it can show, and updates are its own.
             self.0.live.kick();
@@ -854,7 +855,9 @@ impl Cloud {
     fn refused(&self, token: &str, e: ApiError) {
         if e.status == 401 && e.code == "unauthorized" {
             // Signed out from another computer, or by the old app: its token then, else start over.
-            self.0.client.drop_token(token);
+            // One that came from the old app's file is still there.
+            let theirs = takeover::old_token(&self.0.client.api_name()).as_deref() == Some(token);
+            self.0.client.drop_token(token, !theirs);
             if self.take_old_token(Some(token)) {
                 return self.kick();
             }
@@ -1173,6 +1176,7 @@ impl Cloud {
         self.update(|s| {
             s.update = None;
             s.update_ready = false;
+            s.update_error = None;
         });
         if over {
             let _ = self.0.events.try_send(CloudEvent::ForceOver);

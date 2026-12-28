@@ -7,9 +7,10 @@ use crate::home::layout::Layout;
 use crate::hub::{Hub, HubEvent, Shell};
 use crate::look;
 use crate::pages::{Frame, Handle};
+use crate::restore::{self, Keeper};
 use crate::top::{self, TopBar};
 use crate::ui::{self, ask, ask::Kind, c, ca, em, fmt, mono};
-use crate::workspace::{PaneInfo, Workspace, WorkspaceEvent};
+use crate::workspace::{Workspace, WorkspaceEvent};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{paths, proc, t, tp};
@@ -31,6 +32,24 @@ pub fn with_main(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut MainWind
     if let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) {
         main.update(cx, |w, cx| f(w, window, cx));
     }
+}
+
+/// The same from where no window is at hand.
+pub fn with_main_app(cx: &mut App, f: impl FnOnce(&mut MainWindow, &mut Context<MainWindow>)) {
+    if let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) {
+        main.update(cx, f);
+    }
+}
+
+pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    let main = cx.try_global::<Main>()?.0.upgrade()?;
+    Some(main.read(cx).handle)
+}
+
+/// What a restart would cut off for good: the programs in the terminals that no AI chat brings back.
+pub fn interrupted(cx: &App) -> Vec<String> {
+    let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) else { return Vec::new() };
+    main.read(cx).hub.read(cx).chats.terminals.iter().filter(|t| !t.job.is_empty()).map(|t| t.job.clone()).collect()
 }
 
 /// What the screens reach of this window. They ask while something of theirs is being updated, so the answer waits its turn
@@ -98,6 +117,8 @@ pub struct MainWindow {
     activity: Entity<Activity>,
     layout: Entity<Layout>,
     hub: Entity<Hub>,
+    handle: AnyWindowHandle,
+    keeper: Keeper,
     _subs: Vec<Subscription>,
 }
 
@@ -116,18 +137,41 @@ impl MainWindow {
             cx.subscribe(&workspace, |this, _, event: &WorkspaceEvent, cx| {
                 if matches!(event, WorkspaceEvent::Changed | WorkspaceEvent::Front) {
                     this.tell_shells(cx);
+                    this.keep(cx);
                 }
             }),
             cx.subscribe(&hub, |this, _, event: &HubEvent, cx| {
                 if matches!(event, HubEvent::State) {
                     this.name_tabs(cx);
                     this.tell_shells(cx);
+                    this.keep(cx);
                 }
             }),
             cx.subscribe_in(&chats, window, Self::on_chats),
             cx.observe(&layout, |_, _, cx| cx.notify()),
         ];
-        MainWindow { workspace, chats, top, activity, layout, hub, _subs: subs }
+        let this = cx.weak_entity();
+        let handle = window.window_handle();
+        window.defer(cx, move |_, cx| {
+            restore::read(cx, move |restored, tabs, cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.keeper.begin();
+                        this.workspace.update(cx, |w, cx| w.restore(restored, tabs, window, cx));
+                    });
+                });
+            });
+        });
+        MainWindow { workspace, chats, top, activity, layout, hub, handle, keeper: Keeper::default(), _subs: subs }
+    }
+
+    fn keep(&mut self, cx: &mut Context<Self>) {
+        self.keeper.keep(&self.workspace, &self.hub, cx);
+    }
+
+    /// The app quits: what comes back is written down, or forgotten.
+    pub fn leave(&mut self, for_update: bool, cx: &mut Context<Self>) {
+        self.keeper.leave(for_update, &self.workspace, &self.hub, cx);
     }
 
     /// The engine and the chats list learn which terminals the app has.
@@ -146,22 +190,10 @@ impl MainWindow {
     fn name_tabs(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let w = self.workspace.read(cx);
-        let infos: Vec<(EntityId, PaneInfo)> = w
-            .panes
-            .iter()
-            .chain(&w.parked)
-            .map(|p| {
-                let info = hub.brief_in(&p.view.read(cx).session().name()).map(|b| PaneInfo {
-                    status: b.status.clone(),
-                    title: if b.title.is_empty() { b.name.clone() } else { b.title.clone() },
-                    tool: b.id.starts_with("ai:").then(|| b.name.clone()).unwrap_or_default(),
-                });
-                (p.view.entity_id(), info.unwrap_or_default())
-            })
-            .collect();
+        let briefs: Vec<_> = w.panes.iter().chain(&w.parked).map(|p| (p.view.entity_id(), hub.brief_in(&p.view.read(cx).session().name()).cloned())).collect();
         self.workspace.update(cx, |w, cx| {
-            for (id, info) in infos {
-                w.set_info(id, info, cx);
+            for (id, brief) in briefs {
+                w.set_brief(id, brief, cx);
             }
         });
     }
@@ -407,7 +439,7 @@ fn other_orbiterm(pid: i32) -> Option<String> {
     let mut cur = pid;
     for _ in 0..8 {
         if let Some(name) = proc::environment_variable(cur, "ORBITERM_SESSION") {
-            return (!name.starts_with(crate::workspace::SESSION_PREFIX)).then(|| {
+            return (!name.starts_with(&orbiterm_model::session::prefix())).then(|| {
                 if name.starts_with("atls-") {
                     t("system.owner.staging")
                 } else if name.starts_with("atld-") {

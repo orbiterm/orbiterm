@@ -733,7 +733,7 @@ impl State {
                     if file_stat(&ps).is_some_and(|s| s.1 >= since) {
                         out.push(ps);
                     }
-                } else if depth < 6 && name != "memory" && !name.contains('.') && p.is_dir() {
+                } else if depth < 6 && name != "memory" && !name.contains('.') && e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && p.is_dir())) {
                     walk(&p, depth + 1, since, out);
                 }
             }

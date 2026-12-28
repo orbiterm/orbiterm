@@ -1,12 +1,17 @@
-//! The people pane of a share (mac `ManageModel`): who is in it, what this account may do to each, the confirms and the calls.
+//! The people pane of a share (mac `ManageModel`): who is in it, what this account may do to each, the confirms, adding friends,
+//! the names kept only on this computer, and stopping or leaving. The calls run on other threads.
 
 use crate::api::Msg;
-use crate::kit::{Role, role_of};
+use crate::clock;
+use crate::kit::{self, Role};
+use crate::streamer;
 use crate::sync::EnvSync;
-use crate::types::{EnvMember, EnvPerson, EnvShare};
+use crate::types::{EnvLogEntry, EnvMember, EnvPerson, EnvShare, OnlyMeFile};
+use orbiterm_base::i18n::t;
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// An inline confirm that is open: under a person's row, or the danger card's.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,64 +32,102 @@ impl Ask {
     }
 }
 
+/// The words of an open confirm.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirm {
+    pub ask: Ask,
+    pub title: Msg,
+    pub text: Msg,
+    pub button: Msg,
+}
+
+/// What a row's call does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Act {
+enum Act {
     Remove,
     Cancel,
     MakeAdmin,
     Demote,
-    Stop,
-    Leave,
 }
 
 impl Act {
-    /// The words shown while it runs: `env.people.busy.<this>`.
-    pub fn busy_key(self) -> &'static str {
-        match self {
+    /// The words shown while it runs.
+    fn busy(self) -> Msg {
+        Msg::new(match self {
             Act::Remove => "env.people.busy.remove",
             Act::Cancel => "env.people.busy.cancel",
             Act::MakeAdmin | Act::Demote => "env.people.busy.admin",
-            Act::Stop => "env.people.busy.stop",
-            Act::Leave => "env.people.busy.leave",
-        }
+        })
     }
 }
 
 /// A person of the share with their role and what this account may do to them.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Who {
     pub person: EnvPerson,
     pub role: Role,
     pub me: bool,
+    /// The last thing they did, from the history; on this account's own row the folder of this computer.
+    pub detail: Option<Msg>,
+    /// "Make admin" (`make_admin`).
     pub can_make_admin: bool,
-    /// "Stop being an admin" (me) or "Remove as admin".
+    /// "Stop being an admin" (me) or "Remove as admin" (`set_ask`, `Demote`).
     pub can_demote: bool,
+    /// `set_ask`, `Remove`; for a waiting one "Take back" (`Cancel`).
     pub can_remove: bool,
     pub busy: Option<Msg>,
+    /// Why the last action failed, with "Try again" (`retry`).
     pub error: Option<Msg>,
-    /// The last thing they did, from the history.
-    pub act: Option<Msg>,
+    pub confirm: Option<Confirm>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AddStage {
+    #[default]
+    Idle,
+    Busy,
+    /// Shown a moment, then the card closes.
+    Added,
+    Failed,
+}
+
+/// The "Add people" card.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AddCard {
+    /// The friends that can be added, those the search leaves; `pool`: all of them.
+    pub shown: Vec<EnvPerson>,
+    pub pool: usize,
+    /// This account has no friends at all (another sentence than "all of them are in").
+    pub no_friends: bool,
+    pub query: String,
+    pub picked: HashSet<String>,
+    pub stage: AddStage,
+    pub error: Option<Msg>,
+    pub can_add: bool,
+}
+
+/// "Stop sharing" (the owner) or "Leave" (everyone else).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Danger {
+    pub owner: bool,
+    pub label: Msg,
+    pub text: Msg,
+    pub confirm: Option<Confirm>,
+    pub busy: Option<Msg>,
+    pub error: Option<Msg>,
 }
 
 #[derive(Clone, Debug)]
 pub struct PeopleState {
     pub inside: Vec<Who>,
-    pub waiting: Vec<Waiting>,
+    pub waiting: Vec<Who>,
+    /// The owner or an admin: "Add people" is there. Else a line says who may.
     pub manager: bool,
     pub owner_name: String,
-    pub ask: Option<Ask>,
-    pub ask_busy: bool,
-    pub ask_error: Option<Msg>,
-    pub is_owner: bool,
-}
-
-#[derive(Clone, Debug)]
-pub struct Waiting {
-    pub person: EnvPerson,
-    pub invited_by: Option<Msg>,
-    pub busy: Option<Msg>,
-    pub error: Option<Msg>,
-    pub can_take_back: bool,
+    pub adding: Option<AddCard>,
+    /// Real names and paths; the screen shows them through `streamer::alias_name` and `alias_path`.
+    pub only_me: Vec<OnlyMeFile>,
+    pub danger: Danger,
 }
 
 #[derive(Default)]
@@ -93,206 +136,378 @@ struct Inner {
     ask_busy: bool,
     ask_error: Option<Msg>,
     row_busy: HashMap<String, Msg>,
-    row_error: HashMap<String, Msg>,
-    acts: HashMap<String, Msg>,
-    invited_by: HashMap<String, Msg>,
+    row_error: HashMap<String, (Msg, Act)>,
+    /// Each person's newest line, without its values; said in words when it is drawn (the streamer mode, the day).
+    acts: HashMap<String, EnvLogEntry>,
+    /// Who invited each waiting person (None: the account is gone), and when.
+    invited_by: HashMap<String, (Option<EnvPerson>, f64)>,
     loaded_seq: Option<i64>,
+    adding: bool,
+    query: String,
+    pick: HashSet<String>,
+    stage: AddStage,
+    add_error: Option<Msg>,
 }
 
 pub struct PeopleModel {
     sync: Arc<EnvSync>,
+    me: u64,
     pub id: String,
     st: Mutex<Inner>,
 }
 
 impl PeopleModel {
     pub fn new(sync: &Arc<EnvSync>, id: &str) -> Arc<PeopleModel> {
-        Arc::new(PeopleModel { sync: sync.clone(), id: id.to_owned(), st: Mutex::new(Inner::default()) })
+        Arc::new(PeopleModel { sync: sync.clone(), me: clock::owner(), id: id.to_owned(), st: Mutex::new(Inner::default()) })
     }
 
-    pub fn set_ask(&self, a: Option<Ask>) {
-        let mut s = self.st.lock();
-        s.ask = a;
-        s.ask_error = None;
-        drop(s);
+    fn change(&self, f: impl FnOnce(&mut Inner)) {
+        f(&mut self.st.lock());
         self.sync.notify();
+    }
+
+    fn work(self: &Arc<Self>, f: impl FnOnce(&Arc<Self>) + Send + 'static) -> bool {
+        let me = self.clone();
+        self.sync.work("env-people", move |_| f(&me))
+    }
+
+    /// Opens an inline confirm, or closes the one that is open.
+    pub fn set_ask(&self, a: Option<Ask>) {
+        self.change(|s| {
+            if !s.ask_busy {
+                s.ask = a;
+                s.ask_error = None;
+            }
+        });
     }
 
     /// The owner first, then this account, then admins, then members (the server's order within each).
-    fn ordered(&self, s: &EnvShare) -> Vec<(EnvPerson, Role, Option<EnvMember>)> {
-        let me = self.sync.account_id();
-        let rank = |m: &EnvMember| if Some(&m.id) == me.as_ref() { 0 } else if m.admin == Some(true) { 1 } else { 2 };
-        let mut acc: Vec<(usize, &EnvMember)> = s.members.iter().filter(|m| m.invited != Some(true) && m.owner != Some(true) && m.id != s.owner.id).enumerate().collect();
-        acc.sort_by_key(|(i, m)| (rank(m), *i));
-        let mut v = vec![(s.owner.clone(), Role::Owner, None)];
-        v.extend(acc.into_iter().map(|(_, m)| (m.person(), if m.admin == Some(true) { Role::Admin } else { Role::Member }, Some(m.clone()))));
-        v
+    fn ordered(&self, s: &EnvShare, me: Option<&str>) -> Vec<(EnvPerson, Role)> {
+        let rank = |m: &EnvMember| if Some(m.id.as_str()) == me { 0 } else if m.admin == Some(true) { 1 } else { 2 };
+        let mut acc: Vec<&EnvMember> = s.members.iter().filter(|m| m.invited != Some(true) && m.owner != Some(true) && m.id != s.owner.id).collect();
+        acc.sort_by_key(|m| rank(m));
+        std::iter::once((s.owner.clone(), Role::Owner)).chain(acc.into_iter().map(|m| (m.person(), if m.admin == Some(true) { Role::Admin } else { Role::Member }))).collect()
     }
 
-    pub fn state(&self) -> Option<PeopleState> {
-        let s = self.sync.share(&self.id)?;
+    fn addable(&self, s: &EnvShare) -> Vec<EnvPerson> {
+        self.sync.friends().into_iter().filter(|f| f.id != s.owner.id && !s.members.iter().any(|m| m.id == f.id)).collect()
+    }
+
+    /// None when the share is gone: the pane closes. What each person did last is asked for when the share changed.
+    pub fn state(self: &Arc<Self>) -> Option<PeopleState> {
+        let share = self.sync.share(&self.id)?;
+        self.load_acts(share.seq);
         let me = self.sync.account_id();
-        let i_own = self.sync.is_owner(&s);
-        let manager = self.sync.can_manage(&s);
+        let i_own = self.sync.is_owner(&share);
+        let manager = self.sync.can_manage(&share);
+        let root = self.sync.linked_roots().into_iter().find(|(_, id)| *id == share.id).map(|(r, _)| r);
+        let only_me = self.sync.only_me_files(&share.id);
+        let friends = self.sync.friends().len();
+        let pool = self.addable(&share);
         let st = self.st.lock();
-        let inside = self
-            .ordered(&s)
-            .into_iter()
-            .map(|(person, role, _)| {
-                let id = person.id.clone();
-                let owner_row = id == s.owner.id;
-                let their_admin = role == Role::Admin;
-                let mine = Some(&id) == me.as_ref();
-                Who {
-                    can_make_admin: manager && !owner_row && !their_admin,
-                    can_demote: !owner_row && their_admin && (i_own || mine),
-                    can_remove: !owner_row && !mine && (i_own || (manager && !their_admin)),
-                    busy: st.row_busy.get(&id).cloned(),
-                    error: st.row_error.get(&id).cloned(),
-                    act: if mine { None } else { st.acts.get(&id).cloned() },
-                    me: mine,
-                    person,
-                    role,
-                }
+        let confirm = |person: &EnvPerson, mine: bool| {
+            let ask = st.ask.clone().filter(|a| a.row() == Some(person.id.as_str()))?;
+            let words = |title: &str, text: &str, button: &str| Confirm { ask: ask.clone(), title: Msg::with(title, &[("name", person.name.clone())]), text: Msg::new(text), button: Msg::new(button) };
+            Some(match &ask {
+                Ask::Cancel(_) => words("env.share.cancelInvite.title", "env.share.cancelInvite.text", "env.share.manage.cancelInvite"),
+                Ask::Demote(_) if mine => words("env.share.stopAdmin.title", "env.share.stopAdmin.text", "env.share.manage.stopAdmin"),
+                Ask::Demote(_) => words("env.share.removeAdmin.title", "env.share.removeAdmin.text", "env.share.manage.removeAdmin"),
+                _ => words("env.share.remove.title", "env.share.keepNote", "env.share.manage.remove"),
             })
-            .collect();
-        let waiting = s
-            .members
-            .iter()
-            .filter(|m| m.invited == Some(true) && m.owner != Some(true) && m.id != s.owner.id)
-            .map(|m| Waiting {
-                person: m.person(),
-                invited_by: st.invited_by.get(&m.id).cloned(),
-                busy: st.row_busy.get(&m.id).cloned(),
-                error: st.row_error.get(&m.id).cloned(),
-                can_take_back: manager,
-            })
-            .collect();
-        Some(PeopleState { inside, waiting, manager, owner_name: s.owner.name.clone(), ask: st.ask.clone(), ask_busy: st.ask_busy, ask_error: st.ask_error.clone(), is_owner: i_own })
+        };
+        let who = |person: EnvPerson, role: Role| {
+            let id = person.id.as_str();
+            let mine = Some(id) == me.as_deref();
+            let owner_row = role == Role::Owner;
+            let their_admin = role == Role::Admin;
+            let waits = role == Role::Invited;
+            Who {
+                detail: match (&root, mine) {
+                    _ if waits => st.invited_by.get(id).map(|(by, at)| invited_line(by.as_ref(), *at, me.as_deref())),
+                    (_, false) => st.acts.get(id).and_then(act_line),
+                    (Some(r), true) => Some(Msg::with(&kit::os_key("env.people.thisMac"), &[("path", streamer::folder_text(r))])),
+                    (None, true) => Some(Msg::new(&kit::os_key("env.people.thisMac.none"))),
+                },
+                can_make_admin: manager && !owner_row && !their_admin && !waits,
+                can_demote: their_admin && (i_own || mine),
+                can_remove: if waits { manager } else { !owner_row && !mine && (i_own || (manager && !their_admin)) },
+                busy: st.row_busy.get(id).cloned(),
+                error: st.row_error.get(id).map(|e| e.0.clone()),
+                confirm: confirm(&person, mine),
+                me: mine,
+                person,
+                role,
+            }
+        };
+        let inside = self.ordered(&share, me.as_deref()).into_iter().map(|(p, r)| who(p, r)).collect();
+        let waiting = share.members.iter().filter(|m| m.invited == Some(true) && m.owner != Some(true) && m.id != share.owner.id).map(|m| who(m.person(), Role::Invited)).collect();
+        let adding = (st.adding && manager).then(|| {
+            let q = st.query.trim().to_lowercase();
+            AddCard {
+                pool: pool.len(),
+                no_friends: friends == 0,
+                shown: pool.into_iter().filter(|f| q.is_empty() || f.name.to_lowercase().contains(&q)).collect(),
+                query: st.query.clone(),
+                can_add: !st.pick.is_empty() && matches!(st.stage, AddStage::Idle | AddStage::Failed),
+                picked: st.pick.clone(),
+                stage: st.stage,
+                error: st.add_error.clone(),
+            }
+        });
+        let others = share.members.iter().filter(|m| Some(m.id.as_str()) != me.as_deref() && m.id != share.owner.id).count() + usize::from(!i_own);
+        let end = |a: &str, b: &str| Msg::new(if i_own { a } else { b });
+        let label = end("env.share.manage.stop", "env.share.manage.leave");
+        let danger = Danger {
+            owner: i_own,
+            text: end("env.share.stop.text", "env.share.leave.text"),
+            confirm: st.ask.clone().filter(|a| *a == if i_own { Ask::Stop } else { Ask::Leave }).map(|ask| Confirm {
+                ask,
+                title: Msg::with(if i_own { "env.share.stop.title" } else { "env.share.leave.title" }, &[("title", streamer::shown(&share.title))]),
+                text: if i_own { Msg::with("env.people.stop.text", &[("count", others.to_string())]) } else { Msg::new("env.share.leave.text") },
+                button: label.clone(),
+            }),
+            label,
+            busy: st.ask_busy.then(|| end("env.people.busy.stop", "env.people.busy.leave")),
+            error: st.ask_error.clone(),
+        };
+        drop(st);
+        Some(PeopleState { inside, waiting, manager, owner_name: share.owner.name.clone(), adding, only_me, danger })
     }
 
-    /// Runs one action (a confirm's button, "Make admin", "Add"): the row shows what happens, an error stays on the row with a retry.
-    pub fn run(self: &Arc<Self>, act: Act, member: Option<&str>) {
-        let key = member.unwrap_or("").to_owned();
-        let on_row = member.is_some();
+    /// The open confirm's button: the confirm closes, the row (or the danger card) shows what happens.
+    pub fn confirm(self: &Arc<Self>) {
+        let ask = self.st.lock().ask.clone();
+        match ask {
+            Some(Ask::Remove(id)) => self.run(Act::Remove, &id),
+            Some(Ask::Cancel(id)) => self.run(Act::Cancel, &id),
+            Some(Ask::Demote(id)) => self.run(Act::Demote, &id),
+            Some(Ask::Stop) => self.end(true),
+            Some(Ask::Leave) => self.end(false),
+            None => {}
+        }
+    }
+
+    pub fn make_admin(self: &Arc<Self>, member: &str) {
+        self.run(Act::MakeAdmin, member);
+    }
+
+    /// "Try again" on a row whose action failed.
+    pub fn retry(self: &Arc<Self>, member: &str) {
+        let act = self.st.lock().row_error.get(member).map(|e| e.1);
+        if let Some(a) = act {
+            self.run(a, member);
+        }
+    }
+
+    fn run(self: &Arc<Self>, act: Act, member: &str) {
         {
             let mut s = self.st.lock();
-            if on_row {
-                s.row_busy.insert(key.clone(), Msg::new(act.busy_key()));
-                s.row_error.remove(&key);
-            } else {
-                s.ask_busy = true;
-                s.ask_error = None;
+            if s.row_busy.contains_key(member) {
+                return;
             }
+            if s.ask.as_ref().and_then(Ask::row) == Some(member) {
+                s.ask = None;
+            }
+            s.row_busy.insert(member.to_owned(), act.busy());
+            s.row_error.remove(member);
         }
         self.sync.notify();
-        let me = self.clone();
-        std::thread::spawn(move || {
-            let r: Option<Msg> = match (act, key.as_str()) {
-                (Act::Remove | Act::Cancel, k) => me.sync.remove_member(&me.id, k),
-                (Act::MakeAdmin, k) => me.sync.set_admin(&me.id, k, true),
-                (Act::Demote, k) => me.sync.set_admin(&me.id, k, false),
-                (Act::Stop, _) => me.sync.stop_sharing(&me.id),
-                (Act::Leave, _) => {
-                    let id = me.sync.account_id().unwrap_or_default();
-                    me.sync.remove_member(&me.id, &id)
-                }
+        let row = member.to_owned();
+        let started = self.work(move |m| {
+            let e = match act {
+                Act::Remove | Act::Cancel => m.sync.remove_member(&m.id, &row),
+                Act::MakeAdmin => m.sync.set_admin(&m.id, &row, true),
+                Act::Demote => m.sync.set_admin(&m.id, &row, false),
             };
-            {
-                let mut s = me.st.lock();
-                if on_row {
-                    s.row_busy.remove(&key);
-                    if let Some(e) = &r {
-                        s.row_error.insert(key.clone(), e.clone());
-                    }
-                } else {
-                    s.ask_busy = false;
-                    s.ask_error = r.clone();
+            m.change(|s| {
+                s.row_busy.remove(&row);
+                if let Some(e) = e {
+                    s.row_error.insert(row, (e, act));
                 }
-                if r.is_none() {
+            });
+        });
+        if !started {
+            self.change(|s| {
+                s.row_busy.remove(member);
+                s.row_error.insert(member.to_owned(), (Msg::new("env.share.err.failed"), act));
+            });
+        }
+    }
+
+    /// Ends the share (the owner) or leaves it. Its confirm stays open, busy, and says why when it failed; when it worked the share
+    /// is gone and `state` is None.
+    fn end(self: &Arc<Self>, owner: bool) {
+        let me = self.sync.account_id();
+        {
+            let mut s = self.st.lock();
+            if s.ask_busy || me.is_none() {
+                return;
+            }
+            s.ask_busy = true;
+            s.ask_error = None;
+        }
+        self.sync.notify();
+        let started = self.work(move |m| {
+            let e = match me {
+                Some(me) if !owner => m.sync.remove_member(&m.id, &me),
+                _ => m.sync.stop_sharing(&m.id),
+            };
+            m.change(|s| {
+                s.ask_busy = false;
+                if e.is_none() {
                     s.ask = None;
                 }
+                s.ask_error = e;
+            });
+        });
+        if !started {
+            self.change(|s| {
+                s.ask_busy = false;
+                s.ask_error = Some(Msg::new("env.share.err.failed"));
+            });
+        }
+    }
+
+    // MARK: adding people
+
+    fn close_card(s: &mut Inner) {
+        s.adding = false;
+        s.stage = AddStage::Idle;
+        s.pick.clear();
+        s.query.clear();
+        s.add_error = None;
+    }
+
+    /// Opens or closes the "Add people" card. It stays while its call runs.
+    pub fn set_adding(&self, on: bool) {
+        self.change(|s| {
+            if !matches!(s.stage, AddStage::Busy | AddStage::Added) {
+                Self::close_card(s);
+                s.adding = on;
             }
-            me.sync.notify();
         });
     }
 
-    /// Reads the newest page of the history again when the share changed (what each person did last, who invited whom).
-    pub fn load_acts(self: &Arc<Self>) {
-        let Some(sh) = self.sync.share(&self.id) else { return };
+    pub fn set_query(&self, q: &str) {
+        self.change(|s| s.query = q.to_owned());
+    }
+
+    pub fn toggle_pick(&self, id: &str) {
+        self.change(|s| {
+            if !matches!(s.stage, AddStage::Busy | AddStage::Added) && !s.pick.remove(id) {
+                s.pick.insert(id.to_owned());
+            }
+        });
+    }
+
+    /// Invites the picked friends one by one. The first that fails stops it: that one and the rest stay picked.
+    pub fn add(self: &Arc<Self>) {
+        let friends = self.sync.friends();
+        let ids: Vec<String> = {
+            let mut s = self.st.lock();
+            let ids: Vec<String> = friends.into_iter().map(|f| f.id).filter(|id| s.pick.contains(id)).collect();
+            if ids.is_empty() || matches!(s.stage, AddStage::Busy | AddStage::Added) {
+                return;
+            }
+            s.stage = AddStage::Busy;
+            s.add_error = None;
+            ids
+        };
+        self.sync.notify();
+        let started = self.work(move |m| {
+            for f in ids {
+                if let Some(e) = m.sync.add_member(&m.id, &f) {
+                    return m.change(|s| {
+                        s.stage = AddStage::Failed;
+                        s.add_error = Some(e);
+                    });
+                }
+                m.st.lock().pick.remove(&f);
+            }
+            m.change(|s| s.stage = AddStage::Added);
+            let me = Arc::downgrade(m);
+            m.sync.after((m.me, "added"), Duration::from_millis(900), move |_| {
+                if let Some(m) = me.upgrade() {
+                    m.change(Self::close_card);
+                }
+            });
+        });
+        if !started {
+            self.change(|s| {
+                s.stage = AddStage::Failed;
+                s.add_error = Some(Msg::new("env.share.err.failed"));
+            });
+        }
+    }
+
+    /// Keeps a name of a file only on this computer, or shares it again.
+    pub fn set_only_me(&self, path: &str, name: &str, on: bool) {
+        self.sync.set_local_in_share(&self.id, path, name, on);
+    }
+
+    // MARK: what each person did last
+
+    /// Reads the newest page of the history when the share changed since the last time.
+    fn load_acts(self: &Arc<Self>, seq: i64) {
         {
             let mut s = self.st.lock();
-            if s.loaded_seq == Some(sh.seq) {
+            if s.loaded_seq == Some(seq) {
                 return;
             }
-            s.loaded_seq = Some(sh.seq);
+            s.loaded_seq = Some(seq);
         }
-        let me = self.clone();
-        std::thread::spawn(move || {
-            let r = me.sync.log(&me.id, None, 60);
+        self.work(|m| {
+            let r = m.sync.log(&m.id, None, 60);
             if r.error.is_some() {
-                me.st.lock().loaded_seq = None;
+                // Asked again in a while, and only when the pane is drawn.
+                let me = Arc::downgrade(m);
+                m.sync.after((m.me, "acts"), Duration::from_secs(30), move |_| {
+                    if let Some(m) = me.upgrade() {
+                        m.change(|s| s.loaded_seq = None);
+                    }
+                });
                 return;
             }
-            let mine = me.sync.account_id();
             let (mut acts, mut by) = (HashMap::new(), HashMap::new());
-            for e in &r.entries {
-                let when = crate::merge::iso_secs(&e.at);
+            for e in r.entries {
                 if e.kind == "invited"
-                    && let (Some(t), Some(w)) = (e.target.as_ref(), when) {
-                        by.entry(t.id.clone()).or_insert_with(|| {
-                            let when = crate::kit::when_text(w as i64);
-                            if e.actor.as_ref().map(|a| a.id.clone()) == mine {
-                                Msg::with("env.people.invitedByYou", &[("when", when)])
-                            } else {
-                                let name = e.actor.as_ref().map_or_else(|| orbiterm_base::i18n::t("env.history.deleted"), |a| a.name.clone());
-                                Msg::with("env.people.invitedBy", &[("name", name), ("when", when)])
-                            }
-                        });
+                    && let (Some(to), Some(at)) = (e.target.as_ref(), crate::merge::iso_secs(&e.at)) {
+                        by.entry(to.id.clone()).or_insert_with(|| (e.actor.clone(), at));
                     }
-                let Some(a) = e.actor.as_ref().map(|a| a.id.clone()) else { continue };
-                if acts.contains_key(&a) {
-                    continue;
-                }
-                if let Some(l) = act_line(e) {
-                    acts.insert(a, l);
+                if let Some(a) = e.actor.as_ref().map(|a| a.id.clone()).filter(|a| !acts.contains_key(a) && act_line(&e).is_some()) {
+                    acts.insert(a, EnvLogEntry { old: None, new: None, ..e });
                 }
             }
-            {
-                let mut s = me.st.lock();
+            m.change(|s| {
                 s.acts = acts;
                 s.invited_by = by;
-            }
-            me.sync.notify();
+            });
         });
+    }
+}
+
+fn invited_line(by: Option<&EnvPerson>, at: f64, me: Option<&str>) -> Msg {
+    let when = ("when", kit::when_text(at as i64));
+    match by {
+        Some(p) if Some(p.id.as_str()) == me => Msg::with("env.people.invitedByYou", &[when]),
+        _ => Msg::with("env.people.invitedBy", &[("name", by.map_or_else(|| t("env.history.deleted"), |p| p.name.clone())), when]),
     }
 }
 
 /// A history line as the last thing someone did; None for kinds that don't say it (an invite, a role change). The message
 /// carries the time as words ("Today 13:05") and the name or path.
-pub fn act_line(e: &crate::types::EnvLogEntry) -> Option<Msg> {
+pub fn act_line(e: &EnvLogEntry) -> Option<Msg> {
     let secs = crate::merge::iso_secs(&e.at)? as i64;
-    let name = crate::streamer::alias_name(e.name.as_deref().unwrap_or(""));
-    let path = e.path.as_deref().map(crate::streamer::alias_path).unwrap_or_default();
-    let w = ("when", crate::kit::when_text(secs));
-    let m = |k: &str, extra: &[(&str, String)]| {
-        let mut a = vec![w.clone()];
-        a.extend(extra.iter().cloned());
-        Msg::with(k, &a)
-    };
-    match e.kind.as_str() {
-        "created" => Some(m("env.people.started", &[])),
-        "joined" => Some(m("env.people.act.joined", &[])),
-        "var_added" => Some(m("env.people.act.var_added", &[("name", name)])),
-        "var_deleted" => Some(m("env.people.act.var_deleted", &[("name", name)])),
-        "var_restored" => Some(m("env.people.act.var_restored", &[("name", name)])),
-        "var_changed" | "var_on" | "var_off" => Some(m("env.people.act.var_changed", &[("name", name)])),
-        "file_added" => Some(m("env.people.act.file_added", &[("path", path)])),
-        "file_removed" => Some(m("env.people.act.file_removed", &[("path", path)])),
-        _ => None,
-    }
-}
-
-pub fn role_in_share(s: &EnvShare, id: &str) -> Role {
-    role_of(s, id)
+    let when = ("when", kit::when_text(secs));
+    let name = ("name", streamer::alias_name(e.name.as_deref().unwrap_or("")));
+    let path = ("path", streamer::alias_path(e.path.as_deref().unwrap_or("")));
+    Some(match e.kind.as_str() {
+        // The day only. No catalog has the months' names, so it is the same words as everywhere else here.
+        "created" => Msg::with("env.people.started", &[("date", when.1)]),
+        "joined" => Msg::with("env.people.act.joined", &[when]),
+        "var_added" | "var_deleted" | "var_restored" => Msg::with(&format!("env.people.act.{}", e.kind), &[when, name]),
+        "var_changed" | "var_on" | "var_off" => Msg::with("env.people.act.var_changed", &[when, name]),
+        "file_added" | "file_removed" => Msg::with(&format!("env.people.act.{}", e.kind), &[when, path]),
+        _ => return None,
+    })
 }

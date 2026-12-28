@@ -104,6 +104,8 @@ pub enum Job {
     CodexWaitChanged,
     FlushEvents,
     ReadLedger,
+    /// The watcher lost events: everything it watches is looked at again.
+    Rescan,
 }
 
 pub struct State {

@@ -1,0 +1,31 @@
+[package]
+name = "orbiterm-ui-profile"
+description = "Orbiterm's profile, leaderboard, account, share card and year-end Wrap screens"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiterm-base.workspace = true
+orbiterm-cloud.workspace = true
+orbiterm-ui.workspace = true
+gpui.workspace = true
+gpui-base.workspace = true
+anyhow.workspace = true
+async-channel.workspace = true
+chrono.workspace = true
+image.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+regex.workspace = true
+url = "2"
+resvg = { version = "0.46", default-features = false }
+
+[dev-dependencies]
+orbiterm-term.workspace = true
+gpui_platform.workspace = true
+tracing-subscriber.workspace = true

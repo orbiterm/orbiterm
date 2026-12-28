@@ -12,6 +12,7 @@ pub mod menu;
 pub mod online;
 pub mod pages;
 pub mod pictures;
+pub mod shape;
 
 use gpui::prelude::*;
 use gpui::*;
@@ -45,6 +46,9 @@ pub fn em(n: f32) -> Rems {
 
 /// The font of names, numbers and code. "SF Mono" only where the user installed it.
 pub fn mono() -> SharedString {
+    if let Some(f) = shape::ui_font().or_else(shape::theme_font) {
+        return f;
+    }
     orbiterm_term::settings::installed(if cfg!(windows) { &["Consolas"] } else { &["SF Mono", "Menlo"] }).into()
 }
 
@@ -74,7 +78,7 @@ pub fn icon_button(id: impl Into<ElementId>, svg_text: &'static str, label: Stri
         .justify_center()
         .size(em(2.0))
         .rounded(em(0.3))
-        .cursor_pointer()
+        .map(|d| d.cursor(shape::pointer()))
         .text_color(c("txt3"))
         .hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi")))
         .aria_label(label.clone())
@@ -93,7 +97,7 @@ pub fn icon_main(id: impl Into<ElementId>, svg_text: &'static str, label: String
         .justify_center()
         .size(em(2.0))
         .rounded(em(0.3))
-        .cursor_pointer()
+        .map(|d| d.cursor(shape::pointer()))
         .bg(c("accent"))
         .hover(|s| s.bg(c("accent-soft")))
         .aria_label(label.clone())
@@ -148,7 +152,12 @@ pub fn one_line(text: impl Into<SharedString>) -> Div {
 
 /// One of the window's panels: a thin frame with lit corners, its name on a tag at the top left, a note at the right.
 pub fn panel(tag: impl Into<SharedString>, meta: impl Into<SharedString>) -> Div {
-    let corner = || div().absolute().size(px(8.0)).border_color(c("accent"));
+    panel_numbered(tag, meta, None)
+}
+
+/// The same for a theme that numbers its tracks ("01 TAG"): `n` is this panel's number, ignored by the other themes.
+pub fn panel_numbered(tag: impl Into<SharedString>, meta: impl Into<SharedString>, n: Option<usize>) -> Div {
+    let meta_color = shape::meta_color().unwrap_or_else(|| c("dim"));
     div()
         .relative()
         .flex()
@@ -156,22 +165,23 @@ pub fn panel(tag: impl Into<SharedString>, meta: impl Into<SharedString>) -> Div
         .min_w_0()
         .min_h_0()
         .border_1()
-        .border_color(line())
+        .border_color(shape::frame())
         .bg(c("panel"))
         .child(
             div()
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
                 .h(px(19.0))
                 .border_b_1()
-                .border_color(hair())
-                .child(div().flex().flex_none().items_center().h_full().px(px(8.0)).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD).child(tag.into()))
+                .border_color(shape::header_rule())
+                .children(shape::header_ground())
+                .child(shape::tag(tag, n))
                 .child(div().flex_1())
-                .child(one_line(meta).px(px(7.0)).text_color(c("dim")).text_size(em(0.9))),
+                .child(one_line(meta).px(px(7.0)).text_color(meta_color).text_size(em(0.9))),
         )
-        .child(corner().top(px(-1.0)).left(px(-1.0)).border_t_2().border_l_2())
-        .child(corner().bottom(px(-1.0)).right(px(-1.0)).border_b_2().border_r_2())
+        .children(shape::corner_marks())
 }
 
 /// A text field's frame.

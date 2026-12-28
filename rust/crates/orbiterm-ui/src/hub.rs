@@ -3,7 +3,7 @@
 use gpui::*;
 use orbiterm_base::proc::{self, Pid};
 use orbiterm_base::{now_ms, prefs};
-use orbiterm_engine::view::{Event, SessionBrief, SessionView, StateView};
+use orbiterm_engine::view::{Event, NativeEvent, SessionBrief, SessionView, StateView};
 use orbiterm_engine::{ClaudeAccountInfo, Engine, EngineEvent, Host};
 use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::names::ChatNames;
@@ -15,6 +15,8 @@ use std::time::Duration;
 
 /// Lines the log keeps.
 const LOG_LINES: usize = 220;
+/// Calls kept of each session, for the line under its terminal.
+const CALLS_EACH: usize = 9;
 
 pub enum HubEvent {
     /// The engine's picture changed: sessions, counters, limits.
@@ -88,6 +90,8 @@ pub struct Hub {
     pub log: VecDeque<Event>,
     shells: Vec<Shell>,
     colors: RefCell<HashMap<String, usize>>,
+    /// Each live session's last calls and lines, with when they came (`calls_of`).
+    calls: HashMap<String, VecDeque<(f64, NativeEvent)>>,
 }
 
 struct Global_(Entity<Hub>);
@@ -130,7 +134,7 @@ impl Hub {
             .detach();
             let mut chats = SidebarModel::new();
             let list = chats.snapshot();
-            Hub { engine: Arc::new(engine), chats, list, state: None, log: VecDeque::new(), shells: Vec::new(), colors: RefCell::default() }
+            Hub { engine: Arc::new(engine), chats, list, state: None, log: VecDeque::new(), shells: Vec::new(), colors: RefCell::default(), calls: HashMap::new() }
         });
         cx.set_global(Global_(hub));
     }
@@ -146,6 +150,7 @@ impl Hub {
                 }
                 EngineEvent::State { state: s, briefs, .. } => {
                     self.state = Some(s);
+                    self.calls.retain(|id, _| briefs.iter().any(|b| b.live && b.id == *id));
                     self.chats.set_briefs(briefs.into_iter().map(|b| (b.id.clone(), b)).collect());
                     (state, chats) = (true, true);
                 }
@@ -159,7 +164,16 @@ impl Hub {
                     self.chats.items = items;
                     chats = true;
                 }
-                EngineEvent::NativeEvents(_) => {}
+                EngineEvent::NativeEvents(new) => {
+                    for e in new.into_iter().filter(|e| e.kind != "usage" && e.kind != "result") {
+                        let calls = self.calls.entry(e.sid.clone()).or_default();
+                        calls.push_back((now_ms(), e));
+                        while calls.len() > CALLS_EACH {
+                            calls.pop_front();
+                        }
+                    }
+                    events = true;
+                }
             }
         }
         while self.log.len() > LOG_LINES {
@@ -248,6 +262,16 @@ impl Hub {
     /// The live session in one of the app's terminals.
     pub fn brief_in(&self, terminal: &str) -> Option<&SessionBrief> {
         self.chats.briefs.values().find(|b| b.live && b.tab.as_deref() == Some(terminal))
+    }
+
+    /// The folders the app's plain terminals are in now (Source Control lists their repos).
+    pub fn shell_dirs(&self) -> Vec<String> {
+        self.shells.iter().map(|s| s.cwd.clone()).filter(|d| !d.is_empty()).collect()
+    }
+
+    /// A session's last calls and lines, the newest last.
+    pub fn calls_of(&self, id: &str) -> impl DoubleEndedIterator<Item = &(f64, NativeEvent)> {
+        self.calls.get(id).into_iter().flatten()
     }
 
     pub fn session_name(&self, id: &str) -> String {

@@ -30,7 +30,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, look: Lo
         .px(em(0.95))
         .rounded(em(0.4))
         .border_1()
-        .cursor_pointer()
+        .map(|d| d.cursor(super::shape::pointer()))
         .whitespace_nowrap()
         .aria_label(label.clone())
         .map(|d| match look {
