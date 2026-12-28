@@ -3466,3 +3466,8 @@ button.cm-pg:hover:not(:disabled) { background: var(--lz-hover); color: var(--am
 svg.pin > path { fill: none !important; stroke: none !important; }
 /* 🚀 in Fire's buttons, from the characters' font */
 .atk-fire, .atk-pv, [data-ctx="attack"] { font-family: "Lunizz Glyphs", var(--font); font-variant-emoji: text; }
+/* narrow windows: a worker's name stays, its kind gives way; the goal's bar takes a line of its own before it gets too short to read */
+.wk .l1 b { flex: 1 1 5em; min-width: 5em; }
+.wk .l1 .ty { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bd-goal { flex-wrap: wrap; row-gap: 4px; }
+.bd-goal > i { flex: 1 0 96px; }
