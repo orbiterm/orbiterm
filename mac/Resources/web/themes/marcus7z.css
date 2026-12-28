@@ -1,9 +1,9 @@
 /* Marcus7z (themes.json): a trading desk of a game. Near-black violet; magenta and teal,
-   for what's on and what's running, lavender lines, skin for money. Titles in wide-spaced capitals behind a round light;
+   for what's on and what's running, lavender lines, sand for money. Titles in wide-spaced capitals behind a round light;
    a chat as a trade: its letter in a filled square, its state as a filled tag, its money first; what fills up as a rail of
    checkpoints; charts in dots (app.js dotLine); log lines with their kind in brackets; big numbers in blocks
    (fonts/Marcus7z.woff2, made by scripts/marcus7z/build.py). The map is a ring of strands in dots with everything round it
-   as badges (--map: dots, orbit/ascii.js, core.js). The character stands on the theme's card in Themes (cloud.css).
+   as badges (--map: dots, orbit/ascii.js, core.js).
    Built on LuNiZz's sheet: lunizz.css comes first and gives the square corners, the one face and the icons'
    places (marcus7z-icons.css has the drawings); this file only says what is different. Loaded only while Marcus7z is on (sheet.js). */
 @font-face { font-family: "Marcus7z Numbers"; src: url("fonts/Marcus7z.woff2") format("woff2"); font-display: block; }
