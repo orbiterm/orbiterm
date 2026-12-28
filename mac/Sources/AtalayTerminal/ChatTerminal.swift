@@ -95,14 +95,17 @@ final class ChatTerminalView: LocalProcessTerminalView {
         look()
     }
 
+    /// What the program in front copied by itself as a selection in its view ended, until something is typed.
+    private var copiedByProgram: String? { programSelection.flatMap { typedAt > $0.at ? nil : $0.text } }
+
     /// What is selected here, for the speed reader (nil: nothing): the terminal's own selection, else the one in the program's
     /// view. Claude is asked for that with its copy key, as ⌘C does, and the clipboard is put back after; no other AI gets
     /// the key (Codex quits on it), what it copied by itself counts until something is typed.
     func selectionToRead(_ done: @escaping (String?) -> Void) {
         func usable(_ s: String?) -> String? { s.flatMap { SpeedReaderText.selection($0).isEmpty ? nil : $0 } }
         if let text = usable(getSelection()) { return done(text) }
-        guard let picked = programSelection, let group = foregroundGroup() else { return done(nil) }
-        guard Proc.isClaude(group) else { return done(typedAt > picked.at ? nil : usable(picked.text)) }
+        guard programSelection != nil, let group = foregroundGroup() else { return done(nil) }
+        guard Proc.isClaude(group) else { return done(usable(copiedByProgram)) }
         let pb = NSPasteboard.general
         let count = pb.changeCount
         let before = (pb.pasteboardItems ?? []).map { item in
@@ -346,7 +349,16 @@ final class ChatTerminalView: LocalProcessTerminalView {
         // Nothing selected on the terminal while Claude's full-screen view is in front: the selection is Claude's (a drag
         // goes to Claude, mouseDown), kept on the text as it scrolls. ⌘C asks Claude to copy it, with its own key for
         // that (Ctrl+Shift+C, in the keyboard protocol Claude reads), and the badge shows what landed on the clipboard.
-        if (getSelection() ?? "").isEmpty, claudeInFront {
+        if (getSelection() ?? "").isEmpty, let group = foregroundGroup(), Self.isInteractiveAI(group) {
+            // To Codex and Cursor that key is Ctrl+C, which quits them: no other AI gets it. What it copied by itself as the
+            // drag ended is copied again; with nothing selected the clipboard stays as it is.
+            guard Proc.isClaude(group) else {
+                guard let text = copiedByProgram else { return }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                onCopy?(text)
+                return
+            }
             let before = NSPasteboard.general.changeCount
             send(txt: "\u{1b}[99;6u")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in

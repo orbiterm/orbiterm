@@ -312,6 +312,9 @@
       if (!mine.text && typeof text === 'string' && onScreen(text)) mine.text = text;
     }, 400);
   };
+  // The AI here is Claude, and no other; what another copied by itself as a selection in its view ended, until something is typed.
+  const claudeHere = () => !tool && !!info.chat;
+  const copiedByProgram = () => (picked && typedAt <= picked.at ? picked.text : null);
   /** What is selected here, for the speed reader (null: nothing): the terminal's own selection, else the one in the program's
    *  view. Claude is asked for it with its copy key, its answer kept off the clipboard (OSC 52 below); no other AI gets the
    *  key (Codex quits on it), what it copied by itself counts until something is typed. The Mac's selectionToRead. */
@@ -319,7 +322,7 @@
     const own = term.hasSelection() && findEl.hidden ? term.getSelection() : '';
     if (own.trim()) return own;
     if (!picked || !claudeView()) return null;
-    if (tool || !info.chat) return typedAt > picked.at ? null : picked.text;
+    if (!claudeHere()) return copiedByProgram();
     return new Promise((resolve) => {
       const done = (text) => {
         clearTimeout(timer);
@@ -345,11 +348,16 @@
   // Copy (Ctrl+C or Ctrl+Shift+C, the right-click menu's Copy): the selection. With nothing selected on the terminal while
   // Claude's full-screen view is in front, the selection is Claude's (a drag goes to Claude there): Claude is asked to
   // copy it with its own key for that, Ctrl+Shift+C in the keyboard protocol it reads, as the Mac's ⌘C does. Claude
-  // answers with OSC 52 (below), which puts it on the clipboard and shows the badge.
+  // answers with OSC 52 (below), which puts it on the clipboard and shows the badge. To Codex and Cursor that key is
+  // Ctrl+C, which quits them: no other AI gets it, what it copied by itself as the drag ended is copied again.
   const copyAction = () => {
     if (copySelection()) return true;
     if (!claudeView()) return false;
-    atl.send('term:input', '\x1b[99;6u');
+    if (claudeHere()) atl.send('term:input', '\x1b[99;6u');
+    else if (copiedByProgram()) {
+      atl.send('term:clipboard', { text: copiedByProgram() });
+      showCopied(copiedByProgram().length);
+    }
     return true;
   };
   // OSC 52, a program's own copy (Claude's, of what's selected in its full-screen view; tmux's, vim's): onto the clipboard
@@ -511,7 +519,7 @@
     // Left unhandled, the app's keys reach its menu instead of the shell. Antigravity approves its subagents' steps with
     // Ctrl+K, so while it runs here that key is its own (the Ring is still the middle mouse button away).
     if (combo && keys.app.includes(combo)) return combo === 'ctrl+k' && tool === 'Antigravity';
-    // Ctrl+Shift+C with nothing selected in Claude's full-screen view: Claude's own copy (copyAction). Anywhere else it
+    // Ctrl+Shift+C with nothing selected in an AI's full-screen view: the AI's own copy (copyAction). Anywhere else it
     // goes on as before, an interrupt, as Windows Terminal passes it on with nothing to copy.
     if (e.ctrlKey && e.shiftKey && !e.altKey && k === 'c' && claudeView()) {
       e.preventDefault();
