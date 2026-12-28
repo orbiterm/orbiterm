@@ -286,6 +286,7 @@ const themes = createThemes({
       if (wc && !wc.isDestroyed()) wc.send('atl:theme', css);
     }
     if (dash) { for (const w of [dash, dashView]) w.setBackgroundColor(themes.color('--bg')); noteWindows.setBackground(themes.color('--bg')); }
+    require('./envwindows').setTheme(css, themes.color('--bg'));
   },
   // Settings' text size: the dashboard zooms, as a browser does.
   onScale(factor) {
@@ -4213,7 +4214,7 @@ envSync.registerIpc(ipcMain, {
 // openEnv(folder), the Mac's MainWindowController.openEnv: the shared env's windows open a project's env screen through it.
 envview.init({ chats, termCwd, showChat, openChatWindow, send, dialog, tr });
 // The shared env's own windows (hub, share sheet, invite): the empty hub offers the folders worked in last.
-require('./envwindows').init({ recentFolders: (limit) => historyFolders.slice(0, limit) });
+require('./envwindows').init({ recentFolders: (limit) => historyFolders.slice(0, limit), bg: () => themes.color('--bg') });
 
 // ---------- env changes not saved ----------
 // A terminal whose env view holds changes not saved asks first (Save, Don't Save, Cancel, in its window) before anything

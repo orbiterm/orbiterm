@@ -107,11 +107,23 @@ const owned = new Map(); // webContents id -> { win, kind }
 let hub = null;
 let shareWin = null;
 const inviteWins = new Map(); // session id -> window
-const deps = { recentFolders: null };
+const deps = { recentFolders: null, bg: null };
 
-/** Optional wiring: `recentFolders(n)` -> a promise of the folders worked in last (the hub's empty window offers them). */
+/**
+ * Optional wiring: `recentFolders(n)` -> a promise of the folders worked in last (the hub's empty window offers them),
+ * `bg()` -> the theme's background, which shows at a window's edge while it is resized.
+ */
 function init(d) {
   Object.assign(deps, d || {});
+}
+
+/** The app's theme changed: the windows that are open take it too. */
+function setTheme(css, bg) {
+  for (const { win } of owned.values()) {
+    if (win.isDestroyed()) continue;
+    win.setBackgroundColor(bg);
+    win.webContents.send('atl:theme', css);
+  }
 }
 
 function webPrefs() {
@@ -120,7 +132,7 @@ function webPrefs() {
 
 function open({ page, query, width, height, minWidth, minHeight, title, resizable = true, parent = null, kind }) {
   const win = new BrowserWindow({
-    width, height, minWidth, minHeight, title, resizable, show: false, autoHideMenuBar: true, backgroundColor: '#140b05',
+    width, height, minWidth, minHeight, title, resizable, show: false, autoHideMenuBar: true, backgroundColor: (deps.bg && deps.bg()) || '#140b05',
     ...(parent && !parent.isDestroyed() ? { parent, modal: true } : {}),
     webPreferences: webPrefs(),
   });
@@ -798,4 +810,4 @@ ipcMain.handle('envwin:call', async (e, op, ...args) => {
   }
 });
 
-module.exports = { showHub, showShare, showInvite, showHistory, streamerChanged, init, isDangerous, canShare };
+module.exports = { showHub, showShare, showInvite, showHistory, streamerChanged, init, setTheme, isDangerous, canShare };

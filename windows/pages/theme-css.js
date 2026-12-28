@@ -9,5 +9,6 @@
     }
   };
   pick();
+  addEventListener('DOMContentLoaded', pick);
   addEventListener('themechange', pick);
 })();
