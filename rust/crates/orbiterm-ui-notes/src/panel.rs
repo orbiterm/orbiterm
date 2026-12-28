@@ -307,8 +307,15 @@ impl NotePanel {
                     line.down.get_or_insert_with(Instant::now);
                 }
                 self.wait_chip(cx);
+                // (The server says who is here before the line is live.)
+                self.look_people(cx);
             }
-            ProviderEvent::Cursors | ProviderEvent::Hello(_) if !self.look_people(cx) => return,
+            ProviderEvent::Cursors | ProviderEvent::Hello(_) => {
+                let others = self.look_people(cx);
+                if !others {
+                    return;
+                }
+            }
             ProviderEvent::Error(code) if code != "too_big" && !std::mem::replace(&mut line.slow, true) => layer::toast(t("notes.sync.slow"), cx),
             // (Members, meta and gone come through the library's events.)
             _ => {}

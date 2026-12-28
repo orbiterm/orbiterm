@@ -20,6 +20,8 @@ struct Shared {
     members: Vec<Value>,
     doc: NoteDoc,
     lines: Vec<(u64, String, Arc<LineEvents>)>,
+    /// The cursor each line said last.
+    places: HashMap<u64, Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -119,6 +121,7 @@ impl Room {
     pub fn cut(&self, cut: bool) {
         let mut w = self.0.lock();
         w.cut = cut;
+        w.notes.values_mut().for_each(|n| n.places.clear());
         for (.., l) in w.notes.values_mut().filter(|_| cut).flat_map(|n| std::mem::take(&mut n.lines)) {
             l.send(SocketEvent::Closed(0));
         }
@@ -134,7 +137,7 @@ impl Room {
             p
         }));
         let doc = NoteDoc::new(orbiterm_notes::markdown::from_text(text));
-        self.0.lock().notes.insert(sid.into(), Shared { title: title.into(), owner: owner.into(), members, doc, lines: vec![] });
+        self.0.lock().notes.insert(sid.into(), Shared { title: title.into(), owner: owner.into(), members, doc, lines: vec![], places: HashMap::new() });
     }
 
     /// A file `who` put in the note, that is on the server only.
@@ -176,7 +179,7 @@ impl Room {
                     p["invited"] = true.into();
                     members.push(p);
                 }
-                let n = Shared { title: body["title"].as_str().unwrap_or("").into(), owner: who.into(), members, doc, lines: vec![] };
+                let n = Shared { title: body["title"].as_str().unwrap_or("").into(), owner: who.into(), members, doc, lines: vec![], places: HashMap::new() };
                 let view = n.view(&sid, who);
                 w.notes.insert(sid, n);
                 json!({ "note": view })
@@ -273,7 +276,9 @@ impl Room {
         };
         if kind == 1 {
             let state = signed(bytes(&mut b), who);
-            return all(n, framed(&[1], &state));
+            let m = framed(&[1], &state);
+            n.places.insert(serial, m.clone());
+            return all(n, m);
         }
         let step = take(&mut b);
         let body = bytes(&mut b);
@@ -304,6 +309,7 @@ impl Socket for Plug {
     fn close(&self) {
         if let Some(n) = self.room.0.lock().notes.get_mut(&self.sid) {
             n.lines.retain(|l| l.0 != self.serial);
+            n.places.remove(&self.serial);
         }
     }
 }
@@ -330,6 +336,9 @@ impl NotesServer for Seat {
         let events = Arc::new(events);
         events.send(SocketEvent::Open);
         events.send(SocketEvent::Text(json!({ "t": "hello", "me": person(self.1), "owner": n.owner == self.1, "members": n.members, "ai": false }).to_string()));
+        for m in n.places.values() {
+            events.send(SocketEvent::Binary(m.clone()));
+        }
         n.lines.push((serial, self.1.to_owned(), events));
         Ok(Box::new(Plug { room: self.0.clone(), sid: sid.to_owned(), who: self.1.to_owned(), serial }))
     }

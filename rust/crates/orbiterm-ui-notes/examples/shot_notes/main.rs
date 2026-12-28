@@ -12,15 +12,15 @@ use orbiterm_notes::store::{KeyFile, Store};
 use orbiterm_notes::sync::Sharing;
 use orbiterm_ui_notes as notes;
 use room::{Room, Seat};
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const DRIVEN: [&str; 16] = ["idle", "board-idle", "ai", "out", "streamer", "gone-win", "write", "mouse", "ime", "find", "files", "wide", "board-drag", "board-invites", "win-share", "win-together"];
+const DRIVEN: [&str; 17] = ["win-idle", "idle", "board-idle", "ai", "out", "streamer", "gone-win", "write", "mouse", "ime", "find", "files", "wide", "board-drag", "board-invites", "win-share", "win-together"];
 /// The scenes with the made-up server.
-const SHARED: [&str; 4] = ["gone-win", "board-invites", "win-share", "win-together"];
+const SHARED: [&str; 5] = ["win-idle", "gone-win", "board-invites", "win-share", "win-together"];
 const INVITE: &str = "11111111-1111-4111-8111-111111111111";
 const SECRET: &str = "sk-live-4f9a8c2b71d0e5aa93";
 
@@ -210,25 +210,24 @@ impl Drive {
     /// Nothing happens for a while: no view may ask to be drawn, and the app may do no work.
     async fn still(&mut self, what: &str, secs: u64) {
         // (What was written is saved first.)
-        self.rest(7000).await;
-        let asked = Rc::new(Cell::new(0));
+        self.rest(5000).await;
+        let (asked, from) = (Rc::new(RefCell::new(Vec::new())), Instant::now());
+        let note = |who: &'static str| {
+            let asked = asked.clone();
+            move || asked.borrow_mut().push(format!("{who} after {:.1?}", from.elapsed()))
+        };
+        let (a, b, c) = (note("panel"), note("editor"), note("board"));
         let subs: Vec<Subscription> = self.cx.update(|cx| {
-            let mut subs = Vec::new();
-            if let Some(p) = &self.panel {
-                let (a, b) = (asked.clone(), asked.clone());
-                subs.push(cx.observe(p, move |_, _| a.set(a.get() + 1)));
-                subs.extend(p.read(cx).editor().cloned().map(|e| cx.observe(&e, move |_, _| b.set(b.get() + 1))));
-            }
-            if let Some(p) = &self.board {
-                let a = asked.clone();
-                subs.push(cx.observe(p, move |_, _| a.set(a.get() + 1)));
-            }
-            subs
+            let editor = self.panel.as_ref().and_then(|p| p.read(cx).editor().cloned());
+            let panel = self.panel.as_ref().map(|p| cx.observe(p, move |_, _| a()));
+            let editor = editor.map(|e| cx.observe(&e, move |_, _| b()));
+            panel.into_iter().chain(editor).chain(self.board.as_ref().map(|p| cx.observe(p, move |_, _| c()))).collect()
         });
         let was = busy();
         self.cx.background_executor().timer(Duration::from_secs(secs)).await;
         println!("       {what}: {:.2?} of work in {secs} s", busy() - was);
-        self.expect(&format!("{what} asks for no drawing"), asked.get().to_string(), "0");
+        let asked = asked.borrow().join(", ");
+        self.expect(&format!("{what} asks for no drawing"), asked, "");
         drop(subs);
     }
 
@@ -316,7 +315,8 @@ fn other(room: &Arc<Room>, who: &'static str) -> (Arc<Library>, Arc<Sharing>) {
 async fn play(d: &mut Drive, scene: &str, lib: &Arc<Library>, room: &Arc<Room>) {
     match scene {
         "win-share" => share(d, lib, room).await,
-        "win-together" => together(d, lib, room).await,
+        "win-together" => together(d, lib, room, false).await,
+        "win-idle" => together(d, lib, room, true).await,
         "board-invites" => invites(d, lib, room).await,
         "gone-win" => gone(d, lib, room).await,
         "ai" => ai(d, lib).await,
@@ -821,7 +821,7 @@ async fn out(d: &mut Drive, lib: &Arc<Library>) {
 }
 
 /// Two people in one note: what one does the other sees, the same sheet.
-async fn together(d: &mut Drive, lib: &Arc<Library>, room: &Arc<Room>) {
+async fn together(d: &mut Drive, lib: &Arc<Library>, room: &Arc<Room>, idle: bool) {
     let id = lib.pinned();
     let mine = d.cx.update(|cx| notes::state::sharing(cx)).expect("the sharing");
     let ids = ["ada".to_owned(), "lin".to_owned()];
@@ -852,6 +852,13 @@ async fn together(d: &mut Drive, lib: &Arc<Library>, room: &Arc<Room>) {
     let text = d.ed(|e, _, _| e.blocks()[3].text.clone());
     d.expect("what she writes is here", text, "Ada: Check the release notes");
     d.picture("together-1.png");
+    if idle {
+        // The line went and came back: she is on the screen at once, and nothing is drawn for her signs of life (every 15 s).
+        room.cut(true);
+        d.rest(300).await;
+        room.cut(false);
+        return d.still("a shared note with a friend in it", 17).await;
+    }
     // The same sheet for everybody: a value hidden here is hidden there.
     d.ed(|e, window, cx| {
         e.focus(window, cx);
@@ -897,7 +904,6 @@ async fn together(d: &mut Drive, lib: &Arc<Library>, room: &Arc<Room>) {
     let first = first(&theirs);
     d.expect("typed while offline, there when back", first, "Our Launch checklist");
     d.picture("together-back.png");
-    d.still("a shared note with a friend in it", 17).await;
     // Ada leaves; the owner sees her go. Then the note is ended for all.
     drop(line);
     let a = ada.clone();
