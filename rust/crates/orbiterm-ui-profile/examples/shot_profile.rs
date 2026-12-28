@@ -35,13 +35,8 @@ fn account() -> AccountInfo {
     .unwrap_or_default()
 }
 
-fn make(mode: &'static str, window: &mut Window, cx: &mut App) -> Entity<ProfilePage> {
-    let web = Some(json!({ "profile": true, "badges": true, "path": "/u/owen-watts" }));
-    cx.new(|cx| match mode {
-        "friend" => ProfilePage::with_data("u1", data("friend", false), None, None, Opts::default(), window, cx),
-        "stranger" => ProfilePage::with_data("u2", data("none", true), None, None, Opts::default(), window, cx),
-        _ => ProfilePage::with_data("me", data("self", false), Some(account()), web, Opts::default(), window, cx),
-    })
+fn list() -> Vec<Value> {
+    ["u0", "u1", "u2", "u3"].iter().map(|i| json!({ "id": i, "name": format!("name {i}") })).collect()
 }
 
 fn main() {
@@ -49,10 +44,27 @@ fn main() {
     let prefix = args.get(1).cloned().unwrap_or_else(|| "profile".into());
     let w: f32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1240.0);
     let h: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(780.0);
-    let mode: &'static str = match args.get(4).map(String::as_str) {
-        Some("friend") => "friend",
-        Some("stranger") => "stranger",
-        _ => "self",
+    let mode = args.get(4).cloned().unwrap_or_else(|| "self".into());
+    let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<ProfilePage>>>> = Default::default();
+    let s2 = slot.clone();
+    let m2 = mode.clone();
+    let build = move |window: &mut Window, cx: &mut App| -> AnyView {
+        let web = Some(json!({ "profile": true, "badges": true, "path": "/u/owen-watts" }));
+        let opts = Opts { from: Some("board".into()), list: list(), ..Default::default() };
+        let page = cx.new(|cx| match m2.as_str() {
+            "friend" | "menu" | "nick" | "step" => ProfilePage::with_data("u1", data("friend", false), None, None, opts, window, cx),
+            "stranger" | "loading" | "failed" => ProfilePage::with_data("u2", data("none", true), None, None, opts, window, cx),
+            "requested" => ProfilePage::with_data("u2", data("requested", true), None, None, opts, window, cx),
+            _ => ProfilePage::with_data("me", data("self", false), Some(account()), web, opts, window, cx),
+        });
+        *s2.borrow_mut() = Some(page.clone());
+        page.into()
     };
-    harness::run(w, h, move |window, cx| make(mode, window, cx).into(), vec![(format!("{prefix}-{mode}.png"), None)]);
+    let demo = mode.clone();
+    let step: Box<dyn FnOnce(&mut Window, &mut App)> = Box::new(move |window, cx| {
+        if let Some(page) = slot.borrow().clone() {
+            page.update(cx, |p, cx| p.demo(&demo, window, cx));
+        }
+    });
+    harness::run(w, h, build, vec![(format!("{prefix}-{mode}.png"), Some(step))]);
 }

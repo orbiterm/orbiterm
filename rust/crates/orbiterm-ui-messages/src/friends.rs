@@ -315,10 +315,11 @@ impl FriendsPage {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(em(0.4))
                                 .when(who.level > 0, |d| d.child(level_chip(who.level)).child(div().text_size(em(0.88)).text_color(rank_color(who.level)).child(xp::rank(who.level).name())))
-                                .child(if incoming && fresh { ui::controls::pill(t("cloud.friends.new"), c("accent")) } else if incoming { div().text_color(c("dim")).text_size(em(0.88)).child(when.clone()) } else { ui::controls::pill(tp("cloud.friends.waitingChip", &[("when", &when)]), c("amber")) }),
+                                .child(if incoming && fresh { ui::controls::pill(t("cloud.friends.new"), c("accent")) } else if incoming { div().text_color(c("dim")).text_size(em(0.88)).child(when.clone()) } else { div().max_w_full().overflow_hidden().child(ui::controls::pill(tp("cloud.friends.waitingChip", &[("when", &when)]), c("amber"))) }),
                         ),
                 ),
         );
@@ -452,7 +453,7 @@ impl FriendsPage {
                     )
                     .child(self.sub(f))
                     .child(
-                        div().flex().items_center().gap(em(0.4)).mt(em(0.2)).when(f.level > 0, |d| d.child(level_chip(f.level)).child(div().text_size(em(0.85)).text_color(rank_color(f.level)).child(xp::rank(f.level).name()))).child(div().flex_1()).when(f.last24 > 0, |d| {
+                        div().flex().items_center().gap(em(0.4)).mt(em(0.2)).min_w_0().overflow_hidden().when(f.level > 0, |d| d.child(level_chip(f.level)).child(one_line(xp::rank(f.level).name()).text_size(em(0.85)).text_color(rank_color(f.level)))).child(div().flex_1()).when(f.last24 > 0, |d| {
                             d.child(div().flex().items_baseline().gap(em(0.2)).text_size(em(0.85)).child(div().text_color(c("txt2")).font_weight(FontWeight::BOLD).child(data::active(f.last24))).child(div().text_color(c("dim")).text_size(em(0.8)).child(t("cloud.friends.h24"))))
                         }),
                     ),
@@ -565,6 +566,7 @@ impl Render for FriendsPage {
                     })
                     .child(body),
             )
+            .children(self.menu.as_ref().map(|(m, _)| m.clone()))
     }
 }
 

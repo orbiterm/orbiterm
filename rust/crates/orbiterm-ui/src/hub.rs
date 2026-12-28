@@ -25,6 +25,8 @@ pub enum HubEvent {
     Events,
     /// The chats list changed.
     Chats,
+    /// A chat got a new name by hand.
+    Renamed(String),
 }
 
 /// What the engine asks the app: the chats' names and the Claude accounts.
@@ -222,6 +224,7 @@ impl Hub {
         self.chats.rename(id, name);
         self.engine.republish_names();
         self.refresh(cx);
+        cx.emit(HubEvent::Renamed(id.to_owned()));
     }
 
     /// The app's terminals changed: the engine matches the sessions in them, the list shows the others.

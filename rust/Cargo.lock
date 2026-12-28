@@ -4318,6 +4318,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-macos",
  "gpui-pre-platform",
+ "objc2 0.6.5",
  "orbiterm-base",
  "orbiterm-cloud",
  "orbiterm-engine",
@@ -4328,6 +4329,7 @@ dependencies = [
  "orbiterm-ui",
  "orbiterm-usage",
  "parking_lot",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tracing",
@@ -4559,6 +4561,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbiterm-ui-env"
+version = "0.40.0"
+dependencies = [
+ "async-channel",
+ "chrono",
+ "gpui-base",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "orbiterm-base",
+ "orbiterm-cloud",
+ "orbiterm-env",
+ "orbiterm-term",
+ "orbiterm-ui",
+ "parking_lot",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "orbiterm-ui-git"
 version = "0.40.0"
 dependencies = [
@@ -4600,6 +4622,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbiterm-ui-moments"
+version = "0.40.0"
+dependencies = [
+ "gpui-base",
+ "gpui-pre",
+ "gpui-pre-macos",
+ "gpui-pre-platform",
+ "image",
+ "orbiterm-base",
+ "orbiterm-cloud",
+ "orbiterm-term",
+ "orbiterm-ui",
+ "parking_lot",
+ "serde_json",
+ "smallvec",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "orbiterm-ui-notes"
 version = "0.40.0"
 dependencies = [
@@ -4622,6 +4664,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbiterm-ui-overlay"
+version = "0.40.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "gpui-base",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "orbiterm-base",
+ "orbiterm-engine",
+ "orbiterm-git",
+ "orbiterm-model",
+ "orbiterm-term",
+ "orbiterm-ui",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "orbiterm-ui-profile"
 version = "0.40.0"
 dependencies = [
@@ -4636,6 +4700,7 @@ dependencies = [
  "orbiterm-cloud",
  "orbiterm-term",
  "orbiterm-ui",
+ "orbiterm-ui-community",
  "parking_lot",
  "regex",
  "resvg",

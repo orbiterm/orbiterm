@@ -4,6 +4,11 @@
 //! `account` (a settings pane and a sheet), `sharecard`, `wrapped`. Views for the top bar: `orb` (the ORB popover) and
 //! `level` (the level/XP chip). `common` holds what they share.
 
+// The server's error type is big; every call that returns it is on a background task, not a hot path.
+#![allow(clippy::result_large_err)]
+// Fields kept for the app crate and for fork-written helpers that mirror the JS one for one.
+#![allow(dead_code, clippy::type_complexity, clippy::too_many_arguments)]
+
 pub mod account;
 pub mod badge_art;
 pub mod board_week;

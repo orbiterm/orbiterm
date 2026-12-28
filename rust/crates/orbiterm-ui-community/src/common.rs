@@ -1,8 +1,15 @@
 //! What the screens of this crate share: reading the server's JSON, loading states, error texts and pictures drawn from SVG.
 
-use orbiterm_base::{i18n, t};
+use chrono::{Local, TimeZone};
+use gpui::prelude::*;
+use gpui::*;
+use orbiterm_base::{i18n, now_ms, t, tp};
 use orbiterm_cloud::xp;
+use orbiterm_ui::online::Online;
+use orbiterm_ui::pages;
 use serde_json::Value;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// A string field, empty when it isn't one.
 pub fn s(v: &Value, key: &str) -> String {
@@ -113,8 +120,8 @@ pub fn iso_ms(iso: &str) -> Option<f64> {
 /// (roadmap.js `ago`). Empty when it can't be read.
 pub fn ago(iso: &str) -> String {
     let Some(ms) = iso_ms(iso) else { return String::new() };
-    let m = ((orbiterm_base::now_ms() - ms) / 60000.0).round() as i64;
-    let count = |k: &str, n: i64| orbiterm_base::tp(k, &[("count", &n.to_string())]);
+    let m = ((now_ms() - ms) / 60000.0).round() as i64;
+    let count = |k: &str, n: i64| tp(k, &[("count", &n.to_string())]);
     if m < 1 {
         t("common.time.now")
     } else if m < 60 {
@@ -128,9 +135,120 @@ pub fn ago(iso: &str) -> String {
     }
 }
 
+/// How long ago a time was, as the pages' `I18N.fmtRelative` says it: "3 min ago", "Yesterday", "5 Nov 2026" after a month.
+pub fn relative(ms: f64) -> String {
+    let count = |k: &str, n: i64| tp(k, &[("count", &n.to_string())]);
+    let min = ((now_ms() - ms).max(0.0) / 60000.0) as i64;
+    if min < 60 {
+        return if min < 1 { t("common.time.now") } else { count("common.time.min", min) };
+    }
+    if min < 1440 {
+        return count("common.time.hour", min / 60);
+    }
+    let day = |ms: f64| Local.timestamp_millis_opt(ms as i64).single().map(|d| d.date_naive()).unwrap_or_default();
+    match (day(now_ms()) - day(ms)).num_days() {
+        1 => t("common.time.yesterday"),
+        n if n < 30 => count("common.time.day", n.max(1)),
+        _ => date_of(&day(ms).to_string()),
+    }
+}
+
 /// Opens a web address in the browser, when it is one that is safe to open.
-pub fn open_url(url: &str, cx: &mut gpui::App) {
+pub fn open_url(url: &str, cx: &mut App) {
     if orbiterm_cloud::safeopen::web(url) {
         cx.open_url(url);
     }
+}
+
+/// The version of the running app, as the server is told it.
+pub fn app_version(cx: &App) -> String {
+    Online::global(cx).map(|o| o.read(cx).cloud.client().about().app_version.clone()).unwrap_or_default()
+}
+
+/// Whether the page with this key is the one in front. True when no window frame is known (a picture).
+pub fn in_front(key: &str, cx: &App) -> bool {
+    pages::frame(cx).is_none_or(|f| f.front_page(cx).is_some_and(|k| k == key))
+}
+
+// ---------- words ----------
+
+/// In capitals as the app's language writes them: Turkish "i" becomes "İ".
+pub fn upper(text: &str) -> String {
+    if lang() == "tr" { text.replace('i', "İ").to_uppercase() } else { text.to_uppercase() }
+}
+
+/// The first letter in capitals.
+pub fn cap(text: &str) -> String {
+    let mut ch = text.chars();
+    ch.next().map(|f| upper(&f.to_string()) + ch.as_str()).unwrap_or_default()
+}
+
+/// A name's first letter, for a picture that isn't there.
+pub fn letter(name: &str) -> String {
+    name.trim().chars().next().map_or_else(|| "?".into(), |l| upper(&l.to_string()))
+}
+
+/// "Ada", "Ada and Lin", "Ada, Lin, and Sam" (the pages' `Intl.ListFormat`).
+pub fn people(names: &[String]) -> String {
+    let (and, comma) = if lang() == "tr" { ("ve", "") } else { ("and", ",") };
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} {and} {b}"),
+        [all @ .., last] => format!("{}{comma} {and} {last}", all.join(", ")),
+    }
+}
+
+/// A catalog text with `<b>…</b>` (or `<em>`) in it as a wrapping text, those words in `look`.
+pub fn marked(text: &str, look: HighlightStyle) -> StyledText {
+    let text = text.replace("<em>", "<b>").replace("</em>", "</b>");
+    let (mut out, mut marks, mut rest) = (String::new(), Vec::new(), text.as_str());
+    while let Some((before, after)) = rest.split_once("<b>") {
+        let (bold, after) = after.split_once("</b>").unwrap_or((after, ""));
+        out.push_str(before);
+        marks.push((out.len()..out.len() + bold.len(), look));
+        out.push_str(bold);
+        rest = after;
+    }
+    out.push_str(rest);
+    StyledText::new(out).with_highlights(marks)
+}
+
+/// Bold words in a colour, for `marked`.
+pub fn bold(color: Hsla) -> HighlightStyle {
+    HighlightStyle { color: Some(color), font_weight: Some(FontWeight::BOLD), ..Default::default() }
+}
+
+// ---------- drawing ----------
+
+/// The pages' reading font: the system's, not the app's monospace.
+pub fn read_font() -> SharedString {
+    if cfg!(target_os = "macos") { ".SystemUIFont".into() } else { "Segoe UI".into() }
+}
+
+/// A coloured drawing from SVG text. The same text is the same picture (gpui keeps it), so it can be made in every `render`.
+pub fn drawing(svg: String) -> Img {
+    img(Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes())))
+}
+
+/// "#ff8800" for an SVG.
+pub fn hex(color: Hsla) -> String {
+    let c = Rgba::from(color);
+    format!("#{:02x}{:02x}{:02x}", (c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8)
+}
+
+/// Something new coming in: it fades in and rises into its place once, `wait` ms after the first draw. Its `id` names the
+/// arrival: another id plays it again.
+pub fn arrive(id: impl Into<ElementId>, wait: u64, el: Div) -> AnimationElement<Div> {
+    let (total, wait) = ((wait + 260) as f32, wait as f32);
+    el.with_animation(id, Animation::new(Duration::from_millis(total as u64)), move |el, d| {
+        let d = 1.0 - (1.0 - ((d * total - wait) / 260.0).clamp(0.0, 1.0)).powi(3);
+        el.opacity(d).relative().top(px(8.0 * (1.0 - d)))
+    })
+}
+
+/// What a dialog puts first in itself while it may not be closed: it covers the window around it, so a click beside it does
+/// nothing. (Esc: the dialog keeps the key to itself.)
+pub fn shield() -> Div {
+    div().absolute().top(px(-4000.0)).left(px(-4000.0)).size(px(9000.0)).occlude()
 }

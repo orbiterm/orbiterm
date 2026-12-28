@@ -532,7 +532,7 @@ fn clock(d: chrono::DateTime<chrono::Local>, secs: bool) -> String {
     if i18n::lang() != "en" {
         return format!("{:02}{tail}", d.hour());
     }
-    format!("{}{tail}{}{}", if d.hour() % 12 == 0 { 12 } else { d.hour() % 12 }, if secs { " " } else { "" }, if d.hour() < 12 { "am" } else { "pm" })
+    format!("{}{tail}{}{}", if d.hour().is_multiple_of(12) { 12 } else { d.hour() % 12 }, if secs { " " } else { "" }, if d.hour() < 12 { "am" } else { "pm" })
 }
 
 /// Steam's time: under a day relative and floored, then "5 Dec @ 7:07am", with the year when it is an earlier one's.

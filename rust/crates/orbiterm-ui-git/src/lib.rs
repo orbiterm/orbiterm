@@ -9,6 +9,7 @@ pub mod highlight;
 pub mod look;
 pub mod parts;
 pub mod scm;
+pub mod worktree_ui;
 
 use gpui::{App, AppContext as _};
 use orbiterm_ui::pages;

@@ -76,7 +76,7 @@ impl OrbChip {
         if self.open {
             window.focus(&self.focus, cx);
             // The popover's own reload: the balance, the prices, today's earnings.
-            let ask = online::ask(cx, |client| orbs::orb_me(client));
+            let ask = online::ask(cx, orbs::orb_me);
             cx.spawn(async move |this, cx| {
                 if let Ok(me) = ask.await
                     && let Some(fresh) = me.orb

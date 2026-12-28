@@ -11,7 +11,7 @@ use gpui::*;
 use orbiterm_base::{i18n, now_ms, paths, t, themes, tp};
 use orbiterm_cloud::leaderboard::{self, BoardQuery};
 use orbiterm_cloud::xp;
-use orbiterm_ui::controls::{self, Look};
+use orbiterm_ui::controls::{self};
 use orbiterm_ui::{self as ui, c, ca, em, hair, icon, layer, online};
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
@@ -729,7 +729,7 @@ impl ShareSheet {
             let url = format!("https://x.com/intent/tweet?text={}", percent(&m.d.caption()));
             cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
-                let _ = cx.update(|cx| cx.open_url(&url));
+                cx.update(|cx| cx.open_url(&url));
             })
             .detach();
         }
@@ -924,7 +924,7 @@ impl Render for ShareSheet {
             }))
             .child(pre)
             .child(side)
-            .child(div().absolute().top(em(0.9)).right(em(0.9)).child(ui::icon_button("x", ui::icons::CLOSE, t("common.close")).tooltip(ui::tip(t("profile.share.closeEsc"))).on_click(|_, window, cx| layer::close_sheet(window, cx))))
+            .child(div().absolute().top(em(0.9)).right(em(0.9)).child(ui::icon_button("x", ui::icons::CLOSE, t("common.close")).on_click(|_, window, cx| layer::close_sheet(window, cx))))
     }
 }
 
@@ -945,6 +945,7 @@ pub fn open_week(week: &str, window: &mut Window, cx: &mut App) {
 pub fn open_with(d: CardData, weeks: Option<[String; 2]>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
         let mut s = ShareSheet::new(None, false, Some(d), window, cx);
+        s.start = s.seeded.as_ref().map(|d| d.key.clone()).unwrap_or_default();
         s.weeks = weeks;
         s
     });

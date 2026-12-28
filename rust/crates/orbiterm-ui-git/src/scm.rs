@@ -6,7 +6,7 @@ use crate::data::{self, Listing, Reach};
 use crate::diffpane::{DiffPane, Spec};
 use crate::graph;
 use crate::look::{self, u};
-use crate::parts::{al, al_toggle, card, count_badge, file_icon, soft_line};
+use crate::parts::{al, card, count_badge, file_icon, soft_line};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{InputEvent, TextareaState, Textarea};
@@ -17,7 +17,7 @@ use orbiterm_git::repos::{self, Repo};
 use orbiterm_ui::ask::{self, Kind};
 use orbiterm_ui::menu::{self, Item};
 use orbiterm_ui::pages::{self, Page};
-use orbiterm_ui::{c, ca, hair, icons, layer, line, one_line};
+use orbiterm_ui::{c, ca, hair, icons, layer, one_line};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -89,7 +89,6 @@ pub struct SourceControl {
     all_repos: bool,
     side_w: f32,
     graph_h: f32,
-    side_off: bool,
     drag: Option<Drag>,
     menu: Option<(Entity<menu::Menu>, Subscription)>,
     _subs: Vec<Subscription>,
@@ -157,7 +156,6 @@ impl SourceControl {
             all_repos: false,
             side_w: num("git.sideWidth", 300.0),
             graph_h: num("git.graphHeight", 0.0),
-            side_off: false,
             drag: None,
             menu: None,
             _subs: subs,
@@ -489,6 +487,11 @@ impl SourceControl {
     }
 
     // ---------- the editor card ----------
+
+    /// The diff on show, if any.
+    pub fn diff_pane(&self) -> Option<Entity<DiffPane>> {
+        self.diff.as_ref().map(|d| d.1.clone())
+    }
 
     pub fn open_diff(&mut self, spec: Spec, cx: &mut Context<Self>) {
         let pane = cx.new(|cx| DiffPane::new(spec.clone(), cx));
@@ -956,7 +959,7 @@ impl SourceControl {
                 cx.notify();
             }))
             .child(div().mx(u(2.0)).child(ci(if shut { "chevron-right" } else { "chevron-down" }, look::icon_color())))
-            .child(div().flex_none().min_w(u(30.0)).overflow_hidden().text_size(u(12.0)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(name))
+            .child(div().flex_none().min_w(u(30.0)).mr(u(6.0)).overflow_hidden().text_size(u(12.0)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(name))
             .children(extra)
             .child(div().flex().flex_1().items_center().justify_end().min_w_0().h_full().overflow_hidden().children(actions))
             .into_any_element()
@@ -1347,9 +1350,7 @@ fn ci_for(icon: history::RefIcon, color: Hsla) -> Div {
 
 impl Render for SourceControl {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.loaded && !self.loading {
-            self.refresh(window, cx);
-        } else if self.stale && !self.loading && self.shown(window, cx) {
+        if !self.loading && (!self.loaded || (self.stale && self.shown(window, cx))) {
             self.refresh(window, cx);
         }
         let avail = f32::from(window.viewport_size().height);

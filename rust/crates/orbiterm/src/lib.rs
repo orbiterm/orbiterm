@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod chats;
+pub mod desk;
 pub mod head;
 pub mod home;
 pub mod keys;
@@ -36,7 +37,11 @@ pub fn init(read_only: bool, cx: &mut App) {
 }
 
 pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
+    // For trying things without a window on the screen.
+    let shown = std::env::var_os("ORBITERM_HIDDEN").is_none();
     WindowOptions {
+        show: shown,
+        focus: shown,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some("Orbiterm".into()),

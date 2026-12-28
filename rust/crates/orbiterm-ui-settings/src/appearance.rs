@@ -249,7 +249,7 @@ impl SettingsPage {
             .border_color(hair())
             .bg(c("code-bg"))
             .text_color(c("code-fg"))
-            .font_family(SharedString::from(family.clone()))
+            .font_family(SharedString::from(term::terminal_font()))
             .text_size(px(size))
             .whitespace_nowrap()
             .overflow_hidden()

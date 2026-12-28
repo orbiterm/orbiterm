@@ -283,7 +283,7 @@ impl Leaderboard {
         let tokens = self.tokens;
         let unit = self.unit();
 
-        let mut head: Option<Div> = None;
+        let head: Option<Div>;
         let mut cards: Vec<AnyElement> = Vec::new();
         let strip: String;
         let strip_b: String;
@@ -335,7 +335,7 @@ impl Leaderboard {
             strip = if tokens { cm::tokens(com_total) } else { format!("{} {}", xp::num((com_total / 3600.0).round() as i64), t("leaderboard.hShort")) };
             strip_b = tp(if tokens { "leaderboard.stripAllTokens" } else { "leaderboard.stripAllHours" }, &[("mine", &if tokens { cm::tokens(mine_total) } else { xp::hours(mine_total as i64) })]);
         } else {
-            let ref_days: Vec<Option<i64>> = comm.as_ref().and_then(|c| c.get("days")).or_else(|| me.as_ref().and(None)).and_then(Value::as_array).map(|a| a.iter().map(Value::as_i64).collect()).unwrap_or_else(|| me.as_ref().and_then(|m| m.days.clone()).unwrap_or_default());
+            let _ref_days: Vec<Option<i64>> = comm.as_ref().and_then(|c| c.get("days")).or_else(|| me.as_ref().and(None)).and_then(Value::as_array).map(|a| a.iter().map(Value::as_i64).collect()).unwrap_or_else(|| me.as_ref().and_then(|m| m.days.clone()).unwrap_or_default());
             let since = if live { since_monday(me.as_ref().and_then(|m| m.days_end.as_deref())) } else { 7 };
             let today = if live { since as i64 - 1 } else { -1 };
             let labels: Vec<Day> = (0..7)
@@ -343,7 +343,7 @@ impl Leaderboard {
                     let d = parse_day(&add_days(&w_start, i)).unwrap_or_default();
                     let noon = chrono::TimeZone::from_local_datetime(&chrono::Local, &d.and_hms_opt(12, 0, 0).unwrap_or_default()).single().map_or(0.0, |t| t.timestamp_millis() as f64);
                     let dow = orbiterm_ui::fmt::weekday(noon).to_owned();
-                    Day { a: if live && i as i64 == today { t("leaderboard.today") } else { dow.clone() }, b: d.day().to_string(), long: format!("{dow} {} {}", d.day(), orbiterm_ui::fmt::month(d)) }
+                    Day { a: if live && i == today { t("leaderboard.today") } else { dow.clone() }, b: d.day().to_string(), long: format!("{dow} {} {}", d.day(), orbiterm_ui::fmt::month(d)) }
                 })
                 .collect();
             let left = if live {
@@ -465,7 +465,7 @@ impl Leaderboard {
                         .child(fact(format!(
                             "{}{}",
                             tp("leaderboard.activeDays", &[("n", &active.to_string()), ("count", &active.to_string())]),
-                            if mine_sum > 0.0 { format!(" · {}", tp("leaderboard.bestDay", &[("day", &labels[best].long.split(' ').next().unwrap_or("").to_owned()), ("dur", &xp::dur(best_v as i64))])) } else { String::new() }
+                            if mine_sum > 0.0 { format!(" · {}", tp("leaderboard.bestDay", &[("day", labels[best].long.split(' ').next().unwrap_or("")), ("dur", &xp::dur(best_v as i64))])) } else { String::new() }
                         )))
                         .into_any_element(),
                 );

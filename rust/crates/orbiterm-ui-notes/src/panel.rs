@@ -23,6 +23,9 @@ pub struct NotePanel {
     status: Arc<parking_lot::Mutex<(String, bool)>>,
     joined: Option<Joined>,
     saved: bool,
+    row: Option<orbiterm_notes::library::NoteRow>,
+    row_at: Option<std::time::Instant>,
+    row_dirty: bool,
     can_back: bool,
     _subs: Vec<Subscription>,
 }
@@ -41,11 +44,12 @@ impl Focusable for NotePanel {
 impl NotePanel {
     /// `id` None: the pinned note, else the first, else a new one.
     pub fn new(id: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut me = NotePanel { id: None, editor: None, window_note: false, status: Default::default(), joined: None, saved: true, can_back: false, _subs: Vec::new() };
+        let mut me = NotePanel { id: None, editor: None, window_note: false, status: Default::default(), joined: None, saved: true, row: None, row_at: None, row_dirty: true, can_back: false, _subs: Vec::new() };
         if let Some(notes) = state::global(cx) {
             let sub = cx.subscribe(&notes, |this, _, ev: &NotesEvent, cx| {
                 match ev {
                     NotesEvent::Saved(ok) => this.saved = *ok,
+                    NotesEvent::Board => this.row_dirty = true,
                     NotesEvent::Deleted(id) if this.id.as_deref() == Some(id) => {
                         this.editor = None;
                         this.id = None;
@@ -102,6 +106,7 @@ impl NotePanel {
                     lib.changed();
                 }
                 this.send_cursor(cx);
+                this.row_dirty = true;
                 cx.notify();
             }
             EditorEvent::Caret => this.send_cursor(cx),
@@ -170,7 +175,21 @@ impl NotePanel {
 
     fn strip(&mut self, cx: &mut Context<Self>) -> Div {
         let (Some(id), Some(lib)) = (self.id.clone(), state::library(cx)) else { return div() };
-        let row = lib.rows().into_iter().find(|r| r.id == id);
+        // The list of every note is costly: asked again at most once a second while typing.
+        let due = self.row_at.is_none_or(|t| t.elapsed() > std::time::Duration::from_millis(1000));
+        if self.row.is_none() || (self.row_dirty && due) {
+            self.row = lib.rows().into_iter().find(|r| r.id == id);
+            self.row_at = Some(std::time::Instant::now());
+            self.row_dirty = false;
+        } else if self.row_dirty {
+            let weak = cx.weak_entity();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1000)).await;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        let row = self.row.clone();
         let name = row.as_ref().map_or_else(String::new, |r| if !r.title.is_empty() { r.title.clone() } else if !r.name.is_empty() { r.name.clone() } else { t("notes.tile.empty") });
         let mut meta = Vec::new();
         if let Some(r) = &row {

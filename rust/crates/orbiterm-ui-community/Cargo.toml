@@ -17,6 +17,8 @@ welcome = []
 [dependencies]
 orbiterm-base.workspace = true
 orbiterm-cloud.workspace = true
+orbiterm-env.workspace = true
+orbiterm-notes.workspace = true
 orbiterm-ui.workspace = true
 gpui.workspace = true
 gpui-base.workspace = true

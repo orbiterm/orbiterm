@@ -108,7 +108,7 @@ impl Focusable for ArchiveSheet {
 }
 
 impl Render for ArchiveSheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let deleted = self.tab == Tab::Deleted;
         let n = self.total;
         let title = t(if deleted { "cloud.trash.title" } else { "cloud.archive.title" });

@@ -235,7 +235,7 @@ fn is_fkey(k: &str) -> bool {
 }
 
 /// A combo as parts: the modifiers and the key ("cmd++" is the plus key).
-fn split(combo: &str) -> (Vec<&str>, &str) {
+pub fn split(combo: &str) -> (Vec<&str>, &str) {
     let mut parts: Vec<&str> = combo.split('+').collect();
     if parts.len() >= 2 && parts.last() == Some(&"") {
         parts.pop();

@@ -1,5 +1,6 @@
 //! The tabs and the terminals split inside them.
 
+use crate::desk::{self, Desk, Spot};
 use crate::head::{self, Facts};
 use crate::hub::Hub;
 use crate::pages;
@@ -11,6 +12,7 @@ use orbiterm_base::{paths, proc, t, tp};
 use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_engine::view::SessionBrief;
 use orbiterm_model::accounts::ClaudeAccounts;
+use orbiterm_model::launch::{self, AccountPick};
 use orbiterm_model::session::{self, Restored};
 use orbiterm_model::streamer;
 use orbiterm_term::session::Launch;
@@ -25,7 +27,8 @@ actions!(
     workspace,
     [
         NewTab, NewTabNext, ClosePane, NextTab, PreviousTab, MoveTabLeft, MoveTabRight, SplitVertically, SplitHorizontally, NextPane,
-        PreviousPane, UndoClose, PaneAbove, PaneBelow, PaneLeft, PaneRight, DividerUp, DividerDown, DividerLeft, DividerRight, MaximizePane
+        PreviousPane, UndoClose, PaneAbove, PaneBelow, PaneLeft, PaneRight, DividerUp, DividerDown, DividerLeft, DividerRight, MaximizePane, MoveTabToNewWindow, CopyReply,
+        SpeedRead
     ]
 );
 
@@ -209,9 +212,9 @@ pub struct Workspace {
     drawn: Vec<(EntityId, Bounds<Pixels>)>,
     strip: ScrollHandle,
     hub: Entity<Hub>,
-    /// A name being typed: the terminal it is kept with, whether on its tab (else on its bar), the field.
     /// The speed reader, over the terminal it reads the reply of.
     reader: Option<(EntityId, Entity<Reader>, Subscription)>,
+    /// A name being typed: the terminal it is kept with, whether on its tab (else on its bar), the field.
     rename: Option<(EntityId, bool, Entity<InputState>, Subscription)>,
     /// The note in a terminal's corner: how much is selected, or was just copied.
     badge: Option<(EntityId, SharedString)>,
@@ -220,6 +223,22 @@ pub struct Workspace {
     tick: Option<Task<()>>,
     /// Where a dragged tab or terminal would go: beside this terminal, at this side of it.
     zone: Option<(EntityId, Side)>,
+    /// What is being dragged and where on the screen it is: a terminal, or its whole tab.
+    carried: Option<(EntityId, bool, Point<Pixels>)>,
+}
+
+/// A tab, or one terminal of it, on its way to another window.
+pub struct Cargo {
+    root: Node,
+    active: EntityId,
+    panes: Vec<Pane>,
+}
+
+/// A shell in a folder, with the Claude account new terminals there start with.
+pub fn shell_in(cwd: PathBuf) -> Launch {
+    let account = launch::account_for(&AccountPick::Rule, &[], &cwd.to_string_lossy());
+    let account_dir = account.and_then(|id| ClaudeAccounts::account(Some(&id))).and_then(|a| a.env_dir().map(PathBuf::from));
+    Launch { cwd, command: None, account_dir }
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -283,6 +302,7 @@ impl Workspace {
             badge_gone: None,
             tick: None,
             zone: None,
+            carried: None,
         }
     }
 
@@ -353,7 +373,7 @@ impl Workspace {
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
-        let launch = Launch { cwd: self.front_dir(cx), ..Default::default() };
+        let launch = shell_in(self.front_dir(cx));
         self.split_with(launch, axis, window, cx);
     }
 
@@ -380,6 +400,10 @@ impl Workspace {
         if let Some(pane) = pane {
             pane.view.read(cx).session().end();
         }
+    }
+
+    pub fn close_at(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(id, window, cx);
     }
 
     /// ⌘W: a terminal goes off the screen and what runs in it goes on, until it is opened again or ended.
@@ -723,6 +747,12 @@ impl Workspace {
         let items = vec![
             with("chat.pane.rename", |w, id, window, cx| w.start_rename(id, false, window, cx)),
             with("chat.pane.moveTab", |w, id, window, cx| w.pane_to_tab(id, None, window, cx)),
+            with("chat.pane.moveWindow", |w, id, window, cx| {
+                let at = w.beside_window(window);
+                if let Some(cargo) = w.unload_pane(id, window, cx) {
+                    desk::open(cargo, at, cx);
+                }
+            }),
             menu::Item::Separator,
             with("chat.pane.close", Workspace::ask_close_pane),
         ];
@@ -799,6 +829,157 @@ impl Workspace {
             self.zone = zone;
             cx.notify();
         }
+    }
+
+    // ---------- to other windows ----------
+
+    /// A tab can go to another window: a terminal's, when something else stays here.
+    fn can_leave(&self, i: usize) -> bool {
+        self.tabs.len() > 1 && self.tabs.get(i).is_some_and(|t| t.page.is_none())
+    }
+
+    /// Takes a tab with its terminals out of this window. None: a page's, or there is no such tab.
+    pub fn unload_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<Cargo> {
+        if self.tabs.get(i)?.page.is_some() {
+            return None;
+        }
+        let tab = self.tabs.remove(i);
+        if self.active > i || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        Some(self.unload(tab.root, tab.active, window, cx))
+    }
+
+    /// Takes one terminal out of its split.
+    pub fn unload_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> Option<Cargo> {
+        self.pane(id)?;
+        self.lift(id);
+        self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        Some(self.unload(Node::Leaf(id), id, window, cx))
+    }
+
+    fn unload(&mut self, root: Node, active: EntityId, window: &mut Window, cx: &mut Context<Self>) -> Cargo {
+        let mut ids = Vec::new();
+        root.leaves(&mut ids);
+        self.reader = self.reader.take().filter(|r| !ids.contains(&r.0));
+        self.rename = self.rename.take().filter(|r| !ids.contains(&r.0));
+        let (gone, stay) = std::mem::take(&mut self.panes).into_iter().partition(|p| ids.contains(&p.view.entity_id()));
+        self.panes = stay;
+        self.focus_front(window, cx);
+        cx.emit(WorkspaceEvent::Changed);
+        cx.notify();
+        Cargo { root, active, panes: gone }
+    }
+
+    pub fn load(&mut self, cargo: Cargo, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let Cargo { root, active, panes } = cargo;
+        for mut p in panes {
+            p._events = cx.subscribe_in(&p.view, window, Self::on_terminal);
+            self.panes.push(p);
+        }
+        let left = match spot {
+            Spot::Beside(at, side) => match self.tabs.iter_mut().find(|t| t.panes().contains(&at)) {
+                Some(tab) => {
+                    tab.maximized = false;
+                    tab.root.join(at, side, root).err()
+                }
+                None => Some(root),
+            },
+            Spot::Tab(_) => Some(root),
+        };
+        if let Some(root) = left {
+            let first = usize::from(self.tabs.first().is_some_and(|t| t.page.as_ref().is_some_and(|p| p.key == HOME)));
+            let at = if let Spot::Tab(Some(at)) = spot { at.clamp(first, self.tabs.len()) } else { self.tabs.len() };
+            self.tabs.insert(at, Tab { root, active, maximized: false, page: None });
+        }
+        self.zone = None;
+        self.focus_pane(active, window, cx);
+        cx.emit(WorkspaceEvent::Changed);
+    }
+
+    /// Every terminal of a window that closes.
+    pub fn empty(&mut self) -> Vec<Pane> {
+        (self.reader, self.rename) = (None, None);
+        self.tabs.clear();
+        std::mem::take(&mut self.panes).into_iter().chain(std::mem::take(&mut self.parked)).collect()
+    }
+
+    /// The terminals of a closed window wait here, running, as those closed with ⌘W do.
+    pub fn keep(&mut self, panes: Vec<Pane>, window: &mut Window, cx: &mut Context<Self>) {
+        for mut p in panes {
+            p._events = cx.subscribe_in(&p.view, window, Self::on_terminal);
+            p.view.clone().update(cx, |v, _| v.blur());
+            self.parked.push(p);
+        }
+        cx.emit(WorkspaceEvent::Changed);
+    }
+
+    /// A window as large as this one, a little down and right of it.
+    fn beside_window(&self, window: &Window) -> Bounds<Pixels> {
+        let b = window.bounds();
+        Bounds::new(b.origin + point(px(30.0), px(30.0)), b.size.min(&size(px(1100.0), px(760.0))))
+    }
+
+    fn tab_to_window(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.beside_window(window);
+        if self.can_leave(i)
+            && let Some(cargo) = self.unload_tab(i, window, cx)
+        {
+            desk::open(cargo, at, cx);
+        }
+    }
+
+    /// A dragged tab or terminal is here now: over one of ours, or over another window.
+    fn carry(&mut self, id: EntityId, whole_tab: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let on_screen = window.bounds().origin + at;
+        self.carried = Some((id, whole_tab, on_screen));
+        let inside = Bounds::new(Point::default(), window.viewport_size()).contains(&at);
+        if inside {
+            return self.drag_over(at, cx);
+        }
+        if self.zone.take().is_some() {
+            cx.notify();
+        }
+        let over = Desk::global(cx).update(cx, |d, cx| d.under(on_screen, window.window_handle(), cx));
+        let (all, me) = (Desk::global(cx).read(cx).workspaces(), cx.entity_id());
+        for w in all.into_iter().filter(|w| w.entity_id() != me) {
+            let here = over.as_ref().filter(|(o, _)| *o == w).map(|(_, at)| *at);
+            w.update(cx, |w, cx| w.drag_over(here.unwrap_or(point(px(-1.0), px(-1.0))), cx));
+        }
+    }
+
+    /// The drag ended outside this window: into another one, or into a new one at that place.
+    fn put_down(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, whole_tab, on_screen)) = self.carried.take().filter(|_| cx.has_active_drag()) else { return };
+        if Bounds::new(Point::default(), window.viewport_size()).contains(&at) {
+            return;
+        }
+        let Some(i) = self.tabs.iter().position(|t| t.panes().contains(&id)) else { return };
+        if self.tabs[i].page.is_some() {
+            return;
+        }
+        let whole_tab = whole_tab || self.tabs[i].panes().len() == 1;
+        let over = Desk::global(cx).update(cx, |d, cx| d.under(on_screen, window.window_handle(), cx));
+        // The only tab of a window that is dropped on nothing stays where it is.
+        if over.is_none() && whole_tab && !self.can_leave(i) {
+            return;
+        }
+        let like = self.beside_window(window).size;
+        let Some(cargo) = (if whole_tab { self.unload_tab(i, window, cx) } else { self.unload_pane(id, window, cx) }) else { return };
+        match over {
+            Some((to, _)) => {
+                let spot = to.read(cx).zone.map_or(Spot::Tab(None), |(at, side)| Spot::Beside(at, side));
+                desk::hand_over(cargo, &to, spot, cx);
+            }
+            None => desk::open(cargo, Bounds::new(on_screen - point(like.width / 2.0, px(18.0)), like), cx),
+        }
+    }
+
+    /// What the window in front is called.
+    pub fn front_title(&self, cx: &App) -> String {
+        let Some(pane) = self.front() else { return "Orbiterm".into() };
+        let title = self.title(pane, cx);
+        if streamer::on() { streamer::fake("title", &title) } else { title }
     }
 
     fn facts(&self, id: EntityId, focused: bool, window: &Window, cx: &App) -> Option<Facts> {
@@ -940,9 +1121,11 @@ impl Workspace {
         }
         items.push(with("chat.tab.newRight", |w, i, window, cx| {
             w.select(i, window, cx);
-            let cwd = w.front_dir(cx);
-            w.open(Launch { cwd, ..Default::default() }, true, window, cx);
+            w.new_tab(true, window, cx);
         }));
+        if self.can_leave(i) {
+            items.push(with("chat.tab.moveWindow", |w, i, window, cx| w.tab_to_window(i, window, cx)));
+        }
         items.push(menu::Item::Separator);
         items.push(with("chat.tab.close", |w, i, window, cx| {
             w.ask_close_tabs(vec![i], "chat.closeTab.title", "chat.runsStops", "chat.tab.close", window, cx);
@@ -1178,8 +1361,7 @@ impl Workspace {
     }
 
     pub fn new_tab(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let cwd = self.front_dir(cx);
-        self.open(Launch { cwd, ..Default::default() }, next, window, cx);
+        self.open(shell_in(self.front_dir(cx)), next, window, cx);
     }
 
     fn node(&self, node: &Node, many: bool, front: EntityId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1402,7 +1584,7 @@ impl Render for Workspace {
         });
         div()
             .track_focus(&self.focus)
-            .key_context("Workspace")
+            .key_context(if shown.len() > 1 { "Workspace tabs split" } else if self.tabs.len() > 1 { "Workspace tabs" } else { "Workspace" })
             .size_full()
             .flex()
             .flex_col()
@@ -1441,6 +1623,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &DividerDown, _, cx| this.push_divider(Side::Down, cx)))
             .on_action(cx.listener(|this, _: &DividerLeft, _, cx| this.push_divider(Side::Left, cx)))
             .on_action(cx.listener(|this, _: &DividerRight, _, cx| this.push_divider(Side::Right, cx)))
+            .on_action(cx.listener(|this, _: &MoveTabToNewWindow, window, cx| this.tab_to_window(this.active, window, cx)))
+            .on_action(cx.listener(|this, _: &CopyReply, window, cx| {
+                if let Some(id) = this.front().map(|p| p.view.entity_id()) {
+                    this.copy_reply(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SpeedRead, window, cx| {
+                if let Some(id) = this.front().map(|p| p.view.entity_id()) {
+                    this.speed_read(id, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &MaximizePane, _, cx| {
                 if let Some(tab) = this.tabs.get_mut(this.active) {
                     tab.maximized = !tab.maximized && tab.panes().len() > 1;
@@ -1448,8 +1641,15 @@ impl Render for Workspace {
                 }
             }))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DividerDrag>, _, cx| this.drag_divider(ev, cx)))
-            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<TabDrag>, _, cx| this.drag_over(ev.event.position, cx)))
-            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<PaneDrag>, _, cx| this.drag_over(ev.event.position, cx)))
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<TabDrag>, window, cx| {
+                let id = ev.drag(cx).0;
+                this.carry(id, true, ev.event.position, window, cx);
+            }))
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<PaneDrag>, window, cx| {
+                let id = ev.drag(cx).0;
+                this.carry(id, false, ev.event.position, window, cx);
+            }))
+            .capture_any_mouse_up(cx.listener(|this, ev: &MouseUpEvent, window, cx| this.put_down(ev.position, window, cx)))
             .child(self.tab_strip(cx))
             .child(div().flex_1().min_h_0().bg(c(if self.tabs.get(self.active).is_some_and(|t| t.page.is_some()) { "bg" } else { "code-bg" })).child(body))
             .children(foot)

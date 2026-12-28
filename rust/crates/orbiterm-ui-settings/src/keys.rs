@@ -337,7 +337,7 @@ impl SettingsPage {
 
         // The footer: where to see them all, and the way back.
         let anything = all.iter().any(|r| r.changed);
-        let seen = if platform == Platform::Mac { "?".to_owned() } else { "?".to_owned() };
+        let seen = "?".to_owned();
         out.push((
             100,
             div()

@@ -1,0 +1,24 @@
+[package]
+name = "orbiterm-ui-env"
+description = "Orbiterm's env screens: the editor over a terminal, the hub of shares and invites, the share sheet and the history"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiterm-base.workspace = true
+orbiterm-cloud.workspace = true
+orbiterm-env.workspace = true
+orbiterm-term.workspace = true
+orbiterm-ui.workspace = true
+async-channel.workspace = true
+chrono.workspace = true
+gpui.workspace = true
+gpui-base.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+gpui_platform.workspace = true
+tracing-subscriber.workspace = true

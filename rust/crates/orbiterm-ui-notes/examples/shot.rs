@@ -73,7 +73,7 @@ fn main() {
                         "secret" => vec!["down", "down"],
                         _ => vec![],
                     };
-                    let keys = if scene == "big" { let mut v = vec!["down"; 300]; v.extend(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]); v } else { keys };
+                    let keys = if scene == "big" { let mut v = vec!["down"; 40]; for _ in 0..150 { v.extend(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]); } v } else { keys };
                     let mut worst = Duration::ZERO;
                     let mut total = Duration::ZERO;
                     let mut n = 0;
@@ -83,6 +83,7 @@ fn main() {
                             window.dispatch_keystroke(Keystroke::parse(k).expect("key"), cx);
                             window.draw(cx).clear(cx);
                         });
+                        if scene == "big" && n < 3 && k.len() > 1 { eprintln!("key {k}: {:?}", t0.elapsed()); }
                         if scene == "big" && k.len() == 1 {
                             let d = t0.elapsed();
                             worst = worst.max(d);

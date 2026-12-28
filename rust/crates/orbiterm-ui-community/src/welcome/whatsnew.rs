@@ -29,14 +29,16 @@ pub fn open_whats_new(version: Option<String>, window: &mut Window, cx: &mut App
     let asked = version.clone().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
     let ask = online::ask(cx, move |c| {
         let mut list = feed::releases(c, 8)?;
-        let have = notes::find(&list, &asked, if version.is_some() { 0 } else { build }).is_some();
+        let build = if version.is_some() { 0 } else { build };
         // The version you're on even when it's older than the newest few: asked for by its build.
-        if !have && build != 0 && version.is_none() {
-            if let Some(r) = feed::release_of_build(c, build)? {
-                list.push(r);
-            }
+        if build != 0
+            && !list.iter().any(|r| r.build == build || notes::norm(&r.version) == notes::norm(&asked))
+            && let Some(r) = feed::release_of_build(c, build)?
+        {
+            list.push(r);
+            list.sort_by_key(|r| -r.build);
         }
-        let found = notes::find(&list, &asked, if version.is_some() { 0 } else { build }).cloned();
+        let found = notes::find(&list, &asked, build).map(|i| list.swap_remove(i));
         let voted: Vec<String> = match found {
             Some(ref r) => voted_for(c, &r.version),
             None => Vec::new(),
@@ -77,7 +79,7 @@ fn voted_for(c: &orbiterm_cloud::Client, version: &str) -> Vec<String> {
 
 impl WhatsNewDialog {
     pub fn new(release: ReleaseNotes, voted: &[String], cx: &mut Context<Self>) -> Self {
-        let (top, more) = notes::arrange(&release, voted, notes::ON);
+        let (top, more) = notes::arrange(&release.notes, voted);
         WhatsNewDialog { release, top, more, all: false, scroll: ScrollHandle::new(), focus: cx.focus_handle() }
     }
 }

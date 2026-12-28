@@ -548,7 +548,7 @@ impl Focusable for Sheet {
 
 impl Render for Sheet {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        layer::frame(t("settings.account"), 38.0).track_focus(&self.focus).child(self.pane.clone()).child(
+        layer::frame(t("settings.pane.account"), 38.0).track_focus(&self.focus).child(self.pane.clone()).child(
             div().flex().justify_end().child(button("close", t("common.close"), Look::Plain).on_click(|_, window, cx| layer::close_sheet(window, cx))),
         )
     }
@@ -639,7 +639,7 @@ fn do_sign_out(cx: &mut App) {
     cx.spawn(async move |cx| {
         let run = cloud.clone();
         let got = cx.background_spawn(async move { run.sign_out() }).await;
-        let _ = cx.update(|cx| match got {
+        cx.update(|cx| match got {
             Ok(()) => {
                 let s = cloud.state();
                 let name = match (&s.hacker_name, s.tag) {
@@ -1169,7 +1169,7 @@ impl Render for AccountMenu {
                         crate::open_profile("me", window, cx);
                     })),
             )
-            .child(ui::icon_button("copy", COPY, t("account.menu.copyLabel")).tooltip(ui::tip(t("account.menu.copyTitle"))).on_click(cx.listener(move |_, _, _, cx| {
+            .child(ui::icon_button("copy", COPY, t("account.menu.copyLabel")).on_click(cx.listener(move |_, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                 cx.emit(DismissEvent);
             })));

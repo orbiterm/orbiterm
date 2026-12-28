@@ -1,6 +1,7 @@
 //! Draws the leaderboard, the ORB chip and popover and the level chip to PNG files with made-up data:
 //! `shot_board <out-dir> <width> <height>` (THEME=<id>, LANG_CODE=en|tr).
 
+#![allow(clippy::needless_range_loop)]
 #[path = "harness/mod.rs"]
 mod harness;
 
@@ -35,7 +36,7 @@ fn board(mode: &str, friends: bool) -> Value {
     let day = today();
     let monday = (day - chrono::Duration::days(day.weekday().num_days_from_monday() as i64)).format("%Y-%m-%d").to_string();
     let ends = day.format("%Y-%m-%d").to_string();
-    let tokens = mode == "tokens";
+    let _tokens = mode == "tokens";
     let n = if friends { 5 } else { 16 };
     let me_at = if friends { 3 } else { 14 };
     let mut rows = Vec::new();
@@ -89,6 +90,7 @@ fn limits() -> Vec<Value> {
     ]
 }
 
+#[allow(clippy::needless_range_loop)]
 fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().expect("out dir");
@@ -118,7 +120,7 @@ fn main() {
             cx.new(|cx| Leaderboard::seed_state("offline", cx)).into(),
             cx.new(|cx| Leaderboard::seed_state("rate_limited", cx)).into(),
             cx.new(|cx| Leaderboard::seed(json!({ "rows": [], "around": [], "me": null, "total": 0, "working": 0 }), None, vec![], cx)).into(),
-            cx.new(|cx| Chips::new(cx)).into(),
+            cx.new(Chips::new).into(),
         ];
         let s = cx.new(|_| Switch { views, at: 0 });
         *sw2.borrow_mut() = Some(s.clone());

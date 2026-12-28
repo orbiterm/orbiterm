@@ -7,12 +7,12 @@
 //! - `update::open_update(window, cx)` and `whatsnew::open_whats_new(…)` / `open_tips(…)`: dialogs, as sheets.
 //! - `update::Notices`: the corner's notes: a build is out, "updated by itself", the forced restart's countdown.
 
-pub mod notes;
-pub mod rich;
 pub mod tips;
 pub mod update;
 pub mod welcome;
 pub mod whatsnew;
+
+pub use crate::{notes, rich};
 
 use gpui::*;
 use orbiterm_base::{t, tp};

@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::xp;
-use orbiterm_ui::{c, ca, em, fmt, mono};
+use orbiterm_ui::{c, ca, fmt, mono};
 use serde_json::Value;
 
 const H: i64 = 3600;
@@ -49,12 +49,6 @@ fn add_days(day: &str, k: i64) -> String {
 
 fn short(day: &str) -> String {
     day_ms(day).map(fmt::day).unwrap_or_default()
-}
-
-fn dow(i: usize) -> &'static str {
-    const EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    const TR: [&str; 7] = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
-    if common::lang() == "tr" { TR[i] } else { EN[i] }
 }
 
 fn dow_long(i: usize) -> &'static str {
@@ -427,7 +421,7 @@ fn tk_bar(share: f64, rc: Hsla) -> Div {
 /// TOKENS: this week and ever, then by AI and model. None when there is nothing to show; `loading` draws the skeleton.
 pub fn tokens_box(tok: Option<&Value>, loading: bool, rc: Hsla) -> Option<Div> {
     let head = div().flex().items_baseline().gap(u(8.0)).child(div().text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).child(t("profile.tokens.title"))).child(div().text_color(c("txt3")).text_size(u(13.0)).font_family(sans()).child(t("profile.tokens.sub")));
-    let Some(tok) = tok.filter(|t| !b(t, "hidden") && !t.get("error").is_some() && t.get("week").is_some()) else {
+    let Some(tok) = tok.filter(|t| !b(t, "hidden") && t.get("error").is_none() && t.get("week").is_some()) else {
         if !loading {
             return None;
         }
@@ -508,4 +502,73 @@ pub fn how_xp(level: i64, goal: i64, open: bool, toggle: impl Fn(&mut Window, &m
         col = col.child(div().flex().gap(u(32.0)).mt(u(16.0)).child(div().flex_1().flex().flex_col().gap(u(12.0)).child(heading(t("profile.how.ranks"), None)).child(ranks)).child(div().flex_1().flex().flex_col().gap(u(12.0)).child(heading("XP", None)).child(rules)));
     }
     col
+}
+
+/// UP NEXT (profile-stats.js `next`): the badges nearest their first tier, as three small rows with a bar. `mine` is your
+/// badges answer; nothing while it is unknown or you are signed out. On Fire, Week of Work, Veteran and Founder are left out.
+pub fn up_next(mine: Option<&Value>, rc: Hsla, narrow: bool, cx: &mut App) -> Option<Div> {
+    let m = mine?;
+    if m.get("signedIn").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    const NOT_NEXT: [&str; 4] = ["fire", "week", "tenure", "founder"];
+    let mut list: Vec<(&Value, f64)> = list(m, "badges")
+        .iter()
+        .filter(|bd| {
+            let id = s(bd, "id");
+            let tiers = int(bd, "tiers");
+            let tiered = bd.get("tiered").and_then(Value::as_bool).unwrap_or(tiers > 1);
+            let top = bd.get("top").and_then(Value::as_bool).unwrap_or(int(bd, "tier") >= tiers);
+            bd.get("progress").is_some_and(|p| p.is_object()) && int(bd, "tier") == 0 && !top && !NOT_NEXT.contains(&id.as_str()) && (tiered || n(&bd["progress"], "next") != 1.0)
+        })
+        .map(|bd| {
+            let pr = &bd["progress"];
+            (bd, (n(pr, "value") / n(pr, "next").max(1e-9)).clamp(0.0, 1.0))
+        })
+        .collect();
+    list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then((n(&a.0["progress"], "next") - n(&a.0["progress"], "value")).partial_cmp(&(n(&b.0["progress"], "next") - n(&b.0["progress"], "value"))).unwrap_or(std::cmp::Ordering::Equal)));
+    list.truncate(3);
+    let head = label(t("profile.stats.upNext"));
+    if list.is_empty() {
+        return Some(div().flex().flex_col().gap(u(6.0)).mb(u(18.0)).child(head).child(div().text_color(c("txt3")).text_size(u(13.0)).child(t("profile.stats.noNext"))));
+    }
+    let rows = list.into_iter().map(|(bd, pct)| {
+        let id = s(bd, "id");
+        let tier = int(bd, "tier");
+        let tiered = bd.get("tiered").and_then(Value::as_bool).unwrap_or(int(bd, "tiers") > 1);
+        let q = crate::badge_art::glow(&id, tier + 1);
+        let name = crate::badge_art::name(&id, &s(bd, "name"), cx);
+        let tname = crate::badge_art::tier_name(&id, tier + 1, Some(tiered), cx);
+        let how = crate::badge_art::how(&id, &s(bd, "how"));
+        let amount = crate::badges::amount(&bd["progress"]);
+        div()
+            .id(SharedString::from(format!("ps-nx-{id}")))
+            .flex()
+            .items_center()
+            .gap(u(12.0))
+            .flex_1()
+            .min_w_0()
+            .tooltip(orbiterm_ui::tip(how))
+            .child(crate::badge_art::art_view(&id, tier + 1, 32.0 / 12.5, true, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(u(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(u(8.0))
+                            .text_size(u(13.0))
+                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("txt2")).child(div().flex().gap(u(4.0)).child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(name)).when(!tname.is_empty(), |d| d.child(format!("· {tname}")))))
+                            .child(div().flex_none().text_color(c("txt2")).text_size(u(12.0)).child(amount)),
+                    )
+                    .child(div().h(u(6.0)).w_full().rounded(u(3.0)).bg(q.opacity(0.16)).child(div().h_full().w(relative(pct as f32)).rounded(u(3.0)).bg(q))),
+            )
+    });
+    let _ = rc;
+    Some(div().flex().flex_col().gap(u(12.0)).mb(u(18.0)).child(head).child(div().flex().when(narrow, |d| d.flex_col()).gap(u(12.0)).gap_x(u(28.0)).children(rows)))
 }

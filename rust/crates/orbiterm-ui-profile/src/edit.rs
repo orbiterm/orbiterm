@@ -324,11 +324,9 @@ impl Edit {
                 InputEvent::PressEnter { .. } => {
                     this.add_typed(window, cx);
                 }
-                InputEvent::Blur => {
-                    if !this.add_in.read(cx).value().trim().is_empty() {
-                        this.d.show_err = true;
-                        cx.notify();
-                    }
+                InputEvent::Blur if !this.add_in.read(cx).value().trim().is_empty() => {
+                    this.d.show_err = true;
+                    cx.notify();
                 }
                 InputEvent::PasteWithoutText => this.paste_picture(window, cx),
                 _ => {}
@@ -394,6 +392,29 @@ impl Edit {
 
     pub fn set_who(&mut self, who: Who, cx: &mut Context<Self>) {
         self.who = who;
+        cx.notify();
+    }
+
+    /// What a picture of the panel does: a drawn picture in the sheet ("crop"), the question ("discard").
+    pub fn demo(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match what {
+            "discard" => {
+                self.d.name = Some("owen".into());
+                self.ask = true;
+            }
+            _ => {
+                let w = if what == "small" { 180 } else { 640 };
+                let img = image::RgbImage::from_fn(w, w * 3 / 4, |x, y| image::Rgb([(x * 255 / w) as u8, (y * 255 / (w * 3 / 4)) as u8, 150]));
+                let mut bytes = Vec::new();
+                if image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).is_ok() {
+                    self.account.get_or_insert_with(Default::default).signed_in = true;
+                    if let Some(a) = self.account.as_mut() {
+                        a.methods.profile = true;
+                    }
+                    self.pick_bytes(Ok(bytes), window, cx);
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -497,7 +518,7 @@ impl Edit {
             if let Ok(Ok(Some(paths))) = paths.await
                 && let Some(path) = paths.into_iter().next()
             {
-                let read = cx.background_spawn(async move { std::fs::read(&path).map_err(|_| "bad_image".to_owned()) }).await;
+                let read = cx.background_spawn(async move { std::fs::read(&path).map_err(|_| "bad_image".to_owned()).map(heic_to_jpeg) }).await;
                 let _ = this.update_in(cx, |this, window, cx| this.pick_bytes(read, window, cx));
             }
         })
@@ -778,9 +799,13 @@ impl Edit {
                     .bg(black().opacity(0.2))
                     .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(c("accent")).bg(ca("accent", 0.1)))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                        if let Some(p) = paths.paths().first() {
-                            let read = std::fs::read(p).map_err(|_| "bad_image".to_owned());
-                            this.pick_bytes(read, window, cx);
+                        if let Some(p) = paths.paths().first().cloned() {
+                            let read = cx.background_spawn(async move { std::fs::read(&p).map_err(|_| "bad_image".to_owned()).map(heic_to_jpeg) });
+                            cx.spawn_in(window, async move |this, cx| {
+                                let read = read.await;
+                                let _ = this.update_in(cx, |this, window, cx| this.pick_bytes(read, window, cx));
+                            })
+                            .detach();
                         }
                     }))
                     .child(pic)
@@ -1261,7 +1286,7 @@ impl Crop {
         let x = (self.cx - side / 2.0).max(0.0);
         let y = (self.cy - side / 2.0).max(0.0);
         let crop = self.img.crop_imm(x.round() as u32, y.round() as u32, (side.round() as u32).max(1), (side.round() as u32).max(1));
-        let out = (crop.width().min(crop.height())).min(api::AVATAR_PX).max(1);
+        let out = crop.width().min(crop.height()).clamp(1, api::AVATAR_PX);
         let sized = crop.resize_exact(out, out, image::imageops::FilterType::Lanczos3).to_rgb8();
         for q in [88u8, 78, 65] {
             let mut bytes = Vec::new();
@@ -1318,7 +1343,7 @@ impl Render for Crop {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
-            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                 let dy = f32::from(ev.delta.pixel_delta(px(16.0)).y);
                 this.zoom_to(this.z * (dy * 0.0025).exp(), false, cx);
             }))
@@ -1359,7 +1384,7 @@ impl Render for Crop {
                 .child(div().text_color(c("txt3")).text_size(u(11.0)).whitespace_nowrap().child(label))
         };
         let sizes = div().flex().items_end().gap(u(24.0)).mt(u(16.0)).child(thumb(96.0, t("profile.crop.sizeCard"), cx)).child(thumb(40.0, t("profile.crop.sizeList"), cx)).child(thumb(24.0, t("profile.crop.sizeBar"), cx));
-        let body = div()
+        div()
             .id("pe-crop")
             .track_focus(&self.focus)
             .key_context("ProfileCrop")
@@ -1410,8 +1435,7 @@ impl Render for Crop {
             .child(sizes)
             .when(side < 256.0, |d| d.child(warn_line(t("profile.edit.small"), c("amber"))))
             .when(!self.err.is_empty(), |d| d.child(warn_line(self.err.clone(), rgb(ERR).into())))
-            .child(div().flex().justify_end().gap(u(8.0)).mt(u(20.0)).child(button("c-cancel", t("common.cancel"), Look::Plain).on_click(cx.listener(|_, _, _, cx| cx.emit(CropEvent::Cancel)))).child(button("c-apply", t("profile.crop.apply"), Look::Main).on_click(cx.listener(|this, _, _, cx| this.apply(cx)))));
-        body
+            .child(div().flex().justify_end().gap(u(8.0)).mt(u(20.0)).child(button("c-cancel", t("common.cancel"), Look::Plain).on_click(cx.listener(|_, _, _, cx| cx.emit(CropEvent::Cancel)))).child(button("c-apply", t("profile.crop.apply"), Look::Main).on_click(cx.listener(|this, _, _, cx| this.apply(cx)))))
     }
 }
 
@@ -1420,3 +1444,27 @@ fn ev_scale() -> f32 {
     orbiterm_ui::TEXT
 }
 
+
+/// An iPhone's HEIC/HEIF as a JPEG: today's Mac app opens it through WebKit, so here the system's `sips` does (a temporary
+/// file, then gone). Windows has no decoder in the app today (Chromium can't open HEIC): the file reaches the check as it is and
+/// is turned down as "must be a PNG, JPEG, WebP or GIF", as today. Anything that isn't HEIC is returned untouched.
+fn heic_to_jpeg(bytes: Vec<u8>) -> Vec<u8> {
+    let heic = bytes.len() > 12 && &bytes[4..8] == b"ftyp" && matches!(&bytes[8..12], b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1");
+    if !heic {
+        return bytes;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let dir = std::env::temp_dir().join(format!("orbiterm-heic-{}", std::process::id()));
+        let (src, out) = (dir.join("in.heic"), dir.join("out.jpg"));
+        let done = std::fs::create_dir_all(&dir).is_ok()
+            && std::fs::write(&src, &bytes).is_ok()
+            && std::process::Command::new("/usr/bin/sips").args(["-s", "format", "jpeg", "-s", "formatOptions", "90"]).arg(&src).arg("--out").arg(&out).output().is_ok_and(|o| o.status.success());
+        let jpeg = if done { std::fs::read(&out).ok() } else { None };
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Some(j) = jpeg {
+            return j;
+        }
+    }
+    bytes
+}

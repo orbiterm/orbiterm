@@ -3,7 +3,7 @@
 use crate::body::{self, Handlers};
 use crate::data::{self, Friend};
 use crate::emoji::{self, Closed, Picked, Picker};
-use crate::parts::{self, count_chip, dot, level_chip, presence_color};
+use crate::parts::{self, count_chip, presence_color};
 use crate::store::{Change, Draft, Entry, Messages, MessagesEvent, Msg, Nudge, Sent};
 use crate::text;
 use gpui::prelude::*;
@@ -11,7 +11,6 @@ use gpui::*;
 use gpui_base::input::{InputEvent, Textarea, TextareaState};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::messages::{self as api, Quote};
-use orbiterm_ui::controls::{Look, button};
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::pages::Page;
 use orbiterm_ui::{self as ui, c, ca, em, icons, mono, one_line};
@@ -219,9 +218,15 @@ impl ChatPage {
     // ----- the box -----
 
     fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.typed_at(false, window, cx);
+    }
+
+    fn typed_at(&mut self, at_end: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (value, cursor) = {
             let i = self.input.read(cx);
-            (i.value().to_string(), i.cursor())
+            let v = i.value().to_string();
+            let c = if at_end { v.len() } else { i.cursor() };
+            (v, c)
         };
         let before = &value[..cursor.min(value.len())];
         self.suggest = match emoji::typed_name(before) {
@@ -359,7 +364,7 @@ impl ChatPage {
         self.set_mode(code, window, cx);
         let text = text.to_owned();
         self.input.update(cx, |i, cx| i.set_value(text, window, cx));
-        self.typed(window, cx);
+        self.typed_at(true, window, cx);
     }
 
     /// Opens the emoji picker.
@@ -670,7 +675,7 @@ impl ChatPage {
     }
 
     /// One line of the conversation.
-    fn row(&mut self, id: &str, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&mut self, id: &str, ix: usize, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.clone();
         let s = store.read(cx);
         let Some(conv) = s.convs.get(id) else { return div().into_any_element() };
@@ -716,7 +721,7 @@ impl ChatPage {
                     }),
                 };
                 let sealed = m.sealed;
-                let jumbo = !m.mine || true;
+                let jumbo = true;
                 let content: AnyElement = if sealed { div().italic().text_color(c("dim")).child(t("messages.sealed")).into_any_element() } else { body::body(&m.body, jumbo, &handlers, cx).into_any_element() };
                 let failed = matches!(&m.state, Sent::Failed(_));
                 let retryable = matches!(&m.state, Sent::Failed(code) if code != "not_friends" && code != "too_long");
@@ -889,7 +894,7 @@ impl ChatPage {
             let price = self.store.read(cx).me.nudge_price.filter(|_| matches!(st, Nudge::Ready | Nudge::Orb));
             let why = {
                 let s = self.store.read(cx);
-                st.text(&name, &s)
+                st.text(&name, s)
             };
             let label = if ready { tp("messages.ndg.aria.ready", &[("name", &name)]) } else { why.clone() };
             let tip = if ready { tp("messages.ndg.title.ready", &[("name", &name)]) } else { why };
@@ -1247,5 +1252,6 @@ impl Render for ChatPage {
             }))
             .child(self.bar(cx))
             .child(body)
+            .children(self.menu.as_ref().map(|(m, _)| m.clone()))
     }
 }

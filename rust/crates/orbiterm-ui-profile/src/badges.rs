@@ -215,7 +215,7 @@ fn number(v: f64) -> String {
     if i18n::lang() == "tr" { s.replace('.', ",") } else { s.to_owned() }
 }
 
-fn amount(pr: &Value) -> String {
+pub(crate) fn amount(pr: &Value) -> String {
     let (value, next) = (jn(pr, "value"), jn(pr, "next"));
     let unit = js(pr, "unit");
     let hours = unit == "h";
@@ -331,7 +331,7 @@ fn card_for(b: &Badge, mine: bool, own_hint: Option<String>, big: bool, cx: &mut
     let progress = b
         .progress
         .as_ref()
-        .filter(|pr| mine && !b.top && b.tier == 0 && !(!b.tiered && jn(pr, "next") == 1.0))
+        .filter(|pr| mine && !b.top && b.tier == 0 && (b.tiered || jn(pr, "next") != 1.0))
         .map(|pr| {
             let next = if b.tiered { art::tier_name(&b.id, 1, Some(true), cx) } else { String::new() };
             let label = if next.is_empty() { t("badges.progress") } else { tp("badges.toTier", &[("tier", &next)]) };
@@ -419,7 +419,7 @@ impl Render for Showcase {
         let (data, shown) = if self.is_self { (st.mine.clone(), st.shown()) } else { let d = st.others.get(&self.owner).map(|(_, v)| v.clone()); let f = d.as_ref().and_then(|d| opt(d, "featured")); (d, f) };
         let general = st.mine.clone();
         let badge = shown.and_then(|id| data.as_ref().and_then(|d| list(d, "badges").iter().find(|x| js(x, "id") == id && int(x, "tier") > 0).cloned()));
-        let signed_in = data.as_ref().map_or(true, |d| d.get("signedIn").and_then(Value::as_bool).unwrap_or(true));
+        let signed_in = data.as_ref().is_none_or(|d| d.get("signedIn").and_then(Value::as_bool).unwrap_or(true));
         match badge {
             Some(raw) => {
                 let b = read(&raw, general.as_ref().and_then(|m| list(m, "badges").iter().find(|x| js(x, "id") == js(&raw, "id"))), cx);
@@ -472,12 +472,15 @@ impl Render for Showcase {
                     .border_1()
                     .border_color(white().opacity(0.18))
                     .bg(black().opacity(0.3))
+                    .min_w_0()
                     .text_color(rgb(MUTED))
                     .child(div().size(p(56.0)).flex_none().flex().items_center().justify_center().text_size(p(28.0)).text_color(white().opacity(0.14)).child("◆"))
                     .child(
                         div()
                             .flex()
                             .flex_col()
+                            .flex_1()
+                            .min_w_0()
                             .gap(p(2.0))
                             .child(div().text_size(p(10.0)).font_weight(FontWeight::BOLD).child(t("badges.displayed")))
                             .child(div().text_size(p(13.0)).child(text)),

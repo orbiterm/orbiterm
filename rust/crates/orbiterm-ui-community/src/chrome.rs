@@ -54,7 +54,7 @@ pub fn pk_title(name: impl Into<SharedString>, for_text: impl Into<SharedString>
         .px(px(14.0))
         .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.0), 1.0)))
         .children(logo(cx).map(|l| img(l).h(px(16.0)).w(px(16.0)).flex_none()))
-        .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(SharedString::from(name.into().to_uppercase())))
+        .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(crate::common::upper(&name.into())))
         .when(!for_text.is_empty(), |d| d.child(ui::one_line(for_text).text_color(tint.unwrap_or_else(|| c("accent-soft")))))
 }
 

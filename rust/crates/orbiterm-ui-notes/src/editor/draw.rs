@@ -214,7 +214,7 @@ impl NoteEditor {
             _ => {}
         }
         // The selection under the letters.
-        if let Some((a, z)) = self.selection().filter(|(a, z)| i >= a.b && i <= z.b && !(a == z)) {
+        if let Some((a, z)) = self.selection().filter(|(a, z)| i >= a.b && i <= z.b && a != z) {
             let from = if i == a.b { a.at } else { 0 };
             let to = if i == z.b { z.at } else { len16(&b.text) };
             for (rx, ry, rw) in s.span_rects(&b.text, from, to) {
@@ -330,7 +330,7 @@ impl NoteEditor {
             window.paint_quad(fill(bx(left - 4.0, y - 1.0, right - left + 8.0, 2.0), c("accent")).corner_radii(px(1.0)));
         }
         let Some(i) = self.hover.filter(|i| *i < self.blocks.len()) else { return };
-        if self.read_only || self.drag.grip.is_some() && false {
+        if self.read_only {
             return;
         }
         let g = geom(&self.blocks[i], u, i == 0);

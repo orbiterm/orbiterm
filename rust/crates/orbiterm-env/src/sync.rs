@@ -2060,7 +2060,15 @@ impl EnvSync {
             // What changed here, to go out.
             for (name, cur) in &eff {
                 let s = state.get(name).cloned();
-                if s.as_ref().is_some_and(|s| s.local || s.conflict.is_some()) {
+                if s.as_ref().is_some_and(|s| s.local) {
+                    continue;
+                }
+                if let Some(c) = s.as_ref().and_then(|s| s.conflict.as_ref()) {
+                    // Both sides came to the same value (`git stash` and `pop`, or typed by hand): nothing left to decide.
+                    if let Some(r) = server_file.get(name)
+                        && !cur.ambiguous && !r.deleted && r.version >= c.v && r.enabled == cur.enabled && same(r.value.as_deref(), Some(&cur.value)) {
+                            state.insert(name.clone(), EnvVarState::new(r.version, memo.h(&cur.value), cur.enabled, false));
+                        }
                     continue;
                 }
                 if cur.ambiguous {

@@ -131,7 +131,7 @@ impl UpdateDialog {
     /// `over`: a state to show instead of the app's (pictures); `s` is the one the window opens with.
     pub fn new(s: State, over: Option<State>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let u = s.update.clone().unwrap_or_default();
-        let lines = if notes::ON { notes::lines(&u.notes) } else { notes::plain(&u.notes) };
+        let lines = notes::lines(&u.notes);
         let sub = Online::global(cx).map(|o| {
             cx.subscribe_in(&o, window, |this, _, ev: &OnlineEvent, window, cx| {
                 if matches!(ev, OnlineEvent::State) {
@@ -309,7 +309,7 @@ impl Notices {
         cx.spawn(async move |this, cx| {
             let got = ask.await.ok().flatten();
             let Some(r) = got else { return };
-            let (top, _) = notes::arrange(&r, &[], true);
+            let (top, _) = notes::arrange(&r.notes, &[]);
             let lines: Vec<String> = top.iter().map(|l| notes::short(&l.text)).collect();
             let _ = this.update(cx, |this, cx| {
                 for k in this.queue.iter_mut().chain(this.shown.iter_mut()) {

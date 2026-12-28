@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-gpui::actions!(terminal, [Copy, Paste, SelectAll, Find, FindNext, FindPrevious, ClearBuffer, ScrollToTop, ScrollToBottom, ScrollPageUp, ScrollPageDown]);
+// The text fields' own: the Edit menu's items work on whichever has the keyboard.
+pub use gpui_base::input::{Copy, Paste, SelectAll};
+gpui::actions!(terminal, [Find, FindNext, FindPrevious, ClearBuffer, ScrollToTop, ScrollToBottom, ScrollPageUp, ScrollPageDown, ScrollLineUp, ScrollLineDown, FindSelection]);
 
 const OUTPUT_TIME_PER_TURN: Duration = Duration::from_millis(6);
 
@@ -791,6 +793,19 @@ impl TerminalView {
         }
         drop(g);
         cx.notify();
+    }
+
+    /// Finds what is selected: the first line of it, in the find bar.
+    fn search_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(line) = self.selected_text().and_then(|t| t.lines().next().map(|l| l.trim().to_owned())).filter(|l| !l.is_empty()) else { return };
+        self.open_search(window, cx);
+        if let Some(input) = self.search_input.clone() {
+            input.update(cx, |i, cx| i.set_value(line.clone(), window, cx));
+            self.search_query = line;
+            self.grid.borrow_mut().vt.set_search_needle(&self.search_query);
+            self.ensure_search_task(cx);
+            cx.notify();
+        }
     }
 
     pub fn scroll_history(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
@@ -2614,6 +2629,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(|this, _: &ScrollToTop, _, cx| this.scroll_history(ScrollTarget::Top, cx)))
             .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| this.scroll_history(ScrollTarget::Bottom, cx)))
             .on_action(cx.listener(|this, _: &ScrollPageUp, _, cx| this.scroll_history(ScrollTarget::Pages(-1.0), cx)))
+            .on_action(cx.listener(|this, _: &ScrollLineUp, _, cx| this.scroll_history(ScrollTarget::Lines(-1), cx)))
+            .on_action(cx.listener(|this, _: &ScrollLineDown, _, cx| this.scroll_history(ScrollTarget::Lines(1), cx)))
+            .on_action(cx.listener(|this, _: &FindSelection, window, cx| this.search_selection(window, cx)))
             .on_action(cx.listener(|this, _: &ScrollPageDown, _, cx| this.scroll_history(ScrollTarget::Pages(1.0), cx)))
             .on_action(cx.listener(|this, _: &ClearBuffer, _, cx| this.clear_buffer(cx)))
             .on_key_down(cx.listener(Self::key_down))

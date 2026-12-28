@@ -11,7 +11,7 @@ use gpui::*;
 use orbiterm_base::{i18n, t, tp};
 use orbiterm_cloud::orbs::{self, Wrapped};
 use orbiterm_ui::controls::{self, Look};
-use orbiterm_ui::{self as ui, c, ca, em, layer, online, pictures};
+use orbiterm_ui::{self as ui, ca, em, layer, online, pictures};
 use serde_json::Value;
 
 /// The card colours of the story (wrapped.js `C`).

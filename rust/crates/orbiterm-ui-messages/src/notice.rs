@@ -17,11 +17,27 @@ use std::time::Duration;
 pub enum NoticeEvent {
     /// Show the chat with this friend.
     Open(String),
+    /// A click on a chat that waits for you: show that chat (its session id).
+    Chat(String),
     /// Nothing is showing any more: the window can go.
     Empty,
     /// A notice came: the window can show.
     Showing,
+    /// The notice showing now is this tall, in em (one em is the app's text size); sent with every change.
+    Resize(f32),
 }
+
+/// A chat that waits for the user (an approval, a question), as the app's wait notifier finds it.
+#[derive(Clone, Debug)]
+pub struct Wait {
+    pub sid: String,
+    pub title: String,
+    pub folder: String,
+    pub what: String,
+}
+
+/// How wide the notice is, in em.
+pub const WIDTH_EM: f32 = 30.0;
 
 impl EventEmitter<NoticeEvent> for NoticeStack {}
 
@@ -29,6 +45,10 @@ pub struct NoticeStack {
     store: Entity<Messages>,
     queue: VecDeque<Notice>,
     now: Option<Notice>,
+    /// Chats that wait for you, the newest last; they stay until the chat moves on, and go over the other notices.
+    waits: Vec<Wait>,
+    wait_on: bool,
+    height: f32,
     reply: Entity<InputState>,
     hovered: bool,
     timer: Option<Task<()>>,
@@ -55,7 +75,7 @@ impl NoticeStack {
                 _ => {}
             }),
         ];
-        NoticeStack { store, queue: VecDeque::new(), now: None, reply, hovered: false, timer: None, _subs: subs }
+        NoticeStack { store, queue: VecDeque::new(), now: None, waits: Vec::new(), wait_on: false, height: 0.0, reply, hovered: false, timer: None, _subs: subs }
     }
 
     fn viewing(&self, n: &Notice, cx: &App) -> bool {
@@ -71,6 +91,11 @@ impl NoticeStack {
         }
         // A second message from the same friend takes the place of the first.
         if let NoticeKind::Message { friend, .. } = &n.kind {
+            if self.wait_on {
+                self.queue.retain(|q| !matches!(&q.kind, NoticeKind::Message { friend: f, .. } if f == friend));
+                self.queue.push_back(n);
+                return;
+            }
             if let Some(cur) = self.now.as_mut().filter(|c| matches!(&c.kind, NoticeKind::Message { friend: f, .. } if f == friend)) {
                 *cur = n;
                 self.arm(cx);
@@ -80,23 +105,89 @@ impl NoticeStack {
             self.queue.retain(|q| !matches!(&q.kind, NoticeKind::Message { friend: f, .. } if f == friend));
         }
         self.queue.push_back(n);
-        if self.now.is_none() {
+        if self.now.is_none() && !self.wait_on {
             self.next(window, cx);
         }
     }
 
     fn next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.timer = None;
-        self.now = self.queue.pop_front();
         self.reply.update(cx, |i, cx| i.set_value("", window, cx));
-        match &self.now {
-            Some(_) => {
+        // A chat that needs you comes before anything that waits.
+        self.wait_on = !self.waits.is_empty();
+        self.now = if self.wait_on { None } else { self.queue.pop_front() };
+        if self.wait_on || self.now.is_some() {
+            if self.now.is_some() {
                 self.arm(cx);
-                cx.emit(NoticeEvent::Showing);
             }
-            None => cx.emit(NoticeEvent::Empty),
+            cx.emit(NoticeEvent::Showing);
+        } else {
+            cx.emit(NoticeEvent::Empty);
         }
+        self.resized(cx);
         cx.notify();
+    }
+
+    /// The height of what shows now, in em: the header, the padding and the lines of text.
+    pub fn height_em(&self) -> f32 {
+        let lines = |chars: usize| (chars as f32 / 34.0).ceil().clamp(1.0, 3.0);
+        let head = 2.5;
+        if self.wait_on {
+            return head + 0.7 + lines(self.waits.last().map_or(0, |w| w.what.chars().count())) * 1.5 + 1.0;
+        }
+        match self.now.as_ref().map(|n| &n.kind) {
+            None => 0.0,
+            Some(NoticeKind::Online { .. }) => head + 0.5 + 1.6 + 0.8,
+            Some(NoticeKind::Message { body, .. }) => head + 0.7 + lines(body.chars().count()) * 1.5 + 0.6 + 2.6 + 0.8,
+            Some(NoticeKind::Request { .. } | NoticeKind::Friend { .. }) => head + 0.7 + 1.6 + 0.6 + 2.3 + 0.8,
+            Some(NoticeKind::Nudge { .. }) => head + 0.7 + 3.4 + 0.6 + 2.6 + 0.8,
+        }
+    }
+
+    fn resized(&mut self, cx: &mut Context<Self>) {
+        let h = self.height_em();
+        if (h - self.height).abs() > 0.01 {
+            self.height = h;
+            cx.emit(NoticeEvent::Resize(h));
+        }
+    }
+
+    /// A chat needs you: it goes over whatever shows (that comes back after it), a second one for the same chat takes the
+    /// first's place, and it stays until the chat moves on or it is put away.
+    pub fn wait(&mut self, w: Wait, window: &mut Window, cx: &mut Context<Self>) {
+        if w.sid.is_empty() {
+            return;
+        }
+        self.waits.retain(|x| x.sid != w.sid);
+        self.waits.push(w);
+        // A reply being written stays; this comes right after it.
+        if self.now.is_some() && !self.reply.read(cx).value().is_empty() {
+            return;
+        }
+        if let Some(n) = self.now.take() {
+            self.queue.push_front(n);
+        }
+        self.timer = None;
+        self.wait_on = true;
+        cx.emit(NoticeEvent::Showing);
+        self.resized(cx);
+        cx.notify();
+        let _ = window;
+    }
+
+    /// The chat moved on: it goes from the list, and the next one shows, or what was held back.
+    pub fn wait_over(&mut self, sid: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.waits.len();
+        self.waits.retain(|w| w.sid != sid);
+        if self.waits.len() == before {
+            return;
+        }
+        if self.wait_on {
+            if self.waits.is_empty() { self.next(window, cx) } else {
+                self.resized(cx);
+                cx.notify();
+            }
+        }
     }
 
     /// How long it stays: the clock runs only while a notice is showing, and not while the pointer is on it.
@@ -163,9 +254,66 @@ impl NoticeStack {
     }
 }
 
+impl NoticeStack {
+    /// A chat that needs you: which one, where, what it asks for, how many more wait. A click opens it.
+    fn wait_card(&mut self, w: Wait, cx: &mut Context<Self>) -> Stateful<Div> {
+        let more = self.waits.len() - 1;
+        let sid = w.sid.clone();
+        let sub = if more > 0 { format!("{} · {}", w.folder, tp("messages.wait.more", &[("count", &more.to_string())])) } else { w.folder.clone() };
+        div()
+            .id("notice-wait")
+            .flex()
+            .flex_col()
+            .w(em(WIDTH_EM))
+            .rounded(em(0.5))
+            .border_1()
+            .border_color(c("warn"))
+            .bg(c("panel"))
+            .shadow_lg()
+            .overflow_hidden()
+            .cursor_pointer()
+            .hover(|s| s.bg(ca("warn", 0.08)))
+            .aria_label(t("messages.openChat"))
+            .tooltip(ui::tip(t("messages.openChat")))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(em(0.6))
+                    .h(em(2.4))
+                    .pr(em(0.5))
+                    .border_b_1()
+                    .border_color(ui::hair())
+                    .bg(ca("warn", 0.1))
+                    .child(div().flex_none().px(em(0.6)).h(em(1.5)).flex().items_center().bg(c("warn")).text_color(c("ink")).text_size(em(0.74)).font_weight(FontWeight::BOLD).child(t("messages.wait.tag")))
+                    .child(
+                        div().flex().items_baseline().gap(em(0.5)).flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(w.title.clone())).child(div().text_size(em(0.88)).text_color(c("dim")).child(sub)),
+                    )
+                    .child(ui::icon_button("wait-close", icons::CLOSE, t("messages.close")).size(em(1.7)).on_click(cx.listener(|this, _, window, cx| {
+                        // Put away: the chats waiting now don't pop up again.
+                        this.waits.clear();
+                        this.next(window, cx);
+                        cx.stop_propagation();
+                    }))),
+            )
+            .child(div().px(em(0.9)).pt(em(0.7)).pb(em(1.0)).text_color(c("hi")).line_clamp(3).child(w.what))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.waits.retain(|x| x.sid != sid);
+                cx.emit(NoticeEvent::Chat(sid.clone()));
+                this.next(window, cx);
+            }))
+    }
+}
+
 impl Render for NoticeStack {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.wait_on
+            && let Some(w) = self.waits.last().cloned()
+        {
+            return self.wait_card(w, cx).into_any_element();
+        }
         let Some(n) = self.now.clone() else { return div().into_any_element() };
+        self.resized(cx);
         let friend = self.friend_of(&n, cx);
         let (name, presence, level, avatar) = match (&friend, &n.kind) {
             (Some(f), _) => (f.short(), f.presence.clone(), f.level, f.avatar.clone()),
@@ -281,6 +429,7 @@ impl Render for NoticeStack {
         let this = cx.entity();
         div()
             .id("notice")
+            .font_family(crate::sans())
             .on_hover(move |hovered, window, cx| {
                 this.update(cx, |p, cx| {
                     p.hovered = *hovered;

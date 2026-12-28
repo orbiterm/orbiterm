@@ -56,6 +56,7 @@ fn badges_data(mode: &str) -> Value {
     json!({ "signedIn": mode != "guest", "featured": "founder", "badges": list, "prestige": { "can": mode == "medal" } })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn comment(id: i64, name: &str, body: &str, mine: bool, can_delete: bool, can_report: bool, pending: bool, admin: bool, at: &str) -> Value {
     json!({ "id": id, "body": body, "at": at, "by": { "id": format!("u{id}"), "name": name, "tag": 400 + id, "admin": admin }, "mine": mine, "canDelete": can_delete, "canReport": can_report, "pending": pending })
 }
@@ -65,7 +66,7 @@ fn page(mode: &str) -> Page {
     let ago = |m: i64| (now - Duration::minutes(m)).to_rfc3339();
     let long = (0..6).map(|i| comment(20 + i, "Mira", &format!("older {i}"), false, false, true, false, false, &ago(60 * 24 * (3 + i)))).collect::<Vec<_>>();
     let mut comments = vec![
-        comment(1, "Kerem", "[b]Great[/b] profile! See [url=https://orbiterm.dev]the site[/url] or https://example.com/a.", false, mode == "theirs" || true, true, false, true, &ago(3)),
+        comment(1, "Kerem", "[b]Great[/b] profile! See [url=https://orbiterm.dev]the site[/url] or https://example.com/a.", false, true, true, false, true, &ago(3)),
         comment(2, "Emir", "[h2]Heading[/h2]\nSecret: [spoiler]the answer is 42[/spoiler] and [i]italic[/i], [u]underlined[/u], [strike]struck[/strike] 🔥", false, false, true, false, false, &ago(95)),
         comment(3, "Ayşe", "Waiting for review…", true, true, false, true, false, &ago(5)),
         comment(4, "Faruk Çelik", "[hr]\nLine one\nLine two with a very long unbroken text aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false, false, true, false, false, "2025-06-02T00:21:00Z"),

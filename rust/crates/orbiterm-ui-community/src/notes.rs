@@ -37,7 +37,8 @@ fn groups(line: &str) -> Vec<(std::ops::Range<usize>, &'static str)> {
     out
 }
 
-/// One note's lines as shown: the other platform's gone ("Windows: …", "(Windows only)"), a mark for this one dropped.
+/// A release's lines as shown. On the Mac: the other platform's gone ("Windows: …", "(Windows only)"), a mark for this one
+/// dropped; the Windows app shows them all.
 pub fn lines(notes: &str) -> Vec<String> {
     notes
         .split('\n')
@@ -63,11 +64,6 @@ pub fn lines(notes: &str) -> Vec<String> {
             s.trim().to_owned()
         })
         .collect()
-}
-
-/// Plain lines, for the Windows app's update window.
-pub fn plain(notes: &str) -> Vec<String> {
-    notes.split('\n').map(|l| l.trim_start().trim_start_matches(['-', '•', '*']).trim().to_owned()).filter(|l| !l.is_empty()).collect()
 }
 
 /// One short line for the corner: no credits, up to the first full stop or semicolon.
@@ -104,14 +100,15 @@ fn words(s: &str) -> Vec<String> {
     s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3).map(|w| w.strip_suffix('s').unwrap_or(w).to_owned()).collect()
 }
 
-/// "Codex" of "Codex: faster".
-fn topic(line: &str) -> &str {
-    match line.find(':') {
-        Some(i) if (1..=40).contains(&line[..i].chars().count()) && line[i + 1..].starts_with(char::is_whitespace) => &line[..i],
-        _ => "",
+/// "Codex: faster" as its topic ("Codex", empty when it has none) and the rest.
+pub fn parts(line: &str) -> (&str, &str) {
+    match line.split_once(':') {
+        Some((topic, rest)) if (1..=40).contains(&topic.chars().count()) && rest.starts_with(char::is_whitespace) => (topic, rest.trim_start()),
+        _ => ("", line),
     }
 }
 
+#[derive(Clone)]
 pub struct Line {
     pub text: String,
     pub voted: bool,
@@ -119,12 +116,12 @@ pub struct Line {
 
 /// A release as it shows: what you voted for first, each marked, on the line about it or on one of its own; then the others.
 /// Returns the highlights and the rest.
-pub fn arrange(release: &ReleaseNotes, voted: &[String], on: bool) -> (Vec<Line>, Vec<Line>) {
-    let mut rest: Vec<Line> = if on { lines(&release.notes) } else { plain(&release.notes) }.into_iter().map(|text| Line { text, voted: false }).collect();
+pub fn arrange(notes: &str, voted: &[String]) -> (Vec<Line>, Vec<Line>) {
+    let mut rest: Vec<Line> = lines(notes).into_iter().map(|text| Line { text, voted: false }).collect();
     let mut first = Vec::new();
     for title in voted {
         let w = words(title);
-        let at = rest.iter().position(|l| words(topic(&l.text)).iter().any(|x| w.contains(x)));
+        let at = rest.iter().position(|l| words(parts(&l.text).0).iter().any(|x| w.contains(x)));
         match at {
             Some(i) => {
                 let mut l = rest.remove(i);
@@ -142,9 +139,9 @@ pub fn arrange(release: &ReleaseNotes, voted: &[String], on: bool) -> (Vec<Line>
 }
 
 /// A version's release among the ones fetched: by build, else by number, else (a staging build) the newest one before it.
-pub fn find<'a>(rs: &'a [ReleaseNotes], version: &str, build: i64) -> Option<&'a ReleaseNotes> {
+pub fn find(rs: &[ReleaseNotes], version: &str, build: i64) -> Option<usize> {
     let v = norm(version);
-    rs.iter().find(|r| build != 0 && r.build == build).or_else(|| rs.iter().find(|r| norm(&r.version) == v)).or_else(|| if build != 0 { rs.iter().find(|r| r.build < build) } else { None })
+    rs.iter().position(|r| build != 0 && r.build == build).or_else(|| rs.iter().position(|r| norm(&r.version) == v)).or_else(|| if build != 0 { rs.iter().position(|r| r.build < build) } else { None })
 }
 
 /// A tip: the feature it is about, the control it sits beside on the dashboard (None: only in the list), the shortcut it names.

@@ -132,10 +132,7 @@ impl Render for LevelChip {
             .items_center()
             .justify_center()
             .child(div().text_color(c("hi")).text_size(em(0.94)).font_weight(FontWeight::BOLD).child(letter));
-        let pic = match me.avatar.as_deref().filter(|_| true) {
-            Some(url) => Some(avatar(Some(url), &me.name, 2.0, cx)),
-            None => None,
-        };
+        let pic = me.avatar.as_deref().map(|url| avatar(Some(url), &me.name, 2.0, cx));
         div()
             .id("level-chip")
             .flex()

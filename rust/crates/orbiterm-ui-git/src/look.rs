@@ -1,6 +1,5 @@
 //! The page's sizes and colours: its CSS in the theme's tokens (git.css `#git`).
 
-use gpui::prelude::*;
 use gpui::*;
 use orbiterm_git::history::LaneColor;
 use orbiterm_ui::{c, ca};

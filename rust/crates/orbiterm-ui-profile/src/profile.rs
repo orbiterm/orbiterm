@@ -1,7 +1,7 @@
 //! The profile page: yours and anybody's (profile.js, profile.css, web-privacy.js). The identity card on the left, the hours,
 //! the GitHub calendar, the badges, the tokens and the signatures on the right; "Edit profile" opens a panel beside it.
 
-use crate::common::{self, b, int, list, n, opt, s, sans, u};
+use crate::common::{self, b, int, opt, s, sans, u};
 use crate::edit::{self, Edit, EditEvent, Who};
 use crate::stats;
 use gpui::prelude::*;
@@ -13,6 +13,7 @@ use orbiterm_ui::controls::{Look, button, off};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use orbiterm_ui::pages::{self, Page};
 use orbiterm_ui::{c, ca, fmt, hair, icon, icons, layer, line, menu, mono};
+use orbiterm_ui_community::moderation::{Console, Mode, is_admin, mode_switch};
 use serde_json::Value;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -61,7 +62,26 @@ pub fn on_message(handler: impl Fn(&str, &mut Window, &mut App) + 'static, cx: &
     cx.set_global(MessageHandler(Rc::new(handler)));
 }
 
+struct OwnMascot(Option<i64>);
+impl Global for OwnMascot {}
+
+/// Viktoria on this computer: `Some(-1)` off, `Some(0..=3)` her mischief level, `None` not known (the server's copy shows).
+pub fn set_own_mascot(level: Option<i64>, cx: &mut App) {
+    cx.set_global(OwnMascot(level));
+}
+
+type CallFn = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+struct AttackHandler(CallFn);
+impl Global for AttackHandler {}
+
+/// What "Attack" does on a friend's page: the app starts the attack (the button is hidden while none is registered).
+pub fn on_attack(handler: impl Fn(&str, &mut Window, &mut App) + 'static, cx: &mut App) {
+    cx.set_global(AttackHandler(Rc::new(handler)));
+}
+
 struct Loaded {
+    /// The social answer for an admin looking at somebody (holds `adminView`).
+    admin: Option<Value>,
     profile: Result<Value, String>,
     account: Option<AccountInfo>,
     web: Option<Value>,
@@ -90,6 +110,12 @@ pub struct ProfilePage {
     scroll: ScrollHandle,
     focus: FocusHandle,
     children: Children,
+    /// An admin's view of somebody: the answer waits here until `render` has a window to make the console with.
+    admin_prof: Option<Value>,
+    /// Your own signatures box already asks with your real id (the page opens as "me").
+    own_comments_id: bool,
+    admin_mode: Option<Entity<Mode>>,
+    console: Option<Entity<Console>>,
     _subs: Vec<Subscription>,
 }
 
@@ -124,6 +150,10 @@ impl ProfilePage {
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             children,
+            admin_prof: None,
+            own_comments_id: false,
+            admin_mode: None,
+            console: None,
             _subs: subs,
         };
         this.load(cx);
@@ -156,10 +186,41 @@ impl ProfilePage {
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             children,
+            admin_prof: None,
+            own_comments_id: false,
+            admin_mode: None,
+            console: None,
             _subs: Vec::new(),
         };
         this.set_data(data, cx);
         this
+    }
+
+    /// What a picture of the page does: opens one of its states. `what`: edit, crop, discard, how, zoom, menu, nick.
+    pub fn demo(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match what {
+            "edit" => self.start_edit(window, cx),
+            "crop" | "discard" | "small" => {
+                self.start_edit(window, cx);
+                if let Some((e, _)) = &self.edit {
+                    e.update(cx, |e, cx| e.demo(what, window, cx));
+                }
+            }
+            "how" => self.how_open = true,
+            "loading" => {
+                self.data = None;
+                self.failed = false;
+            }
+            "failed" => {
+                self.data = None;
+                self.failed = true;
+            }
+            "zoom" => self.zoom = true,
+            "menu" => self.more_menu(point(px(900.0), px(120.0)), window, cx),
+            "nick" => self.ask_nick(self.id.clone(), None, window, cx),
+            _ => {}
+        }
+        cx.notify();
     }
 
     fn is_self(&self) -> bool {
@@ -187,7 +248,12 @@ impl ProfilePage {
                 (None, None)
             };
             let tools = web.as_ref().and_then(|w| w.get("settings")).and_then(|s| s.get("social.tokensDetail")).and_then(Value::as_bool);
-            Ok(Loaded { profile, account, web: web.and_then(|w| w.get("web").cloned()), tools })
+            let admin = if is_self {
+                None
+            } else {
+                orbiterm_cloud::social::snapshot(client).ok().filter(is_admin).and_then(|_| api::of(client, &id).ok())
+            };
+            Ok(Loaded { admin, profile, account, web: web.and_then(|w| w.get("web").cloned()), tools })
         });
         cx.spawn(async move |this, cx| {
             let loaded = ask.await;
@@ -206,6 +272,9 @@ impl ProfilePage {
                             this.web = l.web;
                         }
                         this.tools_on = l.tools.unwrap_or(this.tools_on);
+                        if l.admin.is_some() {
+                            this.admin_prof = l.admin;
+                        }
                         match l.profile {
                             Ok(v) => {
                                 this.failed = false;
@@ -423,7 +492,7 @@ impl ProfilePage {
         let name = self.name(cx);
         let field = cx.new(|cx| gpui_base::input::InputState::new(window, cx).default_value(current.unwrap_or_default()).placeholder(tp("profile.nick.placeholder", &[("name", &name)])));
         let sheet = cx.new(|cx| NickSheet { field, id, name, focus: cx.focus_handle() });
-        let sub = cx.subscribe_in(&sheet, window, |this, _, ev: &NickDone, window, cx| {
+        cx.subscribe_in(&sheet, window, |_, _, ev: &NickDone, window, cx| {
             layer::close_sheet(window, cx);
             if let NickDone::Set(id, nick) = ev {
                 let (id, nick) = (id.clone(), nick.clone());
@@ -434,11 +503,10 @@ impl ProfilePage {
                 })
                 .detach();
             }
-        });
+        })
+        .detach();
         self.menu = None;
-        layer::sheet(sheet.clone(), window, cx);
-        // The subscription lives as long as the sheet entity does.
-        cx.observe_release(&sheet, move |_, _, _| drop(&sub)).detach();
+        layer::sheet(sheet, window, cx);
     }
 
     fn message(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -872,6 +940,14 @@ impl ProfilePage {
             let mut col = div().flex().flex_col().items_stretch().gap(u(8.0)).min_w(u(120.0));
             if friend {
                 col = col.child(button("pv-msg", t("profile.message"), Look::Main).on_click(cx.listener(|this, _, window, cx| this.message(window, cx))));
+                if cx.has_global::<AttackHandler>() {
+                    col = col.child(button("pv-attack", format!("🚀 {}", t("attack.fire")), Look::Plain).aria_label(tp("attack.fire.aria", &[("name", &name)])).on_click(cx.listener(|this, _, window, cx| {
+                        let id = this.id.clone();
+                        if let Some(h) = cx.try_global::<AttackHandler>().map(|h| h.0.clone()) {
+                            h(&id, window, cx);
+                        }
+                    })));
+                }
             } else {
                 col = col.child(match relation.as_str() {
                     "requested" => div().flex().items_center().justify_center().h(u(36.0)).px(u(14.0)).rounded_full().border_1().border_color(ca("accent", 0.22)).text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD).text_size(u(13.0)).child(t("profile.requestSent")).into_any_element(),
@@ -953,7 +1029,11 @@ impl ProfilePage {
             let same = (!is_self && th.spec.id == orbiterm_base::themes::chosen().spec.id).then(|| t("profile.theme.same"));
             pv_cell(t("profile.theme"), div().text_color(c("hi")).font_family(sans()).font_weight(FontWeight::SEMIBOLD).text_size(u(15.0)).child(th.spec.name.clone()), same)
         });
-        let mascot = self.prof().and_then(|p| p.get("mascot")).and_then(Value::as_i64).filter(|l| (-1..=3).contains(l));
+        // Yours is what the app says (Viktoria off or her level), else the server's copy; theirs is the server's.
+        let own_level = cx.try_global::<OwnMascot>().map(|m| m.0);
+        let from_server = self.prof().and_then(|p| p.get("mascot")).and_then(Value::as_i64);
+        let mascot = if is_self { own_level.flatten().or(from_server) } else { from_server }.filter(|l| (-1..=3).contains(l));
+        let same_mascot = !is_self && mascot.is_some() && mascot == own_level.flatten();
         let mascot_cell = mascot.map(|lv| {
             let value = if lv < 0 {
                 div().text_color(c("txt2")).font_family(sans()).text_size(u(15.0)).child(t("common.off"))
@@ -961,7 +1041,8 @@ impl ProfilePage {
                 let name = t(&format!("profile.mischief.{lv}"));
                 div().flex().items_center().gap(u(8.0)).child(div().text_color(c("hi")).font_family(sans()).font_weight(FontWeight::SEMIBOLD).text_size(u(15.0)).child(name)).child(div().flex().gap(u(4.0)).children((0..4).map(|i| div().size(u(8.0)).rounded_full().border_1().border_color(ca("accent", 0.42)).bg(if i <= lv { c("accent-soft") } else { ca("accent", 0.14) }))))
             };
-            pv_cell("VIKTORIA".into(), value, None)
+            let tip = if lv < 0 { t("profile.viktoria.off") } else { tp("profile.viktoria.mischief", &[("name", &t(&format!("profile.mischief.{lv}"))), ("n", &(lv + 1).to_string())]) };
+            pv_cell("VIKTORIA".into(), div().child(div().id("pv-viktoria").tooltip(orbiterm_ui::tip(tip.clone())).aria_label(tip).child(value)), same_mascot.then(|| t("profile.sameAsYou")))
         });
         let theme_row = (theme_cell.is_some() || mascot_cell.is_some()).then(|| div().flex().gap(u(20.0)).mt(u(20.0)).pt(u(20.0)).border_t_1().border_color(hair()).children(theme_cell).children(mascot_cell));
 
@@ -1051,24 +1132,11 @@ impl ProfilePage {
 
     fn top_bar(&mut self, cx: &mut Context<Self>) -> Div {
         let from = self.opts.from.clone().unwrap_or_else(|| "board".into());
-        let back_label = {
-            let key = format!("profile.back.{from}");
-            let found = t(&key);
-            if found == key { t("profile.back.board") } else { found }
-        };
-        let key = self.key();
-        let back = glassbtn("pv-back", back_label).tooltip(orbiterm_ui::tip(t("profile.backEsc"))).on_click(move |_, window, cx| pages::close(&key, window, cx)).child(div());
-        let back = glassbtn("pv-back", t(&format!("profile.back.{from}")).replace(&format!("profile.back.{from}"), &t("profile.back.board"))).on_click({
-            let key = self.key();
-            move |_, window, cx| pages::close(&key, window, cx)
-        });
-        let _ = back;
         let back = {
             let key = self.key();
             let label = if t(&format!("profile.back.{from}")) == format!("profile.back.{from}") { t("profile.back.board") } else { t(&format!("profile.back.{from}")) };
             glassbtn("pv-back", format!("‹ {label}")).tooltip(orbiterm_ui::tip(t("profile.backEsc"))).on_click(move |_, window, cx| pages::close(&key, window, cx))
         };
-        let _ = &back_label_placeholder();
         // The stepper through the list it came from.
         let stepper = (!self.opts.list.is_empty()).then(|| {
             let list = &self.opts.list;
@@ -1102,7 +1170,7 @@ impl ProfilePage {
                 .child(arrow("pv-prev", "▲", prev, t("profile.step.prev"), cx))
                 .child(arrow("pv-next", "▼", next, t("profile.step.next"), cx))
         });
-        div().flex().flex_none().items_center().justify_between().gap(u(12.0)).px(u(32.0)).pt(u(16.0)).pb(u(8.0)).font_family(sans()).child(back).child(div().flex().items_center().gap(u(8.0)).children(stepper).children(if self.is_self() { self.visibility_bar(cx) } else { None }))
+        div().flex().flex_wrap().flex_none().items_center().justify_between().gap(u(12.0)).px(u(32.0)).pt(u(16.0)).pb(u(8.0)).font_family(sans()).child(back).child(div().flex().items_center().gap(u(8.0)).children(stepper).children(self.admin_mode.as_ref().filter(|_| self.console.is_some()).map(|m| mode_switch(m, cx))).children(if self.is_self() { self.visibility_bar(cx) } else { None }))
     }
 
     /// Yours: whether the page is on the web, its address, copy, hide.
@@ -1127,7 +1195,7 @@ impl ProfilePage {
             .text_size(u(13.0))
             .whitespace_nowrap()
             .child(div().text_color(if public { c("accent-soft") } else { c("amber") }).child(if public { "◍" } else { "🔒" }))
-            .child(stats::rich(&t(if public { "settings.wp.bar.public" } else { "settings.wp.bar.hidden" }), 13.0))
+            .child(stats::rich(&t(if public { "settings.wp.bar.public" } else { "settings.wp.bar.hidden" }), 13.0).flex_nowrap().whitespace_nowrap())
             .when(public && url.is_some(), |d| {
                 let open = url.clone().unwrap_or_default();
                 let copy = url.clone().unwrap_or_default();
@@ -1190,8 +1258,6 @@ fn icon_chip(id: &'static str, label: String) -> Stateful<Div> {
 const PEN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.9 2.6a1.6 1.6 0 0 1 2.3 0l.2.2a1.6 1.6 0 0 1 0 2.3L6 12.5l-3.2.7.7-3.2z"/><path d="M9.6 3.9l2.5 2.5"/></svg>"##;
 const MORE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.2" fill="#000"/><circle cx="8" cy="8" r="1.2" fill="#000"/><circle cx="12.5" cy="8" r="1.2" fill="#000"/></svg>"##;
 
-fn back_label_placeholder() {}
-
 trait HslaOpacity {
     fn into_hsla_opacity(self, a: f32) -> Hsla;
 }
@@ -1249,7 +1315,32 @@ impl Render for ProfilePage {
         .absolute()
         .size_full();
 
+        if is_self && !self.own_comments_id {
+            let own = self.prof().map(|p| s(p, "id")).filter(|i| !i.is_empty());
+            if let Some(real) = own {
+                self.own_comments_id = true;
+                self.children.comments = cx.new(|cx| crate::comments::Comments::new(&real, true, false, "", window, cx));
+            }
+        }
+        if let Some(prof) = self.admin_prof.take() {
+            match &self.console {
+                Some(con) => con.update(cx, |c, cx| c.set_profile(Some(prof), cx)),
+                None => {
+                    let (id, name, tag) = (self.id.clone(), s(&prof, "name"), int(&prof, "tag"));
+                    let con = cx.new(|cx| Console::new(&id, &name, tag, Some(prof), window, cx));
+                    self.admin_mode = Some(Mode::global(cx));
+                    self.console = Some(con);
+                }
+            }
+        }
+        // Somebody else's theme paints their card: the theme is swapped while the card is built.
+        let theirs = (!is_self).then(|| self.prof().and_then(|p| opt(p, "theme")).or_else(|| self.seed().and_then(|s| opt(s, "theme")))).flatten();
+        let kept = orbiterm_base::themes::current();
+        let swapped = theirs.as_ref().is_some_and(|id| *id != kept.spec.id && orbiterm_base::themes::preview(id));
         let hero = self.hero(rc, window, cx);
+        if swapped {
+            orbiterm_base::themes::preview(&kept.spec.id);
+        }
         let loading_main = self.prof().is_none() && !self.failed;
 
         // The right side.
@@ -1258,6 +1349,11 @@ impl Render for ProfilePage {
         if seed_missing {
             main = main.child(div().flex().items_center().justify_center().min_h(u(256.0)).p(u(32.0)).text_color(c("txt2")).font_family(sans()).text_size(u(15.0)).child(t("profile.unavailable")));
         } else {
+            if let (Some(con), Some(mode)) = (&self.console, &self.admin_mode)
+                && mode.read(cx).on
+            {
+                main = main.child(con.clone());
+            }
             if self.visible_hours() {
                 let strip: Option<Value> = if is_self { self.own_xp(cx).and_then(|x| serde_json::to_value(x).ok()) } else { self.prof().and_then(|p| p.get("strip").cloned()) };
                 let strip = strip.or_else(|| self.prof().and_then(|p| p.get("strip").cloned()));
@@ -1270,7 +1366,9 @@ impl Render for ProfilePage {
                 main = main.child(g.clone());
             }
             if !hidden {
-                let inv = div().child(self.children.inventory.clone());
+                let mine = if is_self { self.prof().and_then(|p| p.get("badges")).cloned() } else { None };
+                let up = if is_self { stats::up_next(mine.as_ref(), rc, self.narrow, cx) } else { None };
+                let inv = div().children(up).child(self.children.inventory.clone());
                 main = main.child(self.part_head("badges", inv, cx));
                 let tok = self.prof().and_then(|p| p.get("tokens"));
                 if let Some(t) = stats::tokens_box(tok, loading_main, rc) {

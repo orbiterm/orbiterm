@@ -2,6 +2,7 @@
 
 use crate::activity::Activity;
 use crate::chats::{ChatsEvent, ChatsView};
+use crate::desk::{self, Desk, DeskEvent};
 use crate::home::Home;
 use crate::home::layout::Layout;
 use crate::hub::{Hub, HubEvent, Shell};
@@ -10,7 +11,7 @@ use crate::pages::{Frame, Handle};
 use crate::restore::{self, Keeper};
 use crate::top::{self, TopBar};
 use crate::ui::{self, ask, ask::Kind, c, ca, em, fmt, mono};
-use crate::workspace::{Workspace, WorkspaceEvent};
+use crate::workspace::{Workspace, shell_in};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{paths, proc, t, tp};
@@ -18,6 +19,7 @@ use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::launch::{self, AccountPick, Hosting, OpenFacts, OpenPlan};
 use orbiterm_model::trash::Roots;
 use orbiterm_term::session::{self, Launch};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -27,11 +29,104 @@ actions!(app, [ToggleChats, BiggerText, SmallerText, DefaultText]);
 struct Main(WeakEntity<MainWindow>);
 impl Global for Main {}
 
-/// Something for the main window to do.
-pub fn with_main(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>)) {
-    if let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) {
-        main.update(cx, |w, cx| f(w, window, cx));
+/// Something for the main window to do, whichever window asks. From another one it comes to the front for it.
+pub fn with_main(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) + 'static) {
+    let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) else { return };
+    let handle = main.read(cx).handle;
+    if handle == window.window_handle() {
+        return main.update(cx, |w, cx| f(w, window, cx));
     }
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            window.activate_window();
+            main.update(cx, |w, cx| f(w, window, cx));
+        });
+    });
+}
+
+fn place_file() -> PathBuf {
+    paths::data().join("window.json")
+}
+
+/// Where the main window was when the app was last used.
+pub fn last_place(cx: &App) -> WindowBounds {
+    let saved: Value = std::fs::read(place_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let bounds = desk::placed(&saved["bounds"], cx).unwrap_or_else(|| Bounds::centered(None, size(px(1240.0), px(780.0)), cx));
+    match saved["state"].as_str() {
+        Some("full") => WindowBounds::Fullscreen(bounds),
+        Some("max") => WindowBounds::Maximized(bounds),
+        _ => WindowBounds::Windowed(bounds),
+    }
+}
+
+fn write_place(place: WindowBounds) {
+    let state = match place {
+        WindowBounds::Fullscreen(_) => "full",
+        WindowBounds::Maximized(_) => "max",
+        WindowBounds::Windowed(_) => "",
+    };
+    let text = json!({ "bounds": desk::numbers(place.get_bounds()), "state": state }).to_string();
+    if let Err(e) = paths::write_private(&place_file(), text.as_bytes()) {
+        tracing::warn!("cannot keep the window's place: {e}");
+    }
+}
+
+/// The main window in front, for the Dock's icon and the menus.
+pub fn show_main(cx: &mut App) {
+    if let Some(handle) = main_window(cx) {
+        cx.activate(true);
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
+/// Closing the main window. On the Mac it only goes from the screen: everything in it goes on, and the Dock's icon brings it
+/// back. On Windows, where nothing would, it is the way to quit.
+pub fn close_main(window: &mut Window, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        order_out(window);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        cx.defer(|cx| crate::quit::quit(false, cx));
+    }
+}
+
+/// Takes a window off the screen without closing it: GPUI can only hide the whole app.
+#[cfg(target_os = "macos")]
+fn order_out(window: &Window) {
+    use objc2::{msg_send, runtime::AnyObject};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+    if let RawWindowHandle::AppKit(h) = handle.as_raw() {
+        unsafe {
+            let view = h.ns_view.as_ptr().cast::<AnyObject>();
+            let own: *mut AnyObject = msg_send![view, window];
+            let _: () = msg_send![own, orderOut: std::ptr::null::<AnyObject>()];
+        }
+    }
+}
+
+/// The bar at the top of a window that holds it: it moves the window, a double click enlarges it.
+pub fn window_title_bar(id: &'static str, window: &Window) -> Stateful<Div> {
+    let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { px(78.0) } else { px(10.0) };
+    div()
+        .id(id)
+        .w_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .pl(left)
+        .pr(px(10.0))
+        .border_b_1()
+        .border_color(ui::line())
+        .bg(c("panel"))
+        .window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, |ev, window, _| {
+            if ev.click_count == 2 { window.titlebar_double_click() } else { window.start_window_move() }
+        })
 }
 
 /// The same from where no window is at hand.
@@ -81,14 +176,14 @@ impl Frame for Tabs {
 
     fn open_chat(&self, id: &str, window: &mut Window, cx: &mut App) {
         let id = id.to_owned();
-        window.defer(cx, move |window, cx| with_main(window, cx, |w, window, cx| w.open_chat(&id, false, window, cx)));
+        window.defer(cx, move |window, cx| with_main(window, cx, move |w, window, cx| w.open_chat(&id, false, window, cx)));
     }
 
     fn open_terminal(&self, cwd: &Path, command: Option<Vec<String>>, window: &mut Window, cx: &mut App) {
         let cwd = cwd.to_path_buf();
         window.defer(cx, move |window, cx| {
-            with_main(window, cx, |w, window, cx| {
-                w.workspace.update(cx, |w, cx| w.open(Launch { cwd, command, account_dir: None }, false, window, cx));
+            with_main(window, cx, move |w, window, cx| {
+                w.workspace.update(cx, |w, cx| w.open(Launch { command, ..shell_in(cwd) }, false, window, cx));
             });
         });
     }
@@ -117,8 +212,11 @@ pub struct MainWindow {
     activity: Entity<Activity>,
     layout: Entity<Layout>,
     hub: Entity<Hub>,
+    desk: Entity<Desk>,
     handle: AnyWindowHandle,
     keeper: Keeper,
+    /// The window was moved or sized: its place is written down once it rests.
+    moved: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -131,24 +229,47 @@ impl MainWindow {
         cx.set_global(Main(cx.weak_entity()));
         let (top, activity) = (cx.new(|cx| TopBar::new(window, cx)), cx.new(|cx| Activity::new(&workspace, cx)));
         let layout = Layout::global(cx);
+        let desk = Desk::global(cx);
+        desk.update(cx, |d, cx| d.add(&workspace, window, cx));
+        window.on_window_should_close(cx, |window, cx| {
+            close_main(window, cx);
+            false
+        });
         window.focus(&workspace.focus_handle(cx), cx);
         Home::open(window, cx);
         let subs = vec![
-            cx.subscribe(&workspace, |this, _, event: &WorkspaceEvent, cx| {
-                if matches!(event, WorkspaceEvent::Changed | WorkspaceEvent::Front) {
+            cx.subscribe(&desk, |this, _, event: &DeskEvent, cx| match event {
+                DeskEvent::Changed => {
                     this.tell_shells(cx);
                     this.keep(cx);
                 }
+                DeskEvent::OpenFile(path) => cx.open_with_system(path),
             }),
-            cx.subscribe(&hub, |this, _, event: &HubEvent, cx| {
-                if matches!(event, HubEvent::State) {
+            cx.subscribe(&hub, |this, _, event: &HubEvent, cx| match event {
+                HubEvent::State => {
                     this.name_tabs(cx);
                     this.tell_shells(cx);
                     this.keep(cx);
                 }
+                HubEvent::Renamed(chat) => {
+                    for w in this.desk.read(cx).workspaces() {
+                        w.update(cx, |w, cx| w.chat_renamed(chat, cx));
+                    }
+                }
+                _ => {}
             }),
             cx.subscribe_in(&chats, window, Self::on_chats),
             cx.observe(&layout, |_, _, cx| cx.notify()),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                let place = window.window_bounds();
+                this.moved = Some(cx.background_spawn({
+                    let rest = cx.background_executor().timer(Duration::from_secs(1));
+                    async move {
+                        rest.await;
+                        write_place(place);
+                    }
+                }));
+            }),
         ];
         let this = cx.weak_entity();
         let handle = window.window_handle();
@@ -157,55 +278,65 @@ impl MainWindow {
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |this, cx| {
                         this.keeper.begin();
+                        let mut restored = restored;
+                        for layout in tabs.as_ref().and_then(|t| t["windows"].as_array()).into_iter().flatten() {
+                            let (theirs, rest) = restored.into_iter().partition(|r| restore::mentions(layout, &r.name));
+                            restored = rest;
+                            if !theirs.is_empty() {
+                                desk::reopen(theirs, layout.clone(), cx);
+                            }
+                        }
                         this.workspace.update(cx, |w, cx| w.restore(restored, tabs, window, cx));
                     });
                 });
             });
         });
-        MainWindow { workspace, chats, top, activity, layout, hub, handle, keeper: Keeper::default(), _subs: subs }
+        MainWindow { workspace, chats, top, activity, layout, hub, desk, handle, keeper: Keeper::default(), moved: None, _subs: subs }
     }
 
     fn keep(&mut self, cx: &mut Context<Self>) {
-        self.keeper.keep(&self.workspace, &self.hub, cx);
+        self.keeper.keep(&self.desk, &self.hub, cx);
     }
 
     /// The app quits: what comes back is written down, or forgotten.
     pub fn leave(&mut self, for_update: bool, cx: &mut Context<Self>) {
-        self.keeper.leave(for_update, &self.workspace, &self.hub, cx);
+        self.keeper.leave(for_update, &self.desk, &self.hub, cx);
     }
 
     /// The engine and the chats list learn which terminals the app has.
     fn tell_shells(&mut self, cx: &mut Context<Self>) {
-        let w = self.workspace.read(cx);
+        let desk = self.desk.read(cx);
+        let all = desk.workspaces();
         let shell = |p: &crate::workspace::Pane, shown: bool| {
             let s = p.view.read(cx).session();
             Shell { name: s.name(), pid: s.pid(), cwd: s.cwd().to_string_lossy().into_owned(), shown }
         };
-        let shells = w.panes.iter().map(|p| shell(p, true)).chain(w.parked.iter().map(|p| shell(p, false))).collect();
-        let front = w.front().map(|p| p.view.read(cx).session().name());
+        let shells = all.iter().map(|w| w.read(cx)).flat_map(|w| w.panes.iter().map(|p| shell(p, true)).chain(w.parked.iter().map(|p| shell(p, false)))).collect();
+        let front = desk.front(cx).and_then(|w| w.read(cx).front().map(|p| p.view.read(cx).session().name()));
         self.hub.update(cx, |hub, cx| hub.set_shells(shells, front, cx));
     }
 
     /// Each tab's name and status from the AI in it.
     fn name_tabs(&mut self, cx: &mut Context<Self>) {
-        let hub = self.hub.read(cx);
-        let w = self.workspace.read(cx);
-        let briefs: Vec<_> = w.panes.iter().chain(&w.parked).map(|p| (p.view.entity_id(), hub.brief_in(&p.view.read(cx).session().name()).cloned())).collect();
-        self.workspace.update(cx, |w, cx| {
-            for (id, brief) in briefs {
-                w.set_brief(id, brief, cx);
-            }
-        });
+        for workspace in self.desk.read(cx).workspaces() {
+            let (hub, w) = (self.hub.read(cx), workspace.read(cx));
+            let briefs: Vec<_> = w.panes.iter().chain(&w.parked).map(|p| (p.view.entity_id(), hub.brief_in(&p.view.read(cx).session().name()).cloned())).collect();
+            workspace.update(cx, |w, cx| {
+                for (id, brief) in briefs {
+                    w.set_brief(id, brief, cx);
+                }
+            });
+        }
     }
 
     fn on_chats(&mut self, _: &Entity<ChatsView>, event: &ChatsEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             ChatsEvent::Open { id, fork } => self.open_chat(id, *fork, window, cx),
             ChatsEvent::ShowTerminal(name) => {
-                self.workspace.update(cx, |w, cx| w.show(name, window, cx));
+                desk::show(name, window, cx);
             }
             ChatsEvent::EndTerminal(name) => self.end_terminal(name.clone(), window, cx),
-            ChatsEvent::NewTerminal(cwd) => self.start(cwd, None, &AccountPick::NoAccount, window, cx),
+            ChatsEvent::NewTerminal(cwd) => self.start(cwd, None, &AccountPick::Rule, window, cx),
             ChatsEvent::OpenFolder => self.pick_folder(window, cx),
             ChatsEvent::EndSession(id) => self.ask_end(id.clone(), window, cx),
             ChatsEvent::Delete(ids) => self.ask_delete(ids, window, cx),
@@ -217,7 +348,7 @@ impl MainWindow {
         if let Some((title, text)) = launch::folder_problem(cwd) {
             return ask::say(title, text, window, cx);
         }
-        let account = args.as_ref().and_then(|a| launch::account_for(account, a, cwd));
+        let account = launch::account_for(account, args.as_deref().unwrap_or_default(), cwd);
         let command = args.map(|a| if launch::is_other_ai(&a) { a } else { std::iter::once("claude".to_owned()).chain(a).collect() });
         let dir = account.and_then(|id| ClaudeAccounts::account(Some(&id))).and_then(|a| a.env_dir().map(PathBuf::from));
         let launch = Launch { cwd: cwd.into(), command, account_dir: dir };
@@ -232,7 +363,7 @@ impl MainWindow {
             let cwd = path.to_string_lossy().into_owned();
             let _ = this.update_in(cx, |this, window, cx| {
                 this.hub.update(cx, |hub, cx| hub.edit(cx, |m| m.pin(&cwd)));
-                this.start(&cwd, None, &AccountPick::NoAccount, window, cx);
+                this.start(&cwd, None, &AccountPick::Rule, window, cx);
             });
         })
         .detach();
@@ -247,7 +378,7 @@ impl MainWindow {
         let running = live.as_ref().or(brief.as_ref()).filter(|b| b.live);
         let own = running.and_then(|b| b.tab.clone().or_else(|| b.pid.and_then(session::hosting).map(|s| s.name())));
         let hosting = match (&own, running.and_then(|b| b.pid)) {
-            (Some(name), _) if self.workspace.read(cx).by_session(name, cx).is_some() => Hosting::Shown,
+            (Some(name), _) if desk::has(name, cx) => Hosting::Shown,
             (None, Some(pid)) if other_orbiterm(pid).is_some() => Hosting::OtherBuildOwn,
             _ => Hosting::Elsewhere,
         };
@@ -262,7 +393,7 @@ impl MainWindow {
             OpenPlan::Nothing => {}
             OpenPlan::Show { .. } | OpenPlan::ReopenParked | OpenPlan::Attach { .. } => {
                 if let Some(name) = own {
-                    self.workspace.update(cx, |w, cx| w.show(&name, window, cx));
+                    desk::show(&name, window, cx);
                 }
             }
             OpenPlan::Start { cwd, args, account, .. } => self.start(&cwd, Some(args), &account, window, cx),
@@ -326,10 +457,10 @@ impl MainWindow {
     }
 
     fn end_terminal(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.workspace.read(cx).by_session(&name, cx) else { return };
         let runs = session::named(&name).and_then(|s| s.pid()).is_some_and(|p| !proc::children(p).is_empty());
-        let workspace = self.workspace.clone();
-        let end = move |window: &mut Window, cx: &mut App| workspace.update(cx, |w, cx| w.close(id, window, cx));
+        let end = move |window: &mut Window, cx: &mut App| {
+            desk::with(&name, window, cx, Workspace::close_at);
+        };
         if runs {
             ask::confirm(t("chat.endTerminal.title"), t("chat.runsStops"), t("chat.endTerminal.ok"), window, cx, end);
         } else {
@@ -382,9 +513,8 @@ impl MainWindow {
     fn end_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let brief = self.hub.read(cx).chats.briefs.get(id).filter(|b| b.live).cloned();
         let pid = brief.as_ref().and_then(|b| b.pid);
-        let own = brief.as_ref().and_then(|b| b.tab.clone()).and_then(|name| self.workspace.read(cx).by_session(&name, cx));
-        if let Some(pane) = own {
-            self.workspace.update(cx, |w, cx| w.close(pane, window, cx));
+        let own = brief.as_ref().and_then(|b| b.tab.clone());
+        if own.is_some_and(|name| desk::with(&name, window, cx, Workspace::close_at)) {
         } else if let Some(pid) = pid {
             // Another AI ends with all it started: Codex's launcher left its own program running.
             let all: Vec<i32> = if id.starts_with("ai:") { proc::descendants(pid, 6).into_iter().rev().chain([pid]).collect() } else { vec![pid] };

@@ -650,7 +650,7 @@ impl NoteEditor {
                         if ns >= f && !(rs == from && rs < to) || ns > f {
                             ns += ins;
                         }
-                        if ne > f || (ne == f && false) {
+                        if ne > f {
                             ne += ins;
                         }
                     }

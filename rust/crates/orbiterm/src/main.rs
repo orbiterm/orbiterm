@@ -1,18 +1,22 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use gpui::*;
-use orbiterm_app::{init, server, window::MainWindow, window_options};
+use orbiterm_app::{init, server, window, window::MainWindow, window_options};
 
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("ORBITERM_LOG").unwrap_or_else(|_| "warn,orbiterm=info".into()))
         .init();
-    gpui_platform::application().run(|cx| {
+    let app = gpui_platform::application();
+    // The Dock's icon, with the window closed or behind.
+    app.on_reopen(window::show_main);
+    app.run(|cx| {
         // The installed Orbiterm owns the AIs' hooks and status line for as long as this one is a trial.
         init(true, cx);
         server::init(cx);
-        let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
-        let opened = cx.open_window(window_options(bounds), |window, cx| {
+        let place = window::last_place(cx);
+        let options = WindowOptions { window_bounds: Some(place), ..window_options(place.get_bounds()) };
+        let opened = cx.open_window(options, |window, cx| {
             let main = cx.new(|cx| MainWindow::new(window, cx));
             cx.new(|cx| gpui_base::Root::new(main, window, cx))
         });

@@ -54,7 +54,6 @@ struct Ready {
     text: Arc<str>,
     runs_a: Vec<Vec<Run>>,
     runs_b: Vec<Vec<Run>>,
-    lang: Option<&'static highlight::Lang>,
     /// What the list shows: a row of the model and which part of it (0 all, 1 removed half, 2 inserted half).
     flat: Vec<(u32, u8)>,
 }
@@ -90,7 +89,6 @@ pub struct DiffPane {
     /// Where in the changes "next change" is.
     at: Option<usize>,
     seq: u64,
-    width: f32,
 }
 
 pub struct Changed;
@@ -107,7 +105,6 @@ impl DiffPane {
             blame: None,
             at: None,
             seq: 0,
-            width: 0.0,
         };
         me.load(DiffToggles::load(), cx);
         me
@@ -279,7 +276,7 @@ fn make(abs: String, text: Arc<str>, toggles: DiffToggles, lang: Option<&'static
             flat.push((i as u32, 0));
         }
     }
-    Ready { model: Box::new(model), text, runs_a, runs_b, lang, flat }
+    Ready { model: Box::new(model), text, runs_a, runs_b, flat }
 }
 
 /// The line's runs and the marked words as highlights of one text.
@@ -306,11 +303,6 @@ struct Side<'a> {
 }
 
 impl DiffPane {
-    fn line_of(&self, lines: &[Vec<Run>], n: u32) -> Option<Vec<Run>> {
-        let _ = (lines, n);
-        None
-    }
-
     fn side_view(&self, s: Side, numbers: f32, cur: bool, cx: &mut Context<Self>) -> AnyElement {
         let size = look::code_size();
         let (bg, mark) = match s.kind {

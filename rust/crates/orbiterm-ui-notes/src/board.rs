@@ -148,7 +148,7 @@ impl NotesBoard {
                     .when(row.ai_hidden, |d| d.child(div().text_color(c("dim")).text_size(em(0.8)).child("◌"))),
             )
             .child(div().text_color(c("dim")).text_size(em(0.82)).child(meta))
-            .child(div().mt(em(0.5)).flex_1().overflow_hidden().text_color(c("txt3")).text_size(em(0.88)).child(row.preview.lines().map(|l| l.trim_start_matches(|c: char| c == '#' || c == '>' || c == '-' || c == '*' || c == ' ').trim_start_matches("[ ] ").to_owned()).collect::<Vec<_>>().join(" · ")))
+            .child(div().mt(em(0.5)).flex_1().overflow_hidden().text_color(c("txt3")).text_size(em(0.88)).child(row.preview.lines().map(|l| l.trim_start_matches(['#', '>', '-', '*', ' ']).trim_start_matches("[ ] ").to_owned()).collect::<Vec<_>>().join(" · ")))
             .when_some(row.project.clone(), |d, (_, p)| d.child(div().text_color(c("accent")).text_size(em(0.8)).child(p)))
             .into_any_element()
             .tap(|_| {
@@ -230,7 +230,7 @@ impl Render for NotesBoard {
                     let u = f32::from(window.rem_size()) / 12.5;
                     range
                         .map(|ri| {
-                            let mut row = div().flex().gap(em(0.9)).pb(em(0.9)).px(em(0.1));
+                            let mut row = div().flex().w_full().gap(em(0.9)).pb(em(0.9)).px(em(0.1));
                             for ci in 0..cols {
                                 row = match tiles.get(ri * cols + ci) {
                                     Some(Some(r)) => row.child(this.tile(r, u, cx)),

@@ -41,3 +41,5 @@ uuid.workspace = true
 core-foundation = "0.10"
 core-text = "21"
 gpui_macos.workspace = true
+objc2 = "0.6"
+raw-window-handle = "0.6"

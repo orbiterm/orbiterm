@@ -279,7 +279,7 @@ mod win {
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: the handle belongs to an open `File` and `info` is a plain struct the call fills.
         let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) };
-        (ok != 0).then(|| (((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64, info.nNumberOfLinks))
+        (ok != 0).then_some((((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64, info.nNumberOfLinks))
     }
 }
 
@@ -906,10 +906,8 @@ fn write_windows(text: &str, bom: Bom, rel: &str, root: &str, base: Option<f64>)
             _ => Failure::Failed,
         });
     }
-    if let Some(base) = base {
-        if (info.mtime - base).abs() > 0.0005 {
-            return Err(Failure::Conflict);
-        }
+    if base.is_some_and(|base| (info.mtime - base).abs() > 0.0005) {
+        return Err(Failure::Conflict);
     }
     let real = Path::new(&info.real);
     let tmp = real.with_file_name(format!("{}.orbiterm-{}", real.file_name().unwrap_or_default().to_string_lossy(), &uuid::Uuid::new_v4().simple().to_string()[..8]));
@@ -1323,7 +1321,9 @@ pub fn set_value(l: &mut Line, v: &str, enabled: bool) -> bool {
     } else {
         cands.extend([Some('"'), Some('\'')]);
     }
-    let Some(q) = cands.into_iter().find(|q| holds(*q, v)) else { return false };
+    // `K= # note` reads the note as the value.
+    let noted = v.is_empty() && !l.trailing.is_empty();
+    let Some(q) = cands.into_iter().find(|q| holds(*q, v) && !(noted && q.is_none())) else { return false };
     l.quote = q;
     l.value = if q == Some('"') { escape_all(v) } else { v.to_owned() };
     l.enabled = enabled;
@@ -1333,7 +1333,8 @@ pub fn set_value(l: &mut Line, v: &str, enabled: bool) -> bool {
 
 /// Whether a line written in style `q` is read back as exactly `v`, by this parser and by dotenv.
 fn holds(q: Option<char>, v: &str) -> bool {
-    if v.contains('\r') {
+    // `parse` drops blanks at the end of a quoted value's first line.
+    if v.contains('\r') || v.split_once('\n').is_some_and(|(first, _)| first.ends_with(is_blank)) {
         return false;
     }
     let (nl, dq, sq) = (v.contains('\n'), v.contains('"'), v.contains('\''));

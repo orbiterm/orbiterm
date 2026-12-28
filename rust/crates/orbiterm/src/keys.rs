@@ -1,151 +1,230 @@
-//! The keys and the menu bar.
+//! The keys, as the user has them in Settings > Shortcuts, and the menu bar.
 
-use crate::window::{BiggerText, DefaultText, SmallerText, ToggleChats};
+use crate::desk;
+use crate::window::{BiggerText, DefaultText, SmallerText, ToggleChats, show_main};
 use crate::workspace::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
-use orbiterm_term::terminal::{ClearBuffer, Copy, Find, FindNext, FindPrevious, Paste, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, SelectAll};
+use orbiterm_model::shortcuts::{DASHBOARD_ONLY, PANE_ACTIONS, Platform, Shortcuts, TAB_ACTIONS, split};
+use orbiterm_term::terminal::{
+    ClearBuffer, Copy, Find, FindNext, FindPrevious, FindSelection, Paste, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, SelectAll,
+};
+use std::rc::Rc;
 
-actions!(app, [Quit, Hide, HideOthers, Minimize, Zoom, ToggleFullScreen]);
+actions!(
+    app,
+    [
+        Quit, Hide, HideOthers, Minimize, Zoom, ToggleFullScreen, CloseWindow, MergeAllWindows, Dashboard, ReloadDashboard, Settings, CleanUp, NewTerminal, NewWorktree,
+        MoveToWorktree, CreatePr, MergeWorktree, DeleteWorktree, NewFile, ShortcutsWheel, EnvFiles, ShowViktoria, KeyboardShortcuts, WhatsNew, Tips
+    ]
+);
 
+/// The bindings the parts of the app brought before ours: text fields, the editors.
+struct Theirs(Vec<KeyBinding>);
+impl Global for Theirs {}
+
+/// After every other part has bound its own keys.
 pub fn init(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| crate::quit::quit(false, cx));
+    // A window that is being updated can't be asked for something else at the same time.
+    cx.on_action(|_: &Quit, cx| cx.defer(|cx| crate::quit::quit(false, cx)));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
-    let on_window = |cx: &mut App, act: fn(&mut Window)| {
-        if let Some(w) = cx.active_window() {
-            let _ = w.update(cx, |_, window, _| act(window));
-        }
+    cx.on_action(|_: &Dashboard, cx| cx.defer(show_main));
+    cx.on_action(|_: &MergeAllWindows, cx| cx.defer(desk::merge_all));
+    let on_window = |cx: &mut App, act: fn(&mut Window, &mut App)| {
+        cx.defer(move |cx| {
+            if let Some(w) = cx.active_window() {
+                let _ = w.update(cx, |_, window, cx| act(window, cx));
+            }
+        });
     };
-    cx.on_action(move |_: &Minimize, cx| on_window(cx, |w| w.minimize_window()));
-    cx.on_action(move |_: &Zoom, cx| on_window(cx, |w| w.zoom_window()));
-    cx.on_action(move |_: &ToggleFullScreen, cx| on_window(cx, |w| w.toggle_fullscreen()));
+    cx.on_action(move |_: &Minimize, cx| on_window(cx, |w, _| w.minimize_window()));
+    cx.on_action(move |_: &Zoom, cx| on_window(cx, |w, _| w.zoom_window()));
+    cx.on_action(move |_: &ToggleFullScreen, cx| on_window(cx, |w, _| w.toggle_fullscreen()));
+    cx.on_action(move |_: &CloseWindow, cx| on_window(cx, desk::close_window));
+    let theirs = cx.key_bindings().borrow().bindings().cloned().collect();
+    cx.set_global(Theirs(theirs));
     bind(cx);
-    cx.set_menus(menus());
 }
 
-/// A shortcut as the app writes it for the Mac, in Windows' own form there: the terminal keeps Ctrl+letter for the
-/// program, so the app's keys take Ctrl+Shift.
-fn key(mac: &'static str, windows: &'static str) -> &'static str {
-    if cfg!(target_os = "macos") { mac } else { windows }
+/// The action with this id in the list of shortcuts.
+fn action(id: &str) -> Option<Box<dyn Action>> {
+    Some(match id {
+        "newTerminal" => NewTerminal.boxed_clone(),
+        "newWorktree" => NewWorktree.boxed_clone(),
+        "moveToWorktree" => MoveToWorktree.boxed_clone(),
+        "createPR" => CreatePr.boxed_clone(),
+        "newFile" => NewFile.boxed_clone(),
+        "newTab" => NewTab.boxed_clone(),
+        "newTabNext" => NewTabNext.boxed_clone(),
+        "splitVertically" => SplitVertically.boxed_clone(),
+        "splitHorizontally" => SplitHorizontally.boxed_clone(),
+        "shortcutsWheel" => ShortcutsWheel.boxed_clone(),
+        "envFiles" => EnvFiles.boxed_clone(),
+        "copyReply" => CopyReply.boxed_clone(),
+        "speedRead" => SpeedRead.boxed_clone(),
+        "closePane" => ClosePane.boxed_clone(),
+        "closeWindow" => CloseWindow.boxed_clone(),
+        "undoClose" => UndoClose.boxed_clone(),
+        "nextTab" => NextTab.boxed_clone(),
+        "previousTab" => PreviousTab.boxed_clone(),
+        "moveTabLeft" => MoveTabLeft.boxed_clone(),
+        "moveTabRight" => MoveTabRight.boxed_clone(),
+        "moveTabToNewWindow" => MoveTabToNewWindow.boxed_clone(),
+        "mergeAllWindows" => MergeAllWindows.boxed_clone(),
+        "nextPane" => NextPane.boxed_clone(),
+        "previousPane" => PreviousPane.boxed_clone(),
+        "paneAbove" => PaneAbove.boxed_clone(),
+        "paneBelow" => PaneBelow.boxed_clone(),
+        "paneLeft" => PaneLeft.boxed_clone(),
+        "paneRight" => PaneRight.boxed_clone(),
+        "dividerUp" => DividerUp.boxed_clone(),
+        "dividerDown" => DividerDown.boxed_clone(),
+        "dividerLeft" => DividerLeft.boxed_clone(),
+        "dividerRight" => DividerRight.boxed_clone(),
+        "maximizePane" => MaximizePane.boxed_clone(),
+        "reloadDashboard" => ReloadDashboard.boxed_clone(),
+        "chatsList" => ToggleChats.boxed_clone(),
+        "biggerText" => BiggerText.boxed_clone(),
+        "smallerText" => SmallerText.boxed_clone(),
+        "defaultText" => DefaultText.boxed_clone(),
+        "fullScreen" => ToggleFullScreen.boxed_clone(),
+        "keyboardShortcuts" => KeyboardShortcuts.boxed_clone(),
+        "cleanUp" => CleanUp.boxed_clone(),
+        "find" => Find.boxed_clone(),
+        "findNext" => FindNext.boxed_clone(),
+        "findPrevious" => FindPrevious.boxed_clone(),
+        "findSelection" => FindSelection.boxed_clone(),
+        "clearBuffer" => ClearBuffer.boxed_clone(),
+        "scrollLineUp" => ScrollLineUp.boxed_clone(),
+        "scrollLineDown" => ScrollLineDown.boxed_clone(),
+        "scrollPageUp" => ScrollPageUp.boxed_clone(),
+        "scrollPageDown" => ScrollPageDown.boxed_clone(),
+        "scrollTop" => ScrollToTop.boxed_clone(),
+        "scrollBottom" => ScrollToBottom.boxed_clone(),
+        _ => return None,
+    })
 }
 
-fn bind(cx: &mut App) {
-    macro_rules! keys {
-        ($(($mac:literal, $win:literal, $action:expr, $context:expr)),* $(,)?) => {
-            cx.bind_keys([$(KeyBinding::new(key($mac, $win), $action, $context)),*])
-        };
+/// A combo of the settings as GPUI writes it. None: no keys, or a mouse button.
+fn keystroke(combo: &str) -> Option<String> {
+    let (mods, key) = split(combo);
+    if key.is_empty() || key.starts_with("mouse") {
+        return None;
     }
+    let key = match key {
+        "return" => "enter",
+        "esc" => "escape",
+        "plus" => "+",
+        "numsub" => "-",
+        k => k,
+    };
+    let mods = mods.iter().map(|m| if *m == "opt" { "alt-" } else if *m == "cmd" { "cmd-" } else if *m == "ctrl" { "ctrl-" } else { "shift-" });
+    Some(mods.collect::<String>() + key)
+}
+
+/// Where an action's keys count. On Windows a terminal keeps Ctrl and a letter for the program in it wherever the app has
+/// nothing to do with it.
+fn context(id: &str) -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        None
+    } else if DASHBOARD_ONLY.contains(&id) {
+        Some("!Terminal")
+    } else if TAB_ACTIONS.contains(&id) {
+        Some("tabs")
+    } else if PANE_ACTIONS.contains(&id) {
+        Some("split")
+    } else {
+        None
+    }
+}
+
+/// The keys as they are set now, and the menus that show them.
+pub fn bind(cx: &mut App) {
+    let keys = Shortcuts::new(Platform::current());
+    let mut all: Vec<(String, Box<dyn Action>, Option<&str>)> = Vec::new();
+    let mac = cfg!(target_os = "macos");
+    let mut add = |on_mac: &str, on_windows: &str, action: Box<dyn Action>, context| {
+        all.push(((if mac { on_mac } else { on_windows }).to_owned(), action, context));
+    };
     let terminal = Some("Terminal");
-    keys![
-        ("cmd-q", "ctrl-shift-q", Quit, None),
-        ("cmd-m", "alt-f9", Minimize, None),
-        ("cmd-enter", "f11", ToggleFullScreen, None),
-        ("cmd-t", "ctrl-shift-t", NewTab, None),
-        ("alt-cmd-t", "ctrl-alt-t", NewTabNext, None),
-        ("cmd-w", "ctrl-shift-w", ClosePane, None),
-        ("shift-cmd-t", "ctrl-alt-shift-t", UndoClose, None),
-        ("cmd-d", "alt-shift-=", SplitVertically, None),
-        ("shift-cmd-d", "alt-shift--", SplitHorizontally, None),
-        ("shift-cmd-]", "ctrl-tab", NextTab, None),
-        ("shift-cmd-[", "ctrl-shift-tab", PreviousTab, None),
-        ("alt-shift-cmd-[", "ctrl-shift-pageup", MoveTabLeft, None),
-        ("alt-shift-cmd-]", "ctrl-shift-pagedown", MoveTabRight, None),
-        ("cmd-]", "ctrl-alt-]", NextPane, None),
-        ("cmd-[", "ctrl-alt-[", PreviousPane, None),
-        ("alt-cmd-up", "alt-up", PaneAbove, None),
-        ("alt-cmd-down", "alt-down", PaneBelow, None),
-        ("alt-cmd-left", "alt-left", PaneLeft, None),
-        ("alt-cmd-right", "alt-right", PaneRight, None),
-        ("ctrl-cmd-up", "alt-shift-up", DividerUp, None),
-        ("ctrl-cmd-down", "alt-shift-down", DividerDown, None),
-        ("ctrl-cmd-left", "alt-shift-left", DividerLeft, None),
-        ("ctrl-cmd-right", "alt-shift-right", DividerRight, None),
-        ("shift-cmd-enter", "ctrl-shift-enter", MaximizePane, None),
-        ("cmd-b", "ctrl-shift-b", ToggleChats, None),
-        ("cmd-=", "ctrl-=", BiggerText, None),
-        ("cmd--", "ctrl--", SmallerText, None),
-        ("cmd-0", "ctrl-0", DefaultText, None),
-        ("cmd-c", "ctrl-shift-c", Copy, terminal),
-        ("cmd-v", "ctrl-shift-v", Paste, terminal),
-        ("cmd-a", "ctrl-shift-a", SelectAll, terminal),
-        ("cmd-f", "ctrl-shift-f", Find, terminal),
-        ("cmd-g", "f3", FindNext, terminal),
-        ("shift-cmd-g", "shift-f3", FindPrevious, terminal),
-        ("cmd-k", "ctrl-shift-k", ClearBuffer, terminal),
-        ("cmd-pageup", "shift-pageup", ScrollPageUp, terminal),
-        ("cmd-pagedown", "shift-pagedown", ScrollPageDown, terminal),
-        ("cmd-home", "ctrl-shift-home", ScrollToTop, terminal),
-        ("cmd-end", "ctrl-shift-end", ScrollToBottom, terminal),
-    ];
-    const MAC: [&str; 9] = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"];
-    const WINDOWS: [&str; 9] =
-        ["ctrl-alt-1", "ctrl-alt-2", "ctrl-alt-3", "ctrl-alt-4", "ctrl-alt-5", "ctrl-alt-6", "ctrl-alt-7", "ctrl-alt-8", "ctrl-alt-9"];
-    cx.bind_keys((0..9).map(|i| KeyBinding::new(key(MAC[i], WINDOWS[i]), SelectTab(i + 1), None)));
+    add("cmd-q", "ctrl-shift-q", Quit.boxed_clone(), None);
+    add("cmd-m", "alt-f9", Minimize.boxed_clone(), None);
+    add("cmd-h", "", Hide.boxed_clone(), None);
+    add("alt-cmd-h", "", HideOthers.boxed_clone(), None);
+    add("cmd-c", "ctrl-shift-c", Copy.boxed_clone(), terminal);
+    add("cmd-v", "ctrl-shift-v", Paste.boxed_clone(), terminal);
+    add("cmd-a", "ctrl-shift-a", SelectAll.boxed_clone(), terminal);
+    add("", "ctrl-tab", NextTab.boxed_clone(), Some("tabs"));
+    add("", "ctrl-shift-tab", PreviousTab.boxed_clone(), Some("tabs"));
+    for n in 1..=9 {
+        add(&format!("cmd-{n}"), &format!("ctrl-{n}"), SelectTab(n).boxed_clone(), if mac { None } else { Some("tabs") });
+    }
+    for a in keys.actions() {
+        if let (Some(k), Some(action)) = (keystroke(&keys.combo(a.id)), action(a.id)) {
+            all.push((k, action, context(a.id)));
+        }
+    }
+    let bindings: Vec<KeyBinding> = all
+        .into_iter()
+        .filter(|(k, ..)| !k.is_empty())
+        .filter_map(|(k, action, context)| {
+            let context = context.and_then(|c| KeyBindingContextPredicate::parse(c).ok()).map(Rc::new);
+            KeyBinding::load(&k, action, context, false, None, cx).inspect_err(|e| tracing::warn!("a shortcut can't be used: {k}: {e}")).ok()
+        })
+        .collect();
+    let theirs = cx.global::<Theirs>().0.clone();
+    cx.clear_key_bindings();
+    cx.bind_keys(theirs);
+    cx.bind_keys(bindings);
+    cx.set_menus(menus());
 }
 
 fn menus() -> Vec<Menu> {
     let m = |key: &str| SharedString::from(t(&format!("menu.{key}")));
     let menu = |name: SharedString, items: Vec<MenuItem>| Menu { name, items, disabled: false };
+    // The items named after a shortcut's action; "-" is a line.
+    let of = |ids: &[&str]| -> Vec<MenuItem> {
+        ids.iter()
+            .filter_map(|id| match *id {
+                "-" => Some(MenuItem::separator()),
+                id => Some(MenuItem::Action { name: m(id), action: action(id)?, os_action: None, checked: false, disabled: false }),
+            })
+            .collect()
+    };
+    let mut chat = of(&["newTerminal", "newWorktree", "moveToWorktree", "-", "createPR"]);
+    chat.extend([MenuItem::action(m("mergeInto"), MergeWorktree), MenuItem::action(m("deleteWorktree"), DeleteWorktree)]);
+    chat.extend(of(&["-", "newFile", "newTab", "newTabNext", "splitVertically", "splitHorizontally", "shortcutsWheel", "-", "closePane", "closeWindow", "undoClose"]));
+    let mut edit = vec![MenuItem::os_action(m("cut"), gpui_base::input::Cut, OsAction::Cut), MenuItem::os_action(m("copy"), Copy, OsAction::Copy)];
+    edit.extend(of(&["envFiles", "copyReply", "speedRead"]));
+    edit.extend([MenuItem::os_action(m("paste"), Paste, OsAction::Paste), MenuItem::os_action(m("selectAll"), SelectAll, OsAction::SelectAll)]);
+    edit.extend(of(&["-", "find", "findNext", "findPrevious", "findSelection", "-", "clearBuffer"]));
+    let mut view = vec![MenuItem::action(m("dashboard"), Dashboard)];
+    view.extend(of(&["reloadDashboard", "chatsList"]));
+    view.push(MenuItem::action(m("showViktoria"), ShowViktoria));
+    view.extend(of(&["-", "biggerText", "smallerText", "defaultText", "-", "fullScreen", "-", "scrollLineUp", "scrollLineDown", "scrollPageUp", "scrollPageDown", "scrollTop", "scrollBottom"]));
+    let mut window = vec![MenuItem::action(m("minimize"), Minimize), MenuItem::action(m("zoom"), Zoom)];
+    window.extend(of(&[
+        "-", "nextTab", "previousTab", "moveTabLeft", "moveTabRight", "moveTabToNewWindow", "mergeAllWindows", "nextPane", "previousPane", "paneAbove", "paneBelow", "paneLeft", "paneRight",
+        "dividerUp", "dividerDown", "dividerLeft", "dividerRight", "maximizePane",
+    ]));
+    window.extend((1..=9usize).map(|n| MenuItem::action(tp("menu.selectTab", &[("n", &n.to_string())]), SelectTab(n))));
+    let mut help = vec![MenuItem::action(m("whatsNew"), WhatsNew), MenuItem::action(m("tips"), Tips)];
+    help.extend(of(&["keyboardShortcuts"]));
     vec![
         menu("Orbiterm".into(), vec![
+            MenuItem::action(m("settings"), Settings),
+            MenuItem::action(m("cleanUp"), CleanUp),
+            MenuItem::separator(),
             MenuItem::action(m("hide"), Hide),
             MenuItem::action(m("hideOthers"), HideOthers),
             MenuItem::separator(),
             MenuItem::action(m("quit"), Quit),
         ]),
-        menu(m("title.chat"), vec![
-            MenuItem::action(m("newTab"), NewTab),
-            MenuItem::action(m("newTabNext"), NewTabNext),
-            MenuItem::separator(),
-            MenuItem::action(m("splitVertically"), SplitVertically),
-            MenuItem::action(m("splitHorizontally"), SplitHorizontally),
-            MenuItem::separator(),
-            MenuItem::action(m("closePane"), ClosePane),
-            MenuItem::action(m("undoClose"), UndoClose),
-        ]),
-        menu(m("title.edit"), vec![
-            MenuItem::action(m("copy"), Copy),
-            MenuItem::action(m("paste"), Paste),
-            MenuItem::action(m("selectAll"), SelectAll),
-            MenuItem::separator(),
-            MenuItem::action(m("find"), Find),
-            MenuItem::action(m("findNext"), FindNext),
-            MenuItem::action(m("findPrevious"), FindPrevious),
-            MenuItem::separator(),
-            MenuItem::action(m("clearBuffer"), ClearBuffer),
-        ]),
-        menu(m("title.view"), vec![
-            MenuItem::action(m("chatsList"), ToggleChats),
-            MenuItem::separator(),
-            MenuItem::action(m("biggerText"), BiggerText),
-            MenuItem::action(m("smallerText"), SmallerText),
-            MenuItem::action(m("defaultText"), DefaultText),
-            MenuItem::separator(),
-            MenuItem::action(m("fullScreen"), ToggleFullScreen),
-            MenuItem::separator(),
-            MenuItem::action(m("scrollPageUp"), ScrollPageUp),
-            MenuItem::action(m("scrollPageDown"), ScrollPageDown),
-            MenuItem::action(m("scrollTop"), ScrollToTop),
-            MenuItem::action(m("scrollBottom"), ScrollToBottom),
-        ]),
-        menu(m("title.window"), {
-            let mut items = vec![
-                MenuItem::action(m("minimize"), Minimize),
-                MenuItem::action(m("zoom"), Zoom),
-                MenuItem::separator(),
-                MenuItem::action(m("nextTab"), NextTab),
-                MenuItem::action(m("previousTab"), PreviousTab),
-                MenuItem::action(m("moveTabLeft"), MoveTabLeft),
-                MenuItem::action(m("moveTabRight"), MoveTabRight),
-                MenuItem::separator(),
-                MenuItem::action(m("nextPane"), NextPane),
-                MenuItem::action(m("previousPane"), PreviousPane),
-                MenuItem::action(m("maximizePane"), MaximizePane),
-                MenuItem::separator(),
-            ];
-            items.extend((1..=9usize).map(|n| MenuItem::action(tp("menu.selectTab", &[("n", &n.to_string())]), SelectTab(n))));
-            items
-        }),
+        menu(m("title.chat"), chat),
+        menu(m("title.edit"), edit),
+        menu(m("title.view"), view),
+        menu(m("title.window"), window),
+        menu(m("title.help"), help),
     ]
 }

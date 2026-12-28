@@ -144,7 +144,7 @@ pub struct Leaderboard {
 
 impl Page for Leaderboard {
     fn title(&self, _: &App) -> SharedString {
-        t("leaderboard.title").into()
+        t("profile.back.board").into()
     }
 
     fn icon(&self) -> &'static str {
@@ -610,7 +610,7 @@ impl Leaderboard {
         }
     }
 
-    fn to_me(&mut self) {
+    fn go_to_me(&mut self) {
         if let Some(ix) = self.me_item {
             self.list.scroll_to_reveal_item(ix);
         }
@@ -694,7 +694,6 @@ impl Leaderboard {
 
     fn row_el(&self, ix: usize, tight: bool, cx: &mut Context<Self>) -> AnyElement {
         let u = self.all[ix].clone();
-        let rc = rank_color(u.level);
         let rank = xp::rank(u.level);
         if u.id.is_empty() {
             return div()
@@ -992,8 +991,8 @@ impl Leaderboard {
 
 pub(crate) const PREV: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8 10 12.5"/></svg>"##;
 pub(crate) const NEXT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>"##;
-fn nonempty(s: &String) -> Option<&str> {
-    if s.is_empty() { None } else { Some(s.as_str()) }
+fn nonempty(s: &str) -> Option<&str> {
+    if s.is_empty() { None } else { Some(s) }
 }
 
 const CROWN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 18"><path fill="#000" d="M2 16h20l1.2-11-5.6 4.6L12 1 6.4 9.6.8 5z"/></svg>"##;
@@ -1317,7 +1316,7 @@ impl Leaderboard {
                         .text_color(c("hi"))
                         .aria_label(t("leaderboard.youDock"))
                         .on_click(cx.listener(|t, _, _, cx| {
-                            t.to_me();
+                            t.go_to_me();
                             cx.notify();
                         }))
                         .child(av)
@@ -1556,10 +1555,8 @@ impl Leaderboard {
         };
         if !tool.is_empty() {
             row = row.child(pick(1, tp("leaderboard.anyModel", &[("ai", &ai_name(&tool))]), models, cx));
-            if !model.is_empty() || !self.pick[2].is_empty() {
-                if !efforts.is_empty() {
-                    row = row.child(pick(2, t("leaderboard.anyEffort"), efforts, cx));
-                }
+            if (!model.is_empty() || !self.pick[2].is_empty()) && !efforts.is_empty() {
+                row = row.child(pick(2, t("leaderboard.anyEffort"), efforts, cx));
             }
         }
         if self.picked() {

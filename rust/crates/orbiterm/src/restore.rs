@@ -2,7 +2,7 @@
 //! were in.
 
 use crate::hub::Hub;
-use crate::workspace::Workspace;
+use crate::desk::Desk;
 use gpui::*;
 use orbiterm_base::proc::{self, Pid};
 use orbiterm_base::{now_ms, paths};
@@ -26,18 +26,19 @@ pub struct Keeper {
 }
 
 impl Keeper {
-    pub fn keep(&mut self, workspace: &Entity<Workspace>, hub: &Entity<Hub>, cx: &App) {
+    pub fn keep(&mut self, desk: &Entity<Desk>, hub: &Entity<Hub>, cx: &App) {
         if self.ready {
-            self.write("running", workspace, hub, cx);
+            self.write("running", desk, hub, cx);
         }
     }
 
-    fn write(&mut self, reason: &str, workspace: &Entity<Workspace>, hub: &Entity<Hub>, cx: &App) {
-        let workspace = workspace.read(cx);
-        let sessions: Vec<Arc<Session>> = workspace.panes.iter().chain(&workspace.parked).map(|p| p.view.read(cx).session()).collect();
+    fn write(&mut self, reason: &str, desk: &Entity<Desk>, hub: &Entity<Hub>, cx: &App) {
+        let desk = desk.read(cx);
+        let all = desk.workspaces();
+        let sessions: Vec<Arc<Session>> = all.iter().map(|w| w.read(cx)).flat_map(|w| w.panes.iter().chain(&w.parked)).map(|p| p.view.read(cx).session()).collect();
         self.states.retain(|name, _| sessions.iter().any(|s| s.name() == *name));
         let live = sessions.iter().filter_map(|s| self.look(s, hub.read(cx))).collect();
-        let now = (session::current_snapshot(reason, live), workspace.layout(cx));
+        let now = (session::current_snapshot(reason, live), desk.layout(cx));
         if self.last.as_ref() == Some(&now) {
             return;
         }
@@ -73,7 +74,7 @@ impl Keeper {
 
     /// The app is on its way out. For an update everything is written once more, with what each terminal showed; else nothing
     /// comes back.
-    pub fn leave(&mut self, for_update: bool, workspace: &Entity<Workspace>, hub: &Entity<Hub>, cx: &App) {
+    pub fn leave(&mut self, for_update: bool, desk: &Entity<Desk>, hub: &Entity<Hub>, cx: &App) {
         // Before this launch has read what the last one left, the files are that one's.
         if !std::mem::take(&mut self.ready) {
             return;
@@ -84,9 +85,9 @@ impl Keeper {
             let _ = std::fs::remove_file(layout_path());
             return;
         }
-        self.write("update", workspace, hub, cx);
-        let w = workspace.read(cx);
-        for pane in w.panes.iter().chain(&w.parked) {
+        self.write("update", desk, hub, cx);
+        let all = desk.read(cx).workspaces();
+        for pane in all.iter().map(|w| w.read(cx)).flat_map(|w| w.panes.iter().chain(&w.parked)) {
             let view = pane.view.read(cx);
             if let Err(e) = session::save_history(&view.session().name(), &view.whole_text(), 0) {
                 tracing::warn!("cannot keep a terminal's text: {e}");
@@ -114,6 +115,16 @@ fn runs(shell: Pid, tool: Tool) -> bool {
 fn account_in(dir: &std::path::Path) -> Option<String> {
     let all = orbiterm_model::accounts::ClaudeAccounts::all();
     all.into_iter().find(|a| a.dir.as_deref().is_some_and(|d| std::path::Path::new(d) == dir)).map(|a| a.id)
+}
+
+/// Whether a window's saved tabs have this terminal in them.
+pub fn mentions(layout: &Value, name: &str) -> bool {
+    match layout {
+        Value::String(s) => s == name,
+        Value::Array(a) => a.iter().any(|v| mentions(v, name)),
+        Value::Object(o) => o.values().any(|v| mentions(v, name)),
+        _ => false,
+    }
 }
 
 fn layout_path() -> PathBuf {

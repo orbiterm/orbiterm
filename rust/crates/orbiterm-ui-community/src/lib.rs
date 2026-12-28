@@ -7,6 +7,8 @@
 
 pub mod chrome;
 pub mod common;
+pub mod notes;
+pub mod rich;
 
 #[cfg(feature = "feed")]
 pub mod feed;

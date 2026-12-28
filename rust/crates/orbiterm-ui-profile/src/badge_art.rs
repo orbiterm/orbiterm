@@ -230,7 +230,7 @@ fn art_key(id: &str, cat: &Value) -> String {
     }
     if id.starts_with("service-") {
         let years: Vec<i64> = cat.get("serviceYears").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
-        let y: i64 = id[8..].parse().unwrap_or(0);
+        let y: i64 = id.strip_prefix("service-").unwrap_or_default().parse().unwrap_or(0);
         let y = years.iter().rev().find(|x| **x <= y).or(years.first()).copied().unwrap_or(y);
         return format!("service-{y}");
     }

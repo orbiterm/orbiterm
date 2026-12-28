@@ -1,3 +1,4 @@
+#![allow(clippy::type_complexity, clippy::too_many_arguments, clippy::collapsible_match)]
 //! Orbiterm's friends and messages screens.
 
 pub mod body;
@@ -12,9 +13,9 @@ pub mod text;
 
 use gpui::SharedString;
 
-/// The font colour emoji come from.
+/// The font of an emoji: the system's own, which falls back to its colour emoji font (naming that font itself loads no glyphs).
 pub fn emoji_font() -> SharedString {
-    if cfg!(target_os = "macos") { "Apple Color Emoji".into() } else { "Segoe UI Emoji".into() }
+    sans()
 }
 
 /// The font of messages and names: the system's, as messages.css has it.
