@@ -10,7 +10,7 @@ const RAMP = ' .,:;~=+*ox%#@';
 const LINES = '-/|\\_';
 const CHARS = RAMP + LINES;
 export const CELL = { w: 6, h: 11 }; // CSS px
-const DOT = 4; // a halftone cell's side, CSS px: up to three of dot, one of air
+const DOT = 3; // a halftone cell's side, CSS px: up to two of dot, one of air
 
 function atlas(dpr) {
   const w = Math.round(CELL.w * dpr), h = Math.round(CELL.h * dpr);
@@ -185,7 +185,7 @@ export class DotsPass extends Pass {
       depthWrite: false,
     });
     this.type = new THREE.ShaderMaterial({
-      uniforms: { tCells: { value: this.cells.texture }, px: { value: 4 }, back: { value: new THREE.Color() } },
+      uniforms: { tCells: { value: this.cells.texture }, px: { value: DOT }, back: { value: new THREE.Color() } },
       vertexShader: VERT,
       fragmentShader: /* glsl */ `
         uniform sampler2D tCells;
@@ -194,8 +194,8 @@ export class DotsPass extends Pass {
         void main() {
           vec2 cell = floor(gl_FragCoord.xy / px), at = gl_FragCoord.xy - cell * px;
           vec4 t = texelFetch(tCells, ivec2(cell), 0);
-          float side = floor(t.a * 3.0 + 0.5) * px / ${DOT}.0;
-          gl_FragColor = vec4(at.x < side && at.y < side ? t.rgb : back, 1.0);
+          float n = floor(t.a * 3.0 + 0.5), side = floor((1.0 + n) * px / 6.0 + 0.01);
+          gl_FragColor = vec4(n > 0.5 && at.x < side && at.y < side ? t.rgb : back, 1.0);
         }`,
       depthTest: false,
       depthWrite: false,
@@ -264,31 +264,46 @@ export function printRing(x, cx, cy, r, count, px, at) {
   }
 }
 
-// A card in Marcus7z's look into the middle of a canvas: an outline and a faint tint in the state's colour, the name, the
-// state as a filled tag, a solid bar. As wide and as tall as printLines draws the same box in characters.
-export function printCard(x, size, { name, label, color, bar, barColor, dim }, back) {
-  const w = 236, h = 128, l = (size - w) / 2, t = (size - h) / 2;
-  x.fillStyle = back;
-  x.fillRect(l, t, w, h);
-  x.globalAlpha = 0.14;
+// A session on Marcus7z's map, into the middle of a canvas: a filled square in the state's colour with the name's first
+// letter in it, the name and the state under it, like a coin on a trading desk. How full its context is shows as the
+// square's own level: the part it has left is darker. `call`: it wants you, so it stands in brackets.
+export function printBadge(x, size, { letter, name, label, color, full, fullColor, call }, back) {
+  const m = size / 2, side = 92, l = m - side / 2, t = 34;
   x.fillStyle = color;
-  x.fillRect(l, t, w, h);
-  x.globalAlpha = 1;
-  x.lineWidth = 5;
-  x.strokeStyle = color;
-  x.strokeRect(l + 2.5, t + 2.5, w - 5, h - 5);
-  x.textAlign = 'left';
+  x.fillRect(l, t, side, side);
+  x.fillStyle = 'rgba(17, 13, 24, 0.3)';
+  x.fillRect(l, t, side, Math.round(side * (1 - full)));
+  if (full > 0) {
+    x.fillStyle = fullColor;
+    x.fillRect(l - 14, t + Math.round(side * (1 - full)), 7, Math.round(side * full));
+  }
+  x.fillStyle = 'rgba(255, 255, 255, 0.16)';
+  x.fillRect(l - 14, t, 7, Math.round(side * (1 - full)));
+  x.textAlign = 'center';
   x.textBaseline = 'middle';
-  x.font = `700 27px ${MONO}`;
-  x.fillStyle = '#fff';
-  x.fillText(name, l + 17, t + 31);
-  x.font = `700 21px ${MONO}`;
-  x.fillStyle = color;
-  x.fillRect(l + 17, t + 50, x.measureText(label).width + 14, 30);
+  x.font = `700 62px ${MONO}`;
   x.fillStyle = '#110d18';
-  x.fillText(label, l + 24, t + 66);
-  x.fillStyle = dim;
-  x.fillRect(l + 17, t + 95, w - 34, 14);
-  x.fillStyle = barColor;
-  x.fillRect(l + 17, t + 95, Math.round((w - 34) * bar), 14);
+  x.fillText(letter, m, t + side / 2 + 4);
+  if (call) {
+    x.strokeStyle = color;
+    x.lineWidth = 6;
+    for (const d of [-1, 1]) {
+      x.beginPath();
+      x.moveTo(m + d * (side / 2 + 20), t - 8);
+      x.lineTo(m + d * (side / 2 + 32), t - 8);
+      x.lineTo(m + d * (side / 2 + 32), t + side + 8);
+      x.lineTo(m + d * (side / 2 + 20), t + side + 8);
+      x.stroke();
+    }
+  }
+  const line = (text, px, y, ink) => {
+    x.font = `700 ${px}px ${MONO}`;
+    const w = x.measureText(text).width + 14;
+    x.fillStyle = back;
+    x.fillRect(m - w / 2, y - px * 0.62, w, px * 1.24);
+    x.fillStyle = ink;
+    x.fillText(text, m, y + 1);
+  };
+  line(name, 31, t + side + 28, '#fff');
+  line(label, 23, t + side + 60, color);
 }

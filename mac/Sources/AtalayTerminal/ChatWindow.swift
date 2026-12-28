@@ -218,13 +218,22 @@ private struct TitleRow: View {
                         .lineLimit(1)
                 }
             } else {
-                Icon("hexagon", 12, .bold)
-                    .foregroundColor(color)
-                    .glow(color: color, radius: 6)
+                if Lunizz.game {
+                    // Marcus7z: the chat's letter in a filled square, as on its card
+                    Text((name.first { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "?")
+                        .font(.mono(11, .bold))
+                        .foregroundColor(Theme.cInk)
+                        .frame(width: 18, height: 16)
+                        .background(color)
+                } else {
+                    Icon("hexagon", 12, .bold)
+                        .foregroundColor(color)
+                        .glow(color: color, radius: 6)
+                }
                 if !narrow {
                     Text(Lunizz.on ? name.uppercased() : name)
                         .font(.mono(12, .bold))
-                        .tracking(Lunizz.game ? 1.2 : 0)
+                        .tracking(Lunizz.game ? 3 : 0)
                         .foregroundColor(Lunizz.game ? Theme.cHi : Theme.cAccent)
                         .glow(color: Theme.cAccent.opacity(0.6), radius: 6)
                         .lineLimit(1)
@@ -489,8 +498,23 @@ private struct SparkView: View {
     let values: [Int]
     let hex: UInt32
 
+    /// Marcus7z's: a line of dots on a grid of three points (the pages' dotLine, app.js).
+    private func dotted(_ ctx: GraphicsContext, _ size: CGSize) {
+        guard values.count > 1 else { return }
+        let v = values.map(Double.init), top = max(1, v.max() ?? 1), n = Int(size.width / 3)
+        let soft = v.indices.map { (v[$0] * 2 + v[max(0, $0 - 1)] + v[min(v.count - 1, $0 + 1)]) / 4 }
+        var dots = Path()
+        for i in 0..<n {
+            let at = Double(i) / Double(max(1, n - 1)) * Double(v.count - 1), a = Int(at), b = min(v.count - 1, a + 1)
+            let y = (soft[a] + (soft[b] - soft[a]) * (at - Double(a))) / top * (size.height - 3)
+            dots.addRect(CGRect(x: CGFloat(i) * 3, y: size.height - 2 - (y / 3).rounded() * 3, width: 2, height: 2))
+        }
+        ctx.fill(dots, with: .color(Color(hex: hex)))
+    }
+
     var body: some View {
         Canvas { ctx, size in
+            if Lunizz.game { return dotted(ctx, size) }
             let maxV = max(1, values.max() ?? 1)
             let bw = size.width / CGFloat(max(1, values.count))
             for (i, v) in values.enumerated() {

@@ -4,8 +4,9 @@ import SwiftUI
 /// LuNiZz (themes.json) in the chat windows, which are native here rather than a page: what web/themes/lunizz.css gives
 /// the dashboard (and windows/pages/lunizz.css the Windows app's chat windows). Frames of thin lines instead of glowing
 /// boxes, square corners, a double line between two terminals, bars solid where they're full and dotted where they
-/// aren't. Marcus7z has the same skeleton with a pixel game's skin: whole frames for the brackets, what is picked or on
-/// filled, one flat colour where a bar isn't full. Nothing here shows under any other theme.
+/// aren't. Marcus7z, a trading desk of a game, builds on the same places with a look of its own: whole frames for the
+/// brackets, what is picked or on filled, a chat's letter in a filled square, rails with checkpoints for bars, charts in
+/// dots, icons in lines (Marcus7zGlyphs). Nothing here shows under any other theme.
 @MainActor
 enum Lunizz {
     nonisolated static let id = "lunizz", gameId = "marcus7z"
@@ -31,10 +32,9 @@ enum Lunizz {
         ThemeStore.shared.color(frac < 0.5 ? "--accent" : frac < 0.8 ? "--amber" : "--red")
     }
 
-    /// The bar's empty part: every second point of `r`, a terminal's ▒; Marcus7z's is flat and fainter (restAlpha).
-    static var restAlpha: Double { game ? 0.2 : 0.6 }
+    /// The bar's empty part: every second point of `r`, a terminal's ▒.
+    static let restAlpha = 0.6
     static func dots(in r: CGRect) -> [CGRect] {
-        if game { return [r] }
         var out: [CGRect] = []
         for row in 0..<max(0, Int(r.height)) {
             var x = r.minX + CGFloat(row % 2)
@@ -45,6 +45,19 @@ enum Lunizz {
         }
         return out
     }
+
+    /// Marcus7z's bar: a rail with checkpoints on it, `lit` up to `frac` of it and `rest` after.
+    static func rail(in r: CGRect, frac: Double) -> (lit: [CGRect], rest: [CGRect]) {
+        let s = min(r.height, 7).rounded(.down), y = r.minY + ((r.height - s) / 2).rounded(), n = r.width >= 90 ? 10 : r.width >= 60 ? 6 : 4
+        let line = CGRect(x: r.minX, y: y + ((s - 1) / 2).rounded(.down), width: r.width, height: 1)
+        let all = [line] + (0...n).map { CGRect(x: r.minX + ((r.width - s) * CGFloat($0) / CGFloat(n)).rounded(), y: y, width: s, height: s) }
+        let at = r.minX + (r.width * min(1, max(0, frac))).rounded()
+        return (all.compactMap { $0.minX < at ? CGRect(x: $0.minX, y: $0.minY, width: min($0.maxX, at) - $0.minX, height: $0.height) : nil },
+                all.compactMap { $0.maxX > at ? CGRect(x: max($0.minX, at), y: $0.minY, width: $0.maxX - max($0.minX, at), height: $0.height) : nil })
+    }
+
+    /// The rail's rest (the pages' `.bar > i::after`).
+    static var railRest: NSColor { ThemeStore.shared.color("--rule", alpha: 0.4) }
 
     /// The line between two terminals: across, one; up and down, two side by side, drawn like stacked │ characters.
     static func divide(_ gap: NSRect, vertical: Bool) {
@@ -82,6 +95,15 @@ struct LunizzBar: View {
     var body: some View {
         Canvas { ctx, size in
             let color = color ?? Color(nsColor: Lunizz.fill(frac))
+            if Lunizz.game {
+                let rail = Lunizz.rail(in: CGRect(origin: .zero, size: size), frac: frac)
+                var lit = Path(), rest = Path()
+                lit.addRects(rail.lit)
+                rest.addRects(rail.rest)
+                ctx.fill(rest, with: .color(Color(nsColor: Lunizz.railRest)))
+                ctx.fill(lit, with: .color(color))
+                return
+            }
             let full = (size.width * frac).rounded()
             ctx.fill(Path(CGRect(x: 0, y: 0, width: full, height: size.height)), with: .color(color))
             var rest = Path()
@@ -111,22 +133,24 @@ extension Lunizz {
         "trash": "trash", "wifi.slash": "ban", "xmark": "x",
     ]
 
-    /// The 8 x 8 cells of a symbol, a bit each, row by row from the top; nil under any other theme.
-    static func glyph(_ symbol: String) -> UInt64? {
+    /// A symbol's blocks, a row each from the top, a bit a block: 8 x 8, Marcus7z's 16 x 16; nil under any other theme.
+    static func glyph(_ symbol: String) -> [UInt16]? {
         guard on, let name = names[symbol] else { return nil }
-        return LunizzGlyphs.rows[name]
+        if game { return Marcus7zGlyphs.rows[name] }
+        return LunizzGlyphs.rows[name].map { bits in (0..<8).map { UInt16(bits >> UInt64(56 - $0 * 8) & 0xff) } }
     }
 
     /// A symbol's size in points as a character's: whole points a cell, or a half (12 pt), which a Retina screen draws sharp.
     static func glyphSide(_ size: CGFloat) -> CGFloat {
-        size < 10.5 ? 8 : size < 14 ? 12 : (size / 8).rounded() * 8
+        if game { return size < 9 ? 8 : max(16, (size / 16).rounded() * 16) }
+        return size < 10.5 ? 8 : size < 14 ? 12 : (size / 8).rounded() * 8
     }
 
-    nonisolated static func cells(_ rows: UInt64, in r: CGRect) -> [CGRect] {
-        let u = min(r.width, r.height) / 8
+    nonisolated static func cells(_ rows: [UInt16], in r: CGRect) -> [CGRect] {
+        let n = rows.count, u = min(r.width, r.height) / CGFloat(n)
         var out: [CGRect] = []
-        for y in 0..<8 {
-            for x in 0..<8 where rows >> UInt64(63 - (y * 8 + x)) & 1 == 1 {
+        for y in 0..<n {
+            for x in 0..<n where rows[y] >> UInt16(n - 1 - x) & 1 == 1 {
                 out.append(CGRect(x: r.minX + CGFloat(x) * u, y: r.minY + CGFloat(y) * u, width: u, height: u))
             }
         }
@@ -135,7 +159,7 @@ extension Lunizz {
 }
 
 struct LunizzGlyph: Shape {
-    let rows: UInt64
+    let rows: [UInt16]
 
     func path(in r: CGRect) -> Path {
         var p = Path()

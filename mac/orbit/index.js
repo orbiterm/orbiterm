@@ -37,6 +37,9 @@ const K = {
   PARK_CAR_PX: 86, // on-screen length of a parked car
   POLAR: 1.08, // default camera angle from straight above
 };
+// Marcus7z's map (THEME.dots) is one flat disc seen from higher up: the ring of strands in the middle (core.js), the
+// sessions as badges on one circle round it, evenly apart, the tools as badges on another; no atom.
+const DISC = { R: 232, STEP: 42, POLAR: 0.8, SPIN: 0.1 };
 const ICON_W = (ICON.size / ICON.hex) * K.HEX;
 const DRONE_HEX = 13;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -108,7 +111,14 @@ function paintTheme() {
 window.addEventListener('themechange', () => {
   const t = readTheme();
   if (t.key === THEME.key) return;
+  const turned = t.dots !== THEME.dots;
   THEME = t;
+  if (turned) {
+    aimView0();
+    assignOrbits();
+    CAM.fit = fitDistance();
+    if (viewReady) resetView();
+  }
   repaintStations();
   for (const n of NODES.values()) n.newColors();
   paintAscii();
@@ -145,7 +155,7 @@ composer.addPass(new OutputPass());
 // A theme's map in characters (ascii.js). What has words on it (the core, the sessions, their subagents) would be lost in
 // them: under such a theme those are drawn in characters themselves (core.js, icons.js) and laid over the map afterwards,
 // from a layer of their own.
-// Marcus7z's (THEME.dots) is a halftone of small squares instead, everything else the same.
+// Marcus7z's (THEME.dots) is a halftone of small squares instead.
 const PASSES = [new AsciiPass(), new DotsPass()];
 let ascii = PASSES[0];
 for (const p of PASSES) {
@@ -265,10 +275,12 @@ function fitDistance() {
   const vf = THREE.MathUtils.degToRad(camera.fov / 2);
   const hf = Math.atan(Math.tan(vf) * camera.aspect);
   const dH = (K.STATION_R + 30) / (Math.tan(hf) * 0.74); // keep the side margins free for parked sessions
-  const dV = (K.ATOM_R + 3 * K.ATOM_STEP + K.HEX + 30) / (Math.tan(vf) * 0.86);
+  const dV = THEME.dots
+    ? (K.STATION_R * Math.cos(DISC.POLAR) + 62) / (Math.tan(vf) * 0.9)
+    : (K.ATOM_R + 3 * K.ATOM_STEP + K.HEX + 30) / (Math.tan(vf) * 0.86);
   return clamp(Math.max(dH, dV), 320, 2200);
 }
-const viewAt = (dist, polar = K.POLAR, az = 0) => new THREE.Vector3().setFromSphericalCoords(dist, polar, az);
+const viewAt = (dist, polar = THEME.dots ? DISC.POLAR : K.POLAR, az = 0) => new THREE.Vector3().setFromSphericalCoords(dist, polar, az);
 
 // A jolt (a box blowing up): the camera shakes for a moment around where it is.
 const SHAKE = { until: 0, amp: 0, ms: 1, off: new THREE.Vector3() };
@@ -348,13 +360,15 @@ function pxPerUnit(p) {
 // ---------- atom orbits ----------
 // Orbit planes are laid out against the default view, so from there they cross like the classic
 // atom symbol: plane k of n is turned k·180°/n in the screen plane and leans TILT out of it.
-const VIEW0 = (() => {
-  const fwd = new THREE.Vector3().setFromSphericalCoords(1, K.POLAR, 0).negate();
-  const right = new THREE.Vector3().crossVectors(fwd, UP).normalize();
-  const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
-  return { fwd, right, up };
-})();
+const VIEW0 = { fwd: new THREE.Vector3(), right: new THREE.Vector3(), up: new THREE.Vector3() };
+function aimView0() {
+  VIEW0.fwd.setFromSphericalCoords(1, THEME.dots ? DISC.POLAR : K.POLAR, 0).negate();
+  VIEW0.right.crossVectors(VIEW0.fwd, UP).normalize();
+  VIEW0.up.crossVectors(VIEW0.right, VIEW0.fwd).normalize();
+}
+aimView0();
 function atomQuat(phi, out) {
+  if (THEME.dots) return out.setFromAxisAngle(AXIS_X, -Math.PI / 2); // the map's own plane, counterclockwise from above
   const u = tmp.a.copy(VIEW0.right).multiplyScalar(Math.cos(phi)).addScaledVector(VIEW0.up, Math.sin(phi));
   const w = tmp.b.copy(VIEW0.right).multiplyScalar(-Math.sin(phi)).addScaledVector(VIEW0.up, Math.cos(phi));
   w.multiplyScalar(Math.cos(K.TILT)).addScaledVector(VIEW0.fwd, Math.sin(K.TILT)).normalize();
@@ -447,6 +461,7 @@ class Session {
     this.dragPlane = new THREE.Plane();
     this.theta = (this.ci * 2.39996 + 0.6) % TAU;
     this.r = this.rTarget = K.ATOM_R;
+    this.share = 0; // its place on Marcus7z's circle, 0..1
     this.phi = this.phiTarget = 0;
     this.fresh = true;
     this.scale = 0.04;
@@ -564,8 +579,14 @@ class Session {
     atomQuat(this.phi, this.quat);
     this.kick = Math.max(0, this.kick - dt * 1.6);
     const ended = this.status === 'ended';
-    const omega = 0.42 * Math.sqrt(K.ATOM_R / this.r) * (ended ? 0.3 : 1) * (1 + this.kick * 1.2);
-    this.theta = (this.theta + omega * dt) % TAU;
+    if (THEME.dots) {
+      // its place on the turning circle, so the badges stay as far apart as they can
+      const off = ((((now / 1000) * DISC.SPIN + this.share * TAU - this.theta) % TAU) + TAU * 1.5) % TAU - Math.PI;
+      this.theta = (this.theta + off * damp(1.6, dt)) % TAU;
+    } else {
+      const omega = 0.42 * Math.sqrt(K.ATOM_R / this.r) * (ended ? 0.3 : 1) * (1 + this.kick * 1.2);
+      this.theta = (this.theta + omega * dt) % TAU;
+    }
     const H = this.home(this.homePos, now);
     this.prev.copy(this.pos);
 
@@ -613,6 +634,7 @@ class Session {
     else if (st === 'idle') g = 0.45;
     g += this.kick * 0.6 + (hover && hover.kind === 'session' && hover.owner === this ? 0.4 : 0);
     this.glowSprite.material.color.copy(this.color).multiplyScalar(1.7 * g);
+    this.glowSprite.visible = !THEME.dots; // a hexagon's
     this.sprite.material.opacity = st === 'ended' ? 0.5 : 1;
     // laid over the map in characters, past its depth: behind the core it has to go by itself
     this.sprite.visible = !(THEME.ascii && hiddenByCore(this.pos));
@@ -622,7 +644,7 @@ class Session {
     u.color.value.copy(this.color).multiplyScalar(1.4);
     u.time.value = now / 1000;
     u.dashes.value = busy ? 16 : 0;
-    u.opacity.value = busy ? 0.5 : st === 'idle' ? 0.2 + 0.3 * (0.5 + 0.5 * Math.sin(now / 900)) : st === 'waiting' ? 0.65 : 0;
+    u.opacity.value = busy ? (THEME.dots ? 0 : 0.5) : st === 'idle' ? 0.2 + 0.3 * (0.5 + 0.5 * Math.sin(now / 900)) : st === 'waiting' ? 0.65 : 0;
   }
 
   updateOrbitRing(dt) {
@@ -803,10 +825,12 @@ function assignOrbits() {
   const n = orb.length;
   orb.forEach((o, i) => {
     o.phiTarget = (i * Math.PI) / Math.max(1, n);
-    o.rTarget = K.ATOM_R + i * K.ATOM_STEP;
+    o.rTarget = THEME.dots ? DISC.R + (n > 7 ? (i % 2) * DISC.STEP : 0) : K.ATOM_R + i * K.ATOM_STEP;
+    o.share = i / n;
     if (o.fresh) {
       o.phi = o.phiTarget;
       o.r = o.rTarget;
+      if (THEME.dots) o.theta = ((performance.now() / 1000) * DISC.SPIN + o.share * TAU) % TAU;
     }
   });
   for (const o of NODES.values()) o.fresh = false;
@@ -854,6 +878,7 @@ function assignParking() {
 
 // ---------- stations ----------
 const STATIONS = {};
+const MARK = { bash: '$' }; // a station's letter where it stands as a badge (Marcus7z): its tool's own first one, but these
 // A station's model in its tool's colour.
 function stationBody(c, i) {
   const col = colorOf(CAT[c].color);
@@ -872,6 +897,7 @@ CATS.forEach((c, i) => {
   const { col, m, halo } = stationBody(c, i);
   const e = el('div', 'stl', '<div class="h"><b></b><span class="n"></span><span class="live"></span></div><div class="l"></div>');
   e.style.setProperty('--c', CAT[c].color);
+  e.dataset.l = MARK[c] || c[0].toUpperCase();
   e.querySelector('b').textContent = CAT[c].station;
   const obj = new CSS2DObject(e);
   obj.center.set(0.5, 0);
@@ -896,6 +922,14 @@ function updateStations(dt, now) {
   for (const c of CATS) {
     const st = STATIONS[c];
     const flash = Math.max(0, 1 - (now - st.hitAt) / 700);
+    st.m.group.visible = !THEME.dots;
+    if (THEME.dots) {
+      // a badge (orbit.css's label): lit while a call is there
+      const lit = flash > 0 || !!st.live;
+      if (lit !== st.lit) st.el.classList.toggle('lit', (st.lit = lit));
+      st.obj.position.copy(st.pos).addScaledVector(CAM.up, 15);
+      continue;
+    }
     const live = st.live ? 0.5 + 0.5 * Math.sin(now / 160) : 0;
     st.m.coreMat.emissiveIntensity = 0.75 + flash * 3.2 + live * 1.2;
     st.m.core.rotation.y += dt * (0.6 + flash * 4);
@@ -1615,11 +1649,18 @@ function drawRipples(now) {
   }
 }
 
+const _pts = Array.from({ length: 17 }, () => new THREE.Vector3());
 // Busy sessions: three dots run around the dashed ring. Parked ones keep sending out rings.
 function drawStatusFx(now) {
   for (const n of NODES.values()) {
     if (n.dying || !n.root.visible) continue;
-    if (n.status === 'busy') {
+    if (THEME.dots && n.status === 'busy') {
+      // what it does runs into the ring in the middle, a dotted line
+      if (n.homeKind !== 'orbit') continue;
+      _pts[0].copy(n.pos).multiplyScalar(0.86);
+      _pts[1].copy(n.pos).multiplyScalar(0.6);
+      lines.path([_pts[0], _pts[1]], n.color, 0.8, true);
+    } else if (n.status === 'busy') {
       const rad = K.HEX * 1.62 * n.scale;
       for (let i = 0; i < 3; i++) {
         const a = now / 520 + (i * TAU) / 3;
@@ -1638,7 +1679,6 @@ function drawStatusFx(now) {
   }
 }
 
-const _pts = Array.from({ length: 17 }, () => new THREE.Vector3());
 function drawWires(now) {
   for (const [k, w] of WIRES) {
     const age = now - w.t;
@@ -1659,6 +1699,7 @@ function drawWires(now) {
 }
 
 function drawTethers() {
+  if (THEME.dots) lines.circle(tmp.p.set(0, 11, 0), K.STATION_R, AXIS_X, AXIS_Z, THEME.soft, 0.16, 180);
   for (const n of NODES.values()) {
     if (n.dying || !n.root.visible) continue;
     for (const d of n.drones.values()) {
@@ -1982,7 +2023,7 @@ function seed(events) {
 function refreshCore() {
   const T = STATE?.totals;
   if (!T) return;
-  core.draw(T, STATE.byCat || {}, coreNum);
+  core.draw(T, STATE.byCat || {}, coreNum, STATE.toolSpark);
   setText(coreEl, STATE.sessions.length ? '' : 'no Claude Code session in the last 30 min');
 }
 
@@ -2164,7 +2205,7 @@ function frame(now) {
   updateBoxes(dt, now);
   raid.update(dt, now);
   updateNudge(now);
-  coreObj.position.set(0, 0, 0).addScaledVector(CAM.up, -K.CORE_R * 1.7);
+  coreObj.position.set(0, 0, 0).addScaledVector(CAM.up, -K.CORE_R * (THEME.dots ? 2.8 : 1.7));
 
   glow.begin();
   lines.begin();

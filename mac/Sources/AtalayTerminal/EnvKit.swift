@@ -103,7 +103,7 @@ struct EnvPalette: Equatable {
     var pick: Color { game ? ansi[5] : amber }
     var head: Color { game ? ansi[13] : amber }
     @ViewBuilder var sectionMark: some View {
-        if game { Rectangle().fill(pick).frame(width: EnvKit.rem(0.375), height: EnvKit.rem(0.375)) }
+        if game { SwiftUI.Circle().fill(pick).frame(width: EnvKit.rem(0.4375), height: EnvKit.rem(0.4375)) }
         else { Rectangle().fill(hair2).frame(width: EnvKit.rem(1), height: 1) }
     }
 
@@ -1061,7 +1061,7 @@ struct EnvSectionHeader<Trailing: View>: View {
             }
             // First pick of the row's width: the rule and the trailing view take what is left (else a long title is cut).
             if p.tui { p.sectionMark }
-            Text(EnvKit.upper(title)).font(.env(size, .bold)).tracking(p.tui && !p.game ? 0 : 0.1 * size).foregroundColor(p.tui ? p.head : hot ? p.accentSoft : p.txt3).lineLimit(1)
+            Text(EnvKit.upper(title)).font(.env(size, .bold)).tracking(p.game ? 0.26 * size : p.tui ? 0 : 0.1 * size).foregroundColor(p.tui ? p.head : hot ? p.accentSoft : p.txt3).lineLimit(1)
                 .layoutPriority(1)
             if let count {
                 Text("\(count)").font(.env(size, .medium)).tracking(0.02 * size).monospacedDigit().foregroundColor(p.dim)
@@ -2020,7 +2020,9 @@ struct EnvSearchField: View {
         let isFocused = focused?.wrappedValue ?? own
         let shape = RoundedRectangle(cornerRadius: EnvKit.rem(0.625), style: .continuous)
         HStack(spacing: EnvKit.rem(0.5)) {
-            if p.tui {
+            if p.game {
+                Icon("magnifyingglass", EnvKit.rem(0.875), .medium).foregroundColor(p.pick)
+            } else if p.tui {
                 Text(">").font(.env(EnvKit.rem(0.8125), .bold)).foregroundColor(Theme.cAlert)
             } else {
                 Icon("magnifyingglass", EnvKit.rem(0.75), .medium).foregroundColor(p.txt3)

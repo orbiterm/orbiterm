@@ -758,6 +758,7 @@
     toolStatus = i.toolStatus || null;
     if (info.status !== 'ended') wasAI = aiOn();
     titleEl.textContent = i.title || 'terminal';
+    titleEl.dataset.l = (/[\p{L}\p{N}]/u.exec(titleEl.textContent) || ['?'])[0].toUpperCase(); // Marcus7z's badge (marcus7z.css)
     document.title = `${i.title || 'terminal'} · Orbiterm`;
     const [labelKey, color] = STATUS[i.status] || ['', '--dim'];
     const label = labelKey ? (i.status === 'waiting' ? '⚠ ' : '') + tr(labelKey) : '';

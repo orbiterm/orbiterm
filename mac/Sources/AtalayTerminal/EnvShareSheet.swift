@@ -225,7 +225,7 @@ struct ShareSheetView: View {
         return HStack(spacing: EnvKit.rem(1)) {
             HStack(spacing: EnvKit.rem(0.5)) {
                 if p.tui { p.sectionMark }
-                Text(EnvKit.upper(title)).font(.env(size, .bold)).tracking(p.tui && !p.game ? 0 : 0.1 * size).foregroundColor(p.tui ? p.head : p.txt3)
+                Text(EnvKit.upper(title)).font(.env(size, .bold)).tracking(p.game ? 0.26 * size : p.tui ? 0 : 0.1 * size).foregroundColor(p.tui ? p.head : p.txt3)
                 Text(EnvKit.upper(note)).font(.env(size, .medium)).tracking(p.tui && !p.game ? 0 : 0.1 * size).monospacedDigit().foregroundColor(p.dim)
             }
             .lineLimit(1)

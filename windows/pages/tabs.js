@@ -487,6 +487,7 @@
     // folder), the split button, the status pill.
     const term = st === 'terminal';
     $('project').textContent = i.project || tr('tabs.chat');
+    $('project').dataset.l = (/[\p{L}\p{N}]/u.exec($('project').textContent) || ['?'])[0].toUpperCase(); // Marcus7z's badge (marcus7z.css)
     const title = term ? i.cwd || '' : i.title || '';
     hudTitle.textContent = title;
     hudTitle.title = title;

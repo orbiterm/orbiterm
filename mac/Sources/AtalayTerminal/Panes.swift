@@ -1265,6 +1265,14 @@ private final class CtxMeter: NSView {
     override func draw(_ dirtyRect: NSRect) {
         if Lunizz.on {
             let color = Lunizz.fill(frac), full = (bounds.width * frac).rounded()
+            if Lunizz.game {
+                let rail = Lunizz.rail(in: bounds, frac: frac)
+                Lunizz.railRest.setFill()
+                for r in rail.rest { r.fill(using: .sourceOver) }
+                color.setFill()
+                for r in rail.lit { r.fill() }
+                return
+            }
             color.setFill()
             NSRect(x: 0, y: 0, width: full, height: bounds.height).fill()
             color.withAlphaComponent(Lunizz.restAlpha).setFill()

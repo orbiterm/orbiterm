@@ -1,10 +1,11 @@
-/* Marcus7z (themes.json): a game's screen in blocks. Near-black violet; magenta and teal, the two ends of its player's
-   sky, for what's on and what's running, lavender lines, skin for money. Titles inside their panels behind a small
-   square, states as filled tags with dark letters, cards outlined and tinted in their state's colour, solid bars, big
-   numbers in blocks (fonts/Marcus7z.woff2), the map a halftone of small squares (--map: dots, orbit/ascii.js), and the
-   player itself on a card (player.js, marcus7z.png; made by scripts/marcus7z/build.py).
-   Built on LuNiZz's sheet: lunizz.css comes first and gives the square corners, the one face and the 8x8 icons; this
-   file only says what is different. Loaded only while Marcus7z is on (sheet.js). */
+/* Marcus7z (themes.json): a trading desk of a game. Near-black violet; magenta and teal, the two ends of its player's sky,
+   for what's on and what's running, lavender lines, skin for money. Titles in wide-spaced capitals behind a round light;
+   a chat as a trade: its letter in a filled square, its state as a filled tag, its money first; what fills up as a rail of
+   checkpoints; charts in dots (app.js dotLine); log lines with their kind in brackets; big numbers in blocks
+   (fonts/Marcus7z.woff2, made by scripts/marcus7z/build.py). The map is a ring of strands in dots with everything round it
+   as badges (--map: dots, orbit/ascii.js, core.js). The character stands on the theme's card in Themes (cloud.css).
+   Built on LuNiZz's sheet: lunizz.css comes first and gives the square corners, the one face and the icons'
+   places (marcus7z-icons.css has the drawings); this file only says what is different. Loaded only while Marcus7z is on (sheet.js). */
 @font-face { font-family: "Marcus7z Numbers"; src: url("fonts/Marcus7z.woff2") format("woff2"); font-display: block; }
 
 :root, body, .sl-root, #app, #git, #profile-view, #cloudui, #arcmodal {
@@ -39,15 +40,17 @@
   --m7-num: "Marcus7z Numbers", var(--font);
 }
 
-/* ---------- panels: a thin box, the title inside it behind a small square ---------- */
+/* ---------- panels: a thin box, the title inside it in wide capitals behind a round light ---------- */
 .panel, #top, #ticker, #mapwrap { background: rgb(var(--panel-rgb)); }
 .panel::before { inset: -1px; background: none; border: 1px solid var(--line); }
 .panel::after { display: none; }
-.panel > header { height: 26px; padding: 3px 12px 0 10px; gap: 8px; }
-.panel > header::before { flex: 0 0 6px; height: 6px; margin: 0; background: var(--t, var(--violet)); }
+.panel > header { height: 28px; padding: 4px 12px 0 10px; gap: 9px; }
+.panel > header::before { flex: 0 0 7px; height: 7px; margin: 0; background: var(--t, var(--violet)); }
+#app .panel > header::before, #app .maptag::before, #app .maptag em::before, #git .vs-title h2::before { border-radius: 50% !important; }
 .panel > header::after { height: 0; }
-.panel > header .tag, #app #chats > header .tag, .maptag span { color: var(--hi); letter-spacing: 0.1em; text-shadow: none; }
-#bottom .panel > header .tag { letter-spacing: 0.02em; }
+.panel > header .tag, #app #chats > header .tag, .maptag span { color: var(--hi); letter-spacing: 0.3em; text-shadow: none; }
+#bottom .panel > header .tag { letter-spacing: 0.06em; }
+#p-spend .spend-tabs button { padding: 0 3px; }
 .panel > header .meta { color: var(--dim); }
 #p-research, #p-spend { --t: var(--cyan); }
 #p-notes { --t: var(--green); }
@@ -56,21 +59,40 @@
 #p-workers { --t: var(--accent); }
 #p-call { --t: var(--magenta); }
 #p-call.hot { --t: var(--warn); --line: color-mix(in srgb, var(--warn) 60%, transparent); }
-.maptag { display: flex; align-items: center; }
-.maptag::before { content: ""; flex: none; width: 6px; height: 6px; margin-right: 8px; background: var(--magenta); }
+/* the map's: what runs on it in a plate of its own between two thick brackets, in the middle */
+#mapwrap { container-type: inline-size; }
+.maptag { right: 0; left: 0; height: 28px; padding: 4px 0 0 10px; }
+.maptag::before { content: ""; flex: none; width: 7px; height: 7px; margin-right: 1px; background: var(--magenta); }
+.maptag em {
+  position: absolute; left: 50%; top: 5px; display: flex; align-items: center; gap: 7px; height: 20px; padding: 0 14px; transform: translateX(-50%);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: rgba(var(--accent-rgb), 0.13); color: var(--accent); font-weight: 700; white-space: nowrap;
+  box-shadow: inset 4px 0 0 var(--accent), inset -4px 0 0 var(--accent);
+}
+.maptag em::before { content: ""; width: 6px; height: 6px; background: currentColor; }
+.maptag em:empty { display: none; }
+@container (max-width: 660px) {
+  .maptag em { left: 10px; top: 32px; transform: none; }
+}
 
-/* ---------- bars: solid, the rest of them the same colour far down ---------- */
+/* ---------- what fills up: a rail with checkpoints on it, those behind it lit ---------- */
+.bar, .lim-b, .rm-meter, .pf-bar, .ps-nbar, .bdg-bar, .mas-bar, .nf-bar-xp, .up-bar, #top .id-xp, .tp-prog > i, .tk-t > i, .tk-m > i, .bd-goal > i, .bd-lim > i {
+  --n: 10; --s: 5px;
+  --rail: linear-gradient(#000 0 0) 0 50% / 100% 1px no-repeat, linear-gradient(90deg, #000 0 var(--s), transparent 0) 0 50% / calc((100% - var(--s)) / var(--n)) var(--s) repeat-x;
+  -webkit-mask: var(--rail); mask: var(--rail);
+}
+.bar, .limits .lim-b { height: 7px; }
+.bar { --s: 7px; }
+#top .limits .lim-b { --n: 3; --s: 4px; height: 6px; }
+#top .id-xp { --n: 4; --s: 6px; height: 7px; }
 .bar > i::after, .lim-b > i::after, .rm-meter > i::after, .pf-bar > i::after, .ps-nbar > i::after, .bdg-bar > i::after, .mas-bar > i::after,
-.nf-bar-xp > i::after, .up-bar > i::after, #top .id-xp > i::after, .tp-prog > i > i::after, .tk-t > i > i::after, .tk-m > i > i::after, .bd-goal > i::after {
-  opacity: 0.2; -webkit-mask: none; mask: none;
+.nf-bar-xp > i::after, .up-bar > i::after, #top .id-xp > i::after, .tp-prog > i > i::after, .tk-t > i > i::after, .tk-m > i > i::after, .bd-goal > i > i::after, .bd-lim > i > i::after {
+  background: #8f7fc0; opacity: 0.42; -webkit-mask: none; mask: none;
 }
-.bar, .limits .lim-b, .fh .bars { height: 7px; }
+/* several colours in one: a solid band */
+.fh .bars { height: 7px; }
 .fh .bars, .mixbar, .wk .prog { background: rgba(var(--lz-rule-rgb), 0.16) !important; }
-/* the little charts, in dots */
-.card svg.spark {
-  --d: linear-gradient(90deg, #000 0 2px, transparent 0) 0 0 / 3px 100%, linear-gradient(#000 0 2px, transparent 0) 0 100% / 100% 3px;
-  -webkit-mask: var(--d); mask: var(--d); -webkit-mask-composite: source-in; mask-composite: intersect;
-}
+.card svg.spark, .bd-spark i { -webkit-mask: none; mask: none; }
+.bd-spark i { --d: linear-gradient(90deg, #000 0 2px, transparent 0) 0 0 / 3px 100%, linear-gradient(#000 0 2px, transparent 0) 0 100% / 100% 3px; -webkit-mask: var(--d); mask: var(--d); -webkit-mask-composite: source-in; mask-composite: intersect; }
 
 /* ---------- states: a filled tag, dark letters ---------- */
 .pill, .pill.busy, .pill.idle, .pill.waiting, .pill.ended { padding: 1px 6px; background: var(--c) !important; color: var(--ink); letter-spacing: 0.02em; }
@@ -82,12 +104,93 @@
 .yc.waiting .b { background: var(--warn) !important; }
 .yc.idle .b { background: var(--cyan) !important; }
 
-/* ---------- cards: the state's colour round them and, faintly, in them ---------- */
-.card { border-color: color-mix(in srgb, var(--c) 55%, transparent); background: color-mix(in srgb, var(--c) 9%, transparent); }
-.card::before { display: none; }
-.card:hover { border-color: var(--c); }
-.card .cost { color: var(--amber); }
+/* ---------- a chat, as a trade: [W] web-app [WORKING] ···· 0:05, its money, what it's on, its chart ---------- */
+#app .card {
+  display: grid; grid-template-columns: auto minmax(5ch, max-content) auto minmax(0, 1fr) auto auto; align-items: center; gap: 4px 7px; padding: 8px 9px;
+  border-color: color-mix(in srgb, var(--c) 60%, transparent); background: color-mix(in srgb, var(--c) 9%, transparent);
+}
+#app .card > * { grid-column: 1 / -1; margin: 0; }
+#app .card:hover { border-color: var(--c); }
+.card .ch, .card .pill { display: contents; }
+.card::before, .card .nm, .card .ps, .card .pt, .card .lights { grid-row: 1; }
+.card::before {
+  content: attr(data-l); position: static; grid-column: 1; width: 18px; height: 16px; background: var(--c); box-shadow: none;
+  color: var(--ink); font: 700 11px/16px var(--font); text-align: center;
+}
+.card .nm { grid-column: 2; }
+.card .ps { grid-column: 3; padding: 1px 6px; background: var(--c); color: var(--ink); font-size: 0.82em; font-weight: 700; letter-spacing: 0.06em; white-space: nowrap; }
+.card .pt { grid-column: 5; color: var(--txt3); font-size: 0.9em; font-weight: 400; letter-spacing: 0; }
+.card .lights { grid-column: 6; margin: 0 -2px 0 0; gap: 3px; opacity: 0.6; }
+.card:hover .lights, .card:focus-visible .lights { opacity: 1; }
+.card .kv { order: 1; gap: 1px 9px; }
+.card .kv .cost { order: -1; margin: 0; color: var(--green); }
+.card .kv .cost:empty { display: none; }
+.card .title { order: 2; }
+.card .act { order: 3; }
+.card svg.spark { order: 4; height: 20px; }
+.card .ctx { order: 5; }
+.card .ag { order: 6; }
+.card .flags { order: 7; }
+.card .ag:empty, .card .flags:empty { display: none; }
+#app .card .path { order: 8; }
+#app .card:has(.kind:not(:empty)) .path { grid-column: 1 / 5; }
+#app .card .ch .kind { order: 9; grid-column: 5 / -1; padding: 0; color: var(--txt3); font-weight: 400; text-align: right; }
+.card.collapsed .kind { display: none; }
 .ln.prompt { background: rgba(255, 79, 174, 0.14); }
+
+/* ---------- lines: 00:08 [RANK] who, what ---------- */
+.ln { grid-template-columns: 56px 66px minmax(0, 76px) minmax(0, 1fr) auto; }
+.ln > .tm, .ln > .cat { order: -1; }
+.ln .cat { text-transform: uppercase; font-size: 0.92em; }
+.ln .cat::before, .rf .k::before, #app .sl-ai::before { content: "["; }
+.ln .cat::after, .rf .k::after, #app .sl-ai::after { content: "]"; }
+.rf .k { font-size: 0.92em; text-transform: uppercase; }
+.rf, .ln { border-bottom: 0; }
+
+/* ---------- the smaller boxes: a subagent, a chat that waits for you ---------- */
+#workers .wk, #call .yc { margin-bottom: 5px; padding: 6px 8px; border: 1px solid color-mix(in srgb, var(--k) 45%, transparent); background: color-mix(in srgb, var(--k) 8%, transparent); }
+#workers .wk { --k: var(--violet); }
+#workers .wk.done { --k: var(--txt3); }
+#call .yc { --k: var(--cyan); }
+#call .yc.waiting { --k: var(--warn); }
+#workers .wk:hover, #call .yc:hover { border-color: var(--k); }
+.wk .prog { height: 3px; margin-top: 5px; }
+
+/* ---------- the saved chats: no tree; a folder's name on a dotted line, its chats under it, how old they are first ---------- */
+#app .sl-sec { gap: 0.9em; color: var(--hi); letter-spacing: 0.3em; }
+#app .sl-sec::before { content: ""; flex: 0 0 6px; height: 6px; background: var(--violet); }
+#app .sl-sec::after { height: 0; }
+#app .sl-sec .n, #app .sl-sec .live-note, #app .sl-sec .warn { letter-spacing: 0.04em; }
+#app #chats .sl-fb .fb-open .lab { color: var(--hi); letter-spacing: 0.3em; }
+#app #chats .sl-fb .fb-open .lab::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 0.9em; background: var(--violet); vertical-align: 0.12em; }
+#app .sl-fold { margin-top: 0.3em; color: var(--violet); }
+#app .sl-fold .nm { letter-spacing: 0.06em; }
+#app .sl-fold .nm::after { content: none; }
+#app .sl-fold .sp { min-width: 1em; height: 2px; background: radial-gradient(circle at 1px 1px, var(--lz-tree) 1px, transparent 1.2px) 0 0 / 5px 2px repeat-x; }
+#app .sl-rows > *::before, #app .sl-rows > .sl-row::after, #app .sl-more::after { content: none; }
+#app .sl-row { padding: 0 0.5em 0 0.2em; }
+#app .sl-more, #app .sl-empty { padding-left: 4.6em; }
+#app .sl-row .age, #app .sl-row .star { order: -1; flex: 0 0 3.2em; text-align: right; }
+#app .sl-row .star { display: grid; justify-items: end; }
+#app .sl-row:hover .age { display: block; }
+#app .sl-row.term .age { order: 1; flex: none; }
+#app .sl-ai { color: var(--violet); }
+#app .sl-find > span#chats-find-i::before { content: none; }
+#app .sl-find > span#chats-find-i svg { display: block; width: 16px; height: 16px; color: var(--lz-on); }
+/* where LuNiZz has a prompt's >: the magnifier in a field to search in, a caret in one to write in */
+#cloudui .st-find::before, #friends-view .fr-field.fr-find::before {
+  content: ""; flex: none; width: 16px; height: 16px; background: var(--lz-on); -webkit-mask: var(--g-search) 0 0 / 16px 16px; mask: var(--g-search) 0 0 / 16px 16px;
+}
+:root, body, .pk, .wt { --lz-gt: var(--g-find) 4px 50% / 16px 16px no-repeat; }
+.pk-filter { padding-left: 25px; }
+.cs-find-l, .cs-find-l:focus-within { padding-left: 25px; }
+.wt-in, .wt.ship .wt-in { padding-left: 10px; background: var(--lz-field); }
+.bld-compose::before, .md-inw::before, #git .vs-ed:empty::before, #git .vs-editor::before, .mb-input .pr::before, .fc-box::before, .pe-field::before, .cm-box::before,
+.cm-compose .mb-e-top::before, #cloudui .fbk-box::before, #cloudui .sx-field::before, #friends-view .fr-field:not(.fr-find)::before { content: "\258f"; color: var(--lz-on); }
+#git .vs-welcome::before, #git .vs-note::before, .pk-empty::before, .cs-none::before { content: "\25aa "; color: var(--violet); }
+#app .sl-fold .tn svg, #app .sl-fold .pin, #app .sl-row.term svg { width: 16px; height: 16px; }
+#app .sl-row.term > svg:first-child { margin-left: calc(3.2em - 14px); }
+#app .sl-row.is-front, #app .sl-row.is-front:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lz-on) 70%, transparent); }
 
 /* ---------- numbers in blocks ---------- */
 .spend-big { color: #d9fff6; font: 400 30px/1.1 var(--m7-num); }
@@ -118,52 +221,17 @@
 .fc-tab.on .fc-av, .fc-tab.on img { border-color: transparent; }
 
 /* ---------- on the map ---------- */
+/* a tool: a filled square with its letter, its name and count under it; brackets while a call is there */
+#space .labels .stl { gap: 2px; }
+#space .labels .stl::before { content: attr(data-l); display: block; width: 24px; height: 18px; background: var(--c); color: var(--ink); font: 700 12px/18px var(--font); text-align: center; text-shadow: none; }
+#space .labels .stl.lit::before { background: #fff; box-shadow: -5px 0 0 -1px rgb(var(--deep-rgb)), 5px 0 0 -1px rgb(var(--deep-rgb)), -7px 0 0 -1px var(--c), 7px 0 0 -1px var(--c); }
+#space .labels .stl > *, #space .labels .sl { background: none; }
+#space .labels .stl .h b { color: var(--txt2); font-weight: 400; }
+#space .labels .stl .n { color: var(--hi); font-weight: 700; }
+#space .labels :is(.sl, .stl, .shl, .dl) { text-shadow: 0 0 2px rgb(var(--deep-rgb)), 0 0 3px rgb(var(--deep-rgb)), 0 0 3px rgb(var(--deep-rgb)); }
 .pwr-sw::before { font-size: 1.25em; }
 .on > .pwr-sw::before { color: var(--lz-on); }
 #minimap { background: rgb(var(--panel-rgb)); border-color: var(--line); }
-
-/* ---------- the player ---------- */
-.m7-card {
-  position: relative; flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 14px; width: 100%; margin: 0 0 8px; padding: 9px 12px 9px 9px;
-  overflow: hidden; border: 1px solid color-mix(in srgb, var(--lz-on) 60%, transparent); background: color-mix(in srgb, var(--lz-on) 7%, rgb(var(--panel-rgb))); color: var(--txt);
-  font: 12px/1.35 var(--font); text-align: left; cursor: pointer; container: m7 / inline-size;
-}
-.m7-card:hover { border-color: var(--lz-on); background: color-mix(in srgb, var(--lz-on) 12%, rgb(var(--panel-rgb))); }
-.m7-card:focus-visible { outline: 1px solid var(--lz-on); outline-offset: 1px; }
-.m7-pic { flex: none; }
-.m7-pic img { display: block; width: 112px; height: 112px; outline: 1px solid #fff; outline-offset: -1px; image-rendering: pixelated; }
-.m7-in { display: grid; gap: 5px; min-width: 0; }
-.m7-h { display: flex; align-items: center; gap: 8px; }
-.m7-h::before { content: ""; flex: none; width: 6px; height: 6px; background: var(--lz-on); }
-.m7-h b { color: var(--hi); letter-spacing: 0.32em; }
-.m7-h em { margin-left: auto; padding: 0 5px; overflow: hidden; background: var(--accent); color: var(--ink); font-style: normal; font-weight: 700; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }
-.m7-n { display: flex; align-items: flex-end; gap: 8px; min-width: 0; }
-.m7-n b { overflow: hidden; color: var(--lz-on); font-size: 15px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
-.m7-lv { flex: none; margin-left: auto; color: #d9fff6; font: 400 20px/20px var(--m7-num); }
-.m7-lv small { color: var(--dim); font: 400 11px/1 var(--font); }
-/* checkpoints: squares for what's reached, a line to where you are, the next one in skin, the rest to come */
-.m7-cp { position: relative; display: flex; justify-content: space-between; height: 24px; margin: 3px 6px 0; }
-.m7-cp::before, .m7-cp::after { content: ""; position: absolute; top: 4px; left: 0; height: 1px; }
-.m7-cp::before { right: 0; background: var(--line); }
-.m7-cp::after { width: var(--at); background: var(--accent); }
-.m7-cp i { position: relative; z-index: 1; width: 0; font-style: normal; }
-.m7-cp i::before { content: ""; position: absolute; top: 1px; left: -4px; width: 5px; height: 5px; border: 1px solid var(--dim2); background: rgb(var(--panel-rgb)); }
-.m7-cp i.ok::before { top: 0; width: 9px; height: 9px; border: 0; background: var(--accent); }
-.m7-cp i.next::before { border-color: var(--amber); }
-.m7-cp i em { position: absolute; top: 11px; left: 0; color: var(--dim2); font-size: 10px; font-style: normal; transform: translateX(-50%); }
-.m7-cp i.ok em { color: var(--accent); }
-.m7-cp i.next em { color: var(--amber); font-weight: 700; }
-.m7-cp u { position: absolute; z-index: 2; top: 2px; left: var(--at); width: 5px; height: 5px; margin-left: -2px; background: #fff; }
-/* today's time drops out of the line, whole, where there's no room for both */
-.m7-f { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; height: 14px; overflow: hidden; line-height: 14px; color: var(--dim); font-size: 11px; white-space: nowrap; }
-.m7-f b { color: var(--txt); font-weight: 700; }
-@media (max-width: 1360px), (max-height: 860px) {
-  .m7-card { gap: 11px; padding: 7px 10px 7px 7px; }
-  .m7-pic img { width: 84px; height: 84px; }
-  .m7-in { gap: 2px; }
-  .m7-h b { letter-spacing: 0.16em; }
-}
-@media (max-height: 700px) { .m7-card { display: none; } }
 
 /* ---------- every other box: whole, its title inside it ---------- */
 :root, body, .sl-root, #app, #cloudui, #arcmodal { --lz-dbl: 1px solid; --lz-scrim: rgba(11, 8, 16, 0.72); }
@@ -250,3 +318,151 @@
 #cloudui .st-more[open] > summary::before { content: "\25be"; }
 .wt-steps li.warn .dot::after, .cu-press i::before { content: "!" !important; }
 .wt-steps li.bad .dot::after, .cu-step.bad .dot::after { content: "\00d7" !important; }
+
+/* ---------- the other screens: the same pieces as the dashboard ---------- */
+/* a title over a part: wide capitals behind a round light */
+:is(.bd-eyebrow, .bd-wc-h, .rm-made h3, .bld-sh-in h4, .nf-sec, .nf-eyebrow, .nf-h, .md-h, .pp-how .pp-h, .bld-lbl, .wt-lab, .lim-pop .lp-h),
+#cloudui :is(.hk-h, .st-h, .fbk-h), #friends-view .fr-sec, .ps-hours .ps-in > .ps-head, .gh-head h2, .pv-tok > h2, .pv-h2h > h2, .pv-cm > h2, #profile-view .sc-title, #git .vs-title h2 { color: var(--hi); font-weight: 700; letter-spacing: 0.16em; }
+:is(.bd-eyebrow, .bd-wc-h, .nf-eyebrow, .nf-sec) :is(small, button), #friends-view .fr-sec .n, .bld-lbl .n { letter-spacing: 0; }
+:is(.bd-eyebrow, .bd-wc-h, .rm-made h3, .bld-sh-in h4, .nf-sec, .nf-eyebrow, .nf-h, .md-h, .pp-how .pp-h)::before, #cloudui :is(.hk-h:not(.danger-h), .st-h)::before, #friends-view .fr-sec::before,
+.bld-col-h h3::before, #git .vs-title h2::before, .ps-hours .ps-in > .ps-head::before, .gh-head::before, .pv-tok > h2::before, .pv-h2h > h2::before, .pv-cm > h2::before, #profile-view .sc-bar::before {
+  content: ""; display: inline-block; flex: 0 0 7px; width: 7px; height: 7px; margin-right: 8px; border-radius: 50% !important; background: var(--c, var(--violet)); vertical-align: 1px;
+}
+:is(.bd-eyebrow, .bd-wc-h, .nf-sec, .nf-eyebrow)::before, #friends-view .fr-sec::before { margin-right: 2px; }
+#board-view .bd-eyebrow::before { background: var(--accent); }
+/* round, whatever sits in the app (LuNiZz's corners are square down to the last piece) */
+#app :is(.bd-eyebrow, .bd-wc-h, .rm-made h3, .bld-sh-in h4, .nf-sec, .nf-eyebrow, .nf-h, .md-h, .pp-how .pp-h, .bld-col-h h3, .ps-head, .gh-head, .pv-tok > h2, .pv-h2h > h2, .pv-cm > h2, .sc-bar)::before,
+#git .vs-title h2::before { border-radius: 50% !important; }
+/* every other title: white, not amber */
+:is(.rm-head h2, .vb-head h1, .bd-empty h2, .bld-reward h2, .nf-empty h3, .md-head h2, .pk-h, .cs-group h3, .cu-eyebrow, .cu-gh h3, .cu-sec h4, .np-lbl, .nai-h, .nt-pop h4, .sh-sheet h3, .sh-hereNow h4, .mb-e-h, .pp-h, .pv-lock h2, .pv-new h3,
+.pe-h, .pe-ask-in b, .pe-crop h2, .cm-h, .cm-h1, .cm-h2, .cm-h3, .cm-all .cm-all-h, .shc-title, .orb-eyebrow, .wr-start h1, .lim-pop .lp-h, .pl-menu .pl-h, .nb-h1 .nb-text), #app .sl-blank h3, #git .fe-md :is(h1, h2, h3, h4, h5, h6),
+#friends-view .fr-emp h3, #cloudui :is(.st-h, .hk-h), #cloudui .st-accts .ac-new h4, #cloudui .fbk-ql header .nm { color: var(--hi); }
+#cloudui .st-h:not(.danger-h) { color: var(--hi); }
+#cloudui .hk-h.danger-h { color: var(--red); }
+:is(.pk-h, .cs-group h3, .cu-eyebrow, .cu-sec h4, .np-lbl, .pp-h, .pe-h, .mb-e-h, .orb-eyebrow, .lim-pop .lp-h, .pl-menu .pl-h) { letter-spacing: 0.14em; }
+.nb-h2 .nb-text, .cm-h2 { color: var(--lz-on); }
+#friends-view .fr-sec .n::before, #friends-view .fr-sec .n::after { content: none; }
+
+/* the main thing to press: filled */
+:is(.topbtn.primary, .bd-primary, .bld-btn.primary, .nf-btn.primary, .shc-btn.primary, .pk-foot .pk-ok, .wt-btn.go, .cu-strip .go, .np-btn.primary, .mb-actions button.go, .mb-env-btns button.go, .fc-ask-btns .go,
+.pp-edit, .mn-btn.go, .st-primary, .st-btn.primary, .sx-send, .mas-go, .hk-now, .pe-primary, .fr-btn.go, .bld-mine .bld-btn.go):not(:disabled):not([aria-disabled="true"]):not([aria-expanded="true"]) {
+  background: var(--accent) !important; color: var(--ink) !important;
+}
+:is(.topbtn.primary, .bd-primary, .bld-btn.primary, .nf-btn.primary, .shc-btn.primary, .pk-foot .pk-ok, .wt-btn.go, .cu-strip .go, .np-btn.primary, .mb-actions button.go, .mb-env-btns button.go, .fc-ask-btns .go,
+.pp-edit, .mn-btn.go, .st-primary, .st-btn.primary, .sx-send, .mas-go, .hk-now, .pe-primary, .fr-btn.go, .bld-mine .bld-btn.go):not(:disabled):not([aria-disabled="true"]):not([aria-expanded="true"]):hover { background: var(--accent-soft) !important; }
+:is(.pk-foot .pk-ok, .wt-btn.go, .mn-btn.go, .shc-btn.primary) kbd { color: inherit; }
+
+/* charts: columns of dots */
+.bd-bar-in, .bd-d.you .bd-bar-in, .bd-stack, .ps-bar, .ps-d.today .ps-bar {
+  -webkit-mask: linear-gradient(90deg, #000 0 3px, transparent 0) 0 100% / 5px 100%, linear-gradient(#000 0 3px, transparent 0) 0 100% / 100% 5px; -webkit-mask-composite: source-in;
+  mask: linear-gradient(90deg, #000 0 3px, transparent 0) 0 100% / 5px 100%, linear-gradient(#000 0 3px, transparent 0) 0 100% / 100% 5px; mask-composite: intersect;
+}
+.bd-spark i {
+  -webkit-mask: linear-gradient(90deg, #000 0 2px, transparent 0) 0 100% / 3px 100%, linear-gradient(#000 0 2px, transparent 0) 0 100% / 100% 3px; -webkit-mask-composite: source-in;
+  mask: linear-gradient(90deg, #000 0 2px, transparent 0) 0 100% / 3px 100%, linear-gradient(#000 0 2px, transparent 0) 0 100% / 100% 3px; mask-composite: intersect;
+}
+.bd-spark i.later { background: var(--lz-tree); }
+
+/* the leaderboard: a card a person, the place in a square; the first three on a line of light over a field of dots */
+.bd-cols { background: none; }
+.bd-row, .bd-row.anon:hover { background: rgba(var(--lz-rule-rgb), 0.07); }
+.bd-row + .bd-row { margin-top: 4px; }
+.bd-row:hover { background: rgba(var(--lz-rule-rgb), 0.16); }
+.bd-row.me, .bd-row.me:hover { box-shadow: inset 0 0 0 1px var(--lz-on); }
+.bd-row .bd-pos { display: grid; place-items: center; justify-self: center; width: auto; min-width: 1.75rem; height: 1.375rem; padding: 0 0.3rem; background: rgba(var(--lz-rule-rgb), 0.24); color: var(--hi); font-weight: 700; text-align: center; }
+.bd-row.me .bd-pos { background: var(--lz-on); color: var(--ink); }
+.bd-podstep { border: 0; border-top: 2px solid rgb(var(--m)); background: conic-gradient(from 270deg at 2px 2px, rgba(var(--m), 0.42) 25%, transparent 0) 0 0 / 6px 6px; }
+.bd-pn, .bd-podstep.lit .bd-pn { background: rgb(var(--m)); color: var(--ink); }
+.bd-you { padding: 0 5px; background: var(--lz-on); color: var(--ink); font-size: 0.6875rem; line-height: 1.4; }
+.bd-you::before, .bd-you::after { content: none; }
+.bd-week { background: rgba(var(--lz-rule-rgb), 0.03); }
+#board-view .bd-wc { border: 0; background: rgba(var(--lz-rule-rgb), 0.07); }
+
+/* the roadmap: no frame round a list, its colour over it as a line; a card a task */
+#roadmap-view .bld-col { border: 0; border-top: 2px solid var(--c); background: none; padding-inline: 0; }
+#roadmap-view .bld-col-h h3 { margin: 0; letter-spacing: 0.12em; text-transform: uppercase; }
+.bld-col-h h3 .bld-st { display: none; }
+.bld-stack { display: grid; align-content: start; gap: 6px; }
+.bld-card { padding: 9px 10px 10px; background: rgba(var(--lz-rule-rgb), 0.08); }
+.bld-card:hover { background: rgba(var(--lz-rule-rgb), 0.18); }
+.bld-card.you, .bld-card.you:hover { box-shadow: inset 0 0 0 1px var(--lz-on); }
+.rm-opt { margin-top: 6px; background: rgba(var(--lz-rule-rgb), 0.08); }
+.rm-opt:hover { background: rgba(var(--lz-rule-rgb), 0.18); }
+.rm-opt.on, .vb-votecol .rm-opt.on, .vb-votecol .rm-opt.on:hover { background: rgba(var(--accent-rgb), 0.12); box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.6); }
+.bld-mine { background: rgba(var(--accent-rgb), 0.08); }
+.bld-who .bld-tag { padding: 0 5px; background: var(--green); color: var(--ink); }
+
+.bd-past[aria-current="true"], .pf-rk.now, #git .vs-r.sel, #git .vs-r.sel:hover { box-shadow: inset 0 0 0 1px var(--lz-on); }
+
+/* what happened: a card a line */
+.nf-row, .nf-row:has(+ .nf-group) { margin-top: 0; background: rgba(var(--lz-rule-rgb), 0.07); }
+.nf-row + .nf-row, .nf-group + .nf-row, .nf-row + .nf-group { margin-top: 5px; }
+.nf-row:hover { background: rgba(var(--lz-rule-rgb), 0.16); }
+.nf-row[aria-current="true"], .nf-group > .nf-row[aria-current="true"] { box-shadow: inset 0 0 0 1px var(--lz-on); }
+.nf-row.unread:not([aria-current="true"]) { background: rgba(var(--accent-rgb), 0.09); }
+.nf-row.unread .nf-dot { border-radius: 50% !important; background: var(--lz-on); }
+.nf-kids .nf-row::before, .nf-kids .nf-row::after { content: none; }
+.nf-kids .nf-row { margin-left: 0.75rem; padding-left: 0.75rem; }
+
+/* settings: the parts as tiles, a group as one tinted box with its name over it */
+#cloudui .st-nav { gap: 4px; padding: 8px 10px; }
+#cloudui .st-nav button { padding: 0 10px; background: rgba(var(--lz-rule-rgb), 0.08); color: var(--txt2); }
+#cloudui .st-nav button:hover { background: rgba(var(--lz-rule-rgb), 0.18); }
+#cloudui .st-nav button.on { background: var(--lz-on); color: var(--ink); }
+#cloudui .st-nav button.on .st-ico { color: var(--ink); }
+#cloudui .st-nav button.on::before { content: none; }
+#cloudui .st-title { color: var(--hi); font-size: 1.0625rem; letter-spacing: 0.2em; }
+#cloudui .st-title::before { content: none; }
+#cloudui :is(.st-h, .hk-h.danger-h) { margin: 0 0 6px; padding: 0; background: none; }
+#cloudui :is(.st-box, .st-prof .prof-host) { border: 0; background: rgba(var(--lz-rule-rgb), 0.08); }
+#cloudui .danger-zone { background: rgba(var(--red-rgb), 0.08); }
+#cloudui .mn-settings :is(.hk-row + .hk-row, .hk-info > .hk-row + .hk-row, .st-box > .ks-row:not([hidden]) ~ .ks-row) { border-top: 1px solid var(--line-soft); }
+#cloudui .st-l b { font-weight: 700; }
+#cloudui .st-sub .st-l { padding-left: 14px; }
+#cloudui .st-sub .st-l::before { content: ""; left: 0; top: 0.25rem; bottom: 0.25rem; width: 3px; background: var(--violet); }
+#cloudui .st-tag { padding: 0 5px; background: var(--violet); color: var(--ink); font-weight: 700; }
+#cloudui .st-tag::before, #cloudui .st-tag::after, .lim-pop .st-tag::before, .lim-pop .st-tag::after { content: none; }
+/* a switch: a track of two squares, the lit one says which way */
+:is(#cloudui, #themes-view) :is(.hk-sw, .th-mas-sw)::before, .pv-gh .hk-sw::before, .pwr-sw::before, .pl-menu .pl-sw::before {
+  content: ""; display: inline-block; box-sizing: border-box; width: 30px; height: 16px; border: 1px solid var(--txt3); background: linear-gradient(var(--txt3) 0 0) 2px 50% / 10px 10px no-repeat; vertical-align: -3px;
+}
+:is(#cloudui, #themes-view) :is(.hk-sw, .th-mas-sw)[aria-checked="true"]::before, .pv-gh .hk-sw[aria-checked="true"]::before, .on > .pwr-sw::before, .pl-menu .pl-row.on .pl-sw::before {
+  content: ""; border-color: var(--accent); background: linear-gradient(var(--accent) 0 0) calc(100% - 2px) 50% / 10px 10px no-repeat, rgba(var(--accent-rgb), 0.2);
+}
+.on > .pwr-sw::before { border-color: var(--lz-on); background: linear-gradient(var(--lz-on) 0 0) calc(100% - 2px) 50% / 10px 10px no-repeat, rgba(255, 79, 174, 0.2); }
+
+/* the themes, the ways in, friends */
+#themes-view .th-name::before, #themes-view .th-card.on .th-name::before { content: none; }
+#themes-view .th-card .th-shot { border-color: transparent; }
+#themes-view .th-card:is(:hover, .hot, .on) .th-shot { border-color: var(--lz-on); }
+#themes-view .th-card.on .th-name { width: fit-content; padding: 0 6px; background: var(--lz-on); color: var(--ink); }
+#themes-view .th-card.on .th-name em { color: var(--ink); }
+#cloudui .wel-ways { gap: 6px; }
+#cloudui .wel-way, #cloudui .wel-way:first-child { background: rgba(var(--lz-rule-rgb), 0.1); }
+#cloudui .wel-way:hover, #cloudui .wel-way:focus-visible { background: var(--lz-sel); box-shadow: inset 0 0 0 1px var(--lz-on); }
+#cloudui .wel-way b::before, #cloudui .wel-way b::after { content: none; }
+#cloudui .wel-way small { padding-left: 0; }
+#friends-view .fr-tile { border-color: transparent; background: rgba(var(--lz-rule-rgb), 0.08); }
+#friends-view .fr-tile.on { border-color: rgba(var(--accent-rgb), 0.5); background: rgba(var(--accent-rgb), 0.07); }
+#friends-view .fr-tile.sel { background: var(--lz-sel); }
+#friends-view .rq-card { background: rgba(var(--accent-rgb), 0.07); }
+
+/* source control: a folder's files under it without a tree */
+#git :is(.vs-file, .vs-hc) .vs-fi, #git .vs-file:not(:has(+ .vs-file)) .vs-fi, #git .vs-hc:not(:has(+ .vs-hc)) .vs-fi { background: none !important; }
+#git .vs-ph h3 { color: var(--hi); letter-spacing: 0.1em; text-transform: uppercase; }
+
+/* writing: a heading by its size and colour, no # before it */
+.np-ed > :is(.nb-h1, .nb-h2, .nb-h3)::before, #git .fe-md :is(h1, h2, h3, h4, h5, h6)::before, :is(.cm-h1, .cm-h2, .cm-h3)::before { content: none; }
+.np-ed > .nb-h1, .np-mini .nb-h1 { color: var(--hi); }
+
+/* messages: what a friend says in one tint, your own in another */
+.mb-msg { background: linear-gradient(rgba(96, 165, 255, 0.08) 0 0) 100% 0 / calc(100% - 40px) 100% no-repeat; }
+.mb-msg.mine { padding-left: var(--gut); background: linear-gradient(rgba(var(--accent-rgb), 0.12) 0 0) 100% 0 / calc(100% - 40px) 100% no-repeat; }
+.mb-msg:hover { background: linear-gradient(rgba(var(--lz-rule-rgb), 0.2) 0 0) 100% 0 / calc(100% - 40px) 100% no-repeat; }
+.mb-msg::before { width: 2px; opacity: 1; }
+.mb-msg.mine::after { content: none; }
+.mb-msg.mine .b { color: var(--hi); }
+.ps-ch { color: var(--hi); }
+/* [ Commit ][ v ]: filled, as the main thing to press */
+#git .vs-bd:not(.off) :is(.vs-tb, .vs-db) { background: var(--accent); color: var(--ink); }
+#git .vs-bd:not(.off) :is(.vs-tb, .vs-db):hover { background: var(--accent-soft); color: var(--ink); }

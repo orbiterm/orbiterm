@@ -40,7 +40,8 @@ const mapColors = (() => {
   const plain = [...Object.values(CAT), ...Object.values(STATUS)].map((o) => o.color), hues = [...HUES], ctx = MAPCOL.ctx;
   return () => {
     const css = getComputedStyle(document.getElementById('mapwrap') || document.documentElement);
-    const own = !!css.getPropertyValue('--map').trim();
+    const map = css.getPropertyValue('--map').trim(), own = !!map;
+    MAPCOL.dots = map === 'dots';
     const tok = (v, old) => (own && css.getPropertyValue(v).trim()) || old;
     const vars = [...Object.values(CAT).map((c) => c.css.slice(4, -1)), '--accent', '--warn', '--cyan', '--dim2'];
     [...Object.values(CAT), ...Object.values(STATUS)].forEach((o, i) => { o.color = tok(vars[i], plain[i]); });
@@ -1126,7 +1127,21 @@ function placeholder(box, html, cls = 'empty') {
   box.innerHTML = `<div class="${cls}">${html}</div>`;
   box.dataset.empty = key;
 }
+// Marcus7z's charts (--map: dots) are drawn in dots: one a column along the line, on a grid of 3 px. `aw`: how wide a dot is
+// in the chart's own units, for a chart stretched wider than its viewBox.
+function dotLine(arr, w, h, aw) {
+  const max = Math.max(...arr, 1e-9), n = Math.floor(w / (aw * 1.5)), out = [];
+  const soft = arr.map((v, i) => (v * 2 + (arr[i - 1] ?? v) + (arr[i + 1] ?? v)) / 4);
+  for (let i = 0; i < n; i++) {
+    const at = (i / (n - 1)) * (arr.length - 1), a = Math.floor(at), b = Math.min(arr.length - 1, a + 1);
+    const v = soft[a] + (soft[b] - soft[a]) * (at - a);
+    out.push([i * aw * 1.5, h - 2 - Math.round(((v / max) * (h - 3)) / 3) * 3]);
+  }
+  return out;
+}
+const dotPath = (pts, aw, color) => `<path d="${pts.map(([x, y]) => `M${+x.toFixed(2)} ${y}h${aw}v2h-${aw}z`).join('')}" style="fill:${color}" shape-rendering="crispEdges"/>`;
 function sparkBars(arr, col) {
+  if (MAPCOL.dots) return dotPath(dotLine(arr, 120, 20, 1.1), 1.1, col);
   const max = Math.max(1, ...arr);
   const w = 120 / arr.length;
   return arr
@@ -1137,6 +1152,15 @@ function sparkBars(arr, col) {
     .join('');
 }
 function areaChart(arr, color, w, h) {
+  if (MAPCOL.dots) {
+    // under the line every other place of the grid, dim
+    const pts = dotLine(arr, w, h, 2);
+    let under = '';
+    pts.forEach(([x, y], i) => {
+      for (let r = y + 3 + (i % 2) * 3; r < h; r += 6) under += `M${x} ${r}h2v2h-2z`;
+    });
+    return `<path d="${under}" style="fill:${color};fill-opacity:0.32" shape-rendering="crispEdges"/>${dotPath(pts, 2, color)}`;
+  }
   const max = Math.max(...arr, 1e-9);
   const step = w / Math.max(1, arr.length - 1);
   const pts = arr.map((v, i) => `${i ? 'L' : 'M'}${(i * step).toFixed(1)} ${(h - 2 - (v / max) * (h - 5)).toFixed(1)}`).join(' ');
@@ -1450,7 +1474,7 @@ function createCard() {
   const el = document.createElement('div');
   el.className = 'card';
   el.__born = Date.now();
-  el.innerHTML = `<div class="ch"><span class="lights"><i class="l-close"></i><i class="l-min"></i></span><b class="nm"></b><span class="kind"></span><span class="pill"></span></div>
+  el.innerHTML = `<div class="ch"><span class="lights"><i class="l-close"></i><i class="l-min"></i></span><b class="nm"></b><span class="kind"></span><span class="pill"><span class="ps"></span> <span class="pt"></span></span></div>
 <div class="title"></div><div class="path"></div><div class="act"></div>
 <div class="ctx"><span>${esc(t('app.card.ctx'))}</span><div class="bar"><i></i></div><span class="ctxv"></span></div>
 <div class="kv"><span class="md"></span><span>${esc(t('app.card.tools'))} <b class="tl"></b></span><span>${esc(t('app.card.web'))} <b class="wb"></b></span><span>${esc(t('app.card.err'))} <b class="er"></b></span><span class="mem" hidden>${esc(t('app.card.mem'))} <b class="mm"></b></span><span class="cost"></span></div>
@@ -1476,13 +1500,15 @@ function updateCard(el, s) {
   q('.l-close').title = s.status === 'ended' ? t('app.card.removeTitle') : t('app.card.endTitle');
   q('.l-min').title = folded ? t('app.card.expand') : t('app.card.collapse');
   setText(q('.nm'), s.name);
+  el.dataset.l = (s.name.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase(); // Marcus7z's badge
   const winOpen = !!(window.__winOpen && window.__winOpen[s.id]);
   el.classList.toggle('winopen', winOpen);
   const host = winOpen ? t('app.card.window') : s.host === 'app' ? t('app.card.inApp') : s.host === 'term' ? t('app.card.ext', { tty: String(s.tty || t('chats.term.label')).replace('/dev/', '') }) : '';
   setText(q('.kind'), [s.kind && s.kind !== 'interactive' ? s.kind : '', host].filter(Boolean).join(' · '));
   const pill = q('.pill');
   pill.className = `pill ${s.status}`;
-  setText(pill, `${STATUS[s.status].label} ${s.status === 'ended' ? '' : clock(Date.now() - (s.statusSince || s.lastTs))}`);
+  setText(q('.ps'), STATUS[s.status].label);
+  setText(q('.pt'), s.status === 'ended' ? '' : clock(Date.now() - (s.statusSince || s.lastTs)));
   setText(q('.title'), s.title || s.lastPrompt || '—');
   q('.title').title = s.lastPrompt || '';
   // The folder and its branch, as the first cards had them (a worktree's card: its own folder and branch).

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { printCard, printLines } from './ascii.js';
+import { printBadge, printLines } from './ascii.js';
 import { TAU } from './util.js';
 
 // The session hexagon of the dashboard (same look as the old 2D map), drawn into canvas
@@ -33,7 +33,7 @@ export class SessionIcon {
     this.key = '';
   }
   // R: shared helpers from app.js; s: session; hue: session colour (css string)
-  // ascii: { back, dots } on a map drawn in characters: a box of them instead of the hexagon; in dots: a card (ascii.js)
+  // ascii: { back, dots } on a map drawn in characters: a box of them instead of the hexagon; in dots: a badge (ascii.js)
   draw(R, s, hue, ascii) {
     const st = R.STATUS[s.status] || R.STATUS.busy;
     const pct = s.ctxMax ? Math.min(1, s.ctx / s.ctxMax) : 0;
@@ -47,7 +47,8 @@ export class SessionIcon {
     const x = this.x, c = ICON.size / 2, r = ICON.hex;
     x.clearRect(0, 0, ICON.size, ICON.size);
     if (ascii?.dots) {
-      printCard(x, ICON.size, { name, label, color: st.color, bar: pct, barColor: R.ctxColor(pct), dim: R.hexA(hue, 0.28) }, ascii.back);
+      const badge = { letter: [...name.replace(/^[^\p{L}\p{N}]+/u, '')][0]?.toUpperCase() || '?', name, label: s.ctxMax ? `${label} ${Math.round(pct * 100)}%` : label };
+      printBadge(x, ICON.size, { ...badge, color: st.color, full: pct, fullColor: R.ctxColor(pct), call: s.status === 'waiting' || s.status === 'idle' }, ascii.back);
       this.texture.needsUpdate = true;
       return;
     }

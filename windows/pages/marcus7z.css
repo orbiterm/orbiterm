@@ -1,6 +1,6 @@
 /* Marcus7z in the Windows app's own pages: a terminal's window, its tabs and splits, the shared env's windows, the drag
    overlays (the dashboard's part is web/themes/marcus7z.css, the Mac's chat windows Lunizz.swift). Built on lunizz.css,
-   which comes first: this file only says what is different. Loaded only while Marcus7z is on (theme-css.js). */
+   which comes first (marcus7z-icons.css has the icons): this file only says what is different. Loaded only while Marcus7z is on (theme-css.js). */
 :root, body {
   --m7-edge: color-mix(in srgb, currentColor 46%, transparent);
   --lz-brk:
@@ -33,16 +33,29 @@
 
 /* ---------- a terminal's strip ---------- */
 #hud, #bar { background: rgb(var(--panel-rgb)); }
-body:has(> #term) #title, #project { color: var(--hi); letter-spacing: 0.1em; }
+body:has(> #term) #title { color: var(--hi); letter-spacing: 0.06em; }
+#project { color: var(--hi); letter-spacing: 0.24em; }
+/* the chat's letter in a filled square, as on its card */
+#hex, body:has(> #term):not(.pane-split) #hud > #dot { display: none; }
+body:has(> #term):not(.pane-split) #title::before, #project::before {
+  content: attr(data-l); display: inline-block; width: 18px; height: 16px; margin-right: 8px; background: var(--st, var(--accent));
+  color: var(--ink); font: 700 11px/16px var(--font, monospace); letter-spacing: 0; text-align: center; text-shadow: none; vertical-align: 1px;
+}
 /* the state: a filled tag, dark letters */
 body:not(.pane-split) #hud > #status .lbl, #hudRow #status .lbl { padding: 1px 6px; background: var(--st, var(--accent)); color: var(--ink); }
 #pill, #pill.waiting { padding: 1px 6px; background: var(--st, var(--accent)); color: var(--ink); }
-/* the context bar: solid, the rest of it the same colour far down */
-#ctx .bar span::after, .chip .ctx .bar span::after { opacity: 0.2; mask: none; }
-#ctx .bar { height: 7px; }
-#spark svg {
-  mask: linear-gradient(90deg, #000 0 2px, transparent 0) 0 0 / 3px 100%, linear-gradient(#000 0 2px, transparent 0) 0 100% / 100% 3px; mask-composite: intersect;
+/* the context bar: a rail with checkpoints on it, those behind it lit */
+#hud #ctx .bar, .chip .ctx .bar, body.pane-split #hud #ctx .bar, .ev-prog {
+  --n: 6; --s: 7px;
+  height: 7px;
+  mask: linear-gradient(#000 0 0) 0 50% / 100% 1px no-repeat, linear-gradient(90deg, #000 0 var(--s), transparent 0) 0 50% / calc((100% - var(--s)) / var(--n)) var(--s) repeat-x;
 }
+#hudRow #ctx .bar { --n: 10; }
+.chip .ctx .bar, body.pane-split #hud #ctx .bar { --n: 4; --s: 5px; }
+#hud #ctx .bar span::after, #hudRow #ctx .bar span::after, .chip .ctx .bar span::after, body.pane-split #hud #ctx .bar span::after { background: #8f7fc0 !important; opacity: 0.42; mask: none; }
+/* the activity: a line of dots along the tops of its bars */
+#spark svg rect { height: 2px; fill-opacity: 1; }
+#spark svg { mask: linear-gradient(90deg, #000 0 2px, transparent 0) 0 0 / 3px 100%; }
 #hud :is(button, .hb) {
   --lz-frame:
     linear-gradient(var(--lz-fc) 0 0) 0 0 / 1px 100% no-repeat border-box, linear-gradient(var(--lz-fc) 0 0) 100% 0 / 1px 100% no-repeat border-box,
@@ -50,6 +63,8 @@ body:not(.pane-split) #hud > #status .lbl, #hudRow #status .lbl { padding: 1px 6
 }
 body:not(.pane-split) #hud :is(#pin, #envbtn, #readbtn, .hb):is(.on, .on:hover) { background: var(--lz-on); color: var(--ink); }
 #hud #ship { background: var(--lz-brk); }
+/* a field to search in: the magnifier for the prompt's > */
+#find::before { content: ""; flex: none; width: 16px; height: 16px; background: var(--lz-on); mask: var(--g-search) 0 0 / 16px 16px; }
 /* between two terminals: one line */
 .gap.row:not(:hover):not(.drag)::after { width: 1px; background: var(--line); }
 
@@ -58,16 +73,17 @@ body:not(.pane-split) #hud :is(#pin, #envbtn, #readbtn, .hb):is(.on, .on:hover) 
 .chip.on { border-color: var(--lz-on); background: var(--lz-on); color: var(--ink); }
 .chip.on :is(.n, .name, .x, .ag, svg) { color: var(--ink) !important; }
 .chip.on .dot { outline: 2px solid var(--ink); }
-.chip.on .ctx .bar { background: rgba(var(--ink-rgb), 0.3); }
 .chip.on .ctx .bar span::before { background: var(--ink) !important; }
-.chip.on .ctx .bar span::after { display: none; }
+.chip.on .ctx .bar span::after { background: var(--ink) !important; opacity: 0.4; }
 
 /* ---------- the env and the shared env's windows ---------- */
 :root body {
   &.ev, .ev { --ev-win-top: rgb(var(--panel-rgb)); --ev-win-bot: rgb(var(--panel-rgb)); --ev-win: rgb(var(--panel-rgb)); --ev-surface: rgb(var(--panel-rgb)); --ev-molten: var(--lz-on); }
   &.ev { background: rgb(var(--panel-rgb)); }
   .t-xl, .t-l, .lab:not(#acct *), .ev-empty-win .bar { color: var(--hi); letter-spacing: 0.08em; }
-  .lab:not(#acct *) { color: var(--a13); }
+  .lab:not(#acct *) { color: var(--a13); letter-spacing: 0.26em; }
+  .lab:not(#acct *)::before { content: "" !important; display: inline-block; width: 0.4375rem; height: 0.4375rem; margin-right: 0.5rem; border-radius: 50% !important; background: var(--lz-on); vertical-align: 0.05em; }
+  .lab.hot:not(#acct *)::before { background: var(--orange); }
   .lab .n { color: var(--txt3); }
   .ev-seg button[aria-checked=true] { background: var(--lz-on); color: var(--ink); }
   .ev-seg button[aria-checked=true] .n { color: var(--ink); }
@@ -91,12 +107,20 @@ body:not(.pane-split) #hud :is(#pin, #envbtn, #readbtn, .hb):is(.on, .on:hover) 
   .ev-group { background: rgba(var(--lz-rule-rgb), 0.05); }
   .ev-sec-h { margin-bottom: 0; padding: 0; }
   .ev-sec-h > * { background: none; padding-inline: 0; }
-  .ev-sec-h > .ev-btn, .ev-sec-h > .ev-btn:hover { background: var(--lz-brk); }
+  .ev-sec-h > .ev-btn:not(.pri), .ev-sec-h > .ev-btn:not(.pri):hover { background: var(--lz-brk); }
+  .ev-sec-h > .ev-btn.pri { padding-inline: 0.625rem; background: var(--accent); }
+  .ev-btn.pri .kbd { color: var(--ink); }
   .ev-sec-h + .ev-group { padding-top: 0; }
   .ev-side { background: linear-gradient(var(--line) 0 0) 100% 0 / 1px 100% no-repeat; }
   .ev-sheet, .ev-menu, .env-menu { background: rgb(var(--panel-rgb)); }
   .ev-av.me { border: 1px solid var(--accent); background: rgba(var(--accent-rgb), 0.16); }
-  .ev-prog i::after { opacity: 0.2; mask: none; }
+  .ev-field::before, .env-filter-row::before { content: ""; flex: none; width: 1rem; height: 1rem; background: var(--lz-on); mask: var(--g-search) 0 0 / 1rem 1rem; }
+  .ev-prog { height: 0.5rem; --n: 10; --s: 0.4375rem; }
+  .ev-prog i::after { background: #8f7fc0; opacity: 0.42; mask: none; }
+  #reader .rd-slider :is(.track, .fill) {
+    mask: linear-gradient(#000 0 0) 0 50% / 100% 1px no-repeat, linear-gradient(90deg, #000 0 7px, transparent 0) 0 50% / 40px 7px repeat-x;
+  }
+  #reader .rd-slider .track { background: #8f7fc0; opacity: 0.42; }
   .ev-day { background: rgb(var(--panel-rgb)); }
 }
 
