@@ -1,11 +1,11 @@
 //! What the ledgers share with the engine's Support.swift: list prices, model names, ISO times, project labels.
 
 use orbiterm_base::paths;
+use crate::transcript::Usage;
 use regex::bytes::Regex as BytesRegex;
-use serde_json::Value;
-use std::borrow::Cow;
+use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -56,32 +56,32 @@ pub fn int(v: Option<&Value>) -> i64 {
     }
 }
 
-fn field(u: &Value, key: &str) -> i64 {
-    int(u.get(key))
-}
-
 /// What a reply cost at list price, from its `usage` object.
 pub fn cost_of(model: Option<&str>, usage: &Value) -> f64 {
+    cost_of_usage(model, &Usage::from_value(usage))
+}
+
+pub fn cost_of_usage(model: Option<&str>, usage: &Usage) -> f64 {
     let Some(p) = price_for(model) else { return 0.0 };
-    let inp = field(usage, "input_tokens") as f64;
-    let out = field(usage, "output_tokens") as f64;
-    let cr = field(usage, "cache_read_input_tokens") as f64;
-    let cw = field(usage, "cache_creation_input_tokens") as f64;
-    let w1h = int(usage.get("cache_creation").and_then(|c| c.get("ephemeral_1h_input_tokens"))) as f64;
+    let inp = usage.input_tokens.0 as f64;
+    let out = usage.output_tokens.0 as f64;
+    let cr = usage.cache_read_input_tokens.0 as f64;
+    let cw = usage.cache_creation_input_tokens.0 as f64;
+    let w1h = usage.cache_creation.as_ref().map_or(0, |c| c.ephemeral_1h_input_tokens.0) as f64;
     let w5m = (cw - w1h).max(0.0);
     let (mut pin, mut pout, mut pcr) = (p.input, p.output, p.cr);
     if let Some(at) = p.long_at
         && inp + cr + cw > at as f64 {
             (pin, pout, pcr) = (p.long_in, p.long_out, p.long_cr);
         }
-    let speed = if usage.get("speed").and_then(Value::as_str) == Some("fast") { 2.0 } else { 1.0 };
+    let speed = if usage.speed.get() == Some("fast") { 2.0 } else { 1.0 };
     speed * (inp * pin + out * pout + cr * pcr + w5m * pin * 1.25 + w1h * pin * 2.0) / 1e6
 }
 
 /// What the cache reads saved against the input price.
 pub fn saved_of(model: Option<&str>, usage: &Value) -> f64 {
     let Some(p) = price_for(model) else { return 0.0 };
-    field(usage, "cache_read_input_tokens") as f64 * (p.input - p.cr) / 1e6
+    int(usage.get("cache_read_input_tokens")) as f64 * (p.input - p.cr) / 1e6
 }
 
 static DATE_TAIL: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"-\d{8}$").expect("a fixed pattern"));
@@ -128,56 +128,30 @@ pub fn parse_iso(s: Option<&str>) -> f64 {
     ((days * 86_400 + h * 3600 + mi * 60 + sec) as f64) * 1000.0 + ms
 }
 
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    let first = *needle.first()?;
-    let mut at = 0;
-    while at + needle.len() <= hay.len() {
-        let p = hay[at..hay.len() - needle.len() + 1].iter().position(|&b| b == first)?;
-        at += p;
-        if &hay[at..at + needle.len()] == needle {
-            return Some(at);
-        }
-        at += 1;
-    }
-    None
-}
-
-/// Screenshots sit in transcripts as base64 (most of a busy day's bytes) and nothing here reads them, so long
-/// `"data":"…"` strings are dropped before parsing instead of being decoded.
-pub fn without_images(line: &[u8]) -> Cow<'_, [u8]> {
-    const KEY: &[u8] = b"\"data\":\"";
-    if line.len() <= 32 << 10 {
-        return Cow::Borrowed(line);
-    }
-    let mut out = Vec::with_capacity(16 << 10);
-    let mut i = 0;
-    while i < line.len() {
-        let Some(hit) = find(&line[i..], KEY) else {
-            out.extend_from_slice(&line[i..]);
-            break;
-        };
-        let open = i + hit + KEY.len();
-        out.extend_from_slice(&line[i..open]);
-        let close = line[open..].iter().position(|&b| b == b'"').map_or(line.len(), |p| open + p);
-        if close - open <= 1024 {
-            out.extend_from_slice(&line[open..close]);
-        }
-        i = close;
-    }
-    Cow::Owned(out)
-}
-
 static TIMESTAMP: LazyLock<BytesRegex> =
     LazyLock::new(|| BytesRegex::new(r#""timestamp":"(\d{4}-\d\d-\d\dT[^"]+)""#).expect("a fixed pattern"));
 
 /// Binary search for the byte offset where records reach `since` (ms), so huge transcripts load fast.
 pub fn seek_time(path: &Path, size: u64, since: f64) -> u64 {
-    let Ok(mut file) = std::fs::File::open(path) else { return 0 };
+    let Ok(file) = std::fs::File::open(path) else { return 0 };
+    let mut data = Vec::new();
     let mut probe = |pos: u64| -> Option<f64> {
-        file.seek(SeekFrom::Start(pos)).ok()?;
-        let mut data = Vec::new();
-        file.by_ref().take((2u64 << 20).min(size.saturating_sub(pos))).read_to_end(&mut data).ok()?;
-        let nl = data.iter().position(|&b| b == b'\n')?;
+        (&file).seek(SeekFrom::Start(pos)).ok()?;
+        data.clear();
+        // Up to the first line break and a little past it: rarely more than the first piece, never more than 2 MB.
+        let mut nl = None;
+        while data.len() < 2 << 20 {
+            let had = data.len();
+            let want = (256u64 << 10).min(size.saturating_sub(pos + had as u64));
+            if want == 0 || (&file).take(want).read_to_end(&mut data).ok()? == 0 {
+                break;
+            }
+            nl = nl.or_else(|| memchr::memchr(b'\n', &data[had..]).map(|p| had + p));
+            if nl.is_some_and(|nl| data.len() - nl > 256 << 10) {
+                break;
+            }
+        }
+        let nl = nl?;
         let rest = &data[nl + 1..];
         let rest = &rest[..rest.len().min(256 << 10)];
         let m = TIMESTAMP.captures(rest)?;
@@ -270,16 +244,19 @@ pub fn sqlite_uri(path: &Path, query: &str) -> String {
 
 /// A JSON object file the way the tools' settings are read: a missing or blank file is an empty object, one that is no
 /// JSON object (or can't be read) is None, and is then left alone: written over, the user's settings would be lost.
-pub fn read_object(path: &Path) -> Option<serde_json::Map<String, Value>> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(serde_json::Map::new()),
-        Err(_) => return None,
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    let text = text.trim_start_matches('\u{feff}');
+pub fn read_object(path: &Path) -> Option<Map<String, Value>> {
+    match std::fs::read(path) {
+        Ok(bytes) => parse_object(&bytes),
+        Err(e) if e.kind() == ErrorKind::NotFound => Some(Map::new()),
+        Err(_) => None,
+    }
+}
+
+fn parse_object(bytes: &[u8]) -> Option<Map<String, Value>> {
+    // Not read as text with its odd bytes replaced: they would go back into the user's file replaced.
+    let text = std::str::from_utf8(bytes).ok()?.trim_start_matches('\u{feff}');
     if text.trim().is_empty() {
-        return Some(serde_json::Map::new());
+        return Some(Map::new());
     }
     match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(m)) => Some(m),
@@ -287,28 +264,145 @@ pub fn read_object(path: &Path) -> Option<serde_json::Map<String, Value>> {
     }
 }
 
-/// A settings file written back, whole or not at all, through a link (dotfiles) to its target: the link stays one. It
-/// keeps the file's permissions and the keys in the order they had.
-pub fn write_object(path: &Path, object: &serde_json::Map<String, Value>) -> std::io::Result<()> {
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if let Some(dir) = target.parent() {
-        std::fs::create_dir_all(dir)?;
+/// Changes a tool's settings file: `change` says whether it changed anything. The keys keep their order, the file its
+/// permissions, a link stays one (its target changes), and a file that is no JSON object is an error and stays as it is.
+/// The tools write these files too: one written meanwhile is read and changed again, so `change` may run more than once.
+/// A missing file is made only with `create`. True when it was written.
+pub fn edit_object(path: &Path, create: bool, mut change: impl FnMut(&mut Map<String, Value>) -> bool) -> std::io::Result<bool> {
+    // The status line's, the hooks' and the savers' threads change the same files at a launch.
+    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one = ONE.lock();
+    for _ in 0..5 {
+        let was = read_if_there(path)?;
+        if was.is_none() && !create {
+            return Ok(false);
+        }
+        let Some(mut object) = parse_object(was.as_deref().unwrap_or_default()) else {
+            return Err(std::io::Error::new(ErrorKind::InvalidData, "not a JSON object, left as it is"));
+        };
+        if !change(&mut object) {
+            return Ok(false);
+        }
+        if replace(path, &pretty(&object)?, 0o600, true, Some(was.as_deref()))? {
+            return Ok(true);
+        }
     }
-    let mut text = serde_json::to_string_pretty(object).map_err(std::io::Error::other)?;
-    text.push('\n');
-    let mut tmp_name = target.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = target.with_file_name(tmp_name);
-    std::fs::write(&tmp, &text)?;
-    if let Ok(meta) = std::fs::metadata(&target) {
-        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    Err(std::io::Error::other("another program keeps writing it"))
+}
+
+fn pretty(object: &Map<String, Value>) -> std::io::Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec_pretty(object).map_err(std::io::Error::other)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn read_if_there(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
-    if let Err(e) = std::fs::rename(&tmp, &target) {
+}
+
+/// A JSON file of the app's own, or one only the app writes, whole or not at all.
+pub fn write_object(path: &Path, object: &Map<String, Value>) -> std::io::Result<()> {
+    write_text(path, &String::from_utf8(pretty(object)?).map_err(std::io::Error::other)?)
+}
+
+/// A text file written whole or not at all, through a link, with the permissions it had.
+pub fn write_text(path: &Path, text: &str) -> std::io::Result<()> {
+    replace(path, text.as_bytes(), 0o600, true, None).map(|_| ())
+}
+
+/// A script the tools run: a run that starts meanwhile gets the old one or the new one, never half of it.
+pub fn write_script(path: &Path, text: &str) -> std::io::Result<()> {
+    replace(path, text.as_bytes(), 0o755, false, None).map(|_| ())
+}
+
+/// The file a path leads to, through links; for a link to nothing, where the file would be.
+fn target_of(path: &Path) -> std::io::Result<PathBuf> {
+    match std::fs::canonicalize(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        found => return found,
+    }
+    let mut p = path.to_path_buf();
+    for _ in 0..16 {
+        match std::fs::read_link(&p) {
+            Ok(to) => p = p.parent().unwrap_or(Path::new("")).join(to),
+            Err(_) => return Ok(p),
+        }
+    }
+    Err(std::io::Error::other("too many links"))
+}
+
+/// Puts `bytes` in a file's place in one step. Permissions: `mode`, or with `keep` those it had. `was`: what it must still
+/// hold (None: not be there); false when another program has written it meanwhile, and nothing is changed.
+fn replace(path: &Path, bytes: &[u8], mode: u32, keep: bool, was: Option<Option<&[u8]>>) -> std::io::Result<bool> {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let target = target_of(path)?;
+    if let Some(dir) = target.parent()
+        && std::fs::symlink_metadata(path).is_err() {
+            std::fs::create_dir_all(dir)?;
+        }
+    let had = std::fs::metadata(&target).ok().filter(|_| keep).map(|m| m.permissions());
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let tmp = target.with_file_name(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Only the user's until it has the file's own permissions: settings can hold keys.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let done = (|| {
+        let mut f = options.open(&tmp)?;
+        f.write_all(bytes)?;
+        match had {
+            Some(p) => f.set_permissions(p)?,
+            #[cfg(unix)]
+            None => f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))?,
+            #[cfg(not(unix))]
+            None => {
+                let _ = mode;
+            }
+        }
+        f.sync_all()?;
+        drop(f);
+        if let Some(was) = was
+            && read_if_there(&target)?.as_deref() != was {
+                return Ok(false);
+            }
+        rename_over(&tmp, &target).map(|()| true)
+    })();
+    if !matches!(done, Ok(true)) {
         let _ = std::fs::remove_file(&tmp);
-        tracing::debug!("settings: rename failed ({e}), written in place");
-        std::fs::write(&target, &text)?;
     }
-    Ok(())
+    done
+}
+
+/// On Windows a file another program has open for a moment can't be replaced: tried again for a second.
+fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = if cfg!(windows) { 20 } else { 0 };
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if tries > 0 && e.kind() == ErrorKind::PermissionDenied => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// The installed (Swift or Electron) app's data folder, only read. On Windows its ledgers, hooks and savers are under
+/// `%LOCALAPPDATA%`, not beside its settings (`paths::legacy_data`). None when this copy's data folder is the same one.
+pub fn installed_data() -> Option<PathBuf> {
+    let dir = if cfg!(windows) {
+        let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty());
+        local.map_or_else(|| paths::home().join("AppData").join("Local"), PathBuf::from).join("atalay-terminal")
+    } else {
+        paths::legacy_data()?
+    };
+    (dir.is_dir() && dir != paths::data()).then_some(dir)
 }
 
 /// A file's modification time in ms.
@@ -346,6 +440,7 @@ pub fn run_for_output(mut cmd: std::process::Command, limit: std::time::Duration
     use std::process::Stdio;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     hidden(&mut cmd);
+    let started = std::time::Instant::now();
     let mut child = cmd.spawn().ok()?;
     let mut out = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -356,8 +451,18 @@ pub fn run_for_output(mut cmd: std::process::Command, limit: std::time::Duration
     });
     match rx.recv_timeout(limit) {
         Ok(data) => {
-            let status = child.wait().ok()?;
-            Some((status, data))
+            // Its output ended; it may still take a moment to go, or never go.
+            let ends = started + limit;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => return Some((status, data)),
+                    Ok(None) if std::time::Instant::now() < ends => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    _ => break,
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            None
         }
         Err(_) => {
             let _ = child.kill();
@@ -410,4 +515,19 @@ pub fn sh_quote(s: &str) -> String {
 /// A file's text, None when it isn't there or isn't text.
 pub fn read_text(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
+}
+
+/// Runs this thread behind everything the user is doing: the ledgers read gigabytes, and may take their time.
+pub fn low_priority() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: it changes the calling thread's own class only.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+    #[cfg(windows)]
+    // SAFETY: the pseudo handle is the calling thread's own.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
 }

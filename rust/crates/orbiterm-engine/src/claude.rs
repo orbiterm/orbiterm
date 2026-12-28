@@ -3,19 +3,17 @@
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::LazyLock;
 
-use orbiterm_base::tp;
-use regex::Regex;
 use serde_json::Value;
 
-use crate::model::{Cursor, ModelAgg, Pending, Session, SubAgent, Track};
+use crate::lines::unread_record;
+use crate::model::{Cursor, ModelAgg, Pending, Session, SubAgent, Track, id_key};
+use crate::record::{Block, Content, Record};
 use crate::state::{MIN, State};
 use crate::support::*;
 use crate::view::{Event, EventC, LastCall, Research, ShellCall, TickerItem};
 
 const BIG_FILE: u64 = 8 << 20;
-const CHUNK: u64 = 4 << 20;
 
 /// The size and last change (ms) of a file.
 pub fn file_stat(path: &str) -> Option<(u64, f64)> {
@@ -33,21 +31,44 @@ fn born(path: &str) -> f64 {
         .map_or(f64::MAX, |d| d.as_secs_f64() * 1000.0)
 }
 
-static TS_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""timestamp":"\d{4}-\d\d-\d\dT[^"]+""#).unwrap());
+/// The first record's time in a piece of a transcript ("timestamp":"2026-10-24T19:41:07.123Z").
+pub(crate) fn first_time(piece: &[u8]) -> Option<f64> {
+    const KEY: &[u8] = b"\"timestamp\":\"";
+    memchr::memmem::find_iter(piece, KEY).find_map(|at| {
+        let rest = &piece[at + KEY.len()..];
+        let text = std::str::from_utf8(&rest[..memchr::memchr(b'"', &rest[..rest.len().min(40)])?]).ok()?;
+        (text.as_bytes().get(10) == Some(&b'T')).then(|| parse_iso(Some(text))).filter(|t| *t > 0.0)
+    })
+}
 
 /// Binary search for the byte offset where records reach `since`, so huge transcripts load fast.
 pub fn seek_time(path: &str, size: u64, since: f64) -> u64 {
     let Ok(mut fh) = std::fs::File::open(path) else { return 0 };
+    // The time of the first record that begins after `pos`: looked for 2 MB far at most (one line can hold a picture).
+    const PIECE: usize = 128 << 10;
+    let mut buf = vec![0u8; PIECE];
     let mut probe = |pos: u64| -> Option<f64> {
         fh.seek(SeekFrom::Start(pos)).ok()?;
-        let mut data = vec![0u8; (2u64 << 20).min(size - pos) as usize];
-        let n = fh.read(&mut data).ok()?;
-        data.truncate(n);
-        let nl = data.iter().position(|b| *b == b'\n')?;
-        let rest = &data[nl + 1..];
-        let s = String::from_utf8_lossy(&rest[..rest.len().min(256 << 10)]).into_owned();
-        let m = TS_KEY.find(&s)?;
-        Some(parse_iso(Some(&m.as_str()[13..m.as_str().len() - 1])))
+        let (mut looked, mut kept, mut in_record) = (0usize, 0usize, false);
+        while looked < 2 << 20 {
+            let n = fh.read(&mut buf[kept..]).ok().filter(|n| *n > 0)?;
+            looked += n;
+            let mut piece = &buf[..kept + n];
+            if !in_record {
+                let Some(nl) = memchr::memchr(b'\n', piece) else { continue };
+                in_record = true;
+                piece = &piece[nl + 1..];
+            }
+            if let Some(t) = first_time(piece) {
+                return Some(t);
+            }
+            // A time cut in two by the piece's end is whole in the next.
+            let tail = piece.len().min(64);
+            let from = kept + n - tail;
+            buf.copy_within(from..kept + n, 0);
+            kept = tail;
+        }
+        None
     };
     let (mut lo, mut hi) = (0u64, size);
     let mut i = 0;
@@ -61,37 +82,6 @@ pub fn seek_time(path: &str, size: u64, since: f64) -> u64 {
         i += 1;
     }
     lo
-}
-
-const SKIP_TYPES: [&str; 6] = ["attachment", "file-history-snapshot", "progress", "queue-operation", "permission-mode", "atis-latch"];
-
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
-}
-
-/// Screenshots sit in transcripts as base64 (86% of a busy day's bytes) and nothing here reads them, so long
-/// `"data":"..."` strings are dropped before parsing instead of being decoded.
-pub fn without_images(line: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    const KEY: &[u8] = b"\"data\":\"";
-    if line.len() <= 32 << 10 {
-        return std::borrow::Cow::Borrowed(line);
-    }
-    let mut out = Vec::with_capacity(16 << 10);
-    let mut i = 0;
-    while i < line.len() {
-        let Some(hit) = find(&line[i..], KEY) else {
-            out.extend_from_slice(&line[i..]);
-            break;
-        };
-        let open = i + hit + KEY.len();
-        out.extend_from_slice(&line[i..open]);
-        let close = line[open..].iter().position(|b| *b == b'"').map_or(line.len(), |p| open + p);
-        if close - open <= 1024 {
-            out.extend_from_slice(&line[open..close]);
-        }
-        i = close;
-    }
-    std::borrow::Cow::Owned(out)
 }
 
 /// A Claude folder name for a working folder: every character that isn't an ASCII letter or digit becomes `-`.
@@ -118,29 +108,29 @@ fn actor<'a>(s: &'a mut Session, a: &'a mut Option<SubAgent>) -> &'a mut Track {
 impl State {
     // MARK: transcript ingestion
 
-    fn ingest(&mut self, rec: &Value, f_sid: Option<&str>, f_agent: Option<&str>, f_caught_up: bool) {
-        let Some(sid) = rec.get("sessionId").and_then(Value::as_str).or(f_sid) else { return };
-        if let Some(uuid) = rec.get("uuid").and_then(Value::as_str) {
-            if let Some(owner) = self.rec_owner.get(uuid).cloned() {
+    fn ingest(&mut self, rec: &Record, f_sid: Option<&str>, f_agent: Option<&str>, f_caught_up: bool) {
+        let Some(sid) = rec.session_id.get().or(f_sid) else { return };
+        if let Some(uuid) = rec.uuid.get() {
+            let (uuid, mine) = (id_key(uuid), id_key(sid));
+            if let Some(&owner) = self.rec_owner.get(&uuid) {
                 // Already seen in another session: Claude Code starts a new session id when a compacted or still open
                 // conversation is resumed, and repeats its records there. The older one is the same chat.
-                if owner != sid && f_agent.is_none()
-                    && let Some(o) = self.sessions.get_mut(&owner).filter(|o| o.superseded_by.is_none()) {
+                if owner != mine && f_agent.is_none()
+                    && let Some(o) = self.sessions.values_mut().find(|o| o.superseded_by.is_none() && id_key(&o.id) == owner) {
                         o.superseded_by = Some(sid.to_owned());
                         self.state_dirty = true;
                     }
                 return;
             }
-            self.rec_owner.insert(uuid.to_owned(), sid.to_owned());
+            self.rec_owner.insert(uuid, mine);
         }
-        let ts = parse_iso(rec.get("timestamp").and_then(Value::as_str));
-        let aid = f_agent.map(str::to_owned).or_else(|| (rec.get("isSidechain").and_then(Value::as_bool) == Some(true)).then(|| rec.get("agentId").and_then(Value::as_str).map(str::to_owned)).flatten());
+        let ts = parse_iso(rec.timestamp.get());
+        let aid = f_agent.or(if rec.is_sidechain.0 { rec.agent_id.get() } else { None });
         // The session and the agent are taken out of their maps while the record is applied.
-        self.session(sid);
-        let mut s = self.sessions.remove(sid).expect("just made");
-        let mut a = aid.as_deref().map(|aid| {
+        let mut s = self.sessions.remove(sid).unwrap_or_else(|| Session::new(sid));
+        let mut a = aid.map(|aid| {
             self.agent(sid, aid);
-            self.agents.remove(&format!("{sid}:{aid}")).expect("just made")
+            self.agents.remove(&format!("{sid}:{aid}")).unwrap_or_else(|| SubAgent::new(sid, aid))
         });
         let today = ts >= self.day0;
         if ts > 0.0 {
@@ -156,24 +146,24 @@ impl State {
             }
         }
         if s.cwd.is_empty()
-            && let Some(cwd) = rec.get("cwd").and_then(Value::as_str) {
+            && let Some(cwd) = rec.cwd.get() {
                 s.cwd = cwd.to_owned();
             }
         if a.is_none()
-            && let Some(b) = rec.get("gitBranch").and_then(Value::as_str).filter(|b| *b != "HEAD") {
+            && let Some(b) = rec.git_branch.get().filter(|b| *b != "HEAD" && *b != s.branch) {
                 s.branch = b.to_owned();
             }
-        match rec.get("type").and_then(Value::as_str) {
+        match rec.kind.get() {
             Some("ai-title") => {
                 if !s.title_is_custom
-                    && let Some(t) = rec.get("aiTitle").and_then(Value::as_str) {
+                    && let Some(t) = rec.ai_title.get() {
                         s.title = clips(&redact_str(t), 90);
                     }
             }
             Some("custom-title") => {
                 // Claude's own /rename: it becomes the chat's title. Against a name given here, the newer one wins: one
                 // just written is newer; the file's past is left to the list's scan, which can date it.
-                if let Some(t) = rec.get("customTitle").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+                if let Some(t) = rec.custom_title.get().filter(|t| !t.is_empty()) {
                     s.title = clips(&redact_str(t), 90);
                     s.title_is_custom = true;
                     if f_caught_up {
@@ -183,8 +173,8 @@ impl State {
             }
             Some("last-prompt") => {
                 if a.is_none()
-                    && let Some(p) = rec.get("lastPrompt").and_then(Value::as_str) {
-                        s.last_prompt = clips(&redact_str(p), 220);
+                    && let Some(p) = rec.last_prompt.get() {
+                        s.last_prompt = label_of(Some(p), 220);
                     }
             }
             Some("api-request") => {
@@ -205,20 +195,19 @@ impl State {
         self.sessions.insert(s.id.clone(), s);
     }
 
-    fn on_assistant(&mut self, rec: &Value, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool) {
-        let m = rec.get("message").unwrap_or(&Value::Null);
-        let model = m.get("model").and_then(Value::as_str);
-        let empty = Vec::new();
-        let content = m.get("content").and_then(Value::as_array).unwrap_or(&empty);
+    fn on_assistant(&mut self, rec: &Record, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool) {
+        let none = Default::default();
+        let m = rec.message.0.as_ref().unwrap_or(&none);
+        let model = m.model.get();
         let aid = a.as_ref().map(|x| x.id.clone());
-        if rec.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true) || model == Some("<synthetic>") {
-            let joined = content.iter().filter_map(|c| c.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(" ");
+        if rec.is_api_error_message.0 || model == Some("<synthetic>") {
+            let joined = m.content.blocks().filter_map(|c| c.text.get()).collect::<Vec<_>>().join(" ");
             let txt = clips(&redact_str(&joined), 100);
             let mut e = Event::new("sys", ts, &s.id, aid.as_deref()).label(if txt.is_empty() { orbiterm_base::t("engine.event.apiError") } else { txt });
             e.err = Some(true);
             self.emit(e, today);
             // A 429 on the account's usage limit: the chat window offers to go on with another account, on a click.
-            if a.is_none() && rec.get("error").and_then(Value::as_str) == Some("rate_limit") {
+            if a.is_none() && rec.error.get() == Some("rate_limit") {
                 s.limit_hit_at = s.limit_hit_at.max(ts);
             }
             // A subagent that died on a quota or API error writes nothing more.
@@ -228,23 +217,25 @@ impl State {
             return;
         }
         if let Some(model) = model {
-            actor(s, a).model = model.to_owned();
+            let t = actor(s, a);
+            if t.model != model {
+                t.model = model.to_owned();
+            }
             // A normal reply after the limit's error: the limit is over.
             if a.is_none() {
-                s.t.model = model.to_owned();
                 s.limit_hit_at = 0.0;
             }
         }
         if a.is_none()
-            && let Some(e) = rec.get("effort").and_then(Value::as_str) {
+            && let Some(e) = rec.effort.get().filter(|e| *e != s.effort) {
                 s.effort = e.to_owned();
             }
-        if let (Some(u), Some(mid)) = (m.get("usage").filter(|u| u.is_object()), m.get("id").and_then(Value::as_str))
-            && self.seen_msg.insert(mid.to_owned()) {
-                let i = int(u.get("input_tokens"));
-                let o = int(u.get("output_tokens"));
-                let r = int(u.get("cache_read_input_tokens"));
-                let w = int(u.get("cache_creation_input_tokens"));
+        if let (Some(u), Some(mid)) = (m.usage.0.as_ref(), m.id.get())
+            && self.seen_msg.insert(id_key(mid)) {
+                let i = u.input_tokens.0;
+                let o = u.output_tokens.0;
+                let r = u.cache_read_input_tokens.0;
+                let w = u.cache_creation_input_tokens.0;
                 if a.is_none() {
                     s.ctx = i + r + w;
                     s.ctx_max = context_limit(model, &s.cwd);
@@ -274,9 +265,10 @@ impl State {
                     bm.calls += 1;
                     // A subagent's spend is its chat's project's.
                     self.g.by_project.entry(s.cwd.clone()).or_default().entry(mk.clone()).or_default().add_call(c, i, o, r, w);
-                    let mb = self.minute(ts);
-                    mb.tok += i + o + r + w;
-                    mb.cost += c;
+                    self.minute(ts, |m| {
+                        m.tok += i + o + r + w;
+                        m.cost += c;
+                    });
                     let mut e = Event::new("usage", ts, &s.id, aid.as_deref());
                     e.out = Some(o);
                     e.cr = Some(r);
@@ -291,22 +283,22 @@ impl State {
             a.in_flight = false;
             a.work_ts = a.work_ts.max(ts);
         }
-        if let Some(stop) = m.get("stop_reason").and_then(Value::as_str) {
+        if let Some(stop) = m.stop_reason.get() {
             actor(s, a).end_turn = stop == "end_turn";
             if stop == "end_turn"
                 && let Some(a) = a.as_mut() {
                     a.end(ts);
                 }
         }
-        for b in content {
-            match b.get("type").and_then(Value::as_str) {
+        for b in m.content.blocks() {
+            match b.kind.get() {
                 Some("tool_use") => {
-                    let cwd = rec.get("cwd").and_then(Value::as_str).unwrap_or(&s.cwd).to_owned();
+                    let cwd = rec.cwd.get().unwrap_or(&s.cwd).to_owned();
                     self.on_tool_use(b, s, a, ts, today, &cwd);
                 }
-                Some("text") => {
-                    if let Some(t) = b.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
-                        self.emit(Event::new("say", ts, &s.id, aid.as_deref()).label(clips(&redact_str(t), 160)), today);
+                Some("text") if today => {
+                    if let Some(t) = b.text.get().filter(|t| !t.trim().is_empty()) {
+                        self.emit(Event::new("say", ts, &s.id, aid.as_deref()).label(label_of(Some(t), 160)), today);
                     }
                 }
                 Some("thinking") => self.emit(Event::new("think", ts, &s.id, aid.as_deref()), today),
@@ -315,17 +307,19 @@ impl State {
         }
     }
 
-    fn on_tool_use(&mut self, b: &Value, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool, cwd: &str) {
-        let name = b.get("name").and_then(Value::as_str).unwrap_or("?");
-        let id = b.get("id").and_then(Value::as_str).map_or_else(|| uuid_like(ts), str::to_owned);
+    fn on_tool_use(&mut self, b: &Block, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool, cwd: &str) {
+        let name = b.name.get().unwrap_or("?");
+        let id = b.id.get().map_or_else(|| uuid_like(ts), str::to_owned);
         let c = cat_of(name);
-        let sm = summarize(name, b.get("input"));
+        let none = Default::default();
+        let input = b.input.0.as_ref().unwrap_or(&none);
+        let sm = summarize(name, input);
         let p = Pending::new(name, c, sm.label.clone(), ts);
         let aid = a.as_ref().map(|x| x.id.clone());
         {
             let actor = actor(s, a);
             actor.pending_set(&id, p.clone());
-            actor.last = Some(p.clone());
+            actor.last = Some(p);
             actor.sig.push(format!("{name}|{}", sm.label));
             if actor.sig.len() > 4 {
                 actor.sig.remove(0);
@@ -346,20 +340,20 @@ impl State {
                 t.web += 1;
             }
         }
-        *s.t.spark.entry((ts / 20_000.0) as i64).or_default() += 1;
+        s.t.spark.add(ts);
         self.g.tools += 1;
         *self.g.by_cat.entry(c.to_owned()).or_default() += 1;
         if self.g.last_by_cat.get(c).is_none_or(|l| ts >= l.t) {
             self.g.last_by_cat.insert(c.to_owned(), LastCall { l: sm.label.clone(), t: ts, s: s.id.clone() });
         }
-        let mb = self.minute(ts);
-        mb.tools += 1;
-        *mb.cats.entry(c.to_owned()).or_default() += 1;
-        self.g.ticker.push(TickerItem { id: id.clone(), t: ts, c: c.into(), st: "run".into(), n: name.into() });
-        State::ring_trim(self.booted, &mut self.g.ticker, 200);
+        self.minute(ts, |m| {
+            m.tools += 1;
+            m.cats[cat_index(c)] += 1;
+        });
+        self.note_ticker(TickerItem { id: id.clone(), t: ts, c: c.into(), st: "run".into(), n: name.into() });
         if c == "web" {
             self.g.web += 1;
-            self.g.research.push(Research {
+            self.note_research(Research {
                 id: id.clone(),
                 t: ts,
                 s: s.id.clone(),
@@ -371,11 +365,9 @@ impl State {
                 d: None,
                 hosts: Vec::new(),
             });
-            State::ring_trim(self.booted, &mut self.g.research, 60);
         }
         if name == "Bash" {
-            self.g.shells.push(ShellCall { id: id.clone(), t: ts, s: s.id.clone(), a: aid.clone(), l: sm.label.clone(), cmd: sm.cmd.clone().unwrap_or_default(), ok: None, d: None });
-            State::ring_trim(self.booted, &mut self.g.shells, 40);
+            self.note_shell(ShellCall { id: id.clone(), t: ts, s: s.id.clone(), a: aid.clone(), l: sm.label.clone(), cmd: sm.cmd.clone().unwrap_or_default(), ok: None, d: None });
             // Claude running another AI CLI (codex, agy, gemini) in a shell: treat the shell as a subagent of this session so
             // a drone orbits it while it works, just as a Task would. A nested subagent (already inside one) is not given its own.
             if a.is_none()
@@ -405,17 +397,13 @@ impl State {
         }
         // The record's own folder, not the session's first: the shell may have moved on (cd).
         if name == "Bash"
-            && let Some(command) = b.get("input").and_then(|i| i.get("command")).and_then(Value::as_str) {
+            && let Some(command) = input.command.get() {
                 let files = command_files(command, cwd);
                 self.touch_shell(&s.id, &files);
             }
-        if (name == "Agent" || name == "Task")
-            && let Some(input) = b.get("input").filter(|i| i.is_object()) {
-                self.agent_hints.insert(
-                    id.clone(),
-                    (clip(input.get("description").and_then(Value::as_str), 70), input.get("subagent_type").and_then(Value::as_str).unwrap_or("").to_owned()),
-                );
-            }
+        if (name == "Agent" || name == "Task") && b.input.0.is_some() {
+            self.agent_hints.insert(id.clone(), (clip(input.description.get(), 70), input.subagent_type.get().unwrap_or("").to_owned()));
+        }
         let mut e = Event::new("tool", ts, &s.id, aid.as_deref());
         e.id = Some(id);
         e.n = Some(name.into());
@@ -424,29 +412,24 @@ impl State {
         self.emit(e, today);
     }
 
-    fn on_user(&mut self, rec: &Value, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool) {
-        let content = rec.get("message").and_then(|m| m.get("content"));
-        if let Some(text) = content.and_then(Value::as_str) {
+    fn on_user(&mut self, rec: &Record, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool) {
+        let Some(m) = rec.message.0.as_ref() else { return };
+        if let Content::Text(text) = &m.content {
             self.note_ends(text, s, a, ts);
             if a.is_none() {
                 self.on_prompt(text, rec, s, ts, today);
             }
             return;
         }
-        let Some(blocks) = content.and_then(Value::as_array) else { return };
         let mut has_result = false;
         let mut texts: Vec<&str> = Vec::new();
-        for b in blocks {
-            match b.get("type").and_then(Value::as_str) {
+        for b in m.content.blocks() {
+            match b.kind.get() {
                 Some("tool_result") => {
                     has_result = true;
                     self.on_tool_result(b, rec, s, a, ts, today);
                 }
-                Some("text") => {
-                    if let Some(t) = b.get("text").and_then(Value::as_str) {
-                        texts.push(t);
-                    }
-                }
+                Some("text") => texts.extend(b.text.get()),
                 _ => {}
             }
         }
@@ -491,8 +474,8 @@ impl State {
         }
     }
 
-    fn on_prompt(&mut self, text: &str, rec: &Value, s: &mut Session, ts: f64, today: bool) {
-        if rec.get("isMeta").and_then(Value::as_bool) == Some(true) {
+    fn on_prompt(&mut self, text: &str, rec: &Record, s: &mut Session, ts: f64, today: bool) {
+        if rec.is_meta.0 {
             return;
         }
         let t = text.trim();
@@ -521,17 +504,18 @@ impl State {
         if today {
             s.t.prompts += 1;
             self.g.prompts += 1;
+            self.emit(Event::new("prompt", ts, &s.id, None).label(label_of(Some(t), 180)), today);
         }
-        self.emit(Event::new("prompt", ts, &s.id, None).label(clips(&redact_str(t), 180)), today);
     }
 
-    fn on_tool_result(&mut self, b: &Value, rec: &Value, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool) {
-        let Some(id) = b.get("tool_use_id").and_then(Value::as_str) else { return };
+    fn on_tool_result(&mut self, b: &Block, rec: &Record, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool) {
+        let Some(id) = b.tool_use_id.get() else { return };
         let aid = a.as_ref().map(|x| x.id.clone());
         let p = actor(s, a).pending_get(id).cloned().or_else(|| s.t.pending_get(id).cloned());
         actor(s, a).pending_remove(id);
         s.t.pending_remove(id);
-        let ok = b.get("is_error").and_then(Value::as_bool) != Some(true);
+        let ok = !b.is_error.0;
+        let hint = self.agent_hints.remove(id);
         let d: Option<f64> = p.as_ref().map(|p| if ts > 0.0 { (ts - p.t).max(0.0) } else { 0.0 });
         // External-AI shell (Codex, agy, Gemini run as a Bash subagent): its drone retires on the result.
         if let Some(key) = self.external_bash_agent.remove(id)
@@ -546,32 +530,22 @@ impl State {
             }
         let mut meta = String::new();
         let mut hosts: Vec<String> = Vec::new();
-        if let Some(tr) = rec.get("toolUseResult").filter(|t| t.is_object()) {
-            if tr.get("url").is_some_and(|u| !u.is_null()) && tr.get("code").is_some_and(|c| !c.is_null()) {
-                let bytes = int(tr.get("bytes"));
-                let code = match tr.get("code") {
-                    Some(Value::String(c)) => c.clone(),
-                    Some(c) => c.to_string(),
-                    None => String::new(),
-                };
+        if let Some(tr) = &rec.tool_use_result.0 {
+            if let (true, Some(code)) = (tr.url.0, &tr.code.0) {
+                let bytes = tr.bytes.0;
                 meta = format!("{code}{}", if bytes > 0 { format!(" · {}", fmt_bytes(bytes)) } else { String::new() });
-            } else if tr.get("query").is_some_and(|q| !q.is_null()) && tr.get("results").is_some_and(Value::is_array) {
-                let results = tr["results"].as_array().expect("array");
-                let links: Vec<&Value> = results.iter().filter_map(|r| r.get("content").and_then(Value::as_array)).flatten().collect();
-                let mut seen = HashSet::new();
-                for l in &links {
-                    let h = host_of(l.get("url").and_then(Value::as_str));
-                    if !h.is_empty() && seen.insert(h.clone()) {
+            } else if let (true, Some(results)) = (tr.query.0, &tr.results.0) {
+                let mut links = 0;
+                for l in results.iter().filter_map(|r| r.0.as_ref()?.content.0.as_ref()).flatten() {
+                    links += 1;
+                    let h = host_of(l.0.as_ref().and_then(|l| l.url.get()));
+                    if hosts.len() < 4 && !h.is_empty() && !hosts.contains(&h) {
                         hosts.push(h);
                     }
-                    if hosts.len() == 4 {
-                        break;
-                    }
                 }
-                meta = format!("{} results", links.len());
-            } else if let Some(agent_id) = tr.get("agentId").and_then(Value::as_str) {
-                meta = tr.get("status").and_then(Value::as_str).unwrap_or("").to_owned();
-                let hint = self.agent_hints.get(id).cloned();
+                meta = format!("{links} results");
+            } else if let Some(agent_id) = tr.agent_id.get() {
+                meta = tr.status.get().unwrap_or("").to_owned();
                 // The result may name the agent this record is in (a nested one): its own copy is the one at hand.
                 let key = format!("{}:{agent_id}", s.id);
                 let own = a.as_mut().filter(|x| x.key == key);
@@ -580,22 +554,22 @@ impl State {
                     None => self.agent(&s.id, agent_id),
                 };
                 if sub_ref.desc.is_empty() {
-                    sub_ref.desc = clip(tr.get("description").and_then(Value::as_str).or(hint.as_ref().map(|h| h.0.as_str())), 70);
+                    sub_ref.desc = clip(tr.description.get().or(hint.as_ref().map(|h| h.0.as_str())), 70);
                 }
                 if sub_ref.kind.is_empty()
-                    && let Some(ty) = hint.as_ref().map(|h| h.1.clone()) {
+                    && let Some((_, ty)) = hint {
                         sub_ref.kind = ty;
                     }
                 if sub_ref.t.model.is_empty()
-                    && let Some(rm) = tr.get("resolvedModel").and_then(Value::as_str) {
+                    && let Some(rm) = tr.resolved_model.get() {
                         sub_ref.t.model = rm.to_owned();
                     }
                 // A foreground Agent/Task call's result: the agent is done (a background launch answers "async_launched").
-                if let Some(st) = tr.get("status").and_then(Value::as_str)
+                if let Some(st) = tr.status.get()
                     && st != "async_launched" && st != "running" {
                         sub_ref.end(ts);
                     }
-            } else if tr.get("interrupted").and_then(Value::as_bool) == Some(true) {
+            } else if tr.interrupted.0 {
                 meta = "interrupted".into();
             }
         }
@@ -634,9 +608,9 @@ impl State {
         self.emit(e, today);
     }
 
-    fn on_system(&mut self, rec: &Value, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool) {
-        let subtype = rec.get("subtype").and_then(Value::as_str);
-        if let (Some("turn_duration"), Some(ms)) = (subtype, rec.get("durationMs").and_then(Value::as_f64)) {
+    fn on_system(&mut self, rec: &Record, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool) {
+        let subtype = rec.subtype.get();
+        if let (Some("turn_duration"), Some(ms)) = (subtype, rec.duration_ms.0) {
             if a.is_none() {
                 s.turn_ms = ms;
             }
@@ -654,9 +628,9 @@ impl State {
                 s.ctx = 0;
             }
             self.emit(Event::new("sys", ts, &s.id, None).label(orbiterm_base::t("engine.event.compacted")), today);
-        } else if rec.get("level").and_then(Value::as_str) == Some("error") || subtype == Some("api_error") {
-            let text = rec.get("content").and_then(Value::as_str).or(subtype);
-            let mut e = Event::new("sys", ts, &s.id, None).label(clips(&redact(text), 100));
+        } else if rec.level.get() == Some("error") || subtype == Some("api_error") {
+            let text = rec.content.get().or(subtype);
+            let mut e = Event::new("sys", ts, &s.id, None).label(label_of(text, 100));
             e.err = Some(true);
             self.emit(e, today);
         }
@@ -717,62 +691,34 @@ impl State {
         let Some((size, _)) = file_stat(&c.path) else { return };
         if size < c.off {
             c.off = 0;
-            c.rest.clear();
+            c.seen = 0;
+            c.cut = false;
             c.caught_up = false;
         }
         if !c.started {
             c.started = true;
             if size > BIG_FILE {
                 c.off = seek_time(&c.path, size, self.day0 - 10.0 * MIN);
-                c.skip_line = c.off > 0;
+                c.cut = c.off > 0;
             }
         }
-        if size <= c.off {
+        // Nothing new since the last look (what may be left is a line not whole yet).
+        if size == c.seen || size <= c.off {
             c.caught_up = true;
             return;
         }
         let Ok(mut fh) = std::fs::File::open(&c.path) else { return };
-        if fh.seek(SeekFrom::Start(c.off)).is_err() {
-            return;
-        }
-        let mut pos = c.off;
-        while pos < size {
-            let want = CHUNK.min(size - pos) as usize;
-            let mut chunk = vec![0u8; want];
-            let Ok(n) = fh.read(&mut chunk) else { break };
-            if n == 0 {
-                break;
+        let mut reader = std::mem::take(&mut self.reader);
+        let end = reader.read(&mut fh, c.off, size, c.cut, unread_record, |line| {
+            if let Ok(rec) = serde_json::from_slice::<Record>(line) {
+                self.ingest(&rec, c.sid.as_deref(), c.agent_id.as_deref(), c.caught_up);
             }
-            chunk.truncate(n);
-            pos += n as u64;
-            let mut data = if c.rest.is_empty() { chunk } else { [std::mem::take(&mut c.rest), chunk].concat() };
-            if c.skip_line {
-                let Some(nl) = data.iter().position(|b| *b == b'\n') else { continue };
-                data.drain(..=nl);
-                c.skip_line = false;
-            }
-            let Some(last_nl) = data.iter().rposition(|b| *b == b'\n') else {
-                c.rest = data;
-                continue;
-            };
-            c.rest = data[last_nl + 1..].to_vec();
-            for line in data[..last_nl].split(|b| *b == b'\n') {
-                if line.is_empty() {
-                    continue;
-                }
-                let head = &line[..line.len().min(600)];
-                if SKIP_TYPES.iter().any(|t| find(head, format!("\"type\":\"{t}\"").as_bytes()).is_some()) {
-                    continue;
-                }
-                if let Ok(rec) = serde_json::from_slice::<Value>(&without_images(line)) {
-                    self.ingest(&rec, c.sid.as_deref(), c.agent_id.as_deref(), c.caught_up);
-                }
-            }
-        }
-        c.off = pos;
-        if pos >= size {
-            c.caught_up = true;
-        }
+        });
+        self.reader = reader;
+        c.cut = c.cut && end == c.off;
+        c.off = end;
+        c.seen = size;
+        c.caught_up = true;
     }
 
     /// Every transcript under the projects folder written since `since` (ms).
@@ -839,7 +785,9 @@ impl State {
         let mut present: HashSet<String> = HashSet::new();
         // Each real registry folder once: two accounts whose folders lead to one place (a link) are not read twice.
         let mut registries: HashSet<std::path::PathBuf> = HashSet::new();
-        for (account, dir) in self.account_dirs() {
+        let dirs = self.account_dirs();
+        set_account_dirs(dirs.iter().map(|d| d.1.clone()).collect());
+        for (account, dir) in dirs {
             let registry = Path::new(&dir).join("sessions");
             let real = std::fs::canonicalize(&registry).unwrap_or_else(|_| registry.clone());
             if !registries.insert(real) {
@@ -900,8 +848,7 @@ impl State {
                     }
                     // The process that carried this chat is gone; this one holds the same conversation: read it again.
                 }
-            let parsed = std::fs::read(&path).ok().and_then(|d| serde_json::from_slice::<Value>(&d).ok());
-            let (Some(j), ) = (parsed.as_ref(), ) else {
+            let Some(j) = std::fs::read(&path).ok().and_then(|d| serde_json::from_slice::<Value>(&d).ok()) else {
                 // Caught half written: the chat is still what it said last (unseen, its planet would blow up and come back).
                 if let Some((_, csid, cpid, true)) = self.reg_cache.get(&n)
                     && State::alive(*cpid) {
@@ -984,9 +931,4 @@ impl State {
 fn uuid_like(ts: f64) -> String {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     format!("x{}-{}", ts as i64, N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-}
-
-#[allow(unused)]
-fn _unused() {
-    let _ = tp;
 }

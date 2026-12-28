@@ -4,13 +4,13 @@
 //! transcript Claude deletes later takes nothing away, and a day it has half deleted isn't counted short. Today comes
 //! live from the engine. Kept on this computer only, in the Swift app's own layout (`ledger.json`).
 
-use crate::support::{self, cost_of, int, parse_iso, seek_time, short_model, tildify, without_images};
+use crate::support::{self, cost_of_usage, low_priority, parse_iso, seek_time, short_model, tildify};
+use crate::transcript::{Lines, lines_with, reply};
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
 use orbiterm_base::{i18n, paths};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// A model's totals for a day and project; the file's short names are the Swift app's.
@@ -87,17 +87,22 @@ impl Default for Ledger {
 }
 
 impl Ledger {
-    /// The ledger in the app's data folder (`ledger.json`).
+    /// The ledger in the app's data folder (`ledger.json`). Before it has one, it goes on from the installed app's: the days
+    /// frozen there aren't read again (and Claude has deleted some of their transcripts by now). That file is only read, at
+    /// every start until this copy freezes a day of its own.
     pub fn new() -> Self {
-        Self::open(paths::data().join("ledger.json"))
+        let file = paths::data().join("ledger.json");
+        let mut ledger = Self::open(file.clone());
+        if !file.exists()
+            && let Some(book) = support::installed_data().and_then(|d| read_book(&d.join("ledger.json"))) {
+                tracing::info!("ledger: going on from the installed app's, {} days", book.days.len());
+                ledger.book = book;
+            }
+        ledger
     }
 
     pub fn open(file: PathBuf) -> Self {
-        let book = std::fs::read(&file)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Book>(&bytes).ok())
-            .filter(|b| b.version == 1)
-            .unwrap_or_default();
+        let book = read_book(&file).unwrap_or_default();
         Ledger { book, file, provisional: Days::new(), reading: false }
     }
 
@@ -165,8 +170,27 @@ impl Ledger {
 
     /// Spend in [from, to) from every transcript in `projects` changed since `from`, by day, project and model. Each API
     /// reply counts once, however many records or transcripts repeat it (a reply streamed over several records, forks and
-    /// resumed chats that copy the history), as the engine counts it. Takes no ledger: it runs on a thread of its own.
+    /// resumed chats that copy the history), as the engine counts it. Takes no ledger: call it off the engine's thread, it
+    /// returns when the files are read, by a thread that stays behind everything else.
     pub fn scan(projects: &Path, from: f64, to: f64) -> Days {
+        std::thread::scope(|s| {
+            let read = std::thread::Builder::new().name("spend-ledger".into()).spawn_scoped(s, || {
+                low_priority();
+                Self::scan_here(projects, from, to)
+            });
+            match read.map(std::thread::ScopedJoinHandle::join) {
+                Ok(Ok(days)) => days,
+                // Not an empty result: it would be frozen as days nothing was spent on.
+                Ok(Err(panic)) => std::panic::resume_unwind(panic),
+                Err(e) => {
+                    tracing::warn!("ledger: no thread of its own: {e}");
+                    Self::scan_here(projects, from, to)
+                }
+            }
+        })
+    }
+
+    fn scan_here(projects: &Path, from: f64, to: f64) -> Days {
         struct File {
             path: PathBuf,
             sid: String,
@@ -205,52 +229,53 @@ impl Ledger {
         files.sort_by(|a, b| a.agent.cmp(&b.agent).then(a.born.total_cmp(&b.born)));
 
         let mut days = Days::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut cwd_of: HashMap<String, String> = HashMap::new();
+        // The replies counted, by their ids' hashes.
+        let mut seen: HashSet<u64> = HashSet::new();
+        let mut cwd_of: HashMap<&str, String> = HashMap::new();
+        let mut shorts: HashMap<String, String> = HashMap::new();
         let mut keys = DayKeys::default();
-        const ASSISTANT: &[u8] = b"\"type\":\"assistant\"";
+        let mut lines = Lines::default();
+        let assistant = memchr::memmem::Finder::new(b"\"type\":\"assistant\"");
         for f in &files {
-            let mut cwd: Option<String> = if f.agent { cwd_of.get(&f.sid).cloned() } else { None };
-            for_each_line(&f.path, from, |line| {
-                if !contains(line, ASSISTANT) {
-                    return;
-                }
-                let Ok(rec) = serde_json::from_slice::<Value>(&without_images(line)) else { return };
-                if rec.get("type").and_then(Value::as_str) != Some("assistant") {
-                    return;
-                }
-                if cwd.is_none() {
-                    cwd = rec.get("cwd").and_then(Value::as_str).map(str::to_owned);
-                }
-                let ts = parse_iso(rec.get("timestamp").and_then(Value::as_str));
-                if ts < from || ts >= to || rec.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true) {
-                    return;
-                }
-                let Some(m) = rec.get("message") else { return };
-                let (Some(u), Some(mid)) = (m.get("usage").filter(|u| u.is_object()), m.get("id").and_then(Value::as_str)) else { return };
-                let model = m.get("model").and_then(Value::as_str);
-                if model == Some("<synthetic>") || !seen.insert(mid.to_owned()) {
-                    return;
-                }
-                let short = short_model(model);
-                let mk = if short.is_empty() { "?".to_owned() } else { short };
-                days.entry(keys.key(ts))
-                    .or_default()
-                    .entry(cwd.clone().unwrap_or_default())
-                    .or_default()
-                    .entry(mk)
-                    .or_default()
-                    .add_call(
-                        cost_of(model, u),
-                        int(u.get("input_tokens")),
-                        int(u.get("output_tokens")),
-                        int(u.get("cache_read_input_tokens")),
-                        int(u.get("cache_creation_input_tokens")),
-                    );
+            let mut cwd: Option<String> = if f.agent { cwd_of.get(f.sid.as_str()).cloned() } else { None };
+            for_each_block(&mut lines, &f.path, from, |block| {
+                lines_with(block, |b| assistant.find(b), |line| {
+                    let Some(rec) = reply(line).filter(|r| r.kind.get() == Some("assistant")) else { return };
+                    if cwd.is_none() {
+                        cwd = rec.cwd.get().map(str::to_owned);
+                    }
+                    let ts = parse_iso(rec.timestamp.get());
+                    if ts < from || ts >= to || rec.api_error == Some(true) {
+                        return;
+                    }
+                    let Some(m) = &rec.message else { return };
+                    let (Some(u), Some(mid), model) = (&m.usage, m.id.get(), m.model.get()) else { return };
+                    if model == Some("<synthetic>") || !seen.insert(crate::token_ledger::hash(mid)) {
+                        return;
+                    }
+                    let name = model.unwrap_or("");
+                    if !shorts.contains_key(name) {
+                        let short = short_model(model);
+                        shorts.insert(name.to_owned(), if short.is_empty() { "?".to_owned() } else { short });
+                    }
+                    days.entry(keys.key(ts))
+                        .or_default()
+                        .entry(cwd.clone().unwrap_or_default())
+                        .or_default()
+                        .entry(shorts[name].clone())
+                        .or_default()
+                        .add_call(
+                            cost_of_usage(model, u),
+                            u.input_tokens.0,
+                            u.output_tokens.0,
+                            u.cache_read_input_tokens.0,
+                            u.cache_creation_input_tokens.0,
+                        );
+                });
             });
             if !f.agent
-                && let Some(c) = &cwd {
-                    cwd_of.insert(f.sid.clone(), c.clone());
+                && let Some(c) = cwd {
+                    cwd_of.insert(&f.sid, c);
                 }
         }
         days
@@ -312,6 +337,7 @@ impl Ledger {
         let mut by_model: HashMap<String, Agg> = HashMap::new();
         let mut totals = vec![0.0; starts.len()];
         let mut roots: HashMap<String, String> = HashMap::new();
+        let mut cased: HashMap<String, String> = HashMap::new();
         let (mut day, mut b) = (first, 0usize);
         while day <= today_date {
             while b + 1 < starts.len() && day >= starts[b + 1] {
@@ -319,7 +345,14 @@ impl Ledger {
             }
             if let Some(models_by_cwd) = day_of(&key_of_date(day)) {
                 for (cwd, models) in models_by_cwd {
-                    let root = roots.entry(cwd.clone()).or_insert_with(|| repo_root(cwd)).clone();
+                    let root = roots
+                        .entry(cwd.clone())
+                        .or_insert_with(|| {
+                            let root = repo_root(cwd);
+                            // Windows takes a folder's name in any case: one project, under the name seen first.
+                            if cfg!(windows) { cased.entry(root.to_lowercase()).or_insert(root).clone() } else { root }
+                        })
+                        .clone();
                     let p = projects.entry(root).or_insert_with(|| Project { cost: 0.0, by_model: HashMap::new(), series: vec![0.0; starts.len()] });
                     for (model, a) in models {
                         p.cost += a.cost;
@@ -407,55 +440,21 @@ impl Ledger {
     }
 }
 
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    hay.windows(needle.len()).any(|w| w == needle)
+fn read_book(file: &Path) -> Option<Book> {
+    let bytes = std::fs::read(file).ok()?;
+    serde_json::from_slice::<Book>(&bytes).ok().filter(|b| b.version == 1)
 }
 
 fn system_ms(t: std::time::SystemTime) -> f64 {
     t.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
 
-/// Each line of a transcript, without copying it; a big one starts near `from` (found by its timestamps).
-fn for_each_line(path: &Path, from: f64, mut body: impl FnMut(&[u8])) {
-    let Ok(mut fh) = std::fs::File::open(path) else { return };
+/// A transcript's whole lines, block by block; a big one starts near `from` (found by its timestamps).
+fn for_each_block(lines: &mut Lines, path: &Path, from: f64, body: impl FnMut(&[u8])) {
+    let Ok(fh) = std::fs::File::open(path) else { return };
     let Ok(size) = fh.metadata().map(|m| m.len()) else { return };
-    let mut pos = 0u64;
-    let mut skip_line = false;
-    if from > 0.0 && size > 8 << 20 {
-        pos = seek_time(path, size, from - 10.0 * 60_000.0);
-        skip_line = pos > 0;
-    }
-    if fh.seek(SeekFrom::Start(pos)).is_err() {
-        return;
-    }
-    let mut rest: Vec<u8> = Vec::new();
-    while pos < size {
-        let mut chunk = Vec::new();
-        match (&mut fh).take((4u64 << 20).min(size - pos)).read_to_end(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => pos += n as u64,
-        }
-        let mut data = std::mem::take(&mut rest);
-        data.extend_from_slice(&chunk);
-        let mut start = 0;
-        if skip_line {
-            let Some(nl) = data.iter().position(|&b| b == b'\n') else { continue };
-            start = nl + 1;
-            skip_line = false;
-        }
-        let Some(last) = data.iter().rposition(|&b| b == b'\n') else {
-            rest = data.split_off(start);
-            continue;
-        };
-        if last >= start {
-            for line in data[start..last].split(|&b| b == b'\n') {
-                if !line.is_empty() {
-                    body(line);
-                }
-            }
-        }
-        rest = data.split_off(last + 1);
-    }
+    let start = if from > 0.0 && size > 8 << 20 { seek_time(path, size, from - 10.0 * 60_000.0) } else { 0 };
+    lines.read(&fh, start, size, start > 0, body);
 }
 
 // MARK: days

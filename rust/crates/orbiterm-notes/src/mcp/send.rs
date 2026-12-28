@@ -84,7 +84,10 @@ pub fn list_pending(ctx: &Context) -> String {
     for t in targets(&*ctx.host) {
         let b = &t.brief;
         if b.status == "waiting" {
-            let what = if b.action_label.is_empty() { b.waiting_for.clone().unwrap_or_default() } else { b.action_label.clone() };
+            let mut what = if b.action_label.is_empty() { b.waiting_for.clone().unwrap_or_default() } else { b.action_label.clone() };
+            if what.is_empty() && t.kind == "codex" {
+                what = b.conv_id.as_deref().and_then(|c| ctx.host.codex_asks(c)).unwrap_or_default();
+            }
             lines.push(format!("needs_you | {} | {} | {} | {}", b.id, ai(&t), clip(&redact_more(&b.name), 40), clip(&redact_more(&what), 120)));
         } else if b.status == "idle" {
             lines.push(format!("idle | {} | {} | {} | waiting for a new prompt", b.id, ai(&t), clip(&redact_more(&b.name), 40)));
@@ -478,7 +481,6 @@ fn agy_risk(v: &Value, depth: usize) -> Option<String> {
             for p in ["agent-permission-preset-", "tool-permission-", "permission-preset-"] {
                 if let Some(rest) = norm.strip_prefix(p) {
                     norm = rest.to_owned();
-                    break;
                 }
             }
             if !["", "default", "request-review", "strict", "unspecified"].contains(&norm.as_str()) {
@@ -555,13 +557,21 @@ pub fn clean(text: &str) -> String {
     for c in text.chars() {
         if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
             out.push(' ');
-        } else if matches!(c as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF | 0xAD) {
+        } else if is_format(c) {
             continue;
         } else {
             out.push(c);
         }
     }
-    out.trim_matches(|c| c == ' ' || c == '\t').to_owned()
+    out.trim().to_owned()
+}
+
+/// Unicode's Format category (Cf): marks nobody sees.
+fn is_format(c: char) -> bool {
+    matches!(c as u32,
+        0xAD | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x890..=0x891 | 0x8E2 | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064
+        | 0x2066..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001
+        | 0xE0020..=0xE007F)
 }
 
 pub fn send(ctx: &Context, t: &Target, raw: &str) -> Out {

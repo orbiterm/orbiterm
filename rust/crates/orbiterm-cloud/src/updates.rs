@@ -73,6 +73,12 @@ impl Failure {
     pub fn code(&self) -> &'static str {
         if matches!(self, Failure::NotWritable) { "not_writable" } else { "failed" }
     }
+
+    /// The network's or the disk's doing: the same build may well come through a little later. Anything else is about the
+    /// build itself, and isn't downloaded again by the app's own doing.
+    pub fn may_pass(&self) -> bool {
+        matches!(self, Failure::Download(_) | Failure::Other(_))
+    }
 }
 
 impl std::fmt::Display for Failure {
@@ -134,16 +140,33 @@ pub fn check_zip(data: &[u8], release: &Release, public_key_b64: &str) -> Result
 // Downloading
 
 /// A file fetched to `dest` with its progress (0...1, when the size is known) and a cap on its size: past the cap, or
-/// announced as bigger than it, it stops. Redirects aren't followed (the link is the API's own or a release's file).
+/// announced as bigger than it, it stops. GitHub sends a release's file on to its storage; the API sends nothing on, and its
+/// headers go nowhere else. Nothing is left at `dest` when it fails.
 pub fn download(client: &Client, url: &str, dest: &Path, limit: u64, progress: &mut dyn FnMut(f64)) -> Result<(), Failure> {
+    let got = fetch(client, url, dest, limit, progress);
+    if got.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    got
+}
+
+fn fetch(client: &Client, url: &str, dest: &Path, limit: u64, progress: &mut dyn FnMut(f64)) -> Result<(), Failure> {
     let parsed = url::Url::parse(url).map_err(|_| Failure::Download(0))?;
     if !matches!(parsed.scheme(), "https" | "http") {
         return Err(Failure::Download(0));
     }
-    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(15)).timeout_read(Duration::from_secs(60)).redirects(5).try_proxy_from_env(true).build();
-    let mut req = agent.get(url);
     // Only the API's own address gets the app's headers, never a release's zip on GitHub or a file bucket.
-    for (k, v) in client.gate_headers(&parsed) {
+    let headers = client.gate_headers(&parsed);
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(60))
+        .redirects(if headers.is_empty() { 5 } else { 0 })
+        .https_only(parsed.scheme() == "https")
+        .try_proxy_from_env(true)
+        .user_agent(&client.about().user_agent())
+        .build();
+    let mut req = agent.get(url);
+    for (k, v) in headers {
         req = req.set(k, &v);
     }
     let response = match req.call() {
@@ -169,8 +192,6 @@ pub fn download(client: &Client, url: &str, dest: &Path, limit: u64, progress: &
         }
         got += n as u64;
         if got > limit {
-            drop(file);
-            let _ = std::fs::remove_file(dest);
             return Err(Failure::TooLarge);
         }
         file.write_all(&buf[..n]).map_err(|e| Failure::Other(format!("disk: {e}")))?;
@@ -186,7 +207,6 @@ pub fn download(client: &Client, url: &str, dest: &Path, limit: u64, progress: &
     }
     file.sync_all().map_err(|e| Failure::Other(format!("disk: {e}")))?;
     if total.is_some_and(|t| got < t) {
-        let _ = std::fs::remove_file(dest);
         return Err(Failure::Other("download: cut short".into()));
     }
     progress(1.0);
@@ -304,7 +324,11 @@ pub mod mac {
     /// Downloads the build's zip, checks its SHA-256 and the Ed25519 signature made with the release key and unpacks it next to
     /// the running app: safe in the background, nothing changes yet.
     pub fn prepare(client: &Client, release: &Release, progress: &mut dyn FnMut(f64)) -> Result<Staged, Failure> {
-        let current = current_bundle().ok_or(Failure::NoKey)?;
+        let current = current_bundle().ok_or(Failure::BadBundle)?;
+        // Never an older build, whoever offers it: a signed release with a hole in it stays signed.
+        if release.build <= bundle_build(&current) {
+            return Err(Failure::BadBundle);
+        }
         let zip_path = temp_name("orbiterm-update", "zip");
         download(client, &release.url, &zip_path, DOWNLOAD_LIMIT, progress)?;
         let result = (|| {
@@ -480,6 +504,9 @@ pub fn parse_latest_yml(text: &str) -> Option<LatestYml> {
 
 /// The feed's `latest.yml`, about 1 KB, read with a time limit.
 pub fn feed_latest(feed: &str) -> Result<LatestYml> {
+    if !feed_allowed(feed) {
+        return Err(anyhow!("latest.yml: not one of the app's feeds"));
+    }
     let url = format!("{}/latest.yml?t={}", feed.trim_end_matches('/'), orbiterm_base::now_ms() as i64);
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).try_proxy_from_env(true).build();
     let text = agent.get(&url).set("cache-control", "no-store").call().map_err(|e| anyhow!("latest.yml: {}", status_note(&e)))?.into_string()?;
@@ -510,35 +537,51 @@ impl WindowsRelease {
     }
 }
 
+/// A Windows release's place among the others: its version as one number, for the releases there have only that.
+pub fn version_build(version: &str) -> i64 {
+    version.split(['-', '+']).next().unwrap_or("").split('.').chain(std::iter::repeat("0")).take(3).fold(0, |n, x| n * 100_000 + x.parse::<i64>().unwrap_or(0).clamp(0, 99_999))
+}
+
 pub fn windows_release(client: &Client) -> Result<WindowsRelease, ApiError> {
     crate::client::decode(client.open_get("v1/releases/windows")?)
 }
 
-/// The installer from the feed to `dest`, its SHA-512 checked against `latest.yml` (what electron-updater does).
+/// The installer from the feed to `dest`, its SHA-512 checked against `latest.yml` (what electron-updater does). One already
+/// there and right isn't downloaded again.
 pub fn download_installer(client: &Client, feed: &str, latest: &LatestYml, dest: &Path, progress: &mut dyn FnMut(f64)) -> Result<(), Failure> {
-    if !feed_allowed(feed) || latest.file.is_empty() || latest.file.contains(['/', '\\']) || latest.sha512.is_empty() {
+    // The file's name becomes the program that is started: one plain name, an .exe.
+    let name = &latest.file;
+    let plain = name.len() <= 128 && name.to_ascii_lowercase().ends_with(".exe") && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || " ._-'()".contains(c));
+    if !feed_allowed(feed) || !plain || latest.sha512.is_empty() {
         return Err(Failure::BadBundle);
     }
-    let url = format!("{}/{}", feed.trim_end_matches('/'), crate::client::enc(&latest.file));
-    download(client, &url, dest, INSTALLER_LIMIT, progress)?;
-    let verdict = (|| -> Result<(), Failure> {
-        let mut f = std::fs::File::open(dest).map_err(|e| Failure::Other(format!("disk: {e}")))?;
-        let mut h = Sha512::new();
-        let mut buf = vec![0u8; 1 << 20];
-        loop {
-            let n = f.read(&mut buf).map_err(|e| Failure::Other(format!("disk: {e}")))?;
-            if n == 0 {
-                break;
-            }
-            h.update(&buf[..n]);
-        }
-        let got = base64::engine::general_purpose::STANDARD.encode(h.finalize());
-        if got == latest.sha512 { Ok(()) } else { Err(Failure::BadSignature) }
-    })();
-    if verdict.is_err() {
-        let _ = std::fs::remove_file(dest);
+    if sha512_of(dest).is_ok_and(|got| got == latest.sha512) {
+        progress(1.0);
+        return Ok(());
     }
-    verdict
+    let url = format!("{}/{}", feed.trim_end_matches('/'), crate::client::enc(name));
+    download(client, &url, dest, INSTALLER_LIMIT, progress)?;
+    let verdict = match sha512_of(dest) {
+        Ok(got) if got == latest.sha512 => return Ok(()),
+        Ok(_) => Failure::BadSignature,
+        Err(e) => Failure::Other(format!("disk: {e}")),
+    };
+    let _ = std::fs::remove_file(dest);
+    Err(verdict)
+}
+
+/// A file's SHA-512, base64, as `latest.yml` has it.
+fn sha512_of(path: &Path) -> std::io::Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha512::new();
+    let mut buf = vec![0u8; 256 << 10];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            return Ok(base64::engine::general_purpose::STANDARD.encode(h.finalize()));
+        }
+        h.update(&buf[..n]);
+    }
 }
 
 /// Where a downloaded installer waits (electron-updater's pending folder, under the local app data).
@@ -548,14 +591,15 @@ pub fn pending_dir() -> PathBuf {
 }
 
 /// Starts the installer silently and detached, as electron-updater's quitAndInstall(isSilent, isForceRunAfter) does: it
-/// closes the app within seconds, installs and starts the new one.
+/// closes the app within seconds, installs and, with `relaunch`, starts the new one. Only when the app is quitting for sure.
 #[cfg(windows)]
-pub fn start_installer(installer: &Path) -> Result<()> {
+pub fn start_installer(installer: &Path, relaunch: bool) -> Result<()> {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     std::process::Command::new(installer)
-        .args(["--updated", "/S", "--force-run"])
+        .args(["--updated", "/S"])
+        .args(relaunch.then_some("--force-run"))
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -581,7 +625,10 @@ pub fn prepare(client: &Client, release: &Release, windows: Option<(&str, &Lates
         let dir = pending_dir();
         std::fs::create_dir_all(&dir).map_err(|e| Failure::Other(format!("disk: {e}")))?;
         let dest = dir.join(&latest.file);
-        // An installer already there and still right needs no second download.
+        // Older installers waiting there are of no more use (some 100 MB each).
+        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|f| f.path() != dest) {
+            let _ = std::fs::remove_file(f.path());
+        }
         download_installer(client, feed, latest, &dest, progress)?;
         Ok(Staged { build: release.build, version: release.version.clone(), path: dest })
     }
@@ -592,37 +639,19 @@ pub fn prepare(client: &Client, release: &Release, windows: Option<(&str, &Lates
     }
 }
 
-/// Starts what takes the staged build in once this process has quit (`relaunch`: and starts it). The caller then quits; when
-/// the quit is cancelled it calls `cancel` on what this returns.
-pub fn apply(staged: &Staged, relaunch: bool) -> Result<Applying> {
+/// Starts what takes the staged build in once this process has quit (`relaunch`: and starts it): the last thing the app does.
+pub fn apply(staged: &Staged, relaunch: bool) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        Ok(Applying { child: Some(mac::apply(staged, relaunch)?) })
+        mac::apply(staged, relaunch).map(drop)
     }
     #[cfg(windows)]
     {
-        let _ = relaunch;
-        start_installer(&staged.path)?;
-        Ok(Applying { child: None })
+        start_installer(&staged.path, relaunch)
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (staged, relaunch);
-        bail!("updates are not available on this system")
-    }
-}
-
-/// The swap that waits for this app to quit.
-pub struct Applying {
-    child: Option<std::process::Child>,
-}
-
-impl Applying {
-    /// Quitting was cancelled (the user answered Cancel to what the restart would stop): keep the current build.
-    pub fn cancel(mut self) {
-        if let Some(c) = self.child.as_mut() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
+        Err(anyhow!("updates are not available on this system"))
     }
 }

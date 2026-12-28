@@ -11,23 +11,82 @@ use crate::agy::AgyState;
 use crate::codex::CodexState;
 use crate::cursor::CursorState;
 use crate::history::HistoryState;
-use crate::model::{Cursor, FileHeat, Globals, Minute, ModelAgg, OtherAI, Pending, Session, SubAgent};
-use crate::support::{clips, day_start, now_ms, redact};
+use crate::lines::LineReader;
+use crate::model::{Cursor, Editor, Globals, IdMap, IdSet, Minute, ModelAgg, OtherAI, Pending, Session, SubAgent, id_key};
+use crate::support::{cat_index, day_start, label_of, now_ms};
 use crate::usage_glue::UsageState;
 use crate::view::{ChatItem, Event, EventC, LastCall, NativeEvent, Research, SessionBrief, ShellCall, StateView, TickerItem};
 use crate::Host;
 
 pub const MIN: f64 = 60_000.0;
 
-/// What the engine tells the app. The JSON strings are for the orbit map's page, the typed values for native windows.
+/// How much the day's rings keep.
+const LOG: usize = 240;
+const TICKER: usize = 200;
+const RESEARCH: usize = 60;
+const SHELLS: usize = 40;
+
+/// Something the rings keep, by its time.
+pub(crate) trait Timed {
+    fn at(&self) -> f64;
+}
+
+impl Timed for Event {
+    fn at(&self) -> f64 {
+        self.t
+    }
+}
+
+impl Timed for TickerItem {
+    fn at(&self) -> f64 {
+        self.t
+    }
+}
+
+impl Timed for Research {
+    fn at(&self) -> f64 {
+        self.t
+    }
+}
+
+impl Timed for ShellCall {
+    fn at(&self) -> f64 {
+        self.t
+    }
+}
+
+/// The newest `n` of a ring, in time order.
+fn keep_newest<T: Timed>(v: &mut Vec<T>, n: usize) {
+    v.sort_by(|a, b| a.at().total_cmp(&b.at()));
+    if v.len() > n {
+        v.drain(..v.len() - n);
+    }
+}
+
+/// Adds to a ring of `n`. The first index reads file after file, out of time order: until it is over the ring may grow to
+/// four times its size before the oldest go.
+fn ring_push<T: Timed>(booted: bool, v: &mut Vec<T>, n: usize, item: T) {
+    v.push(item);
+    if booted {
+        if v.len() > n {
+            v.remove(0);
+        }
+    } else if v.len() >= 4 * n {
+        keep_newest(v, n);
+    }
+}
+
+/// What the engine tells the app: typed values, and for the orbit map's page the same as JSON, only while it is open
+/// (`Engine::set_page_open`), else None.
 #[derive(Clone, Debug)]
 pub enum EngineEvent {
-    /// The first state and the last events of the log.
-    Init { state: std::sync::Arc<StateView>, log: Vec<Event>, json: String },
-    /// A changed state, and what the native UI needs of each session (the list is empty only for the first state).
-    State { state: std::sync::Arc<StateView>, briefs: Vec<SessionBrief>, json: String },
+    /// The first state and the last events of the log (all it keeps; the JSON has the page's last 160). Sent once the first
+    /// index is done, and again when it is asked for or the page opens.
+    Init { state: std::sync::Arc<StateView>, log: Vec<Event>, json: Option<String> },
+    /// A changed state, and what the native UI needs of each session.
+    State { state: std::sync::Arc<StateView>, briefs: Vec<SessionBrief>, json: Option<String> },
     /// A batch of live-feed records.
-    Events { events: Vec<Event>, json: String },
+    Events { events: Vec<Event>, json: Option<String> },
     /// The same, for the chat windows (the main session's tool calls, results, prompts, replies).
     NativeEvents(Vec<NativeEvent>),
     /// The saved chats for the sidebar.
@@ -52,14 +111,17 @@ pub struct State {
     pub(crate) out: Sender<EngineEvent>,
     pub(crate) projects: String,
     pub(crate) booted: bool,
-    pub(crate) init_wanted: bool,
+    /// The orbit map's page is open: the events carry its JSON.
+    pub(crate) page_open: bool,
     pub(crate) day0: f64,
     pub(crate) sessions: HashMap<String, Session>,
     pub(crate) agents: HashMap<String, SubAgent>,
     pub(crate) cursors: HashMap<String, Cursor>,
-    pub(crate) seen_msg: HashSet<String>,
-    /// Session of every record uuid seen: a session repeating another one's records continues that chat.
-    pub(crate) rec_owner: HashMap<String, String>,
+    /// The reader every log goes through.
+    pub(crate) reader: LineReader,
+    pub(crate) seen_msg: IdSet,
+    /// Session of every record uuid seen, both as `id_key`s: a session repeating another one's records continues that chat.
+    pub(crate) rec_owner: IdMap<u64>,
     pub(crate) agent_hints: HashMap<String, (String, String)>,
     /// Bash tool uses that spawn another AI CLI: tool_use id to the SubAgent key holding the drone on the orbit.
     pub(crate) external_bash_agent: HashMap<String, String>,
@@ -79,19 +141,20 @@ pub struct State {
     pub(crate) others: HashMap<String, OtherAI>,
     pub(crate) other_cpu: HashMap<i32, (u64, f64)>,
     /// What of their records today's counts already have, and their calls by name, for their results.
-    pub(crate) other_seen: HashSet<String>,
-    pub(crate) other_calls: HashMap<String, (Pending, bool)>,
+    /// (by `id_key`; the label of one that is over isn't kept).
+    pub(crate) other_seen: IdSet,
+    pub(crate) other_calls: IdMap<(Pending, bool)>,
     pub(crate) other_chats_today: HashSet<String>,
     pub(crate) other_agents_today: HashSet<String>,
     pub(crate) state_dirty: bool,
-    pub(crate) last_state_json: String,
-    pub(crate) last_state_at: f64,
+    /// What was sent last: the same again isn't.
+    pub(crate) sent: Option<(std::sync::Arc<StateView>, Vec<SessionBrief>)>,
+    pub(crate) last_state_at: Option<Instant>,
     pub(crate) last_busy_pids: HashSet<i32>,
     pub(crate) usage: UsageState,
     pub(crate) codex: CodexState,
     pub(crate) agy: AgyState,
     pub(crate) cursor: CursorState,
-    #[allow(dead_code)]
     pub(crate) hist: HistoryState,
     pub(crate) jobs: Vec<(Instant, Job)>,
     pub(crate) acct_limits: HashMap<String, (f64, Option<Value>)>,
@@ -108,13 +171,14 @@ impl State {
             out,
             projects,
             booted: false,
-            init_wanted: false,
+            page_open: false,
             day0: day_start(),
             sessions: HashMap::new(),
             agents: HashMap::new(),
             cursors: HashMap::new(),
-            seen_msg: HashSet::new(),
-            rec_owner: HashMap::new(),
+            reader: LineReader::default(),
+            seen_msg: IdSet::default(),
+            rec_owner: IdMap::default(),
             agent_hints: HashMap::new(),
             external_bash_agent: HashMap::new(),
             early_ends: HashMap::new(),
@@ -129,13 +193,13 @@ impl State {
             cpu_seen: HashMap::new(),
             others: HashMap::new(),
             other_cpu: HashMap::new(),
-            other_seen: HashSet::new(),
-            other_calls: HashMap::new(),
+            other_seen: IdSet::default(),
+            other_calls: IdMap::default(),
             other_chats_today: HashSet::new(),
             other_agents_today: HashSet::new(),
             state_dirty: true,
-            last_state_json: String::new(),
-            last_state_at: 0.0,
+            sent: None,
+            last_state_at: None,
             last_busy_pids: HashSet::new(),
             usage: UsageState::load(),
             codex: CodexState::default(),
@@ -198,8 +262,26 @@ impl State {
         self.agents.get_mut(&key).expect("just inserted")
     }
 
-    pub(crate) fn minute(&mut self, ts: f64) -> &mut Minute {
-        self.g.minutes.entry((ts / MIN) as i64).or_default()
+    /// Counts into the minute of `ts`. Only the last hour and a half is ever looked at: an older one isn't kept.
+    pub(crate) fn minute(&mut self, ts: f64, add: impl FnOnce(&mut Minute)) {
+        if ts >= now_ms() - 90.0 * MIN {
+            add(self.g.minutes.entry((ts / MIN) as i64).or_default());
+        }
+    }
+
+    /// Gives `each` the whole lines a log got since `offset` (of a long one, its last 2 MB) and returns where to go on
+    /// from. None: nothing new.
+    pub(crate) fn new_lines(&mut self, path: &str, offset: u64, mut each: impl FnMut(&mut State, &[u8])) -> Option<u64> {
+        let (size, _) = crate::claude::file_stat(path)?;
+        if size <= offset {
+            return None;
+        }
+        let mut file = std::fs::File::open(path).ok()?;
+        let from = offset.max(size.saturating_sub(2 << 20));
+        let mut reader = std::mem::take(&mut self.reader);
+        let end = reader.read(&mut file, from, size, from > offset, |_| false, |line| each(self, line));
+        self.reader = reader;
+        (end > from).then_some(end)
     }
 
     // MARK: events
@@ -219,10 +301,10 @@ impl State {
                     entry.m = e.m.clone();
                 }
         } else if e.is_logged() {
-            self.log.push(e.clone());
-            if self.booted && self.log.len() > 240 {
-                self.log.remove(0);
+            if !self.booted {
+                return ring_push(false, &mut self.log, LOG, e);
             }
+            ring_push(true, &mut self.log, LOG, e.clone());
         }
         if !self.booted {
             return;
@@ -232,27 +314,28 @@ impl State {
         self.after(0.12, Job::FlushEvents);
     }
 
-    /// Rings fill out of order while boot reads file after file, so they are trimmed by time once at the end.
+    /// Rings fill out of order while boot reads file after file, so they are put in time order once at the end.
     pub(crate) fn settle_rings(&mut self) {
-        self.log.sort_by(|a, b| a.t.total_cmp(&b.t));
-        if self.log.len() > 240 {
-            self.log.drain(..self.log.len() - 240);
+        fn settle<T: Timed>(v: &mut Vec<T>, n: usize) {
+            keep_newest(v, n);
+            v.shrink_to(n + 1);
         }
-        fn keep<T>(v: &mut Vec<T>, n: usize, t: impl Fn(&T) -> f64) {
-            v.sort_by(|a, b| t(a).total_cmp(&t(b)));
-            if v.len() > n {
-                v.drain(..v.len() - n);
-            }
-        }
-        keep(&mut self.g.research, 60, |r| r.t);
-        keep(&mut self.g.shells, 40, |r| r.t);
-        keep(&mut self.g.ticker, 200, |r| r.t);
+        settle(&mut self.log, LOG);
+        settle(&mut self.g.research, RESEARCH);
+        settle(&mut self.g.shells, SHELLS);
+        settle(&mut self.g.ticker, TICKER);
     }
 
-    pub(crate) fn ring_trim<T>(booted: bool, v: &mut Vec<T>, n: usize) {
-        if booted && v.len() > n {
-            v.remove(0);
-        }
+    pub(crate) fn note_ticker(&mut self, item: TickerItem) {
+        ring_push(self.booted, &mut self.g.ticker, TICKER, item);
+    }
+
+    pub(crate) fn note_research(&mut self, item: Research) {
+        ring_push(self.booted, &mut self.g.research, RESEARCH, item);
+    }
+
+    pub(crate) fn note_shell(&mut self, item: ShellCall) {
+        ring_push(self.booted, &mut self.g.shells, SHELLS, item);
     }
 
     // MARK: files
@@ -274,13 +357,18 @@ impl State {
     }
 
     pub(crate) fn touch_file(&mut self, fp: &str, name: &str, sid: &str, aid: Option<&str>, ts: f64) {
-        let f = self.g.files.entry(fp.to_owned()).or_insert_with(|| FileHeat::new(fp));
+        if !self.g.files.contains_key(fp) {
+            self.g.files.insert(fp.to_owned(), Default::default());
+        }
+        let Some(f) = self.g.files.get_mut(fp) else { return };
         if name == "Read" || name == "NotebookRead" {
             f.r += 1;
         } else {
             f.w += 1;
-            let key = aid.map_or_else(|| sid.to_owned(), |a| format!("{sid}:{a}"));
-            f.editors.insert(key, (ts, sid.to_owned(), aid.map(str::to_owned)));
+            match f.editors.iter_mut().find(|e| e.sid == sid && e.agent.as_deref() == aid) {
+                Some(e) => e.at = ts,
+                None => f.editors.push(Editor { at: ts, sid: sid.to_owned(), agent: aid.map(str::to_owned) }),
+            }
         }
         f.last = ts;
     }
@@ -294,7 +382,8 @@ impl State {
 
     /// Whether `key` is new to the day's counts (`.0`) and to the session's (`.1`); either way it's counted from here.
     pub(crate) fn other_once(&mut self, o: &mut OtherAI, key: &str) -> (bool, bool) {
-        (self.other_seen.insert(key.to_owned()), o.counted.insert(key.to_owned()))
+        let id = id_key(key);
+        (self.other_seen.insert(id), o.counted.insert(id))
     }
 
     /// A tool call, on `files` if it reads or edits some, and on the files its shell command changes (`shell`: worked out
@@ -305,30 +394,31 @@ impl State {
         if ts < self.day0 {
             return;
         }
-        if o.counted.insert(key.to_owned()) {
+        let id = id_key(key);
+        if o.counted.insert(id) {
             o.t.tools += 1;
             *o.t.by_cat.entry(c.to_owned()).or_default() += 1;
             if c == "web" {
                 o.t.web += 1;
             }
-            *o.t.spark.entry((ts / 20_000.0) as i64).or_default() += 1;
+            o.t.spark.add(ts);
             self.state_dirty = true;
         }
-        if self.other_calls.contains_key(key) {
+        if self.other_calls.contains_key(&id) {
             return;
         }
-        self.other_calls.insert(key.to_owned(), (p.clone(), false));
+        self.other_calls.insert(id, (p.clone(), false));
         self.g.tools += 1;
         *self.g.by_cat.entry(c.to_owned()).or_default() += 1;
         self.note_last_call(c, &p.l, ts, &o.id);
-        let mb = self.minute(ts);
-        mb.tools += 1;
-        *mb.cats.entry(c.to_owned()).or_default() += 1;
-        self.g.ticker.push(TickerItem { id: key.into(), t: ts, c: c.into(), st: "run".into(), n: p.n.clone() });
-        Self::ring_trim(self.booted, &mut self.g.ticker, 200);
+        self.minute(ts, |m| {
+            m.tools += 1;
+            m.cats[cat_index(c)] += 1;
+        });
+        self.note_ticker(TickerItem { id: key.into(), t: ts, c: c.into(), st: "run".into(), n: p.n.clone() });
         if c == "web" {
             self.g.web += 1;
-            self.g.research.push(Research {
+            self.note_research(Research {
                 id: key.into(),
                 t: ts,
                 s: o.id.clone(),
@@ -340,11 +430,9 @@ impl State {
                 d: None,
                 hosts: Vec::new(),
             });
-            Self::ring_trim(self.booted, &mut self.g.research, 60);
         }
         if c == "bash" {
-            self.g.shells.push(ShellCall { id: key.into(), t: ts, s: o.id.clone(), a: aid.map(str::to_owned), l: p.l.clone(), cmd: p.l.clone(), ok: None, d: None });
-            Self::ring_trim(self.booted, &mut self.g.shells, 40);
+            self.note_shell(ShellCall { id: key.into(), t: ts, s: o.id.clone(), a: aid.map(str::to_owned), l: p.l.clone(), cmd: p.l.clone(), ok: None, d: None });
         }
         for f in files {
             self.touch_file(f, if c == "read" { "Read" } else { "Edit" }, &o.id, aid, ts);
@@ -367,16 +455,18 @@ impl State {
 
     /// A call over: a failed one counts as an error; the ticker, research.feed, the shells and session.log get how it went.
     pub(crate) fn other_result(&mut self, o: &mut OtherAI, key: &str, ok: bool, ts: f64, d: Option<f64>, aid: Option<&str>) {
-        if o.counted.contains(key) && o.resulted.insert(key.to_owned()) && !ok {
+        let id = id_key(key);
+        if o.counted.contains(&id) && o.resulted.insert(id) && !ok {
             o.t.errors += 1;
             self.state_dirty = true;
         }
-        let Some((call, done)) = self.other_calls.get_mut(key) else { return };
+        let Some((call, done)) = self.other_calls.get_mut(&id) else { return };
         if *done {
             return;
         }
         *done = true;
-        let call = call.clone();
+        call.l = String::new();
+        let (name, cat) = (call.n.clone(), call.c.clone());
         if !ok {
             self.g.errors += 1;
         }
@@ -395,8 +485,8 @@ impl State {
         e.id = Some(key.into());
         e.ok = Some(ok);
         e.m = Some(String::new());
-        e.n = Some(call.n.clone());
-        e.c = Some(EventC::Cat(call.c.clone()));
+        e.n = Some(name);
+        e.c = Some(EventC::Cat(cat));
         e.d = d;
         self.emit(e, true);
     }
@@ -424,7 +514,7 @@ impl State {
         bm.tok.out += out;
         bm.tok.cr += r;
         bm.calls += 1;
-        self.minute(ts).tok += i + out + r;
+        self.minute(ts, |m| m.tok += i + out + r);
     }
 
     /// What the user asked, or what it answered, into session.log (a prompt counts as Claude's do).
@@ -444,47 +534,60 @@ impl State {
         if kind == "prompt" {
             self.g.prompts += 1;
         }
-        let label = clips(&redact(Some(t)), if kind == "prompt" { 180 } else { 160 });
+        let label = label_of(Some(t), if kind == "prompt" { 180 } else { 160 });
         self.emit(Event::new(kind, ts, &o.id, None).label(label), true);
     }
 
     // MARK: the new day
 
-    pub(crate) fn maybe_new_day(&mut self) {
+    /// At midnight the counts start over. Whether it was.
+    pub(crate) fn maybe_new_day(&mut self) -> bool {
         let d = day_start();
         if d == self.day0 {
-            return;
+            return false;
         }
         // The day that ended stays in the spend panel's history as counted, until its transcripts are read.
         crate::usage_glue::hold_provisional(&mut self.usage, &self.g.by_project, self.day0);
         self.day0 = d;
         self.g = Globals::default();
         self.schedule_ledger();
-        self.seen_msg.clear();
-        self.rec_owner.clear();
+        // New ones, not emptied: yesterday's room goes back.
+        self.seen_msg = IdSet::default();
+        self.rec_owner = IdMap::default();
         for s in self.sessions.values_mut() {
             s.t.reset_counters();
         }
         for a in self.agents.values_mut() {
             a.t.reset_counters();
         }
-        self.other_seen.clear();
-        self.other_calls.clear();
+        self.other_seen = IdSet::default();
+        self.other_calls = IdMap::default();
         self.other_chats_today.clear();
         self.other_agents_today.clear();
         for o in self.others.values_mut() {
             o.reset_counters();
         }
+        self.forget_old(d);
+        true
+    }
+
+    /// What ended long before today began (`day`) isn't kept for good: ended chats, their subagents, the places their
+    /// transcripts were read to, what waited for them. A chat that goes on later is read again from its transcript.
+    fn forget_old(&mut self, day: f64) {
+        let before = day - 24.0 * 60.0 * MIN;
+        self.sessions.retain(|_, s| s.live || s.t.last_ts.max(s.ended_at) >= before);
+        let sessions = &self.sessions;
+        self.agents.retain(|_, a| a.t.last_ts >= before || sessions.get(&a.sid).is_some_and(|s| s.live));
+        self.cursors.retain(|_, c| c.sid.as_ref().is_some_and(|s| sessions.contains_key(s)));
+        let agents = &self.agents;
+        self.external_bash_agent.retain(|_, key| agents.contains_key(key));
+        self.agent_hints.clear();
+        self.early_ends.retain(|_, at| *at >= before);
     }
 
     /// Reads the ledger's days soon: ten minutes into the day, so the last replies of the day before are on disk.
     pub(crate) fn schedule_ledger(&mut self) {
         let wait = ((self.day0 + 10.0 * MIN - now_ms()) / 1000.0).max(0.0) + 1.0;
         self.jobs.push((Instant::now() + Duration::from_secs_f64(wait), Job::ReadLedger));
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn mark_dirty(&mut self) {
-        self.state_dirty = true;
     }
 }

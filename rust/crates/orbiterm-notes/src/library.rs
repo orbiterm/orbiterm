@@ -5,12 +5,12 @@
 use crate::document::{origin, Block, Focus, NoteDoc};
 use crate::markdown::{from_text, to_text};
 use crate::note::{self, ai_off, blank, id_of, keep_note, migrate, next_name, Note, AI_MAX, VERSION};
-use crate::store::{Pad, Store, StoreError};
+use crate::store::{referenced, Pad, Store, StoreError};
 use crate::util::{hash_of, len16};
 use anyhow::Result;
 use async_channel::{Receiver, Sender};
 use parking_lot::{Condvar, Mutex};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -30,6 +30,10 @@ pub enum Event {
     AiHere { id: String, by: String, state: String, key: String, label: String, ttl: u64 },
     /// A note was deleted: an undo waits a few seconds.
     Deleted { id: String },
+    /// This account is out of a shared note, and nothing of it is here any more: "removed", "unshared" or "left".
+    SharedGone { id: String, title: String, why: String },
+    /// A shared note belongs to another account than the one signed in: it stays as it is, without its line.
+    OtherAccount { id: String },
 }
 
 /// What an AI last did to a note (the strip's Undo).
@@ -83,13 +87,43 @@ struct Gone {
     at: Instant,
 }
 
+/// A note's document while somebody has it open.
+struct Open {
+    doc: NoteDoc,
+    /// A screen has it (until `close_doc`); how many lines and visits have it.
+    screen: bool,
+    users: u32,
+    /// Its blocks as last taken into the note, and `changes()` when that was.
+    bound: Vec<Value>,
+    taken: u64,
+    /// `changes()` when a shared note's document was last kept in its file.
+    kept: u64,
+    /// The files its blocks have named since it was opened: an undo may bring them back.
+    files: HashSet<String>,
+}
+
+/// `Open::kept` of a document that isn't in its file at all.
+const NEVER: u64 = u64::MAX;
+
+impl Open {
+    /// A shared document with something its file hasn't got.
+    fn unkept(&self) -> bool {
+        self.doc.shared && self.doc.changes() != self.kept && !self.doc.waiting()
+    }
+}
+
+#[derive(Default)]
 struct State {
     notes: Vec<Note>,
     pinned: String,
     current: String,
-    docs: HashMap<String, NoteDoc>,
+    docs: HashMap<String, Open>,
+    /// Shared documents closed before they were kept: written with the next save.
+    closed: HashMap<String, Vec<u8>>,
     /// The ids the notes had in their file (a note that isn't v4 yet is written without the ids made for it).
     orig_ids: HashMap<String, HashSet<String>>,
+    /// Notes whose fields were cleaned as they were read: not a change of the user's.
+    cleaned: HashMap<String, Note>,
     out: HashSet<String>,
     typed_at: Option<Instant>,
     gone: Option<Gone>,
@@ -98,22 +132,56 @@ struct State {
     unsaved: String,
     backed_up: bool,
     dirty: bool,
-    ready: bool,
-    /// When the next save is due (a typing pause): the saver waits until then.
-    due: Option<Instant>,
 }
 
+/// When the saver has something to do.
+#[derive(Default)]
+struct Due {
+    at: Option<Instant>,
+    /// The first change not saved yet: a note written on without a pause is kept all the same.
+    since: Option<Instant>,
+    fails: u32,
+    stop: bool,
+}
+
+#[derive(Default)]
+struct Wake {
+    due: Mutex<Due>,
+    ring: Condvar,
+}
+
+impl Wake {
+    fn save_in(&self, wait: Duration) {
+        let mut d = self.due.lock();
+        let now = Instant::now();
+        let last = *d.since.get_or_insert(now) + SAVE_AT_LAST;
+        d.at = Some((now + wait).min(last.max(now)));
+        drop(d);
+        self.ring.notify_all();
+    }
+}
+
+/// The live line of shared notes, as the library needs it (`sync::Sharing`).
+pub trait Live: Send + Sync {
+    /// Runs `f` once while the note's document is level with the server's. False when that didn't come about in time: `f` wasn't run.
+    fn visit(&self, id: &str, f: &mut dyn FnMut()) -> bool;
+}
+
+/// Dropped, it keeps what isn't kept yet; an app that ends without dropping it calls `close()`.
 pub struct Library {
     pub store: Arc<Store>,
     st: Mutex<State>,
-    tx: Sender<Event>,
-    rx: Receiver<Event>,
-    wake: Condvar,
-    wake_lock: Mutex<()>,
+    /// One save at a time: an older copy never lands over a newer one. Taken before `st`.
+    saving: Mutex<()>,
+    subs: Mutex<Vec<Sender<Event>>>,
+    wake: Arc<Wake>,
+    live: Mutex<Option<Weak<dyn Live>>>,
 }
 
 const TYPING: Duration = Duration::from_millis(1500);
 const SAVE_AFTER: Duration = Duration::from_millis(400);
+const SAVE_AT_LAST: Duration = Duration::from_secs(5);
+const UNDO: Duration = Duration::from_secs(6);
 
 /// An error the AI's tools answer with: a code the page gave, and the words.
 #[derive(Debug, Clone)]
@@ -126,6 +194,11 @@ pub struct AgentError {
 impl AgentError {
     fn new(code: &str, message: &str) -> Self {
         Self { code: code.into(), message: message.into(), version: None }
+    }
+
+    /// A shared note nobody has open that couldn't be reached.
+    fn shared_busy() -> Self {
+        Self::new("busy", "This is a shared note and could not be reached right now (no connection?). Try again in a moment.")
     }
 
     fn with_version(mut self, v: &str) -> Self {
@@ -176,46 +249,45 @@ pub struct Applied {
 }
 
 impl Library {
-    /// The notes read from `store` (a new, empty one when there are none).
+    /// The notes read from `store` (a new, empty one when there are none). An error when there are notes and they can't be read:
+    /// nothing is written then, so the notes stay as they are.
     pub fn open(store: Store) -> Result<Arc<Self>> {
-        let (tx, rx) = async_channel::unbounded();
         let pad = store.load().map_err(|e| anyhow::anyhow!("{e}"))?;
         let me = Arc::new(Self {
             store: Arc::new(store),
-            st: Mutex::new(State {
-                notes: vec![],
-                pinned: String::new(),
-                current: String::new(),
-                docs: HashMap::new(),
-                orig_ids: HashMap::new(),
-                out: HashSet::new(),
-                typed_at: None,
-                gone: None,
-                last_ai: None,
-                ai_log: vec![],
-                unsaved: String::new(),
-                backed_up: false,
-                dirty: false,
-                ready: false,
-                due: None,
-            }),
-            tx,
-            rx,
-            wake: Condvar::new(),
-            wake_lock: Mutex::new(()),
+            st: Mutex::default(),
+            saving: Mutex::default(),
+            subs: Mutex::default(),
+            wake: Arc::default(),
+            live: Mutex::new(None),
         });
         me.load_all(pad);
-        let weak = Arc::downgrade(&me);
-        std::thread::Builder::new().name("notes-saver".into()).spawn(move || saver(weak))?;
+        let (weak, wake) = (Arc::downgrade(&me), Arc::clone(&me.wake));
+        std::thread::Builder::new().name("notes-saver".into()).spawn(move || saver(&weak, &wake))?;
         Ok(me)
     }
 
+    /// What changes from here on, for one screen (each gets every event; dropped, it gets no more).
     pub fn events(&self) -> Receiver<Event> {
-        self.rx.clone()
+        let (tx, rx) = async_channel::unbounded();
+        self.subs.lock().push(tx);
+        rx
     }
 
     fn tell(&self, e: Event) {
-        let _ = self.tx.try_send(e);
+        self.subs.lock().retain(|s| s.try_send(e.clone()).is_ok());
+    }
+
+    /// Who opens the lines of shared notes (an AI's change to one nobody has open goes through it).
+    pub fn set_live(&self, live: Weak<dyn Live>) {
+        *self.live.lock() = Some(live);
+    }
+
+    /// Everything kept, and the saver ended: the app is about to quit. False when something couldn't be kept.
+    pub fn close(&self) -> bool {
+        self.wake.due.lock().stop = true;
+        self.wake.ring.notify_all();
+        self.save_now()
     }
 
     /// The notes read in (`loadAll`): each cleaned, v4 when the folder is backed up, every note with a name, in its order.
@@ -230,6 +302,11 @@ impl Library {
             current = p.current.clone();
             st.backed_up = p.backed_up;
             list = p.notes.iter().filter(|n| n.get("id").is_some_and(Value::is_string)).map(keep_note).collect();
+            for (n, raw) in list.iter().zip(p.notes.iter().filter(|n| n.get("id").is_some_and(Value::is_string))) {
+                if n != raw {
+                    st.cleaned.insert(id_of(n).to_owned(), n.clone());
+                }
+            }
         }
         for n in &list {
             let had: HashSet<String> = note::blocks_in(n).iter().filter_map(|b| b.get("id").and_then(Value::as_str).filter(|s| crate::util::valid_id(s)).map(str::to_owned)).collect();
@@ -244,7 +321,7 @@ impl Library {
         let is_n = |s: &str| s.strip_prefix("note").is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
         let mut unnamed = 0;
         for n in &mut list {
-            if !n.get("name").and_then(Value::as_str).is_some_and(is_n) {
+            if note::version_of(n) <= VERSION && !n.get("name").and_then(Value::as_str).is_some_and(is_n) {
                 n.insert("name".into(), "".into());
                 unnamed += 1;
             }
@@ -255,6 +332,11 @@ impl Library {
             if list[i].get("name").and_then(Value::as_str) == Some("") {
                 let name = next_name(&list);
                 list[i].insert("name".into(), name.into());
+            }
+        }
+        for n in &list {
+            if let Some(c) = st.cleaned.get_mut(id_of(n)) {
+                *c = n.clone();
             }
         }
         // Notes from before the order was the user's keep the one they showed in: the last changed first.
@@ -272,19 +354,22 @@ impl Library {
         st.pinned = pick(&pinned).or_else(|| pick(&current)).unwrap_or_else(|| id_of(&list[0]).to_owned());
         st.current = st.pinned.clone();
         st.notes = list;
-        st.ready = true;
-        if pad.is_some() && (unnamed > 0 || changed || !ordered) {
-            st.dirty = true;
-            st.due = Some(Instant::now());
+        st.dirty = pad.is_some() && (unnamed > 0 || changed || !ordered) && !self.store.read_only();
+        if st.dirty {
+            self.wake.save_in(Duration::ZERO);
         }
-        drop(st);
-        self.wake.notify_all();
+    }
+
+    /// Something changed: kept after a short pause.
+    fn touch(&self, st: &mut State) {
+        st.dirty = true;
+        self.wake.save_in(SAVE_AFTER);
     }
 
     // ---------- keeping ----------
 
     fn pad(st: &State) -> Pad {
-        let all4 = st.notes.iter().all(|n| n.get("v").and_then(Value::as_i64) == Some(VERSION));
+        let all4 = st.notes.iter().all(|n| note::version_of(n) >= VERSION);
         let notes = st
             .notes
             .iter()
@@ -302,11 +387,12 @@ impl Library {
     /// the ids made for the page: only those its file had stay.
     fn blocks_of_in(st: &State, n: &Note) -> Vec<Value> {
         let id = id_of(n);
-        let list = match st.docs.get(id) {
-            Some(d) => d.snapshot(),
+        let list = match st.docs.get(id).filter(|o| !o.doc.waiting()) {
+            Some(o) if o.doc.changes() == o.taken => o.bound.clone(),
+            Some(o) => o.doc.to_plain(),
             None => note::blocks_in(n),
         };
-        if n.get("v").and_then(Value::as_i64) == Some(VERSION) {
+        if note::version_of(n) >= VERSION {
             return list;
         }
         let had = st.orig_ids.get(id);
@@ -323,56 +409,213 @@ impl Library {
             .collect()
     }
 
-    /// A live document's blocks written into its note (and the time it changed).
+    /// The live documents' blocks written into their notes, and the time those changed (a note only looked at keeps its own).
     fn pull(st: &mut State) {
-        let ids: Vec<String> = st.docs.keys().cloned().collect();
-        for id in ids {
-            let Some(plain) = st.docs.get_mut(&id).map(|d| d.to_plain()) else { continue };
-            if let Some(n) = st.notes.iter_mut().find(|n| id_of(n) == id)
-                && note::blocks_in(n) != plain {
-                    n.insert("blocks".into(), Value::Array(plain));
-                    n.insert("at".into(), (orbiterm_base::now_ms() as i64).into());
-                    st.dirty = true;
-                }
+        let State { docs, notes, dirty, .. } = st;
+        for (id, o) in docs.iter_mut().filter(|(_, o)| o.doc.changes() != o.taken && !o.doc.waiting()) {
+            o.taken = o.doc.changes();
+            let plain = o.doc.to_plain();
+            o.files.extend(files_of(&plain));
+            if plain == o.bound {
+                continue;
+            }
+            if let Some(n) = notes.iter_mut().find(|n| id_of(n) == id) {
+                n.insert("blocks".into(), Value::Array(plain.clone()));
+                n.insert("at".into(), (orbiterm_base::now_ms() as i64).into());
+                *dirty = true;
+            }
+            o.bound = plain;
         }
     }
 
-    /// Everything kept now. False when it could not be (the reason is in `unsaved()`).
+    /// Everything kept now. False when it could not be (the reason is in `unsaved()`; it is tried again by itself).
     pub fn save_now(&self) -> bool {
-        let (pad, store) = {
-            let mut st = self.st.lock();
-            if !st.ready {
-                return true;
-            }
-            Self::pull(&mut st);
-            st.due = None;
-            st.dirty = false;
-            (Self::pad(&st), self.store.clone())
-        };
-        let r = store.save(&pad);
-        let ok = r.is_ok();
-        self.st.lock().unsaved = match r {
-            Ok(()) => String::new(),
-            Err(e) => e.to_string(),
-        };
-        if !ok {
-            let mut st = self.st.lock();
-            st.dirty = true;
-            st.due = Some(Instant::now() + Duration::from_secs(5));
+        let _one = self.saving.lock();
+        if self.store.read_only() {
+            return self.not_kept();
+        }
+        let mut st = self.st.lock();
+        Self::pull(&mut st);
+        let told = self.take_outside(&mut st);
+        let mut docs: Vec<(String, Vec<u8>, u64)> = st.docs.iter().filter(|(_, o)| o.unkept()).map(|(id, o)| (id.clone(), o.doc.encode_state(), o.doc.changes())).collect();
+        // (They stay in `closed` until they are written: opened meanwhile, a note is read from there.)
+        docs.extend(st.closed.iter().map(|(id, state)| (id.clone(), state.clone(), 0)));
+        if !st.dirty && docs.is_empty() {
             drop(st);
-            self.wake.notify_all();
+            self.tell_all(told);
+            return true;
+        }
+        st.dirty = false;
+        let pad = Self::pad(&st);
+        let mut held: HashSet<String> = st.docs.values().flat_map(|o| o.files.iter().cloned()).collect();
+        if let Some(g) = st.gone.as_ref().filter(|g| g.at.elapsed() <= UNDO) {
+            held.extend(files_of(&note::blocks_in(&g.note)));
+        }
+        drop(st);
+        {
+            let mut d = self.wake.due.lock();
+            (d.at, d.since) = (None, None);
+        }
+        self.tell_all(told);
+        // The documents first: a shared note is read from its document, so its blocks are never newer than that.
+        let mut failed = None;
+        for (id, state, n) in docs {
+            match self.store.save_y(&id, Some(&state)) {
+                Ok(()) => {
+                    let mut st = self.st.lock();
+                    if n == 0 {
+                        if st.closed.get(&id) == Some(&state) {
+                            st.closed.remove(&id);
+                        }
+                    } else if let Some(o) = st.docs.get_mut(&id) {
+                        o.kept = n;
+                    }
+                }
+                Err(e) => failed = Some(e),
+            }
+        }
+        let theirs = match self.store.save(&pad, &held) {
+            Ok(t) => t,
+            Err(e) => {
+                failed = Some(e);
+                vec![]
+            }
+        };
+        let ok = failed.is_none();
+        let mut st = self.st.lock();
+        st.unsaved = failed.map_or_else(String::new, |e| e.to_string());
+        if ok {
+            st.cleaned.clear();
+        } else {
+            st.dirty = true;
+        }
+        // What another app had written in the place of one of these: a note of its own, right after it.
+        let more = !theirs.is_empty();
+        for n in theirs {
+            Self::adopt(&mut st, n, 1);
+        }
+        drop(st);
+        {
+            let mut d = self.wake.due.lock();
+            d.fails = if ok { 0 } else { d.fails + 1 };
+            if !ok {
+                let again = Instant::now() + Duration::from_secs(5 << (d.fails - 1).min(4));
+                d.at = Some(d.at.map_or(again, |a| a.max(again)));
+            }
+        }
+        self.wake.ring.notify_all();
+        if more {
+            self.tell(Event::Board);
         }
         self.tell(Event::Saved(ok));
         ok
     }
 
+    /// A store opened to read only: nothing is written and nothing is tried again.
+    fn not_kept(&self) -> bool {
+        let mut st = self.st.lock();
+        Self::pull(&mut st);
+        if !std::mem::take(&mut st.dirty) {
+            return true;
+        }
+        st.unsaved = StoreError::ReadOnly.to_string();
+        drop(st);
+        let mut d = self.wake.due.lock();
+        (d.at, d.since) = (None, None);
+        drop(d);
+        self.tell(Event::Saved(false));
+        false
+    }
+
+    fn adopt(st: &mut State, n: Note, at: usize) {
+        let had = note::blocks_in(&n).iter().filter_map(|b| b.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
+        st.orig_ids.insert(id_of(&n).to_owned(), had);
+        let at = at.min(st.notes.len());
+        st.notes.insert(at, n);
+    }
+
+    /// Whether the note has something of this app's its file doesn't.
+    fn changed_here(&self, st: &State, i: usize) -> bool {
+        let mut n = st.notes[i].clone();
+        let blocks = Self::blocks_of_in(st, &n);
+        n.insert("blocks".into(), Value::Array(blocks));
+        !self.store.is_kept(id_of(&n), &n) && st.cleaned.get(id_of(&n)) != Some(&n)
+    }
+
+    /// Another app on the same folder (the installed one beside this): the notes it changed, made and deleted since are taken in. One
+    /// changed on both sides stays as it is here; the save keeps the other's as a note of its own.
+    fn take_outside(&self, st: &mut State) -> Vec<Event> {
+        let mut told = vec![];
+        let out = match self.store.look() {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::warn!("notes: the folder can't be looked at: {e}");
+                return told;
+            }
+        };
+        for t in out.notes {
+            let mut n = keep_note(&t.note);
+            if st.backed_up {
+                migrate(&mut n);
+            }
+            let id = id_of(&n).to_owned();
+            match Self::index(st, &id) {
+                Some(i) if self.changed_here(st, i) => continue,
+                Some(i) => {
+                    if let Some(o) = st.docs.get_mut(&id).filter(|o| !o.doc.shared) {
+                        let next = crate::document::live_of(&note::blocks_in(&n));
+                        o.doc.as_origin(origin::REMOTE, "", |d| d.follow(&next));
+                        o.bound = o.doc.to_plain();
+                        o.taken = o.doc.changes();
+                    }
+                    st.notes[i] = n;
+                    told.push(Event::Changed { id });
+                }
+                None => {
+                    Self::adopt(st, n, 0);
+                    told.push(Event::Board);
+                }
+            }
+            self.store.taken(t);
+        }
+        for id in out.gone {
+            if let Some(i) = Self::index(st, &id).filter(|i| !self.changed_here(st, *i)) {
+                Self::take_out(st, i);
+                self.store.let_go(&id);
+                told.push(Event::Board);
+            }
+        }
+        if told.iter().any(|e| matches!(e, Event::Board | Event::Changed { .. })) {
+            told.retain(|e| !matches!(e, Event::Board));
+            told.push(Event::Board);
+        }
+        told
+    }
+
+    fn tell_all(&self, events: Vec<Event>) {
+        for e in events {
+            self.tell(e);
+        }
+    }
+
+    /// The app is in front again: what another app did to the notes meanwhile is taken in.
+    pub fn refresh(&self) {
+        let _one = self.saving.lock();
+        let mut st = self.st.lock();
+        Self::pull(&mut st);
+        let told = self.take_outside(&mut st);
+        drop(st);
+        self.tell_all(told);
+    }
+
     /// Something changed: kept after a short pause.
     pub fn changed(&self) {
-        let mut st = self.st.lock();
-        st.dirty = true;
-        st.due = Some(Instant::now() + SAVE_AFTER);
-        drop(st);
-        self.wake.notify_all();
+        self.touch(&mut self.st.lock());
+    }
+
+    /// The files that are there and couldn't be read: they stay as they are.
+    pub fn unread(&self) -> Vec<String> {
+        self.store.unread()
     }
 
     /// Why the last save failed ("" when it didn't).
@@ -443,8 +686,9 @@ impl Library {
     pub fn note(&self, id: &str) -> Option<Note> {
         let st = self.st.lock();
         let n = st.notes.iter().find(|n| id_of(n) == id)?;
+        let blocks = Self::blocks_of_in(&st, n);
         let mut n = n.clone();
-        n.insert("blocks".into(), Value::Array(Self::blocks_of_in(&st, n_ref(&n))));
+        n.insert("blocks".into(), Value::Array(blocks));
         Some(n)
     }
 
@@ -495,40 +739,64 @@ impl Library {
         self.board();
     }
 
-    /// A note deleted; an undo waits a few seconds (`restore_note`). `hard`: gone for good (taken out of a shared note).
+    /// A note deleted; an undo waits a few seconds (`restore_note`). `hard`: gone for good (taken out of a shared note), with its
+    /// document and the files no other note names. A shared note's sharing is ended first (`Sharing::end_sharing`).
     pub fn remove_note(&self, id: &str, hard: bool) {
         let mut st = self.st.lock();
         let Some(i) = Self::index(&st, id) else { return };
         Self::pull(&mut st);
-        st.docs.remove(id);
-        st.out.remove(id);
-        let mut removed = st.notes.remove(i);
-        if !hard {
+        let mut removed = Self::take_out(&mut st, i);
+        let mut files = vec![];
+        if hard {
+            let mut used = referenced(&st.notes);
+            used.extend(st.gone.iter().flat_map(|g| files_of(&note::blocks_in(&g.note))));
+            files = files_of(&note::blocks_in(&removed)).into_iter().filter(|f| !used.contains(f)).collect();
+        } else {
             // A deleted shared note's copy comes back as a private note.
-            removed.remove("shared");
+            if removed.remove("shared").is_some()
+                && let Some(b) = removed.get_mut("blocks").and_then(Value::as_array_mut) {
+                    note::local_files(b);
+                }
             st.gone = Some(Gone { note: removed, index: i, at: Instant::now() });
         }
+        drop(st);
+        if !self.store.read_only() {
+            if let Err(e) = self.store.save_y(id, None) {
+                tracing::warn!("notes: a deleted note's document is still there: {e}");
+            }
+            self.store.remove_files(&files);
+        }
+        self.board();
+        if !hard {
+            self.tell(Event::Deleted { id: id.to_owned() });
+        }
+    }
+
+    /// A note out of the list, with all that is kept about it here.
+    fn take_out(st: &mut State, i: usize) -> Note {
+        let removed = st.notes.remove(i);
+        let id = id_of(&removed);
+        st.docs.remove(id);
+        st.closed.remove(id);
+        st.out.remove(id);
+        st.orig_ids.remove(id);
+        st.cleaned.remove(id);
         if st.notes.is_empty() {
             st.notes.push(blank("note1"));
         }
+        // The pinned note gone, the first on the board takes its place in the panel.
         if st.pinned == id {
             st.pinned = id_of(&st.notes[0]).to_owned();
             st.current = st.pinned.clone();
         }
-        drop(st);
-        self.board();
-        self.tell(Event::Deleted { id: id.to_owned() });
+        removed
     }
 
     /// The last deleted note back where it was, within six seconds.
     pub fn restore_note(&self) -> bool {
         let mut st = self.st.lock();
-        let Some(g) = st.gone.take() else { return false };
-        if g.at.elapsed() > Duration::from_secs(6) {
-            return false;
-        }
-        let at = g.index.min(st.notes.len());
-        st.notes.insert(at, g.note);
+        let Some(g) = st.gone.take().filter(|g| g.at.elapsed() <= UNDO) else { return false };
+        Self::adopt(&mut st, g.note, g.index);
         drop(st);
         self.board();
         true
@@ -536,7 +804,7 @@ impl Library {
 
     /// Whether a delete can still be taken back.
     pub fn can_restore(&self) -> bool {
-        self.st.lock().gone.as_ref().is_some_and(|g| g.at.elapsed() <= Duration::from_secs(6))
+        self.st.lock().gone.as_ref().is_some_and(|g| g.at.elapsed() <= UNDO)
     }
 
     /// A note moved to a project (dir, name), or (None) out of any: the user's own choice (the notes tools can't).
@@ -609,33 +877,165 @@ impl Library {
         st.typed_at.is_some_and(|t| t.elapsed() < TYPING)
     }
 
-    /// Runs `f` with the note's live document (made from its blocks the first time). Whatever it changes is kept after a
+    /// The note's document, opened the first time: a shared one from its own file, never from the note's blocks.
+    fn open_doc<'a>(&self, st: &'a mut State, id: &str) -> Option<&'a mut Open> {
+        let i = Self::index(st, id)?;
+        if !st.docs.contains_key(id) {
+            let blocks = note::blocks_in(&st.notes[i]);
+            let unwritten = st.closed.contains_key(id);
+            let mut doc = match st.notes[i].get("shared") {
+                None => NoteDoc::new(crate::document::live_of(&blocks)),
+                Some(s) => {
+                    let me = s.get("me").and_then(Value::as_str).unwrap_or("");
+                    let state = match st.closed.remove(id) {
+                        Some(s) => Some(s),
+                        None => self.store.load_y(id).unwrap_or_else(|e| {
+                            tracing::warn!("notes: a shared note's document can't be read: {e}");
+                            None
+                        }),
+                    };
+                    let doc = NoteDoc::shared(state.as_deref(), me).or_else(|e| {
+                        tracing::warn!("notes: a shared note's document isn't one: {e:#}");
+                        NoteDoc::shared(None, me)
+                    });
+                    doc.ok()?
+                }
+            };
+            let kept = if unwritten { NEVER } else { doc.changes() };
+            doc.never_empty();
+            let bound = doc.to_plain();
+            // The document is what counts: the note's own copy may be of before the app was closed.
+            if doc.shared && !doc.waiting() && blocks != bound {
+                st.notes[i].insert("blocks".into(), Value::Array(bound.clone()));
+                self.touch(st);
+            }
+            let files = files_of(&bound);
+            st.docs.insert(id.to_owned(), Open { taken: doc.changes(), kept, doc, screen: false, users: 0, bound, files });
+        }
+        st.docs.get_mut(id)
+    }
+
+    /// Runs `f` with the note's live document (open from the first time until `close_doc`). What it changes is kept after a
     /// pause. None when there is no such note.
     pub fn with_doc<R>(&self, id: &str, f: impl FnOnce(&mut NoteDoc) -> R) -> Option<R> {
         let mut st = self.st.lock();
-        let i = Self::index(&st, id)?;
-        if !st.docs.contains_key(id) {
-            let blocks = note::blocks_in(&st.notes[i]);
-            let mut d = NoteDoc::new(crate::document::live_of(&blocks));
-            if let Some(s) = st.notes[i].get("shared") {
-                d.shared = true;
-                d.account = s.get("me").and_then(Value::as_str).unwrap_or("").to_owned();
-            }
-            st.docs.insert(id.to_owned(), d);
+        let o = self.open_doc(&mut st, id)?;
+        o.screen = true;
+        let was = o.doc.changes();
+        let r = f(&mut o.doc);
+        if o.doc.changes() != was {
+            self.touch(&mut st);
         }
-        let r = f(st.docs.get_mut(id)?);
-        st.dirty = true;
-        st.due = Some(Instant::now() + SAVE_AFTER);
-        drop(st);
-        self.wake.notify_all();
         Some(r)
     }
 
-    /// The live document let go (its blocks are kept in the note first).
+    /// The screen lets the document go (its blocks are kept in the note first).
     pub fn close_doc(&self, id: &str) {
         let mut st = self.st.lock();
+        if let Some(o) = st.docs.get_mut(id) {
+            o.screen = false;
+        }
+        self.unused(&mut st, id);
+    }
+
+    fn unused(&self, st: &mut State, id: &str) {
+        if !st.docs.get(id).is_some_and(|o| !o.screen && o.users == 0) {
+            return;
+        }
+        Self::pull(st);
+        if let Some(o) = st.docs.remove(id).filter(Open::unkept) {
+            st.closed.insert(id.to_owned(), o.doc.encode_state());
+            self.touch(st);
+        }
+    }
+
+    /// Whether a screen has the note's document.
+    pub fn on_screen(&self, id: &str) -> bool {
+        self.st.lock().docs.get(id).is_some_and(|o| o.screen)
+    }
+
+    /// The document opened (and kept open) for a line; false when there is no such shared note.
+    pub(crate) fn hold_doc(&self, id: &str) -> bool {
+        let mut st = self.st.lock();
+        let Some(o) = self.open_doc(&mut st, id).filter(|o| o.doc.shared) else { return false };
+        o.users += 1;
+        true
+    }
+
+    pub(crate) fn release_doc(&self, id: &str) {
+        let mut st = self.st.lock();
+        if let Some(o) = st.docs.get_mut(id) {
+            o.users = o.users.saturating_sub(1);
+        }
+        self.unused(&mut st, id);
+    }
+
+    /// The open document for its live line. What the line changed is kept and told to the screens.
+    pub(crate) fn line_doc<R>(&self, id: &str, f: impl FnOnce(&mut NoteDoc) -> R) -> Option<R> {
+        let mut st = self.st.lock();
+        let o = st.docs.get_mut(id)?;
+        let was = o.doc.changes();
+        let r = f(&mut o.doc);
+        o.doc.never_empty();
+        let changed = o.doc.changes() != was;
+        if changed {
+            self.touch(&mut st);
+        }
+        drop(st);
+        if changed {
+            self.tell(Event::Changed { id: id.to_owned() });
+        }
+        Some(r)
+    }
+
+    /// A private note is shared now: bound to the document the server was sent (`state`), with what was written here since
+    /// (`sent` are the blocks that document was made of).
+    pub(crate) fn become_shared(&self, id: &str, shared: Value, state: &[u8], sent: &[Value]) -> Result<()> {
+        let me = shared.get("me").and_then(Value::as_str).unwrap_or("").to_owned();
+        let mut doc = NoteDoc::shared(Some(state), &me)?;
+        let mut st = self.st.lock();
+        let i = Self::index(&st, id).ok_or_else(|| anyhow::anyhow!("no such note"))?;
+        let typed = Self::blocks_of_in(&st, &st.notes[i]);
+        if typed != sent {
+            doc.follow(&crate::document::live_of(&typed));
+        }
+        // An old document of the same name (the note was shared before) is another document: not joined with this one.
+        self.store.save_y(id, None).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let (screen, users) = st.docs.remove(id).map_or((false, 0), |o| (o.screen, o.users));
+        let bound = doc.to_plain();
+        st.notes[i].insert("shared".into(), shared);
+        st.notes[i].insert("blocks".into(), Value::Array(bound.clone()));
+        let files = files_of(&bound);
+        st.docs.insert(id.to_owned(), Open { taken: doc.changes(), kept: NEVER, doc, screen, users, bound, files });
+        self.touch(&mut st);
+        self.unused(&mut st, id);
+        drop(st);
+        self.tell(Event::Changed { id: id.to_owned() });
+        self.tell(Event::Board);
+        self.save_now();
+        Ok(())
+    }
+
+    /// A shared note is private again, with the text it has now; its files are this computer's own.
+    pub(crate) fn become_private(&self, id: &str) {
+        let mut st = self.st.lock();
         Self::pull(&mut st);
+        let Some(i) = Self::index(&st, id) else { return };
+        let mut blocks = Self::blocks_of_in(&st, &st.notes[i]);
+        note::local_files(&mut blocks);
         st.docs.remove(id);
+        st.closed.remove(id);
+        st.notes[i].remove("shared");
+        st.notes[i].insert("blocks".into(), Value::Array(blocks));
+        self.touch(&mut st);
+        drop(st);
+        self.tell(Event::Changed { id: id.to_owned() });
+        self.tell(Event::Board);
+        // The document goes only once the note's own text is kept.
+        if self.save_now()
+            && let Err(e) = self.store.save_y(id, None) {
+                tracing::warn!("notes: a note's document is still there: {e}");
+            }
     }
 
     // ---------- what an AI sees and does ----------
@@ -729,21 +1129,43 @@ impl Library {
     #[allow(clippy::too_many_arguments)]
     pub fn agent_apply(&self, id: &str, op: &str, text: &str, old: &str, new: &str, version: &str, by: &str) -> AgentResult<Applied> {
         let bad = |m: &str| AgentError::new("bad_request", m);
-        {
-            let st = self.st.lock();
-            if !st.notes.iter().any(|n| id_of(n) == id && !ai_off(n)) {
-                return Err(gone_error());
-            }
-        }
         if !["append", "edit", "write"].contains(&op) {
             return Err(bad("Unknown operation."));
+        }
+        let shared = {
+            let st = self.st.lock();
+            st.notes.iter().find(|n| id_of(n) == id && !ai_off(n)).ok_or_else(gone_error)?.contains_key("shared")
+        };
+        // A shared note is written through its live document, so the others get the change; one nobody has open here is opened for
+        // the moment.
+        if shared && !self.on_screen(id) {
+            return self.visited(id, || self.apply_checked(id, op, text, old, new, version, by));
         }
         // An addition goes in at once. Anything that rewrites waits for a pause in typing.
         if op != "append" && !self.pause() {
             return Err(AgentError::new("busy", "The user is typing in this note right now. Try again in a few seconds."));
         }
+        self.apply_checked(id, op, text, old, new, version, by)
+    }
+
+    /// Runs `f` with the shared note's document open and level with the server's.
+    fn visited<T>(&self, id: &str, f: impl Fn() -> AgentResult<T>) -> AgentResult<T> {
+        let live = self.live.lock().as_ref().and_then(Weak::upgrade).ok_or_else(AgentError::shared_busy)?;
+        let mut r = Err(AgentError::shared_busy());
+        live.visit(id, &mut || r = f());
+        r
+    }
+
+    /// The change itself, on the note's blocks as they are now.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_checked(&self, id: &str, op: &str, text: &str, old: &str, new: &str, version: &str, by: &str) -> AgentResult<Applied> {
+        let bad = |m: &str| AgentError::new("bad_request", m);
         let mut st = self.st.lock();
+        // The user may have hidden (or deleted) it while this waited.
         let Some(i) = Self::index(&st, id).filter(|i| !ai_off(&st.notes[*i])) else { return Err(gone_error()) };
+        if st.docs.get(id).is_some_and(|o| o.doc.waiting()) {
+            return Err(AgentError::shared_busy());
+        }
         let have = Self::blocks_of_in(&st, &st.notes[i]);
         let (md, holed, _) = Self::ai_text(&have);
         let ver = hash_of(&md);
@@ -803,47 +1225,53 @@ impl Library {
         Ok(self.commit_ai(&mut st, i, next, by, have, op))
     }
 
-    /// The blocks of a note made `next` as one step of AI, by the fewest changes to its document.
+    /// The blocks of a note made `next` as one step of AI, by the fewest changes to its document (one nobody has open is made a
+    /// document for the moment, so the ids of the blocks that stay are the same).
     fn set_blocks(st: &mut State, i: usize, next: &[Block], by: &str) {
         let id = id_of(&st.notes[i]).to_owned();
-        let blocks = note::blocks_in(&st.notes[i]);
-        let doc = st.docs.entry(id.clone()).or_insert_with(|| {
-            let mut d = NoteDoc::new(crate::document::live_of(&blocks));
-            if let Some(s) = st.notes[i].get("shared") {
-                d.shared = true;
-                d.account = s.get("me").and_then(Value::as_str).unwrap_or("").to_owned();
+        let write = |doc: &mut NoteDoc| {
+            doc.stop_capturing();
+            doc.as_origin(origin::AI, by, |d| d.replace_all(next));
+            doc.stop_capturing();
+            doc.to_plain()
+        };
+        let plain = match st.docs.get_mut(&id) {
+            Some(o) => {
+                o.bound = write(&mut o.doc);
+                o.taken = o.doc.changes();
+                o.files.extend(files_of(&o.bound));
+                o.bound.clone()
             }
-            d
-        });
-        doc.stop_capturing();
-        doc.as_origin(origin::AI, by, |d| d.replace_all(next));
-        doc.stop_capturing();
-        let plain = doc.to_plain();
+            None => write(&mut NoteDoc::new(crate::document::live_of(&note::blocks_in(&st.notes[i])))),
+        };
         st.notes[i].insert("blocks".into(), Value::Array(plain));
         st.notes[i].insert("at".into(), (orbiterm_base::now_ms() as i64).into());
     }
 
-    fn commit_ai(&self, st: &mut State, i: usize, next: Vec<Block>, by: &str, before: Vec<Value>, op: &str) -> Applied {
-        let id = id_of(&st.notes[i]).to_owned();
-        let keep = before;
-        let steps0 = st.docs.get(&id).map_or(0, |d| d.ai_undo_steps());
-        Self::set_blocks(st, i, &next, by);
-        let now = Self::blocks_of_in(st, &st.notes[i]);
-        let after = hash_of(&note::markdown_of(&now));
-        let (c_ids, c_fresh, added, changed, todos) = changed_ids(&keep, &now);
-        let steps = st.docs.get(&id).map_or(-1, |d| if d.ai_undo_steps() > steps0 { d.ai_undo_steps() as i64 } else { -1 });
-        let by = crate::util::cut16(if by.is_empty() { "AI" } else { by }, 24);
-        let rec = AiRecord { id: id.clone(), by, at: orbiterm_base::now_ms(), kind: String::new(), before: keep, after: after.clone(), steps, ids: c_ids, fresh: c_fresh, sum: change_text(op, added, changed, todos), prev: None };
+    fn log_ai(st: &mut State, rec: AiRecord) {
         st.last_ai = Some(rec.clone());
         st.ai_log.push(rec);
         if st.ai_log.len() > 10 {
             st.ai_log.remove(0);
         }
-        st.dirty = true;
-        st.due = Some(Instant::now() + SAVE_AFTER);
+    }
+
+    fn commit_ai(&self, st: &mut State, i: usize, next: Vec<Block>, by: &str, before: Vec<Value>, op: &str) -> Applied {
+        let id = id_of(&st.notes[i]).to_owned();
+        let keep = before;
+        let steps_of = |st: &State| st.docs.get(&id).map_or(0, |o| o.doc.ai_undo_steps());
+        let steps0 = steps_of(st);
+        Self::set_blocks(st, i, &next, by);
+        let now = Self::blocks_of_in(st, &st.notes[i]);
+        let after = hash_of(&note::markdown_of(&now));
+        let (c_ids, c_fresh, added, changed, todos) = changed_ids(&keep, &now);
+        let steps = if steps_of(st) > steps0 { steps_of(st) as i64 } else { -1 };
+        let by = crate::util::cut16(if by.is_empty() { "AI" } else { by }, 24);
+        let rec = AiRecord { id: id.clone(), by, at: orbiterm_base::now_ms(), kind: String::new(), before: keep, after: after.clone(), steps, ids: c_ids, fresh: c_fresh, sum: change_text(op, added, changed, todos), prev: None };
+        Self::log_ai(st, rec);
+        self.touch(st);
         let title = note::name_of(&st.notes[i], &now);
         let saved = st.unsaved.is_empty();
-        self.wake.notify_all();
         self.tell(Event::Changed { id });
         self.tell(Event::Board);
         Applied { op: op.to_owned(), version: after, title, saved }
@@ -859,46 +1287,54 @@ impl Library {
 
     /// The strip's Undo: takes back what the AI did, and nothing else.
     pub fn agent_undo(&self, id: &str) -> AgentResult<()> {
-        let Some(a) = self.ai_tag(id) else { return Err(AgentError::new("nothing_to_undo", "")) };
-        {
-            let mut st = self.st.lock();
-            let Some(i) = Self::index(&st, id) else { return Err(AgentError::new("nothing_to_undo", "")) };
+        let nothing = || AgentError::new("nothing_to_undo", "");
+        let a = self.ai_tag(id).ok_or_else(nothing)?;
+        let done = |st: &mut State| {
             st.last_ai = None;
             st.ai_log.retain(|x| !(x.id == a.id && x.at == a.at));
-            match a.kind.as_str() {
-                "create" => {
-                    drop(st);
-                    self.remove_note(id, false);
-                    return Ok(());
-                }
-                "pin" => {
-                    if let Some(p) = a.prev.as_ref().filter(|p| Self::index(&st, p).is_some()) {
-                        st.pinned = p.clone();
-                        st.current = p.clone();
-                    }
-                    drop(st);
-                    self.board();
-                    return Ok(());
-                }
-                _ => {}
+        };
+        let mut st = self.st.lock();
+        let i = Self::index(&st, id).ok_or_else(nothing)?;
+        match a.kind.as_str() {
+            "create" => {
+                done(&mut st);
+                drop(st);
+                self.remove_note(id, false);
+                return Ok(());
             }
-            let live = st.docs.get(id).is_some_and(|d| a.steps > 0 && d.ai_undo_steps() as i64 == a.steps);
-            if live {
-                if let Some(d) = st.docs.get_mut(id) {
-                    d.stop_capturing();
-                    d.ai_undo();
-                    d.stop_capturing();
-                    let plain = d.to_plain();
-                    st.notes[i].insert("blocks".into(), Value::Array(plain));
+            "pin" => {
+                done(&mut st);
+                if let Some(p) = a.prev.as_ref().filter(|p| Self::index(&st, p).is_some()) {
+                    st.pinned = p.clone();
+                    st.current = p.clone();
                 }
-            } else {
-                let specs = crate::document::live_of(&a.before);
-                Self::set_blocks(&mut st, i, &specs, &a.by);
+                drop(st);
+                self.board();
+                return Ok(());
             }
-            st.dirty = true;
-            st.due = Some(Instant::now() + SAVE_AFTER);
+            _ => {}
         }
-        self.wake.notify_all();
+        let shared = st.notes[i].contains_key("shared");
+        let open = st.docs.get(id).is_some_and(|o| o.screen);
+        drop(st);
+        let undo = || {
+            let mut st = self.st.lock();
+            // Only while the note still reads as the AI left it: what others wrote since isn't taken away.
+            let i = Self::index(&st, id).filter(|i| hash_of(&note::markdown_of(&Self::blocks_of_in(&st, &st.notes[*i]))) == a.after).ok_or_else(nothing)?;
+            match st.docs.get_mut(id).filter(|o| a.steps > 0 && o.doc.ai_undo_steps() as i64 == a.steps) {
+                Some(o) => {
+                    o.doc.stop_capturing();
+                    o.doc.ai_undo();
+                    o.doc.stop_capturing();
+                    Self::pull(&mut st);
+                }
+                None => Self::set_blocks(&mut st, i, &crate::document::live_of(&a.before), &a.by),
+            }
+            done(&mut st);
+            self.touch(&mut st);
+            Ok(())
+        };
+        if shared && !open { self.visited(id, undo)? } else { undo()? }
         self.tell(Event::Changed { id: id.to_owned() });
         self.tell(Event::Board);
         Ok(())
@@ -973,15 +1409,9 @@ impl Library {
         let name = note::name_of(&n, &blocks);
         st.notes.insert(0, n);
         let rec = AiRecord { id: id.clone(), by: crate::util::cut16(by, 24), at: orbiterm_base::now_ms(), kind: "create".into(), after: after.clone(), ..Default::default() };
-        st.last_ai = Some(rec.clone());
-        st.ai_log.push(rec);
-        if st.ai_log.len() > 10 {
-            st.ai_log.remove(0);
-        }
+        Self::log_ai(&mut st, rec);
         st.dirty = true;
-        st.due = Some(Instant::now());
         drop(st);
-        self.wake.notify_all();
         let saved = self.save_now();
         self.tell(Event::Board);
         Ok((id, name, after, saved))
@@ -1014,8 +1444,7 @@ impl Library {
         st.current = nid.clone();
         let after = hash_of(&note::markdown_of(&Self::blocks_of_in(&st, &st.notes[t])));
         let rec = AiRecord { id: nid.clone(), by: crate::util::cut16(if by.is_empty() { "AI" } else { by }, 24), at: orbiterm_base::now_ms(), kind: "pin".into(), after, prev: Some(prev_id), ..Default::default() };
-        st.last_ai = Some(rec.clone());
-        st.ai_log.push(rec);
+        Self::log_ai(&mut st, rec);
         let title = title_of(&st, t);
         drop(st);
         self.board();
@@ -1044,8 +1473,9 @@ impl Library {
     }
 }
 
-fn n_ref(n: &Note) -> &Note {
-    n
+/// The files some blocks name.
+fn files_of(blocks: &[Value]) -> HashSet<String> {
+    blocks.iter().filter_map(|b| b.get("f")?.get("sha")?.as_str().map(str::to_owned)).collect()
 }
 
 fn labelled(mut list: Vec<ProjectRow>) -> Vec<ProjectRow> {
@@ -1120,29 +1550,33 @@ fn change_text(op: &str, added: usize, changed: usize, todos: usize) -> String {
     orbiterm_base::t("notes.ai.sum.none")
 }
 
-/// The saver: waits until a save is due, then keeps the notes. A note changed again meanwhile moves the time on.
-fn saver(weak: Weak<Library>) {
+/// The saver: sleeps until a save is due (nothing wakes it at rest), then keeps the notes.
+fn saver(weak: &Weak<Library>, wake: &Wake) {
+    let mut d = wake.due.lock();
     loop {
-        let Some(lib) = weak.upgrade() else { return };
-        let due = lib.st.lock().due;
-        match due {
-            None => {
-                let mut g = lib.wake_lock.lock();
-                // Wakes when something is due, or every minute to see if the library is gone.
-                lib.wake.wait_for(&mut g, Duration::from_secs(60));
-                drop(g);
-                drop(lib);
+        if d.stop {
+            return;
+        }
+        match d.at {
+            None => wake.ring.wait(&mut d),
+            Some(at) if at > Instant::now() => {
+                wake.ring.wait_until(&mut d, at);
             }
-            Some(at) => {
-                let now = Instant::now();
-                if at <= now {
-                    lib.save_now();
-                } else {
-                    let mut g = lib.wake_lock.lock();
-                    lib.wake.wait_for(&mut g, at - now);
-                }
+            Some(_) => {
+                (d.at, d.since) = (None, None);
+                drop(d);
+                let Some(lib) = weak.upgrade() else { return };
+                lib.save_now();
+                drop(lib);
+                d = wake.due.lock();
             }
         }
+    }
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -1150,11 +1584,6 @@ impl From<StoreError> for AgentError {
     fn from(e: StoreError) -> Self {
         AgentError::new("save_failed", &e.to_string())
     }
-}
-
-/// Used by the callers that hold plain note maps.
-pub fn plain_map(v: &Value) -> Map<String, Value> {
-    v.as_object().cloned().unwrap_or_default()
 }
 
 impl Library {
@@ -1187,14 +1616,32 @@ impl Library {
         st.notes.iter().filter_map(|n| Some((id_of(n).to_owned(), n.get("shared")?.get("id")?.as_str()?.to_owned()))).collect()
     }
 
+    /// The note that is shared under `shared_id`.
+    pub fn find_shared(&self, shared_id: &str) -> Option<String> {
+        self.shared_note_ids().into_iter().find(|(id, sid)| sid == shared_id || id == shared_id).map(|(id, _)| id)
+    }
+
+    /// The sharing fields of a note.
+    pub fn shared_of(&self, id: &str) -> Option<Value> {
+        self.st.lock().notes.iter().find(|n| id_of(n) == id)?.get("shared").cloned()
+    }
+
+    /// A shared note's fields changed by `f`; nothing is saved or told when they come out the same.
+    pub(crate) fn edit_shared(&self, id: &str, f: impl FnOnce(&Value) -> Option<Value>) {
+        let mut st = self.st.lock();
+        let Some(i) = Self::index(&st, id) else { return };
+        let Some((next, was)) = st.notes[i].get("shared").and_then(|was| Some((f(was)?, was))) else { return };
+        if next == *was {
+            return;
+        }
+        st.notes[i].insert("shared".into(), next);
+        drop(st);
+        self.board();
+    }
+
     /// A note put first on the board (one somebody shared with this account).
     pub fn add_note(&self, n: Note) {
-        let mut st = self.st.lock();
-        let id = id_of(&n).to_owned();
-        let had: HashSet<String> = note::blocks_in(&n).iter().filter_map(|b| b.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
-        st.orig_ids.insert(id, had);
-        st.notes.insert(0, n);
-        drop(st);
+        Self::adopt(&mut self.st.lock(), n, 0);
         self.board();
     }
 }

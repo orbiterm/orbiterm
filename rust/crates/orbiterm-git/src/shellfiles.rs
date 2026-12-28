@@ -1,8 +1,10 @@
 //! The files a shell command writes, deletes or moves (Support.swift's commandFiles, windows/src/shellfiles.js), for Source
 //! Control: a repo where an AI only ran `rm`, `mv` or `> file` still has to show. On Windows the shells are Git Bash,
-//! PowerShell and cmd, so their words are understood too (Remove-Item, Move-Item, Set-Content, del, ren...).
+//! PowerShell and cmd, so their words are understood too (Remove-Item, Move-Item, Set-Content, del, ren...); on the Mac only
+//! the shell's own.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use orbiterm_base::paths;
 use regex::Regex;
@@ -22,7 +24,8 @@ fn read_mark() -> String {
     format!("{MARK}<")
 }
 
-const LEAD: &[&str] = &["sudo", "command", "builtin", "exec", "env", "time", "nohup", "nice", "xargs", "call", "start", "if", "elif", "then", "else", "while", "until", "do", "!", "{"];
+const LEAD: &[&str] = &["sudo", "command", "builtin", "exec", "env", "time", "nohup", "nice", "xargs", "if", "elif", "then", "else", "while", "until", "do", "!", "{"];
+const LEAD_CMD: &[&str] = &["call", "start"];
 const CD: &[&str] = &["cd", "chdir", "set-location", "sl"];
 const PUSH: &[&str] = &["pushd", "push-location"];
 const POP: &[&str] = &["popd", "pop-location"];
@@ -36,12 +39,12 @@ const NAMED_FILE: &[&str] = &["path", "literalpath", "filepath", "lp"];
 const NAMED_DEST: &[&str] = &["destination"];
 const NAMED_VALUE: &[&str] = &["value", "itemtype", "type", "include", "exclude", "filter", "encoding", "stream", "name", "newname", "erroraction", "ea", "warningaction", "wa", "width", "depth", "credential", "inputobject", "pathtype", "hash"];
 
-/// A pattern compiled once (the patterns are fixed text).
-fn rx(p: &'static str) -> Regex {
-    use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<&'static str, Regex>>> = OnceLock::new();
-    let mut g = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
-    g.entry(p).or_insert_with(|| Regex::new(p).expect("regex")).clone()
+/// A pattern, compiled once.
+macro_rules! rx {
+    ($p:literal) => {{
+        static R: LazyLock<Regex> = LazyLock::new(|| Regex::new($p).expect("a fixed pattern"));
+        &*R
+    }};
 }
 
 // ---------- paths, as the platform writes them ----------
@@ -118,19 +121,14 @@ fn tmpdir() -> String {
 
 /// Whether a file is no project's: devices and scratch space (/tmp, %TEMP%, AppData\Local\Temp).
 fn is_scratch(p: &str) -> bool {
+    if !WIN {
+        return ["/dev", "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders"].iter().any(|d| p.strip_prefix(d).is_some_and(|r| r.is_empty() || r.starts_with('/')));
+    }
     let s = p.replace('\\', "/").to_lowercase();
     let tmp = tmpdir().replace('\\', "/").to_lowercase();
-    if !tmp.is_empty() && (s == tmp || s.starts_with(&format!("{tmp}/"))) {
-        return true;
-    }
-    let re = |x: &str| Regex::new(x).expect("regex");
-    if re(r"(^|/)appdata/local/temp(/|$)").is_match(&s) || re(r"^[a-z]:/windows/temp(/|$)").is_match(&s) {
-        return true;
-    }
-    if re(r"^/(dev|tmp|var/tmp|private/tmp|var/folders|private/var/folders)(/|$)").is_match(&s) {
-        return true;
-    }
-    re(r"^(nul|con|prn|aux)(\.[^/]*)?$").is_match(s.rsplit('/').next().unwrap_or(""))
+    (!tmp.is_empty() && (s == tmp || s.starts_with(&format!("{tmp}/"))))
+        || rx!(r"(^|/)appdata/local/temp(/|$)|^[a-z]:/windows/temp(/|$)|^/(dev|tmp|var/tmp|private/tmp|var/folders|private/var/folders)(/|$)").is_match(&s)
+        || rx!(r"^(nul|con|prn|aux)(\.[^/]*)?$").is_match(s.rsplit('/').next().unwrap_or(""))
 }
 
 const SCRATCH: &str = "/dev/scratch";
@@ -139,35 +137,30 @@ const SCRATCH: &str = "/dev/scratch";
 /// folder) and for a Git Bash path with no drive in it (/usr/bin: the bash's own tree).
 fn resolve(raw: &str, dir: &str) -> Option<String> {
     let home = home();
-    let mut p = Regex::new(r"(?i)\$\{HOME\}|\$HOME(?:[^\w]|$)|\$\{?env:(?:USERPROFILE|HOME)\}?(?:[^\w]|$)|%USERPROFILE%").expect("regex").replace_all(raw, |c: &regex::Captures| {
-        // The lookahead of the JS version: keep the character after the name.
-        let m = c.get(0).map_or("", |m| m.as_str());
-        let tail: String = m.chars().last().filter(|ch| !ch.is_alphanumeric() && *ch != '_' && *ch != '}' && *ch != '%').map(String::from).unwrap_or_default();
-        format!("{home}{tail}")
-    }).into_owned();
-    p = Regex::new(r"(?i)\$\{?env:(?:TEMP|TMP)\}?(?:[^\w]|$)|%(?:TEMP|TMP)%").expect("regex").replace_all(&p, |c: &regex::Captures| {
-        let m = c.get(0).map_or("", |m| m.as_str());
-        let tail: String = m.chars().last().filter(|ch| !ch.is_alphanumeric() && *ch != '_' && *ch != '}' && *ch != '%').map(String::from).unwrap_or_default();
-        format!("{}{tail}", tmpdir())
-    }).into_owned();
-    if p.is_empty() || p.starts_with(MARK) || p.contains('$') || p.contains('`') || p.contains('%') {
+    let mut p = if WIN {
+        let p = rx!(r"(?i)\$\{HOME\}|\$HOME\b|\$\{env:(?:USERPROFILE|HOME)\}|\$env:(?:USERPROFILE|HOME)\b|%USERPROFILE%").replace_all(raw, regex::NoExpand(&home)).into_owned();
+        rx!(r"(?i)\$\{env:(?:TEMP|TMP)\}|\$env:(?:TEMP|TMP)\b|%(?:TEMP|TMP)%").replace_all(&p, regex::NoExpand(&tmpdir())).into_owned()
+    } else {
+        rx!(r"\$\{HOME\}|\$HOME\b").replace_all(raw, regex::NoExpand(&home)).into_owned()
+    };
+    if p.is_empty() || p.starts_with(MARK) || p.contains('$') || p.contains('`') || (WIN && p.contains('%')) {
         return None;
     }
-    if p == "~" || p.starts_with("~/") || p.starts_with("~\\") {
+    if p == "~" || p.starts_with("~/") || (WIN && p.starts_with("~\\")) {
         p = format!("{home}{}", &p[1..]);
     } else if p.starts_with('~') {
         return None;
     }
     if WIN {
         // Git Bash writes C:\x as /c/x (Cygwin: /cygdrive/c/x, WSL: /mnt/c/x).
-        if let Some(m) = Regex::new(r"(?i)^/(?:cygdrive/|mnt/)?([a-z])(?:/(.*))?$").expect("regex").captures(&p) {
+        if let Some(m) = rx!(r"(?i)^/(?:cygdrive/|mnt/)?([a-z])(?:/(.*))?$").captures(&p) {
             p = format!("{}:\\{}", m[1].to_uppercase(), m.get(2).map_or("", |x| x.as_str()));
-        } else if Regex::new(r"^/(dev|tmp|var/tmp)(/|$)").expect("regex").is_match(&p) {
+        } else if rx!(r"^/(dev|tmp|var/tmp)(/|$)").is_match(&p) {
             return Some(SCRATCH.into());
         } else if p.starts_with('/') && !p.starts_with("//") {
             return None;
-        } else if Regex::new(r"(?i)^[a-z]:[^\\/]").expect("regex").is_match(&p) {
-            // `D:x` is relative to that drive's own current folder, which isn't known.
+        } else if rx!(r"(?i)^[a-z]:(?:[^\\/]|$)").is_match(&p) {
+            // `D:x` (and `D:` alone) is relative to that drive's own current folder, which isn't known.
             return None;
         }
     }
@@ -231,7 +224,10 @@ fn segments(s: &str) -> Vec<Vec<String>> {
         if let Some(q) = quote {
             if ch == q {
                 quote = None;
-            } else if ch == '\\' && q == '"' && matches!(at(i), Some('"' | '\\' | '$')) && (at(i) != Some('"') || index_of('"', i + 1).is_some()) {
+            } else if ch == '\\' && q == '"' && !WIN && i < s.len() {
+                word.push(s[i]);
+                i += 1;
+            } else if ch == '\\' && q == '"' && WIN && matches!(at(i), Some('"' | '\\' | '$')) && (at(i) != Some('"') || index_of('"', i + 1).is_some()) {
                 // `\"` is a quote in the string, unless it's the end of a Windows path ("C:\dir\") with no quote after it.
                 word.push(s[i]);
                 i += 1;
@@ -244,9 +240,16 @@ fn segments(s: &str) -> Vec<Vec<String>> {
             '\\' => {
                 if at(i) == Some('\n') {
                     i += 1;
+                } else if !WIN {
+                    // Before anything else, that character as it is.
+                    if i < s.len() {
+                        word.push(s[i]);
+                        in_word = true;
+                        i += 1;
+                    }
                 } else if at(i) == Some('\r') && at(i + 1) == Some('\n') {
                     i += 2;
-                } else if matches!(at(i), Some(' ' | '\t')) && rx(r"(?i)^[a-z]:").is_match(&word) {
+                } else if matches!(at(i), Some(' ' | '\t')) && rx!(r"(?i)^[a-z]:").is_match(&word) {
                     word.push(ch);
                     in_word = true;
                 } else if i < s.len() && " \"'$;&|<>()#".contains(s[i]) {
@@ -258,7 +261,7 @@ fn segments(s: &str) -> Vec<Vec<String>> {
                     in_word = true;
                 }
             }
-            '`' => {
+            '`' if WIN => {
                 if at(i) == Some('\n') {
                     i += 1;
                 } else if at(i) == Some('\r') && at(i + 1) == Some('\n') {
@@ -284,10 +287,10 @@ fn segments(s: &str) -> Vec<Vec<String>> {
                     word.push(ch);
                 }
             }
-            '@' => {
+            '@' if WIN => {
                 // A PowerShell here-string (@' ... '@ or @" ... "@): its body is text, up to the line that starts with its end.
                 let rest: String = s[(i + 1).min(s.len())..(i + 40).min(s.len())].iter().collect();
-                if !in_word && matches!(at(i), Some('\'' | '"')) && rx(r"^[ \t]*\r?\n").is_match(&rest) {
+                if !in_word && matches!(at(i), Some('\'' | '"')) && rx!(r"^[ \t]*\r?\n").is_match(&rest) {
                     let end = format!("{}@", s[i]);
                     match index_of('\n', i) {
                         None => i = s.len(),
@@ -420,11 +423,20 @@ fn segments(s: &str) -> Vec<Vec<String>> {
 }
 
 fn is_assignment(w: &str) -> bool {
-    Regex::new(r"^[A-Za-z0-9_]+=").expect("regex").is_match(w)
+    rx!(r"^[A-Za-z0-9_]+=").is_match(w)
 }
 
 fn is_cmd_flag(a: &str) -> bool {
-    Regex::new(r"(?i)^/[a-z?]+(:\S*)?$").expect("regex").is_match(a)
+    rx!(r"(?i)^/[a-z?]+(:\S*)?$").is_match(a)
+}
+
+/// Wrappers that run the command after them, and the shell's own words.
+fn is_lead(w: &str) -> bool {
+    if WIN {
+        let w = w.to_lowercase();
+        return has(LEAD, &w) || has(LEAD_CMD, &w);
+    }
+    has(LEAD, w)
 }
 
 fn has(list: &[&str], x: &str) -> bool {
@@ -444,13 +456,6 @@ fn files_at(command: &str, base: &str, depth: u32) -> Vec<String> {
     let mut outer: Vec<String> = vec![];
     let cut: String = command.chars().take(6000).collect();
     let (open, close, read) = (open(), close(), read_mark());
-    let script_re: HashMap<&str, Regex> = [
-        ("cmd", Regex::new(r"(?i)^//?[ck]$").expect("regex")),
-        ("ps", Regex::new(r"(?i)^-c(o(m(m(a(n(d)?)?)?)?)?)?$").expect("regex")),
-        ("sh", Regex::new(r"^-[a-z]*c$").expect("regex")),
-    ]
-    .into_iter()
-    .collect();
     fn add(out: &mut Vec<String>, raw: &str, dir: &str) {
         let Some(p) = resolve(raw, dir) else { return };
         if p == SCRATCH || p.chars().count() == root_of(&p) || is_scratch(&p) {
@@ -487,21 +492,32 @@ fn files_at(command: &str, base: &str, depth: u32) -> Vec<String> {
             }
         }
         // Environment assignments, the wrappers that run the real command and the shell's own words before it.
-        while !words.is_empty() && (words[0].starts_with('-') || has(LEAD, &words[0].to_lowercase()) || is_assignment(&words[0])) {
+        while !words.is_empty() && (words[0].starts_with('-') || is_lead(&words[0]) || is_assignment(&words[0])) {
             words.remove(0);
         }
         if words.is_empty() {
             continue;
         }
+        if !WIN {
+            unix_command(&words, &mut cwd, |f, dir| add(&mut out, f, dir));
+            if out.len() > 40 {
+                break;
+            }
+            continue;
+        }
         let first = words[0].clone();
         let head = {
             let b = basename(&first.replace('\\', "/")).to_lowercase();
-            rx(r"\.(exe|cmd|bat|com)$").replace(&b, "").into_owned()
+            rx!(r"\.(exe|cmd|bat|com)$").replace(&b, "").into_owned()
         };
         let args: Vec<String> = words[1..].to_vec();
         // `bash -c "rm x"`, `cmd /c del x`, `powershell -Command "Remove-Item x"`: the script is a command line of its own.
         if depth < 2 && matches!(head.as_str(), "bash" | "sh" | "zsh" | "dash" | "cmd" | "powershell" | "pwsh") {
-            let re = if head == "cmd" { &script_re["cmd"] } else if head == "powershell" || head == "pwsh" { &script_re["ps"] } else { &script_re["sh"] };
+            let re = match head.as_str() {
+                "cmd" => rx!(r"(?i)^//?[ck]$"),
+                "powershell" | "pwsh" => rx!(r"(?i)^-c(o(m(m(a(n(d)?)?)?)?)?)?$"),
+                _ => rx!(r"^-[a-z]*c$"),
+            };
             if let Some(k) = args.iter().position(|a| re.is_match(a)).filter(|k| k + 1 < args.len()) {
                 let inner = if head == "cmd" { args[k + 1..].join(" ") } else { args[k + 1].clone() };
                 out.extend(files_at(&inner, &cwd, depth + 1));
@@ -511,7 +527,7 @@ fn files_at(command: &str, base: &str, depth: u32) -> Vec<String> {
         // PowerShell's named parameters: `-Path x`, `-Destination y`; a switch has no value (`-Force`, `-Recurse`).
         let mut positional: Vec<String> = vec![];
         let mut named: HashMap<String, String> = HashMap::new();
-        let flag_re = rx(r"(?i)^-([a-z]+)(?::(.*))?$");
+        let flag_re = rx!(r"(?i)^-([a-z]+)(?::(.*))?$");
         let mut k = 0;
         while k < args.len() {
             let a = &args[k];
@@ -552,7 +568,7 @@ fn files_at(command: &str, base: &str, depth: u32) -> Vec<String> {
             cwd = files.first().and_then(|f| resolve(f, &cwd)).unwrap_or_default();
         } else if has(POP, h) {
             cwd = String::new();
-        } else if rx(r"(?i)^[a-z]:$").is_match(&first) {
+        } else if rx!(r"(?i)^[a-z]:$").is_match(&first) {
             // cmd's drive switch (`D:`): its folder there isn't known.
             cwd = String::new();
         } else if has(DELETE, h) {
@@ -594,24 +610,7 @@ fn files_at(command: &str, base: &str, depth: u32) -> Vec<String> {
                 }
             }
         } else if h == "git" {
-            // `git -C dir ...` and `git -c k=v ...` come before the subcommand.
-            let mut dir = cwd.clone();
-            let mut k = 0;
-            while k < args.len() && args[k].starts_with('-') {
-                if args[k] == "-C" && k + 1 < args.len() {
-                    dir = resolve(&args[k + 1], &dir).unwrap_or_default();
-                    k += 2;
-                } else if args[k] == "-c" {
-                    k += 2;
-                } else {
-                    k += 1;
-                }
-            }
-            if k < args.len() && (args[k] == "rm" || args[k] == "mv") {
-                for f in args[k + 1..].iter().filter(|f| !f.starts_with('-')) {
-                    add(&mut out, f, &dir);
-                }
-            }
+            git_command(&args, &cwd, |f, dir| add(&mut out, f, dir));
         }
         if out.len() > 40 {
             break;
@@ -619,4 +618,42 @@ fn files_at(command: &str, base: &str, depth: u32) -> Vec<String> {
     }
     out.truncate(40);
     out
+}
+
+/// `git rm` and `git mv`: `git -C dir ...` and `git -c k=v ...` come before the subcommand.
+fn git_command(args: &[String], cwd: &str, mut add: impl FnMut(&str, &str)) {
+    let mut dir = cwd.to_string();
+    let mut k = 0;
+    while k < args.len() && args[k].starts_with('-') {
+        if args[k] == "-C" && k + 1 < args.len() {
+            dir = resolve(&args[k + 1], &dir).unwrap_or_default();
+            k += 2;
+        } else if args[k] == "-c" {
+            k += 2;
+        } else {
+            k += 1;
+        }
+    }
+    if k < args.len() && (args[k] == "rm" || args[k] == "mv") {
+        for f in args[k + 1..].iter().filter(|f| !f.starts_with('-')) {
+            add(f, &dir);
+        }
+    }
+}
+
+/// One command of the Mac's shells.
+fn unix_command(words: &[String], cwd: &mut String, mut add: impl FnMut(&str, &str)) {
+    let args = &words[1..];
+    let files: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    let to = |cwd: &str| files.first().and_then(|f| resolve(f, cwd)).unwrap_or_default();
+    match basename(&words[0]).as_str() {
+        // Somewhere it can't tell (`cd "$DIR"`, `cd -`): what comes after is relative to an unknown folder, not the old one.
+        "cd" => *cwd = if args.is_empty() { home() } else { to(cwd) },
+        "pushd" => *cwd = to(cwd),
+        "popd" => cwd.clear(),
+        "rm" | "unlink" | "rmdir" | "trash" | "mv" | "touch" | "tee" => files.iter().for_each(|f| add(f, cwd)),
+        "cp" if files.len() >= 2 => add(files[files.len() - 1], cwd),
+        "git" => git_command(args, cwd, add),
+        _ => {}
+    }
 }

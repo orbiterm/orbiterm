@@ -3,15 +3,17 @@
 //! 30 days (WorktreeShip.swift, windows/src/worktreeship.js). Nothing here runs by itself: no push, merge or delete
 //! happens without a call from a sheet's own button.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use async_channel::{Receiver, Sender};
 use orbiterm_base::{now_ms, prefs, t, tp};
+use orbiterm_model::streamer;
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::fsx;
 use crate::ship::*;
 use crate::ship_ops::{self, Failure, Job, MergeOutcome, PrOutcome};
 use crate::run::CancelToken;
@@ -43,19 +45,26 @@ pub struct ShipItem {
     pub key: Option<String>,
 }
 
-fn create_keys() -> String {
-    if cfg!(windows) { "Ctrl+Shift+P".into() } else { "\u{21E7}\u{2318}P".into() }
+/// The Create Pull Request shortcut as shipped, for `keys` below (on Windows the user can change it, or have none: "").
+pub fn create_keys() -> &'static str {
+    if cfg!(windows) { "Ctrl+Shift+P" } else { "\u{21E7}\u{2318}P" }
+}
+
+/// A branch as shown: a made-up name in streamer mode.
+fn shown(branch: &str, masked: bool) -> String {
+    if masked { streamer::fake("branch", branch) } else { branch.to_string() }
 }
 
 fn merge_tip_key() -> &'static str {
     if cfg!(windows) { "wtship.tip.merge.win" } else { "wtship.tip.merge.mac" }
 }
 
-/// The button's face for a status.
-pub fn face(s: &WorktreeStatus) -> ShipFace {
+/// The button's face for a status. `masked` is streamer mode: no real branch in it, so no tooltip.
+pub fn face(s: &WorktreeStatus, masked: bool, keys: &str) -> ShipFace {
     let b = s.branch.as_str();
+    let base = shown(&s.base, masked);
     let n = s.pr.as_ref().map_or(0, |p| p.number).to_string();
-    let f = |kind, label: String, tip: String, enabled| ShipFace { kind, label, tip, enabled };
+    let f = |kind, label: String, tip: String, enabled| ShipFace { kind, label, tip: if masked { String::new() } else { tip }, enabled };
     match phase(s) {
         Phase::Gone => f("delete", t("wtship.face.delete"), tp("wtship.tip.gone", &[("branch", b)]), true),
         Phase::Merged => f("delete", t("wtship.face.delete"), tp("wtship.tip.merged", &[("branch", b)]), true),
@@ -66,20 +75,24 @@ pub fn face(s: &WorktreeStatus) -> ShipFace {
                 f("prmerge", t("wtship.face.mergePr"), tp("wtship.tip.mergePr", &[("number", &n)]), true)
             }
         }
-        Phase::Work if s.remote.is_none() => f("merge", tp("wtship.face.merge", &[("base", &s.base)]), tp(merge_tip_key(), &[("branch", b), ("base", &s.base)]), true),
-        Phase::Work => f("create", t("wtship.face.create"), tp("wtship.tip.create", &[("branch", b), ("base", &s.base), ("keys", &create_keys())]), true),
+        Phase::Work if s.remote.is_none() => f("merge", tp("wtship.face.merge", &[("base", &base)]), tp(merge_tip_key(), &[("branch", b), ("base", &base)]), true),
+        Phase::Work => {
+            let tip = if keys.is_empty() { tp("wtship.tip.createNoKeys", &[("branch", b), ("base", &base)]) } else { tp("wtship.tip.create", &[("branch", b), ("base", &base), ("keys", keys)]) };
+            f("create", t("wtship.face.create"), tip, true)
+        }
         Phase::Detached => f("create", t("wtship.face.create"), t("wtship.tip.detached"), false),
         Phase::Nothing => f("create", t("wtship.face.create"), tp("wtship.tip.nothing", &[("branch", b)]), false),
     }
 }
 
 /// The menu's entries: none is hidden, the unavailable ones are dimmed.
-pub fn items(s: Option<&WorktreeStatus>, deleted: bool) -> Vec<ShipItem> {
+pub fn items(s: Option<&WorktreeStatus>, deleted: bool, masked: bool, keys: &str) -> Vec<ShipItem> {
+    let key = (!keys.is_empty()).then(|| keys.to_string());
     let reveal = t(if cfg!(windows) { "wtship.menu.reveal.win" } else { "wtship.menu.reveal.mac" });
     let it = |id, title: String, enabled| ShipItem { id, title, enabled, tip: None, after: false, key: None };
     let (Some(s), false) = (s, deleted) else {
         let mut c = it("create", t("wtship.menu.create"), false);
-        c.key = Some(create_keys());
+        c.key = key;
         let mut ch = it("changes", t("wtship.menu.changes"), false);
         ch.after = true;
         return vec![c, it("merge", tp("wtship.menu.merge", &[("base", "develop")]), false), it("delete", t("wtship.menu.delete"), false), ch, it("reveal", reveal, false)];
@@ -98,14 +111,14 @@ pub fn items(s: Option<&WorktreeStatus>, deleted: bool) -> Vec<ShipItem> {
         }
         _ => {
             let mut c = it("create", t("wtship.menu.create"), ph == Phase::Work && s.remote.is_some());
-            c.key = Some(create_keys());
+            c.key = key;
             if s.remote.is_none() && ph == Phase::Work {
                 c.tip = Some(t("gitship.err.noRemote"));
             }
             out.push(c);
         }
     }
-    out.push(it("merge", tp("wtship.menu.merge", &[("base", &s.base)]), matches!(ph, Phase::Work | Phase::Pr)));
+    out.push(it("merge", tp("wtship.menu.merge", &[("base", &shown(&s.base, masked))]), matches!(ph, Phase::Work | Phase::Pr)));
     out.push(it("delete", t("wtship.menu.delete"), true));
     let mut ch = it("changes", t("wtship.menu.changes"), !s.gone && ph != Phase::Nothing);
     ch.after = true;
@@ -133,19 +146,19 @@ fn checks_tail(s: &WorktreeStatus) -> String {
     }
 }
 
-/// Chip for the list row of a worktree (None: nothing to say).
-pub fn chip(s: Option<&WorktreeStatus>, deleted: bool) -> Option<Chip> {
-    let n = |x: usize| x.to_string();
-    if deleted {
-        let branch = s.map_or("", |s| s.branch.as_str());
-        return Some(Chip {
-            word: t("wtship.chip.deleted"),
-            tip: t(if cfg!(windows) { "wtship.chip.tip.deleted.win" } else { "wtship.chip.tip.deleted.mac" }),
-            label: tp("wtship.chip.label.deleted", &[("branch", branch)]),
-            phase: "deleted",
-        });
+/// The chip of a worktree whose folder was deleted from here.
+pub fn deleted_chip(branch: &str, masked: bool) -> Chip {
+    Chip {
+        word: t("wtship.chip.deleted"),
+        tip: if masked { String::new() } else { t(if cfg!(windows) { "wtship.chip.tip.deleted.win" } else { "wtship.chip.tip.deleted.mac" }) },
+        label: if masked { tp("wtship.chip.name", &[("branch", &shown(branch, true))]) } else { tp("wtship.chip.label.deleted", &[("branch", branch)]) },
+        phase: "deleted",
     }
-    let s = s?;
+}
+
+/// The chip of a worktree. `masked` is streamer mode: nothing real in the tip, nor for a screen reader.
+pub fn chip(s: &WorktreeStatus, masked: bool) -> Chip {
+    let n = |x: usize| x.to_string();
     let ph = phase(s);
     let number = s.pr.as_ref().map_or(0, |p| p.number).to_string();
     let commits = tp("wtship.chip.commits", &[("count", &n(s.ahead as usize))]);
@@ -175,7 +188,10 @@ pub fn chip(s: Option<&WorktreeStatus>, deleted: bool) -> Option<Chip> {
         (_, Some(p)) if p.state == "CLOSED" => tp("wtship.chip.closed", &[("number", &number)]),
         _ => t("wtship.chip.worktree"),
     };
-    Some(Chip { word, tip, label, phase: ph.name() })
+    if masked {
+        return Chip { word, tip: String::new(), label: tp("wtship.chip.name", &[("branch", &shown(&s.branch, true))]), phase: ph.name() };
+    }
+    Chip { word, tip, label, phase: ph.name() }
 }
 
 /// The job a folder is busy with, for every window of it.
@@ -208,7 +224,13 @@ struct Inner {
     inflight: HashSet<String>,
     again: HashSet<String>,
     deleted: HashSet<String>,
+    /// Folders waiting for a look (and whether their PR is due), and the threads that look.
+    waiting: VecDeque<(String, bool)>,
+    lookers: usize,
 }
+
+/// Folders looked at at once: each look is several git processes, and a list can hold thirty worktrees.
+const LOOKERS: usize = 4;
 
 /// The status of every worktree shown, refreshed on demand; jobs on threads.
 #[derive(Clone)]
@@ -223,8 +245,11 @@ impl Ship {
         let (tx, rx) = async_channel::unbounded();
         let now = now_ms() as f64;
         let mut map = deleted_map();
+        let all = map.len();
         map.retain(|_, v| now - v.get("at").and_then(Value::as_f64).unwrap_or(0.0) < 30.0 * DAY_MS);
-        prefs::set(DELETED_KEY, Value::Object(map.clone().into_iter().collect()));
+        if map.len() != all {
+            prefs::set(DELETED_KEY, Value::Object(map.clone()));
+        }
         let inner = Inner { deleted: map.keys().cloned().collect(), ..Default::default() };
         (Ship { inner: Arc::new(Mutex::new(inner)), tx, jobs: Arc::new(Mutex::new(0)) }, rx)
     }
@@ -234,7 +259,28 @@ impl Ship {
     }
 
     pub fn is_deleted(&self, top: &str) -> bool {
-        self.inner.lock().deleted.contains(top)
+        self.deleted_key(top).is_some()
+    }
+
+    /// The folder a deleted one was recorded as. On Windows the chats can write it another way: another case, or through a
+    /// junction (the folder is gone, so both are resolved up to the nearest folder that is there).
+    fn deleted_key(&self, top: &str) -> Option<String> {
+        let keys: Vec<String> = {
+            let g = self.inner.lock();
+            if g.deleted.contains(top) {
+                return Some(top.to_string());
+            }
+            if !cfg!(windows) || g.deleted.is_empty() {
+                return None;
+            }
+            g.deleted.iter().cloned().collect()
+        };
+        if let Some(k) = keys.iter().find(|k| same(k, top)) {
+            return Some(k.clone());
+        }
+        // A junction doesn't change the folder's own name: only those named alike are resolved.
+        let name = fsx::leaf(top).to_lowercase();
+        keys.into_iter().find(|k| fsx::leaf(k).to_lowercase() == name && same(&worktrees::real_up(k), &worktrees::real_up(top)))
     }
 
     pub fn busy(&self, top: &str) -> Option<String> {
@@ -246,16 +292,20 @@ impl Ship {
         *self.jobs.lock() > 0
     }
 
-    pub fn face(&self, top: &str) -> Option<ShipFace> {
-        self.status(top).map(|s| face(&s))
+    pub fn face(&self, top: &str, masked: bool, keys: &str) -> Option<ShipFace> {
+        self.status(top).map(|s| face(&s, masked, keys))
     }
 
-    pub fn items(&self, top: &str) -> Vec<ShipItem> {
-        items(self.status(top).as_ref(), self.is_deleted(top))
+    pub fn items(&self, top: &str, masked: bool, keys: &str) -> Vec<ShipItem> {
+        items(self.status(top).as_ref(), self.is_deleted(top), masked, keys)
     }
 
-    pub fn chip(&self, top: &str) -> Option<Chip> {
-        chip(self.status(top).as_ref(), self.is_deleted(top))
+    /// The chip of a worktree's window (None: nothing is known yet).
+    pub fn chip(&self, top: &str, masked: bool) -> Option<Chip> {
+        match self.deleted_record(top) {
+            Some((branch, _)) => Some(deleted_chip(if branch.is_empty() { fsx::leaf(top) } else { branch }.as_str(), masked)),
+            None => self.status(top).map(|s| chip(&s, masked)),
+        }
     }
 
     /// Reads the folder's status (git always, the PR when it is due or `pr`). Once at a time per folder, 3 seconds apart
@@ -270,7 +320,7 @@ impl Ship {
             }
         }
         let now = now_ms() as f64;
-        let (known, due) = {
+        {
             let mut g = self.inner.lock();
             if !force && now - g.git_at.get(top).copied().unwrap_or(0.0) < 3000.0 {
                 return;
@@ -284,61 +334,82 @@ impl Ship {
             }
             g.inflight.insert(top.to_string());
             g.git_at.insert(top.to_string(), now);
-            let known = g.status.get(top).cloned();
-            let state = known.as_ref().and_then(|k| k.pr.as_ref()).map(|p| p.state.clone()).unwrap_or_default();
+            let state = g.status.get(top).and_then(|k| k.pr.as_ref()).map(|p| p.state.clone()).unwrap_or_default();
             let since = now - g.pr_at.get(top).copied().unwrap_or(0.0);
             let slow = matches!(state.as_str(), "MERGED" | "CLOSED" | "STALE");
             let due = force || (pr && since >= 20_000.0) || since >= if slow { 600_000.0 } else { 60_000.0 };
             if due {
                 g.pr_at.insert(top.to_string(), now);
             }
-            (known, due)
-        };
+            // What the user just did (or has in front) is looked at before the rest of the list.
+            if force || pr { g.waiting.push_front((top.to_string(), due)) } else { g.waiting.push_back((top.to_string(), due)) }
+            if g.lookers >= LOOKERS {
+                return;
+            }
+            g.lookers += 1;
+        }
         let me = self.clone();
-        let top = top.to_string();
         std::thread::spawn(move || {
-            let mut s = worktree_status(&top, known.as_ref(), false);
-            if let Some(fresh) = s.as_mut() {
-                if due && !fresh.gone {
-                    let r = pr_status(fresh);
-                    fresh.pr = if r.ok { r.pr } else { known.as_ref().and_then(|k| k.pr.clone()) };
-                } else {
-                    fresh.pr = known.as_ref().and_then(|k| k.pr.clone());
-                }
-                *fresh = revalidate(fresh.clone());
-            }
-            let again = {
-                let mut g = me.inner.lock();
-                g.inflight.remove(&top);
-                g.again.remove(&top)
-            };
-            if again {
-                me.refresh(&top, true, true);
-            }
-            let old = {
-                let mut g = me.inner.lock();
-                match &s {
-                    Some(n) => g.status.insert(top.clone(), n.clone()),
-                    None => g.status.remove(&top),
-                }
-            };
-            if old.as_ref() != s.as_ref() {
-                let _ = me.tx.try_send(ShipEvent::Status(top.clone(), s.clone().map(Box::new)));
-            }
-            if let (Some(o), Some(n)) = (old.as_ref().and_then(|o| o.pr.as_ref()), s.as_ref().and_then(|n| n.pr.as_ref()))
-                && o.number == n.number
-                && o.checks.kind != n.checks.kind
-            {
-                let key = match n.checks.kind {
-                    ChecksKind::Pass => "wtship.announce.checksPass",
-                    ChecksKind::Fail => "wtship.announce.checksFail",
-                    _ => "",
+            loop {
+                let (top, due, known) = {
+                    let mut g = me.inner.lock();
+                    let Some((top, due)) = g.waiting.pop_front() else {
+                        g.lookers -= 1;
+                        return;
+                    };
+                    let known = g.status.get(&top).cloned();
+                    (top, due, known)
                 };
-                if !key.is_empty() {
-                    let _ = me.tx.try_send(ShipEvent::Announce(tp(key, &[("number", &n.number.to_string())])));
-                }
+                me.look(&top, due, known);
             }
         });
+    }
+
+    fn look(&self, top: &str, due: bool, known: Option<WorktreeStatus>) {
+        let mut s = worktree_status(top, known.as_ref(), false);
+        if let Some(fresh) = s.as_mut() {
+            if due && !fresh.gone {
+                let r = pr_status(fresh);
+                fresh.pr = if r.ok { r.pr } else { known.as_ref().and_then(|k| k.pr.clone()) };
+            } else {
+                fresh.pr = known.as_ref().and_then(|k| k.pr.clone());
+            }
+            *fresh = revalidate(fresh.clone());
+        }
+        let (old, again) = {
+            let mut g = self.inner.lock();
+            g.inflight.remove(top);
+            let again = g.again.remove(top);
+            // Deleted while it was looked at: what was seen is no more.
+            if g.deleted.contains(top) {
+                return;
+            }
+            let old = match &s {
+                Some(n) => g.status.insert(top.to_string(), n.clone()),
+                None => g.status.remove(top),
+            };
+            (old, again)
+        };
+        if old != s {
+            let _ = self.tx.try_send(ShipEvent::Status(top.to_string(), s.clone().map(Box::new)));
+        }
+        if let (Some(o), Some(n)) = (old.as_ref().and_then(|o| o.pr.as_ref()), s.as_ref().and_then(|n| n.pr.as_ref()))
+            && o.number == n.number
+            && o.checks.kind != n.checks.kind
+        {
+            let key = match n.checks.kind {
+                ChecksKind::Pass => "wtship.announce.checksPass",
+                ChecksKind::Fail => "wtship.announce.checksFail",
+                _ => "",
+            };
+            if !key.is_empty() {
+                let _ = self.tx.try_send(ShipEvent::Announce(tp(key, &[("number", &n.number.to_string())])));
+            }
+        }
+        // After the answer is kept: the second look starts from it, and its own answer can't be written over by this one.
+        if again {
+            self.refresh(top, true, true);
+        }
     }
 
     /// The status asked for again after something was done, in every window of the worktree.
@@ -516,23 +587,44 @@ impl Ship {
     /// A page of the remote's host (https, and the host the remote or gh named: the sheet can't point the browser
     /// anywhere else). The screen opens the returned URL.
     pub fn open_url(raw: &str, host: &str) -> Option<String> {
+        // A browser reads "\\" as "/" and drops line breaks: with those, or with a user name, the host it goes to isn't the
+        // one read here.
+        if raw.chars().any(|c| c == '\\' || c.is_whitespace() || c.is_control()) {
+            return None;
+        }
         let rest = raw.strip_prefix("https://")?;
-        let h = rest.split(['/', '?', '#']).next()?.split('@').next_back()?.split(':').next()?.to_lowercase();
+        let authority = rest.split(['/', '?', '#']).next()?;
+        if authority.contains('@') || host.is_empty() {
+            return None;
+        }
+        let h = authority.split(':').next()?.to_lowercase();
         (h == host.to_lowercase() || (host == "ssh.dev.azure.com" && h == "dev.azure.com")).then(|| raw.to_string())
     }
 
     fn unmark_deleted(&self, top: &str) {
+        let Some(key) = self.deleted_key(top) else { return };
         let mut map = deleted_map();
-        map.remove(top);
-        prefs::set(DELETED_KEY, Value::Object(map.into_iter().collect()));
-        self.inner.lock().deleted.remove(top);
+        map.remove(&key);
+        prefs::set(DELETED_KEY, Value::Object(map));
+        self.inner.lock().deleted.remove(&key);
     }
 
     pub fn mark_deleted(&self, top: &str, branch: &str, sha: &str) {
+        let old = self.deleted_key(top);
         let mut map = deleted_map();
+        if let Some(old) = &old {
+            map.remove(old);
+        }
         map.insert(top.to_string(), json!({"branch": branch, "sha": sha, "at": now_ms()}));
-        prefs::set(DELETED_KEY, Value::Object(map.into_iter().collect()));
-        self.inner.lock().deleted.insert(top.to_string());
+        prefs::set(DELETED_KEY, Value::Object(map));
+        {
+            let mut g = self.inner.lock();
+            if let Some(old) = &old {
+                g.deleted.remove(old);
+            }
+            g.deleted.insert(top.to_string());
+            g.status.remove(top);
+        }
         worktrees::forget();
         forget_ship(top);
         let _ = self.tx.try_send(ShipEvent::Deleted(top.to_string()));
@@ -540,15 +632,10 @@ impl Ship {
 
     /// The branch and short sha a deleted folder had (its chats say "deleted"; the chip offers to bring it back).
     pub fn deleted_record(&self, top: &str) -> Option<(String, String)> {
-        let key = fsx_key(top);
         let map = deleted_map();
-        let v = map.get(top).or_else(|| map.iter().find(|(k, _)| fsx_key(k) == key).map(|(_, v)| v))?;
+        let v = map.get(&self.deleted_key(top)?)?;
         Some((v["branch"].as_str().unwrap_or("").to_string(), v["sha"].as_str().unwrap_or("").to_string()))
     }
-}
-
-fn fsx_key(p: &str) -> String {
-    worktrees::real_up(p)
 }
 
 fn deleted_map() -> serde_json::Map<String, Value> {

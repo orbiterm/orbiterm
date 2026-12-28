@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 
 use crate::fsx;
-use crate::run::{exec, read, read_guards, said, strs, text, Opts};
+use crate::run::{commit_of, exec, git, no_hooks, read, said, strs, text, Opts};
 
 /// Where a folder sits in a git repo's worktrees.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -278,7 +278,12 @@ fn inside_real(p: &Path, root: &str) -> bool {
 /// A plain file copied without ever overwriting.
 fn copy_file_new(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut src = std::fs::File::open(from)?;
-    let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    let mut new = std::fs::OpenOptions::new();
+    new.write(true).create_new(true);
+    // Nobody else's until it has the permissions of the file it is a copy of: an .env stays private while it's copied.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+    let mut dst = new.open(to)?;
     std::io::copy(&mut src, &mut dst)?;
     if let Ok(md) = src.metadata() {
         let _ = std::fs::set_permissions(to, md.permissions());
@@ -343,7 +348,7 @@ pub fn copy(rel: &[String], src: &str, dst: &str) -> CopyResult {
         let path = entry.strip_suffix('/').unwrap_or(entry);
         let parts: Vec<&str> = path.split('/').collect();
         let warn = |key: &str| tp(key, &[("entry", entry)]);
-        if path.is_empty() || path.starts_with('/') || parts.contains(&"..") || parts.contains(&"") || parts.contains(&".git") {
+        if path.is_empty() || path.starts_with('/') || parts.contains(&"..") || parts.contains(&"") || parts.iter().any(|p| p.eq_ignore_ascii_case(".git")) {
             out.warnings.push(warn("wtship.copy.notPath"));
             continue;
         }
@@ -543,9 +548,7 @@ pub fn describe(raw_dir: &str) -> Result<Describe, DescribeError> {
 pub fn copy_list(top: &str) -> (Vec<String>, bool) {
     let include_file = std::fs::symlink_metadata(format!("{top}/.worktreeinclude")).is_ok_and(|m| m.is_file());
     let pattern = if include_file { "--exclude-from=.worktreeinclude" } else { "--exclude=.env*" };
-    let mut a = read_guards(top);
-    a.extend(strs(&["ls-files", "--others", "--ignored", "--directory", "-z", pattern]));
-    let Some(listed) = exec(top, &a, &Opts::read(20)).filter(|r| r.ok() && r.out.len() <= 8 << 20) else { return (vec![], include_file) };
+    let Some(listed) = git(top, &["ls-files", "--others", "--ignored", "--directory", "-z", pattern], &Opts::read(20).max(8 << 20)).filter(|r| r.ok()) else { return (vec![], include_file) };
     let found: Vec<String> = listed.out_str().split('\0').filter(|s| !s.is_empty()).map(String::from).collect();
     if found.is_empty() {
         return (vec![], include_file);
@@ -556,9 +559,7 @@ pub fn copy_list(top: &str) -> (Vec<String>, bool) {
         input.push(0);
     }
     // Exit 1 is "none of them is ignored".
-    let mut b = read_guards(top);
-    b.extend(strs(&["check-ignore", "--stdin", "-z"]));
-    let Some(kept) = exec(top, &b, &Opts::read(20).input(input)).filter(|r| r.ok()) else { return (vec![], include_file) };
+    let Some(kept) = git(top, &["check-ignore", "--stdin", "-z"], &Opts::read(20).input(input)).filter(|r| r.ok()) else { return (vec![], include_file) };
     let ignored: HashSet<String> = kept.out_str().split('\0').filter(|s| !s.is_empty()).map(String::from).collect();
     // Only plain files and directories (a link isn't copied, so it isn't offered).
     let dirs: Vec<&String> = found.iter().filter(|f| f.ends_with('/') && ignored.contains(*f)).collect();
@@ -618,10 +619,6 @@ fn add_err(kind: AddKind, error: String) -> AddError {
     AddError { kind, error }
 }
 
-fn no_hooks() -> &'static str {
-    if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" }
-}
-
 fn branch_exists(top: &str, name: &str) -> bool {
     exec(top, &strs(&["show-ref", "--verify", "--quiet", &format!("refs/heads/{name}")]), &Opts::read(10)).is_some_and(|r| r.ok())
 }
@@ -649,18 +646,23 @@ pub fn add_worktree(raw_dir: &str, name: &str) -> Result<Added, AddError> {
     }
     let (leaf, parent) = home(&info.main);
     let folder_path = folder(&info.main, name);
+    let taken = || add_err(AddKind::Folder, tp("gitNative.wt.err.folderExists", &[("folder", &fsx::leaf(&folder_path))]));
     if std::fs::symlink_metadata(&folder_path).is_ok() {
-        return Err(add_err(AddKind::Folder, tp("gitNative.wt.err.folderExists", &[("folder", &fsx::leaf(&folder_path))])));
+        return Err(taken());
     }
     if !writable(&parent) {
         return Err(add_err(AddKind::Permission, tp("gitNative.wt.err.noPermission", &[("leaf", &leaf)])));
     }
-    if read(&top, &["rev-parse", "--verify", "-q", "HEAD"]).is_none() {
-        return Err(add_err(AddKind::Commits, t("gitNative.wt.err.noCommits")));
+    let Some(head) = commit_of(&top, "HEAD") else { return Err(add_err(AddKind::Commits, t("gitNative.wt.err.noCommits"))) };
+    // Made here and empty, so what is taken away after a failure is never a folder somebody else made meanwhile.
+    match std::fs::create_dir(&folder_path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(taken()),
+        Err(_) => return Err(add_err(AddKind::Permission, tp("gitNative.wt.err.noPermission", &[("leaf", &leaf)]))),
     }
-    let safe = ["-c".to_string(), no_hooks().to_string()];
+    let safe = no_hooks();
     let with = |rest: &[&str]| -> Vec<String> { safe.iter().cloned().chain(rest.iter().map(|s| s.to_string())).collect() };
-    let r = exec(&top, &with(&["worktree", "add", "-b", name, "--", &folder_path, "HEAD"]), &Opts::change(120));
+    let r = exec(&top, &with(&["worktree", "add", "-b", name, "--", &folder_path, &head]), &Opts::change(120));
     if !r.as_ref().is_some_and(|r| r.ok()) {
         let mut why = said(r.as_ref());
         // An old record of a worktree at this path (its folder deleted by hand): not overridden.
@@ -668,15 +670,18 @@ pub fn add_worktree(raw_dir: &str, name: &str) -> Result<Added, AddError> {
         if stale {
             why = t("gitNative.wt.err.staleRecord");
         }
-        // What this run made is taken away again; nothing else is touched (the folder didn't exist before it).
-        if std::fs::symlink_metadata(&folder_path).is_ok() {
-            let _ = exec(&top, &with(&["worktree", "remove", "--force", &folder_path]), &Opts::change(60));
-            if std::fs::symlink_metadata(&folder_path).is_ok() {
-                let _ = std::fs::remove_dir_all(&folder_path);
-            }
+        // What this run made is taken away again; nothing else is touched. A stale record isn't this run's: it stays.
+        if !stale {
+            let _ = exec(&top, &with(&["worktree", "remove", "--force", "--", &folder_path]), &Opts::change(60));
         }
+        if std::fs::symlink_metadata(&folder_path).is_ok()
+            && let Err(e) = std::fs::remove_dir_all(&folder_path)
+        {
+            tracing::warn!("{folder_path} stays after a failed worktree: {e}");
+        }
+        // Only while it still is at the commit it was made from.
         if branch_exists(&top, name) {
-            let _ = exec(&top, &with(&["branch", "-D", name]), &Opts::change(10));
+            let _ = exec(&top, &with(&["update-ref", "-d", &format!("refs/heads/{name}"), &head]), &Opts::change(10));
         }
         forget();
         return Err(add_err(if stale { AddKind::Folder } else { AddKind::Git }, why));

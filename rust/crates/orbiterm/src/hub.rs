@@ -80,7 +80,7 @@ pub struct Shell {
 }
 
 pub struct Hub {
-    pub engine: Engine,
+    pub engine: Arc<Engine>,
     pub chats: SidebarModel,
     /// The chats list as it is drawn, taken again after each change.
     pub list: Snapshot,
@@ -130,7 +130,7 @@ impl Hub {
             .detach();
             let mut chats = SidebarModel::new();
             let list = chats.snapshot();
-            Hub { engine, chats, list, state: None, log: VecDeque::new(), shells: Vec::new(), colors: RefCell::default() }
+            Hub { engine: Arc::new(engine), chats, list, state: None, log: VecDeque::new(), shells: Vec::new(), colors: RefCell::default() }
         });
         cx.set_global(Global_(hub));
     }

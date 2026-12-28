@@ -4,8 +4,8 @@
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Number, Value};
 
-/// The settings of a preferences domain as JSON (data and dates become strings). `defaults export` reads the system's
-/// preferences cache, so it also sees what the old app has not written to disk yet. Mac only.
+/// The settings of a preferences domain as JSON (without its dates and data, which no setting of ours is). `defaults export` reads
+/// the system's preferences cache, so it also sees what the old app has not written to disk yet. Mac only.
 #[cfg(target_os = "macos")]
 pub fn domain(name: &str) -> Result<Map<String, Value>> {
     let out = std::process::Command::new("/usr/bin/defaults").args(["export", name, "-"]).output()?;
@@ -122,7 +122,10 @@ impl Parser<'_> {
                         bail!("expected a key, found <{n}> at {save}");
                     }
                     let key = self.until_close("key")?;
-                    m.insert(key, self.value()?);
+                    let v = self.value()?;
+                    if !v.is_null() {
+                        m.insert(key, v);
+                    }
                 }
                 Value::Object(m)
             }
@@ -138,15 +141,20 @@ impl Parser<'_> {
                         break;
                     }
                     self.i = save;
-                    v.push(self.value()?);
+                    let x = self.value()?;
+                    if !x.is_null() {
+                        v.push(x);
+                    }
                 }
                 Value::Array(v)
             }
-            "string" | "date" | "data" => {
-                if selfclosed {
-                    return Ok(Value::String(String::new()));
+            "string" => Value::String(if selfclosed { String::new() } else { self.until_close(&name)? }),
+            // Left out: as text they would be taken for a setting's own words.
+            "date" | "data" => {
+                if !selfclosed {
+                    self.until_close(&name)?;
                 }
-                Value::String(self.until_close(&name)?.trim_matches(|c: char| name == "data" && c.is_whitespace()).to_owned())
+                Value::Null
             }
             "integer" => {
                 let t = self.until_close("integer")?;

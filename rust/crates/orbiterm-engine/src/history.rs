@@ -1,24 +1,27 @@
 //! The saved chats for the sidebar: Claude's transcripts, Antigravity's, Codex's and Cursor's conversations.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::LazyLock;
 
 use orbiterm_base::paths;
-use regex::Regex;
 use serde_json::Value;
 
 use crate::chat_paths::{codex_home, cursor_home, cursor_project_slug, is_codex_log, is_session_id};
-use crate::claude::file_stat;
+use crate::claude::{file_stat, first_time};
+use crate::lines::{has, head};
+use crate::record::ListRecord;
 use crate::sqlite::{agy_open, agy_rows};
 use crate::state::{EngineEvent, State};
-use crate::support::{clips, parse_iso, standardize};
+use crate::support::{clips, parse_iso, percent_decoded, standardize};
 use crate::view::ChatItem;
 use crate::Host;
 
 #[derive(Default)]
-pub struct HistoryState {}
+pub struct HistoryState {
+    /// Cursor's meta.json files as last read, by path: size, time, and whether the chat is one to list.
+    metas: HashMap<String, (u64, f64, bool)>,
+}
 
 /// A path as Codex keeps it on Windows, without the `\\?\` it puts before a drive.
 fn plain_path(p: &str) -> String {
@@ -33,27 +36,19 @@ fn plain_path(p: &str) -> String {
     p.to_owned()
 }
 
-static TS_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""timestamp":"\d{4}-\d\d-\d\dT[^"]+""#).unwrap());
-
-fn has(hay: &[u8], needle: &[u8]) -> bool {
-    hay.windows(needle.len()).any(|w| w == needle)
-}
-
-/// Reads up to `count` bytes at `from`.
-fn read_at(fh: &mut std::fs::File, from: u64, count: usize) -> Vec<u8> {
-    let mut buf = vec![0u8; count];
+/// Fills `buf` from `from` on; returns how many bytes there were.
+fn read_at(fh: &mut std::fs::File, from: u64, buf: &mut [u8]) -> usize {
     if fh.seek(SeekFrom::Start(from)).is_err() {
-        return Vec::new();
+        return 0;
     }
     let mut got = 0;
-    while got < count {
+    while got < buf.len() {
         match fh.read(&mut buf[got..]) {
             Ok(0) | Err(_) => break,
             Ok(n) => got += n,
         }
     }
-    buf.truncate(got);
-    buf
+    got
 }
 
 impl State {
@@ -61,6 +56,8 @@ impl State {
         let Ok(dirs) = std::fs::read_dir(&self.projects) else { return };
         let mut changed = force;
         let mut present: HashSet<String> = HashSet::new();
+        // One buffer for all of them (hundreds, at the first scan).
+        let mut buf: Vec<u8> = Vec::new();
         for d in dirs.flatten() {
             let dir = d.path();
             let Ok(names) = std::fs::read_dir(&dir) else { continue };
@@ -74,10 +71,14 @@ impl State {
                     continue;
                 }
                 let mut item = self.history.get(sid).cloned().unwrap_or_else(|| ChatItem { id: sid.to_owned(), tool: "claude".into(), ..Default::default() });
+                // Where it started doesn't change while the file only grows.
+                if size < item.size {
+                    item.cwd.clear();
+                }
                 item.path = path;
                 item.mtime = mtime;
                 item.size = size;
-                read_tail(&mut item, self.host.as_ref());
+                read_tail(&mut item, self.host.as_ref(), &mut buf);
                 self.history.insert(sid.to_owned(), item);
                 changed = true;
             }
@@ -207,9 +208,9 @@ impl State {
             let mut last_prompt = clips(&preview, 160);
             if let (Ok(mut fh), Some((tsize, _))) = (std::fs::File::open(&t_path), t_stat)
                 && tsize > 0 {
-                    let n = tsize.min(65_536);
-                    let data = read_at(&mut fh, tsize - n, n as usize);
-                    for line in data.split(|b| *b == b'\n').rev() {
+                    let mut data = vec![0u8; tsize.min(65_536) as usize];
+                    let n = read_at(&mut fh, tsize - data.len() as u64, &mut data);
+                    for line in data[..n].split(|b| *b == b'\n').rev() {
                         let Ok(rec) = serde_json::from_slice::<Value>(line) else { continue };
                         if rec.get("type").and_then(Value::as_str) == Some("USER_INPUT") {
                             let q = crate::agy::agy_request(rec.get("content"));
@@ -341,12 +342,22 @@ impl State {
             for id in ids.into_iter().filter(|i| is_session_id(i)) {
                 let path = format!("{root}/{key}/{id}/meta.json");
                 let Some((size, st_mtime)) = file_stat(&path) else { continue };
+                // One not written since it was read says the same.
+                if let Some(&(s, t, listed)) = self.hist.metas.get(&path)
+                    && (s, t) == (size, st_mtime) {
+                        if listed {
+                            present.insert(id);
+                        }
+                        continue;
+                    }
                 let Some(j) = std::fs::read(&path).ok().and_then(|d| serde_json::from_slice::<Value>(&d).ok()) else { continue };
+                self.hist.metas.insert(path.clone(), (size, st_mtime, false));
                 if j.get("hasConversation").and_then(Value::as_bool) != Some(true) || j.get("isSubagent").and_then(Value::as_bool) == Some(true) {
                     continue;
                 }
                 let Some(cwd) = j.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()) else { continue };
                 present.insert(id.clone());
+                self.hist.metas.insert(path.clone(), (size, st_mtime, true));
                 let mtime = crate::support::int(j.get("updatedAtMs")) as f64;
                 let mtime = mtime.max(st_mtime);
                 if self.history.get(&id).is_some_and(|o| o.mtime == mtime) {
@@ -356,8 +367,9 @@ impl State {
                 let mut prompt = String::new();
                 let transcript = format!("{home}/projects/{}/agent-transcripts/{id}/{id}.jsonl", cursor_project_slug(cwd));
                 if let Ok(mut fh) = std::fs::File::open(&transcript) {
-                    let head = read_at(&mut fh, 0, 16_384);
-                    if let Some(line) = head.split(|b| *b == b'\n').next() {
+                    let mut start = vec![0u8; 16_384];
+                    let n = read_at(&mut fh, 0, &mut start);
+                    if let Some(line) = start[..n].split(|b| *b == b'\n').next() {
                         let first = serde_json::from_slice::<Value>(line).ok().and_then(|rec| {
                             rec.get("message")?.get("content")?.as_array()?.iter().find_map(|c| c.get("text").and_then(Value::as_str).map(str::to_owned))
                         });
@@ -388,113 +400,103 @@ impl State {
 fn file_url_path(u: &str) -> Option<String> {
     let rest = u.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    let bytes = rest.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len()
-            && let Some(v) = rest.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    let p = String::from_utf8_lossy(&out).into_owned();
+    let p = percent_decoded(rest);
     // On Windows "/C:/x" is "C:/x".
     let p = if cfg!(windows) && p.len() > 2 && p.starts_with('/') && p.as_bytes()[2] == b':' { p[1..].replace('/', "\\") } else { p };
     (!p.is_empty()).then_some(p)
 }
 
-/// Reads a Claude transcript's head and tail for the sidebar: its folder, title and last prompt.
-fn read_tail(item: &mut ChatItem, host: &dyn Host) {
+/// The first folder a transcript's records name. It is where the chat started: `claude --resume` must run from there, later
+/// records follow any `cd` the session made. A resumed or compacted conversation can open with records that have none, well
+/// past the first 64 KB: the head is read in steps, up to 8 MB, until a record with one turns up.
+fn first_cwd(fh: &mut std::fs::File, size: u64, buf: &mut Vec<u8>) -> Option<String> {
+    let (mut have, mut offset, mut step) = (0usize, 0u64, 16usize << 10);
+    while offset < size.min(8 << 20) {
+        if buf.len() < have + step {
+            buf.resize(have + step, 0);
+        }
+        let n = read_at(fh, offset, &mut buf[have..have + step]);
+        if n == 0 {
+            break;
+        }
+        offset += n as u64;
+        step = 256 << 10;
+        let end = have + n;
+        let Some(nl) = memchr::memrchr(b'\n', &buf[..end]) else {
+            have = end;
+            continue;
+        };
+        for line in buf[..nl].split(|b| *b == b'\n').filter(|l| has(head(l, 800), b"\"cwd\":\"")) {
+            let Ok(rec) = serde_json::from_slice::<ListRecord>(line) else { continue };
+            if let Some(cwd) = rec.cwd.get().filter(|c| !c.is_empty()) {
+                return Some(cwd.to_owned());
+            }
+        }
+        buf.copy_within(nl + 1..end, 0);
+        have = end - nl - 1;
+    }
+    None
+}
+
+/// Reads a Claude transcript's head and tail for the sidebar: its folder (unless it's known), title and last prompt.
+fn read_tail(item: &mut ChatItem, host: &dyn Host, buf: &mut Vec<u8>) {
     let Ok(mut fh) = std::fs::File::open(&item.path) else { return };
     let size = item.size;
     let path = item.path.clone();
     let id = item.id.clone();
     let mut custom_seen = false;
-    // Lines of the window at `from` (the first, cut one goes unless the window starts the file), newest scan below.
-    let window = |fh: &mut std::fs::File, from: u64, count: usize| -> Vec<Vec<u8>> {
-        let data = read_at(fh, from, count);
-        let mut parts: Vec<Vec<u8>> = data.split(|b| *b == b'\n').filter(|l| !l.is_empty()).map(<[u8]>::to_vec).collect();
-        if from > 0 && !parts.is_empty() {
-            parts.remove(0);
-        }
-        parts
-    };
-    let mut scan = |item: &mut ChatItem, lines: &[Vec<u8>], tail: bool| {
-        for line in lines.iter().rev() {
+    // The lines of a window, the newest first.
+    let mut scan = |item: &mut ChatItem, data: &[u8], tail: bool| {
+        for line in data.split(|b| *b == b'\n').rev().filter(|l| !l.is_empty()) {
             if !item.title.is_empty() && !item.last_prompt.is_empty() && !item.cwd.is_empty() && custom_seen {
                 return;
             }
-            let head = &line[..line.len().min(800)];
-            let is_custom = has(head, b"\"type\":\"custom-title\"");
-            if is_custom && !custom_seen
-                && let Some(t) = serde_json::from_slice::<Value>(line).ok().and_then(|r| r.get("customTitle").and_then(Value::as_str).map(str::to_owned)).filter(|t| !t.is_empty()) {
-                    item.title = clips(&t, 90);
-                    // The newest name only (the head's may be an old one): against a name typed here, dated by the file.
-                    if tail {
-                        host.note_custom_title(&id, &t, false, &|until| renamed_at(&path, &t, until));
-                    }
-                    custom_seen = true;
-                    continue;
-                }
-            let is_title = item.title.is_empty() && has(head, b"\"type\":\"ai-title\"");
-            let is_prompt = item.last_prompt.is_empty() && has(head, b"\"type\":\"last-prompt\"");
-            let has_cwd = item.cwd.is_empty() && has(head, b"\"cwd\":\"");
-            if !(is_title || is_prompt || has_cwd) {
+            let start = head(line, 800);
+            let is_custom = !custom_seen && has(start, b"\"type\":\"custom-title\"");
+            let is_title = item.title.is_empty() && has(start, b"\"type\":\"ai-title\"");
+            let is_prompt = item.last_prompt.is_empty() && has(start, b"\"type\":\"last-prompt\"");
+            let has_cwd = item.cwd.is_empty() && has(start, b"\"cwd\":\"");
+            if !(is_custom || is_title || is_prompt || has_cwd) {
                 continue;
             }
-            let Ok(rec) = serde_json::from_slice::<Value>(line) else { continue };
-            if is_title && item.title.is_empty() && !custom_seen
-                && let Some(t) = rec.get("aiTitle").and_then(Value::as_str) {
-                    item.title = clips(t, 90);
+            let Ok(rec) = serde_json::from_slice::<ListRecord>(line) else { continue };
+            if is_custom && let Some(t) = rec.custom_title.get().filter(|t| !t.is_empty()) {
+                item.title = clips(t, 90);
+                // The newest name only (the head's may be an old one): against a name typed here, dated by the file.
+                if tail {
+                    host.note_custom_title(&id, t, false, &|until| renamed_at(&path, t, until));
                 }
-            if is_prompt && item.last_prompt.is_empty()
-                && let Some(p) = rec.get("lastPrompt").and_then(Value::as_str) {
-                    item.last_prompt = clips(p, 160);
-                }
-            if item.cwd.is_empty()
-                && let Some(c) = rec.get("cwd").and_then(Value::as_str) {
-                    item.cwd = c.to_owned();
-                }
+                custom_seen = true;
+                continue;
+            }
+            if is_title && !custom_seen && let Some(t) = rec.ai_title.get() {
+                item.title = clips(t, 90);
+            }
+            if is_prompt && let Some(p) = rec.last_prompt.get() {
+                item.last_prompt = clips(p, 160);
+            }
+            if item.cwd.is_empty() && let Some(c) = rec.cwd.get() {
+                item.cwd = c.to_owned();
+            }
         }
     };
     item.title.clear();
     item.last_prompt.clear();
-    // The first record's cwd is where the chat started; `claude --resume` must run from there, later records follow any
-    // `cd` the session made. A resumed or compacted conversation can open with records that have none, well past the first
-    // 64 KB: the head is read in steps, up to 8 MB, until a record with a cwd turns up.
-    item.cwd.clear();
-    let mut offset = 0u64;
-    let mut rest: Vec<u8> = Vec::new();
-    while item.cwd.is_empty() && offset < size.min(8 << 20) {
-        let chunk = read_at(&mut fh, offset, 256 << 10);
-        if chunk.is_empty() {
-            break;
-        }
-        offset += chunk.len() as u64;
-        let data = [std::mem::take(&mut rest), chunk].concat();
-        let Some(nl) = data.iter().rposition(|b| *b == b'\n') else {
-            rest = data;
-            continue;
-        };
-        rest = data[nl + 1..].to_vec();
-        for line in data[..nl].split(|b| *b == b'\n') {
-            if has(&line[..line.len().min(800)], b"\"cwd\":\"")
-                && let Some(cwd) = serde_json::from_slice::<Value>(line).ok().and_then(|r| r.get("cwd").and_then(Value::as_str).map(str::to_owned)) {
-                    item.cwd = cwd;
-                    break;
-                }
-        }
+    if item.cwd.is_empty() {
+        item.cwd = first_cwd(&mut fh, size, buf).unwrap_or_default();
     }
-    let win = 96u64 << 10;
-    let lines = window(&mut fh, size.saturating_sub(win), win as usize);
-    scan(item, &lines, true);
-    if item.title.is_empty() && item.last_prompt.is_empty() && size > win {
-        let lines = window(&mut fh, 0, win as usize);
-        scan(item, &lines, false);
+    const WINDOW: usize = 96 << 10;
+    if buf.len() < WINDOW {
+        buf.resize(WINDOW, 0);
+    }
+    let from = size.saturating_sub(WINDOW as u64);
+    let n = read_at(&mut fh, from, &mut buf[..WINDOW]);
+    // The first line of a window in the middle of the file is the end of one: it goes.
+    let first = if from > 0 { memchr::memchr(b'\n', &buf[..n]).map_or(n, |nl| nl + 1) } else { 0 };
+    scan(item, &buf[first..n], true);
+    if item.title.is_empty() && item.last_prompt.is_empty() && from > 0 {
+        let n = read_at(&mut fh, 0, &mut buf[..WINDOW]);
+        scan(item, &buf[..n], false);
     }
 }
 
@@ -506,12 +508,7 @@ fn read_tail(item: &mut ChatItem, host: &dyn Host) {
 pub fn renamed_at(path: &str, value: &str, until: f64) -> Option<f64> {
     let (size, mtime) = file_stat(path)?;
     let mut fh = std::fs::File::open(path).ok()?;
-    let time = |head: Option<&[u8]>| -> f64 {
-        let s = head.map(|h| String::from_utf8_lossy(h).into_owned()).unwrap_or_default();
-        let Some(m) = TS_KEY.find(&s) else { return mtime };
-        let t = parse_iso(Some(&m.as_str()[13..m.as_str().len() - 1]));
-        if t > 0.0 { t } else { mtime }
-    };
+    let time = |head: Option<&[u8]>| head.and_then(first_time).unwrap_or(mtime);
     let mut end = size;
     let mut carry: Vec<u8> = Vec::new();
     let mut newest = false;
@@ -520,10 +517,12 @@ pub fn renamed_at(path: &str, value: &str, until: f64) -> Option<f64> {
     let mut timed: Option<Vec<u8>> = None;
     'scan: while end > 0 {
         let start = end.saturating_sub(1 << 20);
-        let chunk = read_at(&mut fh, start, (end - start) as usize);
-        if chunk.is_empty() {
+        let mut chunk = vec![0u8; (end - start) as usize];
+        let n = read_at(&mut fh, start, &mut chunk);
+        if n == 0 {
             return None;
         }
+        chunk.truncate(n);
         let all = [chunk, std::mem::take(&mut carry)].concat();
         let mut parts: Vec<&[u8]> = all.split(|b| *b == b'\n').collect();
         // The piece before the chunk's first newline is the end of a line that begins further back: it goes with the next.
@@ -531,9 +530,9 @@ pub fn renamed_at(path: &str, value: &str, until: f64) -> Option<f64> {
             carry = parts.remove(0).to_vec();
         }
         for line in parts.iter().rev().filter(|l| !l.is_empty()) {
-            let head = &line[..line.len().min(4096)];
-            if has(&head[..head.len().min(200)], b"\"type\":\"custom-title\"") {
-                let Some(t) = serde_json::from_slice::<Value>(line).ok().and_then(|r| r.get("customTitle").and_then(Value::as_str).map(str::to_owned)).filter(|t| !t.is_empty()) else { continue };
+            let start = head(line, 4096);
+            if has(head(start, 200), b"\"type\":\"custom-title\"") {
+                let Some(t) = serde_json::from_slice::<ListRecord>(line).ok().and_then(|r| r.custom_title.get().map(str::to_owned)).filter(|t| !t.is_empty()) else { continue };
                 if t != value {
                     break 'scan;
                 }
@@ -542,8 +541,8 @@ pub fn renamed_at(path: &str, value: &str, until: f64) -> Option<f64> {
                 if renamed < until {
                     break 'scan;
                 }
-            } else if has(head, b"\"timestamp\":\"") {
-                timed = Some(head.to_vec());
+            } else if has(start, b"\"timestamp\":\"") {
+                timed = Some(start.to_vec());
             }
         }
         end = start;

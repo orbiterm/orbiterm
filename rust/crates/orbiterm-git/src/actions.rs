@@ -1,6 +1,8 @@
 //! What the Source Control page does: stage, unstage, discard, commit, push, pull, fetch, publish and sync, the changes
-//! tree's order and groups, the commit and discard questions (Git.swift `answer`, git.js). Branches and stashes are
-//! additions: neither the Mac nor the Windows app has them.
+//! tree's order and groups, the commit and discard questions (Git.swift `answer`, git.js).
+//!
+//! Every action takes the sources of the list and checks the repo against them first (`repos::check`): the list on the
+//! screen can be older than what is on the disk.
 
 use std::cmp::Ordering;
 use std::path::Path;
@@ -9,17 +11,18 @@ use orbiterm_base::{prefs, t, tp};
 use serde::Serialize;
 
 use crate::fsx;
-use crate::repos::{self, Change, Repo};
-use crate::run::{change, read, said, strs, Opts, exec};
+use crate::repos::{self, Change, Repo, Sources};
+use crate::run::{Opts, change, change_paths, git, parts, said, strs};
 use crate::trash::trash;
 
-fn unknown(root: &str) -> Result<(), String> {
-    if repos::is_listed(root) { Ok(()) } else { Err(t("gitNative.err.unknownRepo")) }
+fn known(src: &Sources, root: &str) -> Result<(), String> {
+    if repos::check(src, root) { Ok(()) } else { Err(t("gitNative.err.unknownRepo")) }
 }
 
-/// The paths of the request that are inside the repo.
-fn inside_paths(root: &str, paths: &[String]) -> Vec<String> {
-    paths.iter().filter(|p| fsx::inside(root, p).is_some()).cloned().collect()
+/// The paths of the request that are inside the repo; `none` is said when there are none.
+fn inside_paths(root: &str, paths: &[String], none: &str) -> Result<Vec<String>, String> {
+    let p: Vec<String> = paths.iter().filter(|p| fsx::inside(root, p).is_some()).cloned().collect();
+    if p.is_empty() { Err(t(none)) } else { Ok(p) }
 }
 
 fn done(r: Result<(), String>) -> Result<(), String> {
@@ -28,55 +31,40 @@ fn done(r: Result<(), String>) -> Result<(), String> {
 }
 
 /// Puts files in the index (`add -A`).
-pub fn stage(root: &str, paths: &[String]) -> Result<(), String> {
-    unknown(root)?;
-    let p = inside_paths(root, paths);
-    if p.is_empty() {
-        return Err(t("gitNative.err.nothingStage"));
-    }
-    let mut a = strs(&["add", "-A", "--"]);
-    a.extend(p);
-    done(change(root, &a))
+pub fn stage(src: &Sources, root: &str, paths: &[String]) -> Result<(), String> {
+    known(src, root)?;
+    let p = inside_paths(root, paths, "gitNative.err.nothingStage")?;
+    done(change_paths(root, &["add", "-A"], &p))
 }
 
 /// Takes files out of the index (`restore --staged`).
-pub fn unstage(root: &str, paths: &[String]) -> Result<(), String> {
-    unknown(root)?;
-    let p = inside_paths(root, paths);
-    if p.is_empty() {
-        return Err(t("gitNative.err.nothingUnstage"));
-    }
-    let mut a = strs(&["restore", "--staged", "--"]);
-    a.extend(p);
-    done(change(root, &a))
+pub fn unstage(src: &Sources, root: &str, paths: &[String]) -> Result<(), String> {
+    known(src, root)?;
+    let p = inside_paths(root, paths, "gitNative.err.nothingUnstage")?;
+    done(change_paths(root, &["restore", "--staged"], &p))
 }
 
-/// Throws changes away: tracked files go back to their last commit, new (untracked) ones to the Trash.
-pub fn discard(root: &str, paths: &[String]) -> Result<(), String> {
-    unknown(root)?;
-    let p = inside_paths(root, paths);
-    if p.is_empty() {
-        return Err(t("gitNative.err.nothingDiscard"));
+/// Throws changes away: tracked files go back to their last commit, new (untracked) ones to the Trash. Nothing is touched
+/// when git can't say which is which.
+pub fn discard(src: &Sources, root: &str, paths: &[String]) -> Result<(), String> {
+    known(src, root)?;
+    let p = inside_paths(root, paths, "gitNative.err.nothingDiscard")?;
+    let mut untracked = std::collections::HashSet::new();
+    for part in parts(&p) {
+        let mut a = vec!["status", "--porcelain=v1", "-z", "--untracked-files=all", "--"];
+        a.extend(part.iter().map(|s| s.as_str()));
+        let r = git(root, &a, &Opts::read(30));
+        let Some(r) = r.as_ref().filter(|r| r.ok()) else { return Err(said(r.as_ref())) };
+        untracked.extend(r.out_str().split('\0').filter_map(|e| e.strip_prefix("?? ").map(String::from)));
     }
-    let mut a = strs(&["status", "--porcelain=v1", "-z", "--untracked-files=all", "--"]);
-    a.extend(p.iter().cloned());
-    let refs: Vec<&str> = a.iter().map(|s| s.as_str()).collect();
-    let status = read(root, &refs).unwrap_or_default();
-    let untracked: Vec<String> = status.split('\0').filter_map(|e| e.strip_prefix("?? ").map(String::from)).collect();
-    let tracked: Vec<String> = p.iter().filter(|x| !untracked.contains(x)).cloned().collect();
-    let mut r = Ok(());
-    if !tracked.is_empty() {
-        let mut b = strs(&["restore", "--"]);
-        b.extend(tracked);
-        r = change(root, &b);
-    }
+    let (new, tracked): (Vec<String>, Vec<String>) = p.into_iter().partition(|x| untracked.contains(x));
+    let mut r = change_paths(root, &["restore"], &tracked);
     // New files go to the Trash, as VS Code does (they can be put back from there).
     if r.is_ok() {
-        for f in p.iter().filter(|x| untracked.contains(x)) {
-            if let Some(abs) = fsx::inside(root, f)
-                && let Err(e) = trash(Path::new(&abs))
-            {
-                tracing::warn!("trash {abs}: {e}");
+        for abs in new.iter().filter_map(|f| fsx::inside(root, f)) {
+            if let Err(e) = trash(Path::new(&abs)) {
+                tracing::warn!("trash {abs}: {}", e.said);
+                r = r.and(Err(if e.no_trash { t(if cfg!(windows) { "gitship.err.noBin.win" } else { "gitship.err.noTrash.mac" }) } else { e.said }));
             }
         }
     }
@@ -94,8 +82,8 @@ pub enum CommitHow {
 }
 
 /// Commits (with `add -A` first when nothing was staged and the user said so), then pushes when asked.
-pub fn commit(root: &str, message: &str, all: bool, push: bool) -> Result<(), String> {
-    unknown(root)?;
+pub fn commit(src: &Sources, root: &str, message: &str, all: bool, push: bool) -> Result<(), String> {
+    known(src, root)?;
     let m = message.trim();
     if m.is_empty() {
         return Err(t("gitNative.err.writeMessage"));
@@ -111,41 +99,39 @@ pub fn commit(root: &str, message: &str, all: bool, push: bool) -> Result<(), St
 }
 
 /// The page's commit buttons: commit, commit and push, commit and sync.
-pub fn commit_with(repo: &Repo, message: &str, all: bool, how: CommitHow) -> Result<(), String> {
-    commit(&repo.root, message, all, how == CommitHow::Push)?;
-    if how == CommitHow::Sync {
-        sync(&repo.root, None)?;
-    }
-    Ok(())
+pub fn commit_with(src: &Sources, repo: &Repo, message: &str, all: bool, how: CommitHow) -> Result<(), String> {
+    commit(src, &repo.root, message, all, how == CommitHow::Push)?;
+    if how == CommitHow::Sync { sync(src, repo) } else { Ok(()) }
 }
 
-pub fn push(root: &str) -> Result<(), String> {
-    unknown(root)?;
-    done(change(root, &strs(&["push"])))
+fn network(src: &Sources, root: &str, args: &[&str]) -> Result<(), String> {
+    known(src, root)?;
+    done(change(root, &strs(args)))
 }
 
-pub fn pull(root: &str) -> Result<(), String> {
-    unknown(root)?;
-    done(change(root, &strs(&["pull", "--ff-only"])))
+pub fn push(src: &Sources, root: &str) -> Result<(), String> {
+    network(src, root, &["push"])
 }
 
-pub fn fetch(root: &str) -> Result<(), String> {
-    unknown(root)?;
-    done(change(root, &strs(&["fetch"])))
+pub fn pull(src: &Sources, root: &str) -> Result<(), String> {
+    network(src, root, &["pull", "--ff-only"])
+}
+
+pub fn fetch(src: &Sources, root: &str) -> Result<(), String> {
+    network(src, root, &["fetch"])
 }
 
 /// Publishes the branch: `push -u origin HEAD`.
-pub fn publish(root: &str) -> Result<(), String> {
-    unknown(root)?;
-    done(change(root, &strs(&["push", "-u", "origin", "HEAD"])))
+pub fn publish(src: &Sources, root: &str) -> Result<(), String> {
+    network(src, root, &["push", "-u", "origin", "HEAD"])
 }
 
-/// Sync: pull when behind (or when the state isn't known), then push.
-pub fn sync(root: &str, behind: Option<i64>) -> Result<(), String> {
-    if behind.is_none_or(|b| b > 0) {
-        pull(root)?;
+/// Sync: pull when the list says it's behind, then push.
+pub fn sync(src: &Sources, repo: &Repo) -> Result<(), String> {
+    if repo.behind.unwrap_or(0) > 0 {
+        pull(src, &repo.root)?;
     }
-    push(root)
+    push(src, &repo.root)
 }
 
 // ---------- the questions ----------
@@ -479,123 +465,6 @@ pub fn changes_view(repos: &[Repo], scoped_file: Option<&str>, no_git: bool) -> 
         empty: repos.is_empty().then(|| t(if no_git { "git.noGit" } else { "git.noRepos" })),
         badge: badge(repos),
         repos: out,
-    }
-}
-
-// ---------- branches and stashes (additions) ----------
-
-/// A local branch.
-#[derive(Debug, Clone, Serialize)]
-pub struct Branch {
-    pub name: String,
-    pub current: bool,
-    pub upstream: Option<String>,
-    pub sha: String,
-    pub subject: String,
-}
-
-pub fn branches(root: &str) -> Vec<Branch> {
-    let out = read(root, &["for-each-ref", "--format=%(refname:short)%1f%(HEAD)%1f%(upstream:short)%1f%(objectname:short)%1f%(subject)", "refs/heads"]).unwrap_or_default();
-    out.lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split('\u{1f}').collect();
-            (f.len() >= 5).then(|| Branch {
-                name: f[0].into(),
-                current: f[1] == "*",
-                upstream: (!f[2].is_empty()).then(|| f[2].into()),
-                sha: f[3].into(),
-                subject: f[4].into(),
-            })
-        })
-        .collect()
-}
-
-fn valid_ref(name: &str) -> Result<(), String> {
-    crate::worktrees::validate(name).map(|_| ()).map_err(|e| t(&format!("gitNative.wt.err.{}", e.key())))
-}
-
-/// Makes a branch from HEAD and switches to it.
-pub fn create_branch(root: &str, name: &str) -> Result<(), String> {
-    unknown(root)?;
-    valid_ref(name)?;
-    done(change(root, &strs(&["switch", "-c", name])))
-}
-
-/// Switches to a branch.
-pub fn checkout(root: &str, name: &str) -> Result<(), String> {
-    unknown(root)?;
-    if name.starts_with('-') {
-        return Err(t("gitNative.wt.err.shape"));
-    }
-    done(change(root, &strs(&["switch", name])))
-}
-
-/// Deletes a branch that is merged (`branch -d`).
-pub fn delete_branch(root: &str, name: &str) -> Result<(), String> {
-    unknown(root)?;
-    if name.starts_with('-') {
-        return Err(t("gitNative.wt.err.shape"));
-    }
-    done(change(root, &strs(&["branch", "-d", "--", name])))
-}
-
-/// One entry of the stash.
-#[derive(Debug, Clone, Serialize)]
-pub struct Stash {
-    pub index: usize,
-    /// "stash@{0}"
-    pub name: String,
-    pub message: String,
-    pub sha: String,
-}
-
-pub fn stashes(root: &str) -> Vec<Stash> {
-    let out = read(root, &["stash", "list", "--format=%gd%x1f%H%x1f%gs"]).unwrap_or_default();
-    out.lines()
-        .enumerate()
-        .filter_map(|(i, l)| {
-            let f: Vec<&str> = l.split('\u{1f}').collect();
-            (f.len() >= 3).then(|| Stash { index: i, name: f[0].into(), sha: f[1].into(), message: f[2].into() })
-        })
-        .collect()
-}
-
-/// Stashes the changes (with untracked files when asked).
-pub fn stash_push(root: &str, message: &str, untracked: bool) -> Result<(), String> {
-    unknown(root)?;
-    let mut a = strs(&["stash", "push"]);
-    if untracked {
-        a.push("-u".into());
-    }
-    if !message.trim().is_empty() {
-        a.extend(strs(&["-m", message.trim()]));
-    }
-    done(change(root, &a))
-}
-
-fn stash_do(root: &str, verb: &str, index: usize) -> Result<(), String> {
-    unknown(root)?;
-    done(change(root, &["stash".into(), verb.into(), format!("stash@{{{index}}}")]))
-}
-
-pub fn stash_pop(root: &str, index: usize) -> Result<(), String> {
-    stash_do(root, "pop", index)
-}
-
-pub fn stash_apply(root: &str, index: usize) -> Result<(), String> {
-    stash_do(root, "apply", index)
-}
-
-pub fn stash_drop(root: &str, index: usize) -> Result<(), String> {
-    stash_do(root, "drop", index)
-}
-
-/// Runs git for a screen that wants its own words for a failure.
-pub fn run_said(root: &str, args: &[&str]) -> Result<String, String> {
-    let r = exec(root, &strs(args), &Opts::change(60));
-    match r {
-        Some(r) if r.ok() => Ok(r.out_str()),
-        r => Err(said(r.as_ref())),
     }
 }
 

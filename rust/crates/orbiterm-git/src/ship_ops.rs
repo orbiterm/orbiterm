@@ -4,13 +4,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use orbiterm_base::{t, tp};
 use regex::Regex;
 use serde::Serialize;
 
 use crate::fsx;
-use crate::run::{exec, gh_path, git, merge_driver_guards, push_env, read, read_guards, run_gh, said, strs, text, CancelToken, Opts};
+use crate::run::{CancelToken, Opts, commit_of, exec, gh_path, git, merge_tree, no_hooks, parts, push_env, read, run_gh, said, strs, text};
 use crate::ship::*;
 use crate::trash::trash;
 use crate::worktrees;
@@ -73,6 +74,10 @@ fn os(key: &str) -> String {
     t(&format!("{key}.{}", if cfg!(windows) { "win" } else { "mac" }))
 }
 
+fn not_here(base: &str) -> String {
+    tp(if cfg!(windows) { "gitship.err.notOnPc.title" } else { "gitship.err.notOnMac.title" }, &[("base", base)])
+}
+
 /// What a job reports as it goes and how it can be stopped.
 pub struct Job<'a> {
     pub cancel: Option<CancelToken>,
@@ -103,7 +108,7 @@ pub fn commits(s: &WorktreeStatus) -> Vec<ShipCommit> {
     if s.base_rev.is_empty() {
         return vec![];
     }
-    let range = format!("{}..HEAD", s.base_rev);
+    let range = format!("{}..HEAD", s.base_ref());
     let raw = read(&s.top, &["log", "--reverse", "-n", "100", "--format=%h%x1f%s%x1f%b%x1e", &range]).unwrap_or_default();
     raw.split('\x1e')
         .filter_map(|rec| {
@@ -181,29 +186,39 @@ pub struct Leftover {
     pub big: bool,
 }
 
-/// What isn't committed yet, as `add -A` would take it: path, size, and whether it looks like a secret or is too big.
-pub fn leftovers(dir: &str) -> Vec<Leftover> {
-    let raw = read(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).unwrap_or_default();
-    let entries: Vec<&str> = raw.split('\0').collect();
-    let mut out = vec![];
-    let mut i = 0;
-    while i < entries.len() {
-        let e = entries[i];
-        i += 1;
-        if e.chars().count() < 4 {
-            continue;
+/// What isn't committed yet, as `add -A` would take it: path, size, and whether it looks like a secret or is too big. None
+/// when git couldn't say: never taken for "nothing left".
+fn uncommitted(dir: &str) -> Option<Vec<Leftover>> {
+    Some(
+        changed_files(dir)?
+            .into_iter()
+            .map(|path| {
+                let size = std::fs::symlink_metadata(format!("{dir}/{path}")).map_or(0, |m| m.len());
+                Leftover { secret: looks_secret(&path), big: size > BIG_FILE, path, size }
+            })
+            .collect(),
+    )
+}
+
+/// The first 200 of them, and any after those that needs a warning.
+pub fn leftovers(dir: &str) -> Option<Vec<Leftover>> {
+    Some(uncommitted(dir)?.into_iter().enumerate().filter(|(i, f)| *i < 200 || f.secret || f.big).map(|(_, f)| f).collect())
+}
+
+/// The files `status` names (the new name of a renamed one).
+fn changed_files(dir: &str) -> Option<Vec<String>> {
+    let r = git(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all"], &Opts::read(30)).filter(|r| r.ok())?;
+    let out = r.out_str();
+    let mut entries = out.split('\0');
+    let mut files = vec![];
+    while let Some(e) = entries.next() {
+        let Some(p) = e.get(3..).filter(|p| !p.is_empty()) else { continue };
+        files.push(p.to_string());
+        if e.starts_with(['R', 'C']) {
+            entries.next();
         }
-        let p: String = e.chars().skip(3).collect();
-        if e.starts_with('R') || e.starts_with('C') {
-            i += 1;
-        }
-        if out.len() >= 200 {
-            continue;
-        }
-        let size = std::fs::symlink_metadata(format!("{dir}/{p}")).map_or(0, |m| m.len());
-        out.push(Leftover { secret: looks_secret(&p), big: size > BIG_FILE, path: p, size });
     }
-    out
+    Some(files)
 }
 
 /// The Create PR sheet's data.
@@ -213,7 +228,8 @@ pub struct CreatePage {
     pub body: String,
     pub into: Vec<String>,
     pub into_note: Option<String>,
-    pub leftovers: Vec<Leftover>,
+    /// None: git couldn't say what is left (a sheet must not show that as nothing).
+    pub leftovers: Option<Vec<Leftover>>,
     pub single_commit: String,
     /// A repo with workflows most likely runs checks on the PR: the done page says so.
     pub has_workflows: bool,
@@ -278,34 +294,19 @@ pub fn merge_check(s: &WorktreeStatus) -> MergePage {
         return o;
     }
     // Commits only: what isn't committed yet is committed first, then this runs again.
-    let mut a = merge_driver_guards(&s.top);
-    a.extend(strs(&["merge-tree", "--write-tree", "--name-only", "--no-messages", &s.base_rev, &s.branch]));
-    match exec(&s.top, &a, &Opts::read(30)) {
+    let (base, branch) = (s.base_ref(), s.branch_ref());
+    match merge_tree(&s.top, &["--name-only", "--no-messages", &base, &branch]) {
         None => o.problem = Some(t("gitNative.git.didntStart")),
         Some(r) if r.status == 1 => o.conflicts = conflict_files(&r.out_str()),
         Some(r) if r.status != 0 => o.problem = Some(said(Some(&r))),
         _ => {}
     }
     if let Some(bf) = s.base_folder.as_ref().filter(|b| Path::new(b.as_str()).exists()) {
-        let range = format!("{}...{}", s.base_rev, s.branch);
-        let changed: HashSet<String> = read(bf, &["diff", "--name-only", &range]).unwrap_or_default().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        let range = format!("{base}...{branch}");
+        let changed: HashSet<String> = read(bf, &["diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", &range]).unwrap_or_default().split('\0').filter(|f| !f.is_empty()).map(String::from).collect();
         o.changed = Some(changed.len());
-        let status = read(bf, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).unwrap_or_default();
-        let entries: Vec<&str> = status.split('\0').collect();
-        let mut theirs = vec![];
-        let mut i = 0;
-        while i < entries.len() {
-            let e = entries[i];
-            i += 1;
-            if e.chars().count() < 4 {
-                continue;
-            }
-            theirs.push(e.chars().skip(3).collect::<String>());
-            if e.starts_with('R') || e.starts_with('C') {
-                i += 1;
-            }
-        }
-        o.blocked = theirs.into_iter().filter(|f| changed.contains(f)).collect();
+        // A status that fails leaves this empty: git refuses by itself to merge over a changed file.
+        o.blocked = changed_files(bf).unwrap_or_default().into_iter().filter(|f| changed.contains(f)).collect();
         let git_dir = text(bf, &["rev-parse", "--absolute-git-dir"]);
         if !git_dir.is_empty() {
             o.in_middle = ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"].iter().any(|n| Path::new(&format!("{git_dir}/{n}")).exists());
@@ -328,7 +329,7 @@ pub fn pr_merge_page(s: &WorktreeStatus) -> PrMergePage {
     let mut o = PrMergePage { method: "merge".into(), conflicts: vec![] };
     let (Some(remote), Some(gh), Some(pr)) = (&s.remote, gh_path(), &s.pr) else { return o };
     let repo = format!("{}/{}", remote.owner, remote.repo);
-    let r = run_gh(&gh, &["repo", "view", &repo, "--json", "mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed"], &s.top, &remote.host, &Opts::read(20));
+    let r = run_gh(&gh, &["repo", "view", &repo, "--json", "mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed"], Some(&s.top), &remote.host, &Opts::read(20));
     if let Some(r) = r.filter(|r| r.ok())
         && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&r.out)
     {
@@ -340,12 +341,11 @@ pub fn pr_merge_page(s: &WorktreeStatus) -> PrMergePage {
             o.method = "rebase".into();
         }
     }
-    if pr.mergeable == "CONFLICTING" && !pr.base.is_empty() {
-        let mut a = merge_driver_guards(&s.top);
-        a.extend(strs(&["merge-tree", "--write-tree", "--name-only", "--no-messages", &format!("{}/{}", remote.name, pr.base), &s.branch]));
-        if let Some(mt) = exec(&s.top, &a, &Opts::read(30)).filter(|m| m.status == 1) {
-            o.conflicts = conflict_files(&mt.out_str());
-        }
+    if pr.mergeable == "CONFLICTING"
+        && !pr.base.is_empty()
+        && let Some(mt) = merge_tree(&s.top, &["--name-only", "--no-messages", &format!("refs/remotes/{}/{}", remote.name, pr.base), &s.branch_ref()]).filter(|m| m.status == 1)
+    {
+        o.conflicts = conflict_files(&mt.out_str());
     }
     o
 }
@@ -361,16 +361,19 @@ pub struct DeletePage {
     pub orphans: u64,
     pub orphan_sha: String,
     pub nested: Vec<String>,
+    /// Git couldn't say what is in here: nothing may be deleted on it.
+    pub unknown: bool,
 }
 
 pub fn delete_page(s: &WorktreeStatus) -> DeletePage {
     let ancestor = |a: &str, b: &str| git(&s.main, &["merge-base", "--is-ancestor", a, b], &Opts::read(10)).is_some_and(|r| r.ok());
-    let branch_ref = format!("refs/heads/{}", s.branch);
+    let branch_ref = s.branch_ref();
+    let mut unknown = false;
     let mut reason = "";
     if s.detached {
     } else if s.pr.as_ref().is_some_and(|p| p.state == "MERGED" && !p.head_sha.is_empty() && ancestor(&branch_ref, &p.head_sha)) {
         reason = "pr";
-    } else if !s.base_rev.is_empty() && ancestor(&branch_ref, &s.base_rev) {
+    } else if !s.base_rev.is_empty() && ancestor(&branch_ref, &s.base_ref()) {
         reason = "base";
     } else if s.upstream.is_some() && s.unpushed == Some(0) {
         reason = "origin";
@@ -378,9 +381,14 @@ pub fn delete_page(s: &WorktreeStatus) -> DeletePage {
     let only = if s.upstream.is_none() { s.ahead } else { s.unpushed.unwrap_or(s.ahead) };
     let mut orphans = 0;
     if s.detached && !s.gone {
-        orphans = text(&s.top, &["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes"]).parse().unwrap_or(0);
+        match text(&s.top, &["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes"]).parse() {
+            Ok(n) => orphans = n,
+            Err(_) => unknown = true,
+        }
     }
-    let nested = worktree_list(&s.main).into_iter().map(|w| w.path).filter(|p| !same(p, &s.top) && under(p, &s.top)).collect();
+    let list = worktree_list(&s.main);
+    unknown |= list.is_none();
+    let nested = list.unwrap_or_default().into_iter().map(|w| w.path).filter(|p| !same(p, &s.top) && under(p, &s.top)).collect();
     DeletePage {
         safe: !reason.is_empty(),
         safe_reason: reason.into(),
@@ -388,6 +396,7 @@ pub fn delete_page(s: &WorktreeStatus) -> DeletePage {
         orphans,
         orphan_sha: s.local_sha.chars().take(7).collect(),
         nested,
+        unknown,
     }
 }
 
@@ -434,7 +443,8 @@ pub fn create_pr(top: &str, title: &str, body: &str, into: &str, job: &mut Job) 
     let mut committed = 0;
     if s.dirty > 0 {
         // `add -A` takes everything: a file this big can't be pushed (GitHub stops at 100 MB), and it would stay in the commit.
-        if let Some(big) = leftovers(&s.top).into_iter().find(|x| x.big) {
+        let Some(left) = uncommitted(&s.top) else { return fail(failure(t("gitship.err.deleteRead.title"), t("gitship.err.nothingSent"), FailKind::Nothing)) };
+        if let Some(big) = left.into_iter().find(|x| x.big) {
             return fail(failure(tp("gitship.err.bigFile.title", &[("path", &big.path)]), t("gitship.err.bigFile.text"), FailKind::Nothing));
         }
         job.step("commit");
@@ -448,7 +458,7 @@ pub fn create_pr(top: &str, title: &str, body: &str, into: &str, job: &mut Job) 
     // The user's own ssh settings stay (several accounts, other keys); with no terminal and no credential window, a push
     // that needs a password fails at once instead of waiting.
     let push_name = s.push_remote.as_ref().map_or(remote.name.clone(), |p| p.name.clone());
-    let push = exec(&s.top, &strs(&["push", "-u", &push_name, &format!("HEAD:refs/heads/{}", s.branch)]), &job.opts(Opts::change(120).env(push_env(&s.top))));
+    let push = exec(&s.top, &strs(&["push", "-u", &push_name, &format!("{0}:{0}", s.branch_ref())]), &job.opts(Opts::change(120).env(push_env(&s.top))));
     let sent_note = if committed > 0 { tp("gitship.sent.committed", &[("count", &committed.to_string())]) } else { t("gitship.err.nothingSent") };
     if !push.as_ref().is_some_and(|p| p.ok()) {
         let err = push.as_ref().map(|p| p.err_str()).unwrap_or_default();
@@ -457,14 +467,14 @@ pub fn create_pr(top: &str, title: &str, body: &str, into: &str, job: &mut Job) 
         if push.as_ref().is_some_and(|p| p.status == -1) {
             return fail(failure(t("gitship.err.pushSlow.title"), t("gitship.err.nothingElse"), FailKind::Git).committed(committed));
         }
-        let auth = Regex::new(r"(?i)could not read Username|Authentication failed|terminal prompts disabled|could not read Password|Logon failed|no credential").expect("regex");
-        let f = if auth.is_match(&err) {
+        static AUTH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)could not read Username|Authentication failed|terminal prompts disabled|could not read Password|Logon failed|no credential").expect("a fixed pattern"));
+        let f = if AUTH.is_match(&err) {
             failure(tp("gitship.err.push.title", &[("branch", b)]), tp(&format!("gitship.err.pushAuth.{}", if cfg!(windows) { "win" } else { "mac" }), &[("host", &remote.label()), ("sent", &sent_note)]), FailKind::Git).git(last)
         } else if err.contains("passphrase") {
             failure(tp("gitship.err.push.title", &[("branch", b)]), os("gitship.err.pushPassphrase"), FailKind::Git).git(last)
         } else if err.contains("Permission denied") || err.contains("Could not read from remote repository") {
             failure(tp("gitship.err.push.title", &[("branch", b)]), tp("gitship.err.pushDenied.text", &[("remote", &push_name), ("sent", &sent_note)]), FailKind::Git).git(last)
-        } else if Regex::new(r"non-fast-forward|fetch first|\[rejected\]").expect("regex").is_match(&err) {
+        } else if ["non-fast-forward", "fetch first", "[rejected]"].iter().any(|w| err.contains(w)) {
             failure(tp("gitship.err.pushRejected.title", &[("branch", b)]), tp("gitship.err.pushRejected.text", &[("branch", b), ("remote", &remote.name)]), FailKind::Git).git(last)
         } else {
             failure(tp("gitship.err.push.title", &[("branch", b)]), sent_note, FailKind::Git).git(last)
@@ -478,7 +488,7 @@ pub fn create_pr(top: &str, title: &str, body: &str, into: &str, job: &mut Job) 
     let body = body.replace("\r\n", "\n");
     if let (true, Some(gh)) = (s.gh_signed_in, gh_path()) {
         let o = job.opts(Opts::read(60).input(body.clone().into_bytes()));
-        let r = run_gh(&gh, &["pr", "create", "--repo", &repo, "--base", &into, "--head", &head_ref, "--title", title, "--body-file", "-"], &s.top, &remote.host, &o);
+        let r = run_gh(&gh, &["pr", "create", "--repo", &repo, "--base", &into, "--head", &head_ref, "--title", title, "--body-file", "-"], Some(&s.top), &remote.host, &o);
         let out = r.as_ref().map(|r| format!("{}\n{}", r.out_str(), r.err_str())).unwrap_or_default();
         let url = out.split_whitespace().rfind(|w| w.starts_with("https://") && w.contains("/pull/")).map(String::from);
         if let (Some(url), Some(r)) = (&url, &r)
@@ -542,35 +552,49 @@ pub fn merge_local(top: &str, message: &str, job: &mut Job) -> MergeOutcome {
     let branch = s.branch.clone();
     let nothing = || t("gitship.err.nothingChanged");
     if let Some(bf) = s.base_folder.clone().filter(|b| Path::new(b).exists()) {
-        let r = exec(&bf, &strs(&["merge", "--no-edit", "--no-overwrite-ignore", "--", &branch]), &job.opts(Opts::change(120)));
+        // It was on the base a moment ago; a switch since would put the merge on another branch.
+        if text(&bf, &["symbolic-ref", "-q", "HEAD"]) != s.base_ref() {
+            return fail(failure(tp("gitship.err.baseMoved.title", &[("base", &s.base)]), nothing(), FailKind::Git).committed(committed));
+        }
+        let (Some(sha), Some(old)) = (commit_of(&bf, &s.branch_ref()), commit_of(&bf, "HEAD")) else {
+            return fail(failure(t("gitship.err.branchesRead"), nothing(), FailKind::Git).committed(committed));
+        };
+        // Git's own message names the branch by its short name, but a tag of that name would be merged instead of it.
+        let mut a = strs(&["merge", "--no-edit", "--no-overwrite-ignore"]);
+        if commit_of(&bf, &branch).as_ref() == Some(&sha) {
+            a.extend(["--".into(), branch.clone()]);
+        } else {
+            a.extend(["-m".into(), format!("Merge branch '{branch}' into {}", s.base), "--".into(), s.branch_ref()]);
+        }
+        let r = exec(&bf, &a, &job.opts(Opts::change(120)));
         if !r.as_ref().is_some_and(|r| r.ok()) {
-            let mid = exec(&bf, &strs(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]), &Opts::read(10));
-            if mid.is_some_and(|m| m.ok()) {
-                let _ = exec(&bf, &strs(&["merge", "--abort"]), &Opts::change(30));
+            // Undone only when it is this merge: one the user began in that folder meanwhile is theirs.
+            if commit_of(&bf, "HEAD") == Some(old) && commit_of(&bf, "MERGE_HEAD") == Some(sha) {
+                let undone = exec(&bf, &strs(&["merge", "--abort"]), &Opts::change(30));
+                if !undone.as_ref().is_some_and(|u| u.ok()) {
+                    return fail(failure(tp("gitship.err.merge.title", &[("branch", &branch)]), "", FailKind::Middle).git(said(undone.as_ref())).committed(committed));
+                }
                 return fail(failure(tp("gitship.err.baseMoved.title", &[("base", &s.base)]), nothing(), FailKind::Git).git(said(r.as_ref())).committed(committed));
             }
             return fail(failure(tp("gitship.err.merge.title", &[("branch", &branch)]), nothing(), FailKind::Git).git(said(r.as_ref())).committed(committed));
         }
     } else {
         if s.base_rev != s.base {
-            return fail(failure(tp("gitship.err.notOnPc.title", &[("base", &s.base)]), t("gitship.err.createPrInstead"), FailKind::Nothing));
+            return fail(failure(not_here(&s.base), t("gitship.err.createPrInstead"), FailKind::Nothing));
         }
         // Moving the ref under a worktree that has the base checked out (its folder missing: a drive that isn't there)
         // would leave that worktree's files and index behind it.
-        if let Some(w) = worktree_list(&s.top).into_iter().find(|x| x.branch.as_deref() == Some(s.base.as_str())) {
+        let Some(list) = worktree_list(&s.top) else { return fail(failure(t("gitship.err.branchesRead"), nothing(), FailKind::Git).committed(committed)) };
+        if let Some(w) = list.into_iter().find(|x| x.branch.as_deref() == Some(s.base.as_str())) {
             return fail(failure(tp("gitship.err.baseFolderGone.title", &[("base", &s.base)]), tp("gitship.err.baseFolderGone.text", &[("path", &w.path)]), FailKind::Nothing));
         }
-        let base_sha = text(&s.top, &["rev-parse", "--verify", &format!("refs/heads/{}", s.base)]);
-        let branch_sha = text(&s.top, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]);
-        if base_sha.is_empty() || branch_sha.is_empty() {
+        let (Some(base_sha), Some(branch_sha)) = (commit_of(&s.top, &s.base_ref()), commit_of(&s.top, &s.branch_ref())) else {
             return fail(failure(t("gitship.err.branchesRead"), nothing(), FailKind::Git).committed(committed));
-        }
+        };
         let anc = git(&s.top, &["merge-base", "--is-ancestor", &base_sha, &branch_sha], &Opts::read(10));
         let mut target = branch_sha.clone();
         if !anc.is_some_and(|a| a.ok()) {
-            let mut a = merge_driver_guards(&s.top);
-            a.extend(strs(&["merge-tree", "--write-tree", "--no-messages", &base_sha, &branch_sha]));
-            let mt = exec(&s.top, &a, &Opts::read(30));
+            let mt = merge_tree(&s.top, &["--no-messages", &base_sha, &branch_sha]);
             let Some(mt) = mt.filter(|m| m.ok()) else {
                 return fail(failure(tp("gitship.err.baseMoved.title", &[("base", &s.base)]), nothing(), FailKind::Git).committed(committed));
             };
@@ -594,10 +618,10 @@ pub fn push_base(top: &str, job: &Job) -> Result<(), Failure> {
     let Some(s) = worktree_status(top, None, false) else { return Err(failure(t("gitship.err.noRemote"), "", FailKind::Nothing)) };
     let Some(remote) = s.remote.clone() else { return Err(failure(t("gitship.err.noRemote"), "", FailKind::Nothing)) };
     if s.base_rev != s.base {
-        return Err(failure(tp("gitship.err.notOnPc.title", &[("base", &s.base)]), "", FailKind::Nothing));
+        return Err(failure(not_here(&s.base), "", FailKind::Nothing));
     }
     let dir = s.base_folder.clone().filter(|b| Path::new(b).exists()).unwrap_or_else(|| s.main.clone());
-    let has_up = !text(&dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &format!("{}@{{u}}", s.base)]).is_empty();
+    let has_up = !text(&dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &format!("{}@{{u}}", s.base_ref())]).is_empty();
     let mut a = strs(&["push"]);
     if !has_up {
         a.push("-u".into());
@@ -626,7 +650,7 @@ pub fn merge_pr(top: &str, number: u64, sha: &str, method: &str, job: &Job) -> R
     if !sha.is_empty() {
         args.extend(["--match-head-commit", sha]);
     }
-    let r = run_gh(&gh, &args, &s.top, &remote.host, &job.opts(Opts::read(60)));
+    let r = run_gh(&gh, &args, Some(&s.top), &remote.host, &job.opts(Opts::read(60)));
     let out = r.as_ref().map(|r| format!("{}\n{}", r.out_str(), r.err_str())).unwrap_or_default();
     if !r.as_ref().is_some_and(|r| r.ok()) {
         let low = out.to_lowercase();
@@ -638,33 +662,45 @@ pub fn merge_pr(top: &str, number: u64, sha: &str, method: &str, job: &Job) -> R
     Ok(out.contains("merge queue") || out.contains("will be automatically merged") || out.contains("auto-merge"))
 }
 
-/// What stops a delete (None: nothing): looked at before any chat ends, and again before anything is moved. A fresh look
-/// is needed: with an old state a commit made since could go with the branch.
+/// What stops a delete (None: nothing): looked at before any chat ends, and again before anything is moved.
 pub fn delete_check(top: &str, delete_branch: bool, force: bool, expect: &str, known: Option<&WorktreeStatus>) -> Option<Failure> {
-    let Some(mut s) = worktree_status(top, known, true) else {
-        return Some(failure(t("gitship.err.deleteRead.title"), t("gitship.err.deleteRead.text"), FailKind::Nothing));
-    };
+    may_delete(top, delete_branch, force, expect, known).err()
+}
+
+/// The worktree as it is now, when nothing stops its delete. A fresh look is needed: with an old state a commit made since
+/// could go with the branch.
+fn may_delete(top: &str, delete_branch: bool, force: bool, expect: &str, known: Option<&WorktreeStatus>) -> Result<WorktreeStatus, Failure> {
+    let unread = || failure(t("gitship.err.deleteRead.title"), t("gitship.err.deleteRead.text"), FailKind::Nothing);
+    worktrees::forget();
+    let mut s = worktree_status(top, known, true).ok_or_else(unread)?;
+    // `top` goes to the Trash as it is given: it has to be the worktree that was looked at, not a folder inside it.
+    if !same(&s.top, top) && worktrees::real_up(&s.top) != worktrees::real_up(top) {
+        return Err(unread());
+    }
     s.pr = known.and_then(|k| k.pr.clone());
     // The sheet showed one state of the branch; commits that came since weren't looked at by the user.
     if !expect.is_empty() && s.local_sha != expect {
-        return Some(failure(tp("gitship.err.changedSince.title", &[("branch", &s.branch)]), t("gitship.err.lookAgainDecide"), FailKind::Changed));
+        return Err(failure(tp("gitship.err.changedSince.title", &[("branch", &s.branch)]), t("gitship.err.lookAgainDecide"), FailKind::Changed));
     }
     let page = delete_page(&s);
+    if page.unknown {
+        return Err(unread());
+    }
     if let Some(first) = page.nested.first() {
-        return Some(failure(t("gitship.err.nested.title"), tp("gitship.err.nested.text", &[("path", first)]), FailKind::Nested));
+        return Err(failure(t("gitship.err.nested.title"), tp("gitship.err.nested.text", &[("path", first)]), FailKind::Nested));
     }
     if page.orphans > 0 {
         let n = page.orphans.to_string();
         let sha = if page.orphan_sha.is_empty() { "HEAD" } else { page.orphan_sha.as_str() };
-        return Some(failure(tp("gitship.err.orphans.title", &[("count", &n)]), tp("gitship.err.orphans.text", &[("count", &n), ("sha", sha)]), FailKind::Changed));
+        return Err(failure(tp("gitship.err.orphans.title", &[("count", &n)]), tp("gitship.err.orphans.text", &[("count", &n), ("sha", sha)]), FailKind::Changed));
     }
     if delete_branch && !s.detached && !page.safe && !force {
-        return Some(failure(tp("gitship.err.unsaved.title", &[("branch", &s.branch)]), t("gitship.err.lookAgainDecide"), FailKind::Changed));
+        return Err(failure(tp("gitship.err.unsaved.title", &[("branch", &s.branch)]), t("gitship.err.lookAgainDecide"), FailKind::Changed));
     }
     if s.locked {
-        return Some(failure(tp("gitship.err.locked.title", &[("branch", &s.branch)]), tp("gitship.err.locked.text", &[("top", top)]), FailKind::Locked));
+        return Err(failure(tp("gitship.err.locked.title", &[("branch", &s.branch)]), tp("gitship.err.locked.text", &[("top", top)]), FailKind::Locked));
     }
-    None
+    Ok(s)
 }
 
 /// A delete that went through.
@@ -677,25 +713,14 @@ pub struct Deleted {
     pub branch_error: Option<String>,
 }
 
-fn hooks_off() -> String {
-    if cfg!(windows) { format!("core.hooksPath={}", std::env::temp_dir().join("orbiterm-no-hooks-here").display()) } else { "core.hooksPath=/dev/null".into() }
-}
-
 /// The folder to the Trash (Recycle Bin), its record out of git, and the branch when asked (the caller ended the chats and
 /// checked that the branch is safe or that the user knows it isn't). The first failure stops it, saying what is left.
 pub fn delete_worktree(top: &str, delete_branch: bool, force: bool, expect: &str, known: Option<&WorktreeStatus>, job: &mut Job) -> Result<Deleted, Failure> {
-    if let Some(stop) = delete_check(top, delete_branch, force, expect, known) {
-        return Err(stop);
-    }
-    let Some(s) = worktree_status(top, known, true) else {
-        return Err(failure(t("gitship.err.deleteRead.title"), t("gitship.err.deleteRead.text"), FailKind::Nothing));
-    };
-    let safe = ["-c".to_string(), hooks_off()];
-    let with = |rest: &[&str]| -> Vec<String> { safe.iter().cloned().chain(rest.iter().map(|s| s.to_string())).collect() };
-    let mut sha = String::new();
-    if !s.detached {
-        sha = text(&s.main, &["rev-parse", "--short", &format!("refs/heads/{}", s.branch)]);
-    }
+    let s = may_delete(top, delete_branch, force, expect, known)?;
+    let with = |rest: &[&str]| -> Vec<String> { no_hooks().into_iter().chain(rest.iter().map(|s| s.to_string())).collect() };
+    // The branch as it was looked at: gone with the folder only while it still is that commit.
+    let tip = if s.detached { None } else { commit_of(&s.main, &s.branch_ref()) };
+    let sha = if s.detached { String::new() } else { text(&s.main, &["rev-parse", "--short", &s.branch_ref()]) };
     job.step("trash");
     let leaf = fsx::leaf(top);
     if Path::new(top).exists() {
@@ -703,7 +728,11 @@ pub fn delete_worktree(top: &str, delete_branch: bool, force: bool, expect: &str
             // A network share has no Recycle Bin: never sent there (it would only fail), never deleted for good.
             return Err(failure(t("gitship.err.noBin.win"), t("gitship.err.noTrash.text"), FailKind::Trash));
         }
-        if let Err(msg) = trash(Path::new(top)) {
+        if let Err(e) = trash(Path::new(top)) {
+            let msg = e.said;
+            if e.no_trash {
+                return Err(failure(t("gitship.err.noTrash.mac"), t("gitship.err.noTrash.text"), FailKind::Trash));
+            }
             if cfg!(windows) {
                 if msg.to_lowercase().contains("abort") {
                     return Err(failure(t("gitship.err.bin.win"), t("gitship.err.bin.text.win"), FailKind::Trash));
@@ -721,11 +750,12 @@ pub fn delete_worktree(top: &str, delete_branch: bool, force: bool, expect: &str
             return Err(failure(tp("gitship.err.inUse.title", &[("folder", &leaf)]), t("gitship.err.inUse.partial"), FailKind::Trash));
         }
     }
-    // The folder is gone: git only forgets its record (never `prune`: another worktree on a drive that isn't there keeps its own).
-    let rm = exec(&s.main, &with(&["worktree", "remove", "--", top]), &job.opts(Opts::change(60)));
+    // The folder is gone, so a cancel comes too late from here on: git only forgets its record (never `prune`: another
+    // worktree on a drive that isn't there keeps its own).
+    let rm = exec(&s.main, &with(&["worktree", "remove", "--", top]), &Opts::change(60));
     if !rm.as_ref().is_some_and(|r| r.ok()) {
         // Its record may already be gone (another git did it): fine, as long as the folder isn't registered any more.
-        if worktree_list(&s.main).iter().any(|w| same(&w.path, top) || worktrees::real(&w.path) == worktrees::real(top)) {
+        if worktree_list(&s.main).is_none_or(|l| l.iter().any(|w| same(&w.path, top) || worktrees::real_up(&w.path) == worktrees::real_up(top))) {
             return Err(failure(t("gitship.err.forget.title"), os("gitship.err.forget"), FailKind::Remove).git(said(rm.as_ref())));
         }
     }
@@ -733,7 +763,13 @@ pub fn delete_worktree(top: &str, delete_branch: bool, force: bool, expect: &str
     let mut was = sha.clone();
     if delete_branch && !s.detached {
         job.step("branch");
-        let r = exec(&s.main, &with(&["branch", "-D", "--", &s.branch]), &job.opts(Opts::change(30)));
+        let moved = tip.is_none() || commit_of(&s.main, &s.branch_ref()) != tip;
+        if moved {
+            finish(top);
+            let why = tp("gitship.err.changedSince.title", &[("branch", &s.branch)]);
+            return Ok(Deleted { branch: s.branch.clone(), sha, branch_kept: true, branch_error: Some(why) });
+        }
+        let r = exec(&s.main, &with(&["branch", "-D", "--", &s.branch]), &Opts::change(30));
         match r.as_ref().filter(|r| r.ok()) {
             Some(r) => {
                 let out = r.out_str();
@@ -746,16 +782,19 @@ pub fn delete_worktree(top: &str, delete_branch: bool, force: bool, expect: &str
                 kept = false;
             }
             None => {
-                worktrees::forget();
-                forget_ship(top);
+                finish(top);
                 return Ok(Deleted { branch: s.branch.clone(), sha, branch_kept: true, branch_error: Some(said(r.as_ref())) });
             }
         }
     }
+    finish(top);
+    Ok(Deleted { branch: s.branch.clone(), sha: was, branch_kept: kept, branch_error: None })
+}
+
+fn finish(top: &str) {
     worktrees::forget();
     forget_ship(top);
     crate::repos::forget();
-    Ok(Deleted { branch: s.branch.clone(), sha: was, branch_kept: kept, branch_error: None })
 }
 
 // ---------- Clean Up: is the worktree's work somewhere else? ----------
@@ -822,11 +861,8 @@ pub fn cleanup_proof(top: &str, pr: Option<&Pr>) -> CleanupProof {
         r.text = cant(&base);
         return r;
     }
-    let guards = read_guards(top);
     let list = |args: &[&str]| -> Option<Vec<String>> {
-        let mut a = guards.clone();
-        a.extend(strs(args));
-        let o = exec(top, &a, &Opts::read(60)).filter(|o| o.ok())?;
+        let o = git(top, args, &Opts::read(60)).filter(|o| o.ok())?;
         Some(o.out_str().split('\0').filter(|x| !x.is_empty()).map(String::from).collect())
     };
     let (Some(tracked), Some(others)) = (
@@ -865,28 +901,35 @@ pub fn cleanup_proof(top: &str, pr: Option<&Pr>) -> CleanupProof {
         r.text = t("gitship.proof.tooMany");
         return r;
     }
-    // The blob each path has now (clean filters, line endings as git would store it). A name with a line break can't be
-    // sent one per line: it isn't proven. A folder (a nested repo) can't be hashed either.
+    // The blob each path has now (clean filters, line endings as git would store it). A name with a line break, or one that
+    // starts with the quote git would undo, can't be sent one per line: it isn't proven. A folder (a nested repo) can't be
+    // hashed either, and a link's blob is where it points, not what is there.
     let mut current: HashMap<String, String> = HashMap::new();
     let mut unproven: HashSet<String> = HashSet::new();
     let (mut gone, mut on_disk): (Vec<String>, Vec<String>) = (vec![], vec![]);
     for p in &paths {
-        if p.contains('\n') {
+        if p.contains('\n') || p.starts_with('"') {
             unproven.insert(p.clone());
             continue;
         }
         match std::fs::symlink_metadata(format!("{top}/{p}")) {
             Err(_) => gone.push(p.clone()),
-            Ok(m) if m.is_dir() => {
+            Ok(m) if m.is_symlink() => {
+                let to = std::fs::read_link(format!("{top}/{p}")).ok().map(|l| l.as_os_str().as_encoded_bytes().to_vec());
+                let oid = to.and_then(|to| git(top, &["hash-object", "--stdin"], &Opts::read(10).input(to))).filter(|h| h.ok()).map(|h| h.out_str().trim().to_string());
+                match oid {
+                    Some(o) => drop(current.insert(p.clone(), o)),
+                    None => drop(unproven.insert(p.clone())),
+                }
+            }
+            Ok(m) if !m.is_file() => {
                 unproven.insert(p.clone());
             }
             Ok(_) => on_disk.push(p.clone()),
         }
     }
     if !on_disk.is_empty() {
-        let mut a = guards.clone();
-        a.extend(strs(&["hash-object", "--stdin-paths"]));
-        let h = exec(top, &a, &Opts::read(120).input(format!("{}\n", on_disk.join("\n")).into_bytes())).filter(|h| h.ok());
+        let h = git(top, &["hash-object", "--stdin-paths"], &Opts::read(120).input(format!("{}\n", on_disk.join("\n")).into_bytes())).filter(|h| h.ok());
         let Some(h) = h else {
             r.unknown = true;
             r.text = cant(&base);
@@ -902,28 +945,31 @@ pub fn cleanup_proof(top: &str, pr: Option<&Pr>) -> CleanupProof {
         }
     }
     // A deleted path is in the base's way of things when the base doesn't have the file at its tip either.
-    for p in &gone {
-        let mut a = guards.clone();
-        a.extend(strs(&["cat-file", "-e", &format!("{}:{p}", s.base_rev)]));
-        if exec(&s.main, &a, &Opts::read(20)).is_some_and(|o| o.ok()) {
-            unproven.insert(p.clone());
-        }
+    for part in parts(&gone) {
+        let base = s.base_ref();
+        let mut a = vec!["ls-tree", "-r", "-z", "--name-only", "--full-tree", &base, "--"];
+        a.extend(part.iter().map(|p| p.as_str()));
+        let Some(o) = git(&s.main, &a, &Opts::read(60)).filter(|o| o.ok()) else {
+            r.unknown = true;
+            r.text = cant(&s.base);
+            return r;
+        };
+        unproven.extend(o.out_str().split('\0').filter(|p| !p.is_empty()).map(String::from));
     }
     // The base's history of those paths: every blob each has had.
     let mut history: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut revs = vec![s.base_rev.clone()];
+    let mut revs = vec![s.base_ref()];
     if let Some(remote) = s.remote.as_ref().map(|r| r.name.clone()).filter(|n| !n.is_empty()) {
-        let origin = format!("{remote}/{base}");
-        if origin != s.base_rev && read(&s.main, &["rev-parse", "--verify", "-q", &format!("refs/remotes/{origin}")]).is_some() {
+        let origin = format!("refs/remotes/{remote}/{base}");
+        if !revs.contains(&origin) && commit_of(&s.main, &origin).is_some() {
             revs.push(origin);
         }
     }
     let wanted: Vec<String> = current.keys().cloned().collect();
     for rev in &revs {
-        for chunk in wanted.chunks(400) {
-            let mut a = guards.clone();
-            a.extend(strs(&["--literal-pathspecs", "log", rev, "--raw", "--no-abbrev", "--no-renames", "-z", "--format=", "--"]));
-            a.extend(chunk.iter().cloned());
+        for part in parts(&wanted) {
+            let mut a = strs(&["log", rev, "--raw", "--no-abbrev", "--no-renames", "-z", "--format=", "--"]);
+            a.extend(part.iter().cloned());
             let Some(o) = exec(&s.main, &a, &Opts::read(120)).filter(|o| o.ok()) else {
                 r.unknown = true;
                 r.text = cant(&base);

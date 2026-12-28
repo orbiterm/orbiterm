@@ -5,6 +5,7 @@ pub mod document;
 pub mod editor;
 pub mod fractional;
 pub mod library;
+pub mod line;
 pub mod markdown;
 pub mod mcp;
 pub mod note;
@@ -13,5 +14,7 @@ pub mod redact;
 pub mod secrets;
 pub mod store;
 pub mod sync;
+#[cfg(windows)]
+pub mod unseal;
 pub mod util;
 pub mod view;

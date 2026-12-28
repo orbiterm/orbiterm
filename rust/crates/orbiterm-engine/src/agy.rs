@@ -16,7 +16,8 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 use crate::claude::file_stat;
-use crate::model::{AgyCall, AgyLog, AgyPlan, AgyResult, AgyUsageRow, OtherAI, Pending};
+use crate::lines::LineReader;
+use crate::model::{AgyCall, AgyLog, AgyPlan, AgyResult, AgyUsageRow, OtherAI, Pending, id_key};
 use crate::sqlite::{agy_open, agy_rows};
 use crate::state::{Job, MIN, State};
 use crate::support::{clip, clips, command_files, int, now_ms, parse_iso, standardize};
@@ -44,6 +45,8 @@ pub struct AgyTurn {
 pub struct AgyState {
     pub confirms: HashMap<String, AgyConfirm>,
     pub turns: HashMap<String, AgyTurn>,
+    /// When the log of one was last looked for in vain, by its id.
+    pub log_looked: HashMap<String, f64>,
 }
 
 /// One row of conversation_summaries.
@@ -313,30 +316,14 @@ fn agy_pending_work(root: &str, id: &str, pid: i32, now: f64, cpu_at: f64) -> bo
     pending
 }
 
-/// The lines of a file past `offset` (a long file's last 2 MB), and where the last whole line ends.
-fn read_lines(path: &str, offset: u64) -> Option<(u64, Vec<Vec<u8>>)> {
-    let (size, _) = file_stat(path)?;
-    if size <= offset {
-        return None;
-    }
-    let mut fh = std::fs::File::open(path).ok()?;
-    let from = offset.max(size.saturating_sub(2 << 20));
-    fh.seek(SeekFrom::Start(from)).ok()?;
-    let mut data = Vec::new();
-    fh.read_to_end(&mut data).ok()?;
-    let last = data.iter().rposition(|b| *b == b'\n')?;
-    let lines = data[..last].split(|b| *b == b'\n').filter(|l| !l.is_empty()).map(<[u8]>::to_vec).collect();
-    Some((from + last as u64 + 1, lines))
-}
-
 /// A subagent's whole transcript (it's short): when it started and last moved, what it was asked, its last reply's tool
 /// calls, and its counts (tools, errors, web, tokens), as Claude's subagents have them; and each call, its result and each
 /// reply's tokens, named by `id` (the subagent's conversation), for the day's counts.
-fn agy_log(path: &str, mtime: f64, id: &str) -> AgyLog {
+fn agy_log(reader: &mut LineReader, path: &str, mtime: f64, id: &str) -> AgyLog {
     let mut log = AgyLog { mtime, ..Default::default() };
-    let Ok(data) = std::fs::read(path) else { return log };
-    for line in data.split(|b| *b == b'\n') {
-        let Ok(j) = serde_json::from_slice::<Value>(line) else { continue };
+    let (Ok(mut file), Some((size, _))) = (std::fs::File::open(path), file_stat(path)) else { return log };
+    reader.read(&mut file, 0, size, false, |_| false, |line| {
+        let Ok(j) = serde_json::from_slice::<Value>(line) else { return };
         let ts = parse_iso(j.get("created_at").and_then(Value::as_str));
         let idx = int(j.get("step_index"));
         let step = j.get("status").and_then(Value::as_str).unwrap_or("");
@@ -379,17 +366,17 @@ fn agy_log(path: &str, mtime: f64, id: &str) -> AgyLog {
             }
             Some(k) if k != "USER_INPUT" && k != "SYSTEM_MESSAGE" => {
                 // A tool's own step, right after the reply that called it.
-                let Some(plan) = &log.plan else { continue };
+                let Some(plan) = &log.plan else { return };
                 let n = idx - plan.idx - 1;
                 if !["DONE", "ERROR", "CANCELED"].contains(&step) || n < 0 || n as usize >= plan.calls.len() {
-                    continue;
+                    return;
                 }
                 let key = format!("agy:{id}:{}:{n}", plan.idx);
                 log.results.push(AgyResult { key, ok: step == "DONE", ts, d: agy_duration(j.get("content")) });
             }
             _ => {}
         }
-    }
+    });
     log
 }
 
@@ -629,7 +616,7 @@ impl State {
     /// 1, 2, 8, 9 and 11 haven't yet).
     fn close_agy_calls(&mut self, o: &mut OtherAI, id: &str, plan: &AgyPlan, root: &str, aid: Option<&str>) {
         let keys: Vec<String> = (0..plan.calls.len()).map(|k| format!("agy:{id}:{}:{k}", plan.idx)).collect();
-        if !keys.iter().any(|k| self.other_calls.get(k).is_some_and(|c| !c.1)) {
+        if !keys.iter().any(|k| self.other_calls.get(&id_key(k)).is_some_and(|c| !c.1)) {
             return;
         }
         let Some(db) = agy_open(&format!("{root}/conversations/{id}.db")) else { return };
@@ -639,7 +626,7 @@ impl State {
             true
         });
         for (k, key) in keys.iter().enumerate() {
-            if self.other_calls.get(key).is_none_or(|c| c.1) {
+            if self.other_calls.get(&id_key(key)).is_none_or(|c| c.1) {
                 continue;
             }
             let Some(status) = ended.get(&(plan.idx + 1 + k as i64)) else { continue };
@@ -656,23 +643,28 @@ impl State {
     /// line names its pid ("Starting language server process with pid 94106"), read from the start once.
     fn read_agy_confirmations(&mut self, o: &mut OtherAI, root: &str) {
         if !self.agy.confirms.contains_key(&o.id) {
+            // Each look reads the head of every log there is: one not found in its first minute is looked for less often.
+            let now = now_ms();
+            if now - o.t.first_ts > MIN && self.agy.log_looked.get(&o.id).is_some_and(|at| now - at < 30_000.0) {
+                return;
+            }
+            self.agy.log_looked.insert(o.id.clone(), now);
             let dir = format!("{root}/log");
             let tag = format!("with pid {}", o.pid);
             let mut names: Vec<String> = std::fs::read_dir(&dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("cli-") && n.ends_with(".log")).collect()).unwrap_or_default();
             names.sort();
             names.reverse();
+            let mut head = vec![0u8; 4096];
             let found = names.into_iter().find(|name| {
                 // Windows: one named for a time before the CLI started (cli-20261111_015629.log) is an earlier run's.
                 if cfg!(windows) && log_born(name).is_some_and(|b| b < o.t.first_ts - 120_000.0) {
                     return false;
                 }
                 let Ok(mut fh) = std::fs::File::open(format!("{dir}/{name}")) else { return false };
-                let mut head = vec![0u8; 4096];
                 let n = fh.read(&mut head).unwrap_or(0);
-                head.truncate(n);
                 // The line that starts its language server names it: the first one, unless something came before it
                 // (`--model` with a model its config doesn't list writes two lines first).
-                String::from_utf8_lossy(&head)
+                String::from_utf8_lossy(&head[..n])
                     .split('\n')
                     .take(12)
                     .map(|l| l.trim_end_matches('\r'))
@@ -683,16 +675,12 @@ impl State {
             self.agy.turns.insert(o.id.clone(), AgyTurn::default());
         }
         let Some(mut c) = self.agy.confirms.remove(&o.id) else { return };
-        let Some((offset, lines)) = read_lines(&c.log, c.offset) else {
-            self.agy.confirms.insert(o.id.clone(), c);
-            return;
-        };
-        c.offset = offset;
         let mut turn = self.agy.turns.get(&o.id).cloned().unwrap_or_default();
         let was = c.pending.as_ref().map(|p| format!("{}:{}", p.0, p.1));
         let was_turn = turn.working;
-        for raw in lines {
-            let line = String::from_utf8_lossy(&raw);
+        let log = c.log.clone();
+        let read = self.new_lines(&log, c.offset, |_, raw| {
+            let line = String::from_utf8_lossy(raw);
             let line = line.trim_end_matches('\r');
             let at = glog_time(line).unwrap_or_else(now_ms);
             if let Some(r) = line.find("Sending user message to conversation ") {
@@ -725,7 +713,12 @@ impl State {
                 turn = AgyTurn { working: Some(false), since: at, conversation: turn.conversation.clone(), wake: false };
                 c.pending = None;
             }
-        }
+        });
+        let Some(offset) = read else {
+            self.agy.confirms.insert(o.id.clone(), c);
+            return;
+        };
+        c.offset = offset;
         if was != c.pending.as_ref().map(|p| format!("{}:{}", p.0, p.1)) || was_turn != turn.working {
             self.state_dirty = true;
         }
@@ -792,93 +785,96 @@ impl State {
             o.wake_at = 0.0;
             o.running_bg_tasks.clear();
         }
-        let Some((offset, lines)) = read_lines(&path, o.log_offset) else { return };
+        let read = self.new_lines(&path, o.log_offset, |st, raw| st.agy_transcript_line(o, id, raw));
+        let Some(offset) = read else { return };
         o.log_offset = offset;
-        for raw in lines {
-            let Ok(j) = serde_json::from_slice::<Value>(&raw) else { continue };
-            let kind = j.get("type").and_then(Value::as_str).unwrap_or("");
-            let step = j.get("status").and_then(Value::as_str).unwrap_or("");
-            let ts = parse_iso(j.get("created_at").and_then(Value::as_str));
-            let idx = int(j.get("step_index"));
-            match kind {
-                "USER_INPUT" => {
-                    o.turn_start = ts;
-                    o.user_step_idx = idx;
+        self.state_dirty = true;
+    }
+
+    /// One line of it.
+    fn agy_transcript_line(&mut self, o: &mut OtherAI, id: &str, raw: &[u8]) {
+        let Ok(j) = serde_json::from_slice::<Value>(raw) else { return };
+        let kind = j.get("type").and_then(Value::as_str).unwrap_or("");
+        let step = j.get("status").and_then(Value::as_str).unwrap_or("");
+        let ts = parse_iso(j.get("created_at").and_then(Value::as_str));
+        let idx = int(j.get("step_index"));
+        match kind {
+            "USER_INPUT" => {
+                o.turn_start = ts;
+                o.user_step_idx = idx;
+                o.transcript_open = true;
+                o.running_bg_tasks.clear();
+                let asked = agy_request(j.get("content"));
+                o.prompt = clips(&asked, 200);
+                self.other_text(o, &format!("agy:{id}:{idx}:in"), "prompt", &asked, ts);
+                o.call = None;
+                o.plan = None;
+            }
+            "PLANNER_RESPONSE" => {
+                if let Some(n) = j.get("input_tokens").and_then(Value::as_i64) {
+                    o.ctx = n + int(j.get("cache_read_tokens"));
+                }
+                self.other_tokens(o, &format!("agy:{id}:{idx}:tok"), ts, int(j.get("input_tokens")), int(j.get("output_tokens")), int(j.get("cache_read_tokens")));
+                if let Some(text) = j.get("content").and_then(Value::as_str) {
+                    self.other_text(o, &format!("agy:{id}:{idx}:say"), "say", text, ts);
+                }
+                // A reply that calls tools: they run (or wait) next, a step each.
+                let calls: Vec<Value> = j.get("tool_calls").and_then(Value::as_array).cloned().unwrap_or_default();
+                o.call = calls.last().map(|c| (String::new(), agy_tool(c, ts)));
+                o.transcript_open = !calls.is_empty() || !o.running_bg_tasks.is_empty();
+                let cwd = o.cwd.clone();
+                for (k, call) in calls.iter().enumerate() {
+                    let p = agy_tool(call, ts);
+                    let files: Vec<String> = agy_file(call, &p.c).into_iter().collect();
+                    let command = agy_command(call, &p.c);
+                    self.other_tool(o, &format!("agy:{id}:{idx}:{k}"), &p, &files, || command.map(|c| command_files(&c, &cwd)).unwrap_or_default(), None);
+                }
+                o.plan = (!calls.is_empty()).then_some(AgyPlan { idx, calls, ts });
+            }
+            _ => {
+                let content = j.get("content").and_then(Value::as_str);
+                if kind == "SYSTEM_MESSAGE" && content.is_some() {
+                    if let Some(m) = content.and_then(|t| TASK_ID.find(t)) {
+                        o.running_bg_tasks.remove(m.as_str());
+                    }
                     o.transcript_open = true;
-                    o.running_bg_tasks.clear();
-                    let asked = agy_request(j.get("content"));
-                    o.prompt = clips(&asked, 200);
-                    self.other_text(o, &format!("agy:{id}:{idx}:in"), "prompt", &asked, ts);
+                    // What a turn it wakes up for by itself begins with (read_agy_confirmations).
+                    o.wake_at = ts;
+                } else {
+                    if step == "RUNNING"
+                        && let Some(m) = content.and_then(|t| TASK_ID.find(t))
+                    {
+                        o.running_bg_tasks.insert(m.as_str().to_owned());
+                    }
+                    // A tool the user declined ends the turn there, with no reply after it.
+                    o.transcript_open = step != "CANCELED" && !(step == "ERROR" && content.unwrap_or("").contains("user denied permission"));
+                }
+                // A tool's own step: done, it no longer waits; still running or waiting, it does. Its call's result counts.
+                if step == "DONE" || step == "ERROR" || step == "CANCELED" {
                     o.call = None;
-                    o.plan = None;
+                    if let Some(plan) = o.plan.clone() {
+                        let n = idx - plan.idx - 1;
+                        if kind != "SYSTEM_MESSAGE" && n >= 0 && (n as usize) < plan.calls.len() {
+                            self.other_result(o, &format!("agy:{id}:{}:{n}", plan.idx), step == "DONE", ts, agy_duration(j.get("content")), None);
+                        }
+                    }
                 }
-                "PLANNER_RESPONSE" => {
-                    if let Some(n) = j.get("input_tokens").and_then(Value::as_i64) {
-                        o.ctx = n + int(j.get("cache_read_tokens"));
-                    }
-                    self.other_tokens(o, &format!("agy:{id}:{idx}:tok"), ts, int(j.get("input_tokens")), int(j.get("output_tokens")), int(j.get("cache_read_tokens")));
-                    if let Some(text) = j.get("content").and_then(Value::as_str) {
-                        self.other_text(o, &format!("agy:{id}:{idx}:say"), "say", text, ts);
-                    }
-                    // A reply that calls tools: they run (or wait) next, a step each.
-                    let calls: Vec<Value> = j.get("tool_calls").and_then(Value::as_array).cloned().unwrap_or_default();
-                    o.call = calls.last().map(|c| (String::new(), agy_tool(c, ts)));
-                    o.transcript_open = !calls.is_empty() || !o.running_bg_tasks.is_empty();
-                    let cwd = o.cwd.clone();
-                    for (k, call) in calls.iter().enumerate() {
-                        let p = agy_tool(call, ts);
-                        let files: Vec<String> = agy_file(call, &p.c).into_iter().collect();
-                        let command = agy_command(call, &p.c);
-                        self.other_tool(o, &format!("agy:{id}:{idx}:{k}"), &p, &files, || command.map(|c| command_files(&c, &cwd)).unwrap_or_default(), None);
-                    }
-                    o.plan = (!calls.is_empty()).then_some(AgyPlan { idx, calls, ts });
-                }
-                _ => {
-                    let content = j.get("content").and_then(Value::as_str);
-                    if kind == "SYSTEM_MESSAGE" && content.is_some() {
-                        if let Some(m) = content.and_then(|t| TASK_ID.find(t)) {
-                            o.running_bg_tasks.remove(m.as_str());
-                        }
-                        o.transcript_open = true;
-                        // What a turn it wakes up for by itself begins with (read_agy_confirmations).
-                        o.wake_at = ts;
-                    } else {
-                        if step == "RUNNING"
-                            && let Some(m) = content.and_then(|t| TASK_ID.find(t))
-                        {
-                            o.running_bg_tasks.insert(m.as_str().to_owned());
-                        }
-                        // A tool the user declined ends the turn there, with no reply after it.
-                        o.transcript_open = step != "CANCELED" && !(step == "ERROR" && content.unwrap_or("").contains("user denied permission"));
-                    }
-                    // A tool's own step: done, it no longer waits; still running or waiting, it does. Its call's result counts.
-                    if step == "DONE" || step == "ERROR" || step == "CANCELED" {
-                        o.call = None;
-                        if let Some(plan) = o.plan.clone() {
-                            let n = idx - plan.idx - 1;
-                            if kind != "SYSTEM_MESSAGE" && n >= 0 && (n as usize) < plan.calls.len() {
-                                self.other_result(o, &format!("agy:{id}:{}:{n}", plan.idx), step == "DONE", ts, agy_duration(j.get("content")), None);
-                            }
-                        }
-                    }
-                    // One that started subagents says which, in the order the call asked for them (their roles, prompts).
-                    let Some(plan) = &o.plan else { continue };
-                    let Some(call) = agy_planned(plan, idx).filter(|c| c.get("name").and_then(Value::as_str) == Some("invoke_subagent")) else { continue };
-                    let Some(text) = content else { continue };
-                    let args = call.get("args").cloned().unwrap_or(Value::Null);
-                    let asked: Vec<Value> = match agy_value(args.get("Subagents")) {
-                        Some(Value::Array(list)) if list.iter().all(Value::is_object) && !list.is_empty() => list,
-                        _ => vec![args.clone()],
-                    };
-                    let children: Vec<String> = text.split("\"conversationId\"").skip(1).filter_map(|c| c.split('"').filter(|p| !p.is_empty()).nth(1).map(str::to_owned)).collect();
-                    for (k, child) in children.into_iter().enumerate() {
-                        let spec = &asked[k.min(asked.len() - 1)];
-                        o.agent_roles.insert(child, (agy_arg(spec.get("Role")).unwrap_or_default(), agy_arg(spec.get("Prompt")).unwrap_or_default()));
-                    }
+                // One that started subagents says which, in the order the call asked for them (their roles, prompts).
+                let Some(plan) = &o.plan else { return };
+                let Some(call) = agy_planned(plan, idx).filter(|c| c.get("name").and_then(Value::as_str) == Some("invoke_subagent")) else { return };
+                let Some(text) = content else { return };
+                let args = call.get("args").cloned().unwrap_or(Value::Null);
+                let asked: Vec<Value> = match agy_value(args.get("Subagents")) {
+                    Some(Value::Array(list)) if list.iter().all(Value::is_object) && !list.is_empty() => list,
+                    _ => vec![args.clone()],
+                };
+                let children: Vec<String> = text.split("\"conversationId\"").skip(1).filter_map(|c| c.split('"').filter(|p| !p.is_empty()).nth(1).map(str::to_owned)).collect();
+                for (k, child) in children.into_iter().enumerate() {
+                    let spec = &asked[k.min(asked.len() - 1)];
+                    o.agent_roles.insert(child, (agy_arg(spec.get("Role")).unwrap_or_default(), agy_arg(spec.get("Prompt")).unwrap_or_default()));
                 }
             }
         }
-        self.state_dirty = true;
     }
 
     /// Antigravity's subagents: its conversation's children in conversation_summaries.db, each running or done, with its
@@ -906,18 +902,18 @@ impl State {
                     running = agy_pending_work(root, &id, o.pid, now, o.child_cpu_at);
                 }
                 if o.agent_logs.get(&id).is_none_or(|l| l.mtime != mtime) {
-                    let log = agy_log(&path, mtime, &id);
+                    let mut log = agy_log(&mut self.reader, &path, mtime, &id);
                     self.state_dirty = true;
                     // Its calls and tokens count as the session's, as a Claude subagent's do.
                     let cwd = o.cwd.clone();
-                    for u in &log.usage {
+                    for u in std::mem::take(&mut log.usage) {
                         self.other_tokens(o, &u.key, u.ts, u.i, u.o, u.r);
                     }
-                    for c in &log.calls {
+                    for c in std::mem::take(&mut log.calls) {
                         let files: Vec<String> = c.file.iter().cloned().collect();
                         self.other_tool(o, &c.key, &c.p, &files, || c.command.as_deref().map(|x| command_files(x, &cwd)).unwrap_or_default(), Some(&id));
                     }
-                    for r in &log.results {
+                    for r in std::mem::take(&mut log.results) {
                         self.other_result(o, &r.key, r.ok, r.ts, r.d, Some(&id));
                     }
                     o.agent_logs.insert(id.clone(), log);
@@ -951,7 +947,7 @@ impl State {
                     Some(a) if !a.1.is_empty() => a.1.as_str(),
                     _ => log.prompt.as_str(),
                 };
-                let first_line = prompt_src.lines().next().map(str::to_owned);
+                let first_line = prompt_src.lines().find(|l| !l.is_empty()).map(str::to_owned);
                 let desc = [asked.map(|a| a.0.clone()), Some(title.clone()), first_line, Some(agent.clone())].into_iter().flatten().find(|s| !s.is_empty()).unwrap_or_else(|| "subagent".into());
                 views.push(AgentView {
                     id: id.clone(),

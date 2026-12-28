@@ -10,14 +10,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// The prefix of this build's session names (`atl-<uuid>`): the installed app's `atl-`, the staging build's `atls-`, a development
-/// run's `atld-`. Each build keeps its own sessions, so it never ends another's. `ORBITERM_SESSION_PREFIX` (ending in "-", and not
-/// the start of another build's) picks another, as a demo recording does.
+/// This app's own sessions: `atlr-<uuid>`.
+pub const OWN_PREFIX: &str = "atlr-";
+
+/// The prefix of this build's session names: the installed app's is `atl-`, its staging build's `atls-`, a development run's `atld-`,
+/// this app's `atlr-`. Each build keeps its own sessions, so it never ends another's (the installed app's Clean Up goes by it).
+/// `ORBITERM_SESSION_PREFIX` (ending in "-", and not the start of another build's) picks another, as a demo recording does.
 pub fn prefix() -> String {
-    const ALL: [&str; 3] = ["atl-", "atls-", "atld-"];
+    const ALL: [&str; 4] = ["atl-", "atls-", "atld-", OWN_PREFIX];
     match std::env::var("ORBITERM_SESSION_PREFIX") {
         Ok(p) if p.len() > 1 && p.ends_with('-') && !ALL.iter().any(|a| p.starts_with(a) || a.starts_with(p.as_str())) => p,
-        _ => "atl-".into(),
+        _ => OWN_PREFIX.into(),
     }
 }
 
@@ -283,10 +286,11 @@ pub fn running_elsewhere(snapshot: &SessionSnapshot, registry: &Path) -> HashSet
     let wanted: Vec<&Ai> = snapshot.sessions.iter().filter_map(|s| s.ai.as_ref()).collect();
     let mut found = HashSet::new();
     let claude_ids: HashSet<&str> = wanted.iter().filter(|a| a.tool == "claude").map(|a| a.id.as_str()).collect();
-    if !claude_ids.is_empty()
-        && let Ok(dir) = std::fs::read_dir(registry)
-    {
-        for file in dir.flatten() {
+    // Another Claude account's chats have their entries in its own folder.
+    let mut registries = vec![registry.to_path_buf()];
+    registries.extend(crate::accounts::ClaudeAccounts::all().into_iter().filter_map(|a| Some(Path::new(&a.dir?).join("sessions"))));
+    if !claude_ids.is_empty() {
+        for file in registries.iter().filter_map(|d| std::fs::read_dir(d).ok()).flat_map(|d| d.flatten()) {
             let name = file.file_name().to_string_lossy().into_owned();
             let Some(stem) = name.strip_suffix(".json") else { continue };
             let Ok(bytes) = std::fs::read(file.path()) else { continue };

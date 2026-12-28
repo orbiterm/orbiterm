@@ -101,11 +101,14 @@ pub fn read() -> MemState {
     if let Some(swap) = sysctl::<libc::xsw_usage>("vm.swapusage") {
         s.swap = swap.xsu_used;
     }
+    // Asked once: each `mach_host_self` adds a reference to the port that nobody gives back.
+    static HOST: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
     #[allow(deprecated)]
+    let host = *HOST.get_or_init(|| unsafe { libc::mach_host_self() });
     unsafe {
         let mut info: libc::vm_statistics64 = zeroed();
         let mut count = (size_of::<libc::vm_statistics64>() / size_of::<libc::integer_t>()) as libc::mach_msg_type_number_t;
-        let ok = libc::host_statistics64(libc::mach_host_self(), libc::HOST_VM_INFO64, (&raw mut info).cast(), &mut count);
+        let ok = libc::host_statistics64(host, libc::HOST_VM_INFO64, (&raw mut info).cast(), &mut count);
         if ok == 0 {
             let page = libc::sysconf(libc::_SC_PAGESIZE) as u64;
             // Activity Monitor's "App Memory", Wired and Compressed (htop's formula).

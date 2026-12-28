@@ -29,7 +29,7 @@ impl HubGroups {
 pub fn groups(sync: &EnvSync) -> HubGroups {
     let by_title = |a: &EnvShare, b: &EnvShare| files::natural_cmp(&a.title, &b.title);
     let mut waiting: Vec<EnvShare> = sync.shares().into_iter().filter(EnvShare::is_pending).collect();
-    waiting.sort_by(|a, b| b.updated_at.clone().unwrap_or_default().cmp(&a.updated_at.clone().unwrap_or_default()));
+    waiting.sort_by_key(|s| std::cmp::Reverse(s.updated_at.clone().unwrap_or_default()));
     let acc = sync.accepted();
     let mut mine: Vec<EnvShare> = acc.iter().filter(|s| sync.is_owner(s)).cloned().collect();
     let mut with_me: Vec<EnvShare> = acc.iter().filter(|s| !sync.is_owner(s)).cloned().collect();

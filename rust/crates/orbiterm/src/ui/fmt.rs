@@ -1,5 +1,6 @@
 //! Numbers and times as the app writes them.
 
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use orbiterm_base::{i18n, now_ms, t, tp};
 
 pub fn tokens(n: f64) -> String {
@@ -76,4 +77,43 @@ pub fn bytes(n: u64) -> String {
 
 pub fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_owned() } else { s.chars().take(n.saturating_sub(1)).chain(['…']).collect() }
+}
+
+fn local(ms: f64) -> DateTime<Local> {
+    Local.timestamp_millis_opt(ms as i64).single().unwrap_or_else(Local::now)
+}
+
+/// "19:42:07"
+pub fn time(ms: f64) -> String {
+    local(ms).format("%H:%M:%S").to_string()
+}
+
+/// "19:42"
+pub fn hour(ms: f64) -> String {
+    local(ms).format("%H:%M").to_string()
+}
+
+const MONTHS_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS_TR: [&str; 12] = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
+const DAYS_EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const DAYS_TR: [&str; 7] = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
+
+pub fn month(d: NaiveDate) -> &'static str {
+    (if i18n::lang() == "tr" { MONTHS_TR } else { MONTHS_EN })[d.month0() as usize]
+}
+
+/// "Fri", "Cum".
+pub fn weekday(ms: f64) -> &'static str {
+    (if i18n::lang() == "tr" { DAYS_TR } else { DAYS_EN })[local(ms).weekday().num_days_from_monday() as usize]
+}
+
+/// "5 Nov"
+pub fn day(d: NaiveDate) -> String {
+    format!("{} {}", d.day(), month(d))
+}
+
+/// "5 Nov", with the year when it isn't this one's.
+pub fn date(ms: f64) -> String {
+    let d = local(ms).date_naive();
+    if d.year() == Local::now().year() { day(d) } else { format!("{} {}", day(d), d.year()) }
 }

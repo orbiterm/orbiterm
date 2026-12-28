@@ -1,5 +1,6 @@
 //! The tabs and the terminals split inside them.
 
+use crate::pages;
 use crate::ui::{self, c, ca, em, icon, icons, line, menu, mono, one_line};
 use gpui::prelude::*;
 use gpui::*;
@@ -24,6 +25,9 @@ pub struct SelectTab(pub usize);
 
 /// Each build keeps its own session names, so it never ends another's.
 pub const SESSION_PREFIX: &str = "atlr-";
+
+/// The key of the first tab, the dashboard: it stays where it is and has no ×.
+pub const HOME: &str = "home";
 
 /// What runs in a terminal, for its tab: filled in from the engine's news.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -152,9 +156,15 @@ pub struct Tab {
     pub active: EntityId,
     /// The active terminal alone, over the others.
     maximized: bool,
+    /// A screen that isn't a terminal: then `root` is only its place.
+    page: Option<pages::Handle>,
 }
 
 impl Tab {
+    fn terminal(id: EntityId) -> Tab {
+        Tab { root: Node::Leaf(id), active: id, maximized: false, page: None }
+    }
+
     pub fn panes(&self) -> Vec<EntityId> {
         let mut out = Vec::new();
         self.root.leaves(&mut out);
@@ -294,14 +304,14 @@ impl Workspace {
     pub fn open_with_history(&mut self, launch: Launch, history: &str, next: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
         let id = self.start(launch, history, window, cx)?;
         let at = if next && !self.tabs.is_empty() { self.active + 1 } else { self.tabs.len() };
-        self.tabs.insert(at, Tab { root: Node::Leaf(id), active: id, maximized: false });
+        self.tabs.insert(at, Tab::terminal(id));
         self.select(at, window, cx);
         cx.emit(WorkspaceEvent::Changed);
         Some(id)
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(front) = self.tabs.get(self.active).map(|t| t.active) else { return };
+        let Some(front) = self.front().map(|p| p.view.entity_id()) else { return };
         let launch = Launch { cwd: self.front_dir(cx), ..Default::default() };
         let Some(new) = self.start(launch, "", window, cx) else { return };
         let tab = &mut self.tabs[self.active];
@@ -338,7 +348,7 @@ impl Workspace {
         let Some(at) = self.parked.iter().position(|p| p.view.entity_id() == id) else { return };
         let pane = self.parked.remove(at);
         self.panes.push(pane);
-        self.tabs.push(Tab { root: Node::Leaf(id), active: id, maximized: false });
+        self.tabs.push(Tab::terminal(id));
         self.select(self.tabs.len() - 1, window, cx);
         cx.emit(WorkspaceEvent::Changed);
     }
@@ -362,6 +372,42 @@ impl Workspace {
         cx.emit(WorkspaceEvent::Changed);
         cx.notify();
         Some(pane)
+    }
+
+    /// The key of the page in front, if a page is.
+    pub fn front_page(&self) -> Option<SharedString> {
+        self.tabs.get(self.active)?.page.as_ref().map(|p| p.key.clone())
+    }
+
+    /// Brings an open page's tab to the front. False: there is none with this key.
+    pub fn show_page(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let at = self.tabs.iter().position(|t| t.page.as_ref().is_some_and(|p| p.key == key));
+        if let Some(i) = at {
+            self.select(i, window, cx);
+        }
+        at.is_some()
+    }
+
+    pub fn open_page(&mut self, page: pages::Handle, window: &mut Window, cx: &mut Context<Self>) {
+        let id = page.view.entity_id();
+        let at = if page.key == HOME { 0 } else { self.tabs.len() };
+        if at < self.tabs.len() && self.active >= at {
+            self.active += 1;
+        }
+        self.tabs.insert(at, Tab { page: Some(page), ..Tab::terminal(id) });
+        self.select(at, window, cx);
+    }
+
+    /// Takes a page's tab away, without a question.
+    pub fn drop_page(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.tabs.iter().position(|t| t.page.as_ref().is_some_and(|p| p.key == key)) else { return };
+        self.tabs.remove(i);
+        if self.active > i || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.focus_front(window, cx);
+        cx.emit(WorkspaceEvent::Front);
+        cx.notify();
     }
 
     /// Something runs in one of these tabs besides the shells.
@@ -390,6 +436,17 @@ impl Workspace {
     }
 
     pub fn close_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.tabs.get(i).and_then(|t| t.page.clone()) {
+            if page.key == HOME {
+                return;
+            }
+            // The page may ask first, and looks at the tabs while it does.
+            return window.defer(cx, move |window, cx| {
+                if page.may_close(window, cx) {
+                    pages::close(&page.key, window, cx);
+                }
+            });
+        }
         for id in self.tabs.get(i).map(Tab::panes).unwrap_or_default() {
             self.close(id, window, cx);
         }
@@ -414,7 +471,8 @@ impl Workspace {
     }
 
     fn focus_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.front().map(|p| p.view.focus_handle(cx)) {
+        let page = self.tabs.get(self.active).and_then(|t| t.page.as_ref()).map(|p| p.focus(cx));
+        match page.or_else(|| self.front().map(|p| p.view.focus_handle(cx))) {
             Some(handle) => window.focus(&handle, cx),
             None => window.focus(&self.focus.clone(), cx),
         }
@@ -456,7 +514,8 @@ impl Workspace {
     }
 
     fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+        let home = |i: usize| self.tabs.get(i).is_some_and(|t| t.page.as_ref().is_some_and(|p| p.key == HOME));
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() || home(from) || home(to) {
             return;
         }
         let front = self.tabs[self.active].active;
@@ -572,7 +631,7 @@ impl Workspace {
         }));
         if self.tabs.len() > 1 {
             items.push(with("chat.tab.closeOthers", |w, i, window, cx| {
-                let others = (0..w.tabs.len()).filter(|o| *o != i).collect();
+                let others = (0..w.tabs.len()).filter(|o| *o != i && w.tabs[*o].page.as_ref().is_none_or(|p| p.key != HOME)).collect();
                 w.ask_close_tabs(others, "chat.closeOthers.title", "chat.runsStopsMany", "chat.closeTabs.ok", window, cx);
             }));
         }
@@ -594,13 +653,17 @@ impl Workspace {
 
     fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = self.tabs.iter().enumerate().filter_map(|(i, tab)| {
-            let pane = self.pane(tab.active)?;
-            let title = SharedString::from(self.title(pane, cx));
             let front = i == self.active;
+            let title = match &tab.page {
+                Some(page) => page.title(cx),
+                None => self.title(self.pane(tab.active)?, cx).into(),
+            };
+            let home = tab.page.as_ref().is_some_and(|p| p.key == HOME);
             // The most urgent of its terminals: one that needs you shows whichever is in front.
             let statuses: Vec<&str> = tab.panes().iter().filter_map(|id| Some(self.pane(*id)?.info.status.as_str())).collect();
             let status = ["waiting", "busy", "idle"].into_iter().find(|s| statuses.contains(s)).unwrap_or("");
             let mark = match status {
+                _ if tab.page.is_some() => icon(tab.page.as_ref().map_or("", |p| p.icon), 1.0, if front { c("accent-soft") } else { c("txt3") }),
                 "waiting" => icon(icons::HEX, 0.85, c("warn")),
                 "busy" => icon(icons::HEX, 0.85, c("accent")),
                 "idle" => icon(icons::HEX, 0.85, c("cyan")),
@@ -617,7 +680,7 @@ impl Workspace {
                     .items_center()
                     .gap(em(0.55))
                     .h_full()
-                    .min_w(em(9.0))
+                    .when(!home, |d| d.min_w(em(9.0)))
                     .max_w(em(20.0))
                     .pl(em(0.9))
                     .pr(em(0.4))
@@ -637,8 +700,9 @@ impl Workspace {
                     .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| this.move_tab(drag.0, i, cx)))
                     .child(mark)
                     .child(one_line(title).flex_1())
+                    .when(tab.page.as_ref().is_some_and(|p| p.dirty(cx)), |d| d.child(div().flex_none().size(em(0.5)).rounded_full().bg(c("amber"))))
                     .when(count > 1, |d| d.child(div().flex_none().text_color(c("dim")).text_size(em(0.85)).child(count.to_string())))
-                    .child(
+                    .when(!home, |d| d.child(
                         ui::icon_button(("tab-close", i), icons::CLOSE, tp("tabs.endTabN", &[("n", &(i + 1).to_string())]))
                             .size(em(1.5))
                             .invisible()
@@ -648,7 +712,7 @@ impl Workspace {
                                 cx.stop_propagation();
                                 this.close_tab(i, window, cx);
                             })),
-                    ),
+                    )),
             )
         });
         div()
@@ -675,6 +739,9 @@ impl Workspace {
     fn node(&self, node: &Node, many: bool, front: EntityId, cx: &mut Context<Self>) -> AnyElement {
         match node {
             Node::Leaf(id) => {
+                if let Some(page) = self.tabs.iter().filter_map(|t| t.page.as_ref()).find(|p| p.view.entity_id() == *id) {
+                    return page.view.clone().into_any_element();
+                }
                 let Some(pane) = self.pane(*id) else { return div().into_any_element() };
                 let (id, this) = (*id, cx.weak_entity());
                 div()
@@ -852,8 +919,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(false, window, cx)))
             .on_action(cx.listener(|this, _: &NewTabNext, window, cx| this.new_tab(true, window, cx)))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
-                if let Some(id) = this.tabs.get(this.active).map(|t| t.active) {
-                    this.park(id, window, cx);
+                match this.front().map(|p| p.view.entity_id()) {
+                    Some(id) => this.park(id, window, cx),
+                    None => this.close_tab(this.active, window, cx),
                 }
             }))
             .on_action(cx.listener(|this, _: &UndoClose, window, cx| {
@@ -866,7 +934,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &MoveTabLeft, _, cx| this.move_tab(this.active, this.active.saturating_sub(1), cx)))
             .on_action(cx.listener(|this, _: &MoveTabRight, _, cx| this.move_tab(this.active, this.active + 1, cx)))
             .on_action(cx.listener(|this, a: &SelectTab, window, cx| {
-                let i = if a.0 >= 9 { this.tabs.len().saturating_sub(1) } else { a.0 - 1 };
+                // The home tab has no number.
+                let home = usize::from(this.tabs.first().is_some_and(|t| t.page.as_ref().is_some_and(|p| p.key == HOME)));
+                let i = if a.0 >= 9 { this.tabs.len().saturating_sub(1) } else { a.0 - 1 + home };
                 this.select(i, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SplitVertically, window, cx| this.split(Axis::Horizontal, window, cx)))
@@ -889,7 +959,7 @@ impl Render for Workspace {
             }))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DividerDrag>, _, cx| this.drag_divider(ev, cx)))
             .child(self.tab_strip(cx))
-            .child(div().flex_1().min_h_0().bg(c("code-bg")).child(body))
+            .child(div().flex_1().min_h_0().bg(c(if self.tabs.get(self.active).is_some_and(|t| t.page.is_some()) { "bg" } else { "code-bg" })).child(body))
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
     }
 }

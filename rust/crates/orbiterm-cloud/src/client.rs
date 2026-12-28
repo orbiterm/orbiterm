@@ -411,6 +411,13 @@ impl About {
     pub fn new(app_version: &str, build: u32) -> Self {
         Self { app_version: clean(app_version, |c| c.is_ascii_alphanumeric() || ".+-".contains(c), 32, "dev"), build, os_version: system_version() }
     }
+
+    /// The User-Agent of every call: what this app is, never the old apps' ones (URLSession's, Electron's). The API's
+    /// `clientsignals.ts` and `orbitedgate.ts` have to know it.
+    pub fn user_agent(&self) -> String {
+        let system = if cfg!(target_os = "macos") { "macOS" } else { "Windows" };
+        format!("Orbiterm/{} ({system}; build {})", self.app_version, self.build)
+    }
 }
 
 /// What the API accepts about the app is plain characters only, so a later admin page can't be fed markup through them: a
@@ -422,43 +429,15 @@ fn clean(s: &str, allowed: impl Fn(char) -> bool, max: usize, fallback: &str) ->
     if out.is_empty() { fallback.to_owned() } else { out }
 }
 
-/// The system as the heartbeat reports it, e.g. "macOS 15.1" or "Windows 11 (10.0.26100)".
+/// The system as the heartbeat reports it (`platform::os_version`), in the characters the API takes.
 pub fn system_version() -> String {
-    let raw = os_version_text();
-    clean(&raw, |c| c.is_ascii_alphanumeric() || " ().,+_-".contains(c), 64, "unknown")
-}
-
-#[cfg(target_os = "macos")]
-fn os_version_text() -> String {
-    // ProcessInfo.operatingSystemVersionString on the Mac: "Version 15.1 (Build 24B83)".
-    let v = std::process::Command::new("/usr/bin/sw_vers").arg("-productVersion").output().ok().and_then(|o| String::from_utf8(o.stdout).ok());
-    let b = std::process::Command::new("/usr/bin/sw_vers").arg("-buildVersion").output().ok().and_then(|o| String::from_utf8(o.stdout).ok());
-    match (v, b) {
-        (Some(v), Some(b)) => format!("Version {} (Build {})", v.trim(), b.trim()),
-        (Some(v), None) => format!("Version {}", v.trim()),
-        _ => "macOS".to_owned(),
-    }
-}
-
-#[cfg(windows)]
-fn os_version_text() -> String {
-    // "Windows 11 Pro (10.0.26100)": the name through `ver`'s numbers; builds from 22000 are Windows 11.
-    let out = std::process::Command::new("cmd").args(["/C", "ver"]).output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).unwrap_or_default();
-    let nums = out.split("Version").nth(1).map(|s| s.trim().trim_end_matches(']').trim().to_owned()).unwrap_or_default();
-    let build = nums.split('.').nth(2).and_then(|b| b.parse::<u32>().ok()).unwrap_or(0);
-    let name = if build >= 22000 { "Windows 11" } else { "Windows 10" };
-    if nums.is_empty() { name.to_owned() } else { format!("{name} ({nums})") }
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-fn os_version_text() -> String {
-    std::fs::read_to_string("/proc/version").map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" ")).unwrap_or_else(|_| "Linux".into())
+    clean(&crate::platform::os_version(), |c| c.is_ascii_alphanumeric() || " ().,+_-".contains(c), 64, "unknown")
 }
 
 /// The hooks the client calls when the API says something every part of the app has to hear.
 #[derive(Default)]
 pub struct Hooks {
-    /// A 401: the token isn't valid any more (another install took it); the heartbeat signs in again.
+    /// A 401: the token isn't valid any more (signed out on another computer); the heartbeat starts over.
     pub on_signed_out: Option<Box<dyn Fn() + Send + Sync>>,
     /// A 426: this build is too old for the API; the update watch looks at once.
     pub on_update_required: Option<Box<dyn Fn() + Send + Sync>>,
@@ -473,7 +452,12 @@ struct Inner {
     token_file: PathBuf,
     /// The token as the file has it, so a call doesn't read the disk.
     token: Mutex<Option<String>>,
-    hooks: Mutex<Hooks>,
+    /// Whether the file holds what `token` does: a disk that was full is written again at the next heartbeat.
+    token_kept: AtomicBool,
+    hooks: Mutex<Arc<Hooks>>,
+    /// The app this one replaces runs beside it and speaks for this computer (`Cloud`): what is said per computer and not per
+    /// account (what this app can show, which chats are open) isn't sent then.
+    beside: AtomicBool,
 }
 
 /// The API as the rest of the crate and the app reach it. Cheap to clone.
@@ -506,9 +490,9 @@ impl Client {
     pub fn with_token_file(base: Url, about: About, signer: Signer, access: AccessKey, token_file: PathBuf) -> Self {
         // No cache of its own (URLSession.ephemeral with no urlCache), no redirects: a redirect would carry the token and
         // the signature to wherever it leads.
-        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).redirects(0).try_proxy_from_env(true).build();
+        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).redirects(0).try_proxy_from_env(true).user_agent(&about.user_agent()).build();
         let token = std::fs::read_to_string(&token_file).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-        Self(Arc::new(Inner { base, about, agent, signer, access, token_file, token: Mutex::new(token), hooks: Mutex::new(Hooks::default()) }))
+        Self(Arc::new(Inner { base, about, agent, signer, access, token_file, token: Mutex::new(token), token_kept: AtomicBool::new(true), hooks: Mutex::default(), beside: AtomicBool::new(false) }))
     }
 
     pub fn base(&self) -> &Url {
@@ -533,7 +517,20 @@ impl Client {
     }
 
     pub fn set_hooks(&self, hooks: Hooks) {
-        *self.0.hooks.lock() = hooks;
+        *self.0.hooks.lock() = Arc::new(hooks);
+    }
+
+    /// The hooks, for a call with the lock already let go: what a hook does may come back here.
+    fn hooks(&self) -> Arc<Hooks> {
+        self.0.hooks.lock().clone()
+    }
+
+    pub fn beside(&self) -> bool {
+        self.0.beside.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_beside(&self, yes: bool) {
+        self.0.beside.store(yes, Ordering::Relaxed);
     }
 
     // ----- the device token -----
@@ -549,18 +546,50 @@ impl Client {
     /// Kept next to the app's other files, readable by this user only; None takes it away.
     pub fn set_token(&self, token: Option<&str>) {
         let mut t = self.0.token.lock();
+        *t = token.map(str::to_owned);
         match token {
-            Some(v) => {
-                paths::make_private(self.0.token_file.parent().unwrap_or(std::path::Path::new(".")));
-                if let Err(e) = paths::write_private(&self.0.token_file, v.as_bytes()) {
-                    tracing::warn!("cannot keep the device token: {e}");
-                }
-                *t = Some(v.to_owned());
-            }
+            Some(v) => self.keep(v),
             None => {
                 let _ = std::fs::remove_file(&self.0.token_file);
-                *t = None;
+                self.0.token_kept.store(true, Ordering::Relaxed);
             }
+        }
+    }
+
+    fn keep(&self, token: &str) {
+        paths::make_private(self.0.token_file.parent().unwrap_or(std::path::Path::new(".")));
+        let kept = paths::write_private(&self.0.token_file, token.as_bytes());
+        if let Err(e) = &kept {
+            tracing::warn!("cannot keep the device token: {e}");
+        }
+        self.0.token_kept.store(kept.is_ok(), Ordering::Relaxed);
+    }
+
+    /// Whether the token is on the disk as it is here. Lost there, an account that never signed in is lost at the next launch.
+    pub fn token_kept(&self) -> bool {
+        self.0.token_kept.load(Ordering::Relaxed)
+    }
+
+    /// Written again when the last write failed.
+    pub(crate) fn keep_token(&self) {
+        let t = self.0.token.lock();
+        if let Some(v) = t.as_deref().filter(|_| !self.token_kept()) {
+            self.keep(v);
+        }
+    }
+
+    /// The API no longer takes `used` (401 unauthorized): it goes, unless another one came meanwhile. The file is put aside
+    /// (`….old`), not deleted: it was the only key to an account that never signed in.
+    pub(crate) fn drop_token(&self, used: &str) {
+        let mut t = self.0.token.lock();
+        if t.as_deref() != Some(used) {
+            return;
+        }
+        *t = None;
+        let mut aside = self.0.token_file.clone().into_os_string();
+        aside.push(".old");
+        if std::fs::rename(&self.0.token_file, aside).is_err() {
+            let _ = std::fs::remove_file(&self.0.token_file);
         }
     }
 
@@ -616,36 +645,53 @@ impl Client {
         self.0.signer.learn(response.header("date"));
         let status = response.status();
         if status == 426
-            && let Some(f) = &self.0.hooks.lock().on_update_required {
+            && let Some(f) = &self.hooks().on_update_required {
                 f();
             }
         Ok(Raw { status, response })
     }
 
-    fn parse(raw: Raw) -> (u16, Value, std::collections::HashMap<String, String>) {
+    /// The reply's JSON (Null for an empty body or one that isn't JSON) and headers. `Err`: the reply broke off, or a good
+    /// status came with something else than the API's JSON (a hotel's sign-in page): neither is an answer.
+    fn parse(raw: Raw) -> Result<(u16, Value, std::collections::HashMap<String, String>), ApiError> {
         let status = raw.status;
         let headers = raw.response.headers_names().into_iter().filter_map(|n| Some((n.to_lowercase(), raw.response.header(&n)?.to_owned()))).collect();
-        let mut text = String::new();
-        let _ = raw.response.into_reader().take(16 << 20).read_to_string(&mut text);
-        (status, serde_json::from_str(&text).unwrap_or(Value::Null), headers)
+        let mut bytes = Vec::new();
+        let read = raw.response.into_reader().take(16 << 20).read_to_end(&mut bytes);
+        let ok = (200..300).contains(&status);
+        if ok && read.is_err() {
+            return Err(ApiError::offline());
+        }
+        let blank = bytes.iter().all(u8::is_ascii_whitespace);
+        match serde_json::from_slice(&bytes) {
+            Ok(v) => Ok((status, v, headers)),
+            Err(_) if ok && !blank => Err(ApiError { status, ..ApiError::new("bad_answer") }),
+            Err(_) => Ok((status, Value::Null, headers)),
+        }
     }
 
     /// The API's JSON, or its error. `token`: the one to sign in with (None for a call that needs none).
     pub fn request(&self, method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> ApiResult<Reply> {
+        let r = self.request_quiet(method, path, body, token);
+        // Signed out: the heartbeat finds out what to do.
+        if token.is_some() && matches!(&r, Err(e) if e.status == 401)
+            && let Some(f) = &self.hooks().on_signed_out {
+                f();
+            }
+        r
+    }
+
+    /// `request` without word of a 401: for the heartbeat itself, which sees to it.
+    pub(crate) fn request_quiet(&self, method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> ApiResult<Reply> {
         let url = self.0.base.join(path).map_err(|_| ApiError::new("bad_path"))?;
         if !is_api(&self.0.base, &url) {
             return Err(ApiError::new("bad_path"));
         }
         let raw = self.raw(method, &url, body, token, TIMEOUT)?;
-        let (status, json, headers) = Self::parse(raw);
+        let (status, json, headers) = Self::parse(raw)?;
         if (200..300).contains(&status) {
             return Ok(Reply { status, json: if json.is_null() { Value::Object(Map::new()) } else { json }, headers });
         }
-        // Signed out (another install of this computer took the token): the heartbeat signs in again.
-        if status == 401 && token.is_some()
-            && let Some(f) = &self.0.hooks.lock().on_signed_out {
-                f();
-            }
         Err(ApiError::from_reply(status, json))
     }
 
@@ -732,7 +778,7 @@ impl Client {
             Err(_) => return Err(ApiError::offline()),
         };
         let raw = Raw { status: response.status(), response };
-        let (status, json, _) = Self::parse(raw);
+        let (status, json, _) = Self::parse(raw)?;
         if (200..300).contains(&status) { Ok(json) } else { Err(ApiError::from_reply(status, json)) }
     }
 
@@ -761,10 +807,10 @@ impl Client {
             return Ok((data, headers));
         }
         if status == 401
-            && let Some(f) = &self.0.hooks.lock().on_signed_out {
+            && let Some(f) = &self.hooks().on_signed_out {
                 f();
             }
-        let (_, json, _) = Self::parse(raw);
+        let (_, json, _) = Self::parse(raw)?;
         Err(ApiError::from_reply(status, json))
     }
 
@@ -847,12 +893,35 @@ fn transport_note(e: &ureq::Error) -> &'static str {
     }
 }
 
-/// An answer read as the type wants it: unknown fields ignored, missing ones defaulted.
+/// An answer read as the type wants it: unknown fields ignored, missing ones defaulted. A field or a row the type can't
+/// read (a kind of value the API began to send later) is left out by itself, so it never costs the rest of the answer.
 pub fn decode<T: DeserializeOwned>(v: Value) -> ApiResult<T> {
-    serde_json::from_value(v).map_err(|e| {
-        tracing::debug!("api: an answer didn't read: {e}");
-        ApiError::new("bad_answer")
-    })
+    let odd = match T::deserialize(&v) {
+        Ok(t) => return Ok(t),
+        Err(e) => e,
+    };
+    tracing::debug!("api: a part of an answer didn't read: {odd}");
+    prune(v, &|x| T::deserialize(x).is_ok()).and_then(|v| T::deserialize(&v).ok()).ok_or_else(|| ApiError::new("bad_answer"))
+}
+
+/// `v` without the parts that `ok` can't take: each field and each row tried on its own, down to the one that is odd.
+fn prune(v: Value, ok: &dyn Fn(&Value) -> bool) -> Option<Value> {
+    if ok(&v) {
+        return Some(v);
+    }
+    let kept = match v {
+        Value::Object(m) => Value::Object(
+            m.into_iter()
+                .filter_map(|(k, x)| {
+                    let one = |x: &Value| ok(&Value::Object(Map::from_iter([(k.clone(), x.clone())])));
+                    prune(x, &one).map(|x| (k.clone(), x))
+                })
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.into_iter().filter_map(|x| prune(x, &|x| ok(&Value::Array(vec![x.clone()])))).collect()),
+        _ => return None,
+    };
+    ok(&kept).then_some(kept)
 }
 
 /// A value as a URL path segment, as JavaScript's encodeURIComponent writes it.
@@ -883,7 +952,9 @@ pub fn is_uuid(s: &str) -> bool {
 pub fn page_may_call(path: &str) -> bool {
     // A fragment or a ';' parameter isn't sent as part of the path, so what's checked below wouldn't be what goes out
     // ("v1/account/signout#" reached sign-out).
-    if path.contains('#') || path.contains(';') {
+    // The same for what an address leaves out or reads as something else: a line break or a tab is dropped from it
+    // ("v1/account/sign\nout"), a space at the end is cut off, "\\" becomes "/".
+    if path.chars().any(|c| matches!(c, '#' | ';' | '\\') || c.is_control() || c.is_whitespace()) {
         return false;
     }
     const ROUTES: &[&str] = &[
@@ -922,14 +993,14 @@ fn squeeze_slashes(s: &str) -> String {
     out
 }
 
-fn percent_decode(s: &str) -> Option<String> {
+pub(crate) fn percent_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' {
-            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(h, 16).ok()?);
+            let digit = |at: usize| char::from(*b.get(at)?).to_digit(16);
+            out.push((digit(i + 1)? * 16 + digit(i + 2)?) as u8);
             i += 3;
         } else {
             out.push(b[i]);

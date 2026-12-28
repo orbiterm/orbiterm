@@ -6,11 +6,12 @@ use std::path::Path;
 
 use md5::{Digest, Md5};
 use orbiterm_usage::{cursor_hooks, token_ledger};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::chat_paths::{cursor_home, cursor_project_slug};
 use crate::claude::file_stat;
-use crate::model::{CursorSub, OtherAI, Pending, Tokens};
+use crate::model::{CursorSub, OtherAI, Pending, Tokens, id_key};
+use crate::record::Input;
 use crate::state::{MIN, State};
 use crate::support::*;
 use crate::view::{AgentView, Event, EventC};
@@ -121,27 +122,36 @@ pub(crate) fn cursor_call(name: &str, input: Option<&Value>, at: f64, cwd: &str,
         _ => (name.clone(), "plan"),
     };
     // Named as Claude's calls are (summarize), so the map's beams, the log and the panels read the same for either.
-    let mut claude = Map::new();
-    let put = |m: &mut Map<String, Value>, k: &str, v: String| {
-        m.insert(k.into(), Value::String(v));
-    };
-    match n.as_str() {
-        "WebSearch" => put(&mut claude, "query", str_of(&["search_term", "query"]).unwrap_or_else(|| what.clone())),
-        "WebFetch" => put(&mut claude, "url", str_of(&["url"]).unwrap_or_else(|| what.clone())),
-        "Read" | "Edit" => put(&mut claude, "file_path", file.clone().unwrap_or_default()),
-        "Grep" => {
-            put(&mut claude, "pattern", args.get("pattern").and_then(Value::as_str).map_or_else(|| what.clone(), str::to_owned));
-            put(&mut claude, "path", file.clone().unwrap_or_default());
+    let path = file.as_deref().unwrap_or("");
+    let given = |keys: &[&str]| str_of(keys).unwrap_or_else(|| what.clone());
+    let (one, two);
+    let input = match n.as_str() {
+        "WebSearch" => {
+            one = given(&["search_term", "query"]);
+            Input { query: one.as_str().into(), ..Default::default() }
         }
-        "Glob" => put(&mut claude, "pattern", str_of(&["glob_pattern", "glob"]).unwrap_or_else(|| what.clone())),
+        "WebFetch" => {
+            one = given(&["url"]);
+            Input { url: one.as_str().into(), ..Default::default() }
+        }
+        "Read" | "Edit" => Input { file_path: path.into(), ..Default::default() },
+        "Grep" => Input { pattern: args.get("pattern").and_then(Value::as_str).unwrap_or(&what).into(), path: path.into(), ..Default::default() },
+        "Glob" => {
+            one = given(&["glob_pattern", "glob"]);
+            Input { pattern: one.as_str().into(), ..Default::default() }
+        }
         "Bash" => {
-            put(&mut claude, "command", str_of(&["command"]).unwrap_or_else(|| what.clone()));
-            put(&mut claude, "description", str_of(&["description"]).unwrap_or_default());
+            one = given(&["command"]);
+            two = str_of(&["description"]).unwrap_or_default();
+            Input { command: one.as_str().into(), description: two.as_str().into(), ..Default::default() }
         }
-        "Task" => put(&mut claude, "description", str_of(&["description"]).unwrap_or_else(|| what.clone())),
-        _ => {}
-    }
-    let mut label = summarize(&n, Some(&Value::Object(claude))).label;
+        "Task" => {
+            one = given(&["description"]);
+            Input { description: one.as_str().into(), ..Default::default() }
+        }
+        _ => Input::default(),
+    };
+    let mut label = summarize(&n, &input).label;
     if n == "MCP" {
         let tool = name.strip_prefix("MCP:").unwrap_or(&name);
         label = server.map_or_else(|| tool.to_owned(), |s| format!("{s}.{tool}"));
@@ -280,17 +290,18 @@ impl State {
     /// file becomes the edit it was part of, in the day's counts, the ticker, the files and on the map.
     fn cursor_read_became_edit(&mut self, o: &mut OtherAI, key: &str, old: &Pending, p: &Pending, file: Option<&str>, aid: Option<&str>) {
         let ts = p.t;
-        o.resulted.remove(key);
+        o.resulted.remove(&id_key(key));
         let r = o.t.by_cat.entry("read".into()).or_default();
         *r = (*r - 1).max(0);
         *o.t.by_cat.entry("edit".into()).or_default() += 1;
         let r = self.g.by_cat.entry("read".into()).or_default();
         *r = (*r - 1).max(0);
         *self.g.by_cat.entry("edit".into()).or_default() += 1;
-        let mb = self.minute(old.t);
-        let r = mb.cats.entry("read".into()).or_default();
-        *r = (*r - 1).max(0);
-        *mb.cats.entry("edit".into()).or_default() += 1;
+        self.minute(old.t, |m| {
+            let r = &mut m.cats[cat_index("read")];
+            *r = (*r - 1).max(0);
+            m.cats[cat_index("edit")] += 1;
+        });
         if let Some(t) = self.g.ticker.iter_mut().rev().find(|t| t.id == key) {
             t.c = "edit".into();
             t.n = p.n.clone();
@@ -309,7 +320,7 @@ impl State {
         e.n = Some(old.n.clone());
         e.c = Some(EventC::Cat(old.c.clone()));
         self.emit(e, true);
-        self.other_calls.insert(key.to_owned(), (p.clone(), false));
+        self.other_calls.insert(id_key(key), (p.clone(), false));
         if let Some(file) = file {
             self.touch_file(file, "Edit", &o.id, aid, ts);
         }
@@ -615,7 +626,7 @@ impl State {
                 let input = p.get("tool_input").filter(|i| !i.is_null()).unwrap_or(p);
                 let (call, file) = cursor_call(tool_name.unwrap_or("tool"), Some(input), ts, &o.cwd, server.as_deref());
                 let key = format!("cursor:{id}");
-                let is_new = !o.counted.contains(&key);
+                let is_new = !o.counted.contains(&id_key(&key));
                 if let Some(sub) = sub {
                     if let Some(s) = o.cursor_subs.get_mut(sub) {
                         s.call = Some((id.to_owned(), call.clone()));
@@ -638,7 +649,7 @@ impl State {
                         if let Some(t) = input.get("subagent_type").and_then(Value::as_str) {
                             s.kind = t.to_owned();
                         }
-                        let first_line = input.get("prompt").and_then(Value::as_str).unwrap_or("").lines().next().unwrap_or("").to_owned();
+                        let first_line = input.get("prompt").and_then(Value::as_str).unwrap_or("").lines().find(|l| !l.is_empty()).unwrap_or("").to_owned();
                         s.desc = clips(input.get("description").and_then(Value::as_str).filter(|d| !d.is_empty()).unwrap_or(&first_line), 90);
                         if let Some(m) = input.get("model").and_then(Value::as_str).filter(|m| !m.is_empty() && *m != "inherit") {
                             s.model = m.to_owned();
@@ -652,7 +663,7 @@ impl State {
                     }
                 }
                 // Its edit tool reads the file first and writes it after, both under ONE call id: one edit, not a read and an edit.
-                let old = self.other_calls.get(&key).map(|c| c.0.clone()).filter(|old| old.c == "read" && call.c == "edit");
+                let old = self.other_calls.get(&id_key(&key)).map(|c| c.0.clone()).filter(|old| old.c == "read" && call.c == "edit");
                 if let Some(old) = old {
                     self.cursor_read_became_edit(o, &key, &old, &call, file.as_deref(), sub);
                 } else {
@@ -687,7 +698,7 @@ impl State {
                         if s.call.as_ref().is_some_and(|c| c.0 == id) {
                             s.call = None;
                         }
-                        if e == "postToolUseFailure" && o.counted.contains(&key) && !o.resulted.contains(&key) {
+                        if e == "postToolUseFailure" && o.counted.contains(&id_key(&key)) && !o.resulted.contains(&id_key(&key)) {
                             s.errors += 1;
                         }
                     }
@@ -715,7 +726,7 @@ impl State {
                         }
                     }
                 }
-                let d = self.other_calls.get(&key).map(|c| (ts - c.0.t).max(0.0));
+                let d = self.other_calls.get(&id_key(&key)).map(|c| (ts - c.0.t).max(0.0));
                 self.other_result(o, &key, e == "postToolUse", ts, d, sub);
             }
             _ => {}

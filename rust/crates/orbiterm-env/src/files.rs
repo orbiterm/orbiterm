@@ -121,7 +121,7 @@ pub fn kind_of(name: &str) -> Option<Kind> {
     if n == ".envrc" {
         return Some(Kind::Envrc);
     }
-    let last = n.rsplit('.').next().unwrap_or("");
+    let last = n.rsplit('.').find(|p| !p.is_empty()).unwrap_or("");
     let templated = TEMPLATE_WORDS.contains(&last);
     if n == ".env" {
         return Some(Kind::Env);
@@ -193,6 +193,23 @@ fn tidy(p: &str) -> String {
 
 const SEP: char = std::path::MAIN_SEPARATOR;
 
+/// A resolved path as two of them are compared: on Windows case doesn't matter.
+pub(crate) fn fold(p: &str) -> String {
+    if cfg!(windows) { p.to_lowercase() } else { p.to_owned() }
+}
+
+/// Where a folder lies below another, "/"-separated ("" when it is that folder); None when it lies elsewhere. Both resolved.
+pub(crate) fn below(folder: &str, root: &str) -> Option<String> {
+    let mut f = Path::new(folder).components();
+    for r in Path::new(root).components() {
+        let c = f.next()?;
+        if fold(&c.as_os_str().to_string_lossy()) != fold(&r.as_os_str().to_string_lossy()) {
+            return None;
+        }
+    }
+    Some(f.map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+}
+
 fn with_sep(dir: &str) -> String {
     if dir.ends_with(SEP) { dir.to_owned() } else { format!("{dir}{SEP}") }
 }
@@ -215,6 +232,13 @@ struct Stat {
     nlink: u64,
     ino: u64,
     is_file: bool,
+}
+
+impl Stat {
+    /// What tells a file changed: "<mtime>-<size>-<id>".
+    fn sig(&self) -> String {
+        format!("{:.9}-{}-{}", self.mtime, self.size, self.ino)
+    }
 }
 
 #[cfg(unix)]
@@ -478,6 +502,16 @@ pub struct Content {
     pub mtime: f64,
     pub ino: u64,
     pub ours: bool,
+    /// The file's signature when this was read (`signature`).
+    pub sig: String,
+}
+
+/// What a write left: the file's date, id and signature, asked of the very file that was written.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Written {
+    pub mtime: f64,
+    pub ino: u64,
+    pub sig: String,
 }
 
 fn wrote() -> &'static parking_lot::Mutex<std::collections::HashMap<String, u64>> {
@@ -525,7 +559,7 @@ fn read_file(real_path: &str) -> Result<Content, Failure> {
     }
     let (text, bom) = decode_bytes(&data)?;
     let ours = st.ino != 0 && wrote().lock().get(real_path) == Some(&st.ino);
-    Ok(Content { text, bom, mtime: st.mtime, ino: st.ino, ours })
+    Ok(Content { text, bom, mtime: st.mtime, ino: st.ino, ours, sig: st.sig() })
 }
 
 #[cfg(unix)]
@@ -552,7 +586,7 @@ fn decode_bytes(data: &[u8]) -> Result<(String, Bom), Failure> {
                 return Err(Failure::NotText);
             }
             let body = &data[2..];
-            if body.len() % 2 != 0 {
+            if !body.len().is_multiple_of(2) {
                 return Err(Failure::NotText);
             }
             let units: Vec<u16> = body.chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
@@ -588,22 +622,37 @@ fn encode_text(text: &str, bom: Bom) -> Vec<u8> {
     out
 }
 
-/// The file's id; None when it is gone or not allowed any more.
-pub fn inode(rel: &str, root: &str) -> Option<u64> {
-    let info = check(rel, root)?;
-    stat_path(&info.real).map(|s| s.ino)
-}
-
 /// When the file last changed (seconds); None when it is gone or not allowed any more.
 pub fn modified(rel: &str, root: &str) -> Option<f64> {
     check(rel, root).map(|i| i.mtime)
 }
 
-/// What tells a file changed: "<mtime>-<size>-<id>"; None when it is gone or not allowed.
+/// What tells a file changed (its date, size and id); None when it is gone or not allowed.
 pub fn signature(rel: &str, root: &str) -> Option<String> {
     let info = check(rel, root)?;
-    let st = stat_path(&info.real)?;
-    Some(format!("{:.9}-{}-{}", st.mtime, st.size, st.ino))
+    Some(stat_path(&info.real)?.sig())
+}
+
+/// What to watch to hear of a change to a file: the file it really is (when it is there), and the folders its name and that
+/// file are in. A folder that is gone gives way to the nearest one above it that is there.
+pub fn watch_paths(rel: &str, root: &str) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let Some(parts) = rel_parts(rel) else { return (None, Vec::new()) };
+    let named = parts.iter().fold(PathBuf::from(root), |p, s| p.join(s));
+    let mut dirs = Vec::new();
+    let mut dir = named.parent();
+    while let Some(d) = dir {
+        if d.is_dir() {
+            dirs.push(d.to_path_buf());
+            break;
+        }
+        dir = d.parent();
+    }
+    let file = check(rel, root).map(|i| PathBuf::from(i.real));
+    if let Some(p) = file.as_deref().and_then(Path::parent)
+        && !dirs.iter().any(|d| d == p) {
+            dirs.push(p.to_path_buf());
+        }
+    (file, dirs)
 }
 
 /// A new, empty env file for sharing: the same name and place checks as `check`; the parent folder must already exist and be
@@ -679,17 +728,10 @@ mod unix {
     }
 
     fn fd_mtime(st: &libc::stat) -> f64 {
-        #[cfg(target_os = "macos")]
-        {
-            st.st_mtime as f64 + st.st_mtime_nsec as f64 / 1e9
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            st.st_mtime as f64 + st.st_mtime_nsec as f64 / 1e9
-        }
+        st.st_mtime as f64 + st.st_mtime_nsec as f64 / 1e9
     }
 
-    pub fn write(text: &str, bom: Bom, rel: &str, root: &str, base: Option<f64>) -> Result<f64, Failure> {
+    pub fn write(text: &str, bom: Bom, rel: &str, root: &str, base: Option<f64>) -> Result<Written, Failure> {
         let info = check(rel, root).ok_or(Failure::NotAllowed)?;
         let data = encode_text(text, bom);
         if data.len() > MAX_SIZE {
@@ -702,7 +744,7 @@ mod unix {
         let cname = cstr(name)?;
         // The folder's own descriptor: a folder swapped for a link meanwhile changes nothing.
         // SAFETY: plain system calls on C strings that live through the call; every descriptor is closed by its owner.
-        let dfd = unsafe { libc::open(cdir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | no_links()) };
+        let dfd = unsafe { libc::open(cdir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | no_links()) };
         if dfd < 0 {
             return Err(Failure::Failed);
         }
@@ -719,21 +761,20 @@ mod unix {
         if unsafe { libc::faccessat(d, cname.as_ptr(), libc::W_OK, 0) } != 0 {
             return Err(Failure::ReadOnly);
         }
-        if let Some(base) = base {
-            if (fd_mtime(&now) - base).abs() > 0.0005 {
+        if let Some(base) = base
+            && (fd_mtime(&now) - base).abs() > 0.0005 {
                 return Err(Failure::Conflict);
             }
-        }
         let tmp_name = format!(".orbiterm-env-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let ctmp = CString::new(tmp_name).map_err(|_| Failure::Failed)?;
-        let fd = unsafe { libc::openat(d, ctmp.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW, 0o600 as libc::c_uint) };
+        let fd = unsafe { libc::openat(d, ctmp.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600 as libc::c_uint) };
         if fd < 0 {
             return Err(Failure::Failed);
         }
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
         let mut done = false;
         let result = (|| {
-            let src = unsafe { libc::openat(d, cname.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW) };
+            let src = unsafe { libc::openat(d, cname.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
             if src >= 0 {
                 #[cfg(target_os = "macos")]
                 // SAFETY: both descriptors are open; it copies extended attributes and the access list only.
@@ -750,6 +791,9 @@ mod unix {
             let mut offset = 0usize;
             while offset < data.len() {
                 let n = unsafe { libc::write(raw, data[offset..].as_ptr().cast(), data.len() - offset) };
+                if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
                 if n <= 0 {
                     return Err(Failure::Failed);
                 }
@@ -760,6 +804,21 @@ mod unix {
             }
             Ok(())
         })();
+        // Looked at once more right before the swap: another program may have written the file while the copy was made. This
+        // app's own writes (a save, a friend's change) go one at a time here.
+        static GATE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let _gate = GATE.lock();
+        let result = result.and_then(|()| {
+            let mut again: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstatat(d, cname.as_ptr(), &mut again, libc::AT_SYMLINK_NOFOLLOW) } != 0
+                || again.st_ino != now.st_ino
+                || again.st_size != now.st_size
+                || fd_mtime(&again) != fd_mtime(&now)
+            {
+                return Err(Failure::Conflict);
+            }
+            Ok(())
+        });
         let result = result.and_then(|()| {
             if unsafe { libc::renameat(d, ctmp.as_ptr(), d, cname.as_ptr()) } != 0 { Err(Failure::Failed) } else { Ok(()) }
         });
@@ -769,12 +828,12 @@ mod unix {
         if !done {
             unsafe { libc::unlinkat(d, ctmp.as_ptr(), 0) };
         }
-        drop(fd);
         result?;
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        unsafe { libc::fstatat(d, cname.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
-        note_wrote(&info.real, st.st_ino as u64);
-        Ok(fd_mtime(&st))
+        // Asked of the file written here, not of the name: another program may have put its own there already.
+        let file = std::fs::File::from(fd);
+        let st = file.metadata().map(|m| stat_of(&m, None)).map_err(|_| Failure::Failed)?;
+        note_wrote(&info.real, st.ino);
+        Ok(Written { mtime: st.mtime, ino: st.ino, sig: st.sig() })
     }
 }
 
@@ -813,7 +872,7 @@ fn owner_only(file: &Path) -> bool {
 /// keeping the file's access list and attributes (the Mac's fcopyfile). A read-only or hard-linked file is refused, and so is
 /// one the account's permissions don't let it change (`Denied`, told apart from a file another program holds: `Busy`).
 #[cfg(windows)]
-fn write_windows(text: &str, bom: Bom, rel: &str, root: &str, base: Option<f64>) -> Result<f64, Failure> {
+fn write_windows(text: &str, bom: Bom, rel: &str, root: &str, base: Option<f64>) -> Result<Written, Failure> {
     use std::io::Write;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
@@ -865,7 +924,12 @@ fn write_windows(text: &str, bom: Bom, rel: &str, root: &str, base: Option<f64>)
         let _ = std::fs::remove_file(&tmp);
         return Err(Failure::Failed);
     }
-    if let Err(e) = still() {
+    // Looked at once more right before the swap: another program may have written the file while the copy was made.
+    let same = || match stat_path(&info.real) {
+        Some(s) if s.size == info.size && s.mtime == info.mtime => Ok(()),
+        _ => Err(Failure::Conflict),
+    };
+    if let Err(e) = still().and_then(|()| same()) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -885,17 +949,15 @@ fn write_windows(text: &str, bom: Bom, rel: &str, root: &str, base: Option<f64>)
     if owned().lock().contains(&key) {
         owner_only(real);
     }
-    let st = stat_path(&info.real);
-    if let Some(st) = &st {
-        note_wrote(&info.real, st.ino);
-    }
-    Ok(st.map_or(0.0, |s| s.mtime))
+    let Some(st) = stat_path(&info.real) else { return Ok(Written::default()) };
+    note_wrote(&info.real, st.ino);
+    Ok(Written { mtime: st.mtime, ino: st.ino, sig: st.sig() })
 }
 
 /// Writes the file whole and atomically: a new file next to it, the same permissions, owner, attributes and access list,
 /// fsynced, then renamed over it. `base` is the mtime the text was read at: a file changed since is a conflict (None forces).
-/// A link inside the folder is written through to the file it points at. A read-only file is refused. Returns the new mtime.
-pub fn write(text: &str, bom: Bom, rel: &str, root: &str, base: Option<f64>) -> Result<f64, Failure> {
+/// A link inside the folder is written through to the file it points at. A read-only file is refused.
+pub fn write(text: &str, bom: Bom, rel: &str, root: &str, base: Option<f64>) -> Result<Written, Failure> {
     #[cfg(unix)]
     {
         unix::write(text, bom, rel, root, base)
@@ -1091,12 +1153,11 @@ pub fn parse(text: &str) -> Vec<Line> {
                 let mut prev_ws: Option<usize> = None;
                 let mut cut: Option<usize> = None;
                 for (pos, c) in s.char_indices() {
-                    if c == '#' {
-                        if let Some(p) = prev_ws {
+                    if c == '#'
+                        && let Some(p) = prev_ws {
                             cut = Some(p);
                             break;
                         }
-                    }
                     prev_ws = if c.is_whitespace() { Some(pos) } else { None };
                 }
                 if let Some(p) = cut {
@@ -1170,11 +1231,10 @@ pub fn looks_secret(text: &str) -> bool {
     let mut text = text;
     // `# TODO: ...` and its kind only tag a comment.
     let t = text.trim_start_matches(['#', ' ', '\t']);
-    if let Some(colon) = t.find(':') {
-        if COMMENT_TAGS.contains(&&t[..colon]) {
+    if let Some(colon) = t.find(':')
+        && COMMENT_TAGS.contains(&&t[..colon]) {
             text = &t[colon + 1..];
         }
-    }
     if secret_like().is_match(text) {
         return true;
     }

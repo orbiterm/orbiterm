@@ -1,12 +1,12 @@
 //! The state as the dashboard and the native windows read it (RadarEngine.swift's snapshot).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use orbiterm_usage::{agy_usage, limits};
 use serde_json::{Value, json};
 
 use crate::claude::file_stat;
-use crate::model::{OtherAI, Pending, Session, SubAgent, Tokens};
+use crate::model::{FileHeat, Pending, Session, SubAgent};
 use crate::state::{MIN, State};
 use crate::support::*;
 use crate::view::*;
@@ -18,6 +18,11 @@ fn status_order(s: &str) -> i32 {
         "busy" => 2,
         _ => 3,
     }
+}
+
+/// The CPU a card shows: whole percents, so its jitter alone is no change of the state (a trace of it stays one).
+fn shown_cpu(cpu: f64) -> f64 {
+    if cpu > 0.0 && cpu < 0.5 { 0.1 } else { cpu.round() }
 }
 
 /// The session's name, or its folder's with the start of its id.
@@ -152,7 +157,7 @@ impl State {
                 continue;
             }
             let mut subs: Vec<AgentView> = mine.iter().map(|a| Self::agent_view(a, now)).filter(|a| a.running || a.parked == Some(true) || now - a.last_ts < 15.0 * MIN).collect();
-            subs.sort_by(|a, b| b.running.cmp(&a.running).then(b.last_ts.total_cmp(&a.last_ts)));
+            subs.sort_by(|a, b| b.running.cmp(&a.running).then(b.last_ts.total_cmp(&a.last_ts)).then_with(|| a.id.cmp(&b.id)));
             let n_run = subs.iter().filter(|a| a.running).count() as i64;
             running_agents += n_run;
             let pending = pending_list(&s.t, now);
@@ -164,8 +169,7 @@ impl State {
                     *pending_by_cat.entry(p.c.clone()).or_default() += 1;
                 }
             }
-            let k0 = (now / 20_000.0) as i64;
-            let spark: Vec<i64> = ((k0 - 29)..=k0).map(|k| s.t.spark.get(&k).copied().unwrap_or(0)).collect();
+            let spark = s.t.spark.shown(now);
             let mut flags: Vec<String> = Vec::new();
             if s.t.is_loop() || subs.iter().any(|a| a.is_loop) {
                 flags.push("loop?".into());
@@ -193,7 +197,7 @@ impl State {
                 status: status.into(),
                 live: s.live,
                 status_since: if s.live { s.status_since } else if s.ended_at > 0.0 { s.ended_at } else { s.t.last_ts },
-                cpu: s.cpu,
+                cpu: shown_cpu(s.cpu),
                 mem: s.mem,
                 kind: s.kind.clone(),
                 entry: s.entry.clone(),
@@ -297,8 +301,7 @@ impl State {
             }
             let host: Option<String> = if o.host_tab.is_some() { Some("app".into()) } else if live { Some("term".into()) } else { None };
             let folder = last_component(&o.cwd).to_owned();
-            let k0 = (now / 20_000.0) as i64;
-            let spark: Vec<i64> = ((k0 - 29)..=k0).map(|k| o.t.spark.get(&k).copied().unwrap_or(0)).collect();
+            let spark = o.t.spark.shown(now);
             let flags: Vec<String> = if o.ctx_max > 0.0 && o.ctx as f64 / o.ctx_max > 0.8 { vec!["ctx 80%+".into()] } else { Vec::new() };
             let conv = o.conv_id.clone().or_else(|| if o.tool == "Codex" { o.log.as_deref().and_then(orbiterm_usage::codex_hooks::session_of_log) } else { None });
             let title_fallback = if o.title.is_empty() { folder.clone() } else { o.title.clone() };
@@ -320,7 +323,7 @@ impl State {
                     status: status.clone(),
                     live,
                     status_since: o.status_since,
-                    cpu: o.cpu,
+                    cpu: shown_cpu(o.cpu),
                     mem: o.mem,
                     kind: String::new(),
                     entry: String::new(),
@@ -387,7 +390,9 @@ impl State {
             }
             briefs.push(brief);
         }
-        list.sort_by(|a, b| status_order(&a.status).cmp(&status_order(&b.status)).then(b.last_ts.total_cmp(&a.last_ts)));
+        list.sort_by(|a, b| status_order(&a.status).cmp(&status_order(&b.status)).then(b.last_ts.total_cmp(&a.last_ts)).then_with(|| a.id.cmp(&b.id)));
+        // The sessions come out of a map in any order: the same ones are the same list.
+        briefs.sort_by(|a, b| a.id.cmp(&b.id));
 
         let m0 = (now / MIN) as i64;
         self.g.minutes.retain(|k, _| *k >= m0 - 90);
@@ -399,8 +404,10 @@ impl State {
             tok_spark.push(b.map_or(0, |b| b.tok));
             cost_spark.push((b.map_or(0.0, |b| b.cost) * 10_000.0).round() / 10_000.0);
             if k > m0 - 15 {
-                for c in CATS {
-                    cat_spark.get_mut(c).expect("seeded").push(b.and_then(|b| b.cats.get(c)).copied().unwrap_or(0));
+                for (i, c) in CATS.iter().enumerate() {
+                    if let Some(list) = cat_spark.get_mut(*c) {
+                        list.push(b.map_or(0, |b| b.cats[i]));
+                    }
                 }
             }
         }
@@ -409,38 +416,42 @@ impl State {
 
         // A collision: two chats wrote the file in the last 20 minutes. A chat and its own subagents are one chat (they
         // were taken for two), and `clash` names the chats, for their cards' warning.
-        let mut heat: Vec<(&crate::model::FileHeat, Vec<String>)> = self
+        let mut heat: Vec<(&String, &FileHeat, Vec<String>)> = self
             .g
             .files
-            .values()
-            .map(|f| {
-                let mut chats: Vec<String> = f.editors.values().filter(|e| now - e.0 < 20.0 * MIN).map(|e| e.1.clone()).collect::<HashSet<_>>().into_iter().collect();
-                chats.sort();
-                (f, chats)
+            .iter()
+            .map(|(path, f)| {
+                let mut chats: Vec<String> = Vec::new();
+                if f.editors.len() > 1 {
+                    for e in f.editors.iter().filter(|e| now - e.at < 20.0 * MIN) {
+                        if !chats.contains(&e.sid) {
+                            chats.push(e.sid.clone());
+                        }
+                    }
+                    chats.sort();
+                }
+                (path, f, chats)
             })
             .collect();
+        // Files alike in all of it keep one order (by name), so the same state is the same list.
         heat.sort_by(|a, b| {
-            let (ca, cb) = (a.1.len() > 1, b.1.len() > 1);
-            if ca != cb {
-                return cb.cmp(&ca);
-            }
-            let (wa, wb) = (a.0.w * 3 + a.0.r, b.0.w * 3 + b.0.r);
-            if wa != wb { wb.cmp(&wa) } else { b.0.last.total_cmp(&a.0.last) }
+            let (wa, wb) = (a.1.w * 3 + a.1.r, b.1.w * 3 + b.1.r);
+            (b.2.len() > 1).cmp(&(a.2.len() > 1)).then(wb.cmp(&wa)).then(b.1.last.total_cmp(&a.1.last)).then_with(|| a.0.cmp(b.0))
         });
         let files: Vec<FileView> = heat
             .into_iter()
             .take(14)
-            .map(|(f, chats)| {
+            .map(|(path, f, chats)| {
                 let clash = if chats.len() > 1 { chats } else { Vec::new() };
                 FileView {
-                    p: tildify(Some(&f.p)),
-                    short: short_path(Some(&f.p)),
+                    p: tildify(Some(path)),
+                    short: short_path(Some(path)),
                     r: f.r,
                     w: f.w,
                     last: f.last,
                     collision: !clash.is_empty(),
                     clash,
-                    editors: f.editors.values().map(|e| EditorView { s: e.1.clone(), a: e.2.clone() }).collect(),
+                    editors: f.editors.iter().map(|e| EditorView { s: e.sid.clone(), a: e.agent.clone() }).collect(),
                 }
             })
             .collect();
@@ -479,7 +490,7 @@ impl State {
             agent_share: if g.cost > 0.0 { agent_cost / g.cost } else { 0.0 },
         };
         let mut by_model: Vec<&crate::model::ModelAgg> = g.by_model.values().collect();
-        by_model.sort_by(|a, b| b.cost.total_cmp(&a.cost));
+        by_model.sort_by(|a, b| b.cost.total_cmp(&a.cost).then_with(|| (&a.tool, &a.model).cmp(&(&b.tool, &b.model))));
         let by_model: Vec<ModelView> = by_model
             .into_iter()
             .map(|m| ModelView { model: m.model.clone(), tool: m.tool.clone(), priced: m.priced, cost: m.cost, calls: m.calls, tok: m.tok })
@@ -614,6 +625,3 @@ fn merged(mut value: Value, extra: Value) -> Value {
     }
     value
 }
-
-#[allow(unused)]
-fn _types(_: Tokens, _: &OtherAI) {}

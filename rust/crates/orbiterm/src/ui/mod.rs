@@ -2,8 +2,11 @@
 //! icons, the buttons and the menus.
 
 pub mod ask;
+pub mod chart;
+pub mod controls;
 pub mod fmt;
 pub mod icons;
+pub mod layer;
 pub mod menu;
 
 use gpui::prelude::*;
@@ -66,6 +69,25 @@ pub fn icon_button(id: impl Into<ElementId>, svg_text: &'static str, label: Stri
         .aria_label(label.clone())
         .tooltip(tip(label))
         .child(icon(svg_text, 1.1, c("txt3")))
+}
+
+/// The same for the one thing to do here: filled with the accent.
+pub fn icon_main(id: impl Into<ElementId>, svg_text: &'static str, label: String) -> Stateful<Div> {
+    let label = SharedString::from(label);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(em(2.0))
+        .rounded(em(0.3))
+        .cursor_pointer()
+        .bg(c("accent"))
+        .hover(|s| s.bg(c("accent-soft")))
+        .aria_label(label.clone())
+        .tooltip(tip(label))
+        .child(icon(svg_text, 1.1, c("ink")))
 }
 
 /// The one-line note under the pointer.

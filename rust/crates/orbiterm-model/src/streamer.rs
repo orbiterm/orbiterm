@@ -47,7 +47,8 @@ pub fn fake(kind: &str, real: &str) -> String {
 
 /// A folder's made-up project, by its last part, as the dashboard names it.
 pub fn project(path: &str) -> String {
-    let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let sep = |c: char| c == '/' || (cfg!(windows) && c == '\\');
+    let last = path.trim_end_matches(sep).rsplit(sep).next().unwrap_or("");
     fake("project", if last.is_empty() { path } else { last })
 }
 

@@ -19,6 +19,26 @@ pub fn uptime() -> f64 {
     START.elapsed().as_secs_f64()
 }
 
+/// Who started whom, for one look at the processes. The Mac is asked for each; on Windows each answer costs a list of
+/// every process there is, so one list, made when first needed, serves the whole look.
+#[derive(Default)]
+struct Family {
+    #[cfg(windows)]
+    all: std::cell::OnceCell<proc::Snapshot>,
+}
+
+impl Family {
+    #[cfg(windows)]
+    fn children(&self, pid: i32) -> Vec<i32> {
+        self.all.get_or_init(proc::snapshot).children.get(&pid).cloned().unwrap_or_default()
+    }
+
+    #[cfg(not(windows))]
+    fn children(&self, pid: i32) -> Vec<i32> {
+        proc::children(pid)
+    }
+}
+
 const SHELL_NAMES: [&str; 5] = ["sh", "bash", "zsh", "fish", "dash"];
 
 impl State {
@@ -80,6 +100,7 @@ impl State {
             }
             found.insert(pid, (tool, info));
         }
+        let family = Family::default();
         let mut seen: HashSet<String> = HashSet::new();
         let mut measured: HashSet<i32> = HashSet::new();
         // A launcher's child is the same session (Codex's Node script starts Codex's own binary).
@@ -159,7 +180,7 @@ impl State {
                     self.other_cpu.insert(p, (i.cpu_time, now));
                     measured.insert(p);
                 }
-                level = level.iter().flat_map(|p| proc::children(*p)).collect();
+                level = level.iter().flat_map(|p| family.children(*p)).collect();
             }
             o.cpu = used;
             // The screen alone draws 2-3 % all the time: more than that, with its servers and children counted whenever
@@ -176,7 +197,7 @@ impl State {
                 o.t.last_ts = ms;
             }
             let cwd = proc::cwd(pid).map_or_else(|| o.cwd.clone(), |p| p.to_string_lossy().into_owned());
-            let running = Self::running_command(pid);
+            let running = Self::running_command(pid, &family);
             let command = running.as_ref().map(|r| r.0.clone());
             if command != o.command {
                 o.command = command;
@@ -238,6 +259,8 @@ impl State {
         let alive: HashSet<String> = self.others.keys().cloned().collect();
         self.agy.confirms.retain(|k, _| alive.contains(k));
         self.agy.turns.retain(|k, _| alive.contains(k));
+        self.agy.log_looked.retain(|k, _| alive.contains(k));
+        self.codex.output_at.retain(|k, _| alive.contains(k));
         if self.others.len() != before {
             self.state_dirty = true;
         }
@@ -245,8 +268,8 @@ impl State {
     }
 
     /// The command a tool has a shell run right now (`zsh -lc "npm test"`), from its child processes, and when that shell started.
-    fn running_command(pid: i32) -> Option<(String, f64)> {
-        let mut level = proc::children(pid);
+    fn running_command(pid: i32, family: &Family) -> Option<(String, f64)> {
+        let mut level = family.children(pid);
         let mut found: Option<(String, f64)> = None;
         for _ in 0..3 {
             if level.is_empty() {
@@ -265,7 +288,7 @@ impl State {
                     found = Some((args[i + 1].clone(), proc::info(p).map_or(0.0, |x| x.started as f64 / 1000.0)));
                 }
             }
-            level = level.iter().flat_map(|p| proc::children(*p)).collect();
+            level = level.iter().flat_map(|p| family.children(*p)).collect();
         }
         found.map(|(line, started)| (clips(&line.replace('\n', " "), 120), started))
     }

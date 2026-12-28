@@ -45,12 +45,19 @@ pub fn sendable(name: &str, value: &str) -> bool {
     files::valid_key(name) && name.chars().count() <= 128 && value.len() <= 65_536 && !value.contains('\0')
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct EffItem {
     pub value: String,
     pub enabled: bool,
     pub index: usize,
     pub ambiguous: bool,
+}
+
+/// The value is a secret: Debug never shows it.
+impl std::fmt::Debug for EffItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EffItem").field("enabled", &self.enabled).field("index", &self.index).field("ambiguous", &self.ambiguous).finish_non_exhaustive()
+    }
 }
 
 pub type Eff = BTreeMap<String, EffItem>;
@@ -113,16 +120,14 @@ pub fn effective(lines: &[Line], synced: Option<&HashMap<String, String>>, memo:
     for (k, idxs) in &off {
         let mut pick = idxs[idxs.len() - 1];
         let mut ambiguous = false;
-        if !on.contains_key(k) {
-            if let (Some(synced), Some(memo)) = (synced, memo) {
-                if let Some(h) = synced.get(*k).filter(|h| !h.is_empty()) {
+        if !on.contains_key(k)
+            && let (Some(synced), Some(memo)) = (synced, memo)
+                && let Some(h) = synced.get(*k).filter(|h| !h.is_empty()) {
                     match idxs.iter().rev().find(|&&i| memo.h(&files::canonical(&lines[i])) == *h) {
                         Some(&m) => pick = m,
                         None => ambiguous = true,
                     }
                 }
-            }
-        }
         out.insert((*k).to_owned(), EffItem { value: files::canonical(&lines[pick]), enabled: false, index: pick, ambiguous });
     }
     for (k, &i) in &on {

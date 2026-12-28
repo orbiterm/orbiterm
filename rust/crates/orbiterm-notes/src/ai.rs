@@ -73,10 +73,6 @@ fn json_file(path: &Path) -> Option<Map<String, Value>> {
     serde_json::from_slice::<Value>(&std::fs::read(path).ok()?).ok()?.as_object().cloned()
 }
 
-fn quote(s: &str) -> String {
-    if cfg!(windows) { format!("\"{}\"", s.replace('"', "\\\"")) } else { format!("'{}'", s.replace('\'', "'\\''")) }
-}
-
 impl Tool {
     pub fn name(self) -> &'static str {
         match self {
@@ -106,22 +102,21 @@ impl Tool {
         }
     }
 
-    pub fn add(self, name: &str, launcher: &str) -> String {
-        let q = quote(launcher);
+    /// Adds `launcher` under `name` through the tool's own command. True when it did.
+    pub fn add(self, name: &str, launcher: &str) -> bool {
         match self {
-            Tool::Claude => format!("claude mcp add --scope user {name} -- {q}"),
-            Tool::Codex => format!("codex mcp add {name} -- {q}"),
-            Tool::Agy => format!("agy mcp add {name} {q}"),
-            Tool::Cursor => String::new(),
+            Tool::Claude => run(self, &["mcp", "add", "--scope", "user", name, "--", launcher]),
+            Tool::Codex => run(self, &["mcp", "add", name, "--", launcher]),
+            Tool::Agy => run(self, &["mcp", "add", name, launcher]),
+            Tool::Cursor => cursor_set(name, Some(launcher)),
         }
     }
 
-    pub fn remove(self, name: &str) -> String {
+    pub fn remove(self, name: &str) -> bool {
         match self {
-            Tool::Claude => format!("claude mcp remove --scope user {name}"),
-            Tool::Codex => format!("codex mcp remove {name}"),
-            Tool::Agy => format!("agy mcp remove {name}"),
-            Tool::Cursor => String::new(),
+            Tool::Claude => run(self, &["mcp", "remove", "--scope", "user", name]),
+            Tool::Codex | Tool::Agy => run(self, &["mcp", "remove", name]),
+            Tool::Cursor => cursor_set(name, None),
         }
     }
 
@@ -151,18 +146,23 @@ pub fn codex_command(name: &str) -> Option<String> {
             inside = line == format!("[mcp_servers.{name}]") || line == format!("[mcp_servers.\"{name}\"]");
             continue;
         }
-        if inside && line.starts_with("command")
-            && let (Some(a), Some(b)) = (line.find('"'), line.rfind('"'))
-                && a < b {
-                    return Some(line[a + 1..b].to_owned());
-                }
+        if inside && let Some(value) = line.strip_prefix("command").and_then(|l| l.trim_start().strip_prefix('=')) {
+            let value = value.trim_start();
+            // 'as it is' (how a Windows path is written) or "with escapes".
+            if let Some(rest) = value.strip_prefix('\'') {
+                return rest.split('\'').next().map(str::to_owned);
+            }
+            if let Some(Ok(text)) = serde_json::Deserializer::from_str(value).into_iter::<String>().next() {
+                return Some(text);
+            }
+        }
     }
     if inside || text.contains(&format!("[mcp_servers.{name}]")) { Some(String::new()) } else { None }
 }
 
 /// Puts our server into Cursor's mcp.json (`mcpServers.<name>` = `{"command": launcher}`), or takes it out (`launcher` None), the
 /// user's own servers and every other key left as they are. A file that isn't JSON is left alone.
-pub fn cursor_set(name: &str, launcher: Option<&str>) {
+pub fn cursor_set(name: &str, launcher: Option<&str>) -> bool {
     let mut file = cursor_home().join("mcp.json");
     // A link (dotfiles) is written through: its target changes, the link stays.
     if let Ok(real) = std::fs::canonicalize(&file) {
@@ -172,10 +172,12 @@ pub fn cursor_set(name: &str, launcher: Option<&str>) {
     match std::fs::read(&file) {
         Ok(data) => match serde_json::from_slice::<Value>(&data).ok().and_then(|v| v.as_object().cloned()) {
             Some(o) => root = o,
-            None => return,
+            None => return false,
         },
-        Err(_) if launcher.is_none() => return,
-        Err(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && launcher.is_none() => return true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // One that can't be read isn't written over.
+        Err(_) => return false,
     }
     let mut servers = root.get("mcpServers").and_then(Value::as_object).cloned().unwrap_or_default();
     match launcher {
@@ -187,65 +189,114 @@ pub fn cursor_set(name: &str, launcher: Option<&str>) {
         }
     }
     root.insert("mcpServers".into(), Value::Object(servers));
-    if let Ok(out) = serde_json::to_vec_pretty(&Value::Object(root))
-        && let Err(e) = crate::store::atomic_write(&file, &out) {
-            tracing::warn!("cursor mcp.json not written: {e}");
-        }
+    let written = serde_json::to_vec_pretty(&Value::Object(root)).map_err(std::io::Error::from).and_then(|out| crate::store::atomic_write(&file, &out));
+    if let Err(e) = &written {
+        tracing::warn!("cursor mcp.json not written: {e}");
+    }
+    written.is_ok()
 }
 
-fn run(shell: &str, command: &str) -> bool {
+/// One of a tool's own commands, from the user's login shell (where the tool is on the PATH). True when it worked.
+#[cfg(not(windows))]
+fn run(tool: Tool, args: &[&str]) -> bool {
+    let quote = |s: &&str| format!("'{}'", s.replace('\'', "'\\''"));
+    let line = format!("{} {}", tool.name(), args.iter().map(quote).collect::<Vec<_>>().join(" "));
+    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
     let mut c = Command::new(shell);
-    if cfg!(windows) {
-        c.args(["/C", command]);
+    c.args(["-ilc", &line]);
+    finish(c, tool)
+}
+
+/// One of a tool's own commands, run directly. npm's tools are .cmd files, which go through cmd.exe with every word in double quotes;
+/// a word cmd.exe would still read something into isn't run at all (windows/src/notesai.js).
+#[cfg(windows)]
+fn run(tool: Tool, args: &[&str]) -> bool {
+    use std::os::windows::process::CommandExt;
+    let Some(program) = program(tool) else { return false };
+    let mut c;
+    if program.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat")) {
+        let program = program.to_string_lossy();
+        let words: Vec<&str> = std::iter::once(&*program).chain(args.iter().copied()).collect();
+        if words.iter().any(|w| w.contains(['"', '%', '!', '\r', '\n', '\0'])) {
+            return false;
+        }
+        let line = words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" ");
+        let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        c = Command::new(root.join("System32").join("cmd.exe"));
+        // /s: cmd.exe takes off the outer quotes and runs the line between as it is. /v:off: no !delayed! expansion.
+        c.raw_arg(format!("/d /v:off /s /c \"{line}\""));
     } else {
-        c.args(["-ilc", command]);
+        c = Command::new(program);
+        c.args(args);
     }
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    c.current_dir(home()).creation_flags(CREATE_NO_WINDOW);
+    finish(c, tool)
 }
 
-fn user_shell() -> String {
+/// The tool's program: on the PATH, else where its installer puts it (the app may have started before the install).
+#[cfg(windows)]
+fn program(tool: Tool) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let env = |k: &str, or: &str| std::env::var_os(k).map_or_else(|| home().join(or), PathBuf::from);
+    let (roaming, local) = (env("APPDATA", r"AppData\Roaming"), env("LOCALAPPDATA", r"AppData\Local"));
+    let mut places: Vec<PathBuf> = [".exe", ".cmd"].iter().flat_map(|ext| std::env::split_paths(&path).map(move |d| d.join(format!("{}{ext}", tool.name())))).collect();
+    places.extend(match tool {
+        Tool::Claude => vec![home().join(r".local\bin\claude.exe"), roaming.join(r"npm\claude.cmd")],
+        Tool::Codex => vec![roaming.join(r"npm\codex.cmd")],
+        Tool::Agy => vec![local.join(r"agy\bin\agy.exe")],
+        Tool::Cursor => vec![],
+    });
+    places.into_iter().find(|p| p.is_absolute() && p.is_file())
+}
+
+fn finish(mut c: Command, tool: Tool) -> bool {
+    match c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+        Ok(s) => s.success(),
+        Err(e) => {
+            tracing::warn!("{} not run: {e}", tool.name());
+            false
+        }
+    }
+}
+
+/// The same program (Windows reads paths in any case, with either slash).
+fn same_path(a: &str, b: &str) -> bool {
     if cfg!(windows) {
-        return std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
+        let plain = |s: &str| s.replace('/', "\\").to_lowercase();
+        return plain(a) == plain(b);
     }
-    std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into())
+    a == b
 }
 
-/// The tools as the mode says (on a thread of its own: it starts each one's command from the user's login shell, where they are
-/// on the PATH). `launcher` is the notes-only launcher the AIs run; None while the app has none (nothing is added then).
+/// The tools as the mode says (on a thread of its own, one run at a time). `launcher` is the notes-only launcher the AIs run; None
+/// while the app has none (nothing is added or taken out then).
 pub fn sync(name: String, launcher: Option<PathBuf>, done: impl FnOnce() + Send + 'static) {
-    let want = (mode() != Mode::Off).then(|| launcher.clone()).flatten().map(|p| p.to_string_lossy().into_owned());
-    let known = launcher.is_some();
-    std::thread::spawn(move || {
-        if known {
-            let shell = user_shell();
+    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let work = move || {
+        let one = ONE.lock();
+        if let Some(launcher) = launcher.map(|p| p.to_string_lossy().into_owned()) {
+            // (Asked here: the switch may have moved on while another run was at it.)
+            let on = mode() != Mode::Off;
             for tool in TOOLS.iter().copied().filter(|t| t.present()) {
                 let now = tool.registered(&name);
-                if tool == Tool::Cursor {
-                    if want.is_some() && now != want || want.is_none() && now.is_some() {
-                        cursor_set(&name, want.as_deref());
-                    }
+                if on && now.as_deref().is_some_and(|n| same_path(n, &launcher)) {
                     continue;
                 }
-                match &want {
-                    Some(w) => {
-                        if now.as_deref() == Some(w.as_str()) {
-                            continue;
-                        }
-                        if now.is_some() {
-                            run(&shell, &tool.remove(&name));
-                        }
-                        run(&shell, &tool.add(&name, w));
-                    }
-                    None => {
-                        if now.is_some() {
-                            run(&shell, &tool.remove(&name));
-                        }
-                    }
+                if now.is_some() {
+                    tool.remove(&name);
+                }
+                if on && !tool.add(&name, &launcher) {
+                    tracing::warn!("{} didn't take the notes' server", tool.name());
                 }
             }
         }
+        drop(one);
         done();
-    });
+    };
+    if let Err(e) = std::thread::Builder::new().name("notes-ai".into()).spawn(work) {
+        tracing::warn!("the AIs' settings can't be brought up to date: {e}");
+    }
 }
 
 /// For Settings: the mode, whether the server is in this build, and which tools have it.

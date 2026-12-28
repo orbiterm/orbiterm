@@ -1,5 +1,6 @@
 //! Prices, tool categories, redaction, labels, shell-command reading and time (Engine/Support.swift).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
@@ -7,8 +8,10 @@ use std::sync::{LazyLock, Mutex};
 use orbiterm_base::paths;
 use orbiterm_base::proc;
 use orbiterm_base::tp;
-use regex::{Captures, Regex};
+use regex::{Captures, Regex, Replacer};
 use serde_json::Value;
+
+use crate::record::{Input, Usage};
 
 // MARK: pricing (list price, $ per million tokens)
 // Cache writes bill 1.25x input (5m TTL) or 2x input (1h TTL); cache reads bill `cr`.
@@ -124,26 +127,26 @@ pub fn int(v: Option<&Value>) -> i64 {
     }
 }
 
-pub fn cost_of(model: Option<&str>, u: &Value) -> f64 {
+pub fn cost_of(model: Option<&str>, u: &Usage) -> f64 {
     let Some(p) = price_for(model) else { return 0.0 };
-    let inp = int(u.get("input_tokens")) as f64;
-    let out = int(u.get("output_tokens")) as f64;
-    let cr = int(u.get("cache_read_input_tokens")) as f64;
-    let cw = int(u.get("cache_creation_input_tokens")) as f64;
-    let w1h = int(u.get("cache_creation").and_then(|c| c.get("ephemeral_1h_input_tokens"))) as f64;
+    let inp = u.input_tokens.0 as f64;
+    let out = u.output_tokens.0 as f64;
+    let cr = u.cache_read_input_tokens.0 as f64;
+    let cw = u.cache_creation_input_tokens.0 as f64;
+    let w1h = u.cache_creation.0.as_ref().map_or(0, |c| c.ephemeral_1h_input_tokens.0) as f64;
     let w5m = (cw - w1h).max(0.0);
     let (mut pin, mut pout, mut pcr) = (p.input, p.output, p.cr);
     if let Some(at) = p.long_at
         && inp + cr + cw > at as f64 {
             (pin, pout, pcr) = (p.long_in, p.long_out, p.long_cr);
         }
-    let speed = if u.get("speed").and_then(Value::as_str) == Some("fast") { 2.0 } else { 1.0 };
+    let speed = if u.speed.get() == Some("fast") { 2.0 } else { 1.0 };
     speed * (inp * pin + out * pout + cr * pcr + w5m * pin * 1.25 + w1h * pin * 2.0) / 1e6
 }
 
-pub fn saved_of(model: Option<&str>, u: &Value) -> f64 {
+pub fn saved_of(model: Option<&str>, u: &Usage) -> f64 {
     let Some(p) = price_for(model) else { return 0.0 };
-    int(u.get("cache_read_input_tokens")) as f64 * (p.input - p.cr) / 1e6
+    u.cache_read_input_tokens.0 as f64 * (p.input - p.cr) / 1e6
 }
 
 static MODEL_DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-\d{8}$").unwrap());
@@ -174,6 +177,11 @@ pub fn cat_of(name: &str) -> &'static str {
         _ if name.starts_with("mcp__") => "mcp",
         _ => "plan",
     }
+}
+
+/// A category's place in CATS.
+pub fn cat_index(cat: &str) -> usize {
+    CATS.iter().position(|c| *c == cat).unwrap_or(CATS.len() - 1)
 }
 
 /// The last component of a path written with either separator.
@@ -235,51 +243,74 @@ pub fn clips(s: &str, n: usize) -> String {
 // The radar may end up in a screen recording, so obvious credentials never reach the page.
 const MASK: &str = "‹•••›";
 
+// Word boundaries here are ASCII ones: a Unicode `\b` makes the regex engine take its slow path on any text with an accent.
 static SECRET_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r"sk-ant-[A-Za-z0-9_-]{10,}",
-        r"\bsk-[A-Za-z0-9_-]{20,}",
-        r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}",
-        r"\bgithub_pat_[A-Za-z0-9_]{20,}",
-        r"\blin_(?:api|oauth)_[A-Za-z0-9]{20,}",
-        r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
-        r"\bAKIA[0-9A-Z]{16}\b",
-        r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}",
-        r"\b[A-Fa-f0-9]{32,}\b",
+        r"(?-u:\b)sk-[A-Za-z0-9_-]{20,}",
+        r"(?-u:\b)(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}",
+        r"(?-u:\b)github_pat_[A-Za-z0-9_]{20,}",
+        r"(?-u:\b)lin_(?:api|oauth)_[A-Za-z0-9]{20,}",
+        r"(?-u:\b)xox[abprs]-[A-Za-z0-9-]{10,}",
+        r"(?-u:\b)AKIA[0-9A-Z]{16}(?-u:\b)",
+        r"(?-u:\b)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}",
+        r"(?-u:\b)[A-Fa-f0-9]{32,}(?-u:\b)",
     ]
     .iter()
     .map(|p| Regex::new(p).unwrap())
     .collect()
 });
 static KEY_VALUE_SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b(pass(?:word|wd)?|secret|token|api[_-]?key|apikey|authorization|bearer)(["']?\s*[:=]\s*["']?|\s+)([^\s"'&;]{6,})"#).unwrap()
+    Regex::new(r#"(?i)(?-u:\b)(pass(?:word|wd)?|secret|token|api[_-]?key|apikey|authorization|bearer)(["']?\s*[:=]\s*["']?|\s+)([^\s"'&;]{6,})"#).unwrap()
 });
 static LONG_TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9+=]{32,}").unwrap());
 
 pub fn redact(s: Option<&str>) -> String {
     let Some(s) = s.filter(|s| !s.is_empty()) else { return String::new() };
-    redact_str(s)
+    redact_str(s).into_owned()
 }
 
-pub fn redact_str(s: &str) -> String {
-    let mut t = s.to_owned();
+/// `text` with what `rx` finds replaced; the text itself when it finds nothing.
+fn replaced<'a>(text: Cow<'a, str>, rx: &Regex, with: impl Replacer) -> Cow<'a, str> {
+    let changed = match rx.replace_all(&text, with) {
+        Cow::Owned(o) => Some(o),
+        Cow::Borrowed(_) => None,
+    };
+    changed.map_or(text, Cow::Owned)
+}
+
+pub fn redact_str(s: &str) -> Cow<'_, str> {
+    let mut t = Cow::Borrowed(s);
     for rx in SECRET_PATTERNS.iter() {
-        t = rx.replace_all(&t, MASK).into_owned();
+        t = replaced(t, rx, MASK);
     }
-    t = KEY_VALUE_SECRET
-        .replace_all(&t, |c: &Captures| {
-            if c[3].starts_with('$') { c[0].to_owned() } else { format!("{}{}{MASK}", &c[1], &c[2]) }
-        })
-        .into_owned();
-    LONG_TOKEN
-        .replace_all(&t, |c: &Captures| {
-            let w = &c[0];
-            let digits = w.chars().filter(char::is_ascii_digit).count();
-            let upper = w.chars().filter(char::is_ascii_uppercase).count();
-            let lower = w.chars().filter(char::is_ascii_lowercase).count();
-            if digits >= 2 && upper >= 2 && lower >= 2 { MASK.to_owned() } else { w.to_owned() }
-        })
-        .into_owned()
+    t = replaced(t, &KEY_VALUE_SECRET, |c: &Captures| if c[3].starts_with('$') { c[0].to_owned() } else { format!("{}{}{MASK}", &c[1], &c[2]) });
+    replaced(t, &LONG_TOKEN, |c: &Captures| {
+        let w = &c[0];
+        let digits = w.chars().filter(char::is_ascii_digit).count();
+        let upper = w.chars().filter(char::is_ascii_uppercase).count();
+        let lower = w.chars().filter(char::is_ascii_lowercase).count();
+        if digits >= 2 && upper >= 2 && lower >= 2 { MASK.to_owned() } else { w.to_owned() }
+    })
+}
+
+/// A text's first bytes, cut between two characters.
+fn head_of(s: &str, bytes: usize) -> &str {
+    if s.len() <= bytes {
+        return s;
+    }
+    let mut end = bytes;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// A label made of a text that may be very long: its secrets masked, on one line, at most `n` characters. Only the start
+/// of the text is looked at, far more of it than the label shows.
+pub fn label_of(s: Option<&str>, n: usize) -> String {
+    let Some(s) = s.map(str::trim_start).filter(|s| !s.is_empty()) else { return String::new() };
+    clip(Some(&redact_str(head_of(s, 8000))), n)
 }
 
 // What leaves the computer for Claude and the other AIs (the local MCP server) is masked further: Bearer tokens, PEM
@@ -322,7 +353,7 @@ static ENV_LINE: LazyLock<Regex> = LazyLock::new(|| {
 
 pub fn redact_more(s: Option<&str>) -> String {
     let mut t = BEARER_TOKEN.replace_all(s.unwrap_or(""), |c: &Captures| format!("{}{MASK}", &c[1])).into_owned();
-    t = redact_str(&t);
+    t = redact_str(&t).into_owned();
     for rx in EXTRA_PATTERNS.iter() {
         t = rx.replace_all(&t, MASK).into_owned();
     }
@@ -352,10 +383,28 @@ pub fn host_path(u: Option<&str>) -> String {
     match split_url(u) {
         Some((host, path)) => {
             let h = host.strip_prefix("www.").unwrap_or(&host);
-            clips(&format!("{h}{}", if path == "/" || path.is_empty() { "" } else { &path }), 70)
+            clips(&format!("{h}{}", percent_decoded(&path).trim_end_matches('/')), 70)
         }
         None => clips(&redact_str(u), 70),
     }
+}
+
+/// A piece of an address with its %20s and the like as what they stand for.
+pub(crate) fn percent_decoded(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 pub fn host_of(u: Option<&str>) -> String {
@@ -458,48 +507,37 @@ fn s(label: String) -> Summary {
     Summary { label, file: None, cmd: None }
 }
 
-pub fn summarize(name: &str, input: Option<&Value>) -> Summary {
-    let empty = Value::Null;
-    let i = input.unwrap_or(&empty);
-    let get = |k: &str| i.get(k).and_then(Value::as_str);
+pub fn summarize(name: &str, i: &Input) -> Summary {
+    let on_file = |f: Option<&str>| Summary { label: short_path(f), file: f.map(str::to_owned), cmd: None };
     match name {
-        "WebSearch" => return s(clip(Some(&redact(get("query"))), 90)),
-        "WebFetch" => return s(host_path(get("url"))),
-        "Read" | "NotebookRead" | "Edit" | "MultiEdit" | "Write" => {
-            let f = get("file_path");
-            return Summary { label: short_path(f), file: f.map(str::to_owned), cmd: None };
-        }
-        "NotebookEdit" => {
-            let f = get("notebook_path");
-            return Summary { label: short_path(f), file: f.map(str::to_owned), cmd: None };
-        }
+        "WebSearch" => return s(label_of(i.query.get(), 90)),
+        "WebFetch" => return s(host_path(i.url.get())),
+        "Read" | "NotebookRead" | "Edit" | "MultiEdit" | "Write" => return on_file(i.file_path.get()),
+        "NotebookEdit" => return on_file(i.notebook_path.get()),
         "Grep" => {
-            let target = get("path").or(get("glob"));
-            return s(clip(Some(&format!("/{}/ {}", get("pattern").unwrap_or(""), short_path(target))), 70));
+            let target = i.path.get().or(i.glob.get());
+            return s(clip(Some(&format!("/{}/ {}", i.pattern.get().unwrap_or(""), short_path(target))), 70));
         }
-        "Glob" => return s(clip(get("pattern"), 70)),
+        "Glob" => return s(clip(i.pattern.get(), 70)),
         "Bash" => {
             return Summary {
-                label: clip(Some(&redact(get("description").or(get("command")))), 90),
+                label: label_of(i.description.get().or(i.command.get()), 90),
                 file: None,
-                cmd: Some(clip(Some(&redact(get("command"))), 180)),
+                cmd: Some(label_of(i.command.get(), 180)),
             };
         }
-        "Agent" | "Task" => return s(clip(Some(get("description").or(get("subagent_type")).unwrap_or("agent")), 70)),
-        "Skill" => return s(clip(get("skill"), 50)),
-        "ToolSearch" => return s(clip(get("query"), 60)),
-        "TodoWrite" => {
-            let count = i.get("todos").and_then(Value::as_array).map_or(0, Vec::len);
-            return s(tp("engine.label.todos", &[("count", &count.to_string())]));
-        }
+        "Agent" | "Task" => return s(clip(Some(i.description.get().or(i.subagent_type.get()).unwrap_or("agent")), 70)),
+        "Skill" => return s(clip(i.skill.get(), 50)),
+        "ToolSearch" => return s(clip(i.query.get(), 60)),
+        "TodoWrite" => return s(tp("engine.label.todos", &[("count", &i.todos.0.unwrap_or(0).to_string())])),
         "Workflow" => {
-            let n = get("name").map(str::to_owned).or_else(|| get("scriptPath").map(|p| last_component(p).to_owned())).unwrap_or_else(|| "workflow".into());
-            return s(clip(Some(&n), 60));
+            let n = i.name.get().or_else(|| i.script_path.get().map(last_component)).unwrap_or("workflow");
+            return s(clip(Some(n), 60));
         }
-        "SendMessage" => return s(clip(Some(&format!("→ {}", get("to").unwrap_or(""))), 50)),
+        "SendMessage" => return s(clip(Some(&format!("→ {}", i.to.get().unwrap_or(""))), 50)),
         "AskUserQuestion" => {
-            let q = i.get("questions").and_then(Value::as_array).and_then(|a| a.first()).and_then(|q| q.get("question")).and_then(Value::as_str);
-            return s(clip(q, 70));
+            let first = i.questions.0.as_ref().and_then(|q| q.first()).and_then(|q| q.0.as_ref());
+            return s(clip(first.and_then(|q| q.question.get()), 70));
         }
         _ => {}
     }
@@ -510,14 +548,14 @@ pub fn summarize(name: &str, input: Option<&Value>) -> Summary {
             server = rest;
         }
         let tool = if parts.len() > 2 { parts[2..].join("__") } else { String::new() };
-        let extra = if let Some(u) = get("url") {
+        let extra = if let Some(u) = i.url.get() {
             host_path(Some(u))
-        } else if let Some(a) = i.get("actions").and_then(Value::as_array) {
-            format!("×{}", a.len())
-        } else if let Some(a) = get("action") {
+        } else if let Some(n) = i.actions.0 {
+            format!("×{n}")
+        } else if let Some(a) = i.action.get() {
             a.to_owned()
-        } else if let Some(q) = get("query") {
-            clip(Some(&redact(Some(q))), 40)
+        } else if let Some(q) = i.query.get() {
+            label_of(Some(q), 40)
         } else {
             String::new()
         };
@@ -920,13 +958,39 @@ pub fn day_start() -> f64 {
 
 // MARK: Claude processes and the other AIs
 
-/// Whether `pid` is a running Claude Code. npm and Homebrew installs run as "claude" or "claude.exe"; the native
-/// installer's binary is named after its version (~/.local/share/claude/versions/2.1.316), whatever CLAUDE_CONFIG_DIR it
-/// runs with; any other install is known by its `sessions/<pid>.json` in Claude's folder (the engine's registry).
+/// The other Claude accounts' folders (the engine keeps them up to date): their registries name Claude's processes too.
+static ACCOUNT_DIRS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub(crate) fn set_account_dirs(dirs: Vec<String>) {
+    if let Ok(mut d) = ACCOUNT_DIRS.lock() {
+        *d = dirs;
+    }
+}
+
+/// Whether `pid` is a running Claude Code. On the Mac npm and Homebrew installs run as "claude" or "claude.exe" (the
+/// desktop app is "Claude", with a capital: not one); the native installer's binary is named after its version
+/// (~/.local/share/claude/versions/2.1.316), whatever CLAUDE_CONFIG_DIR it runs with. On Windows it is claude.exe, or node
+/// running the npm package. Any other install is known by its `sessions/<pid>.json` in an account's folder (the engine's
+/// registry).
 pub fn is_claude(pid: i32) -> bool {
-    proc::name(pid).is_some_and(|n| n.to_lowercase().starts_with("claude"))
-        || proc::path(pid).is_some_and(|p| p.replace('\\', "/").contains("/claude/versions/"))
-        || Path::new(claude_dir()).join("sessions").join(format!("{pid}.json")).exists()
+    let name = proc::name(pid).unwrap_or_default();
+    let program = if cfg!(windows) {
+        // The package runs under Node or Bun, or under the shell npm's launcher is.
+        const RUNS_PACKAGE: [&str; 6] = ["node", "bun", "deno", "cmd", "powershell", "pwsh"];
+        let name = name.to_lowercase();
+        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        name == "claude"
+            || (RUNS_PACKAGE.contains(&name)
+                && proc::arguments(pid).is_some_and(|a| a.iter().any(|a| a.replace('\\', "/").to_lowercase().contains("/@anthropic-ai/claude-code/"))))
+    } else {
+        name.starts_with("claude")
+    };
+    if program || proc::path(pid).is_some_and(|p| p.replace('\\', "/").contains("/claude/versions/")) {
+        return true;
+    }
+    let file = format!("{pid}.json");
+    let registered = |dir: &str| Path::new(dir).join("sessions").join(&file).exists();
+    registered(claude_dir()) || ACCOUNT_DIRS.lock().is_ok_and(|d| d.iter().any(|d| registered(d)))
 }
 
 /// AI coding tools besides Claude Code, by the command they run as (the program itself, or the script Node, Bun or

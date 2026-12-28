@@ -5,6 +5,7 @@
 pub mod agy_usage;
 pub mod codex_hooks;
 pub mod codex_usage;
+mod copies;
 pub mod cursor_hooks;
 pub mod cursor_usage;
 pub mod ledger;
@@ -12,3 +13,4 @@ pub mod limits;
 pub mod savers;
 pub mod support;
 pub mod token_ledger;
+mod transcript;

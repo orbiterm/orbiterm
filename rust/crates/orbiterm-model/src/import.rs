@@ -4,10 +4,15 @@
 //! Windows: the Electron app's `settings.json` in its data folder (`%APPDATA%\Atalay's Terminal`). Plus the app's own small files
 //! that live beside it (the accounts and the AI colours record). Nothing is ever written to, moved or deleted from the old app's
 //! data. A setting this app already has is never overwritten, and the copy runs once (a marker in the new settings).
+//!
+//! The deleted chats come over too, and both apps empty that list by deleting files from the same folders (`~/.claude`,
+//! `~/.codex`...). A chat put back in the old app after the copy must not be deleted by this one: which chats came from there is
+//! kept (`chatTrashImported`), and `trash::due` asks the old app's list again (`old_trash`) before one of them goes.
 
 use anyhow::{Context, Result};
 use orbiterm_base::{now_ms, paths, prefs};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The Mac app's preferences domain.
@@ -16,8 +21,25 @@ pub const MAC_DOMAIN: &str = "com.atalaykarahan.atalay-terminal";
 const DONE_KEY: &str = "importedFromOldApp";
 /// The old app's own files that come over when this app has none yet.
 const FILES: [&str; 2] = ["claude-accounts.json", "ai-colors.json"];
+/// The deleted chats that came from the old app: id to when it was deleted there (ms).
+const TRASH_IMPORTED: &str = "chatTrashImported";
+/// Windows keeps the whole chats list in one setting, `chatList`; here (as on the Mac) each part has its own.
+const CHAT_LIST: [(&str, &str); 9] = [
+    ("favorites", "chatFavorites"),
+    ("archived", "chatArchived"),
+    ("folders", "chatArchivedFolders"),
+    ("restored", "chatRestored"),
+    ("titles", "chatTitles"),
+    ("titlesAt", "chatTitlesAt"),
+    ("customSeen", "chatCustomSeen"),
+    ("pinned", "chatListPinned"),
+    ("trash", "chatTrash"),
+];
+/// The old app's own bookkeeping: its updates, and the panes and tabs of its own sessions.
+const ITS_OWN: [&str; 6] = ["lastRunBuild", "whatsNewUnread", "standalonePanes", "parkedPanes", "tabNames", "aiColors"];
 
-/// Settings never copied: system noise, window frames, update bookkeeping and anything that looks like a secret.
+/// Settings never copied: system noise, window frames, the old app's bookkeeping and anything that looks like a secret.
+/// (`shareTokens` is the "share my token counts" switch, not a secret: left behind, sharing would be on again.)
 fn skip(key: &str) -> bool {
     let k = key.to_lowercase();
     k == DONE_KEY.to_lowercase()
@@ -26,7 +48,9 @@ fn skip(key: &str) -> bool {
         || key.starts_with("SU")
         || key.starts_with("restoreStartedAt")
         || k.starts_with("com.apple.")
-        || k.contains("token")
+        || ITS_OWN.contains(&key)
+        || k.ends_with("token")
+        || ["accesstoken", "authtoken", "refreshtoken", "sessiontoken"].iter().any(|t| k.contains(t))
         || k.contains("secret")
         || k.contains("password")
         || k.contains("credential")
@@ -40,9 +64,7 @@ fn skip(key: &str) -> bool {
 pub fn legacy_settings() -> Result<Map<String, Value>> {
     #[cfg(target_os = "macos")]
     {
-        let mut m = crate::plist::domain(MAC_DOMAIN).context("cannot read the installed app's settings")?;
-        m.retain(|_, v| !v.is_null());
-        Ok(m)
+        crate::plist::domain(MAC_DOMAIN).context("cannot read the installed app's settings")
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -50,10 +72,55 @@ pub fn legacy_settings() -> Result<Map<String, Value>> {
         let file = dir.join("settings.json");
         let bytes = std::fs::read(&file).with_context(|| format!("cannot read {}", file.display()))?;
         match serde_json::from_slice::<Value>(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes))? {
-            Value::Object(m) => Ok(m),
+            Value::Object(m) => Ok(spread_chat_list(m)),
             _ => anyhow::bail!("{} is not a settings file", file.display()),
         }
     }
+}
+
+/// Windows' `chatList` taken apart into the settings this app keeps (a part that isn't there, or is empty, gives none).
+pub fn spread_chat_list(mut settings: Map<String, Value>) -> Map<String, Value> {
+    let Some(Value::Object(list)) = settings.shift_remove("chatList") else { return settings };
+    for (part, key) in CHAT_LIST {
+        let some = match list.get(part) {
+            Some(Value::Array(a)) => !a.is_empty(),
+            Some(Value::Object(m)) => !m.is_empty(),
+            _ => false,
+        };
+        if some && !settings.contains_key(key) {
+            settings.insert(key.into(), list[part].clone());
+        }
+    }
+    settings
+}
+
+/// The old app's deleted chats as they are now.
+pub enum OldTrash {
+    /// The old app (its settings) is no longer on the computer.
+    Gone,
+    /// Its settings can't be read just now.
+    Unreadable,
+    /// Each chat's id, and when it was deleted there (ms).
+    Now(BTreeMap<String, f64>),
+}
+
+/// Read again from the old app's settings (which are only read). Slow on the Mac (it asks `defaults`): off the main thread.
+pub fn old_trash() -> OldTrash {
+    match legacy_settings() {
+        Ok(m) if m.is_empty() => OldTrash::Gone,
+        Ok(m) => OldTrash::Now(deleted_at(m.get("chatTrash"))),
+        Err(_) if paths::legacy_data().is_none_or(|d| !cfg!(target_os = "macos") && !d.join("settings.json").exists()) => OldTrash::Gone,
+        Err(_) => OldTrash::Unreadable,
+    }
+}
+
+fn deleted_at(trash: Option<&Value>) -> BTreeMap<String, f64> {
+    trash.and_then(Value::as_object).into_iter().flatten().filter_map(|(id, c)| Some((id.clone(), c.get("at")?.as_f64()?))).collect()
+}
+
+/// The deleted chats that came from the old app, and when each was deleted there.
+pub fn imported_trash() -> BTreeMap<String, f64> {
+    prefs::get(TRASH_IMPORTED).as_ref().and_then(Value::as_object).into_iter().flatten().filter_map(|(id, at)| Some((id.clone(), at.as_f64()?))).collect()
 }
 
 /// The names of the old app's settings that would be copied (never their values): what a check prints.
@@ -86,8 +153,17 @@ pub fn run(again: bool) -> Result<Report> {
     if done() && !again {
         return Ok(Report::default());
     }
-    let settings = legacy_settings()?;
+    Ok(copy(&legacy_settings()?, paths::legacy_data().as_deref()))
+}
+
+/// The copy itself, from settings and a folder given (made-up ones, to try it).
+pub fn copy(settings: &Map<String, Value>, folder: Option<&Path>) -> Report {
     let mut report = Report::default();
+    // Known before the chats themselves come over: a copy cut short must not leave them looking like this app's own.
+    let theirs = deleted_at(settings.get("chatTrash"));
+    if !theirs.is_empty() && prefs::get("chatTrash").is_none() {
+        prefs::set(TRASH_IMPORTED, json!(theirs));
+    }
     let mut keys: Vec<&String> = settings.keys().collect();
     keys.sort();
     for key in keys {
@@ -100,7 +176,7 @@ pub fn run(again: bool) -> Result<Report> {
             report.copied.push(key.clone());
         }
     }
-    if let Some(dir) = paths::legacy_data() {
+    if let Some(dir) = folder {
         for name in FILES {
             let from = dir.join(name);
             let to = paths::data().join(name);
@@ -123,7 +199,7 @@ pub fn run(again: bool) -> Result<Report> {
         }
     }
     prefs::set(DONE_KEY, json!({"at": now_ms(), "from": if cfg!(target_os = "macos") { MAC_DOMAIN } else { "settings.json" }, "count": report.copied.len()}));
-    Ok(report)
+    report
 }
 
 /// A copy of one file, 0600, whole or not at all. The source is only read.

@@ -238,8 +238,8 @@ impl PeopleModel {
             let (mut acts, mut by) = (HashMap::new(), HashMap::new());
             for e in &r.entries {
                 let when = crate::merge::iso_secs(&e.at);
-                if e.kind == "invited" {
-                    if let (Some(t), Some(w)) = (e.target.as_ref(), when) {
+                if e.kind == "invited"
+                    && let (Some(t), Some(w)) = (e.target.as_ref(), when) {
                         by.entry(t.id.clone()).or_insert_with(|| {
                             let when = crate::kit::when_text(w as i64);
                             if e.actor.as_ref().map(|a| a.id.clone()) == mine {
@@ -250,7 +250,6 @@ impl PeopleModel {
                             }
                         });
                     }
-                }
                 let Some(a) = e.actor.as_ref().map(|a| a.id.clone()) else { continue };
                 if acts.contains_key(&a) {
                     continue;

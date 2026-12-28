@@ -2,11 +2,22 @@
 //! Desktop extension (Swift's `McpConnect`). The launchers start this app as the stdio bridge, wherever the app is now.
 
 use super::Config;
+use crate::ai::Tool;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
+/// The app's path as the launcher file writes it.
 fn quote(s: &str) -> String {
-    if cfg!(windows) { format!("\"{}\"", s.replace('"', "\"\"")) } else { format!("'{}'", s.replace('\'', "'\\''")) }
+    if !cfg!(windows) {
+        return format!("'{}'", s.replace('\'', "'\\''"));
+    }
+    // cmd.exe reads the file in the PC's old code page: a user name with letters outside ASCII comes from the environment instead.
+    for name in ["LOCALAPPDATA", "USERPROFILE"] {
+        if let Some(rest) = std::env::var(name).ok().filter(|d| !d.is_empty()).and_then(|d| s.strip_prefix(&d).filter(|r| r.starts_with('\\')).map(str::to_owned)) {
+            return format!("\"%{name}%{}\"", rest.replace('%', "%%"));
+        }
+    }
+    format!("\"{}\"", s.replace('%', "%%"))
 }
 
 fn ext() -> &'static str {
@@ -123,29 +134,17 @@ pub fn disconnect_desktop(c: &Config) {
     write_desktop(root);
 }
 
-/// Claude Code keeps its user-level servers in ~/.claude.json.
 pub fn code_connected(c: &Config) -> bool {
-    let Ok(data) = std::fs::read(orbiterm_base::paths::home().join(".claude.json")) else { return false };
-    serde_json::from_slice::<Value>(&data).ok().and_then(|r| r.get("mcpServers")?.get(c.server_name()).cloned()).is_some()
+    Tool::Claude.registered(&c.server_name()).is_some()
 }
 
-/// Through Claude Code's own command, from the user's login shell (where `claude` is on the PATH). Runs on a thread of its own; `done`
-/// gets true when it worked.
+/// Through Claude Code's own command. Runs on a thread of its own; `done` gets true when it worked.
 pub fn connect_code(c: &Config, done: impl FnOnce(bool) + Send + 'static) {
     write_launcher(c);
-    let command = format!("claude mcp add --scope user {} -- {}", c.server_name(), quote(&launcher(c).to_string_lossy()));
-    std::thread::spawn(move || {
-        let mut cmd;
-        if cfg!(windows) {
-            cmd = std::process::Command::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()));
-            cmd.args(["/C", &command]);
-        } else {
-            cmd = std::process::Command::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into()));
-            cmd.args(["-ilc", &command]);
-        }
-        let ok = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
-        done(ok);
-    });
+    let (name, launcher) = (c.server_name(), launcher(c).to_string_lossy().into_owned());
+    if let Err(e) = std::thread::Builder::new().name("mcp-connect".into()).spawn(move || done(Tool::Claude.add(&name, &launcher))) {
+        tracing::warn!("Claude Code can't be asked: {e}");
+    }
 }
 
 /// A Claude Desktop extension (.mcpb) with the same server: written to the app's folder. The app opens it so Claude Desktop shows
@@ -164,8 +163,10 @@ pub fn install_extension(c: &Config, version: &str) -> Result<PathBuf, &'static 
     });
     // The extension only passes stdio through to the launcher, which is the app. By hand, not 'inherit': Claude Desktop runs
     // extensions on its own Node, where an inherited stdin isn't Claude's pipe and the bridge saw it closed at once.
-    let path_js = Value::String(launcher(c).to_string_lossy().into_owned()).to_string();
-    let js = format!("const {{ spawn }} = require('child_process');\nconst c = spawn({path_js}, [], {{ stdio: ['pipe', 'pipe', 'inherit']{} }});\nc.stdin.on('error', () => {{}});\nprocess.stdin.pipe(c.stdin);\nc.stdout.pipe(process.stdout);\nc.on('close', (code) => process.exit(code ?? 0));\n", if cfg!(windows) { ", shell: true" } else { "" });
+    let path = launcher(c).to_string_lossy().into_owned();
+    // (Through a shell on Windows, as Node starts no .cmd without one: in quotes, for a folder with a space in it.)
+    let path_js = Value::String(if cfg!(windows) { format!("\"{path}\"") } else { path }).to_string();
+    let js = format!("const {{ spawn }} = require('child_process');\nconst c = spawn({path_js}, [], {{ stdio: ['pipe', 'pipe', 'inherit']{} }});\nc.stdin.on('error', () => {{}});\nprocess.stdin.pipe(c.stdin);\nc.stdout.pipe(process.stdout);\nc.on('close', (code) => process.exit(code ?? 0));\n", if cfg!(windows) { ", shell: true, windowsHide: true" } else { "" });
     std::fs::write(work.join("manifest.json"), serde_json::to_vec_pretty(&manifest).map_err(|_| "extension_prepare")?).map_err(|_| "extension_prepare")?;
     std::fs::write(work.join("server/index.js"), js).map_err(|_| "extension_prepare")?;
     let file = c.dir.join("Orbiterm.mcpb");

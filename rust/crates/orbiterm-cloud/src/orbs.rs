@@ -1,7 +1,7 @@
 //! Your ORB (the economy, CONTRACT v3) and the year-end Orbited (Wrapped). All money is in units of 1/10000 ORB. Ports the
 //! `orb` parts of social.js and cloud.js, and the API calls of wrapped.js.
 
-use crate::client::{ApiResult, Client};
+use crate::client::{ApiResult, Client, decode};
 use orbiterm_base::i18n::grouped;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,8 +38,31 @@ impl Orb {
 #[serde(default)]
 pub struct OrbMe {
     pub orb: Option<Orb>,
-    /// The last moves, as the API lists them (a kind, an amount, a time).
-    pub moves: Vec<Value>,
+    /// The API's clock.
+    pub now: i64,
+    /// The last 50 moves, the newest first.
+    pub ledger: Vec<Move>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Move {
+    /// Milliseconds.
+    pub at: f64,
+    pub kind: String,
+    pub delta: i64,
+    pub balance_after: i64,
+    /// The attack it paid for or gave back.
+    pub r#ref: Option<String>,
+    pub day: Option<String>,
+    pub target: Option<Target>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Target {
+    pub id: String,
+    pub name: Option<String>,
 }
 
 pub fn orb_me(c: &Client) -> ApiResult<OrbMe> {
@@ -99,13 +122,13 @@ impl OrbState {
     pub fn event(&mut self, ev: &Value) -> bool {
         match ev.get("type").and_then(Value::as_str) {
             Some("orb") => {
-                if let Some(o) = ev.get("orb").and_then(|o| serde_json::from_value::<Orb>(o.clone()).ok()) {
+                if let Some(o) = ev.get("orb").and_then(|o| decode::<Orb>(o.clone()).ok()) {
                     self.set(&o, false);
                 }
                 false
             }
             Some("orb_settings") => {
-                if let Some(o) = ev.get("settings").and_then(|o| serde_json::from_value::<Orb>(o.clone()).ok()) {
+                if let Some(o) = ev.get("settings").and_then(|o| decode::<Orb>(o.clone()).ok()) {
                     self.orb.get_or_insert_with(Orb::default).merge(&o);
                 }
                 true
@@ -131,7 +154,14 @@ pub struct Wrapped {
     pub watched_version: Option<i64>,
     pub sent_at: Option<String>,
     pub video: Option<WrappedVideo>,
-    pub story: Option<String>,
+    /// The story to play live, a page of the API's; an API without one leaves the video.
+    pub story: Option<Story>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Story {
+    pub url: String,
 }
 
 /// The pre-rendered video the API offers (araştırma/orbited/VIDEO-CONTRACT.md); `OrbitedVideo` downloads it.
@@ -142,6 +172,9 @@ pub struct WrappedVideo {
     pub url: String,
     pub sha256: String,
     pub bytes: i64,
+    pub duration_ms: i64,
+    /// Where each part begins, in milliseconds.
+    pub chapters: Vec<i64>,
     pub poster_url: Option<String>,
 }
 

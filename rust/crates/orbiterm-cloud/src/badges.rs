@@ -17,9 +17,10 @@ pub fn catalog(c: &Client) -> ApiResult<Value> {
 
 /// The badge shown next to your name (None takes it off).
 pub fn feature(c: &Client, id: Option<&str>) -> ApiResult<Value> {
-    c.put("v1/badges/featured", &json!({ "id": id }))
+    c.put("v1/badges/featured", &json!({ "badge": id }))
 }
 
-pub fn prestige(c: &Client, id: &str) -> ApiResult<Value> {
-    c.post("v1/badges/prestige", &json!({ "id": id }))
+/// Level 60: back to level 1 for this year's Service Medal (`not_yet` before it). The XP total keeps counting.
+pub fn prestige(c: &Client) -> ApiResult<Value> {
+    c.post("v1/badges/prestige", &json!({}))
 }

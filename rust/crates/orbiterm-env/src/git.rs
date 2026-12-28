@@ -64,12 +64,11 @@ fn read_guards(dir: &str) -> Vec<String> {
     if let Some((true, out)) = exec(dir, &cfg, Duration::from_secs(6)) {
         for line in String::from_utf8_lossy(&out).lines() {
             let mut f = line.trim().splitn(2, '\t');
-            if let (Some(scope), Some(name)) = (f.next(), f.next()) {
-                if scope == "local" || scope == "worktree" {
+            if let (Some(scope), Some(name)) = (f.next(), f.next())
+                && (scope == "local" || scope == "worktree") {
                     args.push("-c".into());
                     args.push(format!("{name}="));
                 }
-            }
         }
     }
     args
@@ -107,8 +106,8 @@ pub fn parse_remote(url: &str) -> Remote {
             h.truncate(colon);
         }
         host = h;
-    } else if !url.starts_with('/') {
-        if let Some(colon) = url.find(':') {
+    } else if !url.starts_with('/')
+        && let Some(colon) = url.find(':') {
             let mut h = url[..colon].to_owned();
             if let Some(at) = h.rfind('@') {
                 h = h[at + 1..].to_owned();
@@ -116,7 +115,6 @@ pub fn parse_remote(url: &str) -> Remote {
             host = h;
             path = url[colon + 1..].to_owned();
         }
-    }
     host = host.to_lowercase();
     // An SSH alias for several accounts (github.com-work, gitlab.com-me) is still that host.
     for h in ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"] {

@@ -381,7 +381,7 @@ impl Shortcuts {
                 return Some(tp("shortcuts.err.reserved", &[("key", &self.label(combo)), ("what", &what)]));
             }
             if let Some(other) = self.actions().iter().find(|x| x.id != id && self.combo(x.id) == combo) {
-                return Some(tp("shortcuts.err.taken", &[("key", &self.label(combo)), ("what", &other.title().to_lowercase())]));
+                return Some(tp("shortcuts.err.taken", &[("key", &self.label(combo)), ("what", &crate::util::lower(&other.title()))]));
             }
         }
         let mut all = Self::saved();

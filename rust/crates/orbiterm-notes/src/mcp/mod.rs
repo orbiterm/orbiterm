@@ -1,7 +1,7 @@
 //! Orbiterm's MCP server: the AI sessions and the notes as tools for Claude Desktop, Claude Code, Codex, Antigravity and
 //! Cursor (Swift's Mcp.swift, NotesTools.swift, NotesAI.swift; Windows' mcp.js, mcpshared.js, notestools.js, mcpbridge.cs).
 //!
-//!   an AI (stdio) -> the app itself, run as `--mcp-bridge` ([`bridge::run`]) -> a local socket (0600) + token file ->
+//!   an AI (stdio) -> the app itself, run as `--mcp-bridge` ([`bridge::run`]) -> a local socket (on Windows a named pipe) + token file ->
 //!   the running app ([`server::Server`]) -> [`dispatch::run`] -> the sessions (through [`Host`]) and the notes ([`Library`])
 //!
 //! The app implements [`Host`] for what only it knows (its terminals, their text, the AI sessions, the note windows).
@@ -11,6 +11,8 @@ pub mod bridge;
 pub mod connect;
 pub mod dispatch;
 pub mod notes_tools;
+#[cfg(windows)]
+mod pipe;
 pub mod reply;
 pub mod send;
 pub mod server;
@@ -27,6 +29,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone)]
 pub struct Config {
     /// One socket and one token per build (installed app "", staging "s", a development run…), as the sessions are.
+    /// See `new` for the copy that runs beside the installed app.
     pub tag: String,
     /// The app's executable, as the AIs run it (`<exe> --mcp-bridge`).
     pub exe: PathBuf,
@@ -39,6 +42,9 @@ pub struct Config {
 
 impl Config {
     pub fn new(tag: &str, exe: PathBuf, session_prefixes: Vec<String>) -> Self {
+        // The plain names (`orbiterm`, `orbiterm-notes`) are the installed app's in the AIs' settings. A copy that works in a folder of
+        // its own beside it goes by another one, or it would put itself in the installed app's place there.
+        let tag = if tag.is_empty() && orbiterm_base::paths::legacy_data().is_none_or(|d| d != orbiterm_base::paths::data()) { "rust" } else { tag };
         Self { tag: tag.to_owned(), exe, session_prefixes, dir: orbiterm_base::paths::data().join("mcp") }
     }
 
@@ -50,9 +56,10 @@ impl Config {
         self.dir.join(format!("{}.sock", if self.tag.is_empty() { "orbiterm" } else { &self.tag }))
     }
 
-    /// The port file (where a loopback server is: Windows has no Unix sockets here).
-    pub fn port_file(&self) -> PathBuf {
-        self.dir.join(format!("{}.port", if self.tag.is_empty() { "orbiterm" } else { &self.tag }))
+    /// The pipe's name (Windows): one per build and user.
+    #[cfg(windows)]
+    pub fn pipe(&self) -> std::io::Result<String> {
+        Ok(format!(r"\\.\pipe\orbiterm-mcp-{}-{}", if self.tag.is_empty() { "atl" } else { &self.tag }, pipe::my_sid()?))
     }
 
     pub fn token_file(&self) -> PathBuf {
@@ -117,6 +124,10 @@ pub trait Host: Send + Sync {
     fn claude_reply(&self, session_id: &str) -> Option<String>;
     /// The log or transcript the engine matched to an AI session other than Claude.
     fn log_path(&self, session_id: &str) -> Option<String>;
+    /// What a waiting Codex asks to run, by its conversation (its hook's), when the engine has no words for it.
+    fn codex_asks(&self, _conv_id: &str) -> Option<String> {
+        None
+    }
     /// The folders the live terminals are in (for "move to project").
     fn live_folders(&self) -> Vec<String> {
         vec![]

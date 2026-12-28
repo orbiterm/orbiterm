@@ -6,7 +6,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
 use orbiterm_base::paths;
-use serde_json::Value;
+
+use crate::record::{Content, Record};
 
 /// The text of Claude's last reply in session `session_id`, None when there is none.
 pub fn text(session_id: &str) -> Option<String> {
@@ -14,26 +15,22 @@ pub fn text(session_id: &str) -> Option<String> {
     let tail = read_tail(&file, 4 << 20)?;
     let mut parts: Vec<String> = Vec::new();
     for line in tail.lines().rev() {
-        let Ok(rec) = serde_json::from_str::<Value>(line) else { continue };
-        if rec.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+        let Ok(rec) = serde_json::from_str::<Record>(line) else { continue };
+        if rec.is_sidechain.0 {
             continue;
         }
-        let content = rec.get("message").and_then(|m| m.get("content"));
-        match rec.get("type").and_then(Value::as_str) {
+        let content = rec.message.0.map(|m| m.content).unwrap_or_default();
+        match rec.kind.get() {
             Some("assistant") => {
-                let texts = content
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter(|b| b.get("type").and_then(Value::as_str) == Some("text")).filter_map(|b| b.get("text").and_then(Value::as_str)).filter(|t| !t.trim().is_empty()).map(str::to_owned).collect::<Vec<_>>())
-                    .unwrap_or_default();
+                let texts: Vec<String> = content.blocks().filter(|b| b.kind.get() == Some("text")).filter_map(|b| b.text.get()).filter(|t| !t.trim().is_empty()).map(str::to_owned).collect();
                 parts.splice(0..0, texts);
             }
             Some("user") => {
                 // What you wrote ends the reply; a tool's result is part of it.
-                if content.is_some_and(Value::is_string) {
+                if matches!(content, Content::Text(_)) {
                     return joined(parts);
                 }
-                let has_text = content.and_then(Value::as_array).is_some_and(|a| a.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("text")));
-                if has_text && rec.get("isMeta").and_then(Value::as_bool) != Some(true) {
+                if content.blocks().any(|b| b.kind.get() == Some("text")) && !rec.is_meta.0 {
                     return joined(parts);
                 }
             }

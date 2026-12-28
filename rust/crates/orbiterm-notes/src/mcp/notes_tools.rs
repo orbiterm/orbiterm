@@ -442,6 +442,10 @@ fn window_note(ctx: &Context, id: Option<&str>, open: bool, keep_on_top: Option<
     if (!open || keep_on_top.is_some()) && ctx.host.note_live_in_window(id) && !ctx.library.pause() {
         return busy;
     }
+    // The dashboard's own note going out to a window of its own: not under the user's keys either.
+    if open && !ctx.host.note_live_in_window(id) && ctx.library.on_screen(id) && !ctx.library.pause() {
+        return busy;
+    }
     let title = match ctx.library.agent_window(id) {
         Ok(t) => t,
         Err(_) => {

@@ -9,7 +9,7 @@ use crate::model::{Pending, Tokens};
 
 /// One live-feed record (the page's `session.log`, the ticker's events): `k` is the kind (tool, result, prompt, say, sys,
 /// usage, think, turn), `t` when, `s` the session, `a` the subagent.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Event {
     pub k: String,
     pub t: f64,
@@ -45,7 +45,7 @@ pub struct Event {
     pub input: Option<i64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum EventC {
     Cat(String),
@@ -67,14 +67,14 @@ impl Event {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LastCall {
     pub l: String,
     pub t: f64,
     pub s: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Research {
     pub id: String,
     pub t: f64,
@@ -89,7 +89,7 @@ pub struct Research {
     pub hosts: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ShellCall {
     pub id: String,
     pub t: f64,
@@ -102,7 +102,7 @@ pub struct ShellCall {
     pub d: Option<f64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TickerItem {
     pub id: String,
     pub t: f64,
@@ -112,7 +112,7 @@ pub struct TickerItem {
 }
 
 /// A subagent as the page shows it (Claude's, Antigravity's and Cursor's).
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct AgentView {
     pub id: String,
     pub sid: String,
@@ -142,7 +142,7 @@ pub struct AgentView {
     pub last: Option<Pending>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct FileView {
     pub p: String,
     pub short: String,
@@ -154,13 +154,13 @@ pub struct FileView {
     pub editors: Vec<EditorView>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EditorView {
     pub s: String,
     pub a: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SessionView {
     pub id: String,
     pub name: String,
@@ -221,7 +221,7 @@ pub struct SessionView {
     pub conv_id: Option<Option<String>>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Totals {
     pub live: i64,
     #[serde(rename = "sessionsToday")]
@@ -254,7 +254,7 @@ pub struct Totals {
     pub agent_share: f64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ModelView {
     pub model: String,
     pub tool: String,
@@ -265,7 +265,7 @@ pub struct ModelView {
 }
 
 /// The whole picture the orbit map's page reads.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct StateView {
     pub day0: f64,
     pub booted: bool,

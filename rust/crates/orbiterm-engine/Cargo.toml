@@ -20,3 +20,4 @@ notify.workspace = true
 regex.workspace = true
 rusqlite.workspace = true
 md-5 = "0.10"
+memchr = "2"

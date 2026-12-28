@@ -19,6 +19,7 @@ use crate::fractional::n_keys_between;
 use crate::util::{len16, new_id, slice16, valid_id};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use yrs::types::text::YChange;
 use yrs::types::Attrs;
@@ -283,13 +284,28 @@ fn any_bool(o: Option<Out>) -> bool {
 }
 
 fn any_to_value(a: &Any) -> Value {
-    let mut s = String::new();
-    a.to_json(&mut s);
-    serde_json::from_str(&s).unwrap_or(Value::Null)
+    match a {
+        Any::Null | Any::Undefined | Any::Buffer(_) => Value::Null,
+        Any::Bool(b) => (*b).into(),
+        Any::Number(n) if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 => (*n as i64).into(),
+        Any::Number(n) => serde_json::Number::from_f64(*n).map_or(Value::Null, Value::Number),
+        Any::BigInt(n) => (*n).into(),
+        Any::String(s) => s.to_string().into(),
+        Any::Array(l) => Value::Array(l.iter().map(any_to_value).collect()),
+        Any::Map(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), any_to_value(v))).collect()),
+    }
 }
 
+/// Every number goes as JavaScript's: the other apps can't write a note whose fields hold a BigInt.
 fn value_to_any(v: &Value) -> Any {
-    Any::from_json(&v.to_string()).unwrap_or(Any::Null)
+    match v {
+        Value::Null => Any::Null,
+        Value::Bool(b) => Any::Bool(*b),
+        Value::Number(n) => Any::Number(n.as_f64().unwrap_or(0.0)),
+        Value::String(s) => Any::String(s.as_str().into()),
+        Value::Array(l) => Any::Array(l.iter().map(value_to_any).collect::<Vec<_>>().into()),
+        Value::Object(o) => Any::Map(Arc::new(o.iter().map(|(k, v)| (k.clone(), value_to_any(v))).collect())),
+    }
 }
 
 /// A text's hidden (h: true) and shown (h: false) runs.
@@ -404,7 +420,11 @@ pub mod origin {
 
 type FocusMeta = Option<Focus>;
 
+/// One thread at a time works on it, the live line's too (yrs' undo and its observers panic or race otherwise): the library's
+/// lock sees to that.
 pub struct NoteDoc {
+    // Before the undo managers they belong to: dropped first.
+    _subs: Vec<yrs::Subscription>,
     doc: Doc,
     map: MapRef,
     edits: MapRef,
@@ -414,8 +434,8 @@ pub struct NoteDoc {
     /// Who is writing here (an AI's change says whose it was).
     pub account: String,
     pub shared: bool,
-    /// A block has been in the document.
-    pub filled: bool,
+    /// Goes up with every change, whoever made it.
+    changes: Arc<AtomicU64>,
     um: UndoManager<FocusMeta>,
     ai_um: UndoManager<FocusMeta>,
     /// Where the cursor was just before the change being made: undo brings it back there.
@@ -433,16 +453,33 @@ impl NoteDoc {
         let popped = Arc::new(parking_lot::Mutex::new(None));
         let um = Self::manager(&doc, &map, &[origin::LOCAL, origin::INPUT, origin::AI], 1200);
         let ai_um = Self::manager(&doc, &map, &[origin::AI], 0);
-        let pf = pending_focus.clone();
-        std::mem::forget(um.observe_item_added(move |_, e| *e.meta_mut() = pf.lock().clone()));
-        let (pp, pf2) = (popped.clone(), pending_focus.clone());
-        let _ = pf2;
-        std::mem::forget(um.observe_item_popped(move |_, e| *pp.lock() = Some(e.meta().clone())));
-        let mut me = Self { doc, map, edits, origin: origin::LOCAL, ai_by: String::new(), account: String::new(), shared: false, filled: false, um, ai_um, pending_focus, popped };
+        let (pf, pp) = (pending_focus.clone(), popped.clone());
+        let mut subs = vec![um.observe_item_added(move |_, e| *e.meta_mut() = pf.lock().clone()), um.observe_item_popped(move |_, e| *pp.lock() = Some(e.meta().clone()))];
+        let changes = Arc::new(AtomicU64::new(0));
+        let counted = changes.clone();
+        // (Can't fail on a document nothing else has yet.)
+        subs.extend(doc.observe_transaction_cleanup(move |_, e| {
+            if e.before_state != e.after_state || !e.delete_set.is_empty() {
+                counted.fetch_add(1, Ordering::Relaxed);
+            }
+        }));
+        let mut me = Self { _subs: subs, doc, map, edits, origin: origin::LOCAL, ai_by: String::new(), account: String::new(), shared: false, changes, um, ai_um, pending_focus, popped };
         if !blocks.is_empty() {
             me.load(blocks);
         }
         me
+    }
+
+    /// A shared note's document from its kept state (None: nothing kept yet). Never from the note's blocks: a document made
+    /// from those would join the server's as a second copy of the text.
+    pub fn shared(state: Option<&[u8]>, account: &str) -> anyhow::Result<Self> {
+        let mut d = Self::new(vec![]);
+        d.shared = true;
+        d.account = account.to_owned();
+        if let Some(s) = state {
+            d.apply_state(s, origin::INIT)?;
+        }
+        Ok(d)
     }
 
     fn manager(doc: &Doc, map: &MapRef, origins: &[&str], timeout: u64) -> UndoManager<FocusMeta> {
@@ -492,20 +529,35 @@ impl NoteDoc {
     // ---------- reading ----------
 
     /// The blocks in order.
-    pub fn list(&mut self) -> Vec<Block> {
+    pub fn list(&self) -> Vec<Block> {
         let txn = self.doc.transact();
         let mut out: Vec<Block> = self.map.iter(&txn).filter_map(|(id, v)| if let Out::YMap(m) = v { Some(derive(&txn, id, &m)) } else { None }).collect();
         drop(txn);
-        if !out.is_empty() {
-            self.filled = true;
-        }
         out.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
         out
     }
 
     /// The blocks kept as JSON, the way notes are written to disk.
-    pub fn to_plain(&mut self) -> Vec<Value> {
+    pub fn to_plain(&self) -> Vec<Value> {
         self.list().iter().map(Block::plain).collect()
+    }
+
+    /// How often it changed: the same number, the same document.
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Relaxed)
+    }
+
+    /// A shared note whose text hasn't come yet (nothing kept here, the server not heard): the kept copy is on show, and
+    /// nothing is written or saved.
+    pub fn waiting(&self) -> bool {
+        self.shared && self.doc.transact().state_vector().is_empty()
+    }
+
+    /// A note always has a block to write in: one somebody emptied gets it.
+    pub fn never_empty(&mut self) {
+        if self.is_empty() && !self.waiting() {
+            self.load(vec![Block::new("p", "")]);
+        }
     }
 
     pub fn has(&self, id: &str) -> bool {
@@ -719,6 +771,9 @@ impl NoteDoc {
     }
 
     fn insert_in(&self, txn: &mut TransactionMut, after: Option<&str>, specs: &[Block]) -> Vec<String> {
+        if self.shared && txn.state_vector().is_empty() {
+            return vec![];
+        }
         let Some(keys) = self.keys(txn, after, specs.len(), None) else { return vec![] };
         let mut ids = Vec::new();
         for (k, b) in specs.iter().enumerate() {
@@ -865,6 +920,50 @@ impl NoteDoc {
         self.note_edit(&mut txn, &was);
     }
 
+    /// Made `next`, block by block by their ids: the same note as it was written somewhere else meanwhile (while it was being
+    /// shared, or by another app on the same folder).
+    pub fn follow(&mut self, next: &[Block]) {
+        let now: std::collections::HashMap<String, Block> = self.list().into_iter().map(|b| (b.id.clone(), b)).collect();
+        let want: HashSet<&str> = next.iter().map(|b| b.id.as_str()).collect();
+        let mut prev: Option<String> = None;
+        for b in next {
+            let Some(had) = now.get(&b.id) else {
+                prev = self.insert(prev.as_deref(), std::slice::from_ref(b)).pop().or(prev);
+                continue;
+            };
+            prev = Some(b.id.clone());
+            if had.plain() == b.plain() {
+                continue;
+            }
+            if let Some(e) = &b.extra {
+                self.set_extra(&b.id, e);
+            }
+            if is_known(&b.kind) && is_known(&had.kind) {
+                let mut txn = self.tx();
+                self.rewrite(&mut txn, &b.id, b);
+                if let Some(x) = self.text_ref(&txn, &b.id).filter(|_| (&b.hide, &b.show) != (&had.hide, &had.show)) {
+                    let mut plain = Attrs::new();
+                    plain.insert("h".into(), Any::Null);
+                    let n = x.len(&txn);
+                    x.format(&mut txn, 0, n, plain);
+                    mark(&mut txn, &x, &b.hide, &b.show, 0);
+                }
+            }
+        }
+        let gone: Vec<String> = now.into_keys().filter(|id| !want.contains(id.as_str())).collect();
+        if !gone.is_empty() {
+            self.remove(&gone);
+        }
+        let order: Vec<String> = self.list().into_iter().map(|b| b.id).collect();
+        if order.iter().map(String::as_str).ne(next.iter().map(|b| b.id.as_str())) {
+            let mut after: Option<String> = None;
+            for b in next.iter().filter(|b| order.contains(&b.id)) {
+                self.move_blocks(std::slice::from_ref(&b.id), after.as_deref());
+                after = Some(b.id.clone());
+            }
+        }
+    }
+
     /// An AI's change is told to the note's other writers: who, for whom, when and which blocks, in the document itself (so a
     /// friend who is offline now sees it later). At most five are kept.
     fn note_edit(&self, txn: &mut TransactionMut, was: &std::collections::HashMap<String, String>) {
@@ -876,7 +975,7 @@ impl NoteDoc {
             return;
         }
         let mut e = Map::new();
-        e.insert("by".into(), self.ai_by.clone().into());
+        e.insert("by".into(), crate::util::cut16(if self.ai_by.is_empty() { "AI" } else { &self.ai_by }, 24).into());
         e.insert("for".into(), self.account.clone().into());
         e.insert("at".into(), serde_json::json!(orbiterm_base::now_ms().floor()));
         e.insert("blocks".into(), Value::Array(hit.into_iter().map(Value::String).collect()));
@@ -1010,16 +1109,20 @@ impl NoteDoc {
         Ok(())
     }
 
-    /// Calls `f` with every update this document makes that isn't from `skip`'s origin (to send to the live line).
-    pub fn observe_updates(&self, skip: &'static str, f: impl Fn(Vec<u8>) + Send + Sync + 'static) -> yrs::Subscription {
-        let skip = Origin::from(skip);
+    /// Calls `f` with every update made here (not what came from the live line), while the subscription is kept.
+    pub fn observe_updates(&self, f: impl Fn(Vec<u8>) + Send + Sync + 'static) -> anyhow::Result<yrs::Subscription> {
+        let remote = Origin::from(origin::REMOTE);
         self.doc
             .observe_update_v1(move |txn, e| {
-                if txn.origin() != Some(&skip) {
+                if txn.origin() != Some(&remote) {
                     f(e.update.clone());
                 }
             })
-            .expect("observe update")
+            .map_err(|e| anyhow::anyhow!("the document's changes can't be followed: {e}"))
+    }
+
+    pub fn client_id(&self) -> u64 {
+        self.doc.client_id()
     }
 
     /// A place in a block's text that stays with the letters (a friend typing before it moves it): JSON.
@@ -1040,22 +1143,5 @@ impl NoteDoc {
         let x = TextRef::from(off.branch);
         let id = self.map.iter(&txn).find_map(|(id, v)| if let Out::YMap(m) = v { (m.get(&txn, "x").and_then(|o| if let Out::YText(t) = o { Some(t) } else { None }) == Some(x.clone())).then(|| id.to_owned()) } else { None })?;
         Some((id, off.index as usize))
-    }
-}
-
-impl NoteDoc {
-    /// The blocks as JSON without needing exclusive access (a copy read from the document).
-    pub fn snapshot(&self) -> Vec<Value> {
-        let txn = self.doc.transact();
-        let mut out: Vec<Block> = self.map.iter(&txn).filter_map(|(id, v)| if let Out::YMap(m) = v { Some(derive(&txn, id, &m)) } else { None }).collect();
-        out.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
-        out.iter().map(Block::plain).collect()
-    }
-}
-
-impl NoteDoc {
-    /// The Yjs document itself (a handle to it: the live line works on it).
-    pub fn ydoc(&self) -> Doc {
-        self.doc.clone()
     }
 }

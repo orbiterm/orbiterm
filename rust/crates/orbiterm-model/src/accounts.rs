@@ -6,7 +6,7 @@
 //! means one default account and nothing visible anywhere. `projects` is what earlier builds kept (the account last used per repo);
 //! it is carried through as it is, and read once into the picks.
 
-use crate::util::{exists, quote};
+use crate::util::{exists, folder_key, keep_aside, quote, read_object, run_bounded};
 use crate::worktree;
 use orbiterm_base::{now_ms, paths, prefs, t};
 use parking_lot::{Mutex, ReentrantMutex};
@@ -57,6 +57,8 @@ impl ClaudeAccount {
 
 struct Cache {
     mtime: f64,
+    /// The file is there and doesn't read: it is kept aside before it is written.
+    broken: bool,
     list: Vec<ClaudeAccount>,
     projects: BTreeMap<String, String>,
 }
@@ -108,18 +110,17 @@ fn read() -> (Vec<ClaudeAccount>, BTreeMap<String, String>) {
     }
     let mut list = Vec::new();
     let mut projects = BTreeMap::new();
-    if m >= 0.0
-        && let Ok(bytes) = std::fs::read(file_path())
-        && let Ok(Value::Object(j)) = serde_json::from_slice::<Value>(&bytes)
-    {
-        let s = |a: &Value, k: &str| a.get(k).and_then(Value::as_str).map(str::to_owned);
+    let file = read_object(&file_path());
+    let broken = file.as_ref().is_none_or(|j| !j.is_empty() && !j.get("accounts").is_some_and(Value::is_array));
+    if let Some(j) = file {
+        let s = |a: &Value, k: &str| a.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
         for a in j.get("accounts").and_then(Value::as_array).into_iter().flatten() {
-            let Some(id) = s(a, "id").filter(|i| !i.is_empty()) else { continue };
+            let Some(id) = s(a, "id") else { continue };
             // The colour goes into the pages' styles: only "r, g, b" is taken from the file.
             let hue = s(a, "hue").filter(|h| valid_hue(h)).unwrap_or_else(|| HUES[0].into());
             let label = s(a, "label").unwrap_or_else(|| id.clone());
             list.push(ClaudeAccount {
-                dir: s(a, "dir").filter(|d| !d.is_empty()),
+                dir: s(a, "dir"),
                 email: s(a, "email").unwrap_or_default(),
                 org_id: s(a, "orgId").unwrap_or_default(),
                 org_name: s(a, "orgName").unwrap_or_default(),
@@ -137,7 +138,7 @@ fn read() -> (Vec<ClaudeAccount>, BTreeMap<String, String>) {
     if !list.iter().any(ClaudeAccount::is_default) {
         list.insert(0, placeholder());
     }
-    *CACHE.lock() = Some(Cache { mtime: m, list: list.clone(), projects: projects.clone() });
+    *CACHE.lock() = Some(Cache { mtime: m, broken, list: list.clone(), projects: projects.clone() });
     (list, projects)
 }
 
@@ -154,6 +155,12 @@ fn write(list: &[ClaudeAccount], projects: &BTreeMap<String, String>) {
         })
         .collect();
     let out = json!({"accounts": accounts, "projects": projects});
+    // What it could not read is not written over: the accounts in it would be lost.
+    read();
+    let broken = CACHE.lock().as_ref().is_some_and(|c| c.broken);
+    if broken && !keep_aside(&file_path()) {
+        return;
+    }
     match serde_json::to_vec_pretty(&out) {
         Ok(bytes) => {
             if let Err(e) = paths::write_private(&file_path(), &bytes) {
@@ -212,21 +219,27 @@ impl ClaudeAccounts {
     // ---------- the account new terminals start with ----------
 
     /// What a folder's own pick is kept under: its repo's main folder (a worktree goes with its repo), else the folder.
+    /// None on Windows for a network folder: looking there sends its computer the user's sign-in.
     fn memory_key(dir: &str) -> Option<String> {
-        if !Path::new(dir).is_absolute() {
+        if !Path::new(dir).is_absolute() || (cfg!(windows) && dir.starts_with(['\\', '/'])) {
             return None;
         }
-        worktree::source().info(dir).map(|w| w.main).or_else(|| Some(Path::new(dir).canonicalize().unwrap_or_else(|_| PathBuf::from(dir)).to_string_lossy().into_owned()))
+        if let Some(w) = worktree::source().info(dir) {
+            return Some(if cfg!(windows) { folder_key(&w.main) } else { w.main });
+        }
+        let real = Path::new(dir).canonicalize().unwrap_or_else(|_| PathBuf::from(dir)).to_string_lossy().into_owned();
+        Some(folder_key(real.strip_prefix(r"\\?\").unwrap_or(&real)))
     }
 
     /// The picks per repo or folder. The first time, what earlier builds kept per repo (`projects` in the accounts file) comes along,
     /// except the default account: they wrote down whatever the picker showed, so there it meant "nothing picked here".
-    fn repo_picks() -> BTreeMap<String, String> {
+    /// In the order they were picked, the last one last.
+    fn repo_picks() -> Vec<(String, String)> {
         if let Some(Value::Object(m)) = prefs::get(REPO_KEY) {
             return m.into_iter().filter_map(|(k, v)| Some((k, v.as_str()?.to_owned()))).collect();
         }
         let (list, projects) = read();
-        let old: BTreeMap<String, String> = projects.into_iter().filter(|(_, id)| list.iter().any(|a| &a.id == id && !a.is_default())).collect();
+        let old: Vec<(String, String)> = projects.into_iter().filter(|(_, id)| list.iter().any(|a| &a.id == id && !a.is_default())).collect();
         prefs::set(REPO_KEY, strings(&old));
         old
     }
@@ -244,9 +257,12 @@ impl ClaudeAccounts {
         if let Some(key) = dir.and_then(Self::memory_key) {
             let _io = IO.lock();
             let mut m = Self::repo_picks();
-            if m.get(&key).map(String::as_str) != Some(id) {
-                m.insert(key, id.to_owned());
-                prefs::set(REPO_KEY, strings(&m));
+            if !m.iter().any(|(k, v)| *k == key && v == id) {
+                m.retain(|(k, _)| *k != key);
+                m.push((key, id.to_owned()));
+                // Kept small (the settings file is written whole on every change): past 200 folders, the one changed longest ago goes.
+                let from = m.len().saturating_sub(200);
+                prefs::set(REPO_KEY, strings(&m[from..]));
             }
         }
         // Picked on purpose: what Claude Code said about its sign-in before is asked again.
@@ -261,9 +277,11 @@ impl ClaudeAccounts {
         if prefs::string(PICKED_KEY).as_deref() == Some(id) {
             prefs::remove(PICKED_KEY);
         }
-        let m = Self::repo_picks();
-        if m.values().any(|v| v == id) {
-            prefs::set(REPO_KEY, strings(&m.into_iter().filter(|(_, v)| v != id).collect()));
+        let mut m = Self::repo_picks();
+        let before = m.len();
+        m.retain(|(_, v)| v != id);
+        if m.len() != before {
+            prefs::set(REPO_KEY, strings(&m));
         }
         let mut s = SIGNED_OUT.lock();
         s.0.remove(id);
@@ -289,7 +307,7 @@ impl ClaudeAccounts {
 
     /// The folder's own pick, then the last pick anywhere.
     fn picks(dir: Option<&str>) -> Vec<String> {
-        [dir.and_then(Self::memory_key).and_then(|k| Self::repo_picks().get(&k).cloned()), prefs::string(PICKED_KEY)].into_iter().flatten().collect()
+        [dir.and_then(Self::memory_key).and_then(|key| Self::repo_picks().into_iter().find(|(k, _)| *k == key).map(|(_, id)| id)), prefs::string(PICKED_KEY)].into_iter().flatten().collect()
     }
 
     /// What a new shell in `dir` is started with: None for the default account. Each use also asks, in the background, whether the
@@ -352,7 +370,7 @@ impl ClaudeAccounts {
     pub fn create(label: &str, hue: Option<&str>, mcp_names: &[&str]) -> Option<ClaudeAccount> {
         let _io = IO.lock();
         let (list, projects) = read();
-        let name = label.trim();
+        let name = clean_label(label);
         if name.is_empty() {
             return None;
         }
@@ -363,7 +381,8 @@ impl ClaudeAccounts {
             slug = "account".into();
         }
         let (mut id, mut n) = (slug.clone(), 2);
-        while list.iter().any(|a| a.id == id) {
+        // Nor a folder that is there already (another copy of the app made it): its sign-in would be this account's.
+        while list.iter().any(|a| a.id == id) || exists(&root().join(&id)) {
             id = format!("{slug}-{n}");
             n += 1;
         }
@@ -386,7 +405,7 @@ impl ClaudeAccounts {
         if taken.contains(&initial) {
             initial = name.to_uppercase().chars().find(|c| c.is_alphabetic() && !taken.contains(&c.to_string())).map_or(initial, |c| c.to_string());
         }
-        let chosen = hue.map_or_else(|| HUES[list.len() % HUES.len()].to_owned(), str::to_owned);
+        let chosen = hue.filter(|h| valid_hue(h)).unwrap_or(HUES[list.len() % HUES.len()]).to_owned();
         let account = ClaudeAccount {
             id,
             dir: Some(dir.to_string_lossy().into_owned()),
@@ -394,7 +413,7 @@ impl ClaudeAccounts {
             org_id: String::new(),
             org_name: String::new(),
             plan: String::new(),
-            label: name.to_owned(),
+            label: name,
             initial,
             hue: chosen,
         };
@@ -414,15 +433,16 @@ impl ClaudeAccounts {
     }
 
     pub fn rename(id: &str, label: &str) {
-        let name = label.trim();
+        let name = clean_label(label);
         if !name.is_empty() {
-            Self::update(id, |a| a.label = name.to_owned());
+            Self::update(id, |a| a.label = name);
         }
     }
 
     /// Takes an account out: its sign-out, its links and its folder. Never through a link: a link is unlinked, never followed. The
     /// default account stays. Returns an error line, or None when done. The folder goes once Claude Code has signed it out, in the
-    /// background.
+    /// background. An account the installed app has too (its list was copied from there) only leaves this app's list: signed out and
+    /// deleted, it would be gone in that one as well.
     pub fn remove(id: &str) -> Option<String> {
         let _io = IO.lock();
         let (current, saved) = read();
@@ -437,9 +457,12 @@ impl ClaudeAccounts {
         write(&rest, &saved.into_iter().filter(|(_, v)| v != id).collect());
         Self::forget_picks(id);
         let limits = Self::limits_path(a);
+        let shared = in_old_app(&dir);
         std::thread::spawn(move || {
-            run_claude("auth logout", Some(&dir), 25);
-            delete_folder(&dir);
+            if !shared {
+                run_claude("auth logout", Some(&dir), 25);
+                delete_folder(&dir);
+            }
             let _ = std::fs::remove_file(limits);
         });
         None
@@ -487,7 +510,7 @@ impl ClaudeAccounts {
         if let Some(dir) = &a.dir {
             return Path::new(dir).join(".claude.json");
         }
-        if std::env::var_os("CLAUDE_CONFIG_DIR").is_some() { paths::claude().join(".claude.json") } else { paths::home().join(".claude.json") }
+        if std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|v| !v.is_empty()) { paths::claude().join(".claude.json") } else { paths::home().join(".claude.json") }
     }
 
     /// Orbiterm's two MCP servers (the Claude access and the notes) follow the default account's config into every other account's:
@@ -500,7 +523,8 @@ impl ClaudeAccounts {
             return;
         }
         let _io = IO.lock();
-        let mine = servers_in(&Self::config_file(def));
+        // Not readable just now (Claude writes it often): "none registered" would take them out of every account.
+        let Some(mine) = servers_in(&Self::config_file(def)) else { return };
         for a in list.iter().filter(|a| !a.is_default()) {
             if !a.dir.as_deref().is_some_and(|d| Path::new(d).exists()) {
                 continue;
@@ -525,10 +549,7 @@ impl ClaudeAccounts {
             return;
         }
         let _io = IO.lock();
-        let mine = servers_in(&Self::config_file(&def));
-        if mine.is_empty() {
-            return;
-        }
+        let Some(mine) = servers_in(&Self::config_file(&def)).filter(|m| !m.is_empty()) else { return };
         edit_servers(&Self::config_file(a), |s| {
             for (k, v) in &mine {
                 if !s.contains_key(k) {
@@ -554,6 +575,10 @@ impl ClaudeAccounts {
                     m.insert("signedIn".into(), Value::Bool(a.is_default() || !a.email.is_empty()));
                     // The one new terminals start with where nothing else was picked: always exactly one.
                     m.insert("forNew".into(), Value::Bool(a.id == next));
+                    // Windows without the right to link a file: the settings were copied, and changes to them don't come along.
+                    if a.dir.as_deref().is_some_and(|d| std::fs::symlink_metadata(Path::new(d).join("settings.json")).is_ok_and(|s| s.is_file())) {
+                        m.insert("note".into(), t("claudeAccounts.copyNote").into());
+                    }
                 }
                 d
             })
@@ -562,7 +587,20 @@ impl ClaudeAccounts {
     }
 }
 
-fn strings(m: &BTreeMap<String, String>) -> Value {
+/// An account's name as it is kept: at most 24 characters.
+fn clean_label(label: &str) -> String {
+    label.trim().chars().take(24).collect::<String>().trim_end().to_owned()
+}
+
+/// Whether the installed app has an account in this folder (true too when its list is there and can't be read).
+fn in_old_app(dir: &str) -> bool {
+    let Some(file) = paths::legacy_data().map(|d| d.join("claude-accounts.json")) else { return false };
+    let Some(j) = read_object(&file) else { return true };
+    let real = |p: &str| folder_key(&Path::new(p).canonicalize().unwrap_or_else(|_| PathBuf::from(p)).to_string_lossy());
+    j.get("accounts").and_then(Value::as_array).into_iter().flatten().filter_map(|a| a.get("dir")?.as_str()).any(|d| !d.is_empty() && real(d) == real(dir))
+}
+
+fn strings(m: &[(String, String)]) -> Value {
     Value::Object(m.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect::<Map<_, _>>())
 }
 
@@ -609,59 +647,42 @@ fn check(id: &str) {
     });
 }
 
-/// `claude auth status --json` as JSON: the shell may print its own lines first, the JSON starts at the first brace.
+/// `claude auth status --json` as JSON: the user's shell may print lines of its own before and after it.
 fn auth_status(dir: Option<&str>) -> Option<Value> {
-    let text = run_claude("auth status --json", dir, 25)?;
-    let start = text.find('{')?;
-    serde_json::from_str(&text[start..]).ok()
+    json_in(&run_claude("auth status --json", dir, 25)?)
+}
+
+/// The first JSON object in a text that has other things around it.
+fn json_in(text: &str) -> Option<Value> {
+    text.match_indices('{').find_map(|(at, _)| serde_json::Deserializer::from_str(&text[at..]).into_iter::<Value>().next()?.ok().filter(|v| v.as_object().is_some_and(|m| !m.is_empty())))
 }
 
 /// Runs `claude <args>` and returns what it printed, given up after `timeout` seconds. On the Mac through the user's login shell
 /// (where `claude` is on the PATH); another account's folder is also set on the command itself, as in its terminals: the shell's rc
 /// files run after our environment and may set their own, and a sign-out or a status must reach this account and no other.
 pub fn run_claude(args: &str, dir: Option<&str>, timeout: u64) -> Option<String> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    let env = crate::launch::child_environment(dir, None);
+    use std::process::Command;
+    // A key in the environment would answer for the account's sign-in, the default one's too.
+    let mut env = crate::launch::child_environment(dir, None);
+    env.retain(|(k, _)| !["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].iter().any(|n| k.eq_ignore_ascii_case(n)));
     let mut cmd;
     if cfg!(windows) {
-        let exe = crate::launch::claude_program()?;
-        let shell = exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-        cmd = if shell {
-            let mut c = Command::new("cmd");
-            c.arg("/C").arg(&exe);
-            c
-        } else {
-            Command::new(&exe)
-        };
+        // npm's claude.cmd too: std gives it to cmd.exe with its arguments quoted for it.
+        cmd = Command::new(crate::launch::claude_program()?);
         cmd.args(args.split_whitespace());
     } else {
-        let prefix = dir.map(|d| format!("env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN CLAUDE_CONFIG_DIR={} ", quote(d))).unwrap_or_default();
         cmd = Command::new(crate::launch::user_shell());
-        cmd.arg("-ilc").arg(format!("{prefix}claude {args}"));
+        cmd.arg("-ilc").arg(claude_line(args, dir));
     }
-    cmd.env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
-    let mut out = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = out.read_to_end(&mut buf);
-        buf
-    });
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if start.elapsed().as_secs() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            Err(_) => return None,
-        }
-    }
-    Some(String::from_utf8_lossy(&reader.join().ok()?).into_owned())
+    cmd.env_clear().envs(env).current_dir(paths::home());
+    let out = run_bounded(&mut cmd, std::time::Duration::from_secs(timeout), true)?;
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The Mac login shell's line for one of Claude's own commands.
+fn claude_line(args: &str, dir: Option<&str>) -> String {
+    let prefix = dir.map(|d| format!("env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN CLAUDE_CONFIG_DIR={} ", quote(d))).unwrap_or_default();
+    format!("{prefix}claude {args}")
 }
 
 fn make_private_dir(p: &Path) -> std::io::Result<()> {
@@ -686,17 +707,13 @@ fn link_item(src: &Path, dest: &Path) {
     #[cfg(windows)]
     {
         if src.is_dir() {
-            let ok = std::process::Command::new("cmd")
-                .arg("/C")
-                .arg("mklink")
-                .arg("/J")
-                .arg(dest)
-                .arg(src)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
-            if !ok {
+            use std::os::windows::process::CommandExt;
+            // Both paths always in quotes: cmd takes an & in a user's name for the end of the command. (A quote can't be in a path.)
+            let mut mklink = std::process::Command::new("cmd");
+            mklink.raw_arg(format!("/D /S /C \"mklink /J \"{}\" \"{}\"\"", dest.display(), src.display()));
+            mklink.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            crate::util::no_window(&mut mklink);
+            if !mklink.status().is_ok_and(|s| s.success()) {
                 tracing::warn!("cannot link {}", dest.display());
             }
         } else if std::os::windows::fs::symlink_file(src, dest).is_err() && std::fs::copy(src, dest).is_err() {
@@ -741,16 +758,17 @@ fn delete_folder(dir: &str) {
     let _ = std::fs::remove_dir(dir);
 }
 
-fn servers_in(file: &Path) -> Map<String, Value> {
-    std::fs::read(file)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|j| j.get("mcpServers").and_then(Value::as_object).cloned())
-        .unwrap_or_default()
+/// The servers in a config: none when there is no file, None when it can't be read.
+fn servers_in(file: &Path) -> Option<Map<String, Value>> {
+    let mut j = read_object(file)?;
+    Some(match j.shift_remove("mcpServers") {
+        Some(Value::Object(m)) => m,
+        _ => Map::new(),
+    })
 }
 
-/// Changes `mcpServers` in an account's config, every other key as it is (a link is written through). A file that is not JSON is
-/// left alone. Contents are never logged. Claude Code (running under that account) writes the same file often: the change is made
+/// Changes `mcpServers` in an account's config, every other key as it is (a link is written through). A file that can't be read or
+/// is not JSON is left alone. Contents are never logged. Claude Code (running under that account) writes the same file often: the change is made
 /// on a fresh read, the file is read once more right before it is replaced and, if Claude changed it meanwhile, the change is made
 /// again on that; the new file is written beside it (0600 from the start) and renamed over it, so nothing ever sees half a file.
 fn edit_servers(file: &Path, change: impl Fn(&mut Map<String, Value>)) {
@@ -763,13 +781,22 @@ fn edit_servers(file: &Path, change: impl Fn(&mut Map<String, Value>)) {
         }
     }
     for _ in 0..3 {
-        let data = std::fs::read(&real).ok();
+        let data = match std::fs::read(&real) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // It is there: written as an empty one, the account's own settings would be lost.
+            Err(_) => return,
+        };
         let mut root: Map<String, Value> = Map::new();
         if let Some(bytes) = &data {
             let Ok(Value::Object(j)) = serde_json::from_slice::<Value>(bytes) else { return };
             root = j;
         }
-        let mut s = root.get("mcpServers").and_then(Value::as_object).cloned().unwrap_or_default();
+        let mut s = match root.get("mcpServers") {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(m)) => m.clone(),
+            Some(_) => return,
+        };
         let before = s.clone();
         change(&mut s);
         if s == before {

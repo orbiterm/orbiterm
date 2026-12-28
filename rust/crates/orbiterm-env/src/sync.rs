@@ -269,12 +269,11 @@ impl State {
         let key = self.real(folder);
         let root = self.root_cache.get(&key)?.clone();
         for (id, st) in &self.store.shares {
-            if st.links.iter().any(|l| l.root == root) {
-                if let Some(s) = self.share(id).cloned() {
+            if st.links.iter().any(|l| l.root == root)
+                && let Some(s) = self.share(id).cloned() {
                     let prefix = prefix_of(self, folder, &root);
                     return Some(LinkFor { share: s, root, prefix });
                 }
-            }
         }
         None
     }
@@ -355,7 +354,7 @@ impl EnvSync {
                     s.watch();
                     n += 1;
                     // The network came back, the Mac woke, or five minutes passed: pull everything.
-                    if n % 150 == 0 {
+                    if n.is_multiple_of(150) {
                         s.kick();
                     }
                 }
@@ -618,7 +617,7 @@ impl EnvSync {
         let r = self.call("GET", "v1/env/shares", None);
         let Some(list) = r.json.get("shares").and_then(Value::as_array).filter(|_| r.error.is_none()) else { return };
         let ids: HashSet<String> = list.iter().filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
-        let (gone, previous): (Vec<(String, String)>, ()) = {
+        let gone: Vec<(String, String)> = {
             let mut st = self.st.lock();
             let previous = st.shares.clone();
             // A share that fails to decode keeps what this Mac knew of it (if anything): only the server's list says a share is over.
@@ -631,16 +630,14 @@ impl EnvSync {
                 .collect();
             st.shares = now;
             // A share this account is no longer in (removed or stopped while this computer was off): its state goes.
-            let gone = st
+            st
                 .store
                 .shares
                 .keys()
                 .filter(|id| !ids.contains(*id))
                 .map(|id| (id.clone(), previous.iter().find(|p| &p.id == id).map(|p| p.title.clone()).unwrap_or_default()))
-                .collect();
-            (gone, ())
+                .collect()
         };
-        let _ = previous;
         for (id, title) in gone {
             let silent = title.is_empty() || self.st.lock().ending_by_me.contains(&id);
             self.end_share(&id, if silent { None } else { Some(Msg::with("env.share.ended.removed", &[("title", streamer::shown(&title))])) });
@@ -744,11 +741,10 @@ impl EnvSync {
             st.last_full.remove(id);
             st.known = None;
             self.persist_locked(&st);
-            if had {
-                if let Some(t) = text {
+            if had
+                && let Some(t) = text {
                     st.ended = Some(t);
                 }
-            }
             st.bump();
         }
         self.notify();
@@ -772,11 +768,10 @@ impl EnvSync {
         st.complete.clear();
         st.shares.clear();
         st.store = EnvStore::default();
-        if let Some(p) = self.state_path(&st) {
-            if let Some(s) = std::fs::read(&p).ok().and_then(|d| serde_json::from_slice::<EnvStore>(&d).ok()).filter(|s| s.v == 1) {
+        if let Some(p) = self.state_path(&st)
+            && let Some(s) = std::fs::read(&p).ok().and_then(|d| serde_json::from_slice::<EnvStore>(&d).ok()).filter(|s| s.v == 1) {
                 st.store = s;
             }
-        }
         st.bump();
         drop(st);
         self.notify();
@@ -852,8 +847,9 @@ impl EnvSync {
     /// The share root of a folder, worked out here and now (runs git: never on a thread that draws).
     pub fn share_root_blocking(&self, folder: &str) -> String {
         let key = self.st.lock().real(folder);
-        if let Some(r) = self.st.lock().root_cache.get(&key) {
-            return r.clone();
+        let cached = self.st.lock().root_cache.get(&key).cloned();
+        if let Some(r) = cached {
+            return r;
         }
         let r = root_of(&key);
         self.st.lock().root_cache.insert(key, r.clone());
@@ -876,11 +872,10 @@ impl EnvSync {
     pub fn known_roots(&self) -> Vec<Known> {
         let linked: Vec<String> = {
             let st = self.st.lock();
-            if let Some((at, roots)) = &st.known {
-                if at.elapsed() < Duration::from_secs(60) {
+            if let Some((at, roots)) = &st.known
+                && at.elapsed() < Duration::from_secs(60) {
                     return roots.clone();
                 }
-            }
             st.store.shares.values().flat_map(|s| s.links.iter().map(|l| l.root.clone())).collect()
         };
         let mut folders = self.client.open_folders();
@@ -1132,13 +1127,12 @@ impl EnvSync {
             if need_full {
                 st.last_full.insert(id.to_owned(), Instant::now());
             }
-            if let Some(mut s) = st.share(id).cloned() {
-                if s.files != new_files || s.seq != seq {
+            if let Some(mut s) = st.share(id).cloned()
+                && (s.files != new_files || s.seq != seq) {
                     s.files = new_files;
                     s.seq = s.seq.max(seq);
                     st.upsert(s);
                 }
-            }
             // A file that left the share: its state is dropped and it is no longer watched; the local file stays.
             if let Some(ss) = st.store.shares.get_mut(id) {
                 for l in &mut ss.links {
@@ -1240,6 +1234,7 @@ impl EnvSync {
     /// Remote changes into the link's files, then local changes out. Returns true when something was held back (an editor with
     /// unsaved edits, or a file that can't be written or is missing): the cursor then stays, so the changes come again.
     /// `initial` is for the files that are new to this link; `allow_danger` the dangerous names (path, name) the user said Apply to.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn reconcile(
         self: &Arc<Self>,
         id: &str,
@@ -1727,17 +1722,13 @@ impl EnvSync {
                 }
                 if cur.ambiguous {
                     // Switched off here: the server's own value goes out as switched off, never another commented line's.
-                    if let Some(s) = &s {
-                        if let Some(t) = server_file.get(name).filter(|t| !t.deleted) {
-                            if s.v > 0 && s.e && t.version == s.v {
-                                if let Some(tv) = &t.value {
-                                    if sendable(name, tv) && memo.h(tv) == s.h {
+                    if let Some(s) = &s
+                        && let Some(t) = server_file.get(name).filter(|t| !t.deleted)
+                            && s.v > 0 && s.e && t.version == s.v
+                                && let Some(tv) = &t.value
+                                    && sendable(name, tv) && memo.h(tv) == s.h {
                                         pass.pushes.push(Push { path: path.to_owned(), name: name.clone(), op: "set", value: Some(tv.clone()), enabled: false, base: s.v });
                                     }
-                                }
-                            }
-                        }
-                    }
                     continue;
                 }
                 if !sendable(name, &cur.value) {
@@ -1959,13 +1950,12 @@ fn apply(lines: &mut Vec<Line>, eff: &mut Eff, edited: &mut bool, unwritable: &m
         return false;
     }
     let h = memo.h(value);
-    if let Some(x) = effective_one(lines, name, Some(&h), memo) {
-        if x.index == target && !x.ambiguous && same(Some(&x.value), Some(value)) && x.enabled == enabled {
+    if let Some(x) = effective_one(lines, name, Some(&h), memo)
+        && x.index == target && !x.ambiguous && same(Some(&x.value), Some(value)) && x.enabled == enabled {
             eff.insert(name.to_owned(), x);
             *edited = true;
             return true;
         }
-    }
     if added {
         lines.pop();
     } else {

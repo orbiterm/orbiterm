@@ -14,7 +14,7 @@ async-channel.workspace = true
 libc.workspace = true
 parking_lot.workspace = true
 regex.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 tracing.workspace = true
 
@@ -22,4 +22,7 @@ tracing.workspace = true
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSString", "NSURL", "NSError", "NSObject", "NSArray"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
+# The Recycle Bin (trash.rs) is a COM call with an object of ours in it; GPUI builds the same version of these.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
+windows-core = "0.62"
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }

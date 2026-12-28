@@ -1,8 +1,11 @@
 //! What the list and the accounts need to know of git worktrees. The answers come from the git crate (read from files only);
 //! it hands them over with `set_source` once at launch. Until then no folder is in a worktree.
 
-use parking_lot::RwLock;
+use crate::util::folder_key;
+use parking_lot::{Mutex, RwLock};
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 /// Where a folder sits in a git repo's worktrees.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,4 +68,29 @@ pub fn set_source(source: Arc<dyn WorktreeSource>) {
 
 pub fn source() -> Arc<dyn WorktreeSource> {
     SOURCE.read().clone()
+}
+
+/// Folders outside any repo, their links followed, and when that was read. The git crate keeps what it reads of a folder for 30
+/// seconds; this is the one part of the answer it reads anew each time, a walk over the disk per folder at every look at the list.
+static PLACES: LazyLock<Mutex<HashMap<String, (String, Instant)>>> = LazyLock::new(Mutex::default);
+
+/// The key of the folder a path leads to (its links followed: two spellings of one folder are one card), and what it is of a repo.
+pub fn place(source: &dyn WorktreeSource, cwd: &str) -> (String, Option<WorktreeInfo>) {
+    if let Some(i) = source.info(cwd) {
+        // Read with the links followed already: no second look at the disk.
+        let key = if i.sub.is_empty() { folder_key(&i.top) } else { folder_key(&format!("{}/{}", i.top, i.sub)) };
+        return (key, Some(i));
+    }
+    let mut places = PLACES.lock();
+    if let Some((key, at)) = places.get(cwd)
+        && at.elapsed() < Duration::from_secs(30)
+    {
+        return (key.clone(), None);
+    }
+    let key = folder_key(&source.real(cwd));
+    if places.len() > 2000 {
+        places.clear();
+    }
+    places.insert(cwd.to_owned(), (key.clone(), Instant::now()));
+    (key, None)
 }

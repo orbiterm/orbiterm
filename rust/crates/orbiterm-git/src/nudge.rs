@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use orbiterm_base::{now_ms, prefs, t, tp};
+use orbiterm_model::streamer;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -98,7 +99,8 @@ impl Offer {
     }
 }
 
-/// The offer for a session and the others in its working tree.
-pub fn offer(me: &Live, ai: &str, top: &str, rest: &[&Live]) -> Offer {
-    Offer { sid: me.id.clone(), tool: me.name.clone(), folder: crate::fsx::leaf(top), top: top.into(), dir: me.cwd.clone(), ai: ai.into(), others: rest.iter().map(|o| o.name.clone()).collect(), opened_in: None }
+/// The offer for a session and the others in its working tree. `masked`: streamer mode, the folder's made-up name.
+pub fn offer(me: &Live, ai: &str, top: &str, rest: &[&Live], masked: bool) -> Offer {
+    let folder = if masked { streamer::project(top) } else { crate::fsx::leaf(top) };
+    Offer { sid: me.id.clone(), tool: me.name.clone(), folder, top: top.into(), dir: me.cwd.clone(), ai: ai.into(), others: rest.iter().map(|o| o.name.clone()).collect(), opened_in: None }
 }

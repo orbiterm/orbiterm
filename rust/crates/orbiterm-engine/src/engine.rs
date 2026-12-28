@@ -1,7 +1,7 @@
 //! The engine's thread: boot, the file watcher, the timers and publishing (RadarEngine.swift's boot, timers, startWatch
 //! and publishing).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -19,13 +19,14 @@ use crate::chat_paths::cursor_home;
 use crate::state::{EngineEvent, Job, MIN, State};
 use crate::support::{claude_dir, now_ms};
 use crate::usage_glue;
-use crate::view::{Event, InitView, NativeEvent, SessionBrief};
+use crate::view::{InitView, NativeEvent, SessionBrief, StateView};
 use crate::{Host, GitSession};
 
 /// What the app and the engine's helper threads tell its thread.
 pub(crate) enum Cmd {
     Start,
     RequestInit,
+    PageOpen(bool),
     SetAppShells(HashMap<i32, String>),
     Dismiss(String, Option<i32>),
     RefreshHistory,
@@ -82,7 +83,8 @@ impl Engine {
         }
     }
 
-    /// Reads everything once (the first index), then watches. The first state is sent as `EngineEvent::Init`.
+    /// Reads everything once (the first index), then watches. The first state is sent as `EngineEvent::Init` as soon as the
+    /// index is done.
     pub fn start(&self) {
         self.send(Cmd::Start);
     }
@@ -90,6 +92,12 @@ impl Engine {
     /// Sends the first state again (a page that was loaded after the engine booted).
     pub fn request_init(&self) {
         self.send(Cmd::RequestInit);
+    }
+
+    /// Whether the orbit map's page is open. Only then do the events carry their JSON; opening it sends the first state
+    /// again, with it.
+    pub fn set_page_open(&self, open: bool) {
+        self.send(Cmd::PageOpen(open));
     }
 
     /// Shell pid of every in-app terminal tab, so their sessions can be matched by parent pid.
@@ -160,9 +168,14 @@ enum Tick {
     History,
     Usage,
     NewDay,
-    Publish,
     Ledger,
 }
+
+/// Timers due this soon run with the one that is due now: one wake-up instead of several.
+const TOGETHER: Duration = Duration::from_millis(400);
+/// The state goes out at most this often while things happen, and this often when nothing does (its figures by time).
+const BUSY: Duration = Duration::from_secs(1);
+const QUIET: Duration = Duration::from_secs(5);
 
 struct Timer {
     every: Duration,
@@ -186,6 +199,8 @@ impl Runner {
     }
 
     fn run(mut self) {
+        // The app waits for the first index; after it the engine is no one's hurry (`boot` lowers it).
+        set_priority(Priority::First);
         loop {
             let now = Instant::now();
             // What is due.
@@ -194,21 +209,25 @@ impl Runner {
             for j in due_jobs {
                 self.job(j);
             }
-            let due_ticks: Vec<Tick> = self.timers.iter().filter(|t| t.next <= now).map(|t| t.tick).collect();
-            for t in &mut self.timers {
-                if t.next <= now {
+            if self.timers.iter().any(|t| t.next <= now) {
+                let mut due: Vec<Tick> = Vec::new();
+                for t in self.timers.iter_mut().filter(|t| t.next <= now + TOGETHER) {
                     t.next = now + t.every;
+                    due.push(t.tick);
                 }
-            }
-            for t in due_ticks {
-                self.tick(t);
+                for t in due {
+                    self.tick(t);
+                }
             }
             if self.paths_due.is_some_and(|d| d <= now) {
                 self.paths_due = None;
                 let paths = std::mem::take(&mut self.paths);
                 self.on_paths(paths);
             }
-            let next = self.st.jobs.iter().map(|(t, _)| *t).chain(self.timers.iter().map(|t| t.next)).chain(self.paths_due).min();
+            if self.publish_due().is_some_and(|d| d <= Instant::now()) {
+                self.st.publish_state();
+            }
+            let next = self.st.jobs.iter().map(|(t, _)| *t).chain(self.timers.iter().map(|t| t.next)).chain(self.paths_due).chain(self.publish_due()).min();
             let wait = next.map_or(Duration::from_secs(3600), |t| t.saturating_duration_since(Instant::now()));
             match self.rx.recv_timeout(wait) {
                 Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => return,
@@ -218,15 +237,27 @@ impl Runner {
         }
     }
 
+    /// When the state goes out next: a second after the last one if something changed, else a few seconds after it.
+    fn publish_due(&self) -> Option<Instant> {
+        let last = self.st.last_state_at.filter(|_| self.st.booted)?;
+        Some(last + if self.st.state_dirty { BUSY } else { QUIET })
+    }
+
     fn command(&mut self, c: Cmd) {
         let st = &mut self.st;
         match c {
             Cmd::Start => self.boot(),
             Cmd::RequestInit => {
+                // Before the index is done there is none; it is sent by itself then.
                 if st.booted {
                     st.send_init();
-                } else {
-                    st.init_wanted = true;
+                }
+            }
+            Cmd::PageOpen(open) => {
+                let opened = open && !st.page_open;
+                st.page_open = open;
+                if opened && st.booted {
+                    st.send_init();
                 }
             }
             Cmd::SetAppShells(map) => {
@@ -241,8 +272,8 @@ impl Runner {
             Cmd::RefreshHistory => st.scan_history(false),
             Cmd::RepublishNames => {
                 st.state_dirty = true;
-                // The page's JSON may be unchanged (ended chats aren't in it): the windows still need the names.
-                st.last_state_json.clear();
+                // The state may be unchanged (ended chats aren't in it): the windows still need the names.
+                st.sent = None;
                 st.publish_state();
                 st.publish_history();
             }
@@ -291,6 +322,7 @@ impl Runner {
                 let n = days.len();
                 st.usage.ledger.freeze(days, to);
                 tracing::info!("spend ledger read {n} days in {secs:.1}s");
+                give_back();
             }
             Cmd::LogPathOfOther(id, reply) => {
                 let _ = reply.send(st.others.get(&id).and_then(|o| o.log.clone()));
@@ -356,8 +388,11 @@ impl Runner {
                 st.refresh_agy_usage();
                 st.refresh_cursor_usage();
             }
-            Tick::NewDay => st.maybe_new_day(),
-            Tick::Publish => st.publish_state(),
+            Tick::NewDay => {
+                if st.maybe_new_day() {
+                    give_back();
+                }
+            }
             Tick::Ledger => st.read_ledger(),
         }
     }
@@ -380,9 +415,7 @@ impl Runner {
         st.booted = true;
         st.poll_processes();
         tracing::info!("indexed {n} transcripts in {:.1}s", t0.elapsed().as_secs_f64());
-        if st.init_wanted {
-            st.send_init();
-        }
+        st.send_init();
         st.scan_history(true);
         self.start_watch();
         let st = &mut self.st;
@@ -400,12 +433,15 @@ impl Runner {
             (120, Tick::History),
             (60, Tick::Usage),
             (60, Tick::NewDay),
-            (1, Tick::Publish),
             (3600, Tick::Ledger),
         ] {
             let every = Duration::from_secs(secs);
             self.timers.push(Timer { every, next: now + every, tick });
         }
+        // What the index needed and nothing else will.
+        self.st.reader.release();
+        give_back();
+        set_priority(Priority::Utility);
     }
 
     // MARK: the watcher
@@ -519,7 +555,7 @@ pub(crate) fn limits_accounts(accounts: &[crate::ClaudeAccountInfo]) -> limits::
 impl State {
     // MARK: jobs
 
-    fn refresh_status_of(&mut self, tool: &str, ids: Vec<String>, read: impl Fn(&mut State, &mut crate::model::OtherAI)) {
+    fn refresh_status_of(&mut self, ids: Vec<String>, read: impl Fn(&mut State, &mut crate::model::OtherAI)) {
         let ms = now_ms();
         for id in ids {
             self.with_other(&id, |st, o| {
@@ -532,13 +568,12 @@ impl State {
                 }
             });
         }
-        let _ = tool;
         self.publish_state();
     }
 
     fn agy_changed(&mut self) {
         let ids: Vec<String> = self.live_others("Antigravity").into_iter().filter(|id| self.others.get(id).is_some_and(|o| !o.cwd.is_empty())).collect();
-        self.refresh_status_of("Antigravity", ids, |st, o| {
+        self.refresh_status_of(ids, |st, o| {
             let cwd = o.cwd.clone();
             st.read_antigravity(o, &cwd);
         });
@@ -547,7 +582,7 @@ impl State {
     fn codex_changed(&mut self) {
         let ids = self.live_others("Codex");
         let ms = now_ms();
-        self.refresh_status_of("Codex", ids, move |st, o| {
+        self.refresh_status_of(ids, move |st, o| {
             let (cwd, since) = (o.cwd.clone(), o.t.first_ts / 1000.0);
             st.read_codex_log(o, &cwd, since, ms);
         });
@@ -556,7 +591,7 @@ impl State {
     /// Cursor's hook wrote an event: its planet's turn, calls and subagents are read again at once.
     fn cursor_changed(&mut self) {
         let ids = self.live_others("Cursor");
-        self.refresh_status_of("Cursor", ids, |st, o| st.read_cursor_events(o));
+        self.refresh_status_of(ids, |st, o| st.read_cursor_events(o));
     }
 
     /// A Codex asked for an approval, or its answer came: its planet waits, or works again, now.
@@ -589,7 +624,7 @@ impl State {
         }
         self.usage.codex_pending = true;
         let tx = self.cmd.clone();
-        spawn_low("codex usage", move || {
+        spawn_low("codex usage", Priority::Utility, move || {
             let _ = tx.send(Cmd::CodexUsage(usage_glue::read_codex()));
         });
     }
@@ -603,7 +638,7 @@ impl State {
         }
         self.usage.agy_pending = true;
         let tx = self.cmd.clone();
-        spawn_low("agy usage", move || {
+        spawn_low("agy usage", Priority::Utility, move || {
             let _ = tx.send(Cmd::AgyUsage(usage_glue::read_agy()));
         });
     }
@@ -616,7 +651,7 @@ impl State {
         }
         self.usage.cursor_pending = true;
         let tx = self.cmd.clone();
-        spawn_low("cursor usage", move || {
+        spawn_low("cursor usage", Priority::Utility, move || {
             let _ = tx.send(Cmd::CursorUsage(usage_glue::read_cursor()));
         });
     }
@@ -624,7 +659,7 @@ impl State {
     // MARK: spend ledger
 
     /// The days before today the ledger doesn't have yet, read from the transcripts on a thread of their own (the first
-    /// time all of them, a few seconds' work), then frozen.
+    /// time all of them, gigabytes, in the background), then frozen.
     pub(crate) fn read_ledger(&mut self) {
         if now_ms() - self.day0 < 10.0 * MIN {
             return;
@@ -632,7 +667,7 @@ impl State {
         let Some((from, to)) = self.usage.ledger.begin_reading(self.day0) else { return };
         let projects = PathBuf::from(&self.projects);
         let tx = self.cmd.clone();
-        spawn_low("spend ledger", move || {
+        spawn_low("spend ledger", Priority::Background, move || {
             let t0 = Instant::now();
             let days = Ledger::scan(&projects, from, to);
             let _ = tx.send(Cmd::LedgerDone(days, to, t0.elapsed().as_secs_f64()));
@@ -642,41 +677,50 @@ impl State {
     // MARK: publishing
 
     pub(crate) fn send_init(&mut self) {
-        self.init_wanted = false;
-        let snap = self.snapshot();
-        let state = Arc::new(snap.state);
-        let log: Vec<Event> = self.log[self.log.len().saturating_sub(160)..].to_vec();
-        let Ok(json) = serde_json::to_string(&InitView { state: &state, log: &log }) else {
-            return tracing::warn!("the first state is not valid JSON");
-        };
+        let (state, briefs) = self.take_snapshot();
+        let log = self.log.clone();
+        let page_log = &log[log.len().saturating_sub(160)..];
+        let json = self.page_json(&InitView { state: &state, log: page_log });
         let _ = self.out.try_send(EngineEvent::Init { state: state.clone(), log, json });
-        let _ = self.out.try_send(EngineEvent::State { state, briefs: snap.briefs, json: String::new() });
+        let json = self.page_json(&*state);
+        let _ = self.out.try_send(EngineEvent::State { state: state.clone(), briefs: briefs.clone(), json });
+        self.sent = Some((state, briefs));
+    }
+
+    /// The JSON of what goes out, for the orbit map's page: only while it is open.
+    fn page_json(&self, v: &impl serde::Serialize) -> Option<String> {
+        if !self.page_open {
+            return None;
+        }
+        serde_json::to_string(v).map_err(|e| tracing::warn!("no JSON for the page: {e}")).ok()
+    }
+
+    fn take_snapshot(&mut self) -> (Arc<StateView>, Vec<SessionBrief>) {
+        self.state_dirty = false;
+        self.last_state_at = Some(Instant::now());
+        let snap = self.snapshot();
+        // An AI session that was busy and no longer is: the notes drop it from the notes it was working in.
+        let busy_now: HashSet<i32> = snap.briefs.iter().filter(|b| b.status == "busy").filter_map(|b| b.pid).collect();
+        for pid in self.last_busy_pids.difference(&busy_now) {
+            self.host.session_idle(*pid);
+        }
+        self.last_busy_pids = busy_now;
+        (Arc::new(snap.state), snap.briefs)
     }
 
     /// Builds and sends the state when something changed (and every few seconds for the time-based figures), and sends
     /// nothing at all when the result is identical.
     pub(crate) fn publish_state(&mut self) {
-        let now = now_ms();
-        if !self.state_dirty && now - self.last_state_at <= 5000.0 {
+        if !self.booted || !self.state_dirty && self.last_state_at.is_some_and(|at| at.elapsed() < QUIET) {
             return;
         }
-        self.state_dirty = false;
-        self.last_state_at = now;
-        let snap = self.snapshot();
-        // An AI session that was busy and no longer is: the notes drop it from the notes it was working in.
-        let busy_now: std::collections::HashSet<i32> = snap.briefs.iter().filter(|b| b.status == "busy").filter_map(|b| b.pid).collect();
-        for pid in self.last_busy_pids.difference(&busy_now) {
-            self.host.session_idle(*pid);
-        }
-        self.last_busy_pids = busy_now;
-        let Ok(json) = serde_json::to_string(&snap.state) else {
-            return tracing::warn!("the state is not valid JSON");
-        };
-        if json == self.last_state_json {
+        let (state, briefs) = self.take_snapshot();
+        if self.sent.as_ref().is_some_and(|(s, b)| *s == state && *b == briefs) {
             return;
         }
-        self.last_state_json.clone_from(&json);
-        let _ = self.out.try_send(EngineEvent::State { state: Arc::new(snap.state), briefs: snap.briefs, json });
+        let json = self.page_json(&*state);
+        let _ = self.out.try_send(EngineEvent::State { state: state.clone(), briefs: briefs.clone(), json });
+        self.sent = Some((state, briefs));
     }
 
     pub(crate) fn flush_events(&mut self) {
@@ -702,9 +746,7 @@ impl State {
                 meta: e.m.clone().unwrap_or_default(),
             })
             .collect();
-        let Ok(json) = serde_json::to_string(&batch) else {
-            return tracing::warn!("the events are not valid JSON");
-        };
+        let json = self.page_json(&batch);
         let _ = self.out.try_send(EngineEvent::Events { events: batch, json });
         if !native.is_empty() {
             let _ = self.out.try_send(EngineEvent::NativeEvents(native));
@@ -740,25 +782,86 @@ impl State {
             });
         }
         let mut written: HashMap<String, Vec<String>> = HashMap::new();
-        for f in self.g.files.values().filter(|f| f.w > 0) {
+        for (path, f) in self.g.files.iter().filter(|(_, f)| f.w > 0) {
             let mut ids: Vec<String> = Vec::new();
-            for e in f.editors.values() {
-                if !ids.contains(&e.1) {
-                    ids.push(e.1.clone());
+            for e in &f.editors {
+                if !ids.contains(&e.sid) {
+                    ids.push(e.sid.clone());
                 }
             }
-            written.insert(f.p.clone(), ids);
+            written.insert(path.clone(), ids);
         }
         GitSources { sessions, written, shell_files: self.g.shell_files.clone() }
     }
 }
 
-/// A thread for slow work that must not hold the engine's.
-fn spawn_low(name: &str, f: impl FnOnce() + Send + 'static) {
-    if let Err(e) = thread::Builder::new().name(format!("orbiterm-{name}")).spawn(f) {
-        tracing::warn!("cannot start the {name} thread: {e}");
+/// How much the system should hurry a thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Priority {
+    /// The user waits for it.
+    First,
+    /// Work of the app's own accord.
+    Utility,
+    /// Long work nobody waits for (the ledger's gigabytes): the slow cores, and the disk after everyone else.
+    Background,
+}
+
+/// Sets the calling thread's priority.
+#[cfg(target_os = "macos")]
+fn set_priority(p: Priority) {
+    use libc::qos_class_t::{QOS_CLASS_BACKGROUND, QOS_CLASS_USER_INITIATED, QOS_CLASS_UTILITY};
+    let class = match p {
+        Priority::First => QOS_CLASS_USER_INITIATED,
+        Priority::Utility => QOS_CLASS_UTILITY,
+        Priority::Background => QOS_CLASS_BACKGROUND,
+    };
+    // SAFETY: changes the calling thread's class, nothing else.
+    let r = unsafe { libc::pthread_set_qos_class_self_np(class, 0) };
+    if r != 0 {
+        tracing::warn!("cannot set a thread's priority: {r}");
     }
 }
 
-#[allow(unused)]
-fn _types(_: SessionBrief) {}
+#[cfg(windows)]
+fn set_priority(p: Priority) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut core::ffi::c_void;
+        fn SetThreadPriority(thread: *mut core::ffi::c_void, priority: i32) -> i32;
+    }
+    let level = match p {
+        Priority::First => 0,
+        Priority::Utility => -1,           // THREAD_PRIORITY_BELOW_NORMAL
+        Priority::Background => 0x0001_0000, // THREAD_MODE_BACKGROUND_BEGIN
+    };
+    // SAFETY: the calling thread's own pseudo handle, and a documented level.
+    if unsafe { SetThreadPriority(GetCurrentThread(), level) } == 0 {
+        tracing::warn!("cannot set a thread's priority: {}", std::io::Error::last_os_error());
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn set_priority(_: Priority) {}
+
+/// Gives the memory freed so far back to the system now: the Mac's allocator keeps it for a minute or so otherwise.
+fn give_back() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: no zone means all of them, a goal of 0 as much as there is.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+}
+
+/// A thread for slow work that must not hold the engine's.
+fn spawn_low(name: &str, priority: Priority, f: impl FnOnce() + Send + 'static) {
+    let run = move || {
+        set_priority(priority);
+        f();
+    };
+    if let Err(e) = thread::Builder::new().name(format!("orbiterm-{name}")).spawn(run) {
+        tracing::warn!("cannot start the {name} thread: {e}");
+    }
+}

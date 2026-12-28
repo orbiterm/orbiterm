@@ -1,9 +1,13 @@
 //! The main window: the top bar, the chats on the left, the terminals in the middle.
 
+use crate::activity::Activity;
 use crate::chats::{ChatsEvent, ChatsView};
+use crate::home::Home;
+use crate::home::layout::Layout;
 use crate::hub::{Hub, HubEvent, Shell};
 use crate::look;
-use crate::ui::{self, ask, ask::Kind, c, em, fmt, hair, mono};
+use crate::top::{self, TopBar};
+use crate::ui::{self, ask, ask::Kind, c, ca, em, fmt, mono};
 use crate::workspace::{PaneInfo, Workspace, WorkspaceEvent};
 use gpui::prelude::*;
 use gpui::*;
@@ -17,12 +21,35 @@ use std::time::Duration;
 
 actions!(app, [ToggleChats, BiggerText, SmallerText, DefaultText]);
 
-/// Room for the window's own buttons at the left of the top bar.
-const LIGHTS: f32 = 78.0;
+/// The main window, for the screens that ask something of it.
+struct Main(WeakEntity<MainWindow>);
+impl Global for Main {}
+
+/// Shows a chat: where it runs, or in a new terminal.
+pub fn open_chat(id: &str, window: &mut Window, cx: &mut App) {
+    with_main(window, cx, |w, window, cx| w.open_chat(id, false, window, cx));
+}
+
+pub fn with_main(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>)) {
+    if let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) {
+        main.update(cx, |w, cx| f(w, window, cx));
+    }
+}
+
+/// The line between the chats and the tabs.
+struct ChatsLine;
+impl Render for ChatsLine {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 
 pub struct MainWindow {
     pub workspace: Entity<Workspace>,
     chats: Entity<ChatsView>,
+    top: Entity<TopBar>,
+    activity: Entity<Activity>,
+    layout: Entity<Layout>,
     hub: Entity<Hub>,
     _subs: Vec<Subscription>,
 }
@@ -32,7 +59,12 @@ impl MainWindow {
         let hub = Hub::global(cx);
         let workspace = cx.new(Workspace::new);
         let chats = cx.new(|cx| ChatsView::new(window, cx));
+        crate::pages::set_workspace(&workspace, cx);
+        cx.set_global(Main(cx.weak_entity()));
+        let (top, activity) = (cx.new(|cx| TopBar::new(window, cx)), cx.new(|cx| Activity::new(&workspace, cx)));
+        let layout = Layout::global(cx);
         window.focus(&workspace.focus_handle(cx), cx);
+        Home::open(window, cx);
         let subs = vec![
             cx.subscribe(&workspace, |this, _, event: &WorkspaceEvent, cx| {
                 if matches!(event, WorkspaceEvent::Changed | WorkspaceEvent::Front) {
@@ -46,8 +78,9 @@ impl MainWindow {
                 }
             }),
             cx.subscribe_in(&chats, window, Self::on_chats),
+            cx.observe(&layout, |_, _, cx| cx.notify()),
         ];
-        MainWindow { workspace, chats, hub, _subs: subs }
+        MainWindow { workspace, chats, top, activity, layout, hub, _subs: subs }
     }
 
     /// The engine and the chats list learn which terminals the app has.
@@ -247,6 +280,26 @@ impl MainWindow {
         });
     }
 
+    fn chats_line(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("chats-line")
+            .group("chats-line")
+            .flex_none()
+            .w(px(8.0))
+            .h_full()
+            .px(px(3.0))
+            .cursor_col_resize()
+            .tooltip(ui::tip(format!("{} · {}", t("layout.grid.sess"), t("layout.grid.reset"))))
+            .on_drag(ChatsLine, |_, _, _, cx| cx.new(|_| ChatsLine))
+            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                if ev.click_count() == 2 {
+                    let screen = window.viewport_size();
+                    this.layout.update(cx, |l, cx| l.set_chats_width(None, screen, cx));
+                }
+            }))
+            .child(div().size_full().bg(ca("accent", 0.75)).invisible().group_hover("chats-line", |s| s.visible()))
+    }
+
     fn end_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let brief = self.hub.read(cx).chats.briefs.get(id).filter(|b| b.live).cloned();
         let pid = brief.as_ref().and_then(|b| b.pid);
@@ -295,27 +348,11 @@ impl MainWindow {
             hub.update(cx, |hub, cx| hub.edit(cx, |m| m.delete(&chats, &roots)));
         });
     }
+}
 
-    fn top_bar(&self, window: &Window) -> impl IntoElement {
-        let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { px(LIGHTS) } else { px(10.0) };
-        div()
-            .id("top")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(em(0.6))
-            .h(em(3.0))
-            .pl(left)
-            .pr(em(0.8))
-            .border_b_1()
-            .border_color(hair())
-            .bg(c("bg"))
-            .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |ev, window, _| {
-                if ev.click_count == 2 { window.titlebar_double_click() } else { window.start_window_move() }
-            })
-            .child(div().font_weight(FontWeight::BOLD).text_color(c("hi")).child("Orbiterm"))
-    }
+/// A part of the window that is drawn again only when something in it changed.
+fn still<V: Render>(view: &Entity<V>, size: impl FnOnce(StyleRefinement) -> StyleRefinement) -> impl IntoElement {
+    AnyView::from(view.clone()).cached(size(StyleRefinement::default()))
 }
 
 /// The other copy of the app whose terminal a process runs in, by the name its sessions start with.
@@ -341,8 +378,15 @@ fn other_orbiterm(pid: i32) -> Option<String> {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(ui::TEXT * look::ui_scale()));
+        let chats_w = self.layout.read(cx).chats_width(window.viewport_size());
         div()
             .key_context("Main")
+            .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<ChatsLine>, window, cx| {
+                let screen = window.viewport_size();
+                // The icons' bar and the gaps are before it.
+                let w = (ev.event.position.x - px(68.0)).clamp(px(180.0), screen.width * 0.45);
+                this.layout.update(cx, |l, cx| l.set_chats_width(Some(w), screen, cx));
+            }))
             .relative()
             .size_full()
             .flex()
@@ -355,17 +399,20 @@ impl Render for MainWindow {
             .on_action(|_: &BiggerText, window, _| look::text_size(Some(1.0), window))
             .on_action(|_: &SmallerText, window, _| look::text_size(Some(-1.0), window))
             .on_action(|_: &DefaultText, window, _| look::text_size(None, window))
-            .child(self.top_bar(window))
+            .child(still(&self.top, |s| s.h(top::height()).w_full().flex_none()))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .gap(px(8.0))
                     .p(px(8.0))
-                    .child(div().w(em(26.0)).h_full().flex_none().child(self.chats.clone()))
-                    .child(div().flex_1().min_w_0().h_full().border_1().border_color(ui::line()).child(self.workspace.clone())),
+                    .child(still(&self.activity, |s| s.w(px(48.0)).h_full().flex_none()))
+                    .child(div().w(px(8.0)).flex_none())
+                    .child(still(&self.chats, |s| s.w(chats_w).h_full().flex_none()))
+                    .child(self.chats_line(cx))
+                    .child(div().flex_1().min_w_0().h_full().border_1().border_color(ui::line()).child(still(&self.workspace, |s| s.size_full()))),
             )
+            .children(ui::layer::layers(window, cx))
             .children(ask::layer(window, cx))
     }
 }

@@ -14,6 +14,8 @@ struct State {
     /// The last /rename value the engine saw in each chat's transcript (kept across launches), so a new one can be told from
     /// one already there: the newest rename wins, whether it was typed here or in the AI.
     seen: HashMap<String, String>,
+    /// Counts the changes to `map`, for a copy of it to know it is old.
+    version: u64,
 }
 
 fn read_strings(key: &str) -> HashMap<String, String> {
@@ -40,7 +42,7 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
         Some(Value::Object(m)) => m.into_iter().filter_map(|(k, v)| Some((k, v.as_f64()?))).collect(),
         _ => HashMap::new(),
     };
-    Mutex::new(State { map: read_strings("chatTitles"), given_at, seen: read_strings("chatCustomSeen") })
+    Mutex::new(State { map: read_strings("chatTitles"), given_at, seen: read_strings("chatCustomSeen"), version: 1 })
 });
 
 /// A name the AI's own rename took the place of: the chat's id and the name that was typed here.
@@ -62,12 +64,59 @@ impl ChatNames {
                 at.insert(id.clone(), now);
             }
         }
-        s.map = new.clone();
-        let changed = at != s.given_at;
-        s.given_at = at;
-        if changed {
+        if s.map != *new {
+            s.map = new.clone();
+            s.version += 1;
+            write_strings("chatTitles", &s.map);
+        }
+        if at != s.given_at {
+            s.given_at = at;
             write_times(&s.given_at);
         }
+    }
+
+    /// One chat's name; None takes it away.
+    pub fn give(id: &str, name: Option<&str>) {
+        let mut s = STATE.lock();
+        if s.map.get(id).map(String::as_str) == name {
+            return;
+        }
+        match name {
+            Some(n) => {
+                s.map.insert(id.to_owned(), n.to_owned());
+                s.given_at.insert(id.to_owned(), now_ms());
+            }
+            None => {
+                s.map.remove(id);
+                s.given_at.remove(id);
+            }
+        }
+        s.version += 1;
+        write_strings("chatTitles", &s.map);
+        write_times(&s.given_at);
+    }
+
+    /// Everything known of chats that were deleted for good.
+    pub fn forget<'a>(ids: impl IntoIterator<Item = &'a str>) {
+        let mut s = STATE.lock();
+        let (mut named, mut seen) = (false, false);
+        for id in ids {
+            named |= s.map.remove(id).is_some() | s.given_at.remove(id).is_some();
+            seen |= s.seen.remove(id).is_some();
+        }
+        if named {
+            s.version += 1;
+            write_strings("chatTitles", &s.map);
+            write_times(&s.given_at);
+        }
+        if seen {
+            write_strings("chatCustomSeen", &s.seen);
+        }
+    }
+
+    /// Changes whenever a typed name does: `typed()` is only worth asking again then.
+    pub fn version() -> u64 {
+        STATE.lock().version
     }
 
     pub fn resolve(id: &str, raw: &str) -> String {
@@ -111,6 +160,7 @@ impl ChatNames {
         }
         s.map.remove(id);
         s.given_at.remove(id);
+        s.version += 1;
         write_strings("chatTitles", &s.map);
         write_times(&s.given_at);
         Some(Superseded { id: id.to_owned(), name: typed })

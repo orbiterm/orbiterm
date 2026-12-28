@@ -4,7 +4,9 @@
 //! another app's link (smb://, vscode://) asks first. Ports SafeOpen.swift (the file rules are SwiftTerm's, from Ghostty's).
 //! This module only decides: opening and asking belong to the window that has the user in front of it.
 
-use std::path::Path;
+use crate::client::percent_decode;
+use std::path::{Path, PathBuf};
+use url::Url;
 
 /// What to do with a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,17 +21,28 @@ pub enum Action {
 
 /// Web pages and mail open as they are.
 pub fn web(url: &str) -> bool {
-    let scheme = url.split(':').next().unwrap_or("").to_lowercase();
-    ["http", "https", "mailto"].contains(&scheme.as_str())
+    Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "mailto"))
 }
 
-/// A link: a `file:` URL is looked at as a file, a web link opens, any other asks.
-pub fn decide_url(url: &str) -> Action {
-    if let Some(rest) = url.strip_prefix("file://") {
-        let path = rest.strip_prefix("localhost").unwrap_or(rest);
-        return decide_file(Path::new(&percent_decode(path)));
+/// The file a `file:` link names, the name read as the system reads it ("FILE:" and "%2E" too). On the Mac whichever
+/// computer it names (`ls --hyperlink` writes this one's name); on Windows only this one: another's would be asked over the
+/// network, signing in to it, just for looking.
+pub fn file_path(url: &str) -> Option<PathBuf> {
+    let u = Url::parse(url).ok().filter(|u| u.scheme() == "file")?;
+    if cfg!(windows) {
+        return if u.host_str().is_none_or(|h| h.eq_ignore_ascii_case("localhost")) { u.to_file_path().ok() } else { None };
     }
-    if web(url) { Action::Open } else { Action::Ask }
+    percent_decode(u.path()).map(PathBuf::from)
+}
+
+/// A link: a `file:` URL is looked at as a file, a web link opens, any other asks. Open or show `file_path`'s file then,
+/// never the link itself: what was looked at is what opens.
+pub fn decide_url(url: &str) -> Action {
+    match Url::parse(url) {
+        Ok(u) if u.scheme() == "file" => file_path(url).map_or(Action::Reveal, |p| decide_file(&p)),
+        _ if web(url) => Action::Open,
+        _ => Action::Ask,
+    }
 }
 
 /// A file or a folder: opened in its app, or shown in the file manager when opening it would start something.
@@ -41,8 +54,11 @@ pub fn decide_file(path: &Path) -> Action {
 pub const STARTS_BY_EXTENSION: &[&str] = &[
     "action", "app", "applescript", "class", "command", "desktop", "fileloc", "inetloc", "jar", "mobileconfig", "mpkg", "pkg", "scpt", "terminal",
     "tool", "url", "webloc", "workflow",
-    // Windows starts these too (File Explorer shows them, as the Electron app does since 0.19.1).
-    "exe", "bat", "cmd", "com", "msi", "msc", "scr", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "lnk", "pif", "reg", "hta", "cpl",
+    // Scripts, whatever starts them (Launch Services' public.script; the Electron app's list has some).
+    "bash", "csh", "fish", "ksh", "php", "pl", "py", "pyw", "rb", "scptd", "sh", "tcl", "zsh",
+    // What Windows would run (files.js RUNS).
+    "exe", "com", "scr", "pif", "msi", "msp", "msix", "appx", "appxbundle", "lnk", "cpl", "hta", "reg", "application", "gadget", "scf", "inf", "sys", "dll",
+    "ocx", "appref-ms", "settingcontent-ms", "library-ms", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msc", "chm",
 ];
 
 /// Whether opening the file starts something: an application, a program, a script, or a file the system hands to one by its
@@ -72,20 +88,4 @@ pub fn runs(path: &Path) -> bool {
     }
     let _ = meta;
     false
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() && let Ok(h) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) {
-            out.push(h);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }

@@ -3,6 +3,7 @@
 //! terminal or a folder gets. The drawing is not here; everything it says is.
 
 use crate::sidebar::{FIRST_CHATS, RowView, Snapshot, TermView, WtView};
+use crate::util::{last_part, search_hit, search_query};
 use orbiterm_base::{now_ms, t, tp};
 use std::collections::{HashMap, HashSet};
 
@@ -94,10 +95,6 @@ pub fn status_word(status: &str) -> Option<String> {
     }
 }
 
-fn last_part(s: &str) -> String {
-    crate::util::last_part(s)
-}
-
 /// One chat row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowItem {
@@ -178,6 +175,13 @@ pub struct ListView {
     pub fold_hidden: bool,
 }
 
+impl ListView {
+    /// The chats on screen, top to bottom, for a shift-click (`SidebarModel::pick_among`).
+    pub fn shown_ids(&self) -> Vec<String> {
+        self.favorites.iter().chain(self.folders.iter().flat_map(|f| &f.items)).map(|i| i.row.id.clone()).collect()
+    }
+}
+
 fn is_hidden(r: &RowView, state: &PageState) -> bool {
     state.card_ids.contains(&r.id) || r.sid.as_ref().is_some_and(|s| state.card_ids.contains(s))
 }
@@ -186,18 +190,38 @@ fn is_active(r: &RowView, state: &PageState) -> bool {
     state.active_id.as_ref().is_some_and(|a| r.id == *a || r.sid.as_ref() == Some(a)) || state.active_alt.as_ref().is_some_and(|a| r.id == *a)
 }
 
-fn row_item(r: &RowView, state: &PageState, now: f64) -> RowItem {
-    let st = r.status.as_deref().and_then(|s| status_word(s).map(|w| (s, w)));
+/// The words many rows share, looked up once per drawing: an age's (short, spoken) and a state's.
+struct Words {
+    now: f64,
+    ages: HashMap<(&'static str, i64), (String, String)>,
+    states: Vec<(&'static str, String)>,
+}
+
+impl Words {
+    fn new(now: f64) -> Self {
+        Self { now, ages: HashMap::new(), states: ["busy", "idle", "waiting"].into_iter().filter_map(|s| Some((s, status_word(s)?))).collect() }
+    }
+}
+
+fn row_item(r: &RowView, state: &PageState, words: &mut Words) -> RowItem {
     let on = is_active(r, state);
-    let title = if r.title.is_empty() { r.last_prompt.clone() } else { r.title.clone() };
-    let label = [Some(title.clone()), Some(ai_full(&r.tool).to_owned()), st.as_ref().map(|(_, w)| w.clone()), Some(age_words(r.mtime, now))].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+    let title = if r.title.is_empty() { &r.last_prompt } else { &r.title };
+    let (age, spoken) = words.ages.entry(age_parts(r.mtime, words.now)).or_insert_with(|| (age(r.mtime, words.now), age_words(r.mtime, words.now)));
+    let st = r.status.as_deref().and_then(|s| words.states.iter().find(|(k, _)| *k == s));
+    let mut label = String::with_capacity(title.len() + 48);
+    for part in [title.as_str(), ai_full(&r.tool), st.map_or("", |(_, w)| w), spoken].into_iter().filter(|p| !p.is_empty()) {
+        if !label.is_empty() {
+            label.push_str(", ");
+        }
+        label.push_str(part);
+    }
     RowItem {
-        title,
-        state: st.as_ref().map_or("ended", |(s, _)| s).to_owned(),
-        state_word: st.map(|(_, w)| w),
+        title: title.clone(),
+        state: st.map_or("ended", |(s, _)| s).to_owned(),
+        state_word: st.map(|(_, w)| w.clone()),
         ai: ai_name(&r.tool).to_owned(),
-        age: age(r.mtime, now),
-        tip: if r.last_prompt.is_empty() { if r.title.is_empty() { String::new() } else { r.title.clone() } } else { r.last_prompt.clone() },
+        age: age.clone(),
+        tip: if r.last_prompt.is_empty() { r.title.clone() } else { r.last_prompt.clone() },
         label,
         front: on,
         selected: state.picked_chats.contains(&r.id),
@@ -221,62 +245,66 @@ fn term_item(tm: &TermView) -> TermItem {
 
 /// The list as it is drawn from the app's snapshot and the page's own state. `now`: ms.
 pub fn build(snap: &Snapshot, state: &PageState, now: f64) -> ListView {
-    let q = state.query.trim().to_lowercase();
-    let rows: Vec<&RowView> = if q.is_empty() {
-        snap.rows.iter().collect()
-    } else {
-        // A renamed chat by its own name or the title its AI gave it.
-        snap.rows.iter().filter(|r| format!("{} {} {} {}", r.title, r.orig_title.as_deref().unwrap_or(""), r.last_prompt, r.cwd).to_lowercase().contains(&q)).collect()
-    };
-    let terms: Vec<&TermView> = snap.terms.iter().filter(|t| q.is_empty() || format!("{} {} {}", t.title, t.job, t.cwd).to_lowercase().contains(&q)).collect();
+    let q = search_query(&state.query);
+    let mut buf = String::new();
+    let mut words = Words::new(now);
+    // A renamed chat by its own name or the title its AI gave it.
+    let rows: Vec<&RowView> = snap.rows.iter().filter(|r| q.is_empty() || search_hit(&[&r.title, r.orig_title.as_deref().unwrap_or(""), &r.last_prompt, &r.cwd], &q, &mut buf)).collect();
+    let terms: Vec<&TermView> = snap.terms.iter().filter(|t| q.is_empty() || search_hit(&[&t.title, &t.job, &t.cwd], &q, &mut buf)).collect();
     // A starred chat is listed here live or not (its card on the dashboard too); the folders keep it out.
-    let favs: Vec<RowItem> = rows.iter().filter(|r| r.fav).map(|r| row_item(r, state, now)).collect();
+    let favs: Vec<RowItem> = rows.iter().filter(|r| r.fav).map(|r| row_item(r, state, &mut words)).collect();
 
     // The folders: the app's order, then the pinned ones, then any a row or a terminal names. A linked worktree is a folder of its
     // own (the branch mark and its state on its strip), not a tree under its main folder.
     struct G<'a> {
-        key: String,
-        cwd: String,
+        key: &'a str,
+        cwd: &'a str,
         items: Vec<&'a RowView>,
         terms: Vec<&'a TermView>,
         pinned: bool,
         total: usize,
     }
-    let mut groups: Vec<G> = Vec::new();
-    let mut at: HashMap<String, usize> = HashMap::new();
-    let mut group = |key: &str, cwd: &str, groups: &mut Vec<G<'_>>| -> usize {
-        *at.entry(key.to_owned()).or_insert_with(|| {
-            let cwd = snap.folders.get(key).map_or_else(|| cwd.to_owned(), |f| f.cwd.clone());
-            groups.push(G { key: key.to_owned(), cwd, items: Vec::new(), terms: Vec::new(), pinned: false, total: 0 });
-            groups.len() - 1
-        })
-    };
+    struct Groups<'a> {
+        snap: &'a Snapshot,
+        list: Vec<G<'a>>,
+        at: HashMap<&'a str, usize>,
+        last: usize,
+    }
+    impl<'a> Groups<'a> {
+        fn of(&mut self, key: &'a str, cwd: &'a str) -> &mut G<'a> {
+            // A folder's rows come one after the other.
+            if self.list.get(self.last).is_none_or(|g| g.key != key) {
+                self.last = *self.at.entry(key).or_insert_with(|| {
+                    let cwd = self.snap.folders.get(key).map_or(cwd, |f| f.cwd.as_str());
+                    self.list.push(G { key, cwd, items: Vec::new(), terms: Vec::new(), pinned: false, total: 0 });
+                    self.list.len() - 1
+                });
+            }
+            &mut self.list[self.last]
+        }
+    }
+    let mut groups = Groups { snap, list: Vec::with_capacity(snap.folders.len()), at: HashMap::with_capacity(snap.folders.len()), last: 0 };
     for k in &snap.order {
-        group(k, "", &mut groups);
+        groups.of(k, "");
     }
     for k in &snap.pinned {
-        let i = group(k, "", &mut groups);
-        groups[i].pinned = true;
+        groups.of(k, "").pinned = true;
     }
     for r in rows.iter().filter(|r| !r.fav) {
-        let i = group(&r.key, &r.cwd, &mut groups);
+        let g = groups.of(&r.key, &r.cwd);
         // A live chat has its card on the dashboard: no row, but it counts.
-        if is_hidden(r, state) {
-            groups[i].total += 1;
-            continue;
+        g.total += 1;
+        if !is_hidden(r, state) {
+            g.items.push(r);
         }
-        groups[i].items.push(r);
     }
     for tm in &terms {
-        let i = group(&tm.key, &tm.cwd, &mut groups);
-        groups[i].terms.push(tm);
+        groups.of(&tm.key, &tm.cwd).terms.push(tm);
     }
-    for g in &mut groups {
-        g.total += g.items.len();
-    }
+    let groups = groups.list;
 
     // The folder's name: its last path part; two folders with the same one fall back to the app's distinct label.
-    let label_of = |g: &G| snap.folders.get(&g.key).map_or_else(|| g.cwd.clone(), |f| f.label.clone());
+    let label_of = |g: &G| snap.folders.get(g.key).map_or(g.cwd, |f| f.label.as_str()).to_owned();
     let last: Vec<String> = groups.iter().map(|g| last_part(&label_of(g))).collect();
     let mut dup: HashMap<&str, usize> = HashMap::new();
     for n in &last {
@@ -288,24 +316,24 @@ pub fn build(snap: &Snapshot, state: &PageState, now: f64) -> ListView {
         if !q.is_empty() && g.items.is_empty() && g.terms.is_empty() {
             continue;
         }
-        let f = snap.folders.get(&g.key);
+        let f = snap.folders.get(g.key);
         let name = if dup[last[gi].as_str()] > 1 { label_of(g) } else { last[gi].clone() };
-        let shut = state.folded.contains(&g.key) && q.is_empty();
-        let all = state.expanded.contains(&g.key) || !q.is_empty();
-        let shown: Vec<&&RowView> = if all { g.items.iter().collect() } else { g.items.iter().take(FIRST_CHATS).collect() };
+        let shut = state.folded.contains(g.key) && q.is_empty();
+        let all = state.expanded.contains(g.key) || !q.is_empty();
+        let shown = if all { g.items.as_slice() } else { &g.items[..g.items.len().min(FIRST_CHATS)] };
         let more = g.items.len() - shown.len();
-        let selected = state.picked_folders.contains(&g.key);
-        let path = f.map_or_else(|| g.cwd.clone(), |f| f.path.clone());
+        let selected = state.picked_folders.contains(g.key);
+        let path = f.map_or(g.cwd, |f| f.path.as_str());
         let tip = if selected {
             t("chats.fold.tip.selected")
         } else {
-            tp(if shut { "chats.fold.tip.open" } else { "chats.fold.tip.shut" }, &[("path", &path), ("mod", if state.mac { "\u{2318}" } else { "Ctrl+" })])
+            tp(if shut { "chats.fold.tip.open" } else { "chats.fold.tip.shut" }, &[("path", path), ("mod", if state.mac { "\u{2318}" } else { "Ctrl+" })])
         };
         let worktree = f.and_then(|f| f.wt.clone());
         let gone = worktree.as_ref().is_some_and(|w| w.state.deleted);
         folders.push(FolderSection {
-            key: g.key.clone(),
-            cwd: g.cwd.clone(),
+            key: g.key.to_owned(),
+            cwd: g.cwd.to_owned(),
             name,
             total: g.total,
             shut,
@@ -316,7 +344,7 @@ pub fn build(snap: &Snapshot, state: &PageState, now: f64) -> ListView {
             worktree,
             gone,
             terms: if shut { Vec::new() } else { g.terms.iter().map(|t| term_item(t)).collect() },
-            items: if shut { Vec::new() } else { shown.iter().map(|r| row_item(r, state, now)).collect() },
+            items: if shut { Vec::new() } else { shown.iter().map(|r| row_item(r, state, &mut words)).collect() },
             more: if shut { 0 } else { more },
             empty: !shut && g.items.is_empty() && g.terms.is_empty() && g.total == 0,
         });

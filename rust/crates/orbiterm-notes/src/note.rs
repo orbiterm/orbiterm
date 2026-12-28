@@ -4,7 +4,7 @@
 use crate::document::{is_known, Block};
 use crate::markdown::{to_text, unlink};
 use crate::secrets::veil_of;
-use crate::util::{hash_of, is_uuid, valid_id};
+use crate::util::{is_uuid, valid_id};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
@@ -44,6 +44,11 @@ pub fn blank(name: &str) -> Note {
     n.insert("at".into(), 0.into());
     n.insert("blocks".into(), Value::Array(vec![]));
     n
+}
+
+/// How the note is kept (0 when it doesn't say); more than `VERSION` when a newer Orbiterm wrote it.
+pub fn version_of(n: &Note) -> i64 {
+    n.get("v").and_then(Value::as_i64).unwrap_or(0)
 }
 
 pub fn id_of(n: &Note) -> &str {
@@ -88,7 +93,7 @@ fn person(p: Option<&Value>) -> Value {
         Some(o) => json!({
             "id": o.get("id").map(plain_str).unwrap_or_default(),
             "name": o.get("name").map(plain_str).unwrap_or_default(),
-            "tag": o.get("tag").and_then(Value::as_f64).unwrap_or(0.0),
+            "tag": num_value(o.get("tag").and_then(Value::as_f64).unwrap_or(0.0)),
         }),
         None => json!({ "id": "", "name": "", "tag": 0 }),
     }
@@ -116,7 +121,7 @@ pub fn shared_keep(s: Option<&Value>) -> Option<Value> {
                 .take(8)
                 .map(|m| {
                     let mut p = person(Some(m)).as_object().cloned().unwrap_or_default();
-                    let av = m.get("avatar").and_then(Value::as_str).filter(|u| u.len() <= 1024 && (u.starts_with("http://") || u.starts_with("https://") || u.to_ascii_lowercase().starts_with("http")));
+                    let av = m.get("avatar").and_then(Value::as_str).filter(|u| u.len() <= 1024 && ["http://", "https://"].iter().any(|p| u.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p))));
                     p.insert("avatar".into(), av.map_or(Value::Null, |a| a.into()));
                     let color = m.get("color").and_then(Value::as_str).filter(|c| c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or("");
                     p.insert("color".into(), color.into());
@@ -157,11 +162,6 @@ pub fn markdown_of(blocks: &[Value]) -> String {
     to_text(&list, 0)
 }
 
-/// The version an AI is given: a hash of the Markdown.
-pub fn version_of(md: &str) -> String {
-    hash_of(md)
-}
-
 /// A note's name: its first line with words in it, whatever kind of block holds it; an empty note is its noteN.
 pub fn name_of(n: &Note, blocks: &[Value]) -> String {
     for b in blocks {
@@ -177,7 +177,7 @@ pub fn name_of(n: &Note, blocks: &[Value]) -> String {
 
 /// A note made v4: ids for the blocks that have none, nothing else touched, only when the text still reads the same.
 pub fn migrate(n: &mut Note) -> bool {
-    if n.get("v").and_then(Value::as_i64) == Some(VERSION) {
+    if version_of(n) >= VERSION {
         return false;
     }
     let old = blocks_in(n);
@@ -212,6 +212,13 @@ pub fn migrate(n: &mut Note) -> bool {
 /// fields (session, hidden, project, shared) kept in their clean form.
 pub fn keep_note(n: &Note) -> Note {
     let mut o = n.clone();
+    // A newer version's fields may mean more than what is read of them here: they stay as they came.
+    if version_of(n) > VERSION {
+        if !n.get("blocks").is_some_and(Value::is_array) {
+            o.insert("blocks".into(), Value::Array(vec![]));
+        }
+        return o;
+    }
     let name = n.get("name").and_then(Value::as_str).map(|s| crate::util::cut16(s.trim(), 40)).unwrap_or_default();
     o.insert("name".into(), name.into());
     let at = n.get("at").and_then(Value::as_f64).filter(|f| *f != 0.0).unwrap_or(0.0);
@@ -238,6 +245,15 @@ pub fn keep_note(n: &Note) -> Note {
         o.insert("shared".into(), s);
     }
     o
+}
+
+/// A shared note's blocks as a private note's: its files are this computer's own from here on.
+pub fn local_files(blocks: &mut [Value]) {
+    for f in blocks.iter_mut().filter(|b| b.get("type").and_then(Value::as_str) == Some("file")).filter_map(|b| b.get_mut("f")?.as_object_mut()) {
+        f.insert("local".into(), true.into());
+        f.remove("id");
+        f.remove("fail");
+    }
 }
 
 fn num_value(f: f64) -> Value {

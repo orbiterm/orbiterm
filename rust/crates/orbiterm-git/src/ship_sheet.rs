@@ -28,7 +28,8 @@ pub fn suggest_title(chat_title: &str, create: Option<&CreatePage>, branch: &str
         return Title { text: one.into(), hint: t("ship.hint.commit") };
     }
     let rest = branch.split_once('/').map_or(branch, |(_, r)| r);
-    let words = rest.replace(['-', '_'], " ");
+    // A run of "-" and "_" is one space; other spacing stays as it is.
+    let words = rest.split(['-', '_']).enumerate().filter(|(i, p)| *i == 0 || !p.is_empty()).map(|(_, p)| p).collect::<Vec<_>>().join(" ");
     let words = words.trim();
     let mut cs = words.chars();
     let text = match cs.next() {
@@ -136,7 +137,7 @@ pub fn delete_state(page: &DeletePage, live: &[Live], delete_branch: bool, locke
     let outside = live.iter().find(|x| !x.in_app).cloned();
     let chats: Vec<Live> = live.iter().filter(|x| x.kind == "chat" && x.in_app).cloned().collect();
     let terminals = live.iter().filter(|x| x.kind == "terminal").count();
-    let blocked = working.is_some() || outside.is_some() || page.orphans > 0 || !page.nested.is_empty() || locked;
+    let blocked = working.is_some() || outside.is_some() || page.unknown || page.orphans > 0 || !page.nested.is_empty() || locked;
     DeleteState { working, outside, chats, terminals, loses: !page.safe && delete_branch, only_here: page.only_here, blocked }
 }
 

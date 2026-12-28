@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::diff::is_hash;
 use crate::repos::numstat;
-use crate::run::{read, text};
+use crate::run::{commit_of, read, text};
 
 /// A commit as the log prints it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -47,19 +47,22 @@ pub fn log(root: &str, n: usize, all: bool) -> Log {
     let head = line(root, &["rev-parse", "HEAD"]);
     let branch = line(root, &["symbolic-ref", "-q", "HEAD"]);
     let upstream = branch.as_ref().and_then(|_| line(root, &["rev-parse", "--symbolic-full-name", "@{u}"]));
-    let upstream_rev = upstream.as_ref().and_then(|u| line(root, &["rev-parse", u]));
+    let upstream_rev = upstream.as_ref().and_then(|u| commit_of(root, u));
     let merge_base = upstream_rev.as_ref().and_then(|u| line(root, &["merge-base", "HEAD", u]));
     // The branch's base, as the git extension finds it: the one VS Code noted when the branch was made, else the remote's
     // default branch.
     let short = branch.as_ref().map(|b| b.replace("refs/heads/", ""));
     let mut base = short
         .and_then(|s| line(root, &["config", "--get", &format!("branch.{s}.vscode-merge-base")]))
-        .and_then(|b| line(root, &["rev-parse", "--symbolic-full-name", &b]))
+        // `rev-parse` gives an option back as it is, and `git log --output=<file>` writes that file.
+        .filter(|b| !b.starts_with('-'))
+        .and_then(|b| line(root, &["rev-parse", "--symbolic-full-name", "--end-of-options", &b]))
+        .filter(|b| b.starts_with("refs/"))
         .or_else(|| line(root, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]));
     if base == branch || base == upstream {
         base = None;
     }
-    let base_rev = base.as_ref().and_then(|b| line(root, &["rev-parse", b]));
+    let base_rev = base.as_ref().and_then(|b| commit_of(root, b));
     let mut refs: Vec<String> = vec![];
     if all {
         refs.push("--all".into());
@@ -129,21 +132,18 @@ pub fn show(root: &str, hash: &str) -> Result<CommitInfo, String> {
     if f.len() < 6 {
         return Err(t("gitNative.err.noSuchCommit"));
     }
-    let names = read(root, &["show", "--first-parent", "-m", "--name-status", "--pretty=format:", hash]).unwrap_or_default();
-    let counts = numstat(read(root, &["show", "--first-parent", "-m", "--numstat", "--pretty=format:", hash]).as_deref());
-    let files = names
-        .split('\n')
-        .filter_map(|l| {
-            let cols: Vec<&str> = l.split('\t').collect();
-            if cols.len() < 2 {
-                return None;
-            }
-            let code = cols[0].chars().next()?;
-            let file = cols[cols.len() - 1];
-            let c = counts.get(file);
-            Some(CommitFile { status: code.to_string(), path: file.into(), add: c.and_then(|c| c.0), del: c.and_then(|c| c.1) })
-        })
-        .collect();
+    let of = |what: &str| read(root, &["show", "--first-parent", "-m", what, "-z", "--no-ext-diff", "--no-textconv", "--pretty=format:", hash]);
+    let names = of("--name-status").unwrap_or_default();
+    let counts = numstat(of("--numstat").as_deref());
+    // A letter, then its file; for a rename or a copy the old name, then the new.
+    let mut files = vec![];
+    let mut fields = names.split('\0');
+    while let Some(code) = fields.next().map(|c| c.trim_start_matches('\n')) {
+        let Some(letter) = code.chars().next() else { continue };
+        let Some(path) = fields.nth(usize::from(matches!(letter, 'R' | 'C'))) else { break };
+        let c = counts.get(path);
+        files.push(CommitFile { status: letter.to_string(), path: path.into(), add: c.and_then(|c| c.0), del: c.and_then(|c| c.1) });
+    }
     Ok(CommitInfo {
         hash: f[0].into(),
         parents: f[1].split(' ').filter(|s| !s.is_empty()).map(String::from).collect(),
@@ -493,7 +493,7 @@ pub fn parse_iso_ms(iso: &str) -> Option<f64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
     let mut secs = days * 86400 + h * 3600 + mi * 60 + s;
-    let tail = &iso[19..];
+    let tail = iso.get(19..)?;
     if let Some(sign) = tail.chars().next().filter(|c| *c == '+' || *c == '-') {
         let oh: i64 = tail.get(1..3)?.parse().ok()?;
         let om: i64 = tail.get(4..6).and_then(|x| x.parse().ok()).unwrap_or(0);

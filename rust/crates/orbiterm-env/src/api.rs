@@ -5,7 +5,7 @@ use serde_json::Value;
 
 /// The answer to one request: the HTTP status (0: no answer at all, the network is down) and the JSON body (`Null` when it
 /// had none).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ApiReply {
     pub status: u16,
     pub json: Value,
@@ -14,6 +14,13 @@ pub struct ApiReply {
 impl ApiReply {
     pub fn offline() -> Self {
         ApiReply { status: 0, json: Value::Null }
+    }
+}
+
+/// The body may hold values: Debug says the status only.
+impl std::fmt::Debug for ApiReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiReply").field("status", &self.status).finish_non_exhaustive()
     }
 }
 
@@ -43,7 +50,8 @@ pub trait EnvClient: Send + Sync + 'static {
     }
 }
 
-/// What the panel tells the screens, on `async_channel`. A screen asks its model for the state again on `Changed`.
+/// What the panel tells the screens, on `async_channel`. A screen asks its model for the state again on `Changed`. The channel
+/// holds one event: many changes in a row are one redraw. It has one reader (the app), which redraws every env screen.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EnvEvent {
     /// Something a screen draws changed (the counter `EnvSync::rev` went up).

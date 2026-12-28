@@ -1,14 +1,14 @@
 //! Diffs: asking git for one, and the line model the diff editor shows (git-editor.js `parse`, `charDiff`, `align`,
 //! `model`, `fold`, `facts`, `reveal`). Offsets of marks are UTF-8 byte offsets into the line's text.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use orbiterm_base::{t, tp};
 use regex::Regex;
 use serde::Serialize;
 
 use crate::fsx;
-use crate::run::{read_max, Opts, git};
+use crate::run::read_max;
 
 // ---------- asking git ----------
 
@@ -64,6 +64,11 @@ pub fn diff(root: &str, file: &str, staged: bool, commit: &str) -> Result<DiffTe
         d.note = Some(if out.is_none() { t("gitNative.note.noDiff") } else { t("gitNative.note.deleted") });
         return Ok(d);
     };
+    // A pipe or a device (a link to /dev/zero) never ends.
+    if !md.is_file() {
+        d.note = Some(t("gitNative.note.noDiff"));
+        return Ok(d);
+    }
     if md.len() > 2 << 20 {
         d.note = Some(t("gitNative.note.tooLarge"));
         return Ok(d);
@@ -89,14 +94,17 @@ pub fn diff(root: &str, file: &str, staged: bool, commit: &str) -> Result<DiffTe
 
 // ---------- the line model ----------
 
+/// A line's text: shared by the rows and the sides, a large file is in memory once.
+pub type Text = Arc<str>;
+
 /// One line of a parsed diff.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum DiffLine {
     /// The break between two hunks.
     Gap,
-    Add { b: u32, text: String, cr: bool },
-    Del { a: u32, text: String, cr: bool },
-    Same { a: u32, b: u32, text: String, cr: bool },
+    Add { b: u32, text: Text, cr: bool },
+    Del { a: u32, text: Text, cr: bool },
+    Same { a: u32, b: u32, text: Text, cr: bool },
 }
 
 impl DiffLine {
@@ -138,8 +146,8 @@ pub fn parse(diff: &str) -> Vec<DiffLine> {
         }
         let Some(c) = line.chars().next() else { continue };
         let cr = line.ends_with('\r');
-        let text = line[c.len_utf8()..].trim_end_matches('\r').to_string();
-        // Only one trailing CR is dropped, as the page's /\r$/ does.
+        let text = &line[c.len_utf8()..];
+        let text: Text = text.strip_suffix('\r').unwrap_or(text).into();
         match c {
             '+' => {
                 lines.push(DiffLine::Add { b, text, cr });
@@ -241,11 +249,11 @@ pub enum Row {
     /// A break; `n` hidden lines when it folds unchanged ones away, 0 for a break between hunks.
     Gap { n: usize },
     /// The same on both sides (or equal but for outer spaces).
-    Eq { a: u32, b: u32, ta: String, tb: String },
+    Eq { a: u32, b: u32, ta: Text, tb: Text },
     /// A changed line, with the changed words of each side.
-    Mod { a: u32, b: u32, ta: String, tb: String, ma: Vec<Mark>, mb: Vec<Mark> },
-    Del { a: u32, ta: String },
-    Ins { b: u32, tb: String },
+    Mod { a: u32, b: u32, ta: Text, tb: Text, ma: Vec<Mark>, mb: Vec<Mark> },
+    Del { a: u32, ta: Text },
+    Ins { b: u32, tb: Text },
 }
 
 impl Row {
@@ -254,15 +262,15 @@ impl Row {
     }
 }
 
-fn pair_up(del: &[(u32, &str)], add: &[(u32, &str)], rows: &mut Vec<Row>) {
+fn pair_up(del: &[(u32, &Text)], add: &[(u32, &Text)], rows: &mut Vec<Row>) {
     for i in 0..del.len().max(add.len()) {
         match (del.get(i), add.get(i)) {
             (Some(d), Some(p)) => {
                 let (ma, mb) = char_diff(d.1, p.1);
-                rows.push(Row::Mod { a: d.0, b: p.0, ta: d.1.into(), tb: p.1.into(), ma, mb });
+                rows.push(Row::Mod { a: d.0, b: p.0, ta: d.1.clone(), tb: p.1.clone(), ma, mb });
             }
-            (Some(d), None) => rows.push(Row::Del { a: d.0, ta: d.1.into() }),
-            (None, Some(p)) => rows.push(Row::Ins { b: p.0, tb: p.1.into() }),
+            (Some(d), None) => rows.push(Row::Del { a: d.0, ta: d.1.clone() }),
+            (None, Some(p)) => rows.push(Row::Ins { b: p.0, tb: p.1.clone() }),
             _ => {}
         }
     }
@@ -270,7 +278,7 @@ fn pair_up(del: &[(u32, &str)], add: &[(u32, &str)], rows: &mut Vec<Row>) {
 
 /// A block of removed and inserted lines, as rows: lines equal but for their outer spaces stay together (VS Code's
 /// ignoreTrimWhitespace), the rest pairs up (changed lines) or stands alone (removed, inserted).
-pub fn align(del: &[(u32, &str)], add: &[(u32, &str)], ignore_trim: bool) -> Vec<Row> {
+pub fn align(del: &[(u32, &Text)], add: &[(u32, &Text)], ignore_trim: bool) -> Vec<Row> {
     let mut rows = vec![];
     if !ignore_trim || del.len() * add.len() > 250_000 {
         pair_up(del, add, &mut rows);
@@ -284,7 +292,7 @@ pub fn align(del: &[(u32, &str)], add: &[(u32, &str)], ignore_trim: bool) -> Vec
     while i < n && j < m {
         if a[i] == b[j] {
             pair_up(&del[si..i], &add[sj..j], &mut rows);
-            rows.push(Row::Eq { a: del[i].0, b: add[j].0, ta: del[i].1.into(), tb: add[j].1.into() });
+            rows.push(Row::Eq { a: del[i].0, b: add[j].0, ta: del[i].1.clone(), tb: add[j].1.clone() });
             i += 1;
             j += 1;
             si = i;
@@ -316,11 +324,11 @@ pub fn model(lines: &[DiffLine], ignore_trim: bool) -> Vec<Row> {
             _ => {
                 let (mut del, mut add) = (vec![], vec![]);
                 while let Some(DiffLine::Del { a, text, .. }) = lines.get(k) {
-                    del.push((*a, text.as_str()));
+                    del.push((*a, text));
                     k += 1;
                 }
                 while let Some(DiffLine::Add { b, text, .. }) = lines.get(k) {
-                    add.push((*b, text.as_str()));
+                    add.push((*b, text));
                     k += 1;
                 }
                 rows.extend(align(&del, &add, ignore_trim));
@@ -331,7 +339,7 @@ pub fn model(lines: &[DiffLine], ignore_trim: bool) -> Vec<Row> {
 }
 
 /// Long runs of unchanged lines folded away, three kept on each side of a change (VS Code's "collapse unchanged regions").
-pub fn fold(rows: &[Row]) -> Vec<Row> {
+pub fn fold(rows: Vec<Row>) -> Vec<Row> {
     let mut near = vec![false; rows.len()];
     for (i, r) in rows.iter().enumerate() {
         if !matches!(r, Row::Eq { .. }) {
@@ -341,19 +349,19 @@ pub fn fold(rows: &[Row]) -> Vec<Row> {
         }
     }
     let mut out = vec![];
-    let mut i = 0;
-    while i < rows.len() {
-        if near[i] {
-            out.push(rows[i].clone());
-            i += 1;
-        } else {
-            let mut j = i;
-            while j < rows.len() && !near[j] {
-                j += 1;
-            }
-            out.push(Row::Gap { n: j - i });
-            i = j;
+    let mut hidden = 0;
+    for (r, near) in rows.into_iter().zip(near) {
+        if !near {
+            hidden += 1;
+            continue;
         }
+        if hidden > 0 {
+            out.push(Row::Gap { n: std::mem::take(&mut hidden) });
+        }
+        out.push(r);
+    }
+    if hidden > 0 {
+        out.push(Row::Gap { n: hidden });
     }
     out
 }
@@ -399,8 +407,8 @@ pub struct DiffView {
     pub starts: Vec<usize>,
     pub facts: Facts,
     /// Lines of each side by number (index = line number, 0 unused), for highlighting and sticky scroll.
-    pub side_a: Vec<String>,
-    pub side_b: Vec<String>,
+    pub side_a: Vec<Text>,
+    pub side_b: Vec<Text>,
     pub toggles: DiffToggles,
 }
 
@@ -414,14 +422,14 @@ pub struct Facts {
 }
 
 /// A side's text as lines by number.
-pub fn sides(lines: &[DiffLine]) -> (Vec<String>, Vec<String>) {
-    let (mut a, mut b): (Vec<String>, Vec<String>) = (vec![], vec![]);
-    let put = |v: &mut Vec<String>, n: u32, text: &str| {
+pub fn sides(lines: &[DiffLine]) -> (Vec<Text>, Vec<Text>) {
+    let (mut a, mut b): (Vec<Text>, Vec<Text>) = (vec![], vec![]);
+    let put = |v: &mut Vec<Text>, n: u32, text: &Text| {
         let n = n as usize;
         if v.len() <= n {
-            v.resize(n + 1, String::new());
+            v.resize(n + 1, Text::default());
         }
-        v[n] = text.to_string();
+        v[n] = text.clone();
     };
     for l in lines {
         match l {
@@ -505,7 +513,7 @@ pub fn view(abs: &str, diff: &str, toggles: DiffToggles) -> DiffView {
     let (side_a, side_b) = sides(&lines);
     let mut rows = model(&lines, toggles.ignore_trim);
     if toggles.collapse || rows.len() > 6000 {
-        rows = fold(&rows);
+        rows = fold(rows);
     }
     let adds = rows.iter().any(|r| matches!(r, Row::Ins { .. } | Row::Mod { .. }));
     let dels = rows.iter().any(|r| matches!(r, Row::Del { .. } | Row::Mod { .. }));
@@ -615,117 +623,4 @@ pub fn blame(root: &str, file: &str, line: u32, commit: &str) -> Result<Blame, S
     let when = if uncommitted { t("git.ed.now") } else { ago(time * 1000.0) };
     let line = if uncommitted { format!("{who}, {when} • {}", t("git.ed.uncommitted")) } else { format!("{who}, {when} • {summary}") };
     Ok(Blame { hash, author, mail, time, summary, me, uncommitted, who, when, line })
-}
-
-// ---------- hunks (an addition: neither the Mac nor the Windows app can stage a hunk) ----------
-
-/// One hunk of a normal (three lines of context) diff of a file.
-#[derive(Debug, Clone, Serialize)]
-pub struct Hunk {
-    pub index: usize,
-    /// "@@ -1,3 +1,4 @@ context"
-    pub header: String,
-    pub old_start: u32,
-    pub new_start: u32,
-    pub lines: Vec<String>,
-    pub added: u32,
-    pub removed: u32,
-}
-
-/// The file's diff split into its header and hunks (three lines of context, the way `git add -p` offers them).
-pub fn hunks(root: &str, file: &str, staged: bool) -> Result<(String, Vec<Hunk>), String> {
-    fsx::inside(root, file).ok_or_else(|| t("gitNative.err.outsideRepo"))?;
-    let mut args = vec!["diff"];
-    if staged {
-        args.push("--cached");
-    }
-    args.extend(["--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--", file]);
-    let out = read_max(root, &args, 32 << 20, None).unwrap_or_default();
-    Ok(split_hunks(&out))
-}
-
-/// The header (up to the first hunk) and the hunks of a diff.
-pub fn split_hunks(diff: &str) -> (String, Vec<Hunk>) {
-    let mut header = String::new();
-    let mut hunks: Vec<Hunk> = vec![];
-    for line in diff.split('\n') {
-        if let Some(m) = hunk_head().captures(line) {
-            hunks.push(Hunk {
-                index: hunks.len(),
-                header: line.to_string(),
-                old_start: m[1].parse().unwrap_or(0),
-                new_start: m[2].parse().unwrap_or(0),
-                lines: vec![],
-                added: 0,
-                removed: 0,
-            });
-        } else if let Some(h) = hunks.last_mut() {
-            if line.starts_with('+') {
-                h.added += 1;
-            } else if line.starts_with('-') {
-                h.removed += 1;
-            }
-            h.lines.push(line.to_string());
-        } else {
-            header.push_str(line);
-            header.push('\n');
-        }
-    }
-    // The split's last empty piece after the final newline.
-    if let Some(h) = hunks.last_mut()
-        && h.lines.last().is_some_and(|l| l.is_empty())
-    {
-        h.lines.pop();
-    }
-    (header, hunks)
-}
-
-/// A patch of the chosen hunks only.
-pub fn patch_of(header: &str, hunks: &[Hunk], chosen: &[usize]) -> String {
-    let mut p = header.to_string();
-    for h in hunks.iter().filter(|h| chosen.contains(&h.index)) {
-        p.push_str(&h.header);
-        p.push('\n');
-        for l in &h.lines {
-            p.push_str(l);
-            p.push('\n');
-        }
-    }
-    p
-}
-
-/// What to do with chosen hunks.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum HunkAction {
-    /// Into the index.
-    Stage,
-    /// Out of the index.
-    Unstage,
-    /// Back to the index's version in the work tree.
-    Discard,
-}
-
-/// Stages, unstages or discards some hunks of a file (`git apply` on a patch of just those hunks).
-pub fn apply_hunks(root: &str, file: &str, chosen: &[usize], action: HunkAction) -> Result<(), String> {
-    let staged = action == HunkAction::Unstage;
-    let (header, all) = hunks(root, file, staged)?;
-    if chosen.is_empty() || !chosen.iter().all(|i| *i < all.len()) {
-        return Err(t("gitNative.err.nothingStage"));
-    }
-    let patch = patch_of(&header, &all, chosen);
-    let mut args = vec!["apply", "--recount"];
-    match action {
-        HunkAction::Stage => args.push("--cached"),
-        HunkAction::Unstage => args.extend(["--cached", "--reverse"]),
-        HunkAction::Discard => args.push("--reverse"),
-    }
-    args.push("-");
-    match git(root, &args, &Opts::change(60).input(patch.into_bytes())) {
-        None => Err(t("gitNative.git.didntStart")),
-        Some(r) if r.ok() => {
-            crate::repos::forget();
-            Ok(())
-        }
-        Some(r) => Err(crate::run::said(Some(&r))),
-    }
 }

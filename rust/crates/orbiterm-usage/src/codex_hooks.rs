@@ -8,8 +8,12 @@
 //! installed, cmd.exe /C without either), so the script is PowerShell's and a command is a plain program with its
 //! arguments. The hooks that only drop a request start it only while one waits: cmd's `if exist` costs next to nothing,
 //! and PostToolUse runs after every tool call.
+//!
+//! Another Orbiterm's hooks already there serve this copy too (`copies`): nothing is written, and the requests are read
+//! from that copy's folder. Codex knows a hook it trusts by its place in the file, so no entry is ever taken out.
 
-use crate::support::{clip, make_executable, mtime_ms, read_object, read_text, sh_quote, sqlite_uri, write_object};
+use crate::copies::{self, Folder, Owner};
+use crate::support::{clip, edit_object, mtime_ms, read_object, read_text, sh_quote, sqlite_uri, write_script};
 use orbiterm_base::paths;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -24,9 +28,34 @@ pub struct Waiting {
     pub since: f64,
 }
 
+static FOLDER: Folder = Folder::new();
+
 /// Where the script keeps the requests.
 pub fn dir() -> PathBuf {
-    paths::data().join("codex-waiting")
+    FOLDER.get(other_copy).join("codex-waiting")
+}
+
+fn hooks_file() -> PathBuf {
+    paths::codex().join("hooks.json")
+}
+
+fn owner(cmd: &str) -> Owner {
+    copies::owner(cmd, &script_file(), "codex-waiting")
+}
+
+/// The data folder of another Orbiterm whose hooks Codex runs, when this copy's aren't there.
+fn other_copy() -> Option<PathBuf> {
+    let root = read_object(&hooks_file())?;
+    let groups = root.get("hooks")?.get("PermissionRequest")?.as_array()?;
+    let mut other = None;
+    for cmd in groups.iter().filter_map(|g| g.get("hooks")?.as_array()).flatten().filter_map(|h| h.get("command")?.as_str()) {
+        match owner(cmd) {
+            Owner::Ours => return None,
+            Owner::Other(dir) => other = other.or(Some(dir)),
+            _ => {}
+        }
+    }
+    other
 }
 
 fn script_file() -> PathBuf {
@@ -97,16 +126,11 @@ fn command(event: &str) -> String {
         if event == "PermissionRequest" {
             format!("{run} {event}")
         } else {
-            format!("cmd.exe /d /c if exist \"{}\" {run} {event}", dir().join("*.json").display())
+            format!("cmd.exe /d /c if exist \"{}\" {run} {event}", paths::data().join("codex-waiting").join("*.json").display())
         }
     } else {
         format!("/bin/sh {} {event}", sh_quote(&script))
     }
-}
-
-/// One of the app's hooks, as this version writes it or as an earlier one did (Windows rewrites an earlier one).
-fn ours(cmd: &str) -> bool {
-    cmd.to_lowercase().contains(&script_file().to_string_lossy().to_lowercase())
 }
 
 fn has_command(groups: &[Value], cmd: &str) -> bool {
@@ -114,69 +138,58 @@ fn has_command(groups: &[Value], cmd: &str) -> bool {
 }
 
 /// Writes the script and adds its hooks to Codex's hooks.json, next to the user's own; once there, nothing changes (a
-/// changed hook would need trusting again). A hooks.json that doesn't read as JSON is left alone; without Codex, nothing.
+/// changed hook would need trusting again). A hooks.json that doesn't read as JSON is left alone; without Codex, or with
+/// another Orbiterm's hooks in it, nothing.
 pub fn install() {
-    let codex = paths::codex();
-    if !codex.exists() {
+    if !paths::codex().exists() {
         return;
     }
-    let _ = std::fs::create_dir_all(dir());
-    let script = script_file();
-    if read_text(&script).as_deref() != Some(SCRIPT) {
-        match std::fs::write(&script, SCRIPT) {
-            Ok(()) => make_executable(&script),
-            Err(e) => return tracing::warn!("codex hooks: cannot write {}: {e}", script.display()),
-        }
+    let other = other_copy();
+    FOLDER.set(other.clone());
+    if let Some(dir) = other {
+        return tracing::info!("codex hooks: Codex runs those of the Orbiterm in {}, read from there", dir.display());
     }
-    let file = codex.join("hooks.json");
-    let Some(mut root) = read_object(&file) else { return };
-    let mut hooks = match root.get("hooks") {
-        Some(Value::Object(m)) => m.clone(),
-        _ => Map::new(),
+    if let Err(e) = std::fs::create_dir_all(dir()) {
+        return tracing::warn!("codex hooks: cannot make {}: {e}", dir().display());
+    }
+    let script = script_file();
+    if read_text(&script).as_deref() != Some(SCRIPT)
+        && let Err(e) = write_script(&script, SCRIPT) {
+            return tracing::warn!("codex hooks: cannot write {}: {e}", script.display());
+        }
+    if let Err(e) = edit_object(&hooks_file(), true, add_hooks) {
+        tracing::warn!("codex hooks: cannot write {}: {e}", hooks_file().display());
+    }
+}
+
+/// The app's hooks into Codex's file; whether anything changed. What the user wrote as something else than hooks.json's
+/// objects and lists stays theirs.
+fn add_hooks(root: &mut Map<String, Value>) -> bool {
+    let Some(hooks) = root.entry("hooks").or_insert_with(|| json!({})).as_object_mut() else {
+        tracing::warn!("codex hooks: the \"hooks\" in {} is no object, left as it is", hooks_file().display());
+        return false;
     };
     let mut changed = false;
     for (event, background) in EVENTS {
         let cmd = command(event);
-        let mut groups: Vec<Value> = hooks.get(event).and_then(Value::as_array).cloned().unwrap_or_default();
-        if cfg!(windows) {
-            // An earlier version's own hook for this event, written differently: out, with its group if nothing's left.
-            let stale = |h: &Value| h.get("command").and_then(Value::as_str).is_some_and(|c| ours(c) && c != cmd);
-            let has_stale = groups.iter().any(|g| g.get("hooks").and_then(Value::as_array).is_some_and(|h| h.iter().any(stale)));
-            if has_stale {
-                groups = groups
-                    .into_iter()
-                    .filter_map(|mut g| {
-                        let Some(list) = g.get("hooks").and_then(Value::as_array) else { return Some(g) };
-                        let kept: Vec<Value> = list.iter().filter(|h| !stale(h)).cloned().collect();
-                        if kept.is_empty() {
-                            return None;
-                        }
-                        g["hooks"] = Value::Array(kept);
-                        Some(g)
-                    })
-                    .collect();
-                hooks.insert(event.into(), Value::Array(groups.clone()));
-                changed = true;
-            }
-        }
-        if has_command(&groups, &cmd) {
+        let Some(groups) = hooks.entry(event).or_insert_with(|| json!([])).as_array_mut() else { continue };
+        if has_command(groups, &cmd) {
             continue;
         }
         let mut handler = json!({"type": "command", "command": cmd, "timeout": timeout(event)});
         if background {
             handler["async"] = json!(true);
         }
-        groups.push(json!({"hooks": [handler]}));
-        hooks.insert(event.into(), Value::Array(groups));
+        // An earlier version's own hook (written differently) or one of an Orbiterm that is gone: replaced where it is.
+        let stale = |h: &&mut Value| h.get("command").and_then(Value::as_str).is_some_and(|c| matches!(owner(c), Owner::Ours | Owner::Gone));
+        let old = groups.iter_mut().filter_map(|g| g.get_mut("hooks").and_then(Value::as_array_mut)).flatten().find(stale);
+        match old {
+            Some(old) => *old = handler,
+            None => groups.push(json!({"hooks": [handler]})),
+        }
         changed = true;
     }
-    if !changed {
-        return;
-    }
-    root.insert("hooks".into(), Value::Object(hooks));
-    if let Err(e) = write_object(&file, &root) {
-        tracing::warn!("codex hooks: cannot write {}: {e}", file.display());
-    }
+    changed
 }
 
 /// What waits for the user's approval now, by Codex session id: the command (or Codex's reason, or the tool) and since

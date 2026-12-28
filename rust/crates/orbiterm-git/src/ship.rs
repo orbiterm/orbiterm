@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 
 use crate::fsx;
-use crate::run::{exec, git, gh_path, read, read_guards, run_gh, strs, text, Opts};
+use crate::run::{Opts, gh_path, git, read, run_gh, text, without_password};
 use crate::worktrees::{self, WorktreeInfo};
 
 // ---------- the remote ----------
@@ -46,6 +46,8 @@ impl RemoteKind {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GitRemote {
     pub name: String,
+    /// Without the password an https address can carry; never sent to a page.
+    #[serde(skip)]
     pub url: String,
     pub host: String,
     pub kind: RemoteKind,
@@ -105,7 +107,7 @@ pub fn parse_remote(name: &str, url: &str) -> GitRemote {
     let comps: Vec<&str> = p.split('/').filter(|c| !c.is_empty()).collect();
     let mut r = GitRemote {
         name: name.into(),
-        url: url.into(),
+        url: without_password(url),
         host: host.clone(),
         kind: RemoteKind::Other,
         owner: if comps.is_empty() { String::new() } else { comps[..comps.len() - 1].join("/") },
@@ -285,6 +287,17 @@ pub struct WorktreeStatus {
     pub gone: bool,
 }
 
+impl WorktreeStatus {
+    /// The base as git takes it, in full: by its short name a tag called the same would win, and the work would be looked
+    /// for (and "found") there.
+    pub fn base_ref(&self) -> String {
+        if self.base_rev == self.base { format!("refs/heads/{}", self.base) } else { format!("refs/remotes/{}", self.base_rev) }
+    }
+    pub fn branch_ref(&self) -> String {
+        format!("refs/heads/{}", self.branch)
+    }
+}
+
 /// The state, by the first rule that holds: gone, detached, merged, pr, work, nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -359,8 +372,7 @@ fn with<R>(f: impl FnOnce(&mut Caches) -> R) -> R {
 
 /// A path as compared (resolved, and whatever its case on Windows).
 pub fn norm(p: &str) -> String {
-    let s = fsx::standard(p);
-    if cfg!(windows) { s.to_lowercase() } else { s }
+    fsx::key(p)
 }
 
 pub fn same(a: &str, b: &str) -> bool {
@@ -399,11 +411,11 @@ pub fn gh_auth(gh: &str, host: &str, force: bool) -> (bool, Option<String>) {
     }
     let (mut ok, mut user) = (false, None);
     let o = Opts::read(15);
-    let args: Vec<String> = if host.is_empty() { strs(&["auth", "status"]) } else { strs(&["auth", "status", "--hostname", host]) };
-    let r = crate::run::run(gh, &args, Some(&fsx::home()), crate::run::gh_env(None, host), &o);
+    let args: &[&str] = if host.is_empty() { &["auth", "status"] } else { &["auth", "status", "--hostname", host] };
+    let r = run_gh(gh, args, None, host, &o);
     if r.as_ref().is_some_and(|r| r.ok()) {
         ok = true;
-        let u = crate::run::run(gh, &strs(&["api", "user", "-q", ".login"]), Some(&fsx::home()), crate::run::gh_env(None, host), &o);
+        let u = run_gh(gh, &["api", "user", "-q", ".login"], None, host, &o);
         if let Some(u) = u.filter(|u| u.ok()) {
             let l = u.out_str().trim().to_string();
             user = (!l.is_empty()).then_some(l);
@@ -424,10 +436,10 @@ pub struct Wt {
     pub prunable: bool,
 }
 
-/// Every worktree's folder, branch and lock: `worktree list --porcelain`.
-pub fn worktree_list(dir: &str) -> Vec<Wt> {
+/// Every worktree's folder, branch and lock: `worktree list --porcelain`. None when git couldn't say.
+pub fn worktree_list(dir: &str) -> Option<Vec<Wt>> {
     let mut out: Vec<Wt> = vec![];
-    for raw in read(dir, &["worktree", "list", "--porcelain"]).unwrap_or_default().split('\n') {
+    for raw in read(dir, &["worktree", "list", "--porcelain"])?.split('\n') {
         let l = raw.trim_end_matches('\r');
         if let Some(p) = l.strip_prefix("worktree ") {
             out.push(Wt { path: fsx::standard(p), branch: None, locked: false, prunable: false });
@@ -441,15 +453,11 @@ pub fn worktree_list(dir: &str) -> Vec<Wt> {
             }
         }
     }
-    out
+    Some(out)
 }
 
 fn lines(s: Option<String>) -> Vec<String> {
     s.unwrap_or_default().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
-}
-
-fn has(dir: &str, r: &str) -> bool {
-    read(dir, &["rev-parse", "--verify", "-q", r]).is_some()
 }
 
 /// The branch the worktree came from and the remote a pull request goes to: VS Code's note of the base, gh's, the main
@@ -457,65 +465,62 @@ fn has(dir: &str, r: &str) -> bool {
 /// remote). A fork's push remote apart.
 fn resolve_base(dir: &str, main: &str, branch: &str) -> Base {
     let mut b = Base { base: String::new(), base_rev: String::new(), remote: None, push_remote: None, at: now_ms() };
-    let remote_names = lines(read(dir, &["remote"]));
-    let default_remote = if remote_names.iter().any(|r| r == "origin") {
-        "origin".to_string()
-    } else if remote_names.len() == 1 {
-        remote_names[0].clone()
+    // Every setting in one go; the last of a name is the one that counts.
+    let settings = read(dir, &["config", "--includes", "--list", "-z"]).unwrap_or_default();
+    let settings: HashMap<&str, &str> = settings.split('\0').map(|e| e.split_once('\n').unwrap_or((e, ""))).collect();
+    let get = |key: String| settings.get(key.as_str()).map(|v| v.trim().to_string()).unwrap_or_default();
+    // A remote called "--exec=..." would be an option of git's push.
+    let mut remote_names: Vec<&str> = settings.keys().filter_map(|k| k.strip_prefix("remote.")?.rsplit_once('.')).map(|k| k.0).filter(|n| !n.is_empty() && !n.starts_with('-')).collect();
+    remote_names.sort_unstable();
+    remote_names.dedup();
+    let default_remote = if remote_names.contains(&"origin") {
+        "origin"
+    } else if let [one] = remote_names[..] {
+        one
     } else {
-        String::new()
+        ""
     };
-    let clean = |n0: &str| {
-        let mut n = n0.to_string();
+    let clean = |name: &str| {
+        let mut n = name;
         for p in ["refs/heads/", "refs/remotes/"] {
-            if let Some(x) = n.strip_prefix(p) {
-                n = x.to_string();
-            }
+            n = n.strip_prefix(p).unwrap_or(n);
         }
         for r in &remote_names {
-            if let Some(x) = n.strip_prefix(&format!("{r}/")) {
-                n = x.to_string();
-            }
+            n = n.strip_prefix(r).and_then(|x| x.strip_prefix('/')).unwrap_or(n);
         }
-        n
+        n.to_string()
     };
-    let mut candidates: Vec<String> = vec![];
-    for key in ["vscode-merge-base", "gh-merge-base"] {
-        let v = text(dir, &["config", "--get", &format!("branch.{branch}.{key}")]);
-        if !v.is_empty() {
-            candidates.push(clean(&v));
-        }
-    }
-    let main_branch = text(main, &["symbolic-ref", "--short", "-q", "HEAD"]);
-    if !main_branch.is_empty() {
-        candidates.push(main_branch);
-    }
+    let mut candidates: Vec<String> = ["vscode-merge-base", "gh-merge-base"].iter().map(|k| clean(&get(format!("branch.{branch}.{k}")))).collect();
+    candidates.push(text(main, &["symbolic-ref", "--short", "-q", "HEAD"]));
     if !default_remote.is_empty() {
-        let h = text(dir, &["symbolic-ref", "-q", &format!("refs/remotes/{default_remote}/HEAD")]);
-        if !h.is_empty() {
-            candidates.push(clean(&h));
-        }
+        candidates.push(clean(&text(dir, &["symbolic-ref", "-q", &format!("refs/remotes/{default_remote}/HEAD")])));
     }
     candidates.extend(["main", "master", "develop"].map(String::from));
-    b.base = candidates.iter().find(|c| !c.is_empty() && *c != branch).cloned().unwrap_or_else(|| "main".into());
+    candidates.retain(|c| !c.is_empty() && c != branch);
+    let local = |c: &str| format!("refs/heads/{c}");
+    let there = |c: &str| format!("refs/remotes/{default_remote}/{c}");
+    let mut ask = vec!["for-each-ref".to_string(), "--format=%(refname)".into()];
     for c in &candidates {
-        if c.is_empty() || c == branch {
-            continue;
+        ask.push(local(c));
+        if !default_remote.is_empty() {
+            ask.push(there(c));
         }
-        if has(dir, &format!("refs/heads/{c}")) {
-            b.base = c.clone();
-            b.base_rev = c.clone();
+    }
+    let refs = lines(read(dir, &ask.iter().map(|a| a.as_str()).collect::<Vec<_>>()));
+    b.base = candidates.first().cloned().unwrap_or_else(|| "main".into());
+    for c in &candidates {
+        if refs.contains(&local(c)) {
+            (b.base, b.base_rev) = (c.clone(), c.clone());
             break;
         }
-        if !default_remote.is_empty() && has(dir, &format!("refs/remotes/{default_remote}/{c}")) {
-            b.base = c.clone();
-            b.base_rev = format!("{default_remote}/{c}");
+        if !default_remote.is_empty() && refs.contains(&there(c)) {
+            (b.base, b.base_rev) = (c.clone(), format!("{default_remote}/{c}"));
             break;
         }
     }
-    let mut remote_name = default_remote;
-    let br = text(dir, &["config", "--get", &format!("branch.{}.remote", b.base)]);
-    if remote_names.contains(&br) {
+    let mut remote_name = default_remote.to_string();
+    let br = get(format!("branch.{}.remote", b.base));
+    if remote_names.contains(&br.as_str()) {
         remote_name = br;
     }
     if !remote_name.is_empty()
@@ -524,13 +529,13 @@ fn resolve_base(dir: &str, main: &str, branch: &str) -> Base {
         b.remote = Some(parse_remote(&remote_name, url.trim()));
     }
     // A fork: the branch goes to its own push remote, the pull request to the base's.
-    let mut push = text(dir, &["config", "--get", &format!("branch.{branch}.pushRemote")]);
+    let mut push = get(format!("branch.{branch}.pushremote"));
     if push.is_empty() {
-        push = text(dir, &["config", "--get", "remote.pushDefault"]);
+        push = get("remote.pushdefault".into());
     }
     if !push.is_empty()
         && push != remote_name
-        && remote_names.contains(&push)
+        && remote_names.contains(&push.as_str())
         && let Some(url) = read(dir, &["remote", "get-url", &push])
     {
         b.push_remote = Some(parse_remote(&push, url.trim()));
@@ -551,9 +556,7 @@ pub fn worktree_status(top: &str, known: Option<&WorktreeStatus>, strict: bool) 
 
     // One status for the branch, the upstream and every changed file. One that fails or times out (a huge worktree) is
     // unknown, never "clean": the last known state stays.
-    let mut a = read_guards(&dir);
-    a.extend(strs(&["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]));
-    let st = exec(&dir, &a, &Opts::read(30));
+    let st = git(&dir, &["status", "--porcelain=v2", "--branch", "--ahead-behind", "-z", "--untracked-files=all"], &Opts::read(30));
     let Some(st) = st.filter(|st| st.ok()) else { return if strict { None } else { known.cloned() } };
     let raw = st.out_str();
     let raw: Vec<&str> = raw.split('\0').collect();
@@ -565,6 +568,9 @@ pub fn worktree_status(top: &str, known: Option<&WorktreeStatus>, strict: bool) 
         i += 1;
         if let Some(v) = e.strip_prefix("# branch.oid ") {
             s.local_sha = v.into();
+        } else if let Some(v) = e.strip_prefix("# branch.head ") {
+            s.detached = v == "(detached)";
+            s.branch = if s.detached { wi.branch.clone() } else { v.into() };
         } else if let Some(v) = e.strip_prefix("# branch.upstream ") {
             s.upstream = Some(v.into());
         } else if let Some(v) = e.strip_prefix("# branch.ab ") {
@@ -597,14 +603,10 @@ pub fn worktree_status(top: &str, known: Option<&WorktreeStatus>, strict: bool) 
             }
         }
     }
-    // The branch on its own (cheap): it doesn't depend on the big status.
-    let sym = text(&dir, &["symbolic-ref", "--short", "-q", "HEAD"]);
-    s.detached = sym.is_empty();
-    s.branch = if s.detached { wi.branch.clone() } else { sym };
     if let Some((a, _)) = ab {
         s.unpushed = Some(a);
     }
-    let wts = worktree_list(&dir);
+    let Some(wts) = worktree_list(&dir) else { return if strict { None } else { known.cloned() } };
     s.locked = wts.iter().find(|w| same(&w.path, &dir)).is_some_and(|w| w.locked);
 
     // The base and the remote: found again every minute, not at every look.
@@ -629,8 +631,9 @@ pub fn worktree_status(top: &str, known: Option<&WorktreeStatus>, strict: bool) 
     s.base_folder = wts.iter().find(|w| w.branch.as_deref() == Some(s.base.as_str())).map(|w| w.path.clone());
 
     if !s.base_rev.is_empty() {
-        s.merge_base = text(&dir, &["merge-base", &s.base_rev, "HEAD"]);
-        let counts = text(&dir, &["rev-list", "--left-right", "--count", &format!("{}...HEAD", s.base_rev)]);
+        let base = s.base_ref();
+        s.merge_base = text(&dir, &["merge-base", &base, "HEAD"]);
+        let counts = text(&dir, &["rev-list", "--left-right", "--count", &format!("{base}...HEAD")]);
         let c: Vec<&str> = counts.split_whitespace().collect();
         if c.len() == 2 {
             s.behind = c[0].parse().unwrap_or(0);
@@ -684,7 +687,7 @@ pub fn worktree_status(top: &str, known: Option<&WorktreeStatus>, strict: bool) 
     if !s.detached {
         if with(|c| c.ever.contains(&key)) {
             s.ever_committed = true;
-        } else if text(&dir, &["rev-list", "-g", "--count", &format!("refs/heads/{}", s.branch)]).parse::<u64>().unwrap_or(0) > 1 {
+        } else if text(&dir, &["rev-list", "-g", "--count", &s.branch_ref()]).parse::<u64>().unwrap_or(0) > 1 {
             s.ever_committed = true;
             with(|c| c.ever.insert(key));
         }
@@ -742,7 +745,7 @@ pub fn pr_status(st: &WorktreeStatus) -> PrStatus {
     let repo = format!("{}/{}", remote.owner, remote.repo);
     let fields = "number,url,title,state,isDraft,mergeable,mergeStateStatus,reviewDecision,latestReviews,statusCheckRollup,headRefOid,baseRefName";
     let head = st.push_remote.as_ref().map_or(st.branch.clone(), |p| format!("{}:{}", p.owner, st.branch));
-    let Some(r) = run_gh(&gh, &["pr", "view", &head, "--repo", &repo, "--json", fields], &st.top, &remote.host, &Opts::read(30)) else {
+    let Some(r) = run_gh(&gh, &["pr", "view", "--repo", &repo, "--json", fields, "--", &head], Some(&st.top), &remote.host, &Opts::read(30)) else {
         return PrStatus { pr: None, ok: false };
     };
     if !r.ok() {

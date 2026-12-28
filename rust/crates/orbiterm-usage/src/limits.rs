@@ -4,9 +4,11 @@
 //! JSON that carries `rate_limits`, so nothing here needs Claude's credentials.
 //!
 //! The script is a shell script on the Mac and a PowerShell script on Windows. It finds its folder from where it lies (the
-//! app's data folder), so a scratch data folder works the same.
+//! app's data folder), so a scratch data folder works the same. Another Orbiterm's script already there serves this copy too
+//! (`copies`): nothing is written, and Claude's limits are read from that copy's folder.
 
-use crate::support::{make_executable, read_object, write_object};
+use crate::copies::{self, Folder, Owner};
+use crate::support::{edit_object, read_object, write_script, write_text};
 use orbiterm_base::paths;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -34,9 +36,30 @@ fn next_file() -> PathBuf {
     paths::data().join("statusline-next")
 }
 
-/// `limits.json` in the app's data folder.
+static FOLDER: Folder = Folder::new();
+
+/// The data folder of another Orbiterm whose script Claude Code's status line runs.
+fn other_copy() -> Option<PathBuf> {
+    let settings = read_object(&paths::claude().join("settings.json"))?;
+    match owner(settings.get("statusLine")?.get("command")?.as_str()?) {
+        Owner::Other(dir) => Some(dir),
+        _ => None,
+    }
+}
+
+fn owner(cmd: &str) -> Owner {
+    copies::owner(cmd, &script_file(), "limits.json")
+}
+
+/// The folder the status line's script writes Claude's limits to, every account's: this copy's data folder, or that of the
+/// installed app while its script is the one Claude Code runs.
+pub fn folder() -> PathBuf {
+    FOLDER.get(other_copy)
+}
+
+/// The default account's limits, `limits.json` in that folder.
 pub fn path() -> PathBuf {
-    paths::data().join("limits.json")
+    folder().join("limits.json")
 }
 
 #[cfg(not(windows))]
@@ -142,24 +165,28 @@ fn script_is_current(accounts: &Accounts) -> bool {
 
 /// Cheap check (a file compare) that the script installed is this build's: an older app that shares the folder (the
 /// installed one next to staging) writes its own at its launch, and its script sends every account's limits to
-/// limits.json. With two or more accounts it is looked at on every registry poll, and put back at once.
+/// limits.json. With two or more accounts it is looked at on every registry poll, and put back at once. Another copy's
+/// script is that copy's to keep: only that it is still there is looked at.
 pub fn ensure_script(accounts: &Accounts) {
-    if !script_is_current(accounts) {
+    let dir = folder();
+    let there = if dir == paths::data() { script_is_current(accounts) } else { script_file().file_name().is_some_and(|n| dir.join(n).exists()) };
+    if !there {
         install_script(accounts);
     }
 }
 
 /// Writes the script the status line command runs, so it is there even if the folder was cleared, and hooks it into
-/// Claude Code's settings (every account's).
+/// Claude Code's settings (every account's). Nothing at all while another Orbiterm's script is there.
 pub fn install_script(accounts: &Accounts) {
-    if !script_is_current(accounts) {
-        let file = script_file();
-        let _ = std::fs::create_dir_all(paths::data());
-        match std::fs::write(&file, script(accounts)) {
-            Ok(()) => make_executable(&file),
-            Err(e) => tracing::warn!("limits: cannot write {}: {e}", file.display()),
-        }
+    let other = other_copy();
+    FOLDER.set(other.clone());
+    if let Some(dir) = other {
+        return tracing::info!("limits: Claude's status line runs the Orbiterm in {}, read from there", dir.display());
     }
+    if !script_is_current(accounts)
+        && let Err(e) = write_script(&script_file(), &script(accounts)) {
+            return tracing::warn!("limits: cannot write {}: {e}", script_file().display());
+        }
     hook_status_line(accounts);
 }
 
@@ -188,26 +215,33 @@ fn hook_status_line(accounts: &Accounts) {
 
 fn hook_file(file: &Path) {
     let ours = ours();
-    let Some(mut settings) = read_object(file) else { return };
-    let mut line = match settings.get("statusLine") {
-        Some(Value::Object(m)) => m.clone(),
-        _ => Map::new(),
-    };
-    let current = line.get("command").and_then(Value::as_str).map(str::to_owned);
-    if current.as_deref() == Some(ours.as_str()) {
-        return;
-    }
-    if let Some(current) = current.filter(|c| !c.is_empty()) {
-        let _ = std::fs::create_dir_all(paths::data());
-        if let Err(e) = std::fs::write(next_file(), current) {
-            tracing::warn!("limits: cannot keep the status line you had: {e}");
-            return;
+    let done = edit_object(file, true, |settings| {
+        let mut line = match settings.get("statusLine") {
+            Some(Value::Object(m)) => m.clone(),
+            _ => Map::new(),
+        };
+        let current = line.get("command").and_then(Value::as_str).unwrap_or("").to_owned();
+        if current == ours {
+            return false;
         }
-    }
-    line.insert("type".into(), json!("command"));
-    line.insert("command".into(), json!(ours));
-    settings.insert("statusLine".into(), Value::Object(line));
-    if let Err(e) = write_object(file, &settings) {
+        match owner(&current) {
+            // Never an Orbiterm's as the next one: two scripts that hand the JSON on to each other would never end.
+            Owner::Ours | Owner::Gone => {}
+            Owner::Other(_) => return false,
+            Owner::User if current.is_empty() => {}
+            Owner::User => {
+                if let Err(e) = write_text(&next_file(), &current) {
+                    tracing::warn!("limits: cannot keep the status line you had: {e}");
+                    return false;
+                }
+            }
+        }
+        line.insert("type".into(), json!("command"));
+        line.insert("command".into(), json!(ours));
+        settings.insert("statusLine".into(), Value::Object(line));
+        true
+    });
+    if let Err(e) = done {
         tracing::warn!("limits: cannot hook {}: {e}", file.display());
     }
 }

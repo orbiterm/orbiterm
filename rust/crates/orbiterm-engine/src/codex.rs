@@ -1,7 +1,7 @@
 //! Codex: its rollout log (~/.codex/sessions/<date>/rollout-....jsonl) and its approval requests.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::sync::LazyLock;
 
 use orbiterm_base::{t, tp};
@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::chat_paths::codex_home;
 use crate::claude::file_stat;
-use crate::model::{OtherAI, Pending};
+use crate::model::{OtherAI, Pending, id_key};
 use crate::state::State;
 use crate::support::{clip, clips, command_files, home_str, int, is_abs, parse_iso, standardize};
 
@@ -259,142 +259,132 @@ impl State {
             }
         }
         let Some(path) = o.log.clone() else { return };
-        let Some((size, _)) = file_stat(&path) else { return };
-        if size <= o.log_offset {
-            return;
-        }
-        let Ok(mut fh) = std::fs::File::open(&path) else { return };
         // A long log: its last 2 MB tell enough.
-        let from = o.log_offset.max(size.saturating_sub(2 << 20));
-        if fh.seek(SeekFrom::Start(from)).is_err() {
-            return;
-        }
-        let mut data = Vec::new();
-        if fh.read_to_end(&mut data).is_err() {
-            return;
-        }
-        let Some(last_break) = data.iter().rposition(|b| *b == b'\n') else { return };
-        o.log_offset = from + last_break as u64 + 1;
-        for line in data[..last_break].split(|b| *b == b'\n') {
-            let Ok(j) = serde_json::from_slice::<Value>(line) else { continue };
-            let Some(p) = j.get("payload").filter(|p| p.is_object()) else { continue };
-            let ts = parse_iso(j.get("timestamp").and_then(Value::as_str));
-            // A line's own name for the day's counts: its log, and when in it. A turn's prompt and answers are named by
-            // the turn and what they say: Codex writes each as an event, as an item, or (some versions) both.
-            let at = format!("codex:{path}:{}", j.get("timestamp").and_then(Value::as_str).unwrap_or(""));
-            let turn = format!("codex:{path}:turn{}", o.turns);
-            let outer = j.get("type").and_then(Value::as_str).unwrap_or("");
-            let inner = p.get("type").and_then(Value::as_str);
-            match (outer, inner) {
-                ("event_msg", Some("task_started")) => {
-                    o.turn_open = Some(true);
-                    o.turn_start = ts;
-                    o.call = None;
-                    o.turns += 1;
-                }
-                ("event_msg", Some("task_complete" | "turn_aborted")) => {
-                    o.turn_open = Some(false);
-                    o.call = None;
-                }
-                ("event_msg", Some("item_completed")) => {
-                    let item = p.get("item");
-                    let Some(text) = item.and_then(|i| i.get("content")).and_then(Value::as_array).and_then(|c| c.iter().find_map(|x| x.get("text").and_then(Value::as_str))) else { continue };
-                    match item.and_then(|i| i.get("type")).and_then(Value::as_str) {
-                        Some("UserMessage") => {
-                            o.prompt = clips(text, 200);
-                            self.other_text(o, &format!("{turn}:in"), "prompt", text, ts);
-                        }
-                        Some("AgentMessage") => self.other_text(o, &format!("{turn}:say:{}", text_key(text)), "say", text, ts),
-                        _ => {}
-                    }
-                }
-                ("event_msg", Some("user_message")) => {
-                    // Older Codex logs write the prompt this way.
-                    let Some(text) = p.get("message").and_then(Value::as_str).filter(|m| !m.trim().is_empty()) else { continue };
-                    o.prompt = clips(text.trim(), 200);
-                    self.other_text(o, &format!("{turn}:in"), "prompt", text, ts);
-                }
-                ("event_msg", Some("agent_message")) => {
-                    if let Some(text) = p.get("message").and_then(Value::as_str) {
-                        self.other_text(o, &format!("{turn}:say:{}", text_key(text)), "say", text, ts);
-                    }
-                }
-                ("event_msg", Some("token_count")) => {
-                    let info = p.get("info");
-                    if let Some(last) = info.and_then(|i| i.get("last_token_usage")).filter(|l| l.is_object()) {
-                        o.ctx = int(last.get("input_tokens"));
-                        // Its input counts the cached part too: the rest is what was new.
-                        let cached = int(last.get("cached_input_tokens"));
-                        let total: Option<HashMap<String, i64>> = info
-                            .and_then(|i| i.get("total_token_usage"))
-                            .and_then(Value::as_object)
-                            .and_then(|m| m.iter().map(|(k, v)| v.as_i64().map(|n| (k.clone(), n))).collect());
-                        if total.is_none() || total != o.codex_token_total {
-                            self.other_tokens(o, &format!("{at}:tok"), ts, (int(last.get("input_tokens")) - cached).max(0), int(last.get("output_tokens")), cached);
-                        }
-                        o.codex_token_total = total;
-                    }
-                    if let Some(window) = info.and_then(|i| i.get("model_context_window")).and_then(Value::as_f64) {
-                        o.ctx_max = window;
-                    }
-                }
-                ("event_msg", Some("thread_settings_applied")) => {
-                    if let Some(m) = p.get("thread_settings").and_then(|s| s.get("model")).and_then(Value::as_str) {
-                        o.t.model = m.to_owned();
-                    }
-                }
-                ("session_meta", _) => {
-                    if let Some(c) = p.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()) {
-                        o.codex_cwd = c.to_owned();
-                    }
-                }
-                ("turn_context", _) => {
-                    if let Some(c) = p.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()) {
-                        o.codex_cwd = c.to_owned();
-                    }
-                    // Older Codex logs give the model with every turn instead.
-                    if let Some(m) = p.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()) {
-                        o.t.model = m.to_owned();
-                    }
-                }
-                ("response_item", Some(kind)) if kind.ends_with("_call_output") => {
-                    let call_id = p.get("call_id").and_then(Value::as_str);
-                    let key = format!("codex:{}", call_id.unwrap_or(&at));
-                    if call_id.is_some() && o.call.as_ref().map(|c| c.0.as_str()) == call_id {
-                        o.call = None;
-                    }
-                    let e = self.codex.output_at.entry(o.id.clone()).or_insert(0.0);
-                    *e = e.max(ts);
-                    let d = self.other_calls.get(&key).map(|c| (ts - c.0.t).max(0.0));
-                    self.other_result(o, &key, codex_ok(p.get("output")), ts, d, None);
-                }
-                ("response_item", Some("web_search_call")) => {
-                    // Logged once the search is over, with no output line to end it: nothing left running.
-                    let call_id = p.get("call_id").and_then(Value::as_str);
-                    let key = format!("codex:{}", call_id.unwrap_or(&at));
-                    let call = codex_call("web_search_call", p, ts);
-                    self.other_tool(o, &key, &call, &[], Vec::new, None);
-                    if p.get("status").and_then(Value::as_str) != Some("completed") {
-                        o.call = Some((call_id.unwrap_or("").to_owned(), call));
-                    } else {
-                        self.other_result(o, &key, true, ts, None, None);
-                    }
-                }
-                ("response_item", Some(kind)) if kind.ends_with("_call") => {
-                    let call_id = p.get("call_id").and_then(Value::as_str);
-                    let key = format!("codex:{}", call_id.unwrap_or(&at));
-                    let call = codex_call(p.get("name").and_then(Value::as_str).unwrap_or(kind), p, ts);
-                    o.call = Some((call_id.unwrap_or("").to_owned(), call.clone()));
-                    // Today's Codex runs its tools inside an `exec` script (tools.apply_patch, tools.exec_command): a
-                    // patch or a command is looked for in any call, not only in one named for it.
-                    let base = if o.codex_cwd.is_empty() { o.cwd.clone() } else { o.codex_cwd.clone() };
-                    let (patched, shell) = codex_changes(p, &base);
-                    self.other_tool(o, &key, &call, &patched, || shell, None);
-                }
-                _ => {}
-            }
-        }
+        let read = self.new_lines(&path, o.log_offset, |st, line| st.codex_log_line(o, &path, line));
+        let Some(offset) = read else { return };
+        o.log_offset = offset;
         self.state_dirty = true;
+    }
+
+    /// One line of it.
+    fn codex_log_line(&mut self, o: &mut OtherAI, path: &str, line: &[u8]) {
+        let Ok(j) = serde_json::from_slice::<Value>(line) else { return };
+        let Some(p) = j.get("payload").filter(|p| p.is_object()) else { return };
+        let ts = parse_iso(j.get("timestamp").and_then(Value::as_str));
+        // A line's own name for the day's counts: its log, and when in it. A turn's prompt and answers are named by
+        // the turn and what they say: Codex writes each as an event, as an item, or (some versions) both.
+        let at = format!("codex:{path}:{}", j.get("timestamp").and_then(Value::as_str).unwrap_or(""));
+        let turn = format!("codex:{path}:turn{}", o.turns);
+        let outer = j.get("type").and_then(Value::as_str).unwrap_or("");
+        let inner = p.get("type").and_then(Value::as_str);
+        match (outer, inner) {
+            ("event_msg", Some("task_started")) => {
+                o.turn_open = Some(true);
+                o.turn_start = ts;
+                o.call = None;
+                o.turns += 1;
+            }
+            ("event_msg", Some("task_complete" | "turn_aborted")) => {
+                o.turn_open = Some(false);
+                o.call = None;
+            }
+            ("event_msg", Some("item_completed")) => {
+                let item = p.get("item");
+                let Some(text) = item.and_then(|i| i.get("content")).and_then(Value::as_array).and_then(|c| c.iter().find_map(|x| x.get("text").and_then(Value::as_str))) else { return };
+                match item.and_then(|i| i.get("type")).and_then(Value::as_str) {
+                    Some("UserMessage") => {
+                        o.prompt = clips(text, 200);
+                        self.other_text(o, &format!("{turn}:in"), "prompt", text, ts);
+                    }
+                    Some("AgentMessage") => self.other_text(o, &format!("{turn}:say:{}", text_key(text)), "say", text, ts),
+                    _ => {}
+                }
+            }
+            ("event_msg", Some("user_message")) => {
+                // Older Codex logs write the prompt this way.
+                let Some(text) = p.get("message").and_then(Value::as_str).filter(|m| !m.trim().is_empty()) else { return };
+                o.prompt = clips(text.trim(), 200);
+                self.other_text(o, &format!("{turn}:in"), "prompt", text, ts);
+            }
+            ("event_msg", Some("agent_message")) => {
+                if let Some(text) = p.get("message").and_then(Value::as_str) {
+                    self.other_text(o, &format!("{turn}:say:{}", text_key(text)), "say", text, ts);
+                }
+            }
+            ("event_msg", Some("token_count")) => {
+                let info = p.get("info");
+                if let Some(last) = info.and_then(|i| i.get("last_token_usage")).filter(|l| l.is_object()) {
+                    o.ctx = int(last.get("input_tokens"));
+                    // Its input counts the cached part too: the rest is what was new.
+                    let cached = int(last.get("cached_input_tokens"));
+                    let total: Option<HashMap<String, i64>> = info
+                        .and_then(|i| i.get("total_token_usage"))
+                        .and_then(Value::as_object)
+                        .and_then(|m| m.iter().map(|(k, v)| v.as_i64().map(|n| (k.clone(), n))).collect());
+                    if total.is_none() || total != o.codex_token_total {
+                        self.other_tokens(o, &format!("{at}:tok"), ts, (int(last.get("input_tokens")) - cached).max(0), int(last.get("output_tokens")), cached);
+                    }
+                    o.codex_token_total = total;
+                }
+                if let Some(window) = info.and_then(|i| i.get("model_context_window")).and_then(Value::as_f64) {
+                    o.ctx_max = window;
+                }
+            }
+            ("event_msg", Some("thread_settings_applied")) => {
+                if let Some(m) = p.get("thread_settings").and_then(|s| s.get("model")).and_then(Value::as_str) {
+                    o.t.model = m.to_owned();
+                }
+            }
+            ("session_meta", _) => {
+                if let Some(c) = p.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+                    o.codex_cwd = c.to_owned();
+                }
+            }
+            ("turn_context", _) => {
+                if let Some(c) = p.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+                    o.codex_cwd = c.to_owned();
+                }
+                // Older Codex logs give the model with every turn instead.
+                if let Some(m) = p.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()) {
+                    o.t.model = m.to_owned();
+                }
+            }
+            ("response_item", Some(kind)) if kind.ends_with("_call_output") => {
+                let call_id = p.get("call_id").and_then(Value::as_str);
+                let key = format!("codex:{}", call_id.unwrap_or(&at));
+                if call_id.is_some() && o.call.as_ref().map(|c| c.0.as_str()) == call_id {
+                    o.call = None;
+                }
+                let e = self.codex.output_at.entry(o.id.clone()).or_insert(0.0);
+                *e = e.max(ts);
+                let d = self.other_calls.get(&id_key(&key)).map(|c| (ts - c.0.t).max(0.0));
+                self.other_result(o, &key, codex_ok(p.get("output")), ts, d, None);
+            }
+            ("response_item", Some("web_search_call")) => {
+                // Logged once the search is over, with no output line to end it: nothing left running.
+                let call_id = p.get("call_id").and_then(Value::as_str);
+                let key = format!("codex:{}", call_id.unwrap_or(&at));
+                let call = codex_call("web_search_call", p, ts);
+                self.other_tool(o, &key, &call, &[], Vec::new, None);
+                if p.get("status").and_then(Value::as_str) != Some("completed") {
+                    o.call = Some((call_id.unwrap_or("").to_owned(), call));
+                } else {
+                    self.other_result(o, &key, true, ts, None, None);
+                }
+            }
+            ("response_item", Some(kind)) if kind.ends_with("_call") => {
+                let call_id = p.get("call_id").and_then(Value::as_str);
+                let key = format!("codex:{}", call_id.unwrap_or(&at));
+                let call = codex_call(p.get("name").and_then(Value::as_str).unwrap_or(kind), p, ts);
+                o.call = Some((call_id.unwrap_or("").to_owned(), call.clone()));
+                // Today's Codex runs its tools inside an `exec` script (tools.apply_patch, tools.exec_command): a
+                // patch or a command is looked for in any call, not only in one named for it.
+                let base = if o.codex_cwd.is_empty() { o.cwd.clone() } else { o.codex_cwd.clone() };
+                let (patched, shell) = codex_changes(p, &base);
+                self.other_tool(o, &key, &call, &patched, || shell, None);
+            }
+            _ => {}
+        }
     }
 
     /// Codex's approval requests still waiting for the user: its hook's, less those its own log says were answered.

@@ -250,11 +250,10 @@ impl LinkModel {
                 }
                 Err(_) => {
                     p.creates = true;
-                    if let Some((dir, _)) = path.rsplit_once('/') {
-                        if !std::path::Path::new(root).join(dir).is_dir() {
+                    if let Some((dir, _)) = path.rsplit_once('/')
+                        && !std::path::Path::new(root).join(dir).is_dir() {
                             p.no_folder = Some(dir.to_owned());
                         }
-                    }
                     p.danger = theirs.iter().filter(|(n, _)| is_dangerous(n)).map(|(n, _)| (*n).clone()).collect();
                     p.danger.sort();
                 }
@@ -295,7 +294,7 @@ impl LinkModel {
     pub fn add(self: &Arc<Self>) -> Option<Outcome> {
         let (root, accepted) = {
             let mut s = self.st.lock();
-            let Some(root) = s.root.clone() else { return None };
+            let root = s.root.clone()?;
             if s.phase != Phase::Choosing {
                 return None;
             }

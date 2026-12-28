@@ -129,8 +129,13 @@ pub fn resuming(args: Option<&[String]>) -> Option<(Tool, String)> {
 
 // ---------- the shell and its command ----------
 
-/// The user's login shell.
+/// The user's login shell (asked once: `getpwuid` answers in one buffer for every thread).
 pub fn user_shell() -> String {
+    static SHELL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SHELL.get_or_init(read_shell).clone()
+}
+
+fn read_shell() -> String {
     #[cfg(unix)]
     {
         // SAFETY: getpwuid returns a pointer into libc's own buffer (or null); it is read at once, before another call.
@@ -243,7 +248,8 @@ pub fn claude_tui() -> Option<String> {
 /// (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN) is left out. `extra_path`: a folder the shells find programs in after their own (the
 /// app's rtk).
 pub fn child_environment(account_dir: Option<&str>, extra_path: Option<&str>) -> Vec<(String, String)> {
-    let mut env: Vec<(String, String)> = std::env::vars().collect();
+    // One that isn't Unicode is left out (`vars` would end the app over it).
+    let mut env: Vec<(String, String)> = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
     let up = |k: &str| k.to_uppercase();
     if let Some(dir) = account_dir {
         env.retain(|(k, _)| !["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR"].contains(&up(k).as_str()));
@@ -269,7 +275,7 @@ pub fn child_environment(account_dir: Option<&str>, extra_path: Option<&str>) ->
     // screen, which takes the top of a long conversation out of the terminal's scrollback. A user who chose the classic one
     // (/tui default) keeps it.
     let mut set = |k: &str, v: &str| {
-        env.retain(|(n, _)| n != k);
+        env.retain(|(n, _)| if cfg!(windows) { !n.eq_ignore_ascii_case(k) } else { n != k });
         env.push((k.to_owned(), v.to_owned()));
     };
     if claude_tui().as_deref() != Some("default") {
@@ -380,7 +386,7 @@ pub fn plan_open(sid: &str, fork: bool, item: Option<&ChatItem>, brief: Option<&
             Hosting::Elsewhere => OpenPlan::Nothing,
             Hosting::Shown | Hosting::ParentWindow => OpenPlan::Show { focus_pid: pid },
             Hosting::Parked => OpenPlan::ReopenParked,
-            Hosting::OtherBuildOwn => OpenPlan::OtherApp { title: if b.title.is_empty() { b.name.clone() } else { b.title.clone() }, pid: pid.unwrap_or(0) },
+            Hosting::OtherBuildOwn => OpenPlan::OtherApp { title: clip(if b.title.is_empty() { &b.name } else { &b.title }, 60), pid: pid.unwrap_or(0) },
             Hosting::OwnHidden | Hosting::OtherBuildMirror => OpenPlan::Attach {
                 attach: String::new(),
                 cwd: b.cwd.clone(),

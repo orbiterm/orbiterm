@@ -9,8 +9,12 @@
 //! On the Mac the hook is a shell script. On Windows a script would take a second or more to start before every tool call
 //! (Cursor waits for preToolUse), so it is a small program, `windows/src/cursorhooks.cs`, built here with .NET Framework's
 //! C# compiler into the app's folder as `cursor-hook.exe`.
+//!
+//! Another Orbiterm's hooks already there serve this copy too (`copies`): nothing is written (Cursor waits for each hook
+//! before every tool call, so a second set would double that), and the events are read from that copy's folder.
 
-use crate::support::{mtime_ms, read_object, read_text, sh_quote, write_object};
+use crate::copies::{self, Folder, Owner};
+use crate::support::{edit_object, mtime_ms, read_object, read_text, sh_quote};
 use orbiterm_base::paths;
 use serde_json::{Map, Value, json};
 use std::io::{Read, Seek, SeekFrom};
@@ -34,9 +38,29 @@ pub fn cursor_dir() -> PathBuf {
     std::env::var_os("CURSOR_CONFIG_DIR").filter(|v| !v.is_empty()).map_or_else(|| paths::home().join(".cursor"), PathBuf::from)
 }
 
+static FOLDER: Folder = Folder::new();
+
 /// Where the hook keeps each conversation's events (`<id>.jsonl`).
 pub fn dir() -> PathBuf {
-    paths::data().join("cursor-events")
+    FOLDER.get(other_copy).join("cursor-events")
+}
+
+fn owner(cmd: &str) -> Owner {
+    copies::owner(cmd, &hook_file(), "cursor-events")
+}
+
+/// The data folder of another Orbiterm whose hooks Cursor runs, when this copy's aren't there.
+fn other_copy() -> Option<PathBuf> {
+    let root = read_object(&hooks_file())?;
+    let mut other = None;
+    for cmd in root.get("hooks")?.get("stop")?.as_array()?.iter().filter_map(|h| h.get("command")?.as_str()) {
+        match owner(cmd) {
+            Owner::Ours => return None,
+            Owner::Other(dir) => other = other.or(Some(dir)),
+            _ => {}
+        }
+    }
+    other
 }
 
 /// Which cursor-agent process is in which conversation (`pid/<pid>`).
@@ -49,9 +73,7 @@ fn hook_file() -> PathBuf {
 }
 
 fn hooks_file() -> PathBuf {
-    let file = cursor_dir().join("hooks.json");
-    // A hooks.json that is a link (dotfiles) is written through: its target changes, the link stays.
-    std::fs::canonicalize(&file).unwrap_or(file)
+    cursor_dir().join("hooks.json")
 }
 
 #[cfg(not(windows))]
@@ -121,9 +143,9 @@ fn command(event: &str) -> String {
     }
 }
 
-/// One of the app's hooks, whatever its event.
+/// One of this copy's hooks, whatever its event.
 fn ours(cmd: &str) -> bool {
-    cmd.to_lowercase().contains(&hook_file().to_string_lossy().to_lowercase())
+    matches!(owner(cmd), Owner::Ours)
 }
 
 /// The hook program, built once per source by .NET Framework's C# compiler under a name that stays, so hooks.json never
@@ -192,10 +214,16 @@ fn prune() {
 
 /// Writes the hook (on Windows builds it, which takes a moment: run this on a thread) and adds its hooks to Cursor's
 /// hooks.json, next to the user's own; once there, nothing changes. A hooks.json that doesn't read as JSON is left alone;
-/// without Cursor's folder, nothing. Old event files go. True when the hooks are in.
+/// without Cursor's folder, or with another Orbiterm's hooks in it, nothing. Old event files go. True when the hooks are in.
 pub fn install() -> bool {
     if !cursor_dir().exists() {
         return false;
+    }
+    let other = other_copy();
+    FOLDER.set(other.clone());
+    if let Some(dir) = other {
+        tracing::info!("cursor hooks: Cursor runs those of the Orbiterm in {}, read from there", dir.display());
+        return true;
     }
     if let Err(e) = std::fs::create_dir_all(pid_dir()) {
         tracing::warn!("cursor hooks: cannot make {}: {e}", pid_dir().display());
@@ -209,114 +237,88 @@ pub fn install() -> bool {
     #[cfg(not(windows))]
     {
         let script = hook_file();
-        if read_text(&script).as_deref() != Some(SCRIPT) {
-            if let Err(e) = std::fs::write(&script, SCRIPT) {
+        if read_text(&script).as_deref() != Some(SCRIPT)
+            && let Err(e) = crate::support::write_script(&script, SCRIPT) {
                 tracing::warn!("cursor hooks: cannot write {}: {e}", script.display());
                 return false;
             }
-            crate::support::make_executable(&script);
-        }
     }
     prune();
-    let file = hooks_file();
-    let Some(mut root) = read_object(&file) else { return false };
-    // A "hooks" that isn't an object is the user's to fix: left as it is rather than replaced.
-    let mut hooks = match root.get("hooks") {
-        None => Map::new(),
-        Some(Value::Object(m)) => m.clone(),
-        Some(_) => return false,
-    };
-    let mut changed = false;
-    // Ours for an event it no longer takes, or written differently (a permission hook an earlier build added must print
-    // an answer; ours prints nothing): out, the user's entries kept.
-    let names: Vec<String> = hooks.keys().cloned().collect();
-    for event in names {
-        let Some(list) = hooks.get(&event).and_then(Value::as_array) else { continue };
-        let kept: Vec<Value> = list
-            .iter()
-            .filter(|h| {
-                let cmd = h.get("command").and_then(Value::as_str);
-                !cmd.is_some_and(|c| ours(c) && (!EVENTS.contains(&event.as_str()) || c != command(&event)))
-            })
-            .cloned()
-            .collect();
-        if kept.len() == list.len() {
-            continue;
-        }
-        changed = true;
-        if kept.is_empty() {
-            hooks.shift_remove(&event);
-        } else {
-            hooks.insert(event, Value::Array(kept));
-        }
-    }
-    for event in EVENTS {
-        // An event the user wrote as something else than a list stays theirs.
-        let mut list = match hooks.get(event) {
-            None => Vec::new(),
-            Some(Value::Array(a)) => a.clone(),
-            Some(_) => continue,
-        };
-        let cmd = command(event);
-        if list.iter().any(|h| h.get("command").and_then(Value::as_str) == Some(cmd.as_str())) {
-            continue;
-        }
-        list.push(json!({"command": cmd, "timeout": 5}));
-        hooks.insert(event.into(), Value::Array(list));
-        changed = true;
-    }
-    if !changed {
-        return true;
-    }
-    root.insert("hooks".into(), Value::Object(hooks));
-    if !root.contains_key("version") {
-        root.insert("version".into(), json!(1));
-    }
-    match write_object(&file, &root) {
-        Ok(()) => true,
+    match edit_object(&hooks_file(), true, add_hooks) {
+        Ok(_) => installed(),
         Err(e) => {
-            tracing::warn!("cursor hooks: cannot write {}: {e}", file.display());
+            tracing::warn!("cursor hooks: cannot write {}: {e}", hooks_file().display());
             false
         }
     }
 }
 
-/// Takes the app's hooks out of hooks.json again, only them: the user's own entries, and the file, stay.
-pub fn uninstall() {
-    let file = hooks_file();
-    let Some(mut root) = read_object(&file) else { return };
-    let Some(Value::Object(hooks)) = root.get_mut("hooks") else { return };
+/// The app's hooks into Cursor's file; whether anything changed. What the user wrote as something else than hooks.json's
+/// objects and lists stays theirs.
+fn add_hooks(root: &mut Map<String, Value>) -> bool {
+    if root.get("hooks").is_some_and(|h| !h.is_object()) {
+        tracing::warn!("cursor hooks: the \"hooks\" in {} is no object, left as it is", hooks_file().display());
+        return false;
+    }
+    // Ours for an event it no longer takes, or written differently (a permission hook an earlier build added must print
+    // an answer; ours prints nothing), or one of an Orbiterm that is gone: out, the user's entries kept.
+    let mut changed = take_out(root, |event, cmd| match owner(cmd) {
+        Owner::Ours => !EVENTS.contains(&event) || cmd != command(event),
+        Owner::Gone => true,
+        _ => false,
+    });
+    let Some(hooks) = root.entry("hooks").or_insert_with(|| json!({})).as_object_mut() else { return false };
+    for event in EVENTS {
+        let Some(list) = hooks.entry(event).or_insert_with(|| json!([])).as_array_mut() else { continue };
+        let cmd = command(event);
+        if list.iter().any(|h| h.get("command").and_then(Value::as_str) == Some(cmd.as_str())) {
+            continue;
+        }
+        list.push(json!({"command": cmd, "timeout": 5}));
+        changed = true;
+    }
+    if changed && !root.contains_key("version") {
+        root.insert("version".into(), json!(1));
+    }
+    changed
+}
+
+/// Takes the hooks `which` picks (event, command) out, an event with them when nothing else is left in it.
+fn take_out(root: &mut Map<String, Value>, which: impl Fn(&str, &str) -> bool) -> bool {
+    let Some(Value::Object(hooks)) = root.get_mut("hooks") else { return false };
     let mut changed = false;
     let names: Vec<String> = hooks.keys().cloned().collect();
     for event in names {
-        let Some(list) = hooks.get(&event).and_then(Value::as_array) else { continue };
-        let kept: Vec<Value> = list.iter().filter(|h| !h.get("command").and_then(Value::as_str).is_some_and(ours)).cloned().collect();
-        if kept.len() == list.len() {
+        let Some(list) = hooks.get_mut(&event).and_then(Value::as_array_mut) else { continue };
+        let had = list.len();
+        list.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(|c| which(&event, c)));
+        if list.len() == had {
             continue;
         }
         changed = true;
-        if kept.is_empty() {
+        if list.is_empty() {
             hooks.shift_remove(&event);
-        } else {
-            hooks.insert(event, Value::Array(kept));
         }
     }
-    if changed
-        && let Err(e) = write_object(&file, &root) {
-            tracing::warn!("cursor hooks: cannot write {}: {e}", file.display());
-        }
+    changed
 }
 
-/// Whether the app's hooks are in hooks.json now.
+/// Takes this copy's hooks out of hooks.json again, only them: the user's own entries, and the file, stay.
+pub fn uninstall() {
+    if let Err(e) = edit_object(&hooks_file(), false, |root| take_out(root, |_, cmd| ours(cmd))) {
+        tracing::warn!("cursor hooks: cannot write {}: {e}", hooks_file().display());
+    }
+}
+
+/// Whether the hooks this copy reads (its own, or another Orbiterm's) are in hooks.json now.
 pub fn installed() -> bool {
     let Some(root) = read_object(&hooks_file()) else { return false };
     let Some(hooks) = root.get("hooks").and_then(Value::as_object) else { return false };
-    hooks.values().any(|list| {
-        list.as_array().is_some_and(|l| l.iter().any(|h| h.get("command").and_then(Value::as_str).is_some_and(ours)))
-    })
+    let known = |cmd: &str| matches!(owner(cmd), Owner::Ours | Owner::Other(_));
+    hooks.values().filter_map(Value::as_array).flatten().any(|h| h.get("command").and_then(Value::as_str).is_some_and(known))
 }
 
-/// When our hooks went into hooks.json (its last change, ms), None when they aren't there. A cursor-agent started before
+/// When those hooks went into hooks.json (its last change, ms), None when they aren't there. A cursor-agent started before
 /// that never read them.
 pub fn installed_at() -> Option<f64> {
     if !installed() {

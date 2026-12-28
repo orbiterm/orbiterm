@@ -42,6 +42,7 @@ pub struct EnvFile {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnvMember {
     pub id: String,
+    #[serde(default = "question", deserialize_with = "lenient_name")]
     pub name: String,
     #[serde(default, deserialize_with = "lenient")]
     pub tag: Option<i64>,
@@ -232,11 +233,14 @@ pub struct EnvInitial {
     pub link: bool,
     pub mine: std::collections::HashSet<String>,
     pub danger: std::collections::HashSet<String>,
+    /// The names the window showed as different or dangerous. One that turns out so only now (the file or the share changed
+    /// after the preview) was never asked about: it becomes a conflict, nothing is written over it.
+    pub seen: std::collections::HashSet<String>,
 }
 
 impl Default for EnvInitial {
     fn default() -> Self {
-        EnvInitial { auto: true, link: true, mine: Default::default(), danger: Default::default() }
+        EnvInitial { auto: true, link: true, mine: Default::default(), danger: Default::default(), seen: Default::default() }
     }
 }
 

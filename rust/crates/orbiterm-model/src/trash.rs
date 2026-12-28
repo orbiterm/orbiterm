@@ -5,13 +5,14 @@
 //! Deleting files is the dangerous part: nothing is ever deleted by a name that isn't a conversation id (8-4-4-4-12 hex digits),
 //! by a path that isn't plain names under the tool's own folder, or through a link.
 
-use crate::util::{exists, find_program, modified_ms, remove_item};
+use crate::import::{self, OldTrash};
+use crate::util::{exists, find_program, modified_ms, remove_item, run_bounded};
 use orbiterm_base::{paths, prefs};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long a deleted chat is kept (ms).
 pub const KEEP: f64 = 30.0 * 86_400_000.0;
@@ -141,8 +142,9 @@ fn names_in(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir).map(|d| d.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect()).unwrap_or_default()
 }
 
-/// Everything Claude Code keeps of one conversation: its transcript and the folder beside it (its subagents and tool results), in
-/// whichever project folders have them; its file checkpoints, its shell environment, its tasks and to-dos, its pasted images and
+/// Everything Claude Code keeps of one conversation: its transcript and the folder beside it (its subagents and tool results; only
+/// one named by a conversation's id: `memory.jsonl` must not take the project's `memory` folder), in whichever project folders have
+/// them; its file checkpoints, its shell environment, its tasks and to-dos, its pasted images and
 /// its debug log, and another account's own of those. Claude's prompt history (history.jsonl, the up key's) stays: every running
 /// Claude writes to that one file.
 pub fn claude_files(chat: &TrashedChat, roots: &Roots) -> Vec<PathBuf> {
@@ -156,7 +158,10 @@ pub fn claude_files(chat: &TrashedChat, roots: &Roots) -> Vec<PathBuf> {
     let root = &roots.claude;
     if is_transcript(&chat.path, root) {
         add(PathBuf::from(&chat.path));
-        add(PathBuf::from(&chat.path[..chat.path.len() - ".jsonl".len()]));
+        let beside = &chat.path[..chat.path.len() - ".jsonl".len()];
+        if is_session_id(file_name(beside)) {
+            add(PathBuf::from(beside));
+        }
     }
     if !is_session_id(&chat.id) || root.as_os_str().len() < 2 {
         return out;
@@ -221,7 +226,10 @@ fn erase_codex(chat: &TrashedChat, roots: &Roots) -> bool {
         return false;
     }
     if let Some(exe) = codex_executable() {
-        run_quiet(&exe, &["delete", "--force", &chat.id], &roots.home, Duration::from_secs(30));
+        // Told which Codex folder: without it, it would delete from its default one.
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(["delete", "--force", &chat.id]).env("CODEX_HOME", &roots.codex).current_dir(&roots.home);
+        run_bounded(&mut cmd, Duration::from_secs(30), false);
     }
     // Codex didn't (it's gone, or it doesn't know this one any more): its log goes all the same.
     let log = is_codex_log(&chat.path, &chat.id, &roots.codex);
@@ -229,36 +237,6 @@ fn erase_codex(chat: &TrashedChat, roots: &Roots) -> bool {
         let _ = remove_item(Path::new(&chat.path));
     }
     !(log && exists(Path::new(&chat.path)))
-}
-
-/// A program run to its end with no input and no output, given up on after `limit`.
-fn run_quiet(exe: &Path, args: &[&str], cwd: &Path, limit: Duration) {
-    use std::process::{Command, Stdio};
-    // npm puts Codex on Windows as codex.cmd, which only a shell runs; the id is hex digits and dashes.
-    let shell = cfg!(windows) && exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-    let mut cmd = if shell {
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(exe).args(args);
-        c
-    } else {
-        let mut c = Command::new(exe);
-        c.args(args);
-        c
-    };
-    cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let Ok(mut child) = cmd.spawn() else { return };
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) | Err(_) => return,
-            Ok(None) if start.elapsed() >= limit => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-        }
-    }
 }
 
 // ---------- Cursor ----------
@@ -362,10 +340,10 @@ pub fn agy_forget(ids: &[String], root: &Path) -> bool {
         return true;
     }
     let Some(mut db) = open_db(&path, true) else { return false };
-    let tables: HashSet<String> = db
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-        .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).map(|r| r.flatten().collect()))
-        .unwrap_or_default();
+    let tables: rusqlite::Result<HashSet<String>> =
+        db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0))?.collect());
+    // Its tables not readable now (locked, damaged): not done, so the files stay too and it's tried again.
+    let Ok(tables) = tables else { return false };
     let Ok(tx) = db.transaction_with_behavior(TransactionBehavior::Immediate) else { return false };
     for table in ["conversation_summaries", "conversations_fts"] {
         if !tables.contains(table) {
@@ -485,17 +463,32 @@ pub fn erase(chat: &TrashedChat, roots: &Roots) -> bool {
     }
 }
 
-/// When the conversation was last written (ms), None when it's gone.
+/// When anything in a folder was last written: its own files and those of the folders in it, no deeper and through no link.
+fn newest_in(dir: &Path, deeper: bool) -> Option<f64> {
+    let mut newest: Option<f64> = None;
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let Ok(kind) = e.file_type() else { continue };
+        let t = if kind.is_file() { modified_ms(&e.path()) } else if kind.is_dir() && deeper { newest_in(&e.path(), false) } else { None };
+        newest = newest.into_iter().chain(t).reduce(f64::max);
+    }
+    newest
+}
+
+/// When the conversation was last written (ms), None when it's gone. An open conversation's new turns can be in its database's `-wal`
+/// (Antigravity) or its store (Cursor) while the file the list reads is still the old one.
 pub fn last_written(chat: &TrashedChat, roots: &Roots) -> Option<f64> {
     let times: Vec<Option<f64>> = match chat.tool.as_str() {
         "codex" => if is_codex_log(&chat.path, &chat.id, &roots.codex) { vec![modified_ms(Path::new(&chat.path))] } else { Vec::new() },
-        "cursor" => if is_cursor_chat(&chat.path, &chat.id, &roots.cursor) { vec![modified_ms(Path::new(&chat.path))] } else { Vec::new() },
+        "cursor" => cursor_files(chat, roots).iter().map(|dir| newest_in(dir, true)).collect(),
         "antigravity" => {
             if !is_session_id(&chat.id) {
                 return None;
             }
+            let wal = roots.agy.join("conversations").join(format!("{}.db-wal", chat.id));
             vec![
                 modified_ms(&roots.agy.join("conversations").join(format!("{}.db", chat.id))),
+                // An empty one is only a reader's.
+                std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0).then(|| modified_ms(&wal)).flatten(),
                 modified_ms(&roots.agy.join("brain").join(&chat.id).join(".system_generated/logs/transcript.jsonl")),
             ]
         }
@@ -509,16 +502,36 @@ pub fn last_written(chat: &TrashedChat, roots: &Roots) -> Option<f64> {
 pub struct Due {
     /// Deleted for good.
     pub erase: Vec<TrashedChat>,
-    /// Written to after it was deleted (continued in a terminal while the app was closed): back to the list instead.
+    /// Written to after it was deleted (continued in a terminal while the app was closed), or put back in the app its deletion
+    /// came from: back to the list instead.
     pub put_back: Vec<TrashedChat>,
 }
 
 /// Nothing while its 30 days run; then deleted for good, unless it was written to after it was deleted.
 pub fn due(all: &BTreeMap<String, TrashedChat>, now: f64, roots: &Roots) -> Due {
+    due_with(all, now, roots, &import::imported_trash(), import::old_trash)
+}
+
+/// `due`, with the chats whose deletion was copied from the installed app (`imported`: id to when) and how that app's list is read
+/// now. Both apps delete from the same folders: a chat the user has put back there must not go because this copy of the list is old.
+pub fn due_with(all: &BTreeMap<String, TrashedChat>, now: f64, roots: &Roots, imported: &BTreeMap<String, f64>, old: impl FnOnce() -> OldTrash) -> Due {
     let mut out = Due::default();
-    for chat in all.values().filter(|c| expired(c, now)) {
-        match last_written(chat, roots) {
-            Some(w) if w > chat.at => out.put_back.push(chat.clone()),
+    let theirs = |c: &TrashedChat| imported.get(&c.id) == Some(&c.at);
+    let over: Vec<&TrashedChat> = all.values().filter(|c| expired(c, now)).collect();
+    let old = over.iter().any(|c| theirs(c)).then(old);
+    for chat in over {
+        if last_written(chat, roots).is_some_and(|w| w > chat.at) {
+            out.put_back.push(chat.clone());
+            continue;
+        }
+        match &old {
+            Some(OldTrash::Unreadable) if theirs(chat) => {} // Asked again the next time.
+            Some(OldTrash::Now(list)) if theirs(chat) => match list.get(&chat.id) {
+                None => out.put_back.push(chat.clone()),
+                // Put back and deleted again there: its 30 days run from then.
+                Some(at) if now - at < KEEP => {}
+                Some(_) => out.erase.push(chat.clone()),
+            },
             _ => out.erase.push(chat.clone()),
         }
     }

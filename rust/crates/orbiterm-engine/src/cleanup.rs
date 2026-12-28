@@ -1606,7 +1606,7 @@ impl Cleanup {
             let repo = if streamer { self.host.streamer_project(&w.main) } else { base_of(&w.main) };
             let mut j = WtJson { id: w.top.clone(), branch: self.branch_name(w), repo, ..Default::default() };
             if let Some(l) = inner.wt_last.get(&w.top).filter(|l| **l > 0.0) {
-                j.last_ms = Some(now_ms() - l * 1000.0);
+                j.last_ms = Some(now_ms() - l);
             }
             if let Some(s) = inner.wt_size.get(&w.top) {
                 j.size = Some(s.1);
@@ -1801,7 +1801,7 @@ impl Cleanup {
 
     /// Ends what the user ticked in the summary: programs together, then chats together, then worktrees one by one. Blocks
     /// until it is done (about 15 s at most for the chats): call it from a thread of its own. Returns when nothing runs.
-    pub fn run(&self, items: &[RunItem]) -> Result<()> {
+    pub fn run(self: &Arc<Self>, items: &[RunItem]) -> Result<()> {
         let ids = |kind: &str| -> Vec<String> { items.iter().filter(|i| i.kind == kind).map(|i| i.id.clone()).collect() };
         let (pids, sids, tops) = (ids("program"), ids("chat"), ids("worktree"));
         if pids.len() + sids.len() + tops.len() == 0 {
@@ -2012,6 +2012,8 @@ impl Cleanup {
             Err(e) => anyhow::bail!("cleanup summary: {e}"),
         }
         self.host.refresh_memory();
+        // What is left of the worktrees (their sizes, their work) is looked at again.
+        self.refresh_worktrees();
         Ok(())
     }
 }

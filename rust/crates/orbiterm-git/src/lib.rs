@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod diff;
+pub mod editor;
 pub mod file_icons;
 pub mod fsx;
 pub mod history;

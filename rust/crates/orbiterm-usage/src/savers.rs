@@ -17,8 +17,13 @@
 //! The Mac and Windows differ in where the hooks run (Claude Code's through `sh` on both, Codex's and Antigravity's through
 //! `cmd.exe` on Windows, so each gets the guard in its own shell), in the rtk program's name and in how it is put on the
 //! PATH (a link on the Mac, a copy on Windows).
+//!
+//! Savers another Orbiterm set up (`copies`; the installed app's, seen from a trial copy) are that copy's: they save tokens
+//! in this one's terminals too, `auto_start` leaves them alone and `set` refuses, or each copy would put its own in the
+//! other's place at every launch.
 
-use crate::support::{self, read_object, read_text, run_for_output, sh_quote, write_object};
+use crate::copies;
+use crate::support::{self, edit_object, read_object, read_text, run_for_output, sh_quote, write_object};
 use orbiterm_base::{paths, prefs};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -109,19 +114,14 @@ fn command_of(h: &Value) -> &str {
     h.get("command").and_then(Value::as_str).unwrap_or("")
 }
 
-/// A JSON settings file as `change` leaves it, written only when it says it changed something and it did. One that doesn't
-/// read as JSON stays as it is (written over, the user's settings would be lost); a missing one is made only with `create`.
-/// A link is followed: the file it points to changes.
-fn edit_json(file: &Path, create: bool, change: impl FnOnce(&mut Map<String, Value>) -> bool) {
-    if !create && !file.exists() {
-        return;
-    }
-    let Some(mut json) = read_object(file) else { return };
-    let before = json.clone();
-    if !change(&mut json) || json == before {
-        return;
-    }
-    if let Err(e) = write_object(file, &json) {
+/// A JSON settings file as `change` leaves it, written only when it says it changed something and it did
+/// (`support::edit_object`: `change` may run more than once). A missing one is made only with `create`.
+fn edit_json(file: &Path, create: bool, mut change: impl FnMut(&mut Map<String, Value>) -> bool) {
+    let done = edit_object(file, create, |json| {
+        let before = json.clone();
+        change(json) && *json != before
+    });
+    if let Err(e) = done {
         tracing::warn!("savers: cannot write {}: {e}", file.display());
     }
 }
@@ -218,14 +218,14 @@ fn rewrite(hooks: &mut Map<String, Value>, from: &str, to: &str) {
                 }
                 kept.push(h);
             }
-            if !kept.is_empty() {
+            if !kept.is_empty() || inner.is_empty() {
                 let mut e = entry.clone();
                 e["hooks"] = Value::Array(kept);
                 next.push(e);
             }
         }
-        if next.is_empty() {
-            hooks.remove(&event);
+        if next.is_empty() && !list.is_empty() {
+            hooks.shift_remove(&event);
         } else {
             hooks.insert(event, Value::Array(next));
         }
@@ -237,6 +237,7 @@ fn rewrite(hooks: &mut Map<String, Value>, from: &str, to: &str) {
 fn take_out_hooks(file: &Path, key: &str, matching: &dyn Fn(&Value) -> bool) -> Vec<Value> {
     let mut taken: Vec<Value> = Vec::new();
     edit_json(file, false, |json| {
+        taken.clear();
         let Some(Value::Object(hooks)) = json.get_mut(key) else { return false };
         let events: Vec<String> = hooks.keys().cloned().collect();
         for event in events {
@@ -266,14 +267,14 @@ fn take_out_hooks(file: &Path, key: &str, matching: &dyn Fn(&Value) -> bool) -> 
                     left.push(e);
                 }
             }
-            if left.is_empty() {
-                hooks.remove(&event);
+            if left.is_empty() && !list.is_empty() {
+                hooks.shift_remove(&event);
             } else {
                 hooks.insert(event, Value::Array(left));
             }
         }
-        if hooks.is_empty() {
-            json.remove(key);
+        if hooks.is_empty() && !taken.is_empty() {
+            json.shift_remove(key);
         }
         !taken.is_empty()
     });
@@ -308,12 +309,32 @@ fn exists(p: &Path) -> bool {
 }
 
 fn write_text(path: &Path, text: &str) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Err(e) = std::fs::write(path, text) {
+    if let Err(e) = support::write_text(path, text) {
         tracing::warn!("savers: cannot write {}: {e}", path.display());
     }
+}
+
+/// A program put in another's place in one step: a hook running now finishes on the old one, and one that starts meanwhile
+/// finds a whole program. Windows won't replace a running program, but lets it be moved aside.
+fn place(src: &Path, to: &Path) -> std::io::Result<()> {
+    let next = PathBuf::from(format!("{}.atalay-terminal", to.display()));
+    let _ = std::fs::remove_file(&next);
+    let done = std::fs::copy(src, &next).and_then(|_| {
+        make_executable(&next);
+        // A downloaded app's files are quarantined; this one is the app's own and runs from the tools' hooks.
+        clear_quarantine(&next);
+        std::fs::rename(&next, to).or_else(|e| {
+            if !cfg!(windows) {
+                return Err(e);
+            }
+            std::fs::rename(to, format!("{}.old-{}", to.display(), orbiterm_base::now_ms() as u64))?;
+            std::fs::rename(&next, to)
+        })
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&next);
+    }
+    done
 }
 
 /// `rtk --version`'s numbers ("rtk 1.1.0").
@@ -422,7 +443,7 @@ impl Savers {
     /// Electron apps keep theirs in their own folder: read as a fallback, never written.
     fn record(&self, kind: Kind) -> Map<String, Value> {
         let from = |file: &Path| read_object(file).and_then(|m| m.get(kind.name()).and_then(Value::as_object).cloned());
-        from(&self.decisions_file()).or_else(|| paths::legacy_data().and_then(|d| from(&d.join("token-savers.json")))).unwrap_or_default()
+        from(&self.decisions_file()).or_else(|| support::installed_data().and_then(|d| from(&d.join("token-savers.json")))).unwrap_or_default()
     }
 
     fn save_record(&self, kind: Kind, rec: Map<String, Value>) {
@@ -440,11 +461,15 @@ impl Savers {
     }
 
     /// At a launch: each saver on unless the user turned it off. The user's own is kept current, and the app's goes out of
-    /// its way (both would run). Blocks: run it on a thread.
+    /// its way (both would run). One another Orbiterm set up is left to it. Blocks: run it on a thread.
     pub fn auto_start(&self) {
         let _one = self.lock.lock();
         for kind in Kind::ALL {
             if !self.available_now(kind) {
+                continue;
+            }
+            if let Some(dir) = self.other_copy(kind) {
+                tracing::info!("savers: {} is set up by the Orbiterm in {}, left to it", kind.name(), dir.display());
                 continue;
             }
             if let Some(theirs) = self.theirs(kind) {
@@ -463,6 +488,38 @@ impl Savers {
         self.available_now(kind)
     }
 
+    /// The data folder of another Orbiterm whose saver of this kind is the one set up in the tools' settings.
+    fn other_copy(&self, kind: Kind) -> Option<PathBuf> {
+        let claude = hooks_of(&self.settings_file(), "hooks");
+        match kind {
+            // Its hooks run the `rtk` on the PATH, so they are told by whose program is there.
+            Kind::Rtk => {
+                let set_up = claude.iter().any(|h| command_of(h).contains(GUARD_MARK)) || hooks_of(&self.codex_hooks(), "hooks").iter().any(is_our_codex_rtk);
+                if !set_up || exists(&self.our_rtk()) {
+                    return None;
+                }
+                let there = |d: &PathBuf| exists(&d.join("bin").join(RTK));
+                self.linked_copy().filter(there).or_else(|| support::installed_data().filter(there))
+            }
+            Kind::Caveman => claude.iter().find_map(|h| self.other_caveman(command_of(h))),
+        }
+    }
+
+    /// The data folder of the Orbiterm whose rtk ~/.local/bin links to, there or not.
+    fn linked_copy(&self) -> Option<PathBuf> {
+        let to = std::fs::read_link(self.local_rtk()).ok().filter(|to| to.ends_with(Path::new("bin").join(RTK)))?;
+        let dir = to.parent()?.parent()?;
+        copies::is_data_folder(dir).then(|| dir.to_path_buf())
+    }
+
+    /// The data folder of another Orbiterm whose caveman hook this command is (both files the app keeps there are).
+    fn other_caveman(&self, cmd: &str) -> Option<PathBuf> {
+        let file = copies::path_in(cmd, "caveman/rules.md").or_else(|| copies::path_in(cmd, "caveman/remind.json"))?;
+        let folder = file.parent()?;
+        let there = exists(&folder.join("rules.md")) && exists(&folder.join("remind.json"));
+        (there && !copies::same_path(folder, &self.our_caveman())).then(|| folder.parent().map(Path::to_path_buf)).flatten()
+    }
+
     fn available_now(&self, kind: Kind) -> bool {
         if self.theirs(kind).is_some() || self.record(kind).contains_key("kept") {
             return true;
@@ -473,10 +530,15 @@ impl Savers {
         }
     }
 
-    /// Settings' switches. Blocks: run it on a thread.
-    pub fn set(&self, kind: Kind, on: bool) {
+    /// Settings' switches. False, with nothing changed, when another Orbiterm set this one up: its own Settings turns it off
+    /// (`state` says so: `other`). Blocks: run it on a thread.
+    pub fn set(&self, kind: Kind, on: bool) -> bool {
         let _one = self.lock.lock();
+        if self.other_copy(kind).is_some() {
+            return false;
+        }
         self.turn(kind, on);
+        true
     }
 
     fn turn(&self, kind: Kind, on: bool) {
@@ -539,7 +601,7 @@ impl Savers {
 
     fn is_their_caveman(&self, h: &Value) -> bool {
         let cmd = command_of(h);
-        cmd.contains("caveman") && !self.has_mark(cmd)
+        cmd.contains("caveman") && !self.has_mark(cmd) && self.other_caveman(cmd).is_none()
     }
 
     fn agy_plugin_enabled(&self, name: &str) -> bool {
@@ -556,6 +618,9 @@ impl Savers {
         }
         let mut changed = false;
         edit_json(&self.agy_config(), true, |json| {
+            if json.get("plugins").is_some_and(|p| !p.is_object()) {
+                return false;
+            }
             let mut plugins = json.get("plugins").and_then(Value::as_object).cloned().unwrap_or_default();
             let mut entry = plugins.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
             if entry.get("enabled").and_then(Value::as_bool).unwrap_or(true) == on {
@@ -730,6 +795,9 @@ impl Savers {
         }
         if let Some(plugins) = kept.get("plugins").and_then(Value::as_array).filter(|p| !p.is_empty()) {
             edit_json(&self.settings_file(), false, |json| {
+                if json.get("enabledPlugins").is_some_and(|p| !p.is_object()) {
+                    return false;
+                }
                 let mut enabled = json.get("enabledPlugins").and_then(Value::as_object).cloned().unwrap_or_default();
                 for p in plugins.iter().filter_map(Value::as_str) {
                     enabled.insert(p.into(), json!(true));
@@ -748,8 +816,11 @@ impl Savers {
         }
         for (file, taken) in by_file {
             edit_json(Path::new(&file), true, |json| {
-                for r in taken {
+                for r in &taken {
                     let key = r.get("key").and_then(Value::as_str).unwrap_or("hooks");
+                    if json.get(key).is_some_and(|h| !h.is_object()) {
+                        continue;
+                    }
                     let mut all = json.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
                     let (Some(event), Some(hook)) = (r.get("event").and_then(Value::as_str), r.get("hook").filter(|h| h.is_object())) else { continue };
                     let Some(cmd) = hook.get("command").and_then(Value::as_str) else { continue };
@@ -845,23 +916,8 @@ impl Savers {
         if !older(&theirs, &ours) {
             return;
         }
-        let next = PathBuf::from(format!("{}.atalay-terminal", path.display()));
-        let _ = std::fs::remove_file(&next);
-        if std::fs::copy(src, &next).is_err() {
-            return;
-        }
-        make_executable(&next);
-        clear_quarantine(&next);
-        // In one step: a hook running now finishes on the old one. A running program can't be written over on Windows, but
-        // it can be moved aside.
-        if std::fs::rename(&next, path).is_err() {
-            let moved = cfg!(windows)
-                && std::fs::rename(path, format!("{}.old-{}", path.display(), orbiterm_base::now_ms() as u64)).is_ok()
-                && std::fs::rename(&next, path).is_ok();
-            if !moved {
-                let _ = std::fs::remove_file(&next);
-                tracing::warn!("savers: cannot update {}", path.display());
-            }
+        if let Err(e) = place(src, path) {
+            tracing::warn!("savers: cannot update {}: {e}", path.display());
         }
     }
 
@@ -915,20 +971,13 @@ impl Savers {
         let ours = self.our_rtk();
         let update_local = cfg!(windows) && (!exists(&self.local_rtk()) || self.our_local_rtk());
         if !same_file(src, &ours) {
-            let _ = std::fs::remove_file(&ours);
-            if std::fs::copy(src, &ours).is_err() && cfg!(windows) {
-                let _ = std::fs::rename(&ours, format!("{}.old-{}", ours.display(), orbiterm_base::now_ms() as u64));
-                if let Err(e) = std::fs::copy(src, &ours) {
-                    tracing::warn!("savers: cannot copy rtk: {e}");
-                }
+            if let Err(e) = place(src, &ours) {
+                tracing::warn!("savers: cannot copy rtk: {e}");
             }
             if let Some(licence) = src.parent().map(|d| d.join("rtk-LICENSE")).filter(|l| l.exists()) {
                 let _ = std::fs::copy(licence, bin.join("rtk-LICENSE"));
             }
         }
-        make_executable(&ours);
-        // A downloaded app's files are quarantined; this one is the app's own and runs from Claude's hook.
-        clear_quarantine(&ours);
         if update_local {
             let local = self.local_rtk();
             let Some(dir) = local.parent() else { return };
@@ -938,10 +987,10 @@ impl Savers {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
-            if !same_file(&ours, &local) && std::fs::copy(&ours, &local).is_err() {
-                let _ = std::fs::rename(&local, format!("{}.old-{}", local.display(), orbiterm_base::now_ms() as u64));
-                let _ = std::fs::copy(&ours, &local);
-            }
+            if !same_file(&ours, &local)
+                && let Err(e) = place(&ours, &local) {
+                    tracing::warn!("savers: cannot copy rtk to {}: {e}", local.display());
+                }
             if let Some(h) = file_hash(&local) {
                 write_text(&self.local_mark(), &format!("{}\n", hex(&h)));
             }
@@ -993,6 +1042,10 @@ impl Savers {
         #[cfg(unix)]
         {
             let link = self.local_rtk();
+            // One left by an Orbiterm that is gone leads nowhere.
+            if !exists(&link) && self.linked_copy().is_some() {
+                let _ = std::fs::remove_file(&link);
+            }
             if std::fs::symlink_metadata(&link).is_err() {
                 if let Some(dir) = link.parent() {
                     let _ = std::fs::create_dir_all(dir);
@@ -1033,14 +1086,9 @@ impl Savers {
             let plain = format!("rtk hook {tool}");
             if guarding { rewrite(hooks, &plain, safe) } else { rewrite(hooks, safe, &plain) }
         };
-        edit_json(&self.settings_file(), true, |json| {
-            let mut hooks = json.get("hooks").and_then(Value::as_object).cloned().unwrap_or_default();
-            swap(&mut hooks, "claude", &guarded("claude"));
-            if hooks.is_empty() {
-                json.remove("hooks");
-            } else {
-                json.insert("hooks".into(), Value::Object(hooks));
-            }
+        edit_json(&self.settings_file(), false, |json| {
+            let Some(Value::Object(hooks)) = json.get_mut("hooks") else { return false };
+            swap(hooks, "claude", &guarded("claude"));
             true
         });
         if cfg!(windows) {
@@ -1056,7 +1104,7 @@ impl Savers {
                             h["commandWindows"] = json!(CODEX_GUARD);
                         } else if is_codex_guard(h.get("commandWindows").and_then(Value::as_str))
                             && let Some(o) = h.as_object_mut() {
-                                o.remove("commandWindows");
+                                o.shift_remove("commandWindows");
                             }
                     }
                 }
@@ -1095,10 +1143,9 @@ impl Savers {
         let ours = self.our_caveman();
         let _ = std::fs::create_dir_all(&ours);
         for name in ["rules.md", "remind.json", "LICENSE"] {
-            let to = ours.join(name);
-            let _ = std::fs::remove_file(&to);
-            if let Err(e) = std::fs::copy(src.join(name), &to) {
-                tracing::warn!("savers: cannot copy {name}: {e}");
+            match std::fs::read_to_string(src.join(name)) {
+                Ok(text) => write_text(&ours.join(name), &text),
+                Err(e) => tracing::warn!("savers: cannot copy {name}: {e}"),
             }
         }
         let rules = ours.join("rules.md");
@@ -1111,7 +1158,7 @@ impl Savers {
         if self.codex()
             && let Some(text) = &text {
                 let block = format!("{CODEX_START}\n{text}\n{CODEX_END}\n");
-                self.edit_codex_notes(|notes| format!("{notes}\n{block}"));
+                self.edit_codex_notes(Some(&block));
             }
         if self.agy()
             && let Some(text) = &text {
@@ -1167,7 +1214,7 @@ impl Savers {
                 self.remove_hook(hooks, event);
             }
         });
-        self.edit_codex_notes(|notes| notes);
+        self.edit_codex_notes(None);
         if self.our_agy_caveman() {
             let _ = std::fs::remove_dir_all(self.agy_caveman());
         }
@@ -1176,20 +1223,21 @@ impl Savers {
 
     fn add_hook(&self, hooks: &mut Map<String, Value>, event: &str, command: &str) {
         self.remove_hook(hooks, event);
-        let mut list = hooks.get(event).and_then(Value::as_array).cloned().unwrap_or_default();
-        list.push(json!({"hooks": [{"type": "command", "command": command, "timeout": 5}]}));
-        hooks.insert(event.into(), Value::Array(list));
+        // An event the user wrote as something else than a list stays theirs.
+        if let Some(list) = hooks.entry(event).or_insert_with(|| json!([])).as_array_mut() {
+            list.push(json!({"hooks": [{"type": "command", "command": command, "timeout": 5}]}));
+        }
     }
 
     /// Takes the app's caveman hook out of an event, and the entry with it when nothing else is left in it.
     fn remove_hook(&self, hooks: &mut Map<String, Value>, event: &str) {
-        let Some(list) = hooks.get(event).and_then(Value::as_array) else { return };
+        let Some(list) = hooks.get(event).and_then(Value::as_array).filter(|l| !l.is_empty()) else { return };
         let list: Vec<Value> = list
             .iter()
             .filter_map(|entry| {
                 let Some(inner) = entry.get("hooks").and_then(Value::as_array) else { return Some(entry.clone()) };
                 let kept: Vec<Value> = inner.iter().filter(|h| !self.has_mark(command_of(h))).cloned().collect();
-                if kept.is_empty() {
+                if kept.is_empty() && !inner.is_empty() {
                     return None;
                 }
                 let mut e = entry.clone();
@@ -1198,30 +1246,37 @@ impl Savers {
             })
             .collect();
         if list.is_empty() {
-            hooks.remove(event);
+            hooks.shift_remove(event);
         } else {
             hooks.insert(event.into(), Value::Array(list));
         }
     }
 
     /// Claude Code's settings with their hooks changed, the rest as they were (and the file untouched when nothing is).
-    fn edit_settings(&self, change: impl FnOnce(&mut Map<String, Value>)) {
+    fn edit_settings(&self, mut change: impl FnMut(&mut Map<String, Value>)) {
         edit_json(&self.settings_file(), true, |settings| {
-            let mut hooks = settings.get("hooks").and_then(Value::as_object).cloned().unwrap_or_default();
-            change(&mut hooks);
-            if hooks.is_empty() {
-                settings.remove("hooks");
-            } else {
-                settings.insert("hooks".into(), Value::Object(hooks));
+            let had = settings.get("hooks").and_then(Value::as_object).is_some_and(|h| !h.is_empty());
+            let Some(hooks) = settings.entry("hooks").or_insert_with(|| json!({})).as_object_mut() else {
+                tracing::warn!("savers: the \"hooks\" in {} is no object, left as it is", self.settings_file().display());
+                return false;
+            };
+            change(hooks);
+            if hooks.is_empty() && had {
+                settings.shift_remove("hooks");
             }
-            true
+            settings.get("hooks").is_none_or(|h| had || h.as_object().is_some_and(|h| !h.is_empty()))
         });
     }
 
-    /// Codex's AGENTS.md without the app's caveman notes, then `change` (which may put them back).
-    fn edit_codex_notes(&self, change: impl FnOnce(String) -> String) {
+    /// Codex's AGENTS.md without the app's caveman notes, then with `block` at its end. One that can't be read as text stays
+    /// as it is.
+    fn edit_codex_notes(&self, block: Option<&str>) {
         let file = paths::codex().join("AGENTS.md");
-        let old = read_text(&file).unwrap_or_default();
+        let old = match std::fs::read_to_string(&file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return tracing::warn!("savers: cannot read {}, left as it is: {e}", file.display()),
+        };
         let mut text = old.clone();
         if let Some(a) = text.find(CODEX_START)
             && let Some(b) = text[a..].find(CODEX_END).map(|b| a + b) {
@@ -1241,12 +1296,12 @@ impl Savers {
                 }
                 text.replace_range(lo..hi, "");
             }
-        let next = change(text);
+        let next = block.map_or_else(|| text.clone(), |b| format!("{text}\n{b}"));
         if next == old {
             return;
         }
-        // A file only the app's notes were in goes with them.
-        if next.trim().is_empty() {
+        // A file only the app's notes were in goes with them (a link stays, to an empty file).
+        if next.trim().is_empty() && !std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_symlink()) {
             let _ = std::fs::remove_file(&file);
             return;
         }
@@ -1256,16 +1311,24 @@ impl Savers {
     // MARK: Settings
 
     /// For Settings: each saver's state, and what rtk saved so far (its `gain`):
-    /// `{rtk: {available, on, saved?, pct?, commands?}, caveman: {available, on}}`.
+    /// `{rtk: {available, on, saved?, pct?, commands?, other?}, caveman: {available, on, other?}}`; `other`: another Orbiterm set
+    /// it up, and it is switched there.
     pub fn state(&self) -> Value {
         let _one = self.lock.lock();
         let mut out = Map::new();
         for kind in Kind::ALL {
             let theirs = self.theirs(kind);
-            let on = theirs.is_some() || self.installed(kind);
-            let mut s = json!({"available": self.available_now(kind), "on": on});
+            let other = self.other_copy(kind);
+            let on = theirs.is_some() || other.is_some() || self.installed(kind);
+            let mut s = json!({"available": other.is_some() || self.available_now(kind), "on": on});
+            if other.is_some() {
+                s["other"] = json!(true);
+            }
             if kind == Kind::Rtk && on {
-                let bin = theirs.as_deref().and_then(|t| self.rtk_binary(t)).or_else(|| support::is_executable(&self.our_rtk()).then(|| self.our_rtk()));
+                let bin = theirs.as_deref().and_then(|t| self.rtk_binary(t)).or_else(|| {
+                    let rtk = other.as_ref().map_or_else(|| self.our_rtk(), |d| d.join("bin").join(RTK));
+                    support::is_executable(&rtk).then_some(rtk)
+                });
                 if let Some(bin) = bin {
                     let text = self.run(&["gain", "--format", "json"], Some(&bin));
                     if let Some(sum) = serde_json::from_str::<Value>(&text).ok().and_then(|j| j.get("summary").cloned()) {

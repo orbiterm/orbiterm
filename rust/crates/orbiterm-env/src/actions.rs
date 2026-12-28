@@ -40,6 +40,7 @@ pub struct Accepted {
 }
 
 /// What the Share button does.
+#[allow(clippy::large_enum_variant)]
 pub enum ShareOpen {
     /// Not signed in with GitHub or an e-mail: say so.
     NeedSignIn,
@@ -172,7 +173,8 @@ impl EnvSync {
 
     /// The editor saved or dropped its changes: what was held back applies now, and what was saved goes out.
     pub fn editor_settled(self: &Arc<Self>, folder: &str) {
-        if let Some(l) = self.st.lock().link_for(folder) {
+        let l = self.st.lock().link_for(folder);
+        if let Some(l) = l {
             self.sync(&l.share.id);
         }
     }
@@ -556,11 +558,10 @@ impl EnvSync {
     pub(crate) fn restore_now(self: &Arc<Self>, id: &str, root: &str, path: &str, name: &str, base: i64) {
         let r = self.call("POST", &format!("v1/env/shares/{id}/restore"), Some(json!({"path": path, "name": name, "base": base})));
         let Some(result) = r.json.get("result").filter(|_| r.error.is_none()).cloned() else {
-            if let Some(e) = &r.error {
-                if e != "offline" {
+            if let Some(e) = &r.error
+                && e != "offline" {
                     self.fail(id, e);
                 }
-            }
             return;
         };
         let status = result.get("status").and_then(Value::as_str);
@@ -612,12 +613,11 @@ impl EnvSync {
                 }
                 let me = s.account_id();
                 s.with_bump(|st| {
-                    if let Some(mut sh) = st.share(&c.id).cloned() {
-                        if !sh.has_path(&c.path) {
+                    if let Some(mut sh) = st.share(&c.id).cloned()
+                        && !sh.has_path(&c.path) {
                             sh.files.push(EnvFile { path: c.path.clone(), added_by: me });
                             st.upsert(sh);
                         }
-                    }
                 });
                 let mut m = BTreeMap::new();
                 for (n, v) in &eff {
@@ -630,13 +630,12 @@ impl EnvSync {
                 });
                 {
                     let mut st = s.st.lock();
-                    if let Some(l) = st.store.shares.get_mut(&c.id).and_then(|x| x.links.iter_mut().find(|l| l.root == c.root)) {
-                        if l.ignored.iter().flatten().any(|i| *i == c.path) {
+                    if let Some(l) = st.store.shares.get_mut(&c.id).and_then(|x| x.links.iter_mut().find(|l| l.root == c.root))
+                        && l.ignored.iter().flatten().any(|i| *i == c.path) {
                             let ig: Vec<String> = l.ignored.iter().flatten().filter(|i| **i != c.path).cloned().collect();
                             l.ignored = if ig.is_empty() { None } else { Some(ig) };
                             s.persist_locked(&st);
                         }
-                    }
                     st.full_next.insert(c.id.clone());
                 }
             }),
@@ -858,8 +857,7 @@ impl EnvSync {
         let Some(me) = self.account_id() else { return Some(Msg::new("env.share.err.failed")) };
         let r = self.call("DELETE", &format!("v1/env/shares/{id}/members/{me}"), None);
         if let Some(e) = r.error {
-            // The code itself, as the Mac shows it (the hub puts it under the invite).
-            return Some(Msg::with("env.share.err.code", &[("code", e)]));
+            return Some(Self::error_message(&e));
         }
         self.with_bump(|st| st.shares.retain(|s| s.id != id));
         None
@@ -938,7 +936,8 @@ impl EnvSync {
             return ShareOpen::NeedSignIn;
         }
         self.prepare(folder);
-        match self.st.lock().link_for(folder) {
+        let l = self.st.lock().link_for(folder);
+        match l {
             Some(l) => ShareOpen::Manage(l.share),
             None => ShareOpen::Sheet,
         }
@@ -954,11 +953,10 @@ impl EnvSync {
             if s.owner.id == me && (s.owner.avatar.is_some() || avatar.is_none()) {
                 return Some(s.owner.clone());
             }
-            if let Some(m) = s.members.iter().find(|m| m.id == me) {
-                if m.person().avatar.is_some() || avatar.is_none() {
+            if let Some(m) = s.members.iter().find(|m| m.id == me)
+                && (m.person().avatar.is_some() || avatar.is_none()) {
                     return Some(m.person());
                 }
-            }
         }
         let (name, tag) = self.client.own_name();
         Some(EnvPerson { id: me, name: name.unwrap_or_else(|| "?".into()), tag, avatar })

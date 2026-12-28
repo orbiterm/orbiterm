@@ -11,17 +11,19 @@
 
 use crate::cursor_hooks;
 use crate::ledger::{self, DayKeys};
-use crate::support::{int, parse_iso, sqlite_uri};
+use crate::support::{installed_data, int, low_priority, parse_iso, sqlite_uri};
+use crate::transcript::{Lines, lines_with, reply};
+use memchr::memmem::Finder;
 use orbiterm_base::paths;
 use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// New input (not read from a cache), output (reasoning included), cache reads, cache writes, reasoning, replies.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -113,6 +115,9 @@ struct Mark {
     sid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     n: Option<i64>,
+    /// The file's size and time when it was last read here: unchanged, it isn't opened.
+    #[serde(skip)]
+    looked: Option<(u64, SystemTime)>,
 }
 
 type DayCounts = BTreeMap<String, BTreeMap<String, Counts>>;
@@ -170,6 +175,8 @@ struct State {
     unsaved: Vec<u64>,
     /// Antigravity's generations by conversation, for its older lines (read once a pass).
     labels: HashMap<String, Vec<String>>,
+    /// When the book was last saved in this pass: a long one keeps what it has read so far.
+    saved: Instant,
 }
 
 pub struct TokenLedger {
@@ -183,17 +190,22 @@ pub struct TokenLedger {
     started: AtomicBool,
 }
 
-/// A line this long without its end is given up on (no record comes near it): the reader goes on after it rather than
-/// hold more and more of it.
-const LINE_MAX: usize = 64 << 20;
-const CHUNK: u64 = 4 << 20;
 const EVERY: Duration = Duration::from_secs(180);
+/// How long a pass goes on before it saves what it has: the first one can take minutes, and the app may quit in it.
+const SAVE_EVERY: Duration = Duration::from_secs(20);
+/// How long the sender waits for a pass under way: they take some milliseconds, all but the first.
+const PATIENCE: Duration = Duration::from_millis(500);
 const TOOLS: [&str; 4] = ["claude", "codex", "antigravity", "cursor"];
 const EFFORTS: [&str; 7] = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 impl TokenLedger {
-    /// The ledger over the tools' own folders, kept in the app's data folder (`tokens.json`, `tokens.seen`).
+    /// The ledger over the tools' own folders, kept in the app's data folder (`tokens.json`, `tokens.seen`). Before it has
+    /// one, the installed app's is copied: nothing it counted is read again, and its `source` comes along, by which the API
+    /// knows both copies' numbers as one computer's and counts them once.
     pub fn new() -> Arc<Self> {
+        if let Some(from) = installed_data() {
+            take_over(&from.join("tokens.json"), &paths::data().join("tokens.json"));
+        }
         Self::with_folders(
             paths::claude().join("projects"),
             paths::codex().to_path_buf(),
@@ -211,7 +223,7 @@ impl TokenLedger {
         }
         let mut seen = HashSet::new();
         let mut book = None;
-        if let Some(saved) = std::fs::read(&store).ok().and_then(|b| serde_json::from_slice::<Book>(&b).ok()).filter(|b| b.version == 1) {
+        if let Some(saved) = read_book(&store).map(|(_, b)| b) {
             if let Ok(data) = std::fs::read(&seen_file) {
                 seen.reserve(data.len() / 8);
                 for c in data.chunks_exact(8) {
@@ -220,8 +232,13 @@ impl TokenLedger {
             }
             book = Some(saved);
         } else {
-            // A new book (or one this build can't read) starts over, counted hashes too.
-            let _ = std::fs::remove_file(&seen_file);
+            // A new book (or one this build can't read) starts over, counted hashes too. The old ones stay aside.
+            for f in [&store, &seen_file] {
+                if f.exists() {
+                    tracing::warn!("tokens: {} can't be read as a book, set aside", f.display());
+                    let _ = std::fs::rename(f, format!("{}.broken", f.display()));
+                }
+            }
         }
         let mut book = book.unwrap_or(Book { version: 1, source: String::new(), days: DayCounts::new(), files: BTreeMap::new(), dirty: BTreeSet::new() });
         if book.source.is_empty() {
@@ -234,18 +251,19 @@ impl TokenLedger {
             cursor,
             file: store,
             seen_file,
-            state: parking_lot::Mutex::new(State { book, seen, unsaved: Vec::new(), labels: HashMap::new() }),
+            state: parking_lot::Mutex::new(State { book, seen, unsaved: Vec::new(), labels: HashMap::new(), saved: Instant::now() }),
             started: AtomicBool::new(false),
         })
     }
 
-    /// Reads now, then every three minutes, on a thread of its own.
+    /// Reads now, then every three minutes, on a thread of its own that stays behind everything else.
     pub fn start(self: &Arc<Self>) {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
         }
         let me = Arc::clone(self);
         let spawned = std::thread::Builder::new().name("token-ledger".into()).spawn(move || {
+            low_priority();
             loop {
                 me.read();
                 std::thread::sleep(EVERY);
@@ -263,7 +281,8 @@ impl TokenLedger {
         let mut changed = false;
         let mut present: HashSet<String> = HashSet::new();
         let mut keys = DayKeys::default();
-        st.labels.clear();
+        let mut lines = Lines::default();
+        st.saved = t0;
         let lists = [
             (Tool::Claude, self.claude_files()),
             (Tool::Codex, self.codex_files()),
@@ -274,8 +293,12 @@ impl TokenLedger {
             for p in paths {
                 let key = p.to_string_lossy().into_owned();
                 present.insert(key.clone());
-                if self.pump(&mut st, &p, &key, tool, &mut keys) {
+                if self.pump(&mut st, &p, &key, tool, &mut keys, &mut lines) {
                     changed = true;
+                    if st.saved.elapsed() >= SAVE_EVERY {
+                        self.save(&mut st);
+                        st.saved = Instant::now();
+                    }
                 }
             }
         }
@@ -285,6 +308,7 @@ impl TokenLedger {
             st.book.files.remove(&p);
             changed = true;
         }
+        st.labels = HashMap::new();
         if changed {
             self.save(&mut st);
             tracing::info!("tokens read in {:.1}s, {} days to send", t0.elapsed().as_secs_f64(), st.book.dirty.len());
@@ -292,10 +316,11 @@ impl TokenLedger {
     }
 
     /// The days that changed since they last went out, newest first, as the API takes them: at most `max` rows. None when
-    /// nothing changed. `from`: the first day that may go out (after "share my token counts" was off); the days before it
-    /// are done at once, as if sent, and never go out.
+    /// nothing changed, or while the first pass still reads (it takes minutes: they go out with a later call). `from`: the
+    /// first day that may go out (after "share my token counts" was off); the days before it are done at once, as if sent,
+    /// and never go out.
     pub fn batch(&self, max: usize, from: Option<&str>) -> Option<Batch> {
-        let mut st = self.state.lock();
+        let mut st = self.state.try_lock_for(PATIENCE)?;
         // Days before `from` stay on this computer: "share my token counts" was off on them, or on part of them. Done
         // here, as a sent day is, so they never go out, even if they change again.
         if let Some(from) = from {
@@ -446,226 +471,53 @@ impl TokenLedger {
 
     /// Reads a file on from its mark, whole lines only (a line being written waits for the next pass). True when its mark
     /// moved. A file only, not a link to one.
-    fn pump(&self, st: &mut State, path: &Path, key: &str, tool: Tool, keys: &mut DayKeys) -> bool {
+    fn pump(&self, st: &mut State, path: &Path, key: &str, tool: Tool, keys: &mut DayKeys, lines: &mut Lines) -> bool {
         let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
         if !meta.is_file() {
             return false;
         }
         let size = meta.len();
-        let Some(ino) = inode(path, &meta) else { return false };
-        let mut mark = st.book.files.get(key).cloned().unwrap_or_default();
-        if mark.ino != ino || size < mark.off {
-            mark = Mark { ino, ..Mark::default() };
-        }
-        if size <= mark.off {
-            if st.book.files.contains_key(key) {
-                return false;
-            }
-            st.book.files.insert(key.to_owned(), mark);
-            return true;
-        }
-        let Ok(mut fh) = std::fs::File::open(path) else { return false };
-        if fh.seek(SeekFrom::Start(mark.off)).is_err() {
+        let mut looked = meta.modified().ok().map(|t| (size, t));
+        let known = st.book.files.get_mut(key);
+        if looked.is_some() && known.as_ref().is_some_and(|m| m.looked == looked) {
             return false;
         }
-        let mut pos = mark.off;
-        let mut rest: Vec<u8> = Vec::new();
-        while pos < size {
-            let mut chunk = Vec::new();
-            match (&mut fh).take(CHUNK.min(size - pos)).read_to_end(&mut chunk) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => pos += n as u64,
+        let Some(ino) = inode(path, &meta) else { return false };
+        let mut mark = match known {
+            Some(m) if m.ino == ino && size == m.off => {
+                m.looked = looked;
+                return false;
             }
-            let mut data = std::mem::take(&mut rest);
-            data.extend_from_slice(&chunk);
-            let Some(nl) = data.iter().rposition(|&b| b == b'\n') else {
-                if data.len() > LINE_MAX {
-                    // What is left of it, up to its end, reads as a broken line and counts nothing.
-                    mark.off = pos;
-                } else {
-                    rest = data;
-                }
-                continue;
-            };
-            for line in data[..nl].split(|&b| b == b'\n') {
-                if line.is_empty() {
-                    continue;
-                }
-                match tool {
-                    Tool::Claude => self.claude_line(st, line, &mut mark, keys),
-                    Tool::Codex => self.codex_line(st, line, &mut mark, path, keys),
-                    Tool::Agy => self.agy_line(st, line, &mut mark, path, keys),
-                    Tool::Cursor => cursor_line(st, line, keys),
-                }
+            Some(m) if m.ino == ino && size > m.off => m.clone(),
+            _ => Mark { ino, ..Mark::default() },
+        };
+        if size > mark.off {
+            let Ok(fh) = std::fs::File::open(path) else { return false };
+            let had = mark.off;
+            mark.off = lines.read(&fh, had, size, false, |block| match tool {
+                Tool::Claude => lines_with(block, |b| ASSISTANT.find(b), |line| claude_line(st, line, &mut mark, keys)),
+                Tool::Codex => lines_with(block, |b| CODEX_KEYS.find(b).map(|m| m.start()), |line| codex_line(st, line, &mut mark, path, keys)),
+                Tool::Agy => lines_with(block, |b| PLANNER.find(b), |line| self.agy_line(st, line, &mut mark, path, keys)),
+                Tool::Cursor => lines_with(block, |b| STOP.find(b), |line| cursor_line(st, line, keys)),
+            });
+            if !lines.whole {
+                looked = None;
             }
-            rest = data.split_off(nl + 1);
-            mark.off = pos - rest.len() as u64;
+            // Only a line still being written came since: nothing to save, and nothing to read until it changes again.
+            if mark.off == had
+                && let Some(m) = st.book.files.get_mut(key).filter(|m| m.ino == ino && m.off == had) {
+                    m.looked = looked;
+                    return false;
+                }
         }
+        mark.looked = looked;
         st.book.files.insert(key.to_owned(), mark);
         true
-    }
-
-    // MARK: the tools' lines
-
-    /// A Claude reply: counted the first time its id comes; a later line of the same reply (the one just counted) adds
-    /// what it has more of.
-    fn claude_line(&self, st: &mut State, line: &[u8], mark: &mut Mark, keys: &mut DayKeys) {
-        if !has(line, b"\"type\":\"assistant\"") || !has(line, b"\"usage\"") {
-            return;
-        }
-        let Some(rec) = parse(line) else { return };
-        if rec.get("type").and_then(Value::as_str) != Some("assistant") || rec.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true) {
-            return;
-        }
-        let Some(m) = rec.get("message").filter(|m| m.is_object()) else { return };
-        let (Some(u), Some(mid)) = (m.get("usage").filter(|u| u.is_object()), m.get("id").and_then(Value::as_str)) else { return };
-        if m.get("model").and_then(Value::as_str) == Some("<synthetic>") {
-            return;
-        }
-        let c = Counts {
-            i: int(u.get("input_tokens")),
-            o: int(u.get("output_tokens")),
-            r: int(u.get("cache_read_input_tokens")),
-            w: int(u.get("cache_creation_input_tokens")),
-            t: int(u.get("output_tokens_details").and_then(|d| d.get("thinking_tokens"))),
-            n: 1,
-        };
-        let h = hash(&format!("c:{mid}"));
-        if mark.last == Some(h)
-            && let (Some(had), Some(key), Some(day)) = (mark.last_c.clone(), mark.last_key.clone(), mark.last_day.clone()) {
-                let more = Counts {
-                    i: (c.i - had.i).max(0),
-                    o: (c.o - had.o).max(0),
-                    r: (c.r - had.r).max(0),
-                    w: (c.w - had.w).max(0),
-                    t: (c.t - had.t).max(0),
-                    n: 0,
-                };
-                if more.is_empty() && more.t <= 0 {
-                    return;
-                }
-                st.add(&day, &key, &more);
-                mark.last_c = Some(Counts { i: c.i.max(had.i), o: c.o.max(had.o), r: c.r.max(had.r), w: c.w.max(had.w), t: c.t.max(had.t), n: 1 });
-                return;
-            }
-        if st.seen.contains(&h) {
-            return;
-        }
-        let ts = parse_iso(rec.get("timestamp").and_then(Value::as_str));
-        if ts <= 0.0 {
-            return;
-        }
-        st.remember(h);
-        let day = keys.key(ts);
-        let effort = rec.get("perTurnEffort").and_then(Value::as_str).or_else(|| rec.get("effort").and_then(Value::as_str));
-        let key = key_name("claude", &model(m.get("model").and_then(Value::as_str)), effort);
-        st.add(&day, &key, &c);
-        mark.last = Some(h);
-        mark.last_c = Some(c);
-        mark.last_key = Some(key);
-        mark.last_day = Some(day);
-    }
-
-    /// Codex: each response's own record where its version writes them; before that, its running total's steps.
-    fn codex_line(&self, st: &mut State, line: &[u8], mark: &mut Mark, path: &Path, keys: &mut DayKeys) {
-        const KEYS: [&[u8]; 5] = [b"\"token_usage_record\"", b"\"token_count\"", b"\"turn_context\"", b"\"thread_settings_applied\"", b"\"session_meta\""];
-        if !KEYS.iter().any(|k| has(line, k)) {
-            return;
-        }
-        let Some(j) = parse(line) else { return };
-        let empty = Value::Null;
-        let p = j.get("payload").filter(|p| p.is_object()).unwrap_or(&empty);
-        let ts = parse_iso(j.get("timestamp").and_then(Value::as_str));
-        let mut count = |st: &mut State, mark: &Mark, u: &Value| {
-            let cached = int(u.get("cached_input_tokens"));
-            let c = Counts {
-                i: (int(u.get("input_tokens")) - cached).max(0),
-                o: int(u.get("output_tokens")),
-                r: cached,
-                w: int(u.get("cache_write_input_tokens")),
-                t: int(u.get("reasoning_output_tokens")),
-                n: 1,
-            };
-            if ts <= 0.0 || c.is_empty() {
-                return;
-            }
-            st.add(&keys.key(ts), &key_name("codex", &model(mark.model.as_deref()), mark.effort.as_deref()), &c);
-        };
-        fn s(v: Option<&Value>) -> Option<&str> {
-            v.and_then(Value::as_str)
-        }
-        match (s(j.get("type")), s(p.get("type"))) {
-            (Some("session_meta"), _) => {
-                if let Some(id) = s(p.get("id")) {
-                    mark.sid = Some(id.to_owned());
-                }
-            }
-            (Some("turn_context"), _) => {
-                if let Some(m) = s(p.get("model")).filter(|m| !m.is_empty()) {
-                    mark.model = Some(m.to_owned());
-                }
-                let settings = p.get("collaboration_mode").and_then(|c| c.get("settings"));
-                let e = s(p.get("effort")).or_else(|| s(settings.and_then(|x| x.get("reasoning_effort")))).or_else(|| s(p.get("reasoning_effort")));
-                if let Some(e) = e {
-                    mark.effort = Some(e.to_owned());
-                }
-            }
-            (Some("event_msg"), Some("thread_settings_applied")) => {
-                let settings = p.get("thread_settings");
-                if let Some(m) = s(settings.and_then(|x| x.get("model"))).filter(|m| !m.is_empty()) {
-                    mark.model = Some(m.to_owned());
-                }
-                if let Some(e) = s(settings.and_then(|x| x.get("reasoning_effort"))) {
-                    mark.effort = Some(e.to_owned());
-                }
-            }
-            (Some("token_usage_record"), _) => {
-                mark.rec = Some(true);
-                let (Some(rid), Some(u)) = (s(p.get("response_id")), p.get("usage").filter(|u| u.is_object())) else { return };
-                let h = hash(&format!("x:{rid}"));
-                if st.seen.contains(&h) {
-                    return;
-                }
-                st.remember(h);
-                count(st, mark, u);
-            }
-            (Some("event_msg"), Some("token_count")) => {
-                // A log that has records counts them instead.
-                if mark.rec == Some(true) {
-                    return;
-                }
-                let Some(info) = p.get("info").filter(|i| i.is_object()) else { return };
-                let Some(last) = info.get("last_token_usage").filter(|l| l.is_object()) else { return };
-                let totals = info.get("total_token_usage").and_then(Value::as_object);
-                let total = totals.map(|t| {
-                    let mut names: Vec<&String> = t.keys().collect();
-                    names.sort();
-                    names.iter().map(|k| format!("{k}={}", int(t.get(*k)))).collect::<Vec<_>>().join(";")
-                });
-                if total.is_some() && total == mark.total {
-                    return;
-                }
-                mark.total = total;
-                let sid = mark.sid.clone().unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                let stamp = s(j.get("timestamp")).unwrap_or("");
-                let all = int(info.get("total_token_usage").and_then(|t| t.get("total_tokens")));
-                let h = hash(&format!("x:{sid}:{stamp}:{all}"));
-                if st.seen.contains(&h) {
-                    return;
-                }
-                st.remember(h);
-                count(st, mark, last);
-            }
-            _ => {}
-        }
     }
 
     /// Antigravity: a reply of its planner. Newer lines name the model with its effort ("gemini-4-argon-medium"); older
     /// ones don't, and then it's its conversation's generation of the same number (conversations/<id>.db).
     fn agy_line(&self, st: &mut State, line: &[u8], mark: &mut Mark, path: &Path, keys: &mut DayKeys) {
-        if !has(line, b"\"PLANNER_RESPONSE\"") {
-            return;
-        }
         let Some(j) = parse(line) else { return };
         if j.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE") {
             return;
@@ -738,6 +590,33 @@ impl TokenLedger {
     }
 }
 
+fn read_book(file: &Path) -> Option<(Vec<u8>, Book)> {
+    let bytes = std::fs::read(file).ok()?;
+    let book = serde_json::from_slice::<Book>(&bytes).ok().filter(|b| b.version == 1)?;
+    Some((bytes, book))
+}
+
+/// Copies the installed app's book and hashes (`from`, only read) to `to`, where this copy has none yet. That app writes the
+/// hashes first, then the book, so they are read the other way round: a hash whose reply the book doesn't have yet is a few
+/// left out, never counted twice. Both are read again when it saved in between.
+fn take_over(from: &Path, to: &Path) {
+    if to.exists() {
+        return;
+    }
+    for _ in 0..5 {
+        let Some((book, _)) = read_book(from) else { return };
+        let Ok(seen) = std::fs::read(from.with_extension("seen")) else { return };
+        if std::fs::read(from).ok().as_ref() != Some(&book) {
+            continue;
+        }
+        let copied = paths::write_private(&to.with_extension("seen"), &seen).and_then(|()| paths::write_private(to, &book));
+        return match copied {
+            Ok(()) => tracing::info!("tokens: going on from the installed app's, {} replies counted", seen.len() / 8),
+            Err(e) => tracing::warn!("tokens: cannot copy the installed app's: {e}"),
+        };
+    }
+}
+
 impl State {
     fn add(&mut self, day: &str, key: &str, c: &Counts) {
         self.book.days.entry(day.to_owned()).or_default().entry(key.to_owned()).or_default().add(c);
@@ -750,11 +629,152 @@ impl State {
     }
 }
 
-/// Cursor: a turn's `stop` event, its input (cache writes apart), output and cache reads; once per generation.
-fn cursor_line(st: &mut State, line: &[u8], keys: &mut DayKeys) {
-    if !has(line, b"\"e\":\"stop\"") {
+// MARK: the tools' lines
+
+/// A Claude reply: counted the first time its id comes; a later line of the same reply (the one just counted) adds
+/// what it has more of.
+fn claude_line(st: &mut State, line: &[u8], mark: &mut Mark, keys: &mut DayKeys) {
+    let Some(rec) = reply(line).filter(|r| r.kind.get() == Some("assistant") && r.api_error != Some(true)) else { return };
+    let Some(m) = &rec.message else { return };
+    let (Some(u), Some(mid)) = (&m.usage, m.id.get()) else { return };
+    if m.model.get() == Some("<synthetic>") {
         return;
     }
+    let c = Counts {
+        i: u.input_tokens.0,
+        o: u.output_tokens.0,
+        r: u.cache_read_input_tokens.0,
+        w: u.cache_creation_input_tokens.0,
+        t: u.output_tokens_details.as_ref().map_or(0, |d| d.thinking_tokens.0),
+        n: 1,
+    };
+    let h = hash(&format!("c:{mid}"));
+    if mark.last == Some(h)
+        && let (Some(had), Some(key), Some(day)) = (mark.last_c.clone(), mark.last_key.clone(), mark.last_day.clone()) {
+            let more = Counts {
+                i: (c.i - had.i).max(0),
+                o: (c.o - had.o).max(0),
+                r: (c.r - had.r).max(0),
+                w: (c.w - had.w).max(0),
+                t: (c.t - had.t).max(0),
+                n: 0,
+            };
+            if more.is_empty() && more.t <= 0 {
+                return;
+            }
+            st.add(&day, &key, &more);
+            mark.last_c = Some(Counts { i: c.i.max(had.i), o: c.o.max(had.o), r: c.r.max(had.r), w: c.w.max(had.w), t: c.t.max(had.t), n: 1 });
+            return;
+        }
+    if st.seen.contains(&h) {
+        return;
+    }
+    let ts = parse_iso(rec.timestamp.get());
+    if ts <= 0.0 {
+        return;
+    }
+    st.remember(h);
+    let day = keys.key(ts);
+    let key = key_name("claude", &model(m.model.get()), rec.turn_effort.get().or(rec.effort.get()));
+    st.add(&day, &key, &c);
+    mark.last = Some(h);
+    mark.last_c = Some(c);
+    mark.last_key = Some(key);
+    mark.last_day = Some(day);
+}
+
+/// Codex: each response's own record where its version writes them; before that, its running total's steps.
+fn codex_line(st: &mut State, line: &[u8], mark: &mut Mark, path: &Path, keys: &mut DayKeys) {
+    let Some(j) = parse(line) else { return };
+    let empty = Value::Null;
+    let p = j.get("payload").filter(|p| p.is_object()).unwrap_or(&empty);
+    let ts = parse_iso(j.get("timestamp").and_then(Value::as_str));
+    let mut count = |st: &mut State, mark: &Mark, u: &Value| {
+        let cached = int(u.get("cached_input_tokens"));
+        let c = Counts {
+            i: (int(u.get("input_tokens")) - cached).max(0),
+            o: int(u.get("output_tokens")),
+            r: cached,
+            w: int(u.get("cache_write_input_tokens")),
+            t: int(u.get("reasoning_output_tokens")),
+            n: 1,
+        };
+        if ts <= 0.0 || c.is_empty() {
+            return;
+        }
+        st.add(&keys.key(ts), &key_name("codex", &model(mark.model.as_deref()), mark.effort.as_deref()), &c);
+    };
+    fn s(v: Option<&Value>) -> Option<&str> {
+        v.and_then(Value::as_str)
+    }
+    match (s(j.get("type")), s(p.get("type"))) {
+        (Some("session_meta"), _) => {
+            if let Some(id) = s(p.get("id")) {
+                mark.sid = Some(id.to_owned());
+            }
+        }
+        (Some("turn_context"), _) => {
+            if let Some(m) = s(p.get("model")).filter(|m| !m.is_empty()) {
+                mark.model = Some(m.to_owned());
+            }
+            let settings = p.get("collaboration_mode").and_then(|c| c.get("settings"));
+            let e = s(p.get("effort")).or_else(|| s(settings.and_then(|x| x.get("reasoning_effort")))).or_else(|| s(p.get("reasoning_effort")));
+            if let Some(e) = e {
+                mark.effort = Some(e.to_owned());
+            }
+        }
+        (Some("event_msg"), Some("thread_settings_applied")) => {
+            let settings = p.get("thread_settings");
+            if let Some(m) = s(settings.and_then(|x| x.get("model"))).filter(|m| !m.is_empty()) {
+                mark.model = Some(m.to_owned());
+            }
+            if let Some(e) = s(settings.and_then(|x| x.get("reasoning_effort"))) {
+                mark.effort = Some(e.to_owned());
+            }
+        }
+        (Some("token_usage_record"), _) => {
+            mark.rec = Some(true);
+            let (Some(rid), Some(u)) = (s(p.get("response_id")), p.get("usage").filter(|u| u.is_object())) else { return };
+            let h = hash(&format!("x:{rid}"));
+            if st.seen.contains(&h) {
+                return;
+            }
+            st.remember(h);
+            count(st, mark, u);
+        }
+        (Some("event_msg"), Some("token_count")) => {
+            // A log that has records counts them instead.
+            if mark.rec == Some(true) {
+                return;
+            }
+            let Some(info) = p.get("info").filter(|i| i.is_object()) else { return };
+            let Some(last) = info.get("last_token_usage").filter(|l| l.is_object()) else { return };
+            let totals = info.get("total_token_usage").and_then(Value::as_object);
+            let total = totals.map(|t| {
+                let mut names: Vec<&String> = t.keys().collect();
+                names.sort();
+                names.iter().map(|k| format!("{k}={}", int(t.get(*k)))).collect::<Vec<_>>().join(";")
+            });
+            if total.is_some() && total == mark.total {
+                return;
+            }
+            mark.total = total;
+            let sid = mark.sid.clone().unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            let stamp = s(j.get("timestamp")).unwrap_or("");
+            let all = int(info.get("total_token_usage").and_then(|t| t.get("total_tokens")));
+            let h = hash(&format!("x:{sid}:{stamp}:{all}"));
+            if st.seen.contains(&h) {
+                return;
+            }
+            st.remember(h);
+            count(st, mark, last);
+        }
+        _ => {}
+    }
+}
+
+/// Cursor: a turn's `stop` event, its input (cache writes apart), output and cache reads; once per generation.
+fn cursor_line(st: &mut State, line: &[u8], keys: &mut DayKeys) {
     let Some(j) = parse(line) else { return };
     if j.get("e").and_then(Value::as_str) != Some("stop") {
         return;
@@ -780,6 +800,14 @@ fn cursor_line(st: &mut State, line: &[u8], keys: &mut DayKeys) {
     let m = if m == Some("default") { Some("auto") } else { m };
     st.add(&keys.key(at), &key_name("cursor", &model(m), None), &c);
 }
+
+// What a line that counts has in it: the others aren't parsed.
+static ASSISTANT: LazyLock<Finder> = LazyLock::new(|| Finder::new(b"\"type\":\"assistant\""));
+static PLANNER: LazyLock<Finder> = LazyLock::new(|| Finder::new(b"\"PLANNER_RESPONSE\""));
+static STOP: LazyLock<Finder> = LazyLock::new(|| Finder::new(b"\"e\":\"stop\""));
+static CODEX_KEYS: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    regex::bytes::Regex::new(r#""(?:token_usage_record|token_count|turn_context|thread_settings_applied|session_meta)""#).expect("a fixed pattern")
+});
 
 static LABEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:Gemini|Claude|GPT|Gemma)[A-Za-z0-9 .\-]{0,40}\([A-Za-z ]{2,20}\)").expect("a fixed pattern"));
@@ -895,10 +923,6 @@ fn fits(s: &str, max: usize, empty: bool) -> bool {
 /// A count within what the API takes.
 fn clamp(n: i64, top: i64) -> i64 {
     n.clamp(0, top)
-}
-
-fn has(line: &[u8], key: &[u8]) -> bool {
-    line.windows(key.len()).any(|w| w == key)
 }
 
 fn parse(line: &[u8]) -> Option<Value> {

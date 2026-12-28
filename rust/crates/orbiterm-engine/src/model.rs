@@ -1,11 +1,80 @@
 //! What the engine keeps of each session, subagent and chat (Engine/Model.swift).
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 use serde::Serialize;
 
 use crate::support::CATS;
 use crate::view::AgentView;
+
+/// An id (a record's uuid, a call's name) as the day's sets keep it: 64 bits instead of its text. A busy day has tens of
+/// thousands, and nothing reads them back.
+pub fn id_key(id: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    id.hash(&mut h);
+    h.finish()
+}
+
+/// The keys above are hashes already.
+#[derive(Clone, Copy, Default)]
+pub struct KeyHasher(u64);
+
+impl Hasher for KeyHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(*b);
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n;
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+pub type IdMap<V> = HashMap<u64, V, BuildHasherDefault<KeyHasher>>;
+pub type IdSet = HashSet<u64, BuildHasherDefault<KeyHasher>>;
+
+/// Calls per 20 seconds, of which only the last ten minutes are ever shown.
+#[derive(Clone, Debug, Default)]
+pub struct Spark(Vec<(i64, i64)>);
+
+impl Spark {
+    const SHOWN: i64 = 30;
+
+    pub fn add(&mut self, ts: f64) {
+        let k = (ts / 20_000.0) as i64;
+        match self.0.iter_mut().rev().find(|b| b.0 == k) {
+            Some(b) => b.1 += 1,
+            None => self.0.push((k, 1)),
+        }
+        if self.0.len() > 2 * Self::SHOWN as usize {
+            let last = self.0.iter().map(|b| b.0).max().unwrap_or(k);
+            self.0.retain(|b| b.0 > last - Self::SHOWN);
+        }
+    }
+
+    /// The thirty counts up to `now`, the oldest first.
+    pub fn shown(&self, now: f64) -> Vec<i64> {
+        let last = (now / 20_000.0) as i64;
+        let mut out = vec![0; Self::SHOWN as usize];
+        for (k, n) in &self.0 {
+            if let Some(slot) = usize::try_from(k - (last - Self::SHOWN + 1)).ok().and_then(|i| out.get_mut(i)) {
+                *slot = *n;
+            }
+        }
+        out
+    }
+
+    pub fn clear(&mut self) {
+        self.0 = Vec::new();
+    }
+}
 
 /// A tool call that has no result yet: name, category, label, start (ms).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -41,7 +110,7 @@ pub struct Track {
     pub web: i64,
     pub prompts: i64,
     pub by_cat: HashMap<String, i64>,
-    pub spark: HashMap<i64, i64>,
+    pub spark: Spark,
     pub pending: Vec<(String, Pending)>,
     pub last: Option<Pending>,
     pub sig: Vec<String>,
@@ -209,16 +278,18 @@ impl SubAgent {
     }
 }
 
-/// A transcript being read: where it ended, what is left of a line.
+/// A transcript being read.
 #[derive(Default)]
 pub struct Cursor {
     pub path: String,
+    /// The end of its last whole line, and how long the file was at the last look.
     pub off: u64,
-    pub rest: Vec<u8>,
+    pub seen: u64,
     pub sid: Option<String>,
     pub agent_id: Option<String>,
     pub started: bool,
-    pub skip_line: bool,
+    /// `off` is in the middle of a line (a long file is begun near today's first record).
+    pub cut: bool,
     /// Its first read is done: what comes now was just written.
     pub caught_up: bool,
 }
@@ -365,9 +436,9 @@ pub struct OtherAI {
     pub codex_token_total: Option<HashMap<String, i64>>,
     pub turns: i64,
     pub model_mark: String,
-    /// Its records already in its counts, and its calls whose result is.
-    pub counted: HashSet<String>,
-    pub resulted: HashSet<String>,
+    /// Its records already in its counts, and its calls whose result is (`id_key`s).
+    pub counted: IdSet,
+    pub resulted: IdSet,
     /// Whether its record was seen in its first look (Antigravity's `agyTurns` and `agyConfirms` live in State).
     pub started: f64,
 }
@@ -431,16 +502,16 @@ impl OtherAI {
             codex_token_total: None,
             turns: 0,
             model_mark: String::new(),
-            counted: HashSet::new(),
-            resulted: HashSet::new(),
+            counted: IdSet::default(),
+            resulted: IdSet::default(),
             started: 0.0,
         }
     }
 
     pub fn reset_counters(&mut self) {
         self.t.reset_counters();
-        self.counted.clear();
-        self.resulted.clear();
+        self.counted = IdSet::default();
+        self.resulted = IdSet::default();
     }
 
     /// Whether a session of this tool is live.
@@ -450,19 +521,19 @@ impl OtherAI {
 }
 
 /// One file the AIs touched today.
+#[derive(Default)]
 pub struct FileHeat {
-    pub p: String,
     pub r: i64,
     pub w: i64,
     pub last: f64,
-    /// Who wrote it: key (session or session:agent) to (when, session, agent).
-    pub editors: HashMap<String, (f64, String, Option<String>)>,
+    /// Who wrote it, each once.
+    pub editors: Vec<Editor>,
 }
 
-impl FileHeat {
-    pub fn new(p: &str) -> Self {
-        FileHeat { p: p.into(), r: 0, w: 0, last: 0.0, editors: HashMap::new() }
-    }
+pub struct Editor {
+    pub at: f64,
+    pub sid: String,
+    pub agent: Option<String>,
 }
 
 #[derive(Default)]
@@ -470,7 +541,8 @@ pub struct Minute {
     pub tools: i64,
     pub tok: i64,
     pub cost: f64,
-    pub cats: HashMap<String, i64>,
+    /// By category, in CATS' order.
+    pub cats: [i64; CATS.len()],
 }
 
 /// Today's spend of one model (and the tool it ran in).
@@ -505,6 +577,7 @@ pub struct Globals {
     pub research: Vec<crate::view::Research>,
     pub shells: Vec<crate::view::ShellCall>,
     pub ticker: Vec<crate::view::TickerItem>,
+    /// By path.
     pub files: HashMap<String, FileHeat>,
     /// Files shell commands wrote, deleted or moved today, with the sessions that ran them: for Source Control only.
     pub shell_files: HashMap<String, Vec<String>>,
