@@ -25,7 +25,7 @@
   const glen = (s) => (/^[\x20-\x7e]*$/.test(s) ? s.length : graphemes(s).length);
   const isSpace = (c) => /^\s+$/.test(c);
 
-  /** A reply's markdown as the words to show: [{ text, style: normal|bold|code|card, paraEnd, marker }]. */
+  /** A reply's markdown as the words to show: [{ text, style: normal|bold|code, paraEnd, marker }]. */
   function parse(markdown) {
     const out = [];
     const paragraphEnd = () => {
@@ -44,10 +44,17 @@
         const block = lines.slice(first, i);
         i++;
         paragraphEnd();
-        if (isWriting(open.tag, block)) {
+        if (open.tag === 'md' || open.tag === 'markdown') {
           for (const t of parse(block.join('\n'))) out.push(t);
           paragraphEnd();
-        } else out.push({ text: tr('chat.reader.code', { count: block.length }), style: 'card', paraEnd: true, marker: false });
+        } else {
+          // Its words as they are, a line at a time: code in the code font, writing to copy (no language) in the reply's.
+          const style = ['', 'text', 'txt', 'plain', 'plaintext'].includes(open.tag) ? 'normal' : 'code';
+          for (const l of block) {
+            for (const w of l.split(/\s+/)) if (w) out.push({ text: w, style, paraEnd: false, marker: false });
+            paragraphEnd();
+          }
+        }
         continue;
       }
       // A quote (a draft is often one) is read as its own text: its lists, headings and tables too.
@@ -65,13 +72,16 @@
         continue;
       }
       if (line.startsWith('|')) {
-        let rows = 0;
-        while (i < lines.length && trimWs(lines[i]).startsWith('|')) {
-          if (trimSet(lines[i], '|: -\t') !== '') rows++;
-          i++;
-        }
+        // Cell by cell; the line under the headings has no words.
         paragraphEnd();
-        out.push({ text: tr('chat.reader.table', { count: rows }), style: 'card', paraEnd: true, marker: false });
+        if (/[^|:\- \t]/.test(line)) {
+          for (const cell of line.replaceAll('\\|', '\u0001').split('|')) {
+            if (!cell) continue;
+            inline(cell.replaceAll('\u0001', '|'), false, out);
+            paragraphEnd();
+          }
+        }
+        i++;
         continue;
       }
       i++;
@@ -109,47 +119,37 @@
     return { mark: m[1][0], length: m[1].length, tag: (m[2].trim().split(/\s+/)[0] || '').toLowerCase() };
   }
 
-  const PLAIN_WORD = /^[("'“‘«*_@#]*\p{L}[\p{L}\p{M}\p{N}'’-]*[)"'”’»*_.,!?:;…]*$/u;
-  const SENTENCE_END = /[.!?…][)"'”’»*_]*$/u;
-  const ADDRESS = /^(https?:\/\/|www\.)|^[^\s@]+@[^\s@]+\.\p{L}/u;
-  const COLUMN_GAP = /\S(?: {3,}|\t)\S/;
-  const COMMAND = /^[!$%]\s|^\{|\s(&&|\|\|)\s/;
-
-  /** Whether a fenced block holds writing (a post, a message, a mail to copy), read like the rest of the reply, and not
-   *  code, commands, output or columns, which stay a card. A language tells; without one the words do: nearly all of them
-   *  plain, and a sentence that ends or a line of six words. Numbers, signs, links and addresses count for neither. */
-  function isWriting(tag, lines) {
-    if (tag === 'md' || tag === 'markdown') return true;
-    if (!['', 'text', 'txt', 'plain', 'plaintext'].includes(tag)) return false;
-    let words = 0, plain = 0, full = 0, columns = 0, sentence = false;
-    for (const raw of lines) {
-      const line = trimWs(raw);
-      if (!line) continue;
-      if (COMMAND.test(line)) return false;
-      full++;
-      if (COLUMN_GAP.test(line)) columns++;
-      let n = 0, p = 0;
-      for (const w of line.split(/\s+/)) {
-        if (!/\p{L}/u.test(w) || ADDRESS.test(w)) continue;
-        n++;
-        if (!PLAIN_WORD.test(w)) continue;
-        p++;
-        if (SENTENCE_END.test(w)) sentence = true;
+  /** Text selected on the terminal as the words to show: already drawn by the AI, so nothing in it is markdown. Lines run on
+   *  (the AI wraps its own), a blank line or a list item starts a paragraph, and frames and bullets are left out. */
+  function selection(text) {
+    const out = [];
+    const paragraphEnd = () => {
+      if (out.length) out[out.length - 1].paraEnd = true;
+    };
+    for (const line of text.split(/\r\n|[\n\r\v\f\x85\u2028\u2029]/)) {
+      let words = line.split(/\s+/).filter(Boolean);
+      if (!words.length) {
+        paragraphEnd();
+        continue;
       }
-      words += n;
-      plain += p;
-      if (n >= 6 && p * 20 >= n * 17) sentence = true;
+      words = words.filter((w) => !/^[\u2500-\u259f]+$/.test(w));
+      if (!words.length) continue;
+      if (['-', '*', '+', '•', '●', '⏺', '⎿'].includes(words[0])) {
+        paragraphEnd();
+        words.shift();
+      } else if (/^\d+[.)]$/.test(words[0])) {
+        paragraphEnd();
+        out.push({ text: words.shift(), style: 'normal', paraEnd: false, marker: true });
+      }
+      for (const w of words) out.push({ text: w, style: 'normal', paraEnd: false, marker: false });
     }
-    return sentence && words >= 3 && plain * 4 >= words * 3 && columns * 2 <= full;
+    return out;
   }
 
-  /** One line's words: emphasis, code spans and link syntax stripped, bold kept as a style. Like SwiftRead's legacy reader,
-   *  bare URLs and numeric citations ([12]) are dropped. */
+  /** One line's words: emphasis, code spans and link syntax stripped, bold kept as a style. Nothing else is left out
+   *  (SwiftRead drops addresses and citations). */
   function inline(s, bold0, out) {
-    const text = s
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/https?:\/\/\S+|www\.\S+/g, '')
-      .replace(/\[\d+\]/g, '');
+    const text = s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
     const chars = Array.from(text);
     let bold = bold0, inCode = false, word = '';
     const flush = () => {
@@ -187,20 +187,15 @@
     flush();
   }
 
-  /** The tokens grouped `chunk` at a time; a paragraph break ends a group early, a card is alone. */
+  /** The tokens grouped `chunk` at a time; a paragraph break ends a group early. */
   function makeUnits(tokens, chunk) {
     const out = [];
     let i = 0;
     while (i < tokens.length) {
-      if (tokens[i].style === 'card') {
-        out.push({ start: i, end: i + 1, text: tokens[i].text, style: 'card' });
-        i++;
-        continue;
-      }
       let j = i;
       for (;;) {
         j++;
-        if (j - i >= chunk || tokens[j - 1].paraEnd || j >= tokens.length || tokens[j].style === 'card') break;
+        if (j - i >= chunk || tokens[j - 1].paraEnd || j >= tokens.length) break;
       }
       const words = tokens.slice(i, j);
       out.push({ start: i, end: j, text: words.map((t) => t.text).join(' '), style: words.length === 1 ? words[0].style : 'normal' });
@@ -259,7 +254,7 @@
   /** Once, when the reader closes and showed a word: fire and forget, errors ignored. */
   function report() {
     const m = R.m;
-    if (m.reported || !m.tokens.length) return;
+    if (m.reported || !m.tokens.length || !m.ai) return;
     m.reported = true;
     const words = Math.min(100_000, m.tokens.length);
     atl.send('term:readerReport', {
@@ -289,6 +284,11 @@
   function read() {
     const mine = R;
     if (!mine || mine.m.loading) return;
+    if (mine.selected) {
+      // The AI it is selected in, for the stats; none for one they don't know, or a plain terminal.
+      mine.m.ai = info.tool ? { Codex: 'codex', Antigravity: 'agy', Cursor: 'cursor' }[info.tool] || null : info.chat ? 'claude' : null;
+      return apply(mine.selected, false);
+    }
     mine.m.loading = true;
     atl.ask('term:readerText').then((r) => r || {}, () => ({})).then((r) => {
       if (R !== mine) return;
@@ -306,7 +306,7 @@
     const m = R.m;
     m.busy = b;
     const t = text ? text.replace(/^[\s]+|[\s]+$/g, '') : '';
-    const fresh = t ? parse(t) : [];
+    const fresh = !t ? [] : R.selected ? selection(t) : parse(t);
     if (!fresh.length) {
       // Nothing yet: while the AI is writing, wait for it; otherwise say so and leave.
       if (!m.tokens.length && !b && !m.empty) {
@@ -348,14 +348,13 @@
   /** SwiftRead's legacy timing (app.js:2679-2889): the unit's base time is 60 / wpm, times 1 + the pauses, added up:
    *  +1.1 for . ! ? anywhere in the last word, else +0.9 for , ; : ) or a "(" at the next word; +0.5 for a number of three
    *  or more characters (then no other word pause); +0.5 * ceil(length / (8 * chunk)) for a long unit; +1.1 when a new
-   *  paragraph (or a card) comes next. No pauses at all when chunk * wpm <= 100. */
+   *  paragraph comes next. No pauses at all when chunk * wpm <= 100. */
   function multiplier(u) {
     const m = R.m;
     if (!(m.chunk * m.wpm > 100)) return 1;
     let mult = 1;
     const last = m.tokens[u.end - 1];
     if (last.paraEnd) mult += 1.1;
-    if (u.style === 'card') return mult;
     let numberChars = 0;
     for (const t of m.tokens.slice(u.start, u.end)) if (/^\p{Nd}+([.,]\p{Nd}+)*$/u.test(t.text)) numberChars += glen(t.text);
     if (numberChars > 0) {
@@ -551,12 +550,6 @@
 
   /** Where the shown unit sits: the focus letter on the pane's centre, shrunk when it would overflow the pane. */
   function layout(u, base, w) {
-    if (u.style === 'card') {
-      const size = Math.max(14, base * 0.6);
-      const f = fontOf(size, 'normal');
-      const total = width(u.text, f);
-      return { size, style: 'normal', left: w / 2 - total / 2, total, pre: u.text, mid: '', post: '' };
-    }
     const chars = graphemes(u.text);
     const at = focusPosition(chars);
     const pre = chars.slice(0, at).join(''), mid = chars[at] || '', post = chars.slice(at + 1).join('');
@@ -709,7 +702,7 @@
       wordHTML = `<span class="rd-empty" style="left:${w / 2}px;top:${cy}px;font-size:${size}px">${esc(tr('chat.reader.empty'))}</span>`;
     } else if (u) {
       const l = layout(u, base, w);
-      const flat = u.style === 'code' || u.style === 'card';
+      const flat = u.style === 'code';
       const font = l.style === 'code' ? `font-family:${MONO}` : `font-family:${SERIF};font-weight:${l.style === 'bold' ? 700 : 400}`;
       wordHTML = `<span class="rd-word ${flat ? 'flat' : ''}" style="left:${l.left}px;top:${cy}px;font-size:${l.size}px;${font}">${esc(l.pre)}<span class="f">${esc(l.mid)}</span>${esc(l.post)}</span>`;
       if (m.atEnd && m.busy) {
@@ -782,9 +775,12 @@
     if (R || opening) return;
     if (body.classList.contains('env-open')) return atl.send('term:bell');
     opening = true;
-    let prefs = {};
+    let prefs = {}, selected = null;
     try {
       prefs = (await atl.ask('term:readerPrefs')) || {};
+      // What is selected in the terminal is read instead of the reply (terminal.js).
+      const text = await window.__selectionToRead();
+      if (text && selection(text).length) selected = text;
     } catch {}
     opening = false;
     if (R) return;
@@ -796,7 +792,7 @@
     root.innerHTML = '<div class="rd-pause rd-abs"></div><div class="rd-wordbox"></div>' +
       '<div class="rd-bar top"><div class="rd-bc"></div></div><div class="rd-bar bottom"><div class="rd-bc"></div></div><div class="rd-hintbox"></div>';
     const [pause, word, top, bottom, hint] = ['.rd-pause', '.rd-wordbox', '.rd-bar.top', '.rd-bar.bottom', '.rd-hintbox'].map((q) => root.querySelector(q));
-    R = { root, pause, word, top, bottom, hint, m: createModel(prefs), wordSig: null, pauseSig: null, topSig: null, bottomSig: null, hintHTML: null };
+    R = { root, pause, word, top, bottom, hint, selected, m: createModel(prefs), wordSig: null, pauseSig: null, topSig: null, bottomSig: null, hintHTML: null };
     root.addEventListener('wheel', onWheel, { passive: false });
     document.body.appendChild(root);
     btn.classList.add('on');

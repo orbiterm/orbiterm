@@ -35,6 +35,16 @@ final class ChatTerminalView: LocalProcessTerminalView {
     /// selects on the terminal, ⌘-click still opens a link.
     private(set) var mouseToProgram = false
 
+    /// What the last drag or double click in a program's own view selected there (`selectionToRead`): the terminal can't see
+    /// it. `text` is what the program put on the clipboard as the button went up (Codex does); a click takes it away.
+    private struct ProgramSelection {
+        let at: Double
+        var text: String?
+    }
+    private var programSelection: ProgramSelection?
+    private var programDragged = false
+    private var clipboardAtMouseDown = 0
+
     /// A click, or a right-click for the menu, gives this pane the keyboard, as in iTerm2. The window doesn't do it by
     /// itself: the click lands on SwiftTerm's Metal view inside the terminal, which doesn't take the keyboard
     /// (MTKView.acceptsFirstResponder is false), so after ⌘D the pane left behind could be clicked but not typed into.
@@ -47,6 +57,9 @@ final class ChatTerminalView: LocalProcessTerminalView {
         takeKeyboard()
         // ⌥ (as in iTerm2) or ⇧ (SwiftTerm's) with the drag: the terminal's own selection.
         mouseToProgram = event.modifierFlags.intersection([.command, .option]).isEmpty && claudeInFront && (engine.map { $0.mouseMode != .off } ?? false)
+        programSelection = nil
+        programDragged = false
+        clipboardAtMouseDown = NSPasteboard.general.changeCount
         if mouseToProgram {
             // screen doesn't pass Claude's request for SGR reports (1006) on: without it the clicks reach Claude garbled.
             if legacyScreen { feed(text: "\u{1b}[?1006h") }
@@ -62,6 +75,57 @@ final class ChatTerminalView: LocalProcessTerminalView {
         guard mouseToProgram else { return }
         mouseToProgram = false
         allowMouseReporting = false
+        guard programDragged || event.clickCount > 1 else { return }
+        let at = nowMs()
+        programSelection = ProgramSelection(at: at)
+        clipboardText(after: clipboardAtMouseDown, within: 1) { [weak self] text in
+            if let self, self.programSelection?.at == at { self.programSelection?.text = text }
+        }
+    }
+
+    /// The text that lands on the clipboard after its change `count`, waited for `within` seconds; nil when none does.
+    private func clipboardText(after count: Int, within: Double, _ done: @escaping (String?) -> Void) {
+        let end = Date().addingTimeInterval(within)
+        func look() {
+            let pb = NSPasteboard.general
+            if pb.changeCount != count, let text = pb.string(forType: .string), !text.isEmpty { return done(text) }
+            guard Date() < end else { return done(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { MainActor.assumeIsolated { look() } }
+        }
+        look()
+    }
+
+    /// What is selected here, for the speed reader (nil: nothing): the terminal's own selection, else the one in the program's
+    /// view. Claude is asked for that with its copy key, as ⌘C does, and the clipboard is put back after; no other AI gets
+    /// the key (Codex quits on it), what it copied by itself counts until something is typed.
+    func selectionToRead(_ done: @escaping (String?) -> Void) {
+        func usable(_ s: String?) -> String? { s.flatMap { SpeedReaderText.selection($0).isEmpty ? nil : $0 } }
+        if let text = usable(getSelection()) { return done(text) }
+        guard let picked = programSelection, let group = foregroundGroup() else { return done(nil) }
+        guard Proc.isClaude(group) else { return done(typedAt > picked.at ? nil : usable(picked.text)) }
+        let pb = NSPasteboard.general
+        let count = pb.changeCount
+        let before = (pb.pasteboardItems ?? []).map { item in
+            let copy = NSPasteboardItem()
+            for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
+            return copy
+        }
+        let had = pb.string(forType: .string)
+        // A password manager's copy is not kept: it clears its own from the clipboard only while nothing else touched it.
+        let secret = pb.types?.contains(NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) == true
+        send(txt: "\u{1b}[99;6u")
+        clipboardText(after: count, within: 0.6) { [weak self] text in
+            // Claude lets go of its selection as it copies: with none left it isn't asked, and waited for, again.
+            if text == nil { self?.programSelection = nil }
+            done(usable(text))
+            guard let text, text != had, !secret, !before.isEmpty else { return }
+            // Claude may write it twice (OSC 52 and pbcopy).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                guard pb.string(forType: .string) == text else { return }
+                pb.clearContents()
+                pb.writeObjects(before)
+            }
+        }
     }
 
     // MARK: iTerm2's terminal keys
@@ -137,6 +201,7 @@ final class ChatTerminalView: LocalProcessTerminalView {
     override func mouseDragged(with event: NSEvent) {
         super.mouseDragged(with: event)
         guard mouseToProgram else { return }
+        programDragged = true
         edgePoint = convert(event.locationInWindow, from: nil)
         if edgeDistance(edgePoint) == 0 { stopEdgeScroll() } else if edgeTimer == nil { startEdgeScroll() }
     }

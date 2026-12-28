@@ -1004,6 +1004,8 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     /// The speed reader (SpeedReader.swift): over one pane, one at a time per window.
     private var reader: SpeedReaderHostingView?
     private weak var readerPane: ChatTerminalView?
+    /// Claude is being asked what is selected in its view, before the reader opens.
+    private var readerOpening = false
     private var envShareSub: AnyCancellable?
 
     /// `claudeArgs` nil opens a plain terminal in `cwd`.
@@ -1373,8 +1375,8 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         }
     }
 
-    /// The reader's button and shortcut: the last reply of the pane's AI, one word at a time over that pane; pressed again
-    /// it closes. Only that pane changes.
+    /// The reader's button and shortcut: what is selected in the pane, else the last reply of its AI, one word at a time over
+    /// that pane; pressed again it closes. Only that pane changes.
     func toggleSpeedRead(of tv: ChatTerminalView? = nil) {
         if let r = reader {
             let pane = readerPane
@@ -1388,14 +1390,28 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         guard !envShown else { return NSSound.beep() }
         let pane = tv ?? focusedTerminal
         guard pane.window != nil else { return NSSound.beep() }
+        guard !readerOpening else { return }
+        readerOpening = true
+        pane.selectionToRead { [weak self, weak pane] selected in
+            guard let self else { return }
+            self.readerOpening = false
+            guard let pane, pane.window != nil, self.reader == nil, !self.envShown else { return }
+            self.openSpeedReader(over: pane, selected: selected)
+        }
+    }
+
+    private func openSpeedReader(over pane: ChatTerminalView, selected: String?) {
         let model = SpeedReaderModel()
-        switch briefFor(pane)?.name {
+        let brief = briefFor(pane) ?? (hud.paneSplit ? nil : hud.brief)
+        switch brief?.name {
         case "Codex": model.ai = "codex"
         case "Antigravity": model.ai = "agy"
         case "Cursor": model.ai = "cursor"
-        default: break
+        default: if brief?.id.hasPrefix("ai:") ?? (selected != nil) { model.ai = nil }
         }
+        model.isSelection = selected != nil
         model.source = { [weak self, weak pane] done in
+            if let selected { return done(selected, false) }
             guard let self, let pane else { return done(nil, false) }
             self.speedReadText(of: pane, done)
         }

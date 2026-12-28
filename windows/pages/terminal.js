@@ -268,7 +268,15 @@
     if (e.button === 0) {
       mouseDown = true;
       pendingCopy = false;
+      picked = null;
+      // Shift is the terminal's own selection, as on the Mac.
+      programDrag = claudeView() && !e.shiftKey ? [e.clientX, e.clientY] : null;
+      programMoved = false;
     }
+  }, true);
+  addEventListener('mousemove', (e) => {
+    // Past a hand's shake: a click selects nothing.
+    if (mouseDown && programDrag && Math.hypot(e.clientX - programDrag[0], e.clientY - programDrag[1]) > 4) programMoved = true;
   }, true);
   term.onSelectionChange(() => {
     if (!selFrame) {
@@ -283,9 +291,52 @@
     }
     if (mouseDown) pendingCopy = true;
   });
-  addEventListener('mouseup', () => {
+  // What the last drag or double click in a program's own view selected there, for the speed reader (the Mac's
+  // ProgramSelection): xterm.js can't see it. `text` is what the program copied as the button went up (Codex does), by
+  // OSC 52 (below) or straight to the clipboard, which counts only when the screen shows it: it may be an older copy.
+  let picked = null, programDrag = null, programMoved = false, takeCopy = null;
+  const onScreen = (text) => {
+    const squeeze = (s) => s.replace(/\s+/g, '');
+    const b = term.buffer.active;
+    let shown = '';
+    for (let y = 0; y < term.rows; y++) shown += (b.getLine(b.viewportY + y) || { translateToString: () => '' }).translateToString(true);
+    const t = squeeze(text), all = squeeze(shown);
+    return !!t && (all.includes(t.slice(0, 12)) || all.includes(t.slice(-12)));
+  };
+  const programPicked = () => {
+    const mine = (picked = { at: performance.now(), text: null });
+    // Claude is asked when the reader opens.
+    if (!tool) return;
+    setTimeout(async () => {
+      const text = await atl.ask('term:clipboardText').catch(() => '');
+      if (!mine.text && typeof text === 'string' && onScreen(text)) mine.text = text;
+    }, 400);
+  };
+  /** What is selected here, for the speed reader (null: nothing): the terminal's own selection, else the one in the program's
+   *  view. Claude is asked for it with its copy key, its answer kept off the clipboard (OSC 52 below); no other AI gets the
+   *  key (Codex quits on it), what it copied by itself counts until something is typed. The Mac's selectionToRead. */
+  window.__selectionToRead = async () => {
+    const own = term.hasSelection() && findEl.hidden ? term.getSelection() : '';
+    if (own.trim()) return own;
+    if (!picked || !claudeView()) return null;
+    if (tool || !info.chat) return typedAt > picked.at ? null : picked.text;
+    return new Promise((resolve) => {
+      const done = (text) => {
+        clearTimeout(timer);
+        takeCopy = null;
+        // Claude lets go of its selection as it copies: with none left it isn't asked, and waited for, again.
+        if (text === null) picked = null;
+        resolve(text);
+      };
+      const timer = setTimeout(done, 600, null);
+      takeCopy = done;
+      atl.send('term:input', '\x1b[99;6u');
+    });
+  };
+  addEventListener('mouseup', (e) => {
     if (!mouseDown) return;
     mouseDown = false;
+    if (programDrag && (programMoved || e.detail > 1)) programPicked();
     if (pendingCopy && term.hasSelection()) {
       pendingCopy = false;
       copySelection();
@@ -311,7 +362,9 @@
     if (!b64 || b64 === '?' || b64.length > Math.ceil(MB / 3) * 4) return true;
     try {
       const text = new TextDecoder().decode(Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)));
-      if (text) {
+      if (text && takeCopy) takeCopy(text);
+      else if (text) {
+        if (picked && !picked.text) picked.text = text;
         atl.send('term:clipboard', { text });
         showCopied(text.length);
       }

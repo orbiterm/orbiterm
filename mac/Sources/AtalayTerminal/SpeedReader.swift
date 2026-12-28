@@ -8,16 +8,16 @@ import SwiftUI
 // MARK: - the words
 
 struct RToken: Equatable {
-    enum Style { case normal, bold, code, card }
+    enum Style { case normal, bold, code }
     var text: String
     var style: Style
-    /// The next token starts a new paragraph (a blank line, a heading, a list item or a card comes after this one).
+    /// The next token starts a new paragraph (a blank line, a heading or a list item comes after this one, or a line of code or a table's cell ends).
     var paraEnd = false
     /// A list number ("1."): it never pauses.
     var marker = false
 }
 
-/// What is shown at once: one word, or a few (the "words at a time" setting), or a code / table card.
+/// What is shown at once: one word, or a few (the "words at a time" setting).
 struct RUnit: Equatable {
     var start: Int
     /// Exclusive.
@@ -47,11 +47,16 @@ enum SpeedReaderText {
                 let block = lines[first..<i]
                 i += 1
                 paragraphEnd()
-                if isWriting(tag, block) {
+                if tag == "md" || tag == "markdown" {
                     out += parse(block.joined(separator: "\n"))
                     paragraphEnd()
                 } else {
-                    out.append(RToken(text: L("chat.reader.code", ["count": block.count]), style: .card, paraEnd: true))
+                    // Its words as they are, a line at a time: code in the code font, writing to copy (no language) in the reply's.
+                    let style: RToken.Style = ["", "text", "txt", "plain", "plaintext"].contains(tag) ? .normal : .code
+                    for l in block {
+                        out += l.split(whereSeparator: \.isWhitespace).map { RToken(text: String($0), style: style) }
+                        paragraphEnd()
+                    }
                 }
                 continue
             }
@@ -71,14 +76,15 @@ enum SpeedReaderText {
             }
             if line.isEmpty { paragraphEnd(); i += 1; continue }
             if line.hasPrefix("|") {
-                var rows = 0
-                while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
-                    let row = lines[i].trimmingCharacters(in: CharacterSet(charactersIn: "|: -\t"))
-                    if !row.isEmpty { rows += 1 }
-                    i += 1
-                }
+                // Cell by cell; the line under the headings has no words.
                 paragraphEnd()
-                out.append(RToken(text: L("chat.reader.table", ["count": rows]), style: .card, paraEnd: true))
+                if !line.allSatisfy({ "|:- \t".contains($0) }) {
+                    for cell in line.replacingOccurrences(of: "\\|", with: "\u{1}").split(separator: "|") {
+                        inline(cell.replacingOccurrences(of: "\u{1}", with: "|"), bold: false, into: &out)
+                        paragraphEnd()
+                    }
+                }
+                i += 1
                 continue
             }
             i += 1
@@ -115,52 +121,32 @@ enum SpeedReaderText {
         return (mark, length, rest.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() } ?? "")
     }
 
-    private static let plainWord = try! NSRegularExpression(pattern: #"^[("'“‘«*_@#]*\p{L}[\p{L}\p{M}\p{N}'’-]*[)"'”’»*_.,!?:;…]*$"#)
-    private static let sentenceEnd = try! NSRegularExpression(pattern: #"[.!?…][)"'”’»*_]*$"#)
-    private static let address = try! NSRegularExpression(pattern: #"^(https?://|www\.)|^[^\s@]+@[^\s@]+\.\p{L}"#)
-    private static let columnGap = try! NSRegularExpression(pattern: #"\S(?: {3,}|\t)\S"#)
-    private static let command = try! NSRegularExpression(pattern: #"^[!$%]\s|^\{|\s(&&|\|\|)\s"#)
-    private static func matches(_ r: NSRegularExpression, _ s: String) -> Bool {
-        r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
-    }
-
-    /// Whether a fenced block holds writing (a post, a message, a mail to copy), read like the rest of the reply, and not
-    /// code, commands, output or columns, which stay a card. A language tells; without one the words do: nearly all of them
-    /// plain, and a sentence that ends or a line of six words. Numbers, signs, links and addresses count for neither.
-    static func isWriting(_ tag: String, _ lines: ArraySlice<String>) -> Bool {
-        if tag == "md" || tag == "markdown" { return true }
-        guard ["", "text", "txt", "plain", "plaintext"].contains(tag) else { return false }
-        var words = 0, plain = 0, full = 0, columns = 0
-        var sentence = false
-        for raw in lines {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty { continue }
-            if matches(command, line) { return false }
-            full += 1
-            if matches(columnGap, line) { columns += 1 }
-            var n = 0, p = 0
-            for part in line.split(whereSeparator: \.isWhitespace) {
-                let w = String(part)
-                if w.rangeOfCharacter(from: .letters) == nil || matches(address, w) { continue }
-                n += 1
-                guard matches(plainWord, w) else { continue }
-                p += 1
-                if matches(sentenceEnd, w) { sentence = true }
+    /// Text selected on the terminal as the words to show: already drawn by the AI, so nothing in it is markdown. Lines run on
+    /// (the AI wraps its own), a blank line or a list item starts a paragraph, and frames and bullets are left out.
+    static func selection(_ text: String) -> [RToken] {
+        var out: [RToken] = []
+        func paragraphEnd() { if let i = out.indices.last { out[i].paraEnd = true } }
+        for line in text.components(separatedBy: .newlines) {
+            var words = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            if words.isEmpty { paragraphEnd(); continue }
+            words.removeAll { $0.unicodeScalars.allSatisfy { (0x2500...0x259F).contains($0.value) } }
+            guard let first = words.first else { continue }
+            if ["-", "*", "+", "•", "●", "⏺", "⎿"].contains(first) {
+                paragraphEnd()
+                words.removeFirst()
+            } else if first.range(of: #"^\d+[.)]$"#, options: .regularExpression) != nil {
+                paragraphEnd()
+                out.append(RToken(text: words.removeFirst(), style: .normal, marker: true))
             }
-            words += n
-            plain += p
-            if n >= 6, p * 20 >= n * 17 { sentence = true }
+            out += words.map { RToken(text: $0, style: .normal) }
         }
-        return sentence && words >= 3 && plain * 4 >= words * 3 && columns * 2 <= full
+        return out
     }
 
-    /// One line's words: emphasis, code spans and link syntax stripped, bold kept as a style. Like SwiftRead's legacy
-    /// reader, bare URLs and numeric citations ([12]) are dropped.
+    /// One line's words: emphasis, code spans and link syntax stripped, bold kept as a style. Nothing else is
+    /// left out (SwiftRead drops addresses and citations).
     private static func inline(_ s: String, bold bold0: Bool, into out: inout [RToken]) {
-        let text = s
-            .replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
-            .replacingOccurrences(of: #"https?://\S+|www\.\S+"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"\[\d+\]"#, with: "", options: .regularExpression)
+        let text = s.replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
         let chars = Array(text)
         var bold = bold0
         var inCode = false
@@ -188,20 +174,15 @@ enum SpeedReaderText {
         flush()
     }
 
-    /// The tokens grouped `chunk` at a time; a paragraph break ends a group early, a card is alone.
+    /// The tokens grouped `chunk` at a time; a paragraph break ends a group early.
     static func units(_ tokens: [RToken], chunk: Int) -> [RUnit] {
         var out: [RUnit] = []
         var i = 0
         while i < tokens.count {
-            if tokens[i].style == .card {
-                out.append(RUnit(start: i, end: i + 1, text: tokens[i].text, style: .card))
-                i += 1
-                continue
-            }
             var j = i
             while true {
                 j += 1
-                if j - i >= chunk || tokens[j - 1].paraEnd || j >= tokens.count || tokens[j].style == .card { break }
+                if j - i >= chunk || tokens[j - 1].paraEnd || j >= tokens.count { break }
             }
             let words = tokens[i..<j]
             out.append(RUnit(start: i, end: j, text: words.map(\.text).joined(separator: " "),
@@ -264,9 +245,11 @@ final class SpeedReaderModel: ObservableObject {
     private var timer: Timer?
     private var loading = false
 
-    /// For the reading stats sent when it closes (POST /v1/reader/sessions): the AI whose reply it is, when it opened, how
-    /// far it got.
-    var ai = "claude"
+    /// The text is a selection on the terminal, not a reply's markdown.
+    var isSelection = false
+    /// For the reading stats sent when it closes (POST /v1/reader/sessions): the AI whose reply it is (nil: none the stats
+    /// know, nothing is sent), when it opened, how far it got.
+    var ai: String? = "claude"
     private var openedAt = Date()
     private var maxToken = 0
     private var reported = false
@@ -316,7 +299,7 @@ final class SpeedReaderModel: ObservableObject {
 
     /// Once, when the reader closes and showed a word: fire and forget, errors ignored.
     private func report() {
-        guard !reported, !tokens.isEmpty else { return }
+        guard !reported, !tokens.isEmpty, let ai else { return }
         reported = true
         let words = min(100_000, tokens.count)
         let body: [String: Any] = [
@@ -351,7 +334,7 @@ final class SpeedReaderModel: ObservableObject {
 
     private func apply(_ text: String?, busy b: Bool) {
         busy = b
-        let new = (text?.trimmingCharacters(in: .whitespacesAndNewlines)).map { $0.isEmpty ? [] : SpeedReaderText.parse($0) } ?? []
+        let new = (text?.trimmingCharacters(in: .whitespacesAndNewlines)).map { $0.isEmpty ? [] : isSelection ? SpeedReaderText.selection($0) : SpeedReaderText.parse($0) } ?? []
         if new.isEmpty {
             // Nothing yet: while the AI is writing, wait for it; otherwise say so and leave.
             if tokens.isEmpty, !b, !empty {
@@ -390,14 +373,13 @@ final class SpeedReaderModel: ObservableObject {
 
     /// SwiftRead's legacy timing (app.js:2679-2889): the unit's base time is 60 / wpm, times 1 + the pauses, added up:
     /// +1.1 for . ! ? anywhere in the last word, else +0.9 for , ; : ) or a "(" at the next word; +0.5 for a number of
-    /// three or more characters (then no other word pause); +0.5 * ceil(length / (8 * chunk)) for a long unit; +1.1 when
-    /// a new paragraph (or a card) comes next. No pauses at all when chunk * wpm <= 100.
+    /// three or more characters (then no other word pause); +0.5 * ceil(length / (8 * chunk)) for a long unit, 4 at most (an address, a path); +1.1 when
+    /// a new paragraph comes next. No pauses at all when chunk * wpm <= 100.
     func multiplier(of u: RUnit) -> Double {
         guard chunk * wpm > 100 else { return 1 }
         var m = 1.0
         let last = tokens[u.end - 1]
         if last.paraEnd { m += 1.1 }
-        if u.style == .card { return m }
         var numberChars = 0
         for t in tokens[u.start..<u.end] where t.text.range(of: #"^\d+([.,]\d+)*$"#, options: .regularExpression) != nil {
             numberChars += t.text.count
@@ -415,7 +397,7 @@ final class SpeedReaderModel: ObservableObject {
             }
         }
         let len = u.text.count + 1
-        if len > 8 * chunk { m += 0.5 * (Double(len) / Double(8 * chunk)).rounded(.up) }
+        if len > 8 * chunk { m += min(4, 0.5 * (Double(len) / Double(8 * chunk)).rounded(.up)) }
         return m
     }
 
@@ -744,12 +726,6 @@ struct SpeedReaderView: View {
     }
 
     private func layout(_ u: RUnit, base: CGFloat, w: CGFloat) -> WordLayout {
-        if u.style == .card {
-            let size = max(14, base * 0.6)
-            let f = nsFont(size, .normal)
-            let total = width(u.text, f)
-            return WordLayout(size: size, font: f, left: w / 2 - total / 2, total: total, pre: u.text, mid: "", post: "")
-        }
         let chars = Array(u.text)
         let at = SpeedReaderText.focusPosition(chars)
         let pre = String(chars[..<at]), mid = String(chars[at]), post = String(chars[(at + 1)...])
@@ -765,7 +741,7 @@ struct SpeedReaderView: View {
     @ViewBuilder
     private func wordView(_ u: RUnit, base: CGFloat, w: CGFloat, cy: CGFloat) -> some View {
         let l = layout(u, base: base, w: w)
-        let flat = u.style == .code || u.style == .card
+        let flat = u.style == .code
         let k = Self.kern
         let body = Text(l.pre).kerning(k).foregroundColor(flat ? accent : fg)
             + Text(l.mid).kerning(k).foregroundColor(accent)

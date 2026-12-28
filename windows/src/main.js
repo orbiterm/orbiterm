@@ -4428,6 +4428,8 @@ ipcMain.handle('term:readerText', async (e) => {
   } catch {}
   return { text: r && typeof r.text === 'string' ? r.text : null, busy, ai: r && ['claude', 'codex', 'agy', 'cursor'].includes(r.ai) ? r.ai : 'claude' };
 });
+// What a full-screen AI other than Claude copied by itself as a selection in it ended (pages/terminal.js's programPicked).
+ipcMain.handle('term:clipboardText', async (e) => (chatOf(e) ? String((await clipboard.readText()) || '').slice(0, 1 << 20) : ''));
 // Its settings, the Mac's UserDefaults keys: the pace (25-2000, 275 until set; synced, below), the word's size (10-200, 0 =
 // automatic) and the words at a time (1-6), both of this PC only. `q.set` changes some; the answer is all three.
 const READER = { wpm: ['readerWpm', 25, 2000, 275], font: ['readerFontSize', 10, 200, 0], chunk: ['readerChunk', 1, 6, 1] };
