@@ -442,6 +442,8 @@ impl Render for Ring {
             Some((i, None)) => (tp("shortcutsUi.slot", &[("n", &(i + 1).to_string())]), t("shortcutsUi.slot.choose")),
             None => (t("shortcutsUi.hub.title"), t(if any { "shortcutsUi.hub.pick" } else { "shortcutsUi.hub.addAll" })),
         };
+        // The circle is 82 wide: a longer line is set smaller to stay clear of its edge.
+        let small = (100.0 / sub.chars().count().max(1) as f32).clamp(6.5, 8.5);
         let hub = |dy: f32, text: String, color: Hsla, size: f32, bold: bool| {
             div().absolute().left(center.x - px(45.0)).top(center.y + px(dy)).w(px(90.0)).flex().justify_center().whitespace_nowrap().text_size(px(size)).text_color(color.opacity(shown)).when(bold, |d| d.font_weight(FontWeight::BOLD)).child(text)
         };
@@ -545,7 +547,7 @@ impl Render for Ring {
             .children(parts)
             .child(hub(-18.0, "O R B I T E R M".into(), c("accent"), 6.5, false))
             .child(hub(-6.0, title, c("hi"), 11.0, true))
-            .child(hub(8.5, sub, c("accent-soft"), 8.5, true))
+            .child(hub(8.5, sub, c("accent-soft"), small, true))
             .child(
                 div()
                     .absolute()

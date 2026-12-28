@@ -455,7 +455,7 @@ impl Home {
                 .px(px(5.0))
                 .text_size(em(0.86))
                 .cursor_pointer()
-                .map(|d| if on { d.bg(ca("accent", 0.25)).text_color(c("hi")) } else { d.text_color(c("dim")).hover(|s| s.text_color(c("hi"))) })
+                .map(|d| if on { d.bg(ca("accent", 0.25)).text_color(c("hi")) } else { d.text_color(shape::meta_color().unwrap_or_else(|| c("dim"))).hover(|s| s.text_color(c("hi"))) })
                 .relative()
                 .children(crate::companion::mark(format!("spend:{r}")))
                 .child(if r == "today" { t("app.spend.tab.today") } else { t(&format!("app.spend.tab.{r}")) })

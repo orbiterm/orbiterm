@@ -327,7 +327,7 @@ pub fn share_button(folder: &str, window: &mut Window, cx: &mut App) {
         let Ok(open) = rx.recv().await else { return };
         cx.update(|cx| {
             let _ = win.update(cx, |_, window, cx| match open {
-                ShareOpen::OtherApp => ask::say(t("env.hub.status.off"), t("env.invite.folder.linked"), window, cx),
+                ShareOpen::OtherApp => ask::say(t("env.share.otherApp.title"), t("env.share.otherApp.text"), window, cx),
                 ShareOpen::NeedSignIn => ask::say(t("env.share.sheet.title"), t("env.share.signIn"), window, cx),
                 ShareOpen::Manage(s) => open_hub_at(&s.id, window, cx),
                 ShareOpen::Sheet => sheet::open(&folder, window, cx),

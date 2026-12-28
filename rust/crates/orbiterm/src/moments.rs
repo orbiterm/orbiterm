@@ -137,7 +137,6 @@ pub fn init(cx: &mut App) {
             attack_item: Some(Rc::new(attack::item)),
             fire_back: Some(Rc::new(attack::fire_back_row)),
             scale: Some(look::ui_scale),
-            ..Default::default()
         },
         cx,
     );

@@ -32,7 +32,7 @@ impl map::Host for ForMap {
 
 pub fn init(cx: &mut App) {
     map::set_host(Rc::new(ForMap), cx);
-    cleanup::on_runaways(|found, cx| tell_runaways(found, cx), cx);
+    cleanup::on_runaways(tell_runaways, cx);
     if let Some(online) = Online::global(cx) {
         cx.subscribe(&online, |_, event: &OnlineEvent, cx| {
             if matches!(event, OnlineEvent::Live(v) if v["type"] == "nudge") {

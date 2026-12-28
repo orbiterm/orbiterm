@@ -494,7 +494,7 @@ impl Home {
                 .gap(em(0.45))
                 .px(em(0.6))
                 .cursor_pointer()
-                .text_color(c(if on { "accent-soft" } else { "dim" }))
+                .text_color(if on { c("accent-soft") } else { shape::meta_color().unwrap_or_else(|| c("dim")) })
                 .hover(|s| s.text_color(c("hi")))
                 .tooltip(ui::tip(tip))
                 .child(label.clone())
@@ -531,7 +531,7 @@ impl Home {
                     .text_size(em(0.86))
                     .children(shape::header_ground())
                     .child(panels::tag(t("app.panel.map"), Some(0)))
-                    .children(count.map(|n| one_line(n).pl(em(0.7)).text_color(c("dim"))))
+                    .children(count.map(|n| one_line(n).pl(em(0.7)).text_color(shape::meta_color().unwrap_or_else(|| c("dim")))))
                     .child(div().flex_1())
                     .child(party)
                     .child(names.child(tips::anchor("streamer"))),

@@ -196,7 +196,7 @@ impl ChatsView {
     fn row_menu(&mut self, row: RowView, card: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
         let selected = hub.chats.selected_chats.contains(&row.id);
-        let many = (selected && hub.chats.selected_chats.len() > 1).then(|| hub.chats.selected_chats.len());
+        let many = (selected && hub.chats.selected_chats.len() > 1).then_some(hub.chats.selected_chats.len());
         let items = view::chat_menu(&row, many, selected, card, &hub.list, self.page.mac);
         self.show_menu(items, at, move |this, id, window, cx| this.row_action(&row, id, window, cx), window, cx);
     }
@@ -404,7 +404,12 @@ impl ChatsView {
             body.push(small(text).text_color(c("violet")).into_any_element());
         }
         if !s.flags.is_empty() {
-            let flag = |f: &String| div().px(px(5.0)).bg(c("amber")).text_color(c("ink")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(f.clone());
+            let flag = |f: &String| div().px(px(5.0)).bg(c("amber")).text_color(c("ink")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(match f.as_str() {
+                "loop?" => t("app.flag.loop"),
+                "slow tool" => t("app.flag.slow"),
+                "ctx 80%+" => t("app.flag.ctx"),
+                other => other.to_owned(),
+            });
             body.push(div().flex().flex_wrap().gap(px(4.0)).mt(px(4.0)).children(s.flags.iter().map(flag)).into_any_element());
         }
         body

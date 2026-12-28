@@ -453,7 +453,7 @@ fn front(cx: &mut App) -> Option<(String, String)> {
 pub fn new_of_front(window: &mut Window, cx: &mut App) {
     match front(cx).filter(|(_, cwd)| trees::info(cwd).is_some()) {
         Some((_, cwd)) => new_worktree(&cwd, None, window, cx),
-        None => orbiterm_ui_overlay::open_picker(orbiterm_ui_overlay::Options { worktree: true, ..Default::default() }, window, cx),
+        None => orbiterm_ui_overlay::open_picker(orbiterm_ui_overlay::Options { worktree: true }, window, cx),
     }
 }
 

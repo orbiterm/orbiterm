@@ -91,7 +91,7 @@ impl mascot::Host for Hands {
     }
 
     fn hide_terminal(&self, id: &str, cx: &mut App) {
-        if !Hub::global(cx).read(cx).brief_in(id).is_some_and(|b| b.status == "idle") {
+        if Hub::global(cx).read(cx).brief_in(id).is_none_or(|b| b.status != "idle") {
             return;
         }
         let name = id.to_owned();

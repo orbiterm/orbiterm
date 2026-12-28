@@ -69,7 +69,7 @@ pub fn quit(for_update: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         if saved(cx).await && jobs_done(cx).await && agreed(for_update, cx).await {
             // What was typed into a file in the last second; it is given two.
-            if let Some(files) = in_main(cx, |window, cx| files::quit(window, cx)) {
+            if let Some(files) = in_main(cx, files::quit) {
                 let (tx, saved) = async_channel::bounded(1);
                 let late = tx.clone();
                 cx.spawn(async move |_| _ = tx.try_send(files.await.is_empty())).detach();
