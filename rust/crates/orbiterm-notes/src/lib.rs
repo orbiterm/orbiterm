@@ -9,6 +9,7 @@ pub mod line;
 pub mod markdown;
 pub mod mcp;
 pub mod note;
+pub mod pasted;
 pub mod projects;
 pub mod redact;
 pub mod secrets;

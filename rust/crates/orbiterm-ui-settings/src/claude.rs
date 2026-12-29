@@ -518,7 +518,16 @@ impl SettingsPage {
                     Ok(None) => {}
                     Err(why) => {
                         tracing::warn!("the connection to Claude: {why}");
-                        p.acct.mcp_error = Some(if why == "desktop_missing" { tp("settings.mcp.noDesktop", &[("machine", MACHINE)]) } else { t("settings.toast.failed") });
+                        // The words today's app gives for each reason.
+                        p.acct.mcp_error = Some(match why {
+                            "desktop_missing" => tp("settings.mcp.noDesktop", &[("machine", MACHINE)]),
+                            "desktop_unreadable" => t("settings.mcp.err.desktopUnreadable"),
+                            "desktop_write" => t("settings.mcp.err.desktopWrite"),
+                            "code_refused" => t("settings.mcp.err.code"),
+                            "extension_prepare" => t("settings.mcp.err.extPrepare"),
+                            "extension_pack" => t("settings.mcp.err.extPack"),
+                            _ => t("settings.toast.failed"),
+                        });
                     }
                 }
                 p.read_connections(cx);

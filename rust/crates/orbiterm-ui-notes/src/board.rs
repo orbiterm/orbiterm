@@ -114,7 +114,7 @@ struct Carried {
 impl Render for Carried {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let glow = |color: Hsla, y: f32, blur: f32| BoxShadow { color, offset: point(px(0.0), px(y)), blur_radius: px(blur), spread_radius: px(0.0), inset: false };
-        page(&self.tile, self.side * 1.04, None, Vec::new(), Vec::new(), cx)
+        page(&self.tile, self.side * 1.04, None, Vec::new(), Vec::new(), None, cx)
             .bg(ca("bg", 1.0))
             .border_color(c("accent"))
             .shadow(vec![glow(black().opacity(0.6), 22.0, 54.0), glow(ca("accent", 0.35), 0.0, 24.0)])
@@ -740,7 +740,7 @@ impl NotesBoard {
         let aria = if coming { t("notes.tile.loading") } else { note.title.clone() };
         let (open, menu) = (id.clone(), id.clone());
         let carried = Carried { tile: n.clone(), side };
-        page(n, side, Some((whose.join(" · "), coming)), marks, label.into_iter().collect(), cx)
+        page(n, side, Some((whose.join(" · "), coming)), marks, label.into_iter().collect(), crate::motion::sweep(SharedString::from(format!("sweep-{id}")), window, cx), cx)
             .id(SharedString::from(format!("note-{id}")))
             .role(Role::ListItem)
             .aria_label(aria)
@@ -930,7 +930,7 @@ impl NotesBoard {
 
 /// The page of a note: its strip, what it says, smaller, and `over` them. `strip`: what stands before the time, and whether the
 /// text is still on its way; None for the note in the hand.
-fn page(n: &Tile, side: f32, strip: Option<(String, bool)>, marks: Vec<AnyElement>, over: Vec<AnyElement>, cx: &App) -> Div {
+fn page(n: &Tile, side: f32, strip: Option<(String, bool)>, marks: Vec<AnyElement>, over: Vec<AnyElement>, sweep: Option<AnyElement>, cx: &App) -> Div {
     let note = &n.note;
     let coming = strip.as_ref().is_some_and(|s| s.1);
     let bar = |w: f32| div().w(relative(w)).h(pt(7.0)).mt(pt(5.0)).mb(pt(9.0)).rounded(pt(4.0)).bg(ca("accent", 0.12));
@@ -968,7 +968,8 @@ fn page(n: &Tile, side: f32, strip: Option<(String, bool)>, marks: Vec<AnyElemen
                 )
         })
         .children(marks)
-        .child(div().w(px(4.0)));
+        .child(div().w(px(4.0)))
+        .children(sweep);
     let body = div().flex_1().min_h_0().overflow_hidden().px(pt(10.0)).py(pt(8.0)).text_size(pt(10.75)).line_height(pt(16.7)).text_color(c("txt"));
     let body = if coming {
         body.child(bar(1.0)).child(bar(1.0)).child(bar(0.55))

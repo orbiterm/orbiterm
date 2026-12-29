@@ -2182,6 +2182,10 @@ impl Render for Workspace {
         let room = self.room.clone();
         let front = self.tabs.get(self.active).filter(|t| t.page.is_none()).and_then(|t| self.facts(t.active, true, window, cx));
         let foot = front.as_ref().map(|f| head::foot(f, self.hub.read(cx)));
+        let ground = match self.tabs.get(self.active).is_some_and(|t| t.page.is_some()) {
+            true => Some("bg"),
+            false => (!orbiterm_term::terminal::see_through(window, cx)).then_some("code-bg"),
+        };
         // The clocks go on only while they are drawn: a window that isn't shown doesn't ask for the next second.
         let counts = shown.iter().any(|id| self.facts(*id, false, window, cx).is_some_and(|f| head::ticks(&f)));
         self.tick = counts.then(|| {
@@ -2277,7 +2281,7 @@ impl Render for Workspace {
             .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, _| this.carried = None))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.put_down(ev.position, window, cx)))
             .child(self.tab_strip(cx))
-            .child(div().relative().flex_1().min_h_0().bg(c(if self.tabs.get(self.active).is_some_and(|t| t.page.is_some()) { "bg" } else { "code-bg" })).child(body).child(canvas(move |b, _, _| room.set(Some(b.size)), |_, _, _, _| {}).absolute().size_full()))
+            .child(div().relative().flex_1().min_h_0().when_some(ground, |d, name| d.bg(c(name))).child(body).child(canvas(move |b, _, _| room.set(Some(b.size)), |_, _, _, _| {}).absolute().size_full()))
             .children(foot)
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
     }

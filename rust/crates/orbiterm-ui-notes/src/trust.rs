@@ -192,12 +192,16 @@ impl NotePanel {
                 let mine = self.ai_now(cx);
                 if let Some(a) = &mine {
                     said.push(tp("notes.ai.mineWorking", &[("by", &a.by)]));
-                    faces.push(self.ai_face(crate::panel::face_color(me.as_deref().unwrap_or(""), "", self.brief.as_ref()), a.waits.is_some(), if own { 18.0 } else { 14.0 }).into_any_element());
+                    let sign = match a.waits.map(|u| u.saturating_duration_since(std::time::Instant::now())) {
+                        Some(left) if !left.is_zero() => crate::motion::Sign::Wait(left.as_secs_f32() / crate::motion::WAIT.as_secs_f32()),
+                        _ => crate::motion::Sign::Orbit,
+                    };
+                    faces.push(self.ai_face(crate::panel::face_color(me.as_deref().unwrap_or(""), "", self.brief.as_ref()), sign, if own { 18.0 } else { 14.0 }, cx).into_any_element());
                 }
                 for p in &here {
                     if let Some((by, waits)) = &p.ai {
                         said.push(tp("notes.ai.friendWorking", &[("whose", &tp("notes.ai.whose", &[("who", &p.name), ("by", by)]))]));
-                        faces.push(self.ai_face(p.color, *waits, if own { 18.0 } else { 14.0 }).into_any_element());
+                        faces.push(self.ai_face(p.color, if *waits { crate::motion::Sign::Wait(1.0) } else { crate::motion::Sign::Orbit }, if own { 18.0 } else { 14.0 }, cx).into_any_element());
                     }
                 }
                 if faces.is_empty() && here.is_empty() {

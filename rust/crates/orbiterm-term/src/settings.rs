@@ -22,7 +22,6 @@ pub struct Settings {
     pub terminal_cell_width: f32,
     pub terminal_scroll_speed: f32,
     pub terminal_padding: [f32; 2],
-    pub terminal_opacity: f32,
     pub pane_scrollbars: bool,
     /// Whether a program may write to the clipboard (OSC 52).
     pub clipboard_write: bool,
@@ -48,7 +47,6 @@ impl Default for Settings {
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
             terminal_padding: [10.0, 8.0],
-            terminal_opacity: 1.0,
             pane_scrollbars: true,
             clipboard_write: true,
             // Windows copies what the mouse selects as the button comes up; the Mac doesn't.

@@ -196,15 +196,18 @@ impl NoteEditor {
             (None, Some(k)) => {
                 // (An address may hold a key: it is shown as the note shows it.)
                 let href = k.href.clone();
-                let shown = short(&secrets::veil(&href));
+                // Streamer mode: the address is not shown (nor in a tip), only a bar.
+                let hidden = crate::state::streamer(cx);
+                let shown = if hidden { String::new() } else { short(&secrets::veil(&href)) };
                 row.child(
                     orbiterm_ui::one_line(shown.clone())
                         .id("link-go")
                         .px(em(0.6))
                         .cursor_pointer()
                         .text_color(c("accent"))
-                        .aria_label(shown)
-                        .tooltip(orbiterm_ui::tip(secrets::veil(&href)))
+                        .aria_label(if hidden { t("notes.link.aria") } else { shown })
+                        .when(hidden, |d| d.w(em(12.0)).h(em(0.9)).my(em(0.3)).mx(em(0.6)).rounded(em(0.4)).bg(ca("txt", 0.22)))
+                        .when(!hidden, |d| d.tooltip(orbiterm_ui::tip(secrets::veil(&href))))
                         .on_click(cx.listener({
                             let href = href.clone();
                             move |this, _, _, cx| this.open_href(&href, cx)

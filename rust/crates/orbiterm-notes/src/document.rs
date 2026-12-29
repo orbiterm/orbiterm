@@ -458,8 +458,8 @@ pub struct NoteDoc {
 impl NoteDoc {
     /// A document of `blocks` (as the editor holds them).
     pub fn new(blocks: Vec<Block>) -> Self {
-        // Deleted letters stay in the document: when yrs (0.25 to 0.27.4) clears them away, a block two people changed at once
-        // comes back in the kept state, and an undo after that panics.
+        // Today's yjs (`new Y.Doc()`) clears deleted letters away; here they stay, on purpose: when yrs (0.25 to 0.27.4) clears
+        // them, a block two people changed at once comes back in the kept state, and an undo after that panics.
         let doc = Doc::with_options(Options { offset_kind: OffsetKind::Utf16, skip_gc: true, ..Options::default() });
         let map = doc.get_or_insert_map("blocks");
         let edits = doc.get_or_insert_map("edits");

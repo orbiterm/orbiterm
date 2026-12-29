@@ -476,11 +476,13 @@ impl NoteEditor {
         let b = &self.blocks[i];
         let (id, u, f) = (b.id.clone(), self.unit, b.file()?.clone());
         let g = geom(b, u, i == 0);
-        let picture = if is_picture(b) { self.picture_of(&f, cx) } else { None };
+        // Streamer mode: no picture, no file name (a stand-in word), as the blur hid them.
+        let hidden = state::streamer(cx);
+        let picture = if is_picture(b) && !hidden { self.picture_of(&f, cx) } else { None };
         let me = state::me(cx).unwrap_or_default();
         let shared = !self.shared_id().is_empty();
         let note = self.file_note(&f, shared, &me);
-        let (name, sha) = (str_in(&f, "name").to_owned(), str_in(&f, "sha").to_owned());
+        let (name, sha) = (if hidden { t("notes.file.kind") } else { str_in(&f, "name").to_owned() }, str_in(&f, "sha").to_owned());
         let busy = matches!(self.file_state.get(&sha), Some(FileState::Up | FileState::Down));
         let retry = matches!(self.file_state.get(&sha), Some(FileState::Failed(e)) if e != "not_found");
         let can_save = !busy && (self.have_file(&sha) || !str_in(&f, "id").is_empty());

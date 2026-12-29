@@ -110,7 +110,11 @@ impl NoteEditor {
             return;
         }
         if let Some(text) = item.text() {
-            self.paste_text(&text, window, cx);
+            // A page copied in a browser keeps its links (not in a code block, nor over whole blocks: those take the plain text).
+            let in_code = self.selection().map_or(self.caret.b, |(a, _)| a.b);
+            let plain = self.bsel.is_some() || self.blocks.get(in_code).is_none_or(|b| b.kind == "code");
+            let linked = (!plain).then(|| crate::clipboard::html().and_then(|h| orbiterm_notes::pasted::html_text(&h))).flatten();
+            self.paste_text(&linked.unwrap_or(text), window, cx);
         }
     }
 

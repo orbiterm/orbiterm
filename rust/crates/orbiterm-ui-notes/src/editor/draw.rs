@@ -399,7 +399,8 @@ impl NoteEditor {
                 self.others_at.push((r.client, (x, y, y + tall, false)));
             }
             if r.just_moved() || self.other_on == Some(r.client) {
-                let name = shape_words(&r.name, &self.mono, 10.0 * u, rgb(0x1a1209).into(), window);
+                // Streamer mode: a friend's colour, not their name.
+                let name = shape_words(if crate::state::streamer(cx) { "" } else { &r.name }, &self.mono, 10.0 * u, rgb(0x1a1209).into(), window);
                 let w = px((f32::from(name.width()) + 8.0 * u).min(96.0 * u));
                 let h = px(12.0 * u);
                 let right = self.area.origin.x + self.area.size.width;
@@ -418,7 +419,7 @@ impl NoteEditor {
                 let (_, y) = self.local(self.pointer);
                 let on = self.vis.iter().find(|(i, top, _)| y >= *top && y < top + self.height_of(*i) && m.ids.contains(&self.blocks[*i].id));
                 if let Some((_, top, _)) = on {
-                    let label = shape_words(&m.label, &self.mono, 10.0 * u, rgb(0x1a1209).into(), window);
+                    let label = shape_words(if crate::state::streamer(cx) { "" } else { &m.label }, &self.mono, 10.0 * u, rgb(0x1a1209).into(), window);
                     let at = self.on_window(0.0, *top);
                     let up = if at.y - px(13.0 * u) < self.area.origin.y { at.y + px(self.height_of(self.block_at_y(y)) + 1.0) } else { at.y - px(13.0 * u) };
                     let tag = Bounds::new(point(self.area.origin.x + px(1.0), up), size(label.width() + px(8.0 * u), px(12.0 * u)));

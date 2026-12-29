@@ -4,6 +4,7 @@ use crate::editor::others::AiMarks;
 use crate::panel::{NotePanel, face_color};
 use crate::state::{self, AiHere};
 use crate::trust::popover;
+use crate::motion::{self, Sign};
 use crate::{c, ca, glyph, pt};
 use gpui::prelude::*;
 use gpui::*;
@@ -161,6 +162,8 @@ impl NotePanel {
     /// Once a second while an AI works here (its time runs), once more when a change is too old to offer, else never.
     fn tick(&mut self, cx: &mut Context<Self>) {
         let left = match &self.bar.now {
+            // While it waits the ring runs out, four times a second as in the earlier page.
+            Some(Now::Works(a)) if a.waits.is_some_and(|u| u > Instant::now()) => Duration::from_millis(250),
             Some(Now::Works(_)) => Duration::from_secs(1),
             Some(Now::Undone) => Duration::from_millis(1500),
             Some(Now::Did(r)) => Duration::from_millis((FRESH - (now_ms() - r.at)).max(0.0) as u64 + 50),
@@ -218,7 +221,7 @@ impl NotePanel {
     }
 
     /// The AI as a member of the note: a spark on a molten square, its owner's colour as a dot.
-    pub(crate) fn ai_face(&self, owner: Hsla, waits: bool, side: f32) -> Div {
+    pub(crate) fn ai_face(&self, owner: Hsla, sign: Sign, side: f32, cx: &App) -> Div {
         div()
             .relative()
             .flex()
@@ -228,8 +231,8 @@ impl NotePanel {
             .size(pt(side))
             .rounded(pt(side * 0.3))
             .bg(linear_gradient(155.0, linear_color_stop(rgb(0xffd27a), 0.0), linear_color_stop(rgb(0xf07400), 1.0)))
-            .when(waits, |d| d.opacity(0.7))
             .child(svg_icon_ink(side * 0.72))
+            .children(motion::mark(sign, side, (owner.h * 1000.0) as u32, cx))
             .child(div().absolute().right(pt(-3.0)).bottom(pt(-3.0)).size(pt(6.0)).rounded_full().bg(owner).border_1().border_color(c("panel")))
     }
 
@@ -239,7 +242,7 @@ impl NotePanel {
         let narrow = self.wide() < 416.0;
         let bold = |s: &str| div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c("hi")).child(s.to_owned());
         let small = |s: String| div().flex_none().text_size(pt(11.0)).text_color(c("txt3")).child(s);
-        let line = |by: &str, what: String| div().flex().min_w_0().gap(pt(4.0)).overflow_hidden().whitespace_nowrap().child(bold(by)).child(div().min_w_0().overflow_hidden().text_ellipsis().child(what));
+        let line = |by: &str, what: AnyElement| div().flex().min_w_0().gap(pt(4.0)).overflow_hidden().whitespace_nowrap().child(bold(by)).child(div().min_w_0().overflow_hidden().text_ellipsis().child(what));
         let row = popover()
             .id("note-ai-bar")
             .flex()
@@ -257,12 +260,12 @@ impl NotePanel {
             Now::Undone => row.pl(pt(14.0)).child(bold(&t("notes.ai.undone"))),
             Now::Works(a) if a.waits.is_some_and(|u| u > Instant::now()) => {
                 let left = a.waits.map(|u| u.saturating_duration_since(Instant::now())).unwrap_or_default();
-                row.aria_label(tp("notes.ai.isWaiting", &[("by", &a.by)])).child(self.ai_face(mine, true, 20.0)).child(line(&a.by, t("notes.ai.waitText"))).child(small(secs(left)))
+                row.aria_label(tp("notes.ai.isWaiting", &[("by", &a.by)])).child(self.ai_face(mine, Sign::Wait(left.as_secs_f32() / motion::WAIT.as_secs_f32()), 20.0, cx)).child(line(&a.by, t("notes.ai.waitText").into_any_element())).child(small(secs(left)))
             }
             Now::Works(a) => row
                 .aria_label(tp("notes.ai.isWorking", &[("by", &a.by)]))
-                .child(self.ai_face(mine, false, 20.0))
-                .child(line(&a.by, t("notes.ai.workingHere")))
+                .child(self.ai_face(mine, Sign::Orbit, 20.0, cx))
+                .child(line(&a.by, motion::shimmer(t("notes.ai.workingHere"), "ai-shim", cx)))
                 .when(!a.label.is_empty() && !narrow, |d| d.child(small(format!("{} ·", a.label))))
                 .child(small(secs(a.since.elapsed()))),
             Now::Did(a) => {
@@ -273,20 +276,20 @@ impl NotePanel {
                     _ if a.sum.is_empty() => t("notes.ai.changedNote"),
                     _ => a.sum.clone(),
                 };
-                row.child(self.ai_face(mine, false, 20.0))
-                    .child(self.lead(line(&a.by, what), !a.ids.is_empty(), cx))
+                row.child(self.ai_face(mine, Sign::Still, 20.0, cx))
+                    .child(self.lead(line(&a.by, what.into_any_element()), !a.ids.is_empty(), cx))
                     .when(!narrow, |d| d.child(small(clock(a.at))))
                     .child(btn("ai-undo", t("notes.ai.undo"), false).on_click(cx.listener(|this, _, _, cx| this.ai_undo(cx))))
                     .child(btn("ai-keep", t("notes.ai.keep"), true).on_click(cx.listener(|this, _, _, cx| this.ai_keep(cx))))
             }
             Now::FriendWorks { whose, color } => {
-                row.aria_label(tp("notes.ai.friendWorking", &[("whose", whose)])).child(self.ai_face(*color, false, 20.0)).child(line(whose, t("notes.ai.workingHere")))
+                row.aria_label(tp("notes.ai.friendWorking", &[("whose", whose)])).child(self.ai_face(*color, Sign::Orbit, 20.0, cx)).child(line(whose, motion::shimmer(t("notes.ai.workingHere"), "ai-shim", cx)))
             }
             Now::FriendDid { edit, whose, color } => {
                 text_only = false;
                 let what = changed(edit);
-                row.child(self.ai_face(*color, false, 20.0))
-                    .child(self.lead(line(whose, what), !edit.blocks.is_empty(), cx))
+                row.child(self.ai_face(*color, Sign::Still, 20.0, cx))
+                    .child(self.lead(line(whose, what.into_any_element()), !edit.blocks.is_empty(), cx))
                     .when(!narrow, |d| d.child(small(clock(edit.at))))
                     .child(btn("ai-ok", t("common.ok"), false).on_click(cx.listener(|this, _, _, cx| this.ai_keep(cx))))
             }

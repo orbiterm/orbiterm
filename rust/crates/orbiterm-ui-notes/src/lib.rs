@@ -6,9 +6,11 @@
 mod ai;
 mod aibar;
 mod board;
+mod clipboard;
 pub mod editor;
 mod glyph;
 mod host;
+mod motion;
 mod native;
 pub mod panel;
 mod share;

@@ -206,6 +206,15 @@ pub fn flush_output_clock(cx: &mut gpui::App) {
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
 
+/// The windows what's behind shows through: they paint the terminals' background themselves, once for the whole window.
+#[derive(Default)]
+pub struct SeeThrough(pub std::collections::HashSet<WindowId>);
+impl Global for SeeThrough {}
+
+pub fn see_through(window: &Window, cx: &App) -> bool {
+    cx.try_global::<SeeThrough>().is_some_and(|s| s.0.contains(&window.window_handle().window_id()))
+}
+
 impl Grid {
     fn fit(&mut self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
         (self.cell, self.scale) = (cell, scale);
@@ -2329,7 +2338,10 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     let marked = g.marked.clone();
     drop(g);
 
-    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
+    // (A background the program chose is painted in a see-through window too.)
+    if frame.bg != vt::theme().bg || !see_through(window, cx) {
+        window.paint_quad(fill(bounds, hsla(frame.bg)));
+    }
     let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
     // Edges round to device pixels, so cells side by side meet without seams.
     let snap_box = |b: Bounds<Pixels>| {
@@ -2682,8 +2694,7 @@ impl Render for TerminalView {
             .key_context(if self.agy { "Terminal Agy" } else { "Terminal" })
             .size_full()
             .relative()
-            // Below 1, the layout's background shows through (cells a program colors stay solid).
-            .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
+            .when(!see_through(window, cx), |d| d.bg(hsla(vt::theme().bg)))
             .on_action(cx.listener(|this, _: &Copy, window, cx| {
                 if this.find_field_focused(window, cx) || !(this.copy(cx) || this.copy_ai_selection()) {
                     cx.propagate();

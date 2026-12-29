@@ -1,6 +1,6 @@
 //! The windows with terminals: the main one, and those a tab or a terminal was moved to.
 
-use crate::ui::{self, ask, c, em, mono, one_line};
+use crate::ui::{self, ask, c, ca, em, mono, one_line};
 use crate::window::{BiggerText, DefaultText, SmallerText, window_title_bar};
 use crate::workspace::{Cargo, Side, Workspace, WorkspaceEvent};
 use crate::window_options;
@@ -8,7 +8,7 @@ use crate::{look, native};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_model::session::Restored;
-use orbiterm_term::terminal::TerminalView;
+use orbiterm_term::terminal::{SeeThrough, TerminalView};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -239,9 +239,11 @@ pub fn reopen(restored: Vec<Restored>, layout: Value, cx: &mut App) {
 fn open_with(bounds: Bounds<Pixels>, cx: &mut App, fill: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) {
     let mut options = window_options(bounds);
     options.window_min_size = Some(size(px(360.0), px(220.0)));
+    options.window_background = WindowBackgroundAppearance::Transparent;
     // What is torn off a pinned window is pinned too.
     let pinned = cx.active_window().and_then(|a| Desk::global(cx).read(cx).in_window(a)).is_some_and(|w| crate::pin::is(w.entity_id(), cx));
     let opened = cx.open_window(options, |window, cx| {
+        cx.default_global::<SeeThrough>().0.insert(window.window_handle().window_id());
         let workspace = cx.new(Workspace::new);
         if pinned {
             crate::pin::set(workspace.entity_id(), true, window, cx);
@@ -292,6 +294,7 @@ fn close(workspace: &Entity<Workspace>, cx: &mut App) {
         let _ = window.update(cx, |_, window, cx| main.update(cx, |w, cx| w.keep(panes, shape, window, cx)));
     }
     let _ = place.window.update(cx, |_, window, _| window.remove_window());
+    cx.default_global::<SeeThrough>().0.remove(&place.window.window_id());
     desk.update(cx, |_, cx| cx.emit(DeskEvent::Changed));
 }
 
@@ -352,7 +355,8 @@ impl Render for TabsWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(c("bg"))
+            // Plainly, no frost: 90% keeps the text easy to read (ChatWindow.swift windowOpacity).
+            .bg(ca("code-bg", 0.9))
             .text_color(c("txt"))
             .text_size(em(1.0))
             .font_family(mono())
