@@ -25,7 +25,14 @@ The texts, themes, pictures, sounds and web pages are the ones in `../mac/Resour
 
 ## Building
 
-Rust 1.95 (rustup), zig 0.16 for Ghostty's VT.
+Rust 1.95 (rustup takes it from `rust-toolchain.toml`), zig 0.16 for Ghostty's VT, libclang for its header.
+
+Ghostty is a git submodule: `git submodule update --init --depth 1`.
+
+- **Mac:** the Command Line Tools, `brew install rustup zig@0.16`.
+- **Windows:** `winget install Rustlang.Rustup LLVM.LLVM JRSoftware.InnoSetup`, Visual Studio's Build Tools with "Desktop
+  development with C++" (its Windows SDK has the shader compiler), zig 0.16 with its path in `ZIG`. The first `git checkout` may need
+  `git config core.longpaths true`.
 
 ```sh
 export PATH=/opt/homebrew/opt/rustup/bin:$PATH ZIG=/opt/homebrew/opt/zig@0.16/bin/zig
