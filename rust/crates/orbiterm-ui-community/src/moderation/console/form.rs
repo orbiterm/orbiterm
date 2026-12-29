@@ -1,21 +1,21 @@
 //! The form of the picked tile: length, reason, what the person will read, and the button that gives it.
 use super::*;
 
-pub(super) fn kind_box(k: Kind) -> Div {
-    div().flex().flex_none().items_center().justify_center().size(rem(2.0)).rounded(rem(0.375)).bg(k.tint(0.14)).border_1().border_color(k.tint(0.32)).child(icon(k.icon(), 1.28, k.lit(1.0)))
+pub(super) fn kind_box(k: Kind, tint: Hsla) -> Div {
+    div().flex().flex_none().items_center().justify_center().size(rem(2.0)).rounded(rem(0.375)).bg(k.tint(0.14)).shadow(vec![ring(k.tint(0.32))]).child(icon(k.icon(), 1.28, tint))
 }
 
 /// One line of the form: what it is about, and the control.
 fn line_of(tiny: bool, label: String, control: impl IntoElement) -> Div {
     div()
         .flex()
-        .map(|d| if tiny { d.flex_col().gap(rem(0.25)) } else { d.gap(rem(0.75)) })
-        .child(div().flex_none().w(rem(6.75)).text_color(txt2()).font_weight(FontWeight::SEMIBOLD).line_height(rem(1.875)).child(label))
+        .map(|d| if tiny { d.flex_col().items_start().gap(rem(0.25)) } else { d.gap(rem(0.75)) })
+        .child(div().flex_none().w(rem(6.75)).text_color(txt2()).font_weight(FontWeight::SEMIBOLD).line_height(rem(if tiny { 1.125 } else { 1.875 })).child(label))
         .child(control)
 }
 
 impl Console {
-    pub(super) fn form_view(&mut self, f: Form, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn form_view(&mut self, f: Form, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let (narrow, tiny) = (self.tier > 0, self.tier > 1);
         let name = self.name.clone();
         let needs = f.act != Kind::Shield;
@@ -23,38 +23,35 @@ impl Console {
         let ok = !needs || !reason.trim().is_empty();
         let running = self.curb(f.act).is_some();
         let kind_text = text(&format!("admin.menu.{}", f.act.id()));
-        let fields = self.choices(f, tiny, cx).children(needs.then(|| self.reason_field(tiny, ok, &reason, cx)));
-        let side = div().flex().flex_col().gap(rem(0.75)).min_w_0().child(self.preview(f, reason.trim())).child(self.end(f, ok, cx));
+        let fields = self.choices(f, tiny, cx).children(needs.then(|| self.reason_field(focused, ok, &reason, cx)));
+        let side = div().flex_1().flex().flex_col().gap(rem(0.75)).min_w_0().child(self.preview(f, reason.trim())).child(self.end(f, ok, cx));
 
+        let what = format!("{}{}", tp(&format!("admin.what.{}", f.act.id()), &[("name", &name)]), if running { format!(" {}", text("admin.replaces")) } else { String::new() });
+        let strong = (0..kind_text.len(), HighlightStyle { color: Some(cream(1.0)), font_weight: Some(FontWeight(650.0)), ..Default::default() });
         div()
             .id("form")
             .mt(rem(0.75))
             .flex()
-            .gap_x(rem(1.5))
-            .gap_y(rem(0.875))
-            .when(narrow, |d| d.flex_col())
+            .flex_col()
+            .gap(rem(0.875))
             .px(rem(1.0))
             .pt(rem(0.875))
             .pb(rem(1.0))
             .rounded(rem(0.625))
             .bg(black().opacity(0.36))
-            .border_1()
-            .border_color(f.act.lit(0.38))
+            .shadow(vec![ring(f.act.lit(0.38))])
             .role(Role::Form)
             .aria_label(kind_text.clone())
-            .flex_wrap()
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_baseline()
-                    .gap(rem(0.5))
-                    .text_color(txt2())
-                    .child(div().flex_none().text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD).child(kind_text))
-                    .child(format!("{}{}", tp(&format!("admin.what.{}", f.act.id()), &[("name", &name)]), if running { format!(" {}", text("admin.replaces")) } else { String::new() })),
-            )
-            .child(div().flex_1().min_w(rem(18.0)).map(|mut d| { d.style().flex_grow = Some(1.12); d }).child(fields))
-            .child(div().flex_1().min_w(rem(18.0)).child(side))
+            .child(div().text_color(txt2()).child(StyledText::new(format!("{kind_text}  {what}")).with_highlights([strong])))
+            .map(|d| {
+                if narrow {
+                    return d.child(fields).child(side);
+                }
+                // Two columns, 1.12 to 1.
+                let mut fields = fields.flex_1();
+                fields.style().flex_grow = Some(1.12);
+                d.child(div().flex().gap(rem(1.5)).child(fields).child(side))
+            })
             .into_any_element()
     }
 
@@ -99,7 +96,8 @@ impl Console {
     }
 
     /// Why: words to pick, the field, and what it is for.
-    fn reason_field(&self, tiny: bool, ok: bool, reason: &str, cx: &mut Context<Self>) -> Div {
+    fn reason_field(&self, focused: bool, ok: bool, reason: &str, cx: &mut Context<Self>) -> Div {
+        let tiny = self.tier > 1;
         let chips = [("spam", "admin.reason.spam"), ("harass", "admin.reason.harass"), ("cheat", "admin.reason.cheat")];
         let chip_row = div().id("chips").flex().flex_wrap().gap(rem(0.375)).role(Role::Group).aria_label(text("admin.reason.chips")).children(chips.into_iter().enumerate().map(|(i, (_, key))| {
             let label = text(key);
@@ -112,13 +110,15 @@ impl Console {
                 .px(rem(0.625))
                 .rounded_full()
                 .bg(cream(0.06))
-                .border_1()
-                .border_color(line())
+                .shadow(vec![ring(line())])
                 .text_color(txt2())
+                .font_weight(FontWeight::MEDIUM)
                 .text_size(fs(12.0))
-                .cursor_pointer()
+                .line_height(relative(1.0))
+                .cursor(shape::pointer())
+                .role(Role::Button)
                 .aria_label(label.clone())
-                .hover(|s| s.border_color(cream(0.4)).text_color(cream(1.0)))
+                .hover(|s| s.shadow(vec![ring(cream(0.4))]).text_color(cream(1.0)))
                 .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.touch(cx);
@@ -139,12 +139,11 @@ impl Console {
             .pr(rem(3.25))
             .rounded(rem(0.375))
             .bg(black().opacity(0.45))
-            .border_1()
-            .border_color(line())
+            .shadow(if focused { vec![BoxShadow { spread_radius: rem_px(0.1875), ..light(orange().opacity(0.16), 0.0) }, ring(orange())] } else { vec![ring(line())] })
             .text_color(cream(1.0))
             .child(div().flex_1().min_w_0().child(Input::new(&self.reason)))
-            .child(div().absolute().right(rem(0.5)).text_color(txt3()).font_family(orbiterm_ui::sysmono()).text_size(fs(11.0)).child(format!("{}/{REASON_MAX}", reason.chars().count())));
-        let hint = div().text_size(fs(12.0)).text_color(if ok { txt3() } else { amber() }).child(tp(if ok { "admin.reason.hint" } else { "admin.reason.need" }, &[("name", &self.name)]));
+            .child(div().absolute().right(rem(0.5)).text_color(txt3()).font_family(sysmono()).font_weight(FontWeight::MEDIUM).text_size(fs(11.0)).line_height(relative(1.0)).child(format!("{}/{REASON_MAX}", reason.chars().count())));
+        let hint = div().text_size(fs(12.0)).line_height(fs(16.0)).text_color(if ok { txt3() } else { amber() }).child(tp(if ok { "admin.reason.hint" } else { "admin.reason.need" }, &[("name", &self.name)]));
         let all = div().flex().flex_col().gap(rem(0.375)).flex_1().min_w_0().child(chip_row).child(input).child(hint);
         line_of(tiny, text("admin.reason"), all).when(!tiny, |d| d.items_start())
     }
@@ -170,20 +169,20 @@ impl Console {
                     .relative()
                     .flex()
                     .gap(rem(0.625))
-                    .px(rem(0.625))
-                    .py(rem(0.625))
+                    .pl(rem(0.625))
+                    .pr(rem(0.75))
+                    .pt(rem(0.625))
+                    .pb(rem(0.6875))
                     .rounded(rem(0.5))
                     .bg(cream(0.05))
-                    .border_1()
-                    .border_color(hair())
-                    .child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(f.act.lit(0.75)))
-                    .child(div().flex().flex_none().items_center().justify_center().size(rem(1.75)).rounded_full().bg(orange().opacity(0.14)).child(icon(BELL, 1.0, orange())))
+                    .shadow(vec![BoxShadow { offset: point(cpx(2.0), px(0.0)), inset: true, ..light(f.act.lit(0.75), 0.0) }, ring(hair())])
+                    .child(div().flex().flex_none().items_center().justify_center().size(rem(1.75)).rounded_full().bg(orange().opacity(0.14)).child(icon(BELL, 1.28, orange())))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-                            .child(div().mt(px(1.0)).text_color(txt2()).text_size(fs(12.0)).child(StyledText::new(body_text).with_highlights(marks))),
+                            .child(div().text_color(cream(1.0)).font_weight(FontWeight(650.0)).child(title))
+                            .child(div().mt(rem(0.0625)).text_color(txt2()).text_size(fs(12.0)).line_height(fs(17.0)).child(StyledText::new(body_text).with_highlights(marks))),
                     ),
             )
     }
@@ -199,7 +198,7 @@ impl Console {
         let label = tp(&format!("admin.go.{}", f.act.id()), &[("dur", &words::dur_name(f.dur))]);
         let go = self.give_button(f, ok, label, cx);
         let asking = ok && heavy(f) && f.kb;
-        let hint = (ok && heavy(f) && !asking).then(|| div().w_full().text_right().text_color(txt3()).text_size(fs(12.0)).child(text("admin.hold.hint")));
+        let hint = (ok && heavy(f) && !asking).then(|| div().w_full().text_right().text_color(txt3()).text_size(fs(12.0)).line_height(fs(16.0)).child(text("admin.hold.hint")));
         div().flex().flex_wrap().items_center().justify_end().gap(rem(0.5)).mt_auto().when_some(hint, |d, h| d.child(h)).when(!asking, |d| d.child(cancel)).child(go)
     }
 }

@@ -164,6 +164,7 @@ impl CleanupPage {
             .when(i > 0, |d| d.border_t_1().border_color(ca("accent", 0.08)))
             .when(last, |d| d.rounded_b(r(1.0)))
             .when(checked, |d| d.bg(ca("accent", 0.075)))
+            .transition(orbiterm_ui::motion::ms(120).only(&[Fading::Background]).calm())
             .when(!locked, |d| d.cursor(shape::pointer()).when(!checked, |d| d.hover(|d| d.bg(ca("accent", 0.05)))).on_click(cx.listener(move |this, _, _, cx| this.toggle(&id, cx))))
             .child(tick)
             .child(

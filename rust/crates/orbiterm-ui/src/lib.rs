@@ -42,6 +42,7 @@ pub mod scroll;
 pub mod select;
 pub mod shape;
 pub mod sound;
+pub mod symbol;
 pub mod system;
 pub mod tagged;
 pub mod textmenu;
@@ -61,6 +62,7 @@ pub fn init(cx: &mut App) {
     front::init(cx);
     motion::start();
     scroll::init(cx);
+    select::init(cx);
     #[cfg(windows)]
     system::dark_menus();
     cx.background_executor().spawn(async { pictures::clean() }).detach();
@@ -228,12 +230,8 @@ pub fn one_line(text: impl Into<SharedString>) -> Div {
     div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.into())
 }
 
-/// One of the window's panels: a thin frame with lit corners, its name on a tag at the top left, a note at the right.
-pub fn panel(tag: impl Into<SharedString>, meta: impl Into<SharedString>) -> Div {
-    panel_numbered(tag, meta, None)
-}
-
-/// The same for a theme that numbers its tracks ("01 TAG"): `n` is this panel's number, ignored by the other themes.
+/// One of the window's panels: a thin frame with lit corners, its name on a tag at the top left, a note at the right. `n` is its number
+/// for a theme that numbers its tracks ("01 TAG"), ignored by the other themes.
 pub fn panel_numbered(tag: impl Into<SharedString>, meta: impl Into<SharedString>, n: Option<usize>) -> Div {
     panel_with(shape::tag(tag, n), meta, Vec::new())
 }

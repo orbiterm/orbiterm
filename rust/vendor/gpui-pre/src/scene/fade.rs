@@ -38,6 +38,10 @@ impl EdgeFade {
 }
 
 impl Fade {
+    pub(super) fn strength_at(&self, place: Point<ScaledPixels>) -> f32 {
+        self.strength(if self.horizontal { place.x.0 } else { place.y.0 })
+    }
+
     fn strength(&self, at: f32) -> f32 {
         let ((a, low), (b, high)) = (self.from, self.to);
         if at <= a {
@@ -61,7 +65,10 @@ impl Fade {
         };
         let whole = matches!(
             primitive,
-            Primitive::Surface(_) | Primitive::NativeView(_) | Primitive::Backdrop(_)
+            Primitive::Surface(_)
+                | Primitive::NativeView(_)
+                | Primitive::Backdrop(_)
+                | Primitive::MovingGlyphs(_)
         );
         let (from, to) = (self.from.0, self.to.0);
         if whole || high <= from || low >= to {
@@ -102,7 +109,9 @@ pub(super) fn faded(fades: &[Fade], primitive: Primitive) -> Vec<Primitive> {
 impl Primitive {
     fn clip(&mut self, horizontal: bool, start: f32, end: f32) {
         let mask = match self {
-            Primitive::Shadow(shadow) => &mut shadow.content_mask,
+            Primitive::Shadow(shadow) | Primitive::AnimatedShadow(shadow, _) => {
+                &mut shadow.content_mask
+            }
             Primitive::Quad(quad) | Primitive::AnimatedFill(quad, _) => &mut quad.content_mask,
             Primitive::Path(path) => &mut path.paint.content_mask,
             Primitive::Underline(underline) => &mut underline.content_mask,
@@ -113,6 +122,7 @@ impl Primitive {
             Primitive::NativeView(native_view) => &mut native_view.content_mask,
             Primitive::Backdrop(backdrop) => &mut backdrop.content_mask,
             Primitive::Ring(ring) => &mut ring.content_mask,
+            Primitive::MovingGlyphs(_) => return,
         };
         let (mut a, mut b) = (mask.bounds.origin, mask.bounds.bottom_right());
         if horizontal {
@@ -134,7 +144,9 @@ impl Primitive {
             return Some(self);
         }
         match &mut self {
-            Primitive::Shadow(shadow) => shadow.color = shadow.color.opacity(by),
+            Primitive::Shadow(shadow) | Primitive::AnimatedShadow(shadow, _) => {
+                shadow.color = shadow.color.opacity(by)
+            }
             Primitive::Quad(quad) | Primitive::AnimatedFill(quad, _) => {
                 quad.background = quad.background.opacity(by);
                 quad.border_color = quad.border_color.opacity(by);
@@ -146,7 +158,7 @@ impl Primitive {
             Primitive::PolychromeSprite(sprite) => sprite.opacity *= by,
             Primitive::Backdrop(backdrop) => backdrop.opacity *= by,
             Primitive::Ring(ring) => ring.colors.iter_mut().flatten().for_each(|part| *part *= by),
-            Primitive::Surface(_) | Primitive::NativeView(_) => {}
+            Primitive::Surface(_) | Primitive::NativeView(_) | Primitive::MovingGlyphs(_) => {}
         }
         Some(self)
     }

@@ -58,6 +58,8 @@ pub struct NotesBoard {
     /// Columns and a tile's side, as drawn last, and where.
     grid: (usize, f32, Bounds<Pixels>),
     lift: Option<Lift>,
+    /// Where the button went down on a note last.
+    press: Rc<Cell<Point<Pixels>>>,
     /// Where a tile that got another place comes from, and since when.
     slides: HashMap<String, Slide>,
     /// Shared notes that just came, without their text yet.
@@ -140,9 +142,6 @@ impl pages::Page for NotesBoard {
     fn title(&self, _: &App) -> SharedString {
         t("notes.board.tag").into()
     }
-    fn icon(&self) -> &'static str {
-        icons::NOTES
-    }
 }
 
 impl NotesBoard {
@@ -171,6 +170,7 @@ impl NotesBoard {
             list: UniformListScrollHandle::new(),
             grid: (1, MIN, Bounds::default()),
             lift: None,
+            press: Rc::default(),
             slides: HashMap::new(),
             coming: HashMap::new(),
             answering: HashSet::new(),
@@ -346,7 +346,7 @@ impl NotesBoard {
                             n.update(cx, |n, cx| n.load_invites(cx));
                         }
                     }
-                    Err(e) => layer::toast_error(crate::share::error_text(&e.to_string()), cx),
+                    Err(e) => layer::toast_error(t(&crate::share::error_key(&e.to_string())), cx),
                 }
                 cx.notify();
             });
@@ -581,12 +581,16 @@ impl Render for NotesBoard {
                 }
             }))
             .on_key_down(cx.listener(|b, ev: &KeyDownEvent, window, cx| b.key(ev, window, cx)))
-            .on_drag_move(cx.listener(|b, ev: &DragMoveEvent<Carried>, _, cx| {
-                let note = ev.drag(cx).clone();
+            .on_drag_move(cx.listener(|b, ev: &DragMoveEvent<Carried>, window, cx| {
+                let (held, note) = (b.lift.is_some(), ev.drag(cx).clone());
                 b.carry(&note, ev.event.position, cx);
+                if !held && b.lift.is_some() {
+                    cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
+                }
             }))
-            .on_drop(cx.listener(|b, _: &Carried, _, cx| b.put_down(false, cx)))
+            .on_drop(cx.listener(|b, note: &Carried, _, cx| if b.lift.is_some() { b.put_down(false, cx) } else { window::show(&note.id, cx) }))
             .child(orbiterm_ui::scope::fs(body))
+            .children(self.aloft(cx))
             .children(menu)
             .into_any_element()
     }

@@ -74,13 +74,10 @@ pub fn box_lined(line: Option<Hsla>) -> Div {
 
 /// `alarm 1s`: the ring and the glow round a frame that waits for you come and go once a second.
 pub fn alarm() -> impl IntoElement {
-    ui::motion::looping(Duration::from_secs(1), |k| {
-        let peak = ui::ease::ease_in_out(1.0 - (2.0 * k - 1.0).abs());
-        // Over the frame's own line, which is outside of what `inset_0` is.
-        let ring = BoxShadow::new(cpx(0.0), cpx(0.0), c("warn").opacity(peak)).spread_radius(cpx(1.0));
-        let glow = BoxShadow::new(cpx(0.0), cpx(0.0), c("warn").opacity(0.45 * peak)).blur_radius(cpx(20.0));
-        div().absolute().inset(px(-1.0)).shadow(vec![ring, glow]).into_any_element()
-    })
+    // Over the frame's own line, which is outside of what `inset_0` is.
+    let ring = BoxShadow::new(cpx(0.0), cpx(0.0), c("warn")).spread_radius(cpx(1.0));
+    let glow = BoxShadow::new(cpx(0.0), cpx(0.0), ca("warn", 0.45)).blur_radius(cpx(20.0));
+    div().absolute().inset(px(-1.0)).child(ui::motion::breathing(Duration::from_secs(1), div().size_full().shadow(vec![ring, glow])))
 }
 
 /// A panel's name; `n` is its number, for a theme that numbers them.
@@ -298,8 +295,10 @@ impl Home {
                         .w(relative(0.34))
                         .h(cpx(6.0))
                         .bg(white().opacity(0.05))
-                        .child(div().h_full().w(relative(r as f32 / max)).bg(c("green")))
-                        .child(div().h_full().w(relative(w as f32 / max)).bg(c("amber"))),
+                        .children([("r", r, "green"), ("w", w, "amber")].map(|(which, n, color)| {
+                            let id = SharedString::from(format!("{which}-{}", f.p));
+                            ui::motion::toward(id, n as f32 / max, Duration::from_millis(800), move |far| div().h_full().w(relative(far)).bg(c(color)).into_any_element())
+                        })),
                 )
                 .child(
                     div()

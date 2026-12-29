@@ -228,6 +228,7 @@ fn share_button(week: String) -> Stateful<Div> {
         .tab_index(0)
         .aria_label(t("leaderboard.share"))
         .tooltip(tip(t("leaderboard.shareTip")))
+        .transition(orbiterm_ui::motion::ms(120).calm())
         .hover(|s| s.text_color(c("hi")).shadow(vec![cm::inner(1.0, 0.0, ca("accent", 0.55)), cm::inner(0.0, 1.0, hsla(0xffecd6).opacity(0.2))]))
         .focus_visible(|s| s.shadow(vec![cm::around(c("accent-soft"))]))
         .on_click(move |_, window, cx| crate::sharecard::open_week(&week, window, cx))

@@ -203,16 +203,9 @@ impl overlay::Host for ForOverlay {
         true
     }
 
-    fn recent_folders(&self, max: usize, cx: &App) -> Vec<(String, f64)> {
-        let mut latest: HashMap<&str, f64> = HashMap::new();
-        for i in Hub::global(cx).read(cx).chats.items.iter().filter(|i| !i.cwd.is_empty()) {
-            let at = latest.entry(&i.cwd).or_default();
-            *at = at.max(i.mtime);
-        }
-        let mut all: Vec<(String, f64)> = latest.into_iter().map(|(d, at)| (d.to_owned(), at)).collect();
-        all.sort_by(|a, b| b.1.total_cmp(&a.1));
-        all.truncate(max);
-        all
+    fn recent_folders(&self, max: usize, cx: &App) -> overlay::AskRecent {
+        let engine = Hub::global(cx).read(cx).engine.clone();
+        Box::new(move || engine.recent_folders(max))
     }
 
     fn ais(&self) -> Option<overlay::AskAis> {

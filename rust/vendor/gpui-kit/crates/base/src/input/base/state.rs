@@ -918,6 +918,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         M::CODE_EDITOR
     }
 
+    /// ORBITERM: its style leaves the colour of what is selected to `SelectedText`.
+    pub(super) fn sets_no_selection(&self) -> bool {
+        self.projected_editor_style.selection.a == 0.
+    }
+
     /// ORBITERM: how the rows of this input wrap: a text area's as a web page's.
     pub(super) fn wrapping(&self) -> WrappingIndent {
         if self.is_multi_line() && !self.is_code_editor() {

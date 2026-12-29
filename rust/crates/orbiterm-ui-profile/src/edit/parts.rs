@@ -30,6 +30,7 @@ pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, k
         .whitespace_nowrap()
         .role(Role::Button)
         .aria_label(label.clone())
+        .transition(orbiterm_ui::motion::ms(120).only(&[Fading::Background, Fading::Border, Fading::Text]))
         .child(label);
     let d = match kind {
         Kind::Plain => d.border_color(ca("accent", 0.45)).bg(ca("accent", 0.07)).text_color(c("accent-pale")),
@@ -87,6 +88,7 @@ pub(super) fn field(on: bool, bad: bool) -> Div {
         .rounded(u(6.0))
         .border_1()
         .border_color(if on || bad { edge } else { ca("accent", 0.4) })
+        .transition(orbiterm_ui::motion::ms(120).only(&[Fading::Border]))
         .bg(black().opacity(0.35))
         .when(on, |d| d.shadow(vec![BoxShadow { spread_radius: px(3.0), ..light(edge.opacity(0.2), 0.0) }]))
 }

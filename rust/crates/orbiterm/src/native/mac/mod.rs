@@ -14,6 +14,7 @@ use super::hidden;
 use gpui::*;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
+use orbiterm_ui::display::high;
 use orbiterm_ui::system::ns_window;
 use std::ffi::{CStr, CString};
 
@@ -42,6 +43,23 @@ unsafe fn rust_string(s: *mut AnyObject) -> String {
 
 unsafe fn app() -> *mut AnyObject {
     unsafe { msg_send![class!(NSApplication), sharedApplication] }
+}
+
+/// How a colour in AppKit's old "calibrated" space looks on a page: a shade lighter than the same numbers there.
+pub fn calibrated(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    let part = |v: u8| f64::from(v) / 255.0;
+    // SAFETY: AppKit's own methods; the objects live until the end of the event.
+    unsafe {
+        let own: *mut AnyObject = msg_send![class!(NSColor), colorWithCalibratedRed: part(r), green: part(g), blue: part(b), alpha: 1.0f64];
+        let space: *mut AnyObject = msg_send![class!(NSColorSpace), sRGBColorSpace];
+        let seen: *mut AnyObject = msg_send![own, colorUsingColorSpace: space];
+        if seen.is_null() {
+            return (r, g, b);
+        }
+        let sides: [f64; 3] = [msg_send![seen, redComponent], msg_send![seen, greenComponent], msg_send![seen, blueComponent]];
+        let [r, g, b] = sides.map(|v| (v * 255.0).round() as u8);
+        (r, g, b)
+    }
 }
 
 /// The number on the Dock's icon; none takes it off.
@@ -159,43 +177,10 @@ unsafe impl objc2::encode::Encode for Rect {
     const ENCODING: objc2::encode::Encoding = objc2::encode::Encoding::Struct("CGRect", &[Pair::ENCODING, Size::ENCODING]);
 }
 
-/// How high the first display is: the Mac's places count up from its bottom, GPUI's down from its top.
-fn high() -> Option<f64> {
-    unsafe {
-        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
-        let first: *mut AnyObject = msg_send![screens, firstObject];
-        if first.is_null() {
-            return None;
-        }
-        let frame: Rect = msg_send![first, frame];
-        Some(frame.1.1)
-    }
-}
-
 /// Where the pointer is, in the points GPUI uses for the screen (y down from the top of the first display).
 pub fn pointer() -> Option<Point<Pixels>> {
     let at: Pair = unsafe { msg_send![class!(NSEvent), mouseLocation] };
     Some(point(px(at.0 as f32), px((high()? - at.1) as f32)))
-}
-
-/// `window.bounds()` counts from the display the window is on, this from the first one, on whichever it is.
-pub fn place(window: &Window) -> Option<Bounds<Pixels>> {
-    let frame: Rect = unsafe { msg_send![ns_window(window)?, frame] };
-    let (at, size_of) = (frame.0, frame.1);
-    Some(Bounds::new(point(px(at.0 as f32), px((high()? - at.1 - size_of.1) as f32)), size(px(size_of.0 as f32), px(size_of.1 as f32))))
-}
-
-/// The displays, counted as `place` counts: each whole, and without the menu bar and the Dock.
-pub fn screens() -> Option<Vec<(Bounds<Pixels>, Bounds<Pixels>)>> {
-    let high = high()?;
-    let screens: *mut AnyObject = unsafe { msg_send![class!(NSScreen), screens] };
-    let count: usize = unsafe { msg_send![screens, count] };
-    let ours = |Rect(at, size_of): Rect| Bounds::new(point(px(at.0 as f32), px((high - at.1 - size_of.1) as f32)), size(px(size_of.0 as f32), px(size_of.1 as f32)));
-    let one = |i: usize| unsafe {
-        let screen: *mut AnyObject = msg_send![screens, objectAtIndex: i];
-        (ours(msg_send![screen, frame]), ours(msg_send![screen, visibleFrame]))
-    };
-    Some((0..count).map(one).collect())
 }
 
 pub fn number(window: &Window) -> Option<isize> {

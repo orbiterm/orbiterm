@@ -140,71 +140,52 @@ pub fn logo_large() -> Option<Arc<RenderImage>> {
     KEPT.clone()
 }
 
-/// How far a logo shadow of `shadow()` reaches past the logo on every side, in the logo's own pixels.
-pub const SHADOW_PAD: u32 = 48;
-
-/// `filter: drop-shadow(0 0 <blur>px rgba(<rgb>, <alpha>))` of the large logo: the blurred shape of it in one colour, on a canvas
-/// `SHADOW_PAD` larger on every side (blur is CSS's, a Gaussian of half that sigma).
-pub fn logo_shadow(blur: f32, alpha: f32, rgb: (u8, u8, u8)) -> Option<Arc<RenderImage>> {
-    let logo = logo_large()?;
-    let (src, size) = (logo.as_bytes(0)?, logo.size(0));
-    let (w, h) = (size.width.0 as usize, size.height.0 as usize);
-    let pad = SHADOW_PAD as usize;
-    let (cw, ch) = (w + 2 * pad, h + 2 * pad);
-    let mut a = vec![0f32; cw * ch];
-    for y in 0..h {
-        for x in 0..w {
-            a[(y + pad) * cw + x + pad] = src[(y * w + x) * 4 + 3] as f32 / 255.0;
-        }
-    }
-    soften(&mut a, cw, ch, blur * 0.5);
-    a.iter_mut().for_each(|a| *a *= alpha);
-    stain(&a, cw, ch, rgb)
-}
-
 /// The logo in a sheet's title bar, with the glow main gives it there (`drop-shadow(0 0 6px rgba(logo, .8))`), `h` high.
 pub fn title_logo<L: Clone + Into<Length>>(h: f32, unit: impl Fn(f32) -> L) -> Option<Div> {
     logo_glowing(h, 6.0, 0.8, unit)
 }
 
-/// The logo `h` high with `filter: drop-shadow(0 0 <blur>px rgba(logo, <alpha>))` (css px, a Gaussian of half that sigma).
-pub fn logo_glowing<L: Clone + Into<Length>>(h: f32, blur: f32, alpha: f32, unit: impl Fn(f32) -> L) -> Option<Div> {
-    const PAD: usize = 40;
-    static GLOWS: LazyLock<Mutex<HashMap<[u32; 3], Option<Arc<RenderImage>>>>> = LazyLock::new(Default::default);
-    let logo = logo()?;
+/// The logo `h` high with `filter: drop-shadow(0 0 <soft>px rgba(logo, <alpha>))`.
+pub fn logo_glowing<L: Clone + Into<Length>>(h: f32, soft: f32, alpha: f32, unit: impl Fn(f32) -> L) -> Option<Div> {
     let width = h * 404.0 / 320.0;
-    let key = [(blur * 100.0) as u32, (alpha * 100.0) as u32, (width * 100.0) as u32];
-    let glow = GLOWS
-        .lock()
-        .entry(key)
-        .or_insert_with(|| {
-            let (src, size) = (logo.as_bytes(0)?, logo.size(0));
-            let (w, hh) = (size.width.0 as usize, size.height.0 as usize);
-            let (cw, ch) = (w + 2 * PAD, hh + 2 * PAD);
-            let mut a = vec![0f32; cw * ch];
-            for y in 0..hh {
-                for x in 0..w {
-                    a[(y + PAD) * cw + x + PAD] = src[(y * w + x) * 4 + 3] as f32 / 255.0;
-                }
-            }
-            // The sigma is half the css blur, taken in the pixels the logo is decoded at.
-            soften(&mut a, cw, ch, blur * 0.5 * w as f32 / width);
-            a.iter_mut().for_each(|a| *a *= alpha);
-            stain(&a, cw, ch, (255, 136, 0))
-        })
-        .clone()?;
-    let per = 96.0 / width;
-    let (gw, gh) = (glow.size(0).width.0 as f32 / per, glow.size(0).height.0 as f32 / per);
-    let pad = PAD as f32 / per;
+    let (glow, pad) = logo_glow(width, soft, alpha)?;
     Some(
         div()
             .relative()
             .flex_none()
             .w(unit(width))
             .h(unit(h))
-            .child(img(glow).absolute().left(unit(-pad)).top(unit(-pad)).w(unit(gw)).h(unit(gh)))
-            .child(img(logo).absolute().top_0().left_0().w(unit(width)).h(unit(h))),
+            .child(img(glow).absolute().left(unit(-pad)).top(unit(-pad)).w(unit(width + 2.0 * pad)).h(unit(h + 2.0 * pad)))
+            .child(img(logo()?).absolute().top_0().left_0().w(unit(width)).h(unit(h))),
     )
+}
+
+/// That glow alone, for the logo `width` css pixels wide, and how far it reaches past the logo on every side. A css filter's px are
+/// the Gaussian's sigma (a box-shadow's are twice that).
+pub fn logo_glow(width: f32, soft: f32, alpha: f32) -> Option<(Arc<RenderImage>, f32)> {
+    static GLOWS: LazyLock<Mutex<HashMap<[u32; 3], Option<Arc<RenderImage>>>>> = LazyLock::new(Default::default);
+    let logo = logo()?;
+    let (src, size) = (logo.as_bytes(0)?, logo.size(0));
+    let (w, h) = (size.width.0 as usize, size.height.0 as usize);
+    let per = w as f32 / width;
+    let pad = (3.0 * soft * per).ceil() as usize;
+    let glow = GLOWS
+        .lock()
+        .entry([soft, alpha, width].map(|n| (n * 100.0) as u32))
+        .or_insert_with(|| {
+            let (cw, ch) = (w + 2 * pad, h + 2 * pad);
+            let mut a = vec![0f32; cw * ch];
+            for y in 0..h {
+                for x in 0..w {
+                    a[(y + pad) * cw + x + pad] = src[(y * w + x) * 4 + 3] as f32 / 255.0;
+                }
+            }
+            soften(&mut a, cw, ch, soft * per);
+            a.iter_mut().for_each(|a| *a *= alpha);
+            stain(&a, cw, ch, (255, 136, 0))
+        })
+        .clone()?;
+    Some((glow, pad as f32 / per))
 }
 
 /// A one-colour icon (its svg text, drawn in `#000`) `wide` by `tall` css pixels with css `filter: drop-shadow(0 0 soft light)`

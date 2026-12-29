@@ -12,7 +12,7 @@ use orbiterm_base::{now_ms, t, tp};
 use orbiterm_notes::ai::{self, Mode, TOOLS};
 use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_ui::menu::ButtonPlace;
-use orbiterm_ui::{ask, shape};
+use orbiterm_ui::{ask, ease, motion, shape};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
@@ -103,6 +103,7 @@ pub(crate) fn chip(open: bool, cx: &App) -> Stateful<Div> {
         .text_color(ink)
         .whitespace_nowrap()
         .cursor(shape::pointer())
+        .transition(motion::ms(200).calm())
         .hover(|s| {
             let s = s.border_color(c("accent")).text_color(c("hi"));
             if open { s } else { s.shadow(crate::glow(0.35)) }
@@ -368,6 +369,7 @@ fn abilities(m: Mode) -> [Stateful<Div>; 4] {
             .gap(pt(8.0))
             .py(pt(2.5))
             .text_color(c(if yes { "txt" } else { "dim" }))
+            .transition(motion::ms(200).calm())
             .child(mark(if yes { glyph::TICK } else { glyph::DASH }, 14.0, if yes { "accent" } else { "faint" }))
             .child(div().flex_1().min_w_0().child(text))
     })
@@ -381,14 +383,6 @@ fn how_to_hide() -> Div {
     // (Words of their own, so the line breaks where it must and the key stays among them.)
     let words = |s: &str| s.split_whitespace().map(|w| div().mr(pt(4.0)).child(w.to_owned())).collect::<Vec<_>>();
     div().flex().flex_wrap().items_start().children(words(before)).child(key.mr(pt(5.5))).children(words(after))
-}
-
-/// How the lit answer comes to rest (`--nai-spring`).
-fn settle(t: f32) -> f32 {
-    const PLACES: [f32; 25] = [0.0, 0.049, 0.157, 0.285, 0.411, 0.525, 0.624, 0.706, 0.772, 0.825, 0.866, 0.899, 0.924, 0.943, 0.957, 0.968, 0.976, 0.982, 0.987, 0.99, 0.993, 0.995, 0.996, 0.997, 1.0];
-    let at = t.clamp(0.0, 1.0) * 24.0;
-    let i = (at as usize).min(23);
-    PLACES[i] + (PLACES[i + 1] - PLACES[i]) * (at - i as f32)
 }
 
 /// A light that runs under the answer clicked, while the question is up.
@@ -426,7 +420,7 @@ impl AiCard {
         let lit = div().absolute().top_0().bottom_0().left(relative(place(m).0)).w(relative(place(m).1)).rounded(pt(5.0)).bg(c("accent")).shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.45)).blur_radius(pt(12.0))]);
         match self.slid.filter(|(_, since)| since.elapsed() < SLIDE) {
             Some((was, since)) => lit
-                .with_animation(("ai-thumb", since.elapsed().as_millis() as usize / 1000), Animation::new(SLIDE).with_easing(settle), move |d, k| {
+                .with_animation(("ai-thumb", since.elapsed().as_millis() as usize / 1000), Animation::new(SLIDE).with_easing(ease::spring), move |d, k| {
                     let ((x, w), (to, wide)) = (place(was), place(m));
                     d.left(relative(x + (to - x) * k)).w(relative(w + (wide - w) * k))
                 })
@@ -458,6 +452,7 @@ impl AiCard {
                 .aria_label(label.clone())
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .relative()
+                .transition(motion::ms(200).only(&[Fading::Text]))
                 .map(|d| if on { d.text_color(c("ink")) } else { d.text_color(c("txt3")).hover(|s| s.text_color(c("hi"))) })
                 .when(self.picked == Some(to), |d| d.child(waiting()))
                 .when(focused && self.at == to, |d| d.shadow(vec![BoxShadow::new(px(0.0), px(0.0), c("hi")).spread_radius(pt(1.5)).inset()]))

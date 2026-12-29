@@ -22,7 +22,7 @@ impl Global for Open {}
 
 pub fn open(window: &mut Window, cx: &mut App) {
     let Some(online) = Online::global(cx).filter(|o| o.read(cx).state.update.is_some()) else { return };
-    if cx.try_global::<Open>().is_some_and(|o| layer::is_sheet(o.0.entity_id(), cx)) {
+    if is_open(cx) {
         return;
     }
     let sheet = cx.new(|cx| {
@@ -35,6 +35,11 @@ pub fn open(window: &mut Window, cx: &mut App) {
     });
     cx.set_global(Open(sheet.downgrade()));
     layer::sheet_bare(sheet, window, cx);
+}
+
+/// Whether the update sheet is open.
+pub fn is_open(cx: &App) -> bool {
+    cx.try_global::<Open>().is_some_and(|o| layer::is_sheet(o.0.entity_id(), cx))
 }
 
 /// A release's lines for this platform. On the Mac a line for Windows goes ("Windows: ...", "(Windows only)") and one for the Mac
@@ -139,7 +144,7 @@ impl Render for UpdateSheet {
                 .mb(u(7.0))
                 .pl(u(16.0))
                 .line_height(relative(1.45))
-                .child(div().absolute().top_0().left(u(2.0)).text_color(c("green")).font_weight(FontWeight::BOLD).child("\u{203a}"))
+                .child(div().text_selectable(false).absolute().top_0().left(u(2.0)).text_color(c("green")).font_weight(FontWeight::BOLD).child("\u{203a}"))
                 .child(div().text_color(c("hi")).child(kit::linked(("note", i), line, ranges, move |i, _, cx| host(cx).open_url(&urls[i], cx))))
         });
         let now = kit::foot_button("update-now", t(if busy { "cloud.update.updatingDots" } else { "cloud.update.now" }), Look::Main, !busy, |_, _, cx| {
@@ -184,7 +189,7 @@ impl Render for UpdateSheet {
                     .child(now),
             )
             .child(kit::sheet_edge())
-            .backdrop(DIALOG.0, DIALOG.1, px(12.0));
+            .backdrop(DIALOG.0, DIALOG.1, u(12.0));
         kit::over_dimmed(!busy, &self.focus, 0.4).child(layer::screen(panel, cx)).backdrop(4.0, 1.0, px(0.0))
     }
 }

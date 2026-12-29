@@ -6,6 +6,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::paths::hidden;
 use orbiterm_base::{prefs, t};
+use orbiterm_ui::display;
 use orbiterm_ui::system::numbers;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -85,11 +86,19 @@ pub(crate) fn set_on_top(id: &str, on: bool, cx: &mut App) {
     }
 }
 
-/// The app's own window: a note that isn't kept on top rides above it.
-fn main_window(cx: &mut App) -> Option<isize> {
+/// The app's own window.
+fn dashboard(cx: &mut App) -> Option<AnyWindowHandle> {
     let notes: Vec<WindowId> = cx.default_global::<Windows>().0.values().map(|o| o.window.window_id()).collect();
-    let main = cx.windows().into_iter().filter(|w| !notes.contains(&w.window_id())).min_by_key(|w| w.window_id())?;
-    main.update(cx, |_, window, _| native::handle(window)).ok()?
+    cx.windows().into_iter().filter(|w| !notes.contains(&w.window_id())).min_by_key(|w| w.window_id())
+}
+
+/// A note that isn't kept on top rides above it.
+fn main_window(cx: &mut App) -> Option<isize> {
+    dashboard(cx)?.update(cx, |_, window, _| native::handle(window)).ok()?
+}
+
+fn dashboard_place(cx: &mut App) -> Option<Bounds<Pixels>> {
+    dashboard(cx)?.update(cx, |_, window, _| display::place(window)).ok()
 }
 
 fn open(id: &str, focus: bool, cx: &mut App) {
@@ -114,12 +123,13 @@ fn open(id: &str, focus: bool, cx: &mut App) {
         show: shown,
         focus: shown && focus,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        display_id: orbiterm_ui::display::at(&bounds, cx),
+        display_id: display::at(&bounds, cx),
         titlebar: Some(TitlebarOptions { title: Some(title(if state::streamer(cx) { "" } else { &brief.name }).into()), appears_transparent: true, traffic_light_position: None }),
         app_owns_titlebar_drag: cfg!(target_os = "macos"),
         is_minimizable: false,
         window_min_size: Some(size(px(280.0), px(160.0))),
-        window_background: WindowBackgroundAppearance::Transparent,
+        // Windows' is opaque inside and see-through as a whole (`native::bare`).
+        window_background: if cfg!(windows) { WindowBackgroundAppearance::Opaque } else { WindowBackgroundAppearance::Transparent },
         ..Default::default()
     };
     // The panel behind it lets the note go first: one editor writes it at a time.
@@ -182,6 +192,7 @@ fn lib_gone(id: &str, cx: &App) -> bool {
 
 /// The notes that were in windows when the app last quit come back, without taking the keyboard.
 pub fn reopen_windows(cx: &mut App) {
+    cx.observe_displays(|_, cx| refit(cx)).detach();
     let Some(lib) = state::library(cx) else { return };
     let places = prefs::get(PLACES).and_then(|v| v.as_object().cloned()).unwrap_or_default();
     for (id, p) in places {
@@ -189,6 +200,18 @@ pub fn reopen_windows(cx: &mut App) {
             forget(&id);
         } else if p.get("open") == Some(&Value::Bool(true)) {
             open(&id, false, cx);
+        }
+    }
+}
+
+/// A display came, went or changed: each note is whole on one again.
+fn refit(cx: &mut App) {
+    let all: Vec<_> = cx.default_global::<Windows>().0.values().map(|o| o.window).collect();
+    for note in all {
+        let Ok(was) = note.update(cx, |_, window, _| display::place(window)) else { continue };
+        let now = fit(was, cx);
+        if now != was {
+            let _ = note.update(cx, |_, window, cx| display::put(window, now, cx));
         }
     }
 }
@@ -224,9 +247,7 @@ fn start(saved: Option<&Value>, cx: &mut App) -> Bounds<Pixels> {
     }
     let own = size(px(560.0), px(440.0));
     let count = cx.default_global::<Windows>().0.len();
-    let area = cx
-        .active_window()
-        .and_then(|w| w.update(cx, |_, window, _| window.bounds()).ok())
+    let area = dashboard_place(cx)
         .or_else(|| Some(cx.primary_display()?.visible_bounds()))
         .unwrap_or_else(|| Bounds::new(Point::default(), size(px(1440.0), px(900.0))));
     let step = px((count % 8) as f32 * 28.0);
@@ -250,15 +271,20 @@ fn frame_of(v: &Value, cx: &App) -> Option<Bounds<Pixels>> {
     (w >= 100.0 && h >= 100.0).then(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
 }
 
-/// All of it on the display it is mostly on, smaller only where that display is.
-fn fit(b: Bounds<Pixels>, cx: &App) -> Bounds<Pixels> {
+/// All of it on the display it is mostly on (else the dashboard's), smaller only where that display is.
+fn fit(b: Bounds<Pixels>, cx: &mut App) -> Bounds<Pixels> {
     let shared = |s: &Bounds<Pixels>| {
         let i = s.intersect(&b);
         f32::from(i.size.width).max(0.0) * f32::from(i.size.height).max(0.0)
     };
-    let screens: Vec<Bounds<Pixels>> = cx.displays().iter().map(|d| d.visible_bounds()).collect();
-    let Some(s) = screens.iter().copied().max_by(|a, b| shared(a).total_cmp(&shared(b))) else { return b };
-    let s = if shared(&s) > 0.0 { s } else { cx.primary_display().map_or(s, |d| d.visible_bounds()) };
+    let screens = display::screens(cx);
+    let Some(most) = screens.iter().map(|s| s.1).max_by(|a, b| shared(a).total_cmp(&shared(b))) else { return b };
+    let s = if shared(&most) > 0.0 {
+        most
+    } else {
+        let main = dashboard_place(cx).map(|b| b.center());
+        screens.iter().find(|s| main.is_some_and(|at| s.0.contains(&at))).unwrap_or(&screens[0]).1
+    };
     let own = size(b.size.width.max(px(280.0)).min(s.size.width), b.size.height.max(px(160.0)).min(s.size.height));
     Bounds::new(point(b.left().min(s.right() - own.width).max(s.left()), b.top().min(s.bottom() - own.height).max(s.top())), own)
 }
@@ -281,7 +307,7 @@ struct NoteWindow {
 impl NoteWindow {
     fn new(id: String, panel: Entity<NotePanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let moved = cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
-            let frame = numbers(window.bounds());
+            let frame = numbers(display::place(window));
             let id = this.id.clone();
             this.settle = Some(cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
@@ -315,7 +341,7 @@ impl Render for NoteWindow {
             .relative()
             .size_full()
             .overflow_hidden()
-            .rounded(px(10.0))
+            .map(|d| if cfg!(windows) { d.bg(crate::c("bg")) } else { d.rounded(px(10.0)) })
             .text_color(crate::c("txt"))
             .text_size(crate::pt(12.0))
             .font_family(orbiterm_ui::mono())

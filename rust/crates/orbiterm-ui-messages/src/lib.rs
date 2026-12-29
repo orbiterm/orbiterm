@@ -9,6 +9,7 @@ pub mod data;
 pub mod emoji;
 pub mod flow;
 pub mod friends;
+pub mod marked;
 pub mod native;
 pub mod notice;
 pub mod parts;
@@ -41,8 +42,6 @@ pub struct Hooks {
     pub strike: Option<Rc<dyn Fn(&str, (f32, f32, f32), &mut App) -> Option<Strike>>>,
     /// Under the newest rocket somebody fired at you: how long your shield holds, and "Fire back". None once it is over.
     pub fire_back: Option<Rc<dyn Fn(&str, &mut App) -> Option<AnyElement>>>,
-    /// How much bigger the user made the app's text, for the windows opened here.
-    pub scale: Option<fn() -> f32>,
 }
 
 /// Drawn over a friend's card, and how far the card is off its place while it is hit.
@@ -71,12 +70,8 @@ pub(crate) fn hooks(cx: &App) -> Hooks {
     cx.try_global::<Set>().map(|s| s.0.clone()).unwrap_or_default()
 }
 
-/// The size of one em in a window of ours.
-pub(crate) fn rem(cx: &App) -> Pixels {
-    px(TEXT * hooks(cx).scale.map_or(1.0, |s| s()))
-}
-
-/// The app's web pages were measured in points at its smallest text; here they follow the text.
+/// A css px of the pages. In the main window it grows with the text-size setting; the chats and the notices have windows of their
+/// own, which keep the usual size.
 pub(crate) fn u(points: f32) -> Rems {
     em(points / TEXT)
 }

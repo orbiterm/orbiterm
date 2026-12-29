@@ -18,6 +18,9 @@ use std::{
 mod fade;
 pub use fade::EdgeFade;
 pub(crate) use fade::Fade;
+// ORBITERM: what moves or fades by itself.
+mod moving;
+use moving::{MovingGlyphs, MovingPicture};
 
 #[expect(missing_docs)]
 pub type DrawOrder = u32;
@@ -76,8 +79,13 @@ pub struct Scene {
     animations: Vec<SpriteAnimation>,
     // HERDR: Quad is a GPU buffer layout. Keep timed fills out of that layout.
     quad_animations: Vec<QuadAnimation>,
+    // ORBITERM: shadows that come and go.
+    shadow_animations: Vec<ShadowAnimation>,
     // ORBITERM: the fades everything painted now lies under.
     pub(crate) fades: Vec<Fade>,
+    // ORBITERM: what will move, while it is painted, and the colour glyphs that do.
+    gathered: Option<Vec<Primitive>>,
+    moving_pictures: Vec<MovingPicture>,
 }
 
 #[expect(missing_docs)]
@@ -100,7 +108,10 @@ impl Scene {
         self.rings.clear();
         self.animations.clear();
         self.quad_animations.clear();
+        self.shadow_animations.clear();
         self.fades.clear();
+        self.gathered = None;
+        self.moving_pictures.clear();
     }
 
     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
@@ -127,7 +138,13 @@ impl Scene {
     ) {
         sprite.animation = SpriteAnimationId(self.animations.len() as u32);
         animation.base_color = sprite.color;
-        if self.try_insert_primitive(sprite.into()) {
+        // ORBITERM: it has its place in the order all the way, and isn't left out when it begins out of sight.
+        let [from, to] = animation
+            .transformation
+            .ends()
+            .map(|pose| pose.into_matrix(animation.center, animation.scale_factor).transform_bounds(sprite.bounds));
+        let way = from.union(&to).intersect(&sprite.content_mask.bounds);
+        if self.try_insert_within(sprite.into(), way) {
             self.animations.push(animation);
         }
     }
@@ -158,6 +175,11 @@ impl Scene {
                     .iter()
                     .map(|animation| &animation.transformation),
             )
+            .chain(
+                self.shadow_animations
+                    .iter()
+                    .map(|animation| &animation.transformation),
+            )
             .map(|timed| timed.min_frame_interval().unwrap_or_default())
             .min()
     }
@@ -176,14 +198,20 @@ impl Scene {
                 quad.background = animation.background.opacity(alpha);
             }
         }
+        for animation in &self.shadow_animations {
+            if let Some(shadow) = self.shadows.get_mut(animation.index) {
+                shadow.color = animation
+                    .color
+                    .opacity(animation.transformation.at(elapsed).alpha_factor());
+            }
+        }
         for animation in &self.animations {
             let Some(sprite) = self.monochrome_sprites.get_mut(animation.sprite_index) else {
                 continue;
             };
-            let pose = animation.transformation.at(elapsed);
-            sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
-            sprite.color = animation.base_color.opacity(pose.alpha_factor());
+            animation.pose(sprite, elapsed);
         }
+        self.advance_moving_pictures(elapsed);
     }
 
     pub fn len(&self) -> usize {
@@ -268,7 +296,7 @@ impl Scene {
             let kind = primitive.kind();
             bounds = bounds.join(&primitive.clipped_bounds());
             max_kind = max_kind.max(kind);
-            max_shared_kind = max_shared_kind.min(kind.max_shared_kind());
+            max_shared_kind = max_shared_kind.min(primitive.max_shared_kind());
         }
         let order = self
             .primitive_bounds
@@ -279,6 +307,10 @@ impl Scene {
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
+        if let Some(gathered) = &mut self.gathered {
+            gathered.push(primitive.into());
+            return;
+        }
         if self.fades.is_empty() {
             self.try_insert_primitive(primitive.into());
             return;
@@ -291,6 +323,14 @@ impl Scene {
     /// Returns whether the primitive was kept, rather than clipped away.
     fn try_insert_primitive(&mut self, primitive: Primitive) -> bool {
         let clipped_bounds = primitive.clipped_bounds();
+        self.try_insert_within(primitive, clipped_bounds)
+    }
+
+    fn try_insert_within(
+        &mut self,
+        primitive: Primitive,
+        clipped_bounds: Bounds<ScaledPixels>,
+    ) -> bool {
         if clipped_bounds.is_empty() {
             return false;
         }
@@ -301,7 +341,7 @@ impl Scene {
         {
             layer.bounds = layer.bounds.join(&clipped_bounds);
             layer.max_kind = layer.max_kind.max(kind);
-            layer.max_shared_kind = layer.max_shared_kind.min(kind.max_shared_kind());
+            layer.max_shared_kind = layer.max_shared_kind.min(primitive.max_shared_kind());
             layer.has_native_view |=
                 matches!(kind, PrimitiveKind::NativeView | PrimitiveKind::Backdrop);
             let index = self.paint_operations.len();
@@ -312,7 +352,7 @@ impl Scene {
         } else {
             let order = self
                 .primitive_bounds
-                .insert(clipped_bounds, kind, kind.max_shared_kind());
+                .insert(clipped_bounds, kind, primitive.max_shared_kind());
             self.push_primitive(primitive.clone(), order);
         }
         self.paint_operations
@@ -331,6 +371,14 @@ impl Scene {
                     transformation: *transformation,
                 });
                 self.quads.push(Quad { order, ..quad });
+            }
+            Primitive::AnimatedShadow(shadow, transformation) => {
+                self.shadow_animations.push(ShadowAnimation {
+                    index: self.shadows.len(),
+                    color: shadow.color,
+                    transformation: *transformation,
+                });
+                self.shadows.push(Shadow { order, ..shadow });
             }
             Primitive::Path(mut path) => {
                 path.order = order;
@@ -361,6 +409,7 @@ impl Scene {
                 ..backdrop
             }),
             Primitive::Ring(ring) => self.rings.push(PaintRing { order, ..ring }),
+            Primitive::MovingGlyphs(moving) => self.push_moving(&moving, order),
         }
     }
 
@@ -390,7 +439,19 @@ impl Scene {
     pub fn finish(&mut self) {
         debug_assert!(self.layer_stack.is_empty(), "unbalanced scene layers");
         let keys = &mut Vec::new();
-        sort_in_place(&mut self.shadows, keys, |shadow| (shadow.order, 0));
+        sort_and_remap(
+            &mut self.shadows,
+            keys,
+            |shadow| (shadow.order, 0),
+            |shadows, keys| {
+                for animation in &mut self.shadow_animations {
+                    let order = shadows[animation.index].order;
+                    animation.index = keys
+                        .binary_search(&((order as u64) << 32, animation.index as u32))
+                        .unwrap();
+                }
+            },
+        );
         // HERDR: The sort keys include the insertion index, even for equal orders.
         sort_and_remap(
             &mut self.quads,
@@ -431,6 +492,7 @@ impl Scene {
                 }
             }
         }
+        self.find_moving_pictures();
     }
 
     /// Drops every occurrence of a native view but the one painted first,
@@ -613,6 +675,8 @@ pub enum Primitive {
     Quad(Quad),
     // HERDR: retain the base fill and timing when replaying cached paint operations.
     AnimatedFill(Quad, Box<TimedTransformation>),
+    // ORBITERM: the same of a shadow.
+    AnimatedShadow(Shadow, Box<TimedTransformation>),
     Path(PaintedPath),
     Underline(Underline),
     MonochromeSprite(MonochromeSprite),
@@ -622,13 +686,14 @@ pub enum Primitive {
     NativeView(PaintNativeView),
     Backdrop(PaintBackdrop),
     Ring(PaintRing),
+    MovingGlyphs(Rc<MovingGlyphs>),
 }
 
 #[expect(missing_docs)]
 impl Primitive {
     pub(crate) fn kind(&self) -> PrimitiveKind {
         match self {
-            Primitive::Shadow(_) => PrimitiveKind::Shadow,
+            Primitive::Shadow(_) | Primitive::AnimatedShadow(..) => PrimitiveKind::Shadow,
             Primitive::Quad(_) | Primitive::AnimatedFill(..) => PrimitiveKind::Quad,
             Primitive::Path(_) => PrimitiveKind::Path,
             Primitive::Underline(_) => PrimitiveKind::Underline,
@@ -639,12 +704,21 @@ impl Primitive {
             Primitive::NativeView(_) => PrimitiveKind::NativeView,
             Primitive::Backdrop(_) => PrimitiveKind::Backdrop,
             Primitive::Ring(_) => PrimitiveKind::Ring,
+            // The colour glyphs' kind; the letters lie below them.
+            Primitive::MovingGlyphs(_) => PrimitiveKind::PolychromeSprite,
+        }
+    }
+
+    fn max_shared_kind(&self) -> PrimitiveKind {
+        match self {
+            Primitive::MovingGlyphs(_) => PrimitiveKind::MonochromeSprite.max_shared_kind(),
+            _ => self.kind().max_shared_kind(),
         }
     }
 
     pub fn bounds(&self) -> &Bounds<ScaledPixels> {
         match self {
-            Primitive::Shadow(shadow) => &shadow.bounds,
+            Primitive::Shadow(shadow) | Primitive::AnimatedShadow(shadow, _) => &shadow.bounds,
             Primitive::Quad(quad) | Primitive::AnimatedFill(quad, _) => &quad.bounds,
             Primitive::Path(path) => &path.bounds,
             Primitive::Underline(underline) => &underline.bounds,
@@ -655,6 +729,7 @@ impl Primitive {
             Primitive::NativeView(native_view) => &native_view.bounds,
             Primitive::Backdrop(backdrop) => &backdrop.bounds,
             Primitive::Ring(ring) => &ring.bounds,
+            Primitive::MovingGlyphs(moving) => &moving.mask.bounds,
         }
     }
 
@@ -674,7 +749,9 @@ impl Primitive {
 
     pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
         match self {
-            Primitive::Shadow(shadow) => &shadow.content_mask,
+            Primitive::Shadow(shadow) | Primitive::AnimatedShadow(shadow, _) => {
+                &shadow.content_mask
+            }
             Primitive::Quad(quad) | Primitive::AnimatedFill(quad, _) => &quad.content_mask,
             Primitive::Path(path) => &path.paint.content_mask,
             Primitive::Underline(underline) => &underline.content_mask,
@@ -685,6 +762,7 @@ impl Primitive {
             Primitive::NativeView(native_view) => &native_view.content_mask,
             Primitive::Backdrop(backdrop) => &backdrop.content_mask,
             Primitive::Ring(ring) => &ring.content_mask,
+            Primitive::MovingGlyphs(moving) => &moving.mask,
         }
     }
 }
@@ -1268,6 +1346,12 @@ impl Default for SpriteAnimationId {
     }
 }
 
+struct ShadowAnimation {
+    index: usize,
+    color: Hsla,
+    transformation: TimedTransformation,
+}
+
 struct QuadAnimation {
     index: usize,
     background: Background,
@@ -1283,6 +1367,8 @@ pub(crate) struct SpriteAnimation {
     scale_factor: f32,
     base_color: Hsla,
     sprite_index: usize,
+    // ORBITERM: the fades a glyph passes under.
+    under: [Option<Fade>; 2],
 }
 
 impl SpriteAnimation {
@@ -1297,6 +1383,7 @@ impl SpriteAnimation {
             scale_factor,
             base_color: Hsla::default(),
             sprite_index: usize::MAX,
+            under: [None; 2],
         }
     }
 }

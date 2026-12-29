@@ -4,8 +4,13 @@
 use crate::common::read_font;
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_ui::em;
+use orbiterm_ui::ease;
+use orbiterm_ui::motion::{ms, toward};
+use orbiterm_ui::{down, em, shape};
+use orbiterm_ui::notice::light;
+use orbiterm_ui::scope::cpx;
 use std::rc::Rc;
+use std::time::Duration;
 
 pub fn bg() -> Hsla {
     rgb(0x0f0907).into()
@@ -49,9 +54,61 @@ pub fn rem(n: f32) -> Rems {
     em(n * 1.28)
 }
 
+/// The same in pixels.
+pub fn rem_px(n: f32) -> Pixels {
+    cpx(n * 16.0)
+}
+
 /// CSS pixels of text to the kit's em.
 pub fn fs(px_: f32) -> Rems {
     em(px_ / 12.5)
+}
+
+/// css's `inset 0 0 0 1px`: a hairline inside the edge that takes no room.
+pub fn ring(color: Hsla) -> BoxShadow {
+    BoxShadow { spread_radius: cpx(1.0), inset: true, ..light(color, 0.0) }
+}
+
+/// css's `inset 0 1px 0`: light along the top edge.
+pub fn lip(color: Hsla) -> BoxShadow {
+    BoxShadow { offset: point(px(0.0), cpx(1.0)), inset: true, ..light(color, 0.0) }
+}
+
+/// A filling in a box whose corners are `radius` css px round: the lowest `high` css px of it (all of it when None), from the
+/// left for `share` of its width, cut along the corners as css's `overflow: hidden` cuts it.
+pub fn filling(radius: f32, high: Option<f32>, share: f32, color: impl Into<Background>) -> impl IntoElement {
+    let color = color.into();
+    let draw = move |b: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+        let r = cpx(radius).min(b.size.height / 2.0);
+        let top = high.map_or(b.top(), |h| b.bottom() - cpx(h));
+        // How far the round corner leaves the side at this height.
+        let cut = |y: Pixels| {
+            let into = f32::from(r - (y - b.top()).min(b.bottom() - y)).max(0.0);
+            r - px((f32::from(r).powi(2) - into.powi(2)).max(0.0).sqrt())
+        };
+        const STEPS: usize = 24;
+        let heights = || (0..=STEPS).map(|i| top + (b.bottom() - top) * (i as f32 / STEPS as f32));
+        let end = b.left() + b.size.width * share;
+        let mut path = PathBuilder::fill();
+        path.move_to(point(b.left() + cut(top), top));
+        for y in heights() {
+            path.line_to(point(b.left() + cut(y), y));
+        }
+        for y in heights().collect::<Vec<_>>().into_iter().rev() {
+            path.line_to(point(end.min(b.right() - cut(y)).max(b.left() + cut(y)), y));
+        }
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+    };
+    canvas(|_, _, _| {}, draw).absolute().inset_0().size_full()
+}
+
+/// Comes in once, from `above` css px over its place.
+pub fn drop_in(id: impl Into<ElementId>, above: f32, el: Div) -> AnimationElement<Div> {
+    let easing = |k| ease::bezier(0.22, 1.0, 0.36, 1.0, k);
+    el.with_animation(id, Animation::new(Duration::from_millis(260)).with_easing(easing), move |el, k| el.opacity(k).relative().top(-cpx(above) * (1.0 - k)))
 }
 
 macro_rules! ic {
@@ -168,6 +225,15 @@ pub fn choice<T: Clone + PartialEq + 'static>(
     let at = all.iter().position(|(v, _)| v == now).unwrap_or(0);
     let (next, before) = (all[(at + 1) % all.len()].0.clone(), all[(at + all.len() - 1) % all.len()].0.clone());
     let (step, focused) = (pick.clone(), focus.clone());
+    let n = all.len() as f32;
+    let (hi, lo, edge, over) = if heavy {
+        (redc(0.46), redc(0.26), redc(0.6), Hsla::from(rgb(0xffc8c8)).opacity(0.28))
+    } else {
+        (orange().opacity(0.5), orange().opacity(0.3), orange().opacity(0.55), Hsla::from(rgb(0xffe2be)).opacity(0.32))
+    };
+    let thumb = toward("thumb", at as f32, Duration::from_millis(300), move |at| {
+        div().absolute().top_0().bottom_0().left(relative(at / n)).w(relative(1.0 / n)).rounded_full().bg(down(hi, lo)).shadow(vec![ring(edge), lip(over)]).into_any_element()
+    });
     div()
         .id(id)
         .track_focus(focus)
@@ -186,11 +252,10 @@ pub fn choice<T: Clone + PartialEq + 'static>(
         .p(rem(0.1875))
         .rounded_full()
         .bg(cream(0.06))
-        .border_1()
-        .border_color(line())
+        .shadow(vec![ring(line())])
         .role(Role::RadioGroup)
         .aria_label(label)
-        .children(all.iter().enumerate().map(|(i, (value, text))| {
+        .child(div().relative().flex().child(thumb.curve(ease::spring).calm()).children(all.iter().enumerate().map(|(i, (value, text))| {
             let on = value == now;
             let (v, pick) = (value.clone(), pick.clone());
             // Every button is as wide as the widest label (a grid of equal columns in main).
@@ -202,22 +267,16 @@ pub fn choice<T: Clone + PartialEq + 'static>(
                 .h(rem(1.875))
                 .px(rem(0.875))
                 .rounded_full()
-                .cursor_pointer()
+                .cursor(shape::pointer())
                 .whitespace_nowrap()
                 .font_family(read_font())
                 .text_size(fs(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .aria_label(text.clone())
-                .map(|d| {
-                    if on {
-                        let (hi, lo, edge) = if heavy { (redc(0.46), redc(0.26), redc(0.6)) } else { (orange().opacity(0.5), orange().opacity(0.3), orange().opacity(0.55)) };
-                        d.bg(linear_gradient(180.0, linear_color_stop(hi, 0.0), linear_color_stop(lo, 1.0))).border_1().border_color(edge).text_color(cream(1.0))
-                    } else {
-                        d.border_1().border_color(gpui::transparent_black()).text_color(txt2()).hover(|s| s.text_color(cream(1.0)))
-                    }
-                })
+                .transition(ms(150))
+                .map(|d| if on { d.text_color(cream(1.0)) } else { d.text_color(txt2()).hover(|s| s.text_color(cream(1.0))) })
                 .child(sizer)
                 .child(div().absolute().inset_0().flex().items_center().justify_center().child(text.clone()))
                 .on_click(move |_, window, cx| pick(&v, window, cx))
-        }))
+        })))
 }

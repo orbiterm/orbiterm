@@ -71,7 +71,7 @@ impl ChatsView {
             .pr(em(0.1))
             .child(div().flex_none().text_color(c("txt3")).text_size(em(0.78)).font_weight(FontWeight::BOLD).child(shape::spaced(&shape::upper(&t("chats.fold.saved")), 0.14, em(0.78))))
             .child(div().flex_none().text_color(c("dim")).text_size(em(0.78)).child(shape::spaced(&self.list.saved.to_string(), 0.04, em(0.78))))
-            .child(div().flex_1().h(cpx(1.0)).bg(ui::hair()).group_hover("fold-bar", |s| s.bg(ca("accent", 0.35))))
+            .child(div().flex_1().h(cpx(1.0)).bg(ui::hair()).transition(ui::motion::ms_out(150).calm()).group_hover("fold-bar", |s| s.bg(ca("accent", 0.35))))
             .child(
                 div()
                     .flex()
@@ -88,8 +88,9 @@ impl ChatsView {
                     .text_color(c("accent-soft"))
                     .text_size(em(PILL))
                     .font_weight(FontWeight::BOLD)
+                    .transition(ui::motion::ms_out(150).calm())
                     .group_hover("fold-bar", move |s| s.border_color(c("accent")).bg(ca("accent", 0.22)).text_color(c("hi")).shadow(vec![light]))
-                    .child(icon(UP, 0.9 * PILL, c("accent-soft")).group_hover("fold-bar", |s| s.text_color(c("hi"))))
+                    .child(icon(UP, 0.9 * PILL, c("accent-soft")).transition(ui::motion::ms_out(150).calm()).group_hover("fold-bar", |s| s.text_color(c("hi"))))
                     .child(shape::spaced(&t("chats.fold.hide"), 0.05, em(PILL)))
                     .when(!key.is_empty(), |d| d.child(key_cap(key, PILL))),
             )
@@ -118,6 +119,7 @@ impl ChatsView {
                 .rounded(em(0.5))
                 .bg(warm(0.22, 0.06))
                 .shadow(light(0.14, 0.1))
+                .transition(ui::motion::ms_out(150).calm())
                 .group_hover("fold-bar", move |s| s.border_color(c("accent")).bg(warm(0.32, 0.1)).shadow(light(0.2, 0.3)))
                 .child(
                     div()
@@ -130,8 +132,11 @@ impl ChatsView {
                         .border_1()
                         .border_color(ca("accent", 0.75))
                         .bg(ca("accent", 0.18))
+                        .transition(ui::motion::ms_out(150).calm())
                         .group_hover("fold-bar", |s| s.bg(c("accent")))
-                        .child(icon(DOWN, 1.0, c("accent-pale")).relative().when(over, |d| d.text_color(c("ink")).top(em(0.12)))),
+                        .child(ui::motion::toward("fold-down", if over { 0.12 } else { 0.0 }, Duration::from_millis(200), move |down| {
+                            icon(DOWN, 1.0, c(if over { "ink" } else { "accent-pale" })).relative().top(em(down)).transition(ui::motion::ms_out(150).calm()).into_any_element()
+                        }).curve(ui::ease::rest).calm()),
                 )
                 .child(
                     div()
@@ -186,6 +191,8 @@ impl ChatsView {
     pub(super) fn search_field(&self, writes: bool, cx: &Context<Self>) -> impl IntoElement {
         let typed = !self.page.query.is_empty();
         div()
+            // A click elsewhere leaves it, also one on what takes no focus.
+            .when(writes, |d| d.on_mouse_down_out(|_, window, cx| window.blur(cx)))
             // Down goes on into the list; Esc clears the words and leaves.
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
                 this.at = None;

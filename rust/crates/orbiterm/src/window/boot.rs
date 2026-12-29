@@ -7,8 +7,7 @@ use gpui::*;
 use orbiterm_base::t;
 use orbiterm_ui::ease::bezier;
 use orbiterm_ui::glow::glow;
-use orbiterm_ui::pictures::{SHADOW_PAD, logo_large, logo_shadow};
-use std::sync::{Arc, LazyLock};
+use orbiterm_ui::pictures::{logo_glow, logo_large};
 use std::time::{Duration, Instant};
 
 /// How long it takes to fade (`#boot` transition), and when motion is reduced.
@@ -18,9 +17,6 @@ const FADE_STILL: Duration = Duration::from_millis(200);
 pub(super) fn fade(cx: &App) -> Duration {
     if cx.reduce_motion() { FADE_STILL } else { FADE }
 }
-
-/// The logo's glow at rest (blur 16, alpha .65) and at the top of its pulse (30, .95), in the logo's orange.
-static GLOWS: LazyLock<Option<(Arc<RenderImage>, Arc<RenderImage>)>> = LazyLock::new(|| Some((logo_shadow(16.0, 0.65, (255, 136, 0))?, logo_shadow(30.0, 0.95, (255, 136, 0))?)));
 
 /// The screen, `since` it was first drawn; `going` is when its fade began.
 pub(super) fn screen(since: Instant, going: Option<Instant>, window: &mut Window, cx: &App) -> Option<AnyElement> {
@@ -47,21 +43,23 @@ pub(super) fn screen(since: Instant, going: Option<Instant>, window: &mut Window
     Some(root(shown, logo(beat), tag, rules).into_any_element())
 }
 
+/// The logo and its glow, at rest (16 px, .65) and at the top of its pulse (30 px, .95): one goes over into the other.
 fn logo(beat: f32) -> impl IntoElement {
     let (w, h) = (132.0, 132.0 * 320.0 / 404.0);
-    let k = (1.0 + 0.04 * beat) * 132.0 / 404.0;
-    let (rest, top) = GLOWS.as_ref().map(|(a, b)| (a.clone(), b.clone())).unzip();
-    let full = 404.0 + 2.0 * SHADOW_PAD as f32;
-    let tall = 320.0 + 2.0 * SHADOW_PAD as f32;
-    let place = |d: Div| d.absolute().left(cpx(w / 2.0 - full * k / 2.0)).top(cpx(h / 2.0 - tall * k / 2.0)).w(cpx(full * k)).h(cpx(tall * k)).flex_none();
+    let k = 1.0 + 0.04 * beat;
+    let place = |pad: f32| {
+        let (wide, tall) = ((w + 2.0 * pad) * k, (h + 2.0 * pad) * k);
+        div().absolute().left(cpx((w - wide) / 2.0)).top(cpx((h - tall) / 2.0)).w(cpx(wide)).h(cpx(tall)).flex_none()
+    };
+    let glow = |soft: f32, alpha: f32, shown: f32| logo_glow(w, soft, alpha).map(|(glow, pad)| place(pad).opacity(shown).child(img(glow).size_full()));
     div()
         .relative()
         .flex_none()
         .w(cpx(w))
         .h(cpx(h))
-        .children(rest.map(|g| place(div()).opacity(1.0 - beat).child(img(g).size_full())))
-        .children(top.map(|g| place(div()).opacity(beat).child(img(g).size_full())))
-        .children(logo_large().map(|l| div().absolute().left(cpx(w / 2.0 - 404.0 * k / 2.0)).top(cpx(h / 2.0 - 320.0 * k / 2.0)).w(cpx(404.0 * k)).h(cpx(320.0 * k)).child(img(l).size_full())))
+        .children(glow(16.0, 0.65, 1.0 - beat))
+        .children(glow(30.0, 0.95, beat))
+        .children(logo_large().map(|l| place(0.0).child(img(l).size_full())))
 }
 
 fn root(shown: f32, logo: impl IntoElement, tag: f32, rules: f32) -> impl IntoElement {

@@ -3,11 +3,35 @@
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
+use orbiterm_ui::ease;
+use orbiterm_ui::scope::{base, cpx};
 use orbiterm_ui::{self as ui, c, ca, em};
+use std::time::Duration;
 
-/// A CSS rem as the app's em: the page's root is 16px, the app's text 12.5.
-pub fn rem(n: f32) -> Rems {
-    em(n * 1.28)
+/// A CSS rem: the page's root is 16px.
+pub fn rem(n: f32) -> Pixels {
+    cpx(n * 16.0)
+}
+
+/// `rgba(255, 244, 230, a)`: the page's own white, for hairlines on pictures.
+pub fn cream(a: f32) -> Hsla {
+    Hsla::from(rgb(0xfff4e6)).opacity(a)
+}
+
+/// An icon in the accent's colour with `filter: drop-shadow(0 0 <soft>px …)` of it, `strength` strong.
+pub fn shining(svg: &'static str, size: f32, soft: f32, strength: f32, cx: &mut App) -> impl IntoElement {
+    let accent = u32::from(Rgba::from(c("accent"))) >> 8;
+    base(ui::pictures::shining(svg, (size, size), accent, soft, accent, strength, cx))
+}
+
+/// What comes in, in so many milliseconds.
+pub fn fade_in<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, ms: u64, el: E) -> AnimationElement<E> {
+    el.with_animation(id, Animation::new(Duration::from_millis(ms)).with_easing(|k| ease::bezier(0.22, 1.0, 0.36, 1.0, k)), |el, k| el.opacity(k))
+}
+
+/// An icon `size` css px high in a dialog, whose em is 12.
+pub fn glyph(svg: &'static str, size: f32, color: Hsla) -> Svg {
+    ui::icon(svg, size / 12.0, color)
 }
 
 macro_rules! ic {
@@ -111,35 +135,47 @@ pub fn with_piece(key: &str, name: &str, params: &[(&str, &str)], piece: impl In
 }
 
 /// The window's title bar: the three lights (only the red one does anything), the icon and the name.
-pub fn title_bar(icon: &'static str, name: String, close: impl Fn(&mut Window, &mut App) + 'static) -> Div {
-    let light = |color: u32| div().size(px(12.0)).rounded_full().bg(rgb(color)).flex_none();
+pub fn title_bar(icon: &'static str, name: String, close: impl Fn(&mut Window, &mut App) + 'static, cx: &mut App) -> Div {
+    // Their signs show while the pointer is over any of them.
+    let light = |color: u32, sign: &'static str| {
+        div()
+            .flex_none()
+            .size(cpx(12.0))
+            .rounded_full()
+            .bg(rgb(color))
+            .border(px(0.5))
+            .border_color(black().opacity(0.35))
+            .cursor(ui::shape::pointer())
+            .child(div().size_full().flex().items_center().justify_center().text_size(cpx(9.0)).font_weight(FontWeight::BOLD).text_color(transparent_black()).group_hover("lights", |s| s.text_color(black().opacity(0.6))).child(sign))
+    };
     div()
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(9.0))
-        .h(px(34.0))
-        .px(px(14.0))
+        .gap(cpx(9.0))
+        .h(cpx(34.0))
+        .px(cpx(14.0))
         .relative()
+        .rounded_t(cpx(12.0))
         .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.0), 1.0)))
         // `repeating-linear-gradient(90deg, glow .07 0 1px, transparent 1px 18px)`.
-        .child(ui::chrome::title_grid())
+        .child(ui::chrome::title_grid(cpx(1.0)))
         .child(
             div()
                 .flex()
-                .gap(px(8.0))
-                .mr(px(4.0))
+                .group("lights")
+                .gap(cpx(8.0))
+                .mr(cpx(4.0))
                 .child(
-                    light(0xff5f57)
+                    light(0xff5f57, "\u{d7}")
                         .id("light-close")
-                        .cursor_pointer()
                         .aria_label(t("common.close"))
                         .tooltip(ui::tip(t("common.close")))
                         .on_click(move |_, window, cx| close(window, cx)),
                 )
-                .child(light(0xfebc2e))
-                .child(light(0x28c840)),
+                .child(light(0xfebc2e, "\u{2013}"))
+                .child(light(0x28c840, "+")),
         )
-        .child(ui::icon(icon, 1.3, c("accent")))
+        .child(shining(icon, 16.0, 6.0, 0.8, cx))
         .child(ui::shape::spaced(&crate::common::upper(&name), 0.14, em(1.0)).text_color(c("hi")).font_weight(FontWeight::BOLD))
 }

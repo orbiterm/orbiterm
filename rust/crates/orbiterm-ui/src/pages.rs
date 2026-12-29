@@ -12,13 +12,6 @@ pub trait Page: Render + Focusable {
     /// What its tab says.
     fn title(&self, cx: &App) -> SharedString;
 
-    fn icon(&self) -> &'static str;
-
-    /// Unsaved work: a dot on the tab.
-    fn dirty(&self, _: &App) -> bool {
-        false
-    }
-
     /// The tab is about to close. False keeps it open: the page asks its question itself, and closes with `pages::close`.
     fn may_close(&mut self, _: &mut Window, _: &mut Context<Self>) -> bool {
         true
@@ -33,21 +26,17 @@ pub struct Handle {
     /// What it shows, one tab for each: "settings", "git:/Users/…/repo".
     pub key: SharedString,
     pub view: AnyView,
-    pub icon: &'static str,
     title: Rc<dyn Fn(&App) -> SharedString>,
-    dirty: Rc<dyn Fn(&App) -> bool>,
     focus: Rc<dyn Fn(&App) -> FocusHandle>,
     may_close: Closes,
 }
 
 impl Handle {
-    pub fn new<P: Page>(key: impl Into<SharedString>, page: Entity<P>, cx: &App) -> Handle {
-        let (t, d, f, c) = (page.clone(), page.clone(), page.clone(), page.clone());
+    pub fn new<P: Page>(key: impl Into<SharedString>, page: Entity<P>) -> Handle {
+        let (t, f, c) = (page.clone(), page.clone(), page.clone());
         Handle {
             key: key.into(),
-            icon: page.read(cx).icon(),
             title: Rc::new(move |cx| t.read(cx).title(cx)),
-            dirty: Rc::new(move |cx| d.read(cx).dirty(cx)),
             focus: Rc::new(move |cx| f.focus_handle(cx)),
             may_close: Rc::new(move |window, cx| c.update(cx, |p, cx| p.may_close(window, cx))),
             view: page.into(),
@@ -56,10 +45,6 @@ impl Handle {
 
     pub fn title(&self, cx: &App) -> SharedString {
         (self.title)(cx)
-    }
-
-    pub fn dirty(&self, cx: &App) -> bool {
-        (self.dirty)(cx)
     }
 
     pub fn focus(&self, cx: &App) -> FocusHandle {
@@ -115,7 +100,7 @@ pub fn show<P: Page>(key: impl Into<SharedString>, window: &mut Window, cx: &mut
         return;
     }
     let page = make(window, cx);
-    let handle = Handle::new(key, page, cx);
+    let handle = Handle::new(key, page);
     frame.open_page(handle, window, cx);
 }
 

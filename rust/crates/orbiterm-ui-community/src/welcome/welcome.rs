@@ -9,7 +9,7 @@ mod steps;
 use parts::*;
 use super::{err, machine, tag_text};
 use super::heading;
-use crate::chrome::{pk, pk_body, pk_button, pk_foot, pk_off, pk_title};
+use crate::chrome::{pk, pk_body, pk_button, pk_edge, pk_foot, pk_note, pk_off, pk_title};
 use crate::common::{bold, marked, open_url};
 use gpui::prelude::*;
 use gpui::*;
@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 const MAX: usize = 16;
 const LEGAL: &str = "https://orbiterm.dev";
-const GH: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"#000\" d=\"M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55v-2.1c-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.78 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.77.11 3.06.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.42.36.79 1.07.79 2.16v3.2c0 .31.21.67.79.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z\"/></svg>";
+const GH: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#000" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>"##;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Step {
@@ -186,7 +186,8 @@ impl Welcome {
                 }));
                 input.update(cx, |s, cx| {
                     s.set_editor_style(field_style());
-                    s.focus(window, cx)
+                    s.focus(window, cx);
+                    s.select_all(window, cx);
                 });
                 self.name = Some(input);
             }
@@ -341,13 +342,15 @@ impl Render for Welcome {
             }))
             .child(crt(
                 pk(38.4)
+                    .max_w(relative(0.92))
                     .id("welcome-box")
                     .role(Role::Dialog)
                     .aria_label("ORBITERM")
                     .child(pk_title("ORBITERM", t("cloud.welcome.for"), None))
                     .child(body)
                     .child(foot)
-                    .backdrop(DIALOG.0, DIALOG.1, px(12.0)),
+                    .child(pk_edge())
+                    .backdrop(DIALOG.0, DIALOG.1, cpx(12.0)),
                 self.opened,
                 self.closed,
             ))

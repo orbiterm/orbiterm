@@ -76,8 +76,8 @@ pub fn styled_as(src: &str, values: &[(&str, &str)], bold: Hsla, weight: FontWei
 }
 
 /// Quoted words, their letters `size` tall and at most so many lines of them; what a spoiler covers (a run of █) is a covered chip
-/// in them (`.cm-spm`).
-pub fn quoted(text: &str, size: Rems, lines: Option<usize>) -> Div {
+/// in them (`.cm-spm`). `blanks`: how many spaces of its font hold the chip (6 in a mono font, 12 in the others).
+pub fn quoted(text: &str, size: Rems, blanks: usize, lines: Option<usize>) -> Div {
     let mut out = String::from("\u{201c}");
     let mut chips = Vec::new();
     let mut rest = text;
@@ -85,7 +85,7 @@ pub fn quoted(text: &str, size: Rems, lines: Option<usize>) -> Div {
         out.push_str(&rest[..at]);
         // Room that never breaks, a little wider than the chip.
         let from = out.len();
-        out.push_str(&"\u{a0}".repeat(12));
+        out.push_str(&"\u{a0}".repeat(blanks));
         chips.push((from, out.len()));
         rest = rest[at..].trim_start_matches('\u{2588}');
     }

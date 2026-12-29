@@ -3,6 +3,7 @@
 //! `take` and feedbackfiles.js.
 
 use super::parts::{size_text, type_of};
+use super::video;
 use gpui::{App, ClipboardEntry, Image, ImageFormat, RenderImage};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::ApiError;
@@ -28,7 +29,10 @@ pub struct Taken {
     pub sha: String,
     /// A pasted picture written here: it is deleted with the file.
     pub temp: bool,
+    /// The part of it that shows on its tile.
     pub thumb: Option<Arc<RenderImage>>,
+    /// A video's picture, whole.
+    pub still: Option<Arc<RenderImage>>,
     pub dim: Option<(u32, u32)>,
     /// A video's length in seconds.
     pub secs: Option<f64>,
@@ -99,13 +103,20 @@ pub fn take(from: Vec<Source>, mut have: Have, first_id: u64) -> Outcome {
                 let id = first_id + out.files.len() as u64;
                 have.kinds.push(kind);
                 have.seen.push((sha.clone(), id, name.clone()));
-                let secs = if kind == Kind::Video { seconds(&path) } else { None };
-                let (thumb, dim) = match kind {
-                    Kind::Image => look(&path),
-                    // Quick Look gets stuck on a video it can't read.
-                    Kind::Video => (secs.and_then(|_| still(&path)), None),
+                let (whole, dim, secs) = match kind {
+                    Kind::Image => {
+                        let (small, dim) = look(&path);
+                        (small, dim, None)
+                    }
+                    Kind::Video => {
+                        let (secs, dim) = video::facts(&path);
+                        // Quick Look gets stuck on a video it can't read.
+                        (secs.and_then(|_| still(&path)), dim, secs)
+                    }
                 };
-                out.files.push(Taken { id, path, name, size, kind, sha, temp, thumb, dim, secs });
+                let thumb = whole.as_deref().and_then(tile_part);
+                let still = whole.filter(|_| kind == Kind::Video);
+                out.files.push(Taken { id, path, name, size, kind, sha, temp, thumb, still, dim, secs });
             }
             Err((why, same)) => {
                 out.notes.push(Note { name, why, same });
@@ -177,13 +188,29 @@ fn refusal(code: &str, video: bool) -> Option<String> {
     Some(t(&format!("cloud.feedback.err.{key}")))
 }
 
-/// A small picture, and a photo's size in pixels.
+/// A small picture, and a photo's size in pixels as it is seen: a phone writes which way it was held beside the pixels.
 fn look(path: &Path) -> (Option<Arc<RenderImage>>, Option<(u32, u32)>) {
-    let dim = image::ImageReader::open(path).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_dimensions().ok());
+    use image::ImageDecoder;
+    let decoder = image::ImageReader::open(path).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_decoder().ok());
+    let dim = decoder.map(|mut d| {
+        let (w, h) = d.dimensions();
+        let turned = d.orientation().is_ok_and(|o| matches!(o.to_exif(), 5..=8));
+        if turned { (h, w) } else { (w, h) }
+    });
     if dim.is_some_and(|(w, h)| u64::from(w) * u64::from(h) > THUMB_PIXELS) {
         return (None, dim);
     }
     (small(path), dim)
+}
+
+/// What a tile (4 by 3) shows of a picture: the top of a tall one, the middle of a wide one.
+fn tile_part(whole: &RenderImage) -> Option<Arc<RenderImage>> {
+    let size = whole.size(0);
+    let (w, h) = (size.width.0 as u32, size.height.0 as u32);
+    let all = image::RgbaImage::from_raw(w, h, whole.as_bytes(0)?.to_vec())?;
+    let (tw, th) = if h * 4 > w * 3 { (w, w * 3 / 4) } else { (h * 4 / 3, h) };
+    let part = image::imageops::crop_imm(&all, w.saturating_sub(tw) / 2, 0, tw.max(1), th.max(1)).to_image();
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(part)])))
 }
 
 fn small(path: &Path) -> Option<Arc<RenderImage>> {
@@ -214,34 +241,6 @@ fn still(path: &Path) -> Option<Arc<RenderImage>> {
     let picture = small(&made);
     let _ = std::fs::remove_file(made);
     picture
-}
-
-/// An MP4's or MOV's length: the time scale and the duration in its `moov` › `mvhd` box.
-fn seconds(path: &Path) -> Option<f64> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut at = 0u64;
-    loop {
-        let mut head = [0u8; 16];
-        f.seek(SeekFrom::Start(at)).ok()?;
-        f.read_exact(&mut head).ok()?;
-        let small = u64::from(u32::from_be_bytes(head[..4].try_into().ok()?));
-        let (size, from) = if small == 1 { (u64::from_be_bytes(head[8..].try_into().ok()?), 16) } else { (small, 8) };
-        match &head[4..8] {
-            // `mvhd` is the first box inside.
-            b"moov" => at += from,
-            b"mvhd" => {
-                let mut b = [0u8; 32];
-                f.seek(SeekFrom::Start(at + from)).ok()?;
-                f.read_exact(&mut b).ok()?;
-                let int = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-                let (scale, long) = if b[0] == 1 { (int(20), u64::from(int(24)) << 32 | u64::from(int(28))) } else { (int(12), u64::from(int(16))) };
-                return (scale > 0 && long > 0).then(|| long as f64 / f64::from(scale));
-            }
-            _ if size < from => return None,
-            _ => at += size,
-        }
-    }
 }
 
 fn temp_dir() -> PathBuf {

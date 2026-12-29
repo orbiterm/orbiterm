@@ -100,24 +100,7 @@ impl ChatPage {
             })
             .children(inside)
             .child(
-                div()
-                    .id("x")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(u(24.0))
-                    .ml(u(2.0))
-                    .rounded(u(3.0))
-                    .text_size(u(15.0))
-                    .line_height(relative(1.0))
-                    .text_color(c("dim"))
-                    .cursor(pointer())
-                    .hover(|s| s.bg(ca("accent", 0.18)).text_color(c("hi")))
-                    .when(!front, |d| d.invisible().group_hover(group, |s| s.visible()))
-                    .aria_label(t("messages.tab.close"))
-                    .tooltip(ui::tip(t("messages.tab.closeTitle")))
-                    .child("\u{d7}")
+                cross(front, group)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.close_tab(&close, cx);
@@ -128,13 +111,53 @@ impl ChatPage {
         self.about(base, id, true, false, cx)
     }
 
+    /// ▾: the tabs that don't fit, in a menu.
+    fn more(&self, hidden: Vec<String>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let news = hidden.iter().any(|id| self.store.read(cx).friend(id).is_some_and(|f| f.unread_all() > 0));
+        let place = ButtonPlace::default();
+        let arrow = "\u{25be}";
+        div()
+            .id("more")
+            .relative()
+            .child(place.mark())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(u(MORE))
+            .h(u(36.0))
+            .rounded_t(u(3.0))
+            .cursor(pointer())
+            .hover(|s| s.bg(ca("glass-top", 0.45)).text_color(c("hi")))
+            .aria_label(t("messages.chat.moreTitle"))
+            .tooltip(ui::tip(t("messages.chat.moreTitle")))
+            .font_family(sans())
+            .text_size(u(14.0))
+            .line_height(u(14.0))
+            .text_color(c(if news { "accent" } else { "dim" }))
+            .map(|d| if news { d.child(ui::glow::glow(arrow, 8.0, ca("accent", 0.9))) } else { d.child(arrow) })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let items = hidden
+                    .iter()
+                    .map(|id| {
+                        let (page, id) = (cx.entity(), id.clone());
+                        let s = this.store.read(cx);
+                        let (n, who) = (s.friend(&id).map_or(0, Friend::unread_all), s.who(&id, cx));
+                        Item::new(who.short, move |window, cx| page.update(cx, |p, cx| p.show_tab(&id, window, cx))).person(who.presence, n)
+                    })
+                    .collect();
+                let menu = Menu::open(items, place.below(u(2.0).to_pixels(window.rem_size())), window, cx);
+                this.show_menu(menu, cx);
+            }))
+    }
+
     pub(super) fn bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (tabs, front) = {
             let s = self.store.read(cx);
             (s.tabs.clone(), s.front.clone())
         };
         // As many as fit, the open one always among them; the rest behind ▾.
-        let room = self.area.get().size.width / rem(cx) * ui::TEXT - 6.0 - 28.0 - 28.0;
+        let room = self.area.get().size.width.as_f32() - 6.0 - 28.0 - 28.0;
         let mut shown = tabs.clone();
         if tabs.len() as f32 * TAB > room {
             shown.truncate((((room - MORE) / TAB) as usize).max(1));
@@ -144,44 +167,7 @@ impl ChatPage {
             }
         }
         let hidden: Vec<String> = tabs.into_iter().filter(|t| !shown.contains(t)).collect();
-        let news = hidden.iter().any(|id| self.store.read(cx).friend(id).is_some_and(|f| f.unread_all() > 0));
-        let more = (!hidden.is_empty()).then(|| {
-            let place = ButtonPlace::default();
-            let arrow = "\u{25be}";
-            div()
-                .id("more")
-                .relative()
-                .child(place.mark())
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .w(u(MORE))
-                .h(u(36.0))
-                .rounded_t(u(3.0))
-                .cursor(pointer())
-                .hover(|s| s.bg(ca("glass-top", 0.45)).text_color(c("hi")))
-                .aria_label(t("messages.chat.moreTitle"))
-                .tooltip(ui::tip(t("messages.chat.moreTitle")))
-                .font_family(sans())
-                .text_size(u(14.0))
-                .line_height(u(14.0))
-                .text_color(c(if news { "accent" } else { "dim" }))
-                .map(|d| if news { d.child(ui::glow::glow(arrow, 8.0, ca("accent", 0.9))) } else { d.child(arrow) })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let items = hidden
-                        .iter()
-                        .map(|id| {
-                            let (page, id) = (cx.entity(), id.clone());
-                            let s = this.store.read(cx);
-                            let (n, who) = (s.friend(&id).map_or(0, Friend::unread_all), s.who(&id, cx));
-                            Item::new(who.short, move |window, cx| page.update(cx, |p, cx| p.show_tab(&id, window, cx))).person(who.presence, n)
-                        })
-                        .collect();
-                    let menu = Menu::open(items, place.below(u(2.0).to_pixels(window.rem_size())), window, cx);
-                    this.show_menu(menu, cx);
-                }))
-        });
+        let more = (!hidden.is_empty()).then(|| self.more(hidden, cx));
         let tabs: Vec<AnyElement> = shown
             .iter()
             .enumerate()
@@ -262,4 +248,26 @@ impl ChatPage {
             })),
         )
     }
+}
+
+/// The × of a tab; of one at the back only under the pointer.
+fn cross(front: bool, group: SharedString) -> Stateful<Div> {
+    div()
+        .id("x")
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(u(24.0))
+        .ml(u(2.0))
+        .rounded(u(3.0))
+        .text_size(u(15.0))
+        .line_height(relative(1.0))
+        .text_color(c("dim"))
+        .cursor(pointer())
+        .hover(|s| s.bg(ca("accent", 0.18)).text_color(c("hi")))
+        .when(!front, |d| d.invisible().group_hover(group, |s| s.visible()))
+        .aria_label(t("messages.tab.close"))
+        .tooltip(ui::tip(t("messages.tab.closeTitle")))
+        .child("\u{d7}")
 }

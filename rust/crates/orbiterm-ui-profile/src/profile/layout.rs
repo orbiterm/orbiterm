@@ -102,14 +102,16 @@ impl ProfilePage {
             .child(div().max_w(u(448.0)).text_color(c("txt2")).text_size(u(14.0)).line_height(relative(1.5)).child(body))
     }
 
+    fn open_console(&self, cx: &mut App) -> Option<AnyElement> {
+        self.console.clone().filter(|_| Mode::global(cx).read(cx).on).map(IntoElement::into_any_element)
+    }
+
     /// The right side: hours, head to head, GitHub's calendar, badges, tokens, comments, how XP works.
     pub(super) fn main(&mut self, person: &Person, room: Room, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let me = person.me;
         let mut main = div().flex().flex_col().gap(u(20.0)).min_w_0().flex_1();
-        if let Some(console) = &self.console
-            && Mode::global(cx).read(cx).on
-        {
-            main = main.child(console.clone());
+        if room == Room::Wide {
+            main = main.children(self.open_console(cx));
         }
         let loading = self.data.is_none() && !self.failed;
         // A stranger's hours, before the answer: their place, until it says who sees them.
@@ -204,6 +206,7 @@ impl ProfilePage {
                 let console = cx.new(|cx| Console::new(&self.id, &person.name, person.tag, view, window, cx));
                 let mode = Mode::global(cx);
                 cx.observe(&mode, |_, _, cx| cx.notify()).detach();
+                cx.subscribe(&console, |this, _, _: &orbiterm_ui_community::moderation::Changed, cx| this.load(cx)).detach();
                 self.console = Some(console);
             }
             _ => {}
@@ -233,7 +236,8 @@ impl ProfilePage {
                 this.zoom = false;
                 cx.notify();
             }))
-            .child(div().size(u(480.0)).max_w_full().max_h_full().shadow(vec![BoxShadow { color: black().opacity(0.7), offset: point(px(0.0), px(24.0)), blur_radius: px(60.0), spread_radius: px(0.0), inset: false }, BoxShadow { color: person.rc.opacity(0.35), offset: point(px(0.0), px(0.0)), blur_radius: px(36.0), spread_radius: px(0.0), inset: false }]).child(img(shown).size_full().rounded(u(4.0)).object_fit(ObjectFit::Contain)));
+            .child(div().id("pic").size(u(480.0)).max_w_full().max_h_full().shadow(vec![BoxShadow { color: black().opacity(0.7), offset: point(px(0.0), px(24.0)), blur_radius: px(60.0), spread_radius: px(0.0), inset: false }, BoxShadow { color: person.rc.opacity(0.35), offset: point(px(0.0), px(0.0)), blur_radius: px(36.0), spread_radius: px(0.0), inset: false }]).child(img(shown).size_full().rounded(u(4.0)).object_fit(ObjectFit::Contain)))
+            .with_animation("pic-in", Animation::new(std::time::Duration::from_millis(160)).with_easing(orbiterm_ui::ease::ease), |d, k| d.opacity(k));
         Some(deferred(veil).with_priority(5).into_any_element())
     }
 
@@ -246,7 +250,12 @@ impl ProfilePage {
             let notice = if person.me { privacy::notice(room == Room::Small, cx) } else { None };
             let hero = self.hero(person, room, window, cx);
             let main = self.main(person, room, window, cx);
-            let columns = if room == Room::Wide { div().flex().gap(u(20.0)).child(Sticky { width: u(320.0).into(), child: hero.into_any_element() }).child(main) } else { div().flex().flex_col().gap(u(20.0)).child(hero).child(main) };
+            let columns = if room == Room::Wide {
+                div().flex().gap(u(20.0)).child(Sticky { width: u(320.0).into(), child: hero.into_any_element() }).child(main)
+            } else {
+                // In one column the console stands over the card too, never below the fold of the switch that opened it.
+                div().flex().flex_col().gap(u(20.0)).children(self.open_console(cx)).child(hero).child(main)
+            };
             div().flex().flex_col().children(notice).child(columns)
         };
         let body = div().id("pv-scroll").flex_1().min_w_0().h_full().overflow_y_scroll().track_scroll(&self.scroll).child(

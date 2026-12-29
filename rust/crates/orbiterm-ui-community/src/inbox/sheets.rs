@@ -361,7 +361,7 @@ impl InboxPage {
                     .text_size(em(0.875))
                     .line_height(relative(1.45))
                     .child(name)
-                    .when(!said.is_empty(), |d| d.child(div().mt(em(0.25)).text_color(c("txt2")).child(quoted(&said, em(0.875), None))))
+                    .when(!said.is_empty(), |d| d.child(div().mt(em(0.25)).text_color(c("txt2")).child(quoted(&said, em(0.875), 12, None))))
                     .child(div().mt(u(3.0)).text_color(c("txt3")).text_size(em(0.75)).line_height(relative(1.35)).child(items::ago_short(n.at))),
             )
         });

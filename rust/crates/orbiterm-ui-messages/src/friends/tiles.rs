@@ -278,7 +278,8 @@ impl FriendsPage {
             .pl(u(14.0))
             .child(div().absolute().left_0().top_0().bottom_0().w(u(12.0)).bg(linear_gradient(90.0, linear_color_stop(ground.opacity(0.0), 0.0), linear_color_stop(ground, 1.0))))
             .child(div().absolute().left(u(12.0)).right_0().top_0().bottom_0().bg(ground))
-            .when(!hooks.locking.is_some_and(|on| on(&f.id, cx)), |d| d.invisible().group_hover("tile", |s| s.visible()))
+            .when(!hooks.locking.is_some_and(|on| on(&f.id, cx)), |d| d.opacity(0.0).group_hover("tile", |s| s.opacity(1.0)))
+            .transition(ui::motion::ms(120).calm())
             // A click between them is not one on the card.
             .on_click(|_, _, cx| cx.stop_propagation())
             .children(hooks.attack.as_ref().map(|h| h(&f.id, cx)))

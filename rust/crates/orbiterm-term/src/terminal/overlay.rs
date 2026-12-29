@@ -1,4 +1,4 @@
-//! What lies over the grid: the cursor, a text that is still composed, and the scrollbar.
+//! What lies over the grid: the cursor and a text that is still composed.
 use super::*;
 
 pub(super) fn paint_cursor(cur: vt::Cursor, frame: &vt::Frame, place: Place, focused: bool, metrics: CellMetrics, window: &mut Window, cx: &mut App) {
@@ -56,29 +56,4 @@ pub(super) fn paint_composed(text: &str, p: Point<Pixels>, bg: Hsla, place: Plac
     paint_cell_text(&line, p, metrics, window, cx);
     let underline = Bounds::new(p + point(px(0.0), metrics.underline), size(line.width, metrics.underline_thickness));
     window.paint_quad(fill(place.snap_box(underline), fg));
-}
-
-/// The scrollbar, and where it can be grabbed.
-pub(super) fn paint_scrollbar(g: &mut Grid, bounds: Bounds<Pixels>, place: Place, window: &mut Window) {
-    // Hidden on the alternate screen and below five columns.
-    g.thumb = None;
-    g.track = None;
-    let sb = g.vt.scrollbar();
-    let track = f32::from(place.cell.height) * f32::from(g.vt.rows);
-    if crate::settings::get().pane_scrollbars
-        && !g.vt.alt_screen()
-        && g.vt.cols > 4
-        && let Some((top, len)) = scrollbar_thumb(sb.total, sb.offset, sb.len, track, f32::from(place.cell.height))
-    {
-        let lane = scrollbar_lane(bounds, place.origin, place.cell.width * f32::from(g.vt.cols), px(track));
-        let w = px(4.0);
-        let x = lane.origin.x + lane.size.width - w - px(2.0);
-        let color = crate::settings::color("muted");
-        let rail = Bounds::new(point(x + w / 2.0 - px(0.5), place.origin.y), size(px(1.0), px(track)));
-        window.paint_quad(fill(place.snap_box(rail), color.opacity(0.35)));
-        let thumb = Bounds::new(point(x, place.origin.y + px(top)), size(w, px(len)));
-        window.paint_quad(fill(place.snap_box(thumb), color).corner_radii(w / 2.0));
-        g.thumb = Some(Bounds::new(point(lane.origin.x, thumb.origin.y), size(lane.size.width, thumb.size.height)));
-        g.track = Some(lane);
-    }
 }

@@ -469,21 +469,12 @@ impl NoteEditor {
         })
     }
 
-    pub(crate) fn file_card(&mut self, i: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let b = &self.blocks[i];
-        let (id, u, f) = (b.id.clone(), self.unit, b.file()?.clone());
-        let g = geom(b, u, i == 0);
-        // Streamer mode: no picture, no file name (a stand-in word), as the blur hid them.
-        let hidden = state::streamer(cx);
-        let picture = if is_picture(b) && !hidden { self.picture_of(&f, cx) } else { None };
-        let me = state::me(cx).unwrap_or_default();
-        let shared = !self.shared_id().is_empty();
-        let note = self.file_note(&f, shared, &me);
-        let (name, sha) = (if hidden { t("notes.file.kind") } else { str_in(&f, "name").to_owned() }, str_in(&f, "sha").to_owned());
+    /// What can be done with the file `f` of block `id`.
+    fn file_actions(&mut self, id: &str, f: &Value, name: &str, cx: &mut Context<Self>) -> Div {
+        let (u, sha) = (self.unit, str_in(f, "sha").to_owned());
         let busy = matches!(self.file_state.get(&sha), Some(FileState::Up | FileState::Down));
         let retry = matches!(self.file_state.get(&sha), Some(FileState::Failed(e)) if e != "not_found");
-        let can_save = !busy && (self.have_file(&sha) || !str_in(&f, "id").is_empty());
-        let group = SharedString::from(format!("file-{id}"));
+        let can_save = !busy && (self.have_file(&sha) || !str_in(f, "id").is_empty());
         let button = |key: &str, label: String| {
             div()
                 .id(SharedString::from(format!("{key}-{id}")))
@@ -505,15 +496,7 @@ impl NoteEditor {
                 .hover(|s| s.border_color(ca("accent", 0.6)).text_color(c("hi")))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
-        let meta = div()
-            .flex()
-            .min_w_0()
-            .text_size(px(11.05 * u))
-            .line_height(relative(1.35))
-            .text_color(c("dim"))
-            .child(div().flex_none().child(format!("{} · {}", kind_text(&name), size_text(f.get("size").and_then(Value::as_u64).unwrap_or(0)))))
-            .when_some(note, |d, (n, warn)| d.child(div().flex_none().mx(em(0.3)).child("·")).child(orbiterm_ui::one_line(n).when(warn, |d| d.text_color(c("red")))));
-        let actions = div()
+        div()
             .flex()
             .flex_none()
             .gap(px(6.0 * u))
@@ -531,7 +514,7 @@ impl NoteEditor {
             .when(can_save, |d| {
                 let f = f.clone();
                 d.child(
-                    button("save", tp("notes.file.saveAria", &[("name", &name)]))
+                    button("save", tp("notes.file.saveAria", &[("name", name)]))
                         .tooltip(orbiterm_ui::tip(t("notes.file.saveTip")))
                         .child(glyph::sign(glyph::SAVE, 13.0))
                         .child(t("common.save"))
@@ -539,20 +522,42 @@ impl NoteEditor {
                 )
             })
             .when(!self.locked(), |d| {
-                let id = id.clone();
+                let block = id.to_owned();
                 d.child(
-                    button("remove", tp("notes.file.removeAria", &[("name", &name)]))
+                    button("remove", tp("notes.file.removeAria", &[("name", name)]))
                         .opacity(0.0)
-                        .group_hover(group.clone(), |s| s.opacity(1.0))
+                        .group_hover(SharedString::from(format!("file-{id}")), |s| s.opacity(1.0))
                         .tooltip(orbiterm_ui::tip(t("notes.file.removeTip")))
                         .child(glyph::sign(glyph::TRASH, 13.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(i) = this.index.get(&id).copied() {
+                            if let Some(i) = this.index.get(&block).copied() {
                                 this.remove_block(i, cx);
                             }
                         })),
                 )
-            });
+            })
+    }
+
+    pub(crate) fn file_card(&mut self, i: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let b = &self.blocks[i];
+        let (id, u, f) = (b.id.clone(), self.unit, b.file()?.clone());
+        let g = geom(b, u, i == 0);
+        // Streamer mode: no picture, no file name (a stand-in word), as the blur hid them.
+        let hidden = state::streamer(cx);
+        let picture = if is_picture(b) && !hidden { self.picture_of(&f, cx) } else { None };
+        let me = state::me(cx).unwrap_or_default();
+        let shared = !self.shared_id().is_empty();
+        let note = self.file_note(&f, shared, &me);
+        let name = if hidden { t("notes.file.kind") } else { str_in(&f, "name").to_owned() };
+        let group = SharedString::from(format!("file-{id}"));
+        let meta = div()
+            .flex()
+            .min_w_0()
+            .text_size(px(11.05 * u))
+            .line_height(relative(1.35))
+            .text_color(c("dim"))
+            .child(div().flex_none().child(format!("{} · {}", kind_text(&name), size_text(f.get("size").and_then(Value::as_u64).unwrap_or(0)))))
+            .when_some(note, |d, (n, warn)| d.child(div().flex_none().mx(em(0.3)).child("·")).child(orbiterm_ui::one_line(n).when(warn, |d| d.text_color(c("red")))));
         let row = div()
             .flex()
             .items_center()
@@ -566,7 +571,7 @@ impl NoteEditor {
                     .child(orbiterm_ui::one_line(name.clone()).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.5)))
                     .child(meta.mt(px(u))),
             )
-            .child(actions);
+            .child(self.file_actions(&id, &f, &name, cx));
         let side = px(if picture.is_some() { 6.0 } else { 8.0 } * u);
         let card = div()
             .id(SharedString::from(format!("card-{id}")))

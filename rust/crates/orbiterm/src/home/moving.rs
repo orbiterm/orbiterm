@@ -4,6 +4,11 @@ use super::*;
 
 pub(super) const SMALLEST: f32 = 60.0;
 
+/// The line round a panel that is outside of what its parts are measured from; the note draws its own inside.
+pub(super) fn frame_of(id: &str) -> f32 {
+    if id == "p-notes" { 0.0 } else { 1.0 }
+}
+
 /// The strip of a panel being moved.
 pub(super) struct PanelDrag(pub &'static str);
 /// The line between two panels, or beside the right column or the bottom row.
@@ -25,8 +30,10 @@ impl Render for Ghost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let light = |y: f32, color: Hsla, blur: f32| BoxShadow::new(px(0.0), cpx(y), color).blur_radius(cpx(blur));
         ui::scope::fs(
-            div().pl(self.inset.x).pt(self.inset.y).child(
+            div().child(
                 div()
+                    .ml(self.inset.x)
+                    .mt(self.inset.y)
                     .w(self.size.width)
                     .h(self.size.height)
                     .border_1()
@@ -123,7 +130,9 @@ impl Home {
         move |_, at, _, cx| {
             let real = home.upgrade().and_then(|h| h.read(cx).drawn.get(id).map(|b| b.size)).unwrap_or_default();
             let size = size(real.width.min(cpx(320.0)), real.height.min(cpx(160.0)));
-            let inset = point(at_least(at.x - cpx(300.0)), at_least(at.y - cpx(12.0)));
+            // Its corner is that of the panel, unless that is too far from the pointer.
+            let held = |at: Pixels, most: f32| at - (at + px(frame_of(id))).min(cpx(most));
+            let inset = point(held(at.x, 300.0), held(at.y, 12.0));
             cx.new(|_| Ghost { name: name.clone(), size, inset })
         }
     }
@@ -140,7 +149,7 @@ impl Home {
                 self.layout.update(cx, |l, cx| l.set_bottom_height(Some(h), screen, cx));
             }
             LineDrag::Between(area, a, b) => {
-                let along = |b: &Bounds<Pixels>| if area == Area::Right { (b.top(), b.size.height, at.y) } else { (b.left(), b.size.width, at.x) };
+                let along = |b: &Bounds<Pixels>| if area == Area::Right { (b.top(), b.size.height, at.y - self.held.y) } else { (b.left(), b.size.width, at.x - self.held.x) };
                 let (Some(first), Some(second)) = (self.drawn.get(a).map(along), self.drawn.get(b).map(along)) else { return };
                 let both = f32::from(first.1 + second.1);
                 let to = f32::from(at_least(first.2 - first.0)).clamp(SMALLEST.min(both / 2.0), (both - SMALLEST).max(both / 2.0));
@@ -210,6 +219,13 @@ impl Home {
         }
         room.map(|d| if flat { d.cursor_row_resize() } else { d.cursor_col_resize() })
             .tooltip(ui::tip(tip))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                if let LineDrag::Between(_, a, _) = what
+                    && let Some(first) = this.drawn.get(a)
+                {
+                    this.held = ev.position - first.bottom_right();
+                }
+            }))
             .on_drag(what, |_, _, _, cx| cx.new(|_| Nothing))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 if ev.click_count() == 2 {

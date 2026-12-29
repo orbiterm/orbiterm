@@ -366,6 +366,7 @@ impl Render for OrbChip {
             .cursor(pointer())
             .bg(linear_gradient(180.0, linear_color_stop(ca("glass-top", 0.78), 0.0), linear_color_stop(ca("glass-top", 0.46), 1.0)))
             .shadow(rest)
+            .transition(orbiterm_ui::motion::ms_out(160).calm())
             .font_family(sans())
             .line_height(relative(1.0))
             .whitespace_nowrap()

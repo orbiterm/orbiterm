@@ -152,9 +152,18 @@ pub enum Sent {
     Api(ApiError),
 }
 
-/// Sends feedback: the text (1 to `TEXT_MAX`) and up to four files `(path, name)`. `progress(index, sent, total)` goes with
-/// each file's upload.
-pub fn send(c: &Client, body: &str, files: &[(PathBuf, String)], progress: &mut dyn FnMut(usize, u64, u64)) -> Sent {
+/// How far a file's upload is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Going {
+    /// So many bytes of it have gone.
+    Sent(u64),
+    /// It is over; whether the file got there.
+    Ended(bool),
+}
+
+/// Sends feedback: the text (1 to `TEXT_MAX`) and up to four files `(path, name)`. `progress(index, going)` goes with each
+/// file's upload.
+pub fn send(c: &Client, body: &str, files: &[(PathBuf, String)], progress: &mut dyn FnMut(usize, Going)) -> Sent {
     let text = body.trim();
     if text.is_empty() || text.chars().count() > TEXT_MAX {
         return Sent::Api(ApiError::new("bad_request"));
@@ -188,7 +197,9 @@ pub fn send(c: &Client, body: &str, files: &[(PathBuf, String)], progress: &mut 
     let signed = made.get("files").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut failed = 0;
     for (i, (path, _, size, _, _)) in out.iter().enumerate() {
-        let ok = signed.get(i).is_some_and(|s| upload(c, s, path, *size, &mut |sent| progress(i, sent, *size)));
+        progress(i, Going::Sent(0));
+        let ok = signed.get(i).is_some_and(|s| upload(c, s, path, *size, &mut |sent| progress(i, Going::Sent(sent))));
+        progress(i, Going::Ended(ok));
         if !ok {
             failed += 1;
         }

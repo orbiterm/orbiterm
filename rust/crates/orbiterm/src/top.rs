@@ -8,8 +8,6 @@ use crate::{me, sync};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{now_ms, t, tp};
-use orbiterm_engine::view::{Event, EventC};
-use orbiterm_model::streamer;
 use orbiterm_ui::fade::{Edge, Faded, faded};
 use orbiterm_ui::online::Online;
 use orbiterm_ui::sound;
@@ -27,6 +25,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 mod limits;
+mod passing;
 
 /// How a top button looks: the main one, the sound switch while on, the usual, the sound switch while off (dimmer), and one whose
 /// menu is open.
@@ -56,7 +55,10 @@ pub struct TopBar {
     me: Entity<LevelChip>,
     orb: Entity<OrbChip>,
     update: Entity<UpdateButton>,
-    panels: bool,
+    /// The panels' menu is open: what closes it on Escape.
+    panels: Option<Subscription>,
+    /// Where its button is.
+    panels_button: ui::menu::ButtonPlace,
     accounts: Option<(Entity<AccountsPopover>, Subscription)>,
     /// Where Claude's limits are.
     columns: ui::menu::ButtonPlace,
@@ -65,6 +67,7 @@ pub struct TopBar {
     /// How often a theme was kept in this run.
     kept: usize,
     clip: Rc<Clip>,
+    passing: passing::Passing,
     _subs: Vec<Subscription>,
 }
 
@@ -109,7 +112,7 @@ impl TopBar {
                 cx.notify();
             }
         }));
-        TopBar { hub, layout, me: chip, orb: cx.new(OrbChip::new), update, panels: false, accounts: None, columns: Default::default(), menu: None, kept: 0, clip: Default::default(), _subs: subs }
+        TopBar { hub, layout, me: chip, orb: cx.new(OrbChip::new), update, panels: None, panels_button: Default::default(), accounts: None, columns: Default::default(), menu: None, kept: 0, clip: Default::default(), passing: Default::default(), _subs: subs }
     }
 
     /// The day's numbers in one row that never wraps: what does not fit is cut off, with a fade at the cut edge.
@@ -226,32 +229,20 @@ impl TopBar {
         )
     }
 
-    /// The last prompts, searches, edits and subagents, the oldest first, going by from the right edge to the left in 55 s.
-    fn goes_by(&self, window: &Window, cx: &App) -> Faded {
-        let hub = self.hub.read(cx);
-        let mut texts: Vec<String> = hub.log.iter().filter_map(|e| going(hub, e)).collect();
-        let from = texts.len().saturating_sub(16);
-        let mut texts = texts.split_off(from);
-        if texts.is_empty() {
-            texts.push(t("app.marquee.wait"));
-        }
-        let text: SharedString = texts.join("      \u{25c7}      ").into();
-        let style = window.text_style();
-        let size = ui::scope::em_size(window.viewport_size().width);
-        let run = TextRun { len: text.len(), font: style.font(), color: c("dim"), background_color: None, underline: None, strikethrough: None };
-        let long = window.text_system().shape_line(text.clone(), size, &[run], None).width;
-        let strip = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_color(c("dim"))
-            .child(ui::motion::looping(Duration::from_secs(55), move |k| {
-                div().absolute().top_0().bottom_0().w_full().flex().items_center().left(relative(1.0 - k)).child(div().flex_none().ml(-long * k).child(text.clone())).into_any_element()
-            }));
-        faded(strip).edge(Edge::Left, |long| long * 0.06).edge(Edge::Right, |long| long * 0.06)
+    fn toggle_panels(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.panels = self.panels.is_none().then(|| {
+            let (bar, here) = (cx.weak_entity(), window.window_handle());
+            cx.intercept_keystrokes(move |ev, window, cx| {
+                if ev.keystroke.key == "escape" && window.window_handle() == here {
+                    cx.stop_propagation();
+                    let _ = bar.update(cx, |b, cx| {
+                        b.panels = None;
+                        cx.notify();
+                    });
+                }
+            })
+        });
+        cx.notify();
     }
 
     fn panels_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -293,9 +284,12 @@ impl TopBar {
                 .occlude()
                 .bg(c("panel").opacity(1.0))
                 .shadow(vec![BoxShadow::new(px(0.0), cpx(10.0), black().opacity(0.55)).blur_radius(cpx(40.0))])
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.panels = false;
-                    cx.notify();
+                .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    // Its button closes it by itself.
+                    if !this.panels_button.bounds().contains(&ev.position) {
+                        this.panels = None;
+                        cx.notify();
+                    }
                 }))
                 .child(part("layout.menu.right", Area::Right))
                 .child(part("layout.menu.bottom", Area::Bottom))
@@ -340,24 +334,6 @@ fn small_switch(id: &'static str, on: bool) -> impl IntoElement {
             .child(div().absolute().top(cpx(1.0)).left(cpx(1.0 + 12.0 * k)).size(cpx(8.0)).rounded_full().bg(ui::mix(c("dim"), c("accent"), k)))
             .into_any_element()
     })
-}
-
-fn going(hub: &Hub, e: &Event) -> Option<String> {
-    let real = e.l.clone().unwrap_or_default();
-    let cat = match &e.c {
-        Some(EventC::Cat(c)) => c.as_str(),
-        _ => "",
-    };
-    let label = |kind: &str| if streamer::on() { streamer::call(kind, &real) } else { real.clone() };
-    let who = hub.session_name(&e.s);
-    let who = if streamer::on() { streamer::project(&who) } else { who };
-    match (e.k.as_str(), cat, e.n.as_deref().unwrap_or("")) {
-        ("prompt", ..) if e.cmd != Some(true) => Some(format!("{who} › {}", fmt::clip(&label("prompt"), 90))),
-        ("tool", "web", n) => Some(format!("{who} {} {}", if n == "WebSearch" { "⌕" } else { "↓" }, label("web"))),
-        ("tool", "edit", _) => Some(format!("{who} ✎ {}", label("edit"))),
-        ("tool", _, "Agent" | "Task") => Some(format!("{who} ◆ {}", label("agent"))),
-        _ => None,
-    }
 }
 
 /// `.kpi b`: a counter's number, lit for a moment when it changes (`bump`); amber with a glow for the cost, plain in the track theme.
@@ -471,11 +447,9 @@ impl TopBar {
             div()
                 .relative()
                 .flex_none()
-                .child(button(side, "panels", icons::TOP_PANELS, t("layout.menu.title"), if self.panels { Look::Open } else { Look::Plain }).on_click(cx.listener(|this, _, _, cx| {
-                    this.panels = !this.panels;
-                    cx.notify();
-                })))
-                .when(self.panels, |d| d.child(self.panels_menu(cx)))
+                .child(self.panels_button.mark())
+                .child(button(side, "panels", icons::TOP_PANELS, t("layout.menu.title"), if self.panels.is_some() { Look::Open } else { Look::Plain }).on_click(cx.listener(|this, _, window, cx| this.toggle_panels(window, cx))))
+                .when(self.panels.is_some(), |d| d.child(self.panels_menu(cx)))
                 .into_any_element(),
         );
         all.push(
@@ -535,7 +509,7 @@ impl Render for TopBar {
             .child(self.counters(narrow, cx))
             .children(self.limits(window.viewport_size().width, cx))
             // A few letters of what goes by say nothing.
-            .children((!narrow).then(|| self.goes_by(window, cx)))
+            .children((!narrow).then(|| self.passing.element(&self.hub, window, cx)))
             .children(self.buttons(side, cx));
         ui::caption::with_buttons(bar, window, cx).map(|d| if column { d.w_full() } else { d.size_full() })
     }

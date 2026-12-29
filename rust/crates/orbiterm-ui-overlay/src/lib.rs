@@ -27,7 +27,7 @@ mod ring;
 mod triggers;
 pub mod watch;
 
-pub use host::{AskAis, Host, set_host};
+pub use host::{AskAis, AskRecent, Host, set_host};
 pub use picker::{Options, close_picker, open_picker, picker_open};
 pub use ring::open_ring;
 pub use triggers::start_triggers;

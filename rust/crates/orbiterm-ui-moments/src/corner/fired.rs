@@ -62,7 +62,8 @@ impl Corner {
             let m = moments.read(cx);
             let f = m.world.friend(&h.fid);
             let p = f.map_or(&h.from, |f| &f.who);
-            (name_of(m, h), p.avatar.clone(), p.level, f.and_then(|f| f.last.clone()), who(m, p))
+            let (avatar, level) = looks(m, &h.fid);
+            (name_of(m, h), avatar, level, f.and_then(|f| f.last.clone()), who(m, p))
         };
         let meta = match last {
             Some((said, at, mine)) if !said.is_empty() => styled(&t(if mine { "messages.last.you" } else { "messages.last.them" }), &[("said", &clip(&said, 120)), ("ago", &passed(at as f64))]).into_any_element(),
@@ -95,8 +96,8 @@ impl Corner {
         for (i, h) in hits.iter().enumerate() {
             let (name, avatar, level) = {
                 let m = moments.read(cx);
-                let p = m.world.friend(&h.fid).map_or(&h.from, |f| &f.who);
-                (name_of(m, h), p.avatar.clone(), p.level)
+                let (avatar, level) = looks(m, &h.fid);
+                (name_of(m, h), avatar, level)
             };
             let fid = h.fid.clone();
             rows = rows.child(

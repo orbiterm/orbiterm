@@ -234,12 +234,12 @@ pub fn init(cx: &mut App) {
     registry(cx);
 }
 
-/// Opens Settings in a tab; `pane` picks the category ("shortcuts"), else the one it was left on.
+/// Opens Settings over the window; `pane` picks the category ("shortcuts"), else the one it was left on.
 pub fn open_settings(pane: Option<&str>, window: &mut Window, cx: &mut App) {
     page::open(pane, window, cx);
 }
 
-/// Closes Settings, if it is open.
+/// Closes Settings, if it is open. Its own doors to a page call this first, else the page comes up behind it.
 pub fn close_settings(window: &mut Window, cx: &mut App) {
     page::close(window, cx);
 }
@@ -249,13 +249,13 @@ pub fn settings_open(cx: &App) -> bool {
     page::is_open(cx)
 }
 
-/// Opens the Themes page in a tab (the icons' bar has it).
+/// Opens the Themes page (the icons' bar has it).
 pub fn open_themes(window: &mut Window, cx: &mut App) {
     themes_page::open(window, cx);
 }
 
 /// Settings > Claude with the form for one more account open.
-pub(crate) fn add_claude_account(window: &mut Window, cx: &mut App) {
+pub fn add_claude_account(window: &mut Window, cx: &mut App) {
     page::open_add_account(window, cx);
 }
 
@@ -272,4 +272,9 @@ pub fn accounts_popover(window: &mut Window, cx: &mut App) -> Entity<AccountsPop
 /// Opens the update sheet.
 pub fn open_update(window: &mut Window, cx: &mut App) {
     update::open(window, cx);
+}
+
+/// Whether the update sheet is open.
+pub fn update_open(cx: &App) -> bool {
+    update::is_open(cx)
 }

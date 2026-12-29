@@ -1,6 +1,7 @@
 //! Whether this computer has a network, told when it changes: the live line opens again at once instead of at its next try.
 
-/// Calls `changed` with whether there is a network, on a thread of the system's, each time that may have changed.
+/// Calls `changed` with whether there is a network, on a thread of the system's, each time that may have changed; at once when
+/// there is none.
 pub fn watch(changed: impl Fn(bool) + Send + Sync + 'static) {
     sys::watch(Box::new(changed));
 }
@@ -23,6 +24,7 @@ mod sys {
         fn SCNetworkReachabilityCreateWithAddress(allocator: *const c_void, address: *const libc::sockaddr) -> *mut c_void;
         fn SCNetworkReachabilitySetCallback(target: *mut c_void, callback: extern "C" fn(*mut c_void, u32, *mut c_void), context: *mut Context) -> u8;
         fn SCNetworkReachabilitySetDispatchQueue(target: *mut c_void, queue: *mut c_void) -> u8;
+        fn SCNetworkReachabilityGetFlags(target: *mut c_void, flags: *mut u32) -> u8;
     }
     unsafe extern "C" {
         fn dispatch_queue_create(label: *const libc::c_char, attributes: *const c_void) -> *mut c_void;
@@ -35,7 +37,11 @@ mod sys {
     extern "C" fn told(_: *mut c_void, flags: u32, info: *mut c_void) {
         // SAFETY: `info` is the box `watch` leaked.
         let changed = unsafe { &*(info as *const Changed) };
-        changed(flags & REACHABLE != 0 && flags & CONNECTION_REQUIRED == 0);
+        changed(up(flags));
+    }
+
+    fn up(flags: u32) -> bool {
+        flags & REACHABLE != 0 && flags & CONNECTION_REQUIRED == 0
     }
 
     /// The default route: 0.0.0.0. It is watched for as long as the app runs.
@@ -48,6 +54,10 @@ mod sys {
             let target = SCNetworkReachabilityCreateWithAddress(std::ptr::null(), (&raw const address).cast());
             if target.is_null() {
                 return;
+            }
+            let mut flags = 0;
+            if SCNetworkReachabilityGetFlags(target, &mut flags) != 0 && !up(flags) {
+                changed(false);
             }
             let mut context = Context { version: 0, info: Box::into_raw(Box::new(changed)).cast(), retain: None, release: None, describe: None };
             SCNetworkReachabilitySetCallback(target, told, &mut context);
@@ -97,7 +107,11 @@ mod sys {
     /// (NotifyNetworkConnectivityHintChange says it in one call, but an app that imports it doesn't start on a Windows 10
     /// older than version 2004.)
     pub fn watch(changed: Box<dyn Fn(bool) + Send + Sync>) {
-        let watch = Box::into_raw(Box::new(Watch { up: AtomicBool::new(up()), changed }));
+        let up = up();
+        if !up {
+            changed(false);
+        }
+        let watch = Box::into_raw(Box::new(Watch { up: AtomicBool::new(up), changed }));
         let mut handle: HANDLE = std::ptr::null_mut();
         // SAFETY: the box and the registration last as long as the app.
         unsafe { NotifyRouteChange2(AF_UNSPEC, Some(told), watch.cast(), false, &mut handle) };

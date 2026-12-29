@@ -2,7 +2,7 @@
 
 use super::notes::{self, Keys, Line};
 use super::{heading, rich};
-use crate::chrome::{pk, pk_body, pk_button, pk_foot, pk_title};
+use crate::chrome::{framed, pk, pk_body, pk_button, pk_edge, pk_foot, pk_note, pk_title};
 use crate::common::{app_version, bold, iso_ms, since};
 use crate::inbox::items::full_time;
 use gpui::prelude::*;
@@ -11,8 +11,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_cloud::feed::{self, ReleaseNotes};
 use orbiterm_cloud::roadmap;
 use orbiterm_ui::online::{self, Online};
-use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
-use orbiterm_ui::scope::{self, cpx};
+use orbiterm_ui::scope::cpx;
 use orbiterm_ui::{self as ui, c, layer};
 use serde_json::Value;
 
@@ -110,7 +109,7 @@ fn item(text: impl IntoElement) -> Div {
         .pl(cpx(16.0))
         .text_color(c("hi"))
         .line_height(relative(1.45))
-        .child(div().absolute().top_0().left(cpx(2.0)).text_color(c("green")).font_weight(FontWeight::BOLD).child("›"))
+        .child(div().text_selectable(false).absolute().top_0().left(cpx(2.0)).text_color(c("green")).font_weight(FontWeight::BOLD).child("›"))
         .child(text)
 }
 
@@ -121,11 +120,6 @@ fn list(id: &'static str, window: &Window) -> Stateful<Div> {
 
 fn note_line(id: (&'static str, usize), l: &Line) -> Div {
     item(rich::tagged(id, &l.text, l.voted.then(|| t("cloud.whatsnew.voted"))))
-}
-
-/// The dialog itself in the font of the pages' dialogs; what lies behind it is blurred.
-fn framed(dialog: Stateful<Div>) -> impl IntoElement {
-    scope::dialog(dialog.backdrop(DIALOG.0, DIALOG.1, px(12.0)))
 }
 
 impl Render for WhatsNewDialog {
@@ -171,7 +165,8 @@ impl Render for WhatsNewDialog {
                 pk_foot()
                     .child(div().id("wn-when").flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("dim")).tooltip(ui::tip(at.map(full_time).unwrap_or_default())).child(tp("cloud.whatsnew.cameOut", &[("when", &at.map(since).unwrap_or_default())])))
                     .child(pk_button("wn-ok", t("common.ok"), true).on_click(|_, window, cx| layer::close_sheet(window, cx))),
-            ))
+            )
+            .child(pk_edge()))
     }
 }
 
@@ -220,6 +215,7 @@ impl Render for TipsDialog {
                         item(StyledText::new(format!("{title} · {text}")).with_highlights([(0..title.len(), bold(c("hi")))]))
                     }))),
             )
-            .child(pk_foot().child(div().flex_1().text_color(c("dim")).child(t("cloud.tips.foot"))).child(pk_button("tips-ok", t("common.ok"), true).on_click(|_, window, cx| layer::close_sheet(window, cx)))))
+            .child(pk_foot().child(pk_note(t("cloud.tips.foot"))).child(pk_button("tips-ok", t("common.ok"), true).on_click(|_, window, cx| layer::close_sheet(window, cx))))
+            .child(pk_edge()))
     }
 }

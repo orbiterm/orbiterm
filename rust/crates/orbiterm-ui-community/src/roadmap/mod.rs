@@ -733,8 +733,4 @@ impl Page for Roadmap {
     fn title(&self, _: &App) -> SharedString {
         t("roadmap.tag").into()
     }
-
-    fn icon(&self) -> &'static str {
-        orbiterm_ui::icons::ROCKET
-    }
 }

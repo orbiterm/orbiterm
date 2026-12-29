@@ -125,10 +125,6 @@ impl Page for HubPage {
     fn title(&self, _: &App) -> SharedString {
         t("env.hub.title").into()
     }
-
-    fn icon(&self) -> &'static str {
-        icons::SHARED
-    }
 }
 
 impl Drop for HubPage {

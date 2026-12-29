@@ -38,7 +38,7 @@ impl NotesBoard {
                     .bg(black().opacity(0.25))
                     .text_color(c("hi"))
                     .child(div().flex_1().min_w_0().child(Input::new(&self.find)))
-                    .children(crate::clear_find(&self.find, cx).map(|x| x.on_click(cx.listener(|b, _, window, cx| b.clear_find(window, cx))))),
+                    .children(orbiterm_ui::controls::search_clear(&self.find, cx).map(|x| x.ml(pt(4.0)).size(pt(10.0)))),
             )
             .children(deleted(cx))
             .child(self.ai_chip(cx))

@@ -151,6 +151,7 @@ pub struct Vt {
     /// The width and colors they were read with: a change reads every row.
     seen_with: (u16, u64),
     placements_cache: RefCell<Option<Vec<Placement>>>,
+    moved: bool,
     drawn_placements: Vec<Placement>,
     /// Whether the program wants win32 key events (Ghostty doesn't track it).
     pub win32: crate::win32_keys::Win32Input,
@@ -305,6 +306,7 @@ impl Vt {
                 seen: HashMap::new(),
                 seen_with: (0, 0),
                 placements_cache: RefCell::new(None),
+                moved: false,
                 drawn_placements: Vec::new(),
                 win32: Default::default(),
                 #[cfg(target_os = "macos")]
@@ -442,20 +444,16 @@ impl Vt {
     }
 
     pub fn scroll_viewport(&mut self, delta: isize) {
-        self.placements_cache.get_mut().take();
         let mut s = GhosttyTerminalScrollViewport { tag: GHOSTTY_SCROLL_VIEWPORT_DELTA, ..Default::default() };
         s.value.delta = delta;
-        unsafe { ghostty_terminal_scroll_viewport(self.term, s) };
-        self.feed_search();
+        self.move_viewport(s);
     }
 
     /// Scrolls so `row` (from the scrollback's top) is the first visible row.
     pub fn scroll_to_row(&mut self, row: usize) {
-        self.placements_cache.get_mut().take();
         let mut s = GhosttyTerminalScrollViewport { tag: GHOSTTY_SCROLL_VIEWPORT_ROW, ..Default::default() };
         s.value.row = row;
-        unsafe { ghostty_terminal_scroll_viewport(self.term, s) };
-        self.feed_search();
+        self.move_viewport(s);
     }
 
     /// What a scrollbar needs: the scrollable area's total rows, the viewport's
@@ -467,17 +465,24 @@ impl Vt {
     }
 
     pub fn scroll_to_bottom(&mut self) {
-        self.placements_cache.get_mut().take();
-        let s = GhosttyTerminalScrollViewport { tag: GHOSTTY_SCROLL_VIEWPORT_BOTTOM, ..Default::default() };
-        unsafe { ghostty_terminal_scroll_viewport(self.term, s) };
-        self.feed_search();
+        self.move_viewport(GhosttyTerminalScrollViewport { tag: GHOSTTY_SCROLL_VIEWPORT_BOTTOM, ..Default::default() });
     }
 
     pub fn scroll_to_top(&mut self) {
+        self.move_viewport(GhosttyTerminalScrollViewport { tag: GHOSTTY_SCROLL_VIEWPORT_TOP, ..Default::default() });
+    }
+
+    fn move_viewport(&mut self, to: GhosttyTerminalScrollViewport) {
         self.placements_cache.get_mut().take();
-        let s = GhosttyTerminalScrollViewport { tag: GHOSTTY_SCROLL_VIEWPORT_TOP, ..Default::default() };
-        unsafe { ghostty_terminal_scroll_viewport(self.term, s) };
+        let before = self.scrollbar().offset;
+        unsafe { ghostty_terminal_scroll_viewport(self.term, to) };
+        self.moved |= self.scrollbar().offset != before;
         self.feed_search();
+    }
+
+    /// Whether the person has moved the view (not the program's output) since this was asked last.
+    pub fn take_moved(&mut self) -> bool {
+        std::mem::take(&mut self.moved)
     }
 }
 

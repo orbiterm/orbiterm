@@ -2,8 +2,6 @@
 //! where they stand, that they don't take the keyboard, and whether clicks pass through is told to the system here.
 
 use crate::ui::{self, c, em, mono};
-use crate::ui::scope::cpx;
-use crate::look;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::paths::hidden;
@@ -26,7 +24,7 @@ const MARGIN: f64 = 12.0;
 /// A window for `place`: nothing around it, see-through, not shown yet.
 pub fn options(size: Size<Pixels>) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(cpx(0.0), cpx(0.0)), size))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size))),
         titlebar: None,
         focus: false,
         show: false,
@@ -39,18 +37,14 @@ pub fn options(size: Size<Pixels>) -> WindowOptions {
     }
 }
 
-/// What such a window holds, at the app's text size.
+/// What such a window holds, at the usual text size whatever the setting says.
 struct Holder(AnyView);
 
 impl Render for Holder {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        window.set_rem_size(rem());
-        div().size_full().text_color(c("txt")).text_size(em(1.0)).font_family(mono()).child(self.0.clone())
+        let last = ui::scope::usual_size(window);
+        div().size_full().text_color(c("txt")).text_size(em(1.0)).font_family(mono()).child(self.0.clone()).child(last)
     }
-}
-
-pub fn rem() -> Pixels {
-    px(ui::TEXT * look::ui_scale())
 }
 
 /// A window with this view in it, `size` in em. `through`: clicks go to what is under it.
@@ -83,7 +77,7 @@ pub fn stand(handle: AnyWindowHandle, spot: Spot, size: (f32, f32), through: boo
 }
 
 fn points(size: (f32, f32)) -> Size<Pixels> {
-    let of = |v: f32| (rem() * v).ceil().max(cpx(1.0));
+    let of = |v: f32| px((ui::TEXT * v).ceil().max(1.0));
     gpui::size(of(size.0), of(size.1))
 }
 

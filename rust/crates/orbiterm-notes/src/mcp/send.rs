@@ -239,13 +239,14 @@ pub fn check(ctx: &Context, t: &Target, text: Option<&str>) -> (Option<String>, 
         return (Some("A prompt was just sent to this session. Use wait_for_update first.".into()), 0);
     }
     // The AI itself must be what's in front on its terminal: when it quit, the session's shell stays.
-    let front = ctx.host.shell_pid(&t.screen).and_then(|sh| ctx.host.foreground_group(sh).filter(|f| *f != sh));
-    let Some(front) = front else { return (Some("The AI isn't running in front of this session (only a shell is). Nothing was typed.".into()), 0) };
+    let shell = ctx.host.shell_pid(&t.screen);
+    let front = shell.and_then(|sh| ctx.host.foreground_group(sh).filter(|f| *f != sh));
+    let (Some(shell), Some(front)) = (shell, front) else { return (Some("The AI isn't running in front of this session (only a shell is). Nothing was typed.".into()), 0) };
     if !is_ai(front, t) {
         return (Some("The AI isn't running in front of this session (something else is). Nothing was typed.".into()), 0);
     }
     let Some(screen) = ctx.host.terminal_text(&t.screen) else { return (Some("This session's terminal can't be read, so it can't be checked. Nothing was typed.".into()), 0) };
-    if let Some(why) = bypassing(front, t, &screen) {
+    if let Some(why) = bypassing(shell, front, t, &screen) {
         return (Some(format!("This session may run with permissions bypassed ({why}). Typing into it from here is off.")), 0);
     }
     match input_state(Some(&screen)) {
@@ -272,6 +273,25 @@ pub fn send_block(ctx: &Context, t: &Target) -> Option<String> {
     check(ctx, t, None).0
 }
 
+/// The shell and the launchers between it and the AI (claude.cmd runs cmd.exe, which runs Node).
+fn above(shell: i32, front: i32) -> Vec<i32> {
+    let mut all = vec![shell];
+    let mut at = front;
+    for _ in 0..6 {
+        match orbiterm_base::proc::parent(at) {
+            Some(up) if up > 0 && up != shell => all.push(up),
+            _ => break,
+        }
+        at = all[all.len() - 1];
+    }
+    all
+}
+
+/// A command line's words. Quotes go, so the words in a shell's `-Command "claude '--resume' 'id'"` count too.
+fn words(args: &[String]) -> Vec<String> {
+    args.iter().flat_map(|a| a.replace(['"', '\''], " ").split_whitespace().map(str::to_owned).collect::<Vec<_>>()).collect()
+}
+
 fn descendants(pid: i32) -> Vec<i32> {
     let mut all = vec![pid];
     let mut level = orbiterm_base::proc::children(pid);
@@ -283,17 +303,20 @@ fn descendants(pid: i32) -> Vec<i32> {
 }
 
 /// Whether the AI (or what it launched from) runs with its permission checks off, or might: the reason, None when it surely doesn't.
-fn bypassing(pid: i32, t: &Target, screen: &str) -> Option<String> {
+fn bypassing(shell: i32, pid: i32, t: &Target, screen: &str) -> Option<String> {
     const FLAGS: [&str; 6] = ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox", "--yolo", "--bypass-permissions", "--profile"];
     // Cursor's: `-f`/`--force` (Run Everything), `--auto-review` (a classifier runs the calls it finds safe), `--approve-mcps`.
     const CURSOR_FLAGS: [&str; 4] = ["-f", "--force", "--auto-review", "--approve-mcps"];
-    for p in descendants(pid) {
+    let mut all = if cfg!(windows) { above(shell, pid) } else { Vec::new() };
+    all.extend(descendants(pid));
+    for p in all {
         let Some(args) = orbiterm_base::proc::arguments(p) else {
             if p == pid {
                 return Some("its command line can't be read".into());
             }
             continue;
         };
+        let args = if cfg!(windows) { words(&args) } else { args };
         for (i, a) in args.iter().enumerate() {
             let low = a.to_lowercase();
             if FLAGS.contains(&low.as_str()) || (t.kind == "cursor" && CURSOR_FLAGS.contains(&low.as_str())) {

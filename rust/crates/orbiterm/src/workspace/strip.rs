@@ -1,29 +1,36 @@
 //! The row of tabs, their names and menus.
 
 use super::{HOME, Pane, Tab, Workspace, WorkspaceEvent};
+use super::chips::{Chip, GAP, NARROWEST};
 use super::ghost;
 use super::moving::{Landing, TabDrag};
 use crate::{accounts, head};
-use crate::ui::{self, c, ca, em, fmt, icon, icons, menu, one_line};
+use crate::ui::scope::{self, cpx};
+use crate::ui::{self, c, ca, fmt, menu};
 use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_engine::view::SessionBrief;
 use orbiterm_model::streamer;
 use gpui::prelude::*;
 use gpui::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 
-/// A tab's tooltip, and what a screen reader says of it. Windows' tooltip counts what its chat did too.
-fn said_of(title: &str, status: &str, brief: Option<&SessionBrief>, panes: usize, starred: bool) -> (String, String) {
+/// A tab's tooltip, and what a screen reader says of it. The Mac's tells only what a chat at work or waiting does, Windows' all of it.
+fn said_of(title: &str, status: &str, brief: Option<&SessionBrief>, panes: usize, starred: bool, account: Option<&str>) -> (String, String) {
     let state = |busy: &str, waiting: &str| match status {
         "busy" => Some(t(busy)),
         "waiting" => Some(t(waiting)),
         _ => None,
     };
-    let counts = brief.filter(|_| cfg!(windows)).map(|b| {
-        tp("tabs.counts", &[("tools", &b.tools.to_string()), ("web", &b.web.to_string()), ("errors", &b.errors.to_string())])
-    });
-    let several = (cfg!(windows) && panes > 1).then(|| tp("tabs.panes", &[("count", &panes.to_string())]));
-    let tip = [Some(title.to_owned()), state("tabs.working", "tabs.needsYou"), counts, several].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+    let doing = state("tabs.working", "tabs.needsYou");
+    let tip = if cfg!(windows) {
+        let counts = brief.map(|b| tp("tabs.counts", &[("tools", &b.tools.to_string()), ("web", &b.web.to_string()), ("errors", &b.errors.to_string())]));
+        let several = (panes > 1).then(|| tp("tabs.panes", &[("count", &panes.to_string())]));
+        [Some(title.to_owned()), doing, counts, several, account.map(str::to_owned)].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
+    } else {
+        doing.unwrap_or_default()
+    };
     let spoken = [Some(title.to_owned()), state("tabs.a11y.working", "tabs.a11y.needsYou"), starred.then(|| t("tabs.a11y.favorite"))].into_iter().flatten().collect::<Vec<_>>().join(", ");
     (tip, spoken)
 }
@@ -32,23 +39,38 @@ pub(super) fn chat_name(b: &SessionBrief) -> String {
     if b.title.is_empty() { b.name.clone() } else { b.title.clone() }
 }
 
-/// The narrowest a tab gets, in ems.
-const NARROWEST: f32 = 9.5;
+/// Whether these terminals' AIs use more than one Claude account: else nothing says which.
+pub(super) fn several_accounts<'a>(mut panes: impl Iterator<Item = &'a Pane>, cx: &App) -> bool {
+    let mut first = None;
+    panes.any(|p| match p.brief.as_ref().and_then(|_| accounts::mark(&p.view.read(cx).name, cx)) {
+        Some(a) => *first.get_or_insert_with(|| a.id.clone()) != a.id,
+        None => false,
+    })
+}
 
 impl Workspace {
     /// Types a name for a terminal, on its tab or on its bar. Empty goes back to the automatic one.
     pub fn start_rename(&mut self, id: EntityId, on_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.pane(id) else { return };
         let title = self.title(pane, cx);
-        let field = cx.new(|cx| InputState::new(window, cx).default_value(title.clone()));
+        let field = cx.new(|cx| InputState::new(window, cx));
         field.update(cx, |f, cx| {
+            // Set as typing sets it: a default value isn't in the field before it is drawn.
+            f.set_value(title.clone(), window, cx);
             f.focus(window, cx);
             f.select_all(window, cx);
         });
+        // What it held before the key: the Enter itself can empty a field that is all selected.
+        let last = Rc::new(RefCell::new(title.clone()));
         let watch = cx.subscribe_in(&field, window, move |this, field, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) && this.rename.take().is_some() {
-                let typed = field.read(cx).value().trim().to_owned();
-                if typed != title
+            if matches!(event, InputEvent::Change) {
+                *last.borrow_mut() = field.read(cx).value().to_string();
+            } else if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) && this.rename.take().is_some() {
+                let typed = last.borrow().trim().to_owned();
+                // A click elsewhere keeps it on the Mac and drops it on Windows.
+                let keep = !cfg!(windows) || matches!(event, InputEvent::PressEnter { .. });
+                if keep
+                    && typed != title
                     && let Some(p) = this.pane_mut(id)
                 {
                     p.named = (!typed.is_empty()).then_some(typed);
@@ -69,6 +91,7 @@ impl Workspace {
             div()
                 .id("rename")
                 .w_full()
+                .min_w_0()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                     if ev.keystroke.key == "escape" {
@@ -217,142 +240,130 @@ impl Workspace {
         if let Some(named) = tab.panes().first().and_then(|id| self.pane(*id)?.named.clone()) {
             return Some(named.into());
         }
-        let pane = self.pane(tab.active)?;
+        // On the Mac the window's own terminal names its tab, then its chat, then the first one's folder.
+        let own = self.own.filter(|own| cfg!(target_os = "macos") && tab.panes().contains(own)).and_then(|own| self.pane(own));
+        let pane = own.or_else(|| self.told(tab).filter(|p| cfg!(windows) || p.brief.is_some())).or_else(|| self.pane(*tab.panes().first()?))?;
         let title = self.title(pane, cx);
         Some(if !streamer::on() { title.into() } else { streamer::fake(if pane.brief.is_some() { "title" } else { "project" }, &title).into() })
+    }
+
+    /// The terminal a tab tells of: the one in front in it; on the Mac one with an AI while that one has none.
+    fn told(&self, tab: &Tab) -> Option<&Pane> {
+        let front = self.pane(tab.active)?;
+        let other = || tab.panes().iter().filter_map(|id| self.pane(*id)).find(|p| p.brief.is_some());
+        if cfg!(windows) || front.brief.is_some() { Some(front) } else { other().or(Some(front)) }
     }
 
     /// Where the line in the bar goes that shows where a dragged tab, terminal or window would come.
     fn mark_at(&self) -> Option<Pixels> {
         let Some(Landing::Tabs(slot)) = self.landing else { return None };
-        let bar = self.strip_at.get();
-        let edge = match slot.filter(|i| *i < self.tabs.len()) {
-            Some(i) => self.strip.bounds_for_item(i)?.left(),
-            None => self.strip.bounds_for_item(self.tabs.len().checked_sub(1)?)?.right(),
+        let (bar, seen) = (self.strip_at.get(), self.strip.bounds());
+        // In the middle of the gap between two.
+        let middle = match slot.filter(|i| *i < self.tabs.len()) {
+            Some(i) => self.strip.bounds_for_item(i)?.left() - cpx(GAP / 2.0),
+            None => self.strip.bounds_for_item(self.tabs.len().checked_sub(1)?)?.right() + cpx(GAP / 2.0),
         };
-        Some((edge + self.strip.offset().x - bar.left() - px(1.5)).clamp(px(0.0), (bar.size.width - px(3.0)).max(px(0.0))))
+        let (from, to) = (seen.left() + cpx(1.5), seen.right() - cpx(1.5));
+        Some((middle + self.strip.offset().x).min(to).max(from) - cpx(1.5) - bar.left())
     }
 
-    pub(super) fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        const WIDEST: f32 = 22.0;
-        const HOME_TAB: f32 = 11.0;
-        let many = self.tabs.iter().filter(|t| t.page.as_ref().is_none_or(|p| p.key != HOME)).count();
-        let room = self.strip_width - 2.6 - if many < self.tabs.len() { HOME_TAB } else { 0.0 };
-        let crowded = many as f32 * NARROWEST > room;
-        let each = ((room - if crowded { 2.0 } else { 0.0 }) / many.max(1) as f32).clamp(NARROWEST, WIDEST);
-        let tabs: Vec<_> = self.tabs.iter().enumerate().filter_map(|(i, tab)| self.tab(i, tab, each, cx)).collect();
-        let this = cx.weak_entity();
-        let (seen, rem, strip_at) = (self.strip_width, ui::TEXT * crate::look::ui_scale(), self.strip_at.clone());
+    /// The row of tabs, as wide as the window lets it be. They share it evenly until each is as narrow as it gets; then it scrolls, and a
+    /// » at its end lists them all.
+    pub(super) fn tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let windows = cfg!(windows);
+        let (n, wide) = (self.tabs.len() as f32, f32::from(window.viewport_size().width) / scope::zoom() - if windows { 12.0 } else { 24.0 });
+        let crowded = n * NARROWEST + (n - 1.0) * GAP > wide;
+        let each = if crowded { NARROWEST } else { (wide - GAP * (n - 1.0)) / n };
+        let told: Vec<&Pane> = self.tabs.iter().filter_map(|t| self.told(t)).collect();
+        let high = if !windows && told.iter().any(|p| p.brief.is_some()) { 36.0 } else { 24.0 };
+        let several = several_accounts(told.into_iter(), cx);
+        let tabs: Vec<_> = self.tabs.iter().enumerate().filter_map(|(i, tab)| self.tab(i, tab, (each, high), several, cx)).collect();
+        let (strip, strip_at, front) = (self.strip.clone(), self.strip_at.clone(), self.active);
+        // Before the tabs, whose place it may still change: when the window gets another width the one in front stays in sight.
+        let place = canvas(
+            move |bounds, _, _| {
+                if strip_at.replace(bounds).size.width != bounds.size.width {
+                    strip.scroll_to_item(front);
+                }
+            },
+            |_, _, _, _| {},
+        );
+        let mut row = div().id("tabs").flex().flex_1().min_w_0().h_full().gap(cpx(GAP)).overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::NONE).track_scroll(&self.strip).children(tabs);
+        // Up and down move it as well (Panes.swift's scrollWheel, tabs.js).
+        row.style().restrict_scroll_to_axis = Some(false);
         div()
-            .relative()
             .flex()
             .flex_none()
-            .h(em(2.9))
-            .border_b_1()
-            .border_color(ui::hair())
-            .bg(c("surface"))
+            .items_center()
+            .font_family(ui::sysmono())
+            .map(|d| if windows { d.h(cpx(30.0)).px(cpx(6.0)).py(cpx(3.0)).bg(ui::down(ca("accent", 0.08), ca("accent", 0.0))) } else { d.h(cpx(high)).mt(cpx(4.0)).ml(cpx(14.0)).mr(cpx(10.0)) })
             .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        strip_at.set(bounds);
-                        let wide = f32::from(bounds.size.width) / rem;
-                        if (wide - seen).abs() > 0.1 {
-                            let this = this.clone();
-                            window.defer(cx, move |_, cx| {
-                                let _ = this.update(cx, |w, cx| {
-                                    w.strip_width = wide;
-                                    cx.notify();
-                                });
-                            });
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
+                div()
+                    .relative()
+                    .flex()
+                    .size_full()
+                    .items_center()
+                    .child(place.absolute().size_full())
+                    .child(row)
+                    // The place what is dragged here would take.
+                    .children(self.mark_at().map(|x| div().absolute().top_0().left(x).w(cpx(3.0)).h_full().bg(ca("accent", 0.9)).when(windows, |d| d.rounded(cpx(1.5)))))
+                    .when(crowded, |d| d.child(Self::all_button(cx))),
             )
-            .child({
-                let mut strip = div().id("tabs").flex().min_w_0().overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::NONE).track_scroll(&self.strip).children(tabs);
-                // Up and down move it as well (Panes.swift's scrollWheel, tabs.js).
-                strip.style().restrict_scroll_to_axis = Some(false);
-                strip
-            })
-            // The place what is dragged here would take.
-            .children(self.mark_at().map(|x| div().absolute().top_0().left(x).w(px(3.0)).h_full().bg(c("accent"))))
-            .child(
-                div().flex().items_center().px(em(0.4)).child(
-                    ui::icon_button("new-tab", icons::PLUS, t("menu.newTab"))
-                        .on_click(cx.listener(|this, _, window, cx| this.new_tab(false, window, cx))),
-                ),
-            )
-            .when(crowded, |d| {
-                let place = menu::ButtonPlace::default();
-                d.child(
-                    div().flex().flex_none().items_center().child(
-                        div()
-                            .id("all-tabs")
-                            .relative()
-                            .child(place.mark())
-                            .px(em(0.4))
-                            .cursor_pointer()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(em(1.2))
-                            .text_color(c("accent-soft"))
-                            .hover(|s| s.text_color(c("hi")))
-                            .aria_label(SharedString::from(t("tabs.allTabs")))
-                            .tooltip(ui::tip(t("tabs.allTabs")))
-                            // Over the button on the Mac, under it on Windows.
-                            .on_click(cx.listener(move |this, _, window, cx| this.all_tabs(if cfg!(windows) { place.below(px(2.0)) } else { place.bounds().origin }, window, cx)))
-                            .child("»"),
-                    ),
-                )
-            })
     }
 
-    /// One tab; none for one whose terminal is gone.
-    fn tab(&self, i: usize, tab: &Tab, each: f32, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let front = i == self.active;
+    fn all_button(cx: &mut Context<Self>) -> Stateful<Div> {
+        let place = menu::ButtonPlace::default();
+        div()
+            .id("all-tabs")
+            .relative()
+            .child(place.mark())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .map(|d| if cfg!(windows) { d.ml(cpx(GAP)).size(cpx(22.0)).cursor_pointer().hover(|s| s.text_color(c("hi"))) } else { d.ml(cpx(2.0)).mr(cpx(2.0)).size(cpx(20.0)) })
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(cpx(14.0))
+            .text_color(c("accent-soft"))
+            .aria_label(SharedString::from(t("tabs.allTabs")))
+            .tooltip(ui::tip(t("tabs.allTabs")))
+            // Over the button on the Mac, under it on Windows.
+            .on_click(cx.listener(move |this, _, window, cx| this.all_tabs(if cfg!(windows) { place.below(px(2.0)) } else { place.bounds().origin }, window, cx)))
+            .child("\u{bb}")
+    }
+
+    /// One tab, so wide and high; none for one whose terminal is gone. `several`: the tabs use more than one Claude account.
+    fn tab(&self, i: usize, tab: &Tab, (wide, high): (f32, f32), several: bool, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let title = self.tab_title(tab, cx)?;
-        let pane = self.pane(tab.active);
+        let pane = self.told(tab);
         let brief = pane.and_then(|p| p.brief.as_ref());
-        let account = pane.and_then(|p| accounts::on_tab(&p.view.read(cx).session().name(), cx)).filter(|_| each > NARROWEST);
+        let account = pane.filter(|_| several && brief.is_some()).and_then(|p| accounts::mark(&p.view.read(cx).name, cx));
         let starred = head::starred(brief, self.hub.read(cx));
-        let (meter, counted) = (brief.filter(|_| each >= 13.0), brief.filter(|_| each >= 18.0));
-        let home = tab.page.as_ref().is_some_and(|p| p.key == HOME);
-        // The most urgent of its terminals: one that needs you shows whichever is in front.
-        let statuses: Vec<&str> = tab.panes().iter().filter_map(|id| Some(self.pane(*id)?.brief.as_ref()?.status.as_str())).collect();
-        let status = ["waiting", "busy", "idle"].into_iter().find(|s| statuses.contains(s)).unwrap_or("");
-        let mark = match status {
-            _ if tab.page.is_some() => icon(tab.page.as_ref().map_or("", |p| p.icon), 1.0, if front { c("accent-soft") } else { c("txt3") }),
-            "waiting" => icon(icons::HEX, 0.85, c("warn")),
-            "busy" => icon(icons::HEX, 0.85, c("accent")),
-            "idle" => icon(icons::HEX, 0.85, c("cyan")),
-            _ => icon(icons::TERMINAL, 0.95, if front { c("accent-soft") } else { c("txt3") }),
-        };
-        let count = tab.panes().len();
-        let label = title.clone();
-        let (tip, spoken) = said_of(&title, status, brief, count, starred);
-        let front_pane = tab.active;
-        let named_by = tab.page.is_none().then(|| tab.panes().first().copied()).flatten();
+        let ended = self.pane(tab.active).is_some_and(|p| p.said_end || p.deleted.is_some());
+        let label = account.as_ref().map(|a| tp("tabs.claudeAccount", &[("label", &a.label)]));
+        let (tip, spoken) = said_of(&title, brief.map_or("", |b| &b.status), brief, tab.panes().len(), starred, label.as_deref());
+        let (inside, named_by) = (tab.active, tab.panes().first().copied());
+        let told = pane.map(|p| p.view.entity_id());
+        let field = named_by.and_then(|id| self.rename_field(id, true, cx));
+        let star = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            if let Some(id) = told {
+                this.star(id, window, cx);
+            }
+        });
+        let close = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.close_tab_by(i, false, window, cx);
+        });
+        let chip = Chip { place: i, title: title.clone(), front: i == self.active, ended, brief, starred, account, wide, high }.draw(field, Box::new(star), Box::new(close));
         Some(
             div()
                 .id(("tab", i))
                 .group("tab")
-                .flex()
                 .flex_none()
-                .items_center()
-                .gap(em(0.55))
-                .h_full()
-                .map(|d| if home { d.max_w(em(20.0)) } else { d.w(em(each)) })
-                .pl(em(0.9))
-                .pr(em(if home { 0.9 } else { 0.4 }))
-                .border_r_1()
-                .border_color(ui::hair())
-                .cursor_pointer()
-                .text_color(if front { c("hi") } else { c("txt3") })
-                .when(front, |d| d.bg(c("code-bg")).border_t_2().border_color(c("accent")))
-                .when(!front, |d| d.hover(|s| s.bg(ca("accent", 0.07)).text_color(c("txt"))))
-                .tooltip(ui::tip(tip))
+                .w(cpx(wide))
+                .h(cpx(high))
+                .when(!tip.is_empty(), |d| d.tooltip(ui::tip(tip)))
                 .aria_label(SharedString::from(spoken))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     this.select(i, window, cx);
@@ -363,60 +374,8 @@ impl Workspace {
                     }
                 }))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.tab_menu(i, ev.position, window, cx)))
-                .when(!home, |d| d.on_drag(TabDrag(front_pane, label), |_, _, _, cx| ghost::dragged(cx)))
-                .child(mark)
-                .children(account)
-                .map(|d| match named_by.and_then(|id| self.rename_field(id, true, cx)) {
-                    Some(field) => d.child(div().flex_1().min_w(em(6.0)).child(field)),
-                    None => d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div().flex().items_center().gap(em(0.5)).child(one_line(title).flex_1()).when_some(meter, |d, b| {
-                                    d.child(head::context(b, 40.0)).child(div().flex_none().text_size(em(0.8)).text_color(c("txt")).child(fmt::tokens(b.ctx as f64)))
-                                }),
-                            )
-                            .when_some(counted, |d, b| d.child(div().overflow_hidden().text_size(em(0.75)).child(head::counts(b)))),
-                    ),
-                })
-                .when(tab.page.as_ref().is_some_and(|p| p.dirty(cx)), |d| d.child(div().flex_none().size(em(0.5)).rounded_full().bg(c("amber"))))
-                .when(count > 1, |d| d.child(div().flex_none().text_color(c("dim")).text_size(em(0.85)).child(count.to_string())))
-                .when(brief.is_some(), |d| d.child(star(starred, front, cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.star(front_pane, window, cx);
-                }))))
-                .when(!home, |d| d.child(
-                    ui::icon_button(("tab-close", i), icons::CLOSE, tp("tabs.endTabN", &[("n", &(i + 1).to_string())]))
-                        .size(em(1.5))
-                        .invisible()
-                        .group_hover("tab", |s| s.visible())
-                        .when(front, |d| d.visible())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_tab_by(i, false, window, cx);
-                        })),
-                )),
+                .on_drag(TabDrag(inside, title), |_, _, _, cx| ghost::dragged(cx))
+                .child(chip),
         )
     }
-}
-
-/// The star of a tab's chat: always there on the front tab and on a favourite, else under the pointer.
-fn star(starred: bool, front: bool, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
-    let help = t(if starred { "tabs.favorite.remove" } else { "tabs.favorite.add" });
-    div()
-        .id("star")
-        .flex_none()
-        .p(em(0.2))
-        .rounded(em(0.3))
-        .invisible()
-        .group_hover("tab", |s| s.visible())
-        .when(front || starred, |d| d.visible())
-        .hover(|s| s.bg(ca("amber", 0.2)))
-        .aria_label(SharedString::from(help.clone()))
-        .tooltip(ui::tip(help))
-        .on_click(click)
-        .child(icon(if starred { icons::STAR_FILL } else { icons::STAR }, 0.85, c(if starred { "amber" } else { "accent-soft" })))
 }

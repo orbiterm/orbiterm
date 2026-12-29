@@ -28,7 +28,6 @@ ic!(LOOK, "0 0 16 16", "1.2", r##"<path d="M1.4 8s2.4-4.3 6.6-4.3S14.6 8 14.6 8 
 
 ic!(FILE, "0 0 16 16", "1.2", r#"<path d="M9.400 1.800H4.200c-.6 0-1 .4-1 1v10.400c0 .6.4 1 1 1h7.600c.6 0 1-.4 1-1V5.200zM9.400 1.800v3.400h3.400"/>"#);
 ic!(FOLDER, "0 0 16 16", "1.3", r#"<path d="M1.75 4.25a1 1 0 0 1 1-1h3.1l1.4 1.5h6a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z"/>"#);
-ic!(CHECK, "0 0 12 12", "1.2", r#"<path d="M3 6.400 5.250 8.900 9 3.500"/>"#);
 
 /// The tick of a to-do, over its box of 12.
 pub const TICKED: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 12 12\" fill=\"#000\"><path transform=\"rotate(45 6.5 5.5)\" d=\"M7 1h2v9H4V8h3z\"/></svg>";
@@ -79,7 +78,6 @@ pub const DOWN: char = '\u{eab4}';
 pub const PAPER: char = '\u{ea7b}';
 pub const SAVE: char = '\u{ea78}';
 pub const COPY: char = '\u{ebcc}';
-pub const CLOSE: char = '\u{ea76}';
 
 /// One of them, `size` css pixels tall, in the colour of what it stands in.
 pub fn sign(sign: char, size: f32) -> Div {

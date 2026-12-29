@@ -236,9 +236,9 @@ impl Picker {
     fn load_places(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = orbiterm_base::i18n::lang();
         self.places_lang = lang;
-        let recents = host(cx).recent_folders(30, cx);
+        let recents = host(cx).recent_folders(12, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let found = cx.background_spawn(async move { places::places(recents) }).await;
+            let found = cx.background_spawn(async move { places::places(recents()) }).await;
             let _ = this.update(cx, |p, cx| {
                 p.places = Some(found);
                 p.places_lang = lang;

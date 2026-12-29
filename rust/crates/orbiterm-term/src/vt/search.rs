@@ -87,9 +87,11 @@ impl Vt {
     pub fn search_navigate(&mut self, previous: bool) -> bool {
         let Some(search) = self.search.filter(|_| self.search_active && self.search_progress.complete) else { return false };
         let option = if previous { GHOSTTY_SEARCH_OPT_SELECT_PREV } else { GHOSTTY_SEARCH_OPT_SELECT_NEXT };
+        let before = self.scrollbar().offset;
         if unsafe { ghostty_search_set(search, option, std::ptr::null()) } != GHOSTTY_SUCCESS {
             return false;
         }
+        self.moved |= self.scrollbar().offset != before;
         self.feed_search();
         true
     }

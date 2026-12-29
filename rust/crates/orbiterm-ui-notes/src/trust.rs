@@ -139,7 +139,7 @@ impl NotePanel {
         let word = t("notes.trust.word");
         let (open, says) = (self.trust.open.is_some(), self.trust.speaks());
         let size = if own { 12.0 } else { 11.0 };
-        let sign = lock_icon(self.shared().is_some(), if own { 16.0 } else { 14.0 }, c(if open { "accent" } else { "accent-soft" })).group_hover(GROUP, |s| s.text_color(c("accent")));
+        let sign = lock_icon(self.shared().is_some(), if own { 16.0 } else { 14.0 }, c(if open { "accent" } else { "accent-soft" })).transition(orbiterm_ui::motion::ms(120)).group_hover(GROUP, |s| s.text_color(c("accent")));
         div()
             .id("note-lock")
             .group(GROUP)
@@ -159,6 +159,7 @@ impl NotePanel {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(c("accent-pale"))
             .when(open || says, |d| d.bg(ca("accent", 0.16)))
+            .transition(orbiterm_ui::motion::ms(120))
             .hover(|s| s.bg(ca("accent", 0.16)))
             .role(Role::Button)
             .aria_label(tp("notes.trust.aria", &[("word", &word), ("where", &mach(&format!("notes.trust.{}.where", self.trust_kind())))]))

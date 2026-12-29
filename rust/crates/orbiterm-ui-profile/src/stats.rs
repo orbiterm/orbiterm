@@ -11,6 +11,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{dates, t, tp};
 use orbiterm_cloud::xp;
+use orbiterm_ui::motion::ms;
 use orbiterm_ui::{c, ca, fmt, mono, sysmono, tip};
 use serde_json::Value;
 use std::cell::Cell;
@@ -235,15 +236,15 @@ impl Hours<'_> {
                 (t(if self.is_self { "profile.stats.yourWeeks" } else { "profile.stats.weeks.title" }), body)
             }
         };
-        let dim = |d: Div| d.when(self.dim, |d| d.opacity(0.42));
+        let dim = |id: &'static str, d: Div| d.id(id).opacity(if self.dim { 0.42 } else { 1.0 }).transition(ms(200).calm());
         boxed(self.rc)
             .relative()
             .font_family(sans())
             .text_size(u(13.0))
             .line_height(u(18.0))
             .child(common::measure(self.width))
-            .children(strip.map(dim))
-            .child(div().px(u(20.0)).py(u(14.0)).child(div().flex().items_center().gap(u(8.0)).mb(u(8.0)).child(heading(title, Some(t("profile.stats.hoursADay"))).flex_1()).children(who)).child(dim(body)))
+            .children(strip.map(|s| dim("strip", s)))
+            .child(div().px(u(20.0)).py(u(14.0)).child(div().flex().items_center().gap(u(8.0)).mb(u(8.0)).child(heading(title, Some(t("profile.stats.hoursADay"))).flex_1()).children(who)).child(dim("body", body)))
     }
 }
 
@@ -320,7 +321,7 @@ pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool, who: Option<A
         }
     });
     let head = heading(t("profile.stats.mostUsedAi"), span.filter(|s| !s.is_empty()).map(|s| format!("· {s}")));
-    let wrap = |inner: Div| div().flex().flex_col().gap(u(12.0)).font_family(sans()).child(div().flex().flex_wrap().items_center().justify_between().gap_x(u(8.0)).gap_y(u(4.0)).child(head).children(who.map(|w| div().ml_auto().child(w)))).child(inner.when(dim, |d| d.opacity(0.42)));
+    let wrap = |inner: Div| div().flex().flex_col().gap(u(12.0)).font_family(sans()).child(div().flex().flex_wrap().items_center().justify_between().gap_x(u(8.0)).gap_y(u(4.0)).child(head).children(who.map(|w| div().ml_auto().child(w)))).child(inner.opacity(if dim { 0.42 } else { 1.0 }).transition(ms(200).calm()));
     let empty = |text: String| div().text_color(c("txt3")).text_size(u(13.0)).line_height(u(18.0)).child(text);
     let Some(data) = data else {
         return wrap(if failed { empty(t("profile.stats.offline")) } else { div().flex().flex_col().gap(u(6.0)).child(div().h(u(10.0)).bg(ca("accent", 0.1)).rounded(u(3.0))).child(div().w(relative(0.72)).h(u(12.0)).bg(ca("accent", 0.08)).rounded(u(3.0))) });
@@ -377,7 +378,7 @@ fn tk_bar(share: f64, rc: Hsla) -> Div {
 /// `narrow`: the numbers stand over the list.
 pub fn tokens_box(tok: Option<&Value>, loading: bool, rc: Hsla, narrow: bool, who: Option<AnyElement>, dim: bool) -> Option<Div> {
     let head = div().flex().items_center().gap(u(8.0)).child(heading(t("profile.tokens.title"), Some(t("profile.tokens.sub"))).flex_1().min_w_0()).children(who);
-    let frame = |body: Div| boxed(rc).px(u(20.0)).py(u(14.0)).gap(u(14.0)).font_family(sans()).text_size(u(13.0)).line_height(u(18.0)).child(head).child(body.when(dim, |d| d.opacity(0.42)));
+    let frame = |body: Div| boxed(rc).px(u(20.0)).py(u(14.0)).gap(u(14.0)).font_family(sans()).text_size(u(13.0)).line_height(u(18.0)).child(head).child(body.opacity(if dim { 0.42 } else { 1.0 }).transition(ms(200).calm()));
     let two = |a: Div, b: Div| div().flex().map(|d| if narrow { d.flex_col().gap(u(16.0)) } else { d.gap(u(28.0)) }).child(if narrow { a } else { a.flex_1().min_w_0() }).child(if narrow { b } else { b.flex_1().min_w_0() });
     let Some(tok) = tok.filter(|t| !b(t, "hidden") && t.get("error").is_none() && t.get("week").is_some()) else {
         if !loading {

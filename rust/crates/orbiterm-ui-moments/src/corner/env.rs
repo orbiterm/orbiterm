@@ -129,6 +129,7 @@ impl Corner {
             .bg(ca("glass-top", 0.55))
             .shadow(vec![ring(ca("accent", 0.28), 1.0, true), edge(hex(0xffecd6).opacity(0.11))])
             .text_color(c("txt"))
+            .transition(orbiterm_ui::motion::ms(120).only(&[Fading::Background]))
             .hover(|s| s.bg(ca("glass-top", 0.85)).text_color(c("hi")))
             .on_click(self.act(move |m, cx| m.answer_env(no.clone(), false, cx)));
         let ground = |k: f32| linear_gradient(180.0, linear_color_stop(orbiterm_ui::lit(c("accent-soft"), k), 0.0), linear_color_stop(orbiterm_ui::lit(c("accent"), k), 1.0));
@@ -136,6 +137,7 @@ impl Corner {
             .bg(ground(1.0))
             .shadow(vec![BoxShadow { offset: point(px(0.0), px(4.0)), ..notice::light(ca("accent", 0.32), 12.0) }, edge(white().opacity(0.38))])
             .text_color(c("ink"))
+            .transition(orbiterm_ui::motion::ms(120).gradients())
             .hover(|s| s.bg(ground(1.08)))
             .on_click(self.act(move |m, cx| m.answer_env(open.clone(), true, cx)));
         div()

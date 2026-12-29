@@ -12,7 +12,7 @@ pub use ticker::Ticker;
 
 use crate::hub::{Hub, HubEvent};
 use crate::pages::Page;
-use crate::ui::{self, c, ca, em, icons, menu, one_line};
+use crate::ui::{self, c, ca, em, menu, one_line};
 use crate::ui::scope::cpx;
 use crate::workspace::HOME;
 use gpui::prelude::*;
@@ -71,6 +71,8 @@ pub struct Home {
     log_old: Option<f64>,
     /// Where each panel was drawn last.
     drawn: HashMap<&'static str, Bounds<Pixels>>,
+    /// Where the line between two panels was taken hold of, from the first one's end.
+    held: Point<Pixels>,
     body: Bounds<Pixels>,
     /// Where the panel being moved would go: before this one, or at the area's end.
     drop: Option<(Area, Option<&'static str>)>,
@@ -123,10 +125,6 @@ impl Focusable for Home {
 impl Page for Home {
     fn title(&self, _: &App) -> SharedString {
         t("git.ab.dash").into()
-    }
-
-    fn icon(&self) -> &'static str {
-        icons::DASHBOARD
     }
 }
 
@@ -181,6 +179,7 @@ impl Home {
             log_seen: (0, 0, px(0.0)),
             log_old: None,
             drawn: HashMap::new(),
+            held: Point::default(),
             body: Bounds::default(),
             drop: None,
             moving: None,
@@ -343,6 +342,7 @@ impl Home {
             .text_color(c("dim"))
             .cursor_pointer()
             .opacity(0.0)
+            .transition(ui::motion::ms(120).only(&[Fading::Opacity]))
             .group_hover(id, |s| s.opacity(1.0))
             .hover(|s| s.text_color(c("accent-soft")))
             .tooltip(ui::tip(t("layout.hide.title")))
@@ -363,13 +363,13 @@ impl Home {
                 |_, _, _, _| {},
             )
             .absolute()
-            .size_full(),
+            .inset(px(-moving::frame_of(id))),
         );
         if self.column {
             panel = panel.flex_none().w_full().h(column::high(area));
         } else if share > 0.0 {
             // A frame's two pixels are taken before the room is shared out; the note's frame is inside its view.
-            panel = panel.flex_basis(px(if id == "p-notes" { 2.0 } else { 0.0 }));
+            panel = panel.flex_basis(px(2.0 - 2.0 * moving::frame_of(id)));
             panel.style().flex_grow = Some(share);
             panel.style().flex_shrink = Some(1.0);
         } else {

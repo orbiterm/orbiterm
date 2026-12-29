@@ -157,7 +157,7 @@ impl ChatPage {
         let send = self.send_button(can_send, cx);
         let field = self.field(gone, focused, send, cx);
         let well = self.well(nudge, cx);
-        let tall = (window.viewport_size().height / rem(cx) * ui::TEXT - 150.0).min(300.0);
+        let tall = (window.viewport_size().height.as_f32() - 150.0).min(300.0);
         div()
             .relative()
             .flex()
@@ -342,6 +342,7 @@ impl ChatPage {
                 }
                 d.bg(linear_gradient(135.0, linear_color_stop(c("accent-soft"), 0.0), linear_color_stop(c("accent"), 1.0)))
                     .cursor(pointer())
+                    .transition(ui::motion::ms(120).gradients())
                     .hover(|s| s.bg(linear_gradient(135.0, linear_color_stop(ui::lit(c("accent-soft"), 1.12), 0.0), linear_color_stop(ui::lit(c("accent"), 1.12), 1.0))))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.send(window, cx);
@@ -369,7 +370,7 @@ impl ChatPage {
             .bg(ca("deep", 0.8))
             .shadow(vec![BoxShadow { color: c("deep"), offset: point(px(0.0), px(0.0)), blur_radius: px(4.0), spread_radius: px(0.0), inset: true }])
             // The focus ring lies outside the box (`0 0 0 1px`), so it is a frame of its own, not a shadow under the fill.
-            .when(focused && !gone, |d| d.child(div().absolute().top(px(-1.0)).left(px(-1.0)).right(px(-1.0)).bottom(px(-1.0)).rounded(u(4.0)).border_1().border_color(ca("accent", 0.55))))
+            .child(div().absolute().inset(px(-1.0)).rounded(u(4.0)).border_1().border_color(ca("accent", if focused && !gone { 0.55 } else { 0.0 })).transition(ui::motion::ms(150)))
             .child(
                 div()
                     .flex_1()

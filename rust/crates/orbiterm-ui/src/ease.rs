@@ -32,6 +32,19 @@ pub fn ease_in_out(t: f32) -> f32 {
     bezier(0.42, 0.0, 0.58, 1.0, t)
 }
 
+/// The pages' own way to come to rest (`--bd-ease`, `--sl-ease`, …): fast, then slowly in.
+pub fn rest(t: f32) -> f32 {
+    bezier(0.22, 1.0, 0.36, 1.0, t)
+}
+
+/// Their spring without a bounce (`--bd-spring`, `--nf-spring`, …): SwiftUI's `.smooth` as a css `linear(…)`.
+pub fn spring(t: f32) -> f32 {
+    const PLACES: [f32; 25] = [0.0, 0.049, 0.157, 0.285, 0.411, 0.525, 0.624, 0.706, 0.772, 0.825, 0.866, 0.899, 0.924, 0.943, 0.957, 0.968, 0.976, 0.982, 0.987, 0.99, 0.993, 0.995, 0.996, 0.997, 1.0];
+    let at = t.clamp(0.0, 1.0) * 24.0;
+    let i = (at as usize).min(23);
+    PLACES[i] + (PLACES[i + 1] - PLACES[i]) * (at - i as f32)
+}
+
 /// `steps(n)`.
 pub fn stairs(n: f32) -> impl Fn(f32) -> f32 {
     move |t| ((t * n).floor() / n).min(1.0)

@@ -10,6 +10,7 @@ use crate::common::{error_text, list, read_font};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{now_ms, prefs, t};
+use orbiterm_ui::glow::{Glow, glow};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use orbiterm_ui::person::{self, admin_mark};
 use orbiterm_ui::{self as ui, c, layer};
@@ -350,7 +351,7 @@ impl KillFeed {
                 .border_color(rgba(0x96c8fff2))
                 .rounded(u(3.0))
                 .bg(rgba(0x040a24d1))
-                .text_color(white())
+                .text_color(c("accent-soft"))
                 .text_size(u(10.0))
                 .font_weight(FontWeight::EXTRA_BOLD)
                 .child("5🔥")
@@ -363,7 +364,7 @@ impl KillFeed {
                 .text_color(if amber { c("amber") } else { c("accent-soft") })
                 .text_size(u(if matches!(kind, super::line::Kind::Badge | super::line::Kind::Goal) { 13.0 } else { 12.0 }))
                 .font_weight(FontWeight::EXTRA_BOLD)
-                .child(m)
+                .child(shaded(m))
                 .into_any_element(),
         };
         // The sentence as one text that shortens at its end; the root# plate of an admin's name splits it.
@@ -410,18 +411,23 @@ impl KillFeed {
     }
 }
 
+/// The line's words can stand over anything.
+fn shaded(text: impl Into<SharedString>) -> Glow {
+    glow(text, 2.0, black().opacity(0.9)).down(1.0).and(6.0, black().opacity(0.55))
+}
+
 /// A stretch of the sentence, with the root# plate after it where the API said the person is an admin.
 fn words(i: usize, run: &[Part]) -> Div {
-    let (mut text, mut marks) = (String::new(), Vec::new());
+    let (mut text, mut bold) = (String::new(), Vec::new());
     for p in run {
         let from = text.len();
         text.push_str(&p.text);
         if p.bold {
-            marks.push((from..text.len(), HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() }));
+            bold.push(from..text.len());
         }
     }
     let plate = run.last().is_some_and(|p| p.admin);
-    let text = div().id(("feed-words", i)).min_w_0().overflow_hidden().text_ellipsis().font_weight(FontWeight::MEDIUM).child(StyledText::new(text).with_highlights(marks));
+    let text = div().id(("feed-words", i)).flex().min_w_0().font_weight(FontWeight::MEDIUM).child(shaded(text).bold(bold).shortens());
     div().flex().items_center().map(|d| if plate { d.flex_none() } else { d.min_w_0() }).child(text).when(plate, |d| d.child(admin_mark(person::Mark::Small)))
 }
 

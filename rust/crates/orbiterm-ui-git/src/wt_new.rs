@@ -11,8 +11,10 @@ use orbiterm_git::worktrees::{self, AddKind, CreateFail, Created, Describe, Desc
 use orbiterm_model::accounts::{ClaudeAccount, ClaudeAccounts};
 use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_ui::announce::{Weight, announce};
-use orbiterm_ui::{c, ca, kbd, layer, shape};
+use orbiterm_ui::motion::toward;
+use orbiterm_ui::{c, ca, ease, kbd, layer, shape};
 use std::rc::Rc;
+use std::time::Duration;
 
 /// So many of the choices have a key (worktree.js); the terminal has none.
 const KEYS: usize = 4;
@@ -276,6 +278,21 @@ impl NewWorktree {
 
     fn ai_row(&mut self, off: bool, cx: &mut Context<Self>) -> Div {
         let focus = self.stops.get("ai", cx);
+        let n = worktrees::AIS.len() as f32;
+        // `.wt-thumb`: the lit ground under the picked one slides over to it.
+        let thumb = toward("thumb", self.ai as f32, Duration::from_millis(220), move |at| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(at / n))
+                .w(relative(1.0 / n))
+                .rounded(u(6.0))
+                .border_1()
+                .border_color(ca("accent", 0.85))
+                .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.34), 0.0), linear_color_stop(ca("accent", 0.18), 1.0)))
+                .into_any_element()
+        });
         div()
             .id("wt-ai")
             .track_focus(&focus)
@@ -288,7 +305,7 @@ impl NewWorktree {
             .focus_visible(|s| s.border_color(c("accent-soft")))
             .bg(black().opacity(0.3))
             .when(off, |d| d.opacity(0.55))
-            .children(worktrees::AIS.iter().enumerate().map(|(i, id)| {
+            .child(div().relative().flex().flex_1().child(thumb.curve(ease::rest).calm()).children(worktrees::AIS.iter().enumerate().map(|(i, id)| {
                 let on = i == self.ai;
                 let name = worktrees::ai_label(id);
                 let tip = if *id == "terminal" { t("worktree.ai.terminalTip") } else { tp("worktree.ai.tip", &[("ai", &name)]) };
@@ -301,17 +318,15 @@ impl NewWorktree {
                     .rounded(u(6.0))
                     .border_1()
                     .aria_label(name.clone())
-                    .map(|d| if on {
-                        d.border_color(ca("accent", 0.85)).bg(ca("accent", 0.26)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD)
-                    } else {
-                        d.border_color(transparent_black()).text_color(c("txt2"))
-                    })
+                    .relative()
+                    .border_color(transparent_black())
+                    .map(|d| if on { d.text_color(c("hi")).font_weight(FontWeight::SEMIBOLD) } else { d.text_color(c("txt2")) })
                     .child(name);
                 if off {
                     return cell;
                 }
                 with_tip(cell, &format!("{tip} ({MOD}{})", i + 1)).cursor(shape::pointer()).when(!on, |d| d.hover(|s| s.bg(ca("accent", 0.07)).text_color(c("hi")))).on_click(cx.listener(move |this, _, _, cx| this.pick_ai(i, cx)))
-            }))
+            })))
             .into_div()
     }
 
@@ -467,6 +482,7 @@ impl NewWorktree {
 impl Render for NewWorktree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.stops.begin();
+        self.name.update(cx, |n, _| n.set_editor_style(typed()));
         let typing = self.name.read(cx).focus_handle(cx);
         if self.free() {
             self.stops.add(typing.clone());

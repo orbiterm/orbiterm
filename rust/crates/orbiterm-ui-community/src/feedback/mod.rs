@@ -8,6 +8,7 @@ mod compose;
 mod files;
 mod parts;
 mod quick;
+mod video;
 pub mod restrictions;
 
 pub use compose::{FeedbackWindow, open};

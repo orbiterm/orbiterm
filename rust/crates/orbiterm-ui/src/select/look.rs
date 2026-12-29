@@ -1,8 +1,8 @@
 //! The colours of a selection: those the pages have, which leave it to WebKit on the Mac and to Chromium on Windows.
 use gpui::*;
 
-/// Behind the letters, and the letters' own if they change.
-pub(super) fn colors(window: &Window) -> (Hsla, Option<Hsla>) {
+/// Behind the letters, and the letters' own if they change, in this window as it is now.
+pub fn colors(window: &Window) -> (Hsla, Option<Hsla>) {
     let active = window.is_window_active();
     #[cfg(target_os = "macos")]
     return (over_white(system(active).unwrap_or(if active { [179.0, 215.0, 255.0] } else { [220.0; 3] })), None);

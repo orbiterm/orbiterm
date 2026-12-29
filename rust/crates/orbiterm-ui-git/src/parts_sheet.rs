@@ -4,9 +4,10 @@
 use crate::look::{code_font, u};
 use gpui::prelude::*;
 use gpui::*;
+use gpui_base::input::InputEditorStyle;
 use orbiterm_base::tp;
 use orbiterm_git::worktrees::StepState;
-use orbiterm_ui::{c, ca, ease, gradient, icon, layer, mix, shape, tip};
+use orbiterm_ui::{c, ca, ease, gradient, icon, layer, mix, motion, shape, tip};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 macro_rules! art {
@@ -238,9 +239,15 @@ pub fn field(focused: bool, bad: bool) -> Div {
         .rounded(u(8.0))
         .border_1()
         .border_color(if bad || focused { color } else { ca("accent", 0.38) })
+        .transition(motion::ms(150).calm())
         .bg(black().opacity(0.34))
         .text_color(c("hi"))
         .when(focused || bad, |d| d.shadow(vec![BoxShadow { color: color.opacity(0.22), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(3.0), inset: false }]))
+}
+
+/// What is typed into it.
+pub fn typed() -> InputEditorStyle {
+    InputEditorStyle { caret: c("accent"), selection: ca("accent", 0.45), ..InputEditorStyle::default() }
 }
 
 /// The sheet's notes, under a hairline.
@@ -349,6 +356,7 @@ pub fn btn(id: &'static str, kind: Btn, text: String, focus: &FocusHandle, off: 
         .font_weight(FontWeight::SEMIBOLD)
         .aria_label(text.clone())
         .focus_visible(|s| s.border_color(c("hi")))
+        .transition(motion::ms(150).only(&[Fading::Background, Fading::Border, Fading::Shadow, Fading::Opacity]).calm())
         .map(|d| match kind {
             Btn::Go => d.border_color(c("accent")).bg(linear_gradient(180.0, linear_color_stop(c("accent-soft"), 0.0), linear_color_stop(c("accent"), 1.0))).text_color(c("ink")),
             Btn::Glass => d.border_color(ca("accent", 0.32)).bg(white().opacity(0.04)).text_color(c("txt")).when(!off, |d| d.hover(|s| s.border_color(c("accent-soft")).text_color(c("hi")))),

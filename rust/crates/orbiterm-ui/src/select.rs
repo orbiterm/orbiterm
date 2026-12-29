@@ -7,7 +7,7 @@ use crate::menu::Menu;
 use crate::textmenu::{self, Edit};
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{Copy, SelectAll};
+use gpui_base::input::{Copy, SelectAll, SelectedText};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -16,6 +16,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod follow;
 mod look;
+
+pub use look::colors;
 
 /// So far the mouse goes on something that takes clicks before it selects.
 const SLACK: f32 = 5.0;
@@ -93,9 +95,9 @@ fn of(window: &mut Window, cx: &mut App) -> Entity<Selecting> {
         _active: cx.observe_window_activation(window, |this: &mut Selecting, window, cx| this.show(window, cx)),
     });
     let settle = it.downgrade();
-    window.let_text_be_selected(Some(Rc::new(move |window, cx| {
+    window.let_text_be_selected(Rc::new(move |window, cx| {
         let _ = settle.update(cx, |this, cx| this.follow(window, cx));
-    })));
+    }));
     let open: Vec<WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
     let all = &mut cx.global_mut::<Windows>().0;
     all.retain(|w, _| open.contains(w));
@@ -103,30 +105,40 @@ fn of(window: &mut Window, cx: &mut App) -> Entity<Selecting> {
     it
 }
 
+/// What is selected in a field has the pages' colours, unless the field sets its own.
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(SelectedText(look::colors));
+}
+
 /// Lets the text of a window be selected: `root` is the window's own element, still empty. (What is painted first hears a press
 /// first and a right click last, when a page's own menu is up.)
 pub fn area<E: ParentElement + InteractiveElement>(root: E, window: &mut Window, cx: &mut App) -> E {
     let it = of(window, cx);
     let (copy, all, ears) = (it.clone(), it.clone(), it.clone());
-    root.on_action(move |_: &Copy, window, cx| {
-        // A field or a terminal that has the keys and nothing to copy is not asking for the page's text.
-        match copy.read(cx).text() {
-            Some(text) if !typing(window) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
-            _ => cx.propagate(),
-        }
-    })
-    .on_action(move |_: &SelectAll, window, cx| if typing(window) { cx.propagate() } else { all.update(cx, |s, cx| s.all(window, cx)) })
+    // Only with something selected: without anybody who hears it, Copy is grey in the menu.
+    let root = if it.read(cx).text().is_none() {
+        root
+    } else {
+        root.on_action(move |_: &Copy, window, cx| {
+            // A field or a terminal that has the keys and nothing to copy is not asking for the page's text.
+            match copy.read(cx).text() {
+                Some(text) if !typing(window) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                _ => cx.propagate(),
+            }
+        })
+    };
+    root.on_action(move |_: &SelectAll, window, cx| if typing(window) { cx.propagate() } else { all.update(cx, |s, cx| s.all(window, cx)) })
     .child(div().absolute().size_0().track_focus(&it.read(cx).focus))
     .child(canvas(|_, _, _| (), move |_, _, window, _| ears.listen(window)).absolute().size_0())
 }
 
-/// For the prepaint of an element that draws its letters itself, `by` em apart, of the text it shows this much: they can be
-/// selected as other text.
-pub(crate) fn note(text: &SharedString, shown: SharedString, by: f32, bounds: Bounds<Pixels>, window: &mut Window) -> Option<NotedLine> {
+/// For the prepaint of an element that draws its letters itself, of the text it shows this much, each in its room: they can
+/// be selected as other text.
+pub(crate) fn note(text: &SharedString, shown: SharedString, rooms: &[Pixels], bounds: Bounds<Pixels>, window: &mut Window) -> Option<NotedLine> {
     let (style, rem) = (window.text_style(), window.rem_size());
     let size = style.font_size.to_pixels(rem);
     let line = window.text_system().shape_line(shown.clone(), size, &[style.to_run(shown.len())], None);
-    window.note_line(text, line, size * by, style.line_height_in_pixels(rem), bounds)
+    window.note_line(text, line, rooms, style.line_height_in_pixels(rem), bounds)
 }
 
 /// What is selected in a window, as a copy has it.

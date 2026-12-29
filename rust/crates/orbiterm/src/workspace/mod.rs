@@ -1,6 +1,7 @@
 //! The tabs and the terminals split inside them.
 
 mod body;
+mod chips;
 mod closed;
 mod ending;
 mod escape;
@@ -20,7 +21,8 @@ pub use tree::Side;
 use crate::{desk, head, native, outside, pages, worktrees};
 use crate::hub::Hub;
 use crate::reader::Reader;
-use crate::ui::{self, c, ca, em, menu};
+use crate::ui::scope::cpx;
+use crate::ui::{self, c, menu};
 use gpui_base::input::InputState;
 use orbiterm_base::{paths, t};
 use orbiterm_engine::view::SessionBrief;
@@ -58,6 +60,9 @@ actions!(
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
 #[action(namespace = workspace, no_json)]
 pub struct SelectTab(pub usize);
+
+/// What stays free beside a window's terminals and over and under them (the Mac's paneArea: 14 left, 6 right, 6 over and 4 under them).
+const MARGINS: (f32, f32) = if cfg!(windows) { (0.0, 0.0) } else { (20.0, 10.0) };
 
 /// How long an AI that was asked for may take to show up before its terminal is only a terminal.
 const STARTING: Duration = Duration::from_secs(15);
@@ -137,8 +142,6 @@ pub struct Workspace {
     /// Where each terminal was drawn last: the way to the one above, below or beside.
     drawn: Vec<(EntityId, Bounds<Pixels>)>,
     strip: ScrollHandle,
-    /// How wide the row of tabs is, in em.
-    strip_width: f32,
     hub: Entity<Hub>,
     /// The speed reader, over the terminal it reads the reply of.
     reader: Option<(EntityId, Entity<Reader>, Subscription)>,
@@ -155,6 +158,8 @@ pub struct Workspace {
     strip_at: Rc<Cell<Bounds<Pixels>>>,
     /// What is being dragged from here: a terminal, or its whole tab.
     carried: Option<(EntityId, bool)>,
+    /// The divider being dragged, by the terminals before and after it.
+    dividing: Option<(EntityId, EntityId)>,
     /// How large what a tab shows is, from the last frame.
     room: Rc<Cell<Option<Size<Pixels>>>>,
 }
@@ -190,7 +195,6 @@ impl Workspace {
             menu: None,
             drawn: Vec::new(),
             strip: ScrollHandle::new(),
-            strip_width: 60.0,
             hub: Hub::global(cx),
             reader: None,
             rename: None,
@@ -200,6 +204,7 @@ impl Workspace {
             landing: None,
             strip_at: Rc::default(),
             carried: None,
+            dividing: None,
             room: Rc::default(),
         }
     }
@@ -208,9 +213,9 @@ impl Workspace {
     /// another draws its prompt twice.
     fn grid(&self, window: &Window) -> (u16, u16) {
         let Some(room) = self.room.get() else { return (100, 30) };
-        // The bar over the terminal and the line under it.
-        let taken = em(4.4).to_pixels(window.rem_size());
-        grid_size(size(room.width, room.height - taken), cell_size(window))
+        // What a window with a terminal has round it: its head, the line under it and the margins between.
+        let (wide, high) = MARGINS;
+        grid_size(room - size(cpx(wide), cpx(head::HEIGHT + head::FOOT + high)), cell_size(window))
     }
 
     pub fn pane(&self, id: EntityId) -> Option<&Pane> {
@@ -667,17 +672,31 @@ impl Render for Workspace {
         };
         self.show_only(&shown, cx);
         let room = self.room.clone();
-        let front = self.tabs.get(self.active).filter(|t| t.page.is_none()).and_then(|t| self.facts(t.active, true, window, cx));
+        let mut front = self.tabs.get(self.active).filter(|t| t.page.is_none()).and_then(|t| self.facts(t.active, true, window, cx));
+        if let Some(f) = &mut front {
+            f.width = window.viewport_size().width / window.rem_size();
+        }
         let foot = front.as_ref().map(|f| head::foot(f, f.brief.iter().flat_map(|b| self.hub.read(cx).calls_of(&b.id))));
-        let split = !self.dashboard && shown.len() > 1 && front.is_some();
-        let ground = match self.tabs.get(self.active).is_some_and(|t| t.page.is_some()) {
-            true => Some("bg"),
+        let split = shown.len() > 1 && front.is_some();
+        // With split panes the window keeps its head, as a window of today's app does: the panes have bars of their own under it.
+        let over = front.as_ref().map(|f| {
+            let starred = head::starred(f.brief.as_ref(), self.hub.read(cx));
+            let head = head::head(f, starred, !self.dashboard, !self.dashboard && self.tabs.len() > 1, split, window, cx);
+            let note = if split && cfg!(windows) { None } else { Self::note(&f.session, f.width * ui::TEXT, cx) };
+            div().flex_none().w_full().child(head).children(note)
+        });
+        let tabs = !self.dashboard && front.is_some() && self.tabs.len() > 1;
+        let strip = tabs.then(|| self.tab_strip(window, cx));
+        let page = self.tabs.get(self.active).is_some_and(|t| t.page.is_some());
+        // Behind a page in the main window is that window's own ground (`ui::screen::ground`).
+        let ground = match page {
+            true => (!self.dashboard).then_some("bg"),
             false => (!orbiterm_term::terminal::see_through(window, cx)).then_some("code-bg"),
         };
         self.keep_time(&shown, window, cx);
         div()
             // A terminal has a selection of its own.
-            .text_selectable(ground == Some("bg"))
+            .text_selectable(page)
             .track_focus(&self.focus)
             .key_context(if shown.len() > 1 { "Workspace tabs split" } else if self.tabs.len() > 1 { "Workspace tabs" } else { "Workspace" })
             .size_full()
@@ -685,18 +704,30 @@ impl Render for Workspace {
             .flex_col()
             .map(|d| Self::keys(d, cx))
             .map(|d| Self::drags(d, cx))
-            // With split panes the window keeps its head, as a window of today's app does: the panes have bars of their own under it.
-            .children(split.then(|| {
-                let facts = front.as_ref()?;
-                let starred = head::starred(facts.brief.as_ref(), self.hub.read(cx));
-                Some(head::head(facts, starred, true, self.tabs.len() > 1, true, window, cx))
-            }).flatten())
-            .children((split && self.tabs.len() > 1).then(|| div().flex_none().pt(px(4.0)).pl(px(14.0)).pr(px(10.0)).child(self.tab_strip(cx))))
-            .child(div().relative().flex_1().min_h_0().when_some(ground, |d, name| d.bg(c(name))).child(div().size_full().when(!self.dashboard && shown.len() > 1, |d| d.pl(px(14.0)).pr(px(6.0)).pb(px(4.0))).child(body)).child(canvas(move |b, _, _| room.set(Some(b.size)), |_, _, _, _| {}).absolute().size_full()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .when_some(ground, |d, name| d.bg(c(name)))
+                    .children(over)
+                    .children(strip)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .when(cfg!(windows) && !self.dashboard && split, |d| d.pt(cpx(6.0)))
+                            .when(!cfg!(windows) && !self.dashboard && front.is_some(), |d| d.pt(cpx(if tabs { 5.0 } else { 6.0 })).pl(cpx(14.0)).pr(cpx(6.0)).pb(cpx(4.0)))
+                            .child(body)
+                            .child(canvas(move |b, _, _| room.set(Some(b.size)), |_, _, _, _| {}).absolute().inset_0()),
+                    ),
+            )
             .children(foot)
             // With one tab there is no bar to show it in: the header takes what is dragged here.
             .when(self.tabs.len() == 1 && matches!(self.landing, Some(Landing::Tabs(_))), |d| {
-                d.child(div().absolute().top_0().left_0().w_full().h(self.header()).border_2().border_color(c("accent")).bg(ca("accent", 0.22)))
+                d.child(body::landing_frame().top_0().left_0().w_full().h(cpx(head::HEIGHT)))
             })
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
     }

@@ -1,6 +1,6 @@
 //! Pieces of window chrome that several screens share.
 
-use crate::{TEXT, ca, front, motion::phase};
+use crate::{ca, front, motion::phase};
 use gpui::prelude::*;
 use gpui::*;
 use std::sync::OnceLock;
@@ -8,13 +8,13 @@ use std::time::Duration;
 
 /// `repeating-linear-gradient(90deg, glow .07 0 1px, transparent 1px 18px)` of a title bar (`.pk-title`, `.cw-title`):
 /// a line every 18 px, moving right once in 3 s (`cw-grid`). The window moves it, without anything drawn again; it stands still
-/// while another app is in front. Put it as the first child of a `relative` bar.
-pub fn title_grid() -> TitleGrid {
-    TitleGrid
+/// while another app is in front. Put it as the first child of a `relative` bar. `unit`: one css pixel of that page.
+pub fn title_grid(unit: Pixels) -> TitleGrid {
+    TitleGrid(unit)
 }
 
 #[derive(IntoElement)]
-pub struct TitleGrid;
+pub struct TitleGrid(Pixels);
 
 /// Between two lines, and how many of them one picture has; the pictures lie side by side.
 const STEP: f32 = 18.0;
@@ -32,7 +32,7 @@ impl RenderOnce for TitleGrid {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         const PERIOD: Duration = Duration::from_secs(3);
         let moves = front::app(window, cx);
-        let scale = f32::from(window.rem_size()) / TEXT;
+        let scale = f32::from(self.0);
         let color = ca("accent", 0.07);
         canvas(
             move |b, window, cx| {

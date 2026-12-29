@@ -1,6 +1,5 @@
 //! The danger card (danger.js): what burns a core unseen, or what a closed terminal left running, and END IT.
 
-use crate::cleanup_page::num;
 use crate::motion::{bezier, mix, out, part, scatter};
 use crate::watch::look_now;
 use gpui::prelude::*;
@@ -48,7 +47,7 @@ fn dur(ms: f64) -> String {
         tp("cloud.danger.min", &[("n", &(s / 60.0).floor().to_string())])
     } else {
         let h = s / 3600.0;
-        tp("cloud.danger.h", &[("n", &if h < 10.0 { num(h).trim_end_matches(".0").trim_end_matches(",0").to_owned() } else { h.round().to_string() })])
+        tp("cloud.danger.h", &[("n", &if h < 10.0 { format!("{h:.1}").trim_end_matches(".0").to_owned() } else { h.round().to_string() })])
     }
 }
 

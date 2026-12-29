@@ -92,18 +92,7 @@ pub(super) fn progress(running: bool) -> Div {
     if !running {
         return track.child(div().size_full().bg(ca("green", 0.45)));
     }
-    let light = |k: f32| {
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(relative(-0.35 + 1.35 * k))
-            .w(relative(0.35))
-            .flex()
-            .child(div().h_full().w(relative(0.5)).bg(linear_gradient(90.0, linear_color_stop(ca("violet", 0.0), 0.0), linear_color_stop(c("violet"), 1.0))))
-            .child(div().h_full().w(relative(0.5)).bg(linear_gradient(90.0, linear_color_stop(c("violet"), 0.0), linear_color_stop(ca("violet", 0.0), 1.0))))
-    };
-    track.child(ui::motion::looping(Duration::from_millis(1400), move |k| div().absolute().inset_0().child(light(k)).into_any_element()))
+    track.child(ui::motion::crossing(c("violet"), 0.35, Duration::from_millis(1400)))
 }
 
 impl Home {

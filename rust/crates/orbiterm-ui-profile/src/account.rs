@@ -209,7 +209,7 @@ impl AccountPane {
             .when(big, |d| d.h(u(38.4)).text_size(u(14.0)))
             .map(|d| {
                 if github {
-                    d.child(icon(GITHUB, size / ui::TEXT, c("accent-pale")).group_hover(id, |s| s.text_color(c("hi")))).child(label)
+                    d.child(icon(GITHUB, size / ui::TEXT, c("accent-pale")).transition(ui::motion::ms(120)).group_hover(id, |s| s.text_color(c("hi")))).child(label)
                 } else {
                     d.child(format!("{ENVELOPE} {label}"))
                 }
@@ -237,6 +237,7 @@ impl AccountPane {
             .border_1()
             .border_color(if typing { c("accent") } else { ca("accent", 0.4) })
             .bg(black().opacity(0.42))
+            .transition(ui::motion::ms(200))
             .when(typing, |d| d.shadow(vec![light(ca("accent", 0.35), 16.0), BoxShadow { inset: true, ..light(ca("accent", 0.1), 14.0) }]))
             .child(div().text_color(c("accent")).font_weight(FontWeight::BOLD).child(glow(prompt, 8.0, ca("accent", 0.8))))
             .child(div().flex_1().min_w_0().text_color(c("hi")).child(Input::new(field)));
@@ -398,7 +399,10 @@ impl Focusable for AccountPane {
 impl Render for AccountPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let account = self.account(window, cx);
-        let edit = kit::button("edit", t("settings.profile.edit"), kit::Look::Plain, true, |_, window, cx| profile::open_with("me", profile::Opts { edit: true, ..Default::default() }, window, cx));
+        let edit = kit::button("edit", t("settings.profile.edit"), kit::Look::Plain, true, |_, window, cx| {
+            orbiterm_ui_settings::close_settings(window, cx);
+            profile::open_with("me", profile::Opts { edit: true, ..Default::default() }, window, cx);
+        });
         div()
             .track_focus(&self.focus)
             .w_full()

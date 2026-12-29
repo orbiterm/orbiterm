@@ -2,7 +2,20 @@
 use super::*;
 
 fn round() -> Div {
-    div().relative().flex().flex_none().items_center().justify_center().h(rem(2.25)).px(rem(1.125)).overflow_hidden().rounded_full().font_weight(FontWeight::BOLD).text_size(fs(13.0)).whitespace_nowrap().cursor_pointer()
+    let pill = div().relative().flex().flex_none().items_center().justify_center().gap(rem(0.5)).h(rem(2.25)).px(rem(1.125)).rounded_full();
+    pill.font_weight(FontWeight::BOLD).text_size(fs(13.0)).line_height(relative(1.0)).whitespace_nowrap().cursor(shape::pointer())
+}
+
+/// Curbing is red, and never filled: the red fills only as far as the press has gone.
+fn red(b: Stateful<Div>) -> Stateful<Div> {
+    b.bg(redc(0.16)).shadow(vec![ring(redc(0.7))]).text_color(rgb(0xffd0d0)).hover(|s| s.bg(redc(0.26)).text_color(white()))
+}
+
+/// Helping is the app's own orange button.
+fn helping(b: Stateful<Div>) -> Stateful<Div> {
+    let glow = BoxShadow { offset: point(px(0.0), rem_px(0.375)), ..light(Hsla::from(rgb(0xf88008)).opacity(0.3), 18.0) };
+    let b = b.bg(down(rgb(0xff9a2a).into(), rgb(0xf88008).into())).shadow(vec![glow, lip(white().opacity(0.4))]).text_color(ink());
+    b.hover(|s| s.bg(down(rgb(0xffad4d).into(), rgb(0xff8a14).into())))
 }
 
 impl Console {
@@ -14,10 +27,9 @@ impl Console {
             let text_ = if hv { hold_label } else { label };
             return round()
                 .id("go")
-                .when(hv, |d| d.min_w(rem(17.0)))
+                .when(hv, |d| self.wide(d))
                 .bg(cream(0.05))
-                .border_1()
-                .border_color(line())
+                .shadow(vec![ring(line())])
                 .text_color(txt3())
                 .cursor_not_allowed()
                 .aria_label(text_.clone())
@@ -31,26 +43,27 @@ impl Console {
         if hv {
             return self.hold_button(hold_label, cx);
         }
-        let ok_look = f.act == Kind::Shield;
         round()
             .id("go")
             .track_focus(&self.go)
-            .map(|d| if ok_look { d.bg(orange()).text_color(ink()).hover(|s| s.bg(rgb(0xffad4d))) } else { d.bg(redc(0.16)).border_1().border_color(redc(0.7)).text_color(rgb(0xffd0d0)).hover(|s| s.bg(redc(0.26)).text_color(white())) })
+            .role(Role::Button)
+            .when(self.tier > 1, |d| d.flex_1())
+            .map(if f.act == Kind::Shield { helping } else { red })
             .aria_label(label.clone())
             .child(label)
             .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)))
             .into_any_element()
     }
 
+    /// The one to hold is wide, so that its filling is seen to move; a very narrow console it fills.
+    fn wide(&self, b: Stateful<Div>) -> Stateful<Div> {
+        if self.tier > 1 { b.w_full() } else { b.min_w(rem(17.0)) }
+    }
+
     /// The question before a heavy one that wasn't held with the pointer.
     fn sure(&self, cx: &mut Context<Self>) -> AnyElement {
-        let yes = round()
-            .id("kb-yes")
-            .bg(redc(0.16))
-            .border_1()
-            .border_color(redc(0.7))
-            .text_color(rgb(0xffd0d0))
-            .hover(|s| s.bg(redc(0.26)).text_color(white()))
+        let yes = red(round().id("kb-yes"))
+            .role(Role::Button)
             .aria_label(text("admin.sure.yes"))
             .child(text("admin.sure.yes"))
             .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)));
@@ -79,17 +92,12 @@ impl Console {
 
     fn hold_button(&self, label: String, cx: &mut Context<Self>) -> AnyElement {
         let p = self.progress;
-        round()
-            .id("hold")
+        self.wide(red(round().id("hold")))
             .track_focus(&self.go)
-            .min_w(rem(17.0))
-            .bg(redc(0.16))
-            .border_1()
-            .border_color(redc(0.7))
-            .text_color(if p > 0.0 { white() } else { rgb(0xffd0d0).into() })
-            .hover(|s| s.bg(redc(0.26)))
+            .when(self.hold.is_some(), |d| d.text_color(white()))
+            .role(Role::Button)
             .aria_label(label.clone())
-            .child(div().absolute().left_0().top_0().bottom_0().w(relative(p)).bg(rgb(0xc8322d)))
+            .child(filling(18.0, None, p, linear_gradient(90.0, linear_color_stop(rgb(0xb82a26), 0.0), linear_color_stop(rgb(0xd63a30), 1.0))))
             .child(div().relative().child(label))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.hold_start(window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.hold_end(cx)))

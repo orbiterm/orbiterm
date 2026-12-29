@@ -1,7 +1,7 @@
 //! The screens of the other crates in this app: what each asks of it, and the ways from one to another.
 
 use crate::{desk, pages};
-use crate::ui::{icons, sound};
+use crate::ui::{icons, layer, sound};
 use crate::watch::Watch;
 use crate::window;
 use crate::{TRIAL, accounts, chats, cleanup, companion, corner, discord, feed, keys, look, mcp, me, moments, sharing, start, watchdog, worktrees};
@@ -143,7 +143,22 @@ impl env::Host for ForEnv {
     }
 }
 
+/// The welcome and the update sheet let no other dialog come over them.
+fn taken(cx: &App) -> bool {
+    start::welcoming(cx) || settings::update_open(cx)
+}
+
+/// Settings from the app's menu: not over another dialog.
+pub fn settings(window: &mut Window, cx: &mut App) {
+    if !taken(cx) && !layer::has_dialog(window, cx) {
+        settings::open_settings(None, window, cx);
+    }
+}
+
 pub fn whats_new(window: &mut Window, cx: &mut App) {
+    if taken(cx) {
+        return;
+    }
     welcome::whatsnew::open_whats_new(None, window, cx, |cx| {
         let model = inbox::Model::global(cx);
         model.update(cx, |m, cx| m.set_whats_new_unread(false, cx));
@@ -151,6 +166,9 @@ pub fn whats_new(window: &mut Window, cx: &mut App) {
 }
 
 pub fn tips(window: &mut Window, cx: &mut App) {
+    if taken(cx) {
+        return;
+    }
     welcome::whatsnew::open_tips(start::keys(cx), window, cx);
 }
 

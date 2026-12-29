@@ -213,10 +213,6 @@ impl Page for Leaderboard {
     fn title(&self, _: &App) -> SharedString {
         t("cloud.view.leaderboard").into()
     }
-
-    fn icon(&self) -> &'static str {
-        icons::TROPHY
-    }
 }
 
 impl Focusable for Leaderboard {

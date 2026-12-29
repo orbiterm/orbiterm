@@ -37,7 +37,7 @@ pub fn init(cx: &mut App) {
             keyed.map_or_else(native::beep, |keyed| desk::merge_all(&keyed, cx));
         })
     });
-    cx.on_action(|_: &Settings, cx| in_main(cx, |window, cx| orbiterm_ui_settings::open_settings(None, window, cx)));
+    cx.on_action(|_: &Settings, cx| in_main(cx, joins::settings));
     cx.on_action(|_: &WhatsNew, cx| in_main(cx, joins::whats_new));
     cx.on_action(|_: &Tips, cx| in_main(cx, joins::tips));
     cx.on_action(|_: &NewFile, cx| in_main(cx, orbiterm_ui_git::fileedit::new_file));

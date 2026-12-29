@@ -38,6 +38,7 @@ impl NotesBoard {
                 .role(Role::Button)
                 .aria_label(label)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .transition(orbiterm_ui::motion::ms(200).only(&[Fading::Text, Fading::Border, Fading::Background]).calm())
                 .map(|d| {
                     if on {
                         d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD)
@@ -55,7 +56,7 @@ impl NotesBoard {
                 .tooltip(orbiterm_ui::tip(self.folder(&dir)))
                 .on_click(cx.listener(move |b, _, _, cx| b.pick(Some(dir.clone()), cx)))
                 .group(CHIP)
-                .child(crate::panel::svg_icon(glyph::FOLDER, 12.0, c(if on { "ink" } else { "txt3" })).when(!on, |s| s.group_hover(CHIP, |s| s.text_color(c("hi")))))
+                .child(crate::panel::svg_icon(glyph::FOLDER, 12.0, c(if on { "ink" } else { "txt3" })).transition(orbiterm_ui::motion::ms(200).calm()).when(!on, |s| s.group_hover(CHIP, |s| s.text_color(c("hi")))))
                 .child(orbiterm_ui::one_line(p.label.clone()).max_w(widest).when(gone, |d| d.text_color(c("dim")).line_through()))
                 .child(number(p.count))
         });

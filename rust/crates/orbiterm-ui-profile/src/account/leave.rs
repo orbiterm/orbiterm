@@ -104,6 +104,9 @@ impl Render for Leave {
         };
         let options = self.reasons.clone().into_iter().chain([("other".to_owned(), t("account.reason.other"))]).enumerate().map(|(i, (id, label))| self.reason(i, id, label, cx)).collect::<Vec<_>>();
         let words = (self.picked.as_deref() == Some("other")).then(|| {
+            let typing = self.words.focus_handle(cx).is_focused(window);
+            let field = div().h(u(size * 4.5 + 18.0)).px(u(10.0)).py(u(8.0)).rounded(u(6.0)).border_1().bg(black().opacity(0.35)).text_color(c("hi"));
+            let field = if typing { field.border_color(c("accent")).shadow(vec![BoxShadow { spread_radius: px(3.0), ..light(ca("accent", 0.22), 0.0) }]) } else { field.border_color(ca("accent", 0.45)) };
             div()
                 .flex()
                 .flex_col()
@@ -111,7 +114,7 @@ impl Render for Leave {
                 .mt(u(4.0))
                 .ml(u(34.0))
                 .child(div().text_color(c("txt2")).text_size(u(size * 0.92)).child(t("account.leave.words")))
-                .child(div().h(u(76.0)).px(u(10.0)).py(u(8.0)).rounded(u(6.0)).border_1().border_color(ca("accent", 0.45)).bg(black().opacity(0.35)).text_color(c("hi")).child(Textarea::new(&self.words)))
+                .child(field.child(Textarea::new(&self.words)))
         });
         let legend = div()
             .flex()
@@ -123,7 +126,7 @@ impl Render for Leave {
         let why = framed(legend)
             .child(div().id("reasons").role(Role::RadioGroup).aria_label(t("account.leave.why")).children(options))
             .children(words)
-            .child(div().mt(u(8.0)).mx(u(8.0)).text_color(c("txt3")).text_size(u(size * 0.9)).child(t(if all { "account.leave.noteAccount" } else { "account.leave.noteData" })));
+            .child(div().mt(u(8.0)).mx(u(8.0)).mb(u(2.0)).text_color(c("txt3")).text_size(u(size * 0.9)).child(t(if all { "account.leave.noteAccount" } else { "account.leave.noteData" })));
         let answer = |id, label: &str, tone| askbox::button(id, t(label), tone).h(u(30.0)).px(u(14.0));
         let mut go = answer("go", if all { "account.leave.btnAccount" } else { "account.leave.btnData" }, Tone::Leave);
         go = if self.busy { controls::off(go) } else { go.on_click(cx.listener(|this, _, window, cx| this.go(window, cx))) };
@@ -275,7 +278,7 @@ impl Leave {
 
     pub(super) fn reason(&self, i: usize, id: String, label: String, cx: &mut Context<Self>) -> Stateful<Div> {
         let on = self.picked.as_deref() == Some(id.as_str());
-        let dot = div().size(u(16.0)).flex_none().flex().items_center().justify_center().rounded_full().border(px(1.5)).border_color(if on { c("accent") } else { ca("accent", 0.6) }).when(on, |d| d.child(div().size(u(7.0)).rounded_full().bg(c("accent"))));
+        let dot = div().size(u(16.0)).flex_none().flex().items_center().justify_center().rounded_full().border(px(1.5)).border_color(if on { c("accent") } else { ca("accent", 0.6) }).when(on, |d| d.child(div().size(u(8.0)).rounded_full().bg(c("accent"))));
         div()
             .id(("reason", i))
             .flex()

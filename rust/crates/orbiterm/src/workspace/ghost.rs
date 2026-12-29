@@ -2,7 +2,7 @@
 //! pointer and, where letting go makes a window of its own, that window's outline. Neither takes the keys or the pointer.
 
 use crate::panel::{self, Native};
-use crate::ui::{c, ca, mono};
+use crate::ui::{c, ca, sysmono};
 use gpui::prelude::*;
 use gpui::*;
 use std::cell::Cell;
@@ -28,9 +28,11 @@ struct Chip(SharedString);
 impl Render for Chip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let name = div().truncate().child(self.0.clone());
-        let chip = div().flex().items_center().justify_center().h_full().min_w(px(110.0)).max_w(CHIP.width).px(px(12.0)).rounded(px(6.0));
+        let chip = div().flex().items_center().h_full().min_w(px(110.0)).max_w(CHIP.width).px(px(12.0)).rounded(px(6.0));
+        // The Mac's name starts at the left, with six points more after it.
+        let chip = if cfg!(windows) { chip.justify_center() } else { chip.pr(px(18.0)) };
         let chip = chip.border_1().border_color(ca("accent", 0.85)).bg(ca("accent", 0.32)).text_color(c("accent-soft"));
-        div().size_full().flex().justify_center().font_family(mono()).text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).child(chip.child(name))
+        div().size_full().flex().justify_center().font_family(sysmono()).text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).child(chip.child(name))
     }
 }
 

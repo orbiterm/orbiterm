@@ -8,7 +8,8 @@ use gpui::*;
 use orbiterm_base::{now_ms, t, tp};
 use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_ui::backdrop::{BackdropExt, MENU};
-use orbiterm_ui::{c, ca, fmt, hair, icon, mono, shape};
+use orbiterm_ui::line::CssFont;
+use orbiterm_ui::{c, ca, fmt, hair, icon, mono, scope, shape};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -91,12 +92,14 @@ pub struct AccountsPopover {
     focus: FocusHandle,
     data: Value,
     _follow: Task<()>,
+    /// Esc closes it wherever the keys are: a click opens it without taking them.
+    _esc: Subscription,
 }
 
 impl EventEmitter<DismissEvent> for AccountsPopover {}
 
 impl AccountsPopover {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let follow = cx.spawn(async move |this, cx| {
             loop {
                 let data = cx.background_executor().spawn(async { ClaudeAccounts::web_json() }).await;
@@ -112,7 +115,14 @@ impl AccountsPopover {
                 cx.background_executor().timer(AGAIN).await;
             }
         });
-        AccountsPopover { focus: cx.focus_handle(), data: Value::Null, _follow: follow }
+        let (pop, here) = (cx.weak_entity(), window.window_handle());
+        let esc = cx.intercept_keystrokes(move |ev, window, cx| {
+            if ev.keystroke.key == "escape" && window.window_handle() == here {
+                cx.stop_propagation();
+                let _ = pop.update(cx, |_, cx| cx.emit(DismissEvent));
+            }
+        });
+        AccountsPopover { focus: cx.focus_handle(), data: Value::Null, _follow: follow, _esc: esc }
     }
 }
 
@@ -139,12 +149,11 @@ fn window_row(name: &'static str, window: &Value) -> Option<Div> {
             .gap(u(8.0))
             .ml(u(30.0))
             .py(u(2.0))
-            .font_family(mono())
-            .text_size(u(12.0))
+            .css_font(mono(), 12.0)
             .child(div().flex_none().w(u(56.0)).text_color(c("dim")).child(t(name)))
-            .child(div().flex_1().h(u(5.0)).rounded(u(3.0)).overflow_hidden().bg(ca("dim2", 0.9)).child(div().h_full().w(relative(l.unwrap_or(0.0) as f32 / 100.0)).bg(color)))
+            .child(div().flex_1().h(u(5.0)).rounded(u(3.0)).overflow_hidden().bg(ca("dim2", 0.9)).child(div().h_full().rounded_l(u(3.0)).w(relative(l.unwrap_or(0.0) as f32 / 100.0)).bg(color)))
             .child(div().flex_none().w(u(41.6)).flex().justify_end().text_color(color).font_weight(FontWeight::BOLD).child(percent(l)))
-            .child(div().flex_none().w(u(102.4)).whitespace_nowrap().text_color(c("txt3")).text_size(u(11.0)).children(when.map(|w| tp(if l == Some(0.0) { "accounts.fillsAgain" } else { "accounts.resets" }, &[("when", &w)])))),
+            .child(div().flex_none().w(u(102.4)).whitespace_nowrap().text_color(c("txt3")).css_font(mono(), 11.0).children(when.map(|w| tp(if l == Some(0.0) { "accounts.fillsAgain" } else { "accounts.resets" }, &[("when", &w)])))),
     ))
 }
 
@@ -175,72 +184,78 @@ fn small(text: String) -> Div {
     div().mt(px(1.0)).mb(u(6.0)).ml(u(30.0)).text_color(c("txt3")).text_size(u(12.0)).child(text)
 }
 
+/// The accounts with their limits, and when those were last seen.
+fn pools(accounts: &[Value]) -> (Vec<Div>, f64) {
+    // Accounts of one organization have one limit: they stand together, with it under the last of them.
+    let mut pools: Vec<Vec<&Value>> = Vec::new();
+    for a in accounts {
+        let org = a["orgId"].as_str().filter(|o| !o.is_empty());
+        match pools.iter_mut().find(|p| org.is_some() && p[0]["orgId"].as_str() == org) {
+            Some(pool) => pool.push(a),
+            None => pools.push(vec![a]),
+        }
+    }
+    let mut blocks: Vec<Div> = Vec::new();
+    let mut seen = 0.0f64;
+    for pool in &pools {
+        let limits = limits_of(pool[0], accounts);
+        seen = seen.max(limits["at"].as_f64().unwrap_or(0.0));
+        let windows: Vec<Div> = [window_row("accounts.w.5h", &limits["fiveHour"]), window_row("accounts.w.week", &limits["week"])].into_iter().flatten().collect();
+        blocks.extend(pool.iter().map(|a| account(a, accounts.len() > 1 && is_usual(a, accounts))));
+        if let Some(last) = blocks.pop() {
+            blocks.push(
+                last.children(windows.is_empty().then(|| small(t("accounts.noLimits"))))
+                    .children(windows)
+                    .children((pool.len() > 1).then(|| small(t("accounts.sharedLimit")))),
+            );
+        }
+    }
+    (blocks, seen)
+}
+
+/// A line at the foot: one more account, or the accounts in Settings.
+fn action(id: &'static str, svg: &'static str, text: String, sub: Option<String>, add: bool, cx: &mut Context<AccountsPopover>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(u(8.0))
+        .min_h(u(28.0))
+        .px(u(6.0))
+        .py(u(4.0))
+        .rounded(u(6.0))
+        .cursor(shape::pointer())
+        .text_color(c("accent-soft"))
+        .hover(|s| s.bg(ca("accent", 0.12)).text_color(c("hi")))
+        .tab_index(0)
+        .focus_visible(|s| s.bg(ca("accent", 0.12)).text_color(c("hi")))
+        .role(Role::Button)
+        .aria_label(text.clone())
+        .on_click(cx.listener(move |_, _, window, cx| {
+            cx.emit(DismissEvent);
+            window.defer(cx, move |window, cx| if add { crate::add_claude_account(window, cx) } else { crate::open_settings(Some("claude"), window, cx) });
+        }))
+        .child(icon(svg, 14.0 / orbiterm_ui::TEXT, c("accent-soft")))
+        .child(div().flex().flex_col().child(text).children(sub.map(|s| div().text_color(c("txt3")).text_size(u(11.0)).child(s))))
+}
+
 impl Render for AccountsPopover {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let accounts = self.data["accounts"].as_array().cloned().unwrap_or_default();
         let several = accounts.len() > 1;
-        // Accounts of one organization have one limit: they stand together, with it under the last of them.
-        let mut pools: Vec<Vec<&Value>> = Vec::new();
-        for a in &accounts {
-            let org = a["orgId"].as_str().filter(|o| !o.is_empty());
-            match pools.iter_mut().find(|p| org.is_some() && p[0]["orgId"].as_str() == org) {
-                Some(pool) => pool.push(a),
-                None => pools.push(vec![a]),
-            }
-        }
-        let mut blocks: Vec<Div> = Vec::new();
-        let mut seen = 0.0f64;
-        for pool in &pools {
-            let limits = limits_of(pool[0], &accounts);
-            seen = seen.max(limits["at"].as_f64().unwrap_or(0.0));
-            let windows: Vec<Div> = [window_row("accounts.w.5h", &limits["fiveHour"]), window_row("accounts.w.week", &limits["week"])].into_iter().flatten().collect();
-            blocks.extend(pool.iter().map(|a| account(a, several && is_usual(a, &accounts))));
-            if let Some(last) = blocks.pop() {
-                blocks.push(
-                    last.children(windows.is_empty().then(|| small(t("accounts.noLimits")).mb_0()))
-                        .children(windows)
-                        .children((pool.len() > 1).then(|| small(t("accounts.sharedLimit")).mb_0())),
-                );
-            }
-        }
-        let action = |id: &'static str, svg: &'static str, text: String, sub: Option<String>, add: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(u(8.0))
-                .min_h(u(28.0))
-                .px(u(6.0))
-                .py(u(4.0))
-                .rounded(u(6.0))
-                .cursor(shape::pointer())
-                .text_color(c("accent-soft"))
-                .hover(|s| s.bg(ca("accent", 0.12)).text_color(c("hi")))
-                .tab_index(0)
-                .focus_visible(|s| s.bg(ca("accent", 0.12)).text_color(c("hi")))
-                .role(Role::Button)
-                .aria_label(text.clone())
-                .on_click(cx.listener(move |_, _, window, cx| {
-                    cx.emit(DismissEvent);
-                    window.defer(cx, move |window, cx| if add { crate::add_claude_account(window, cx) } else { crate::open_settings(Some("claude"), window, cx) });
-                }))
-                .child(icon(svg, 14.0 / orbiterm_ui::TEXT, c("accent-soft")))
-                .child(div().flex().flex_col().child(text).children(sub.map(|s| div().text_color(c("txt3")).text_size(u(11.0)).child(s))))
-        };
+        let (blocks, seen) = pools(&accounts);
         let add = if several {
-            action("pop-add", mine::PLUS, t("accounts.add.more"), None, true)
+            action("pop-add", mine::PLUS, t("accounts.add.more"), None, true, cx)
         } else {
-            action("pop-add", mine::PLUS, t("accounts.add.another"), Some(t("accounts.add.another.sub")), true)
+            action("pop-add", mine::PLUS, t("accounts.add.another"), Some(t("accounts.add.another.sub")), true, cx)
         };
-        div()
+        let pop = div()
             .id("accounts-popover")
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label(t("accounts.limits.aria"))
             .occlude()
             .w(u(336.0))
-            .max_h(u(520.0))
-            .overflow_y_scroll()
             .px(u(16.0))
             .pt(u(12.0))
             .pb(u(8.0))
@@ -258,7 +273,6 @@ impl Render for AccountsPopover {
             .line_height(relative(1.4))
             .on_key_down(cx.listener(|_, ev: &KeyDownEvent, window, cx| {
                 match ev.keystroke.key.as_str() {
-                    "escape" => cx.emit(DismissEvent),
                     "tab" if ev.keystroke.modifiers.shift => window.focus_prev(cx),
                     "tab" => window.focus_next(cx),
                     _ => return,
@@ -268,14 +282,16 @@ impl Render for AccountsPopover {
             .child(
                 div()
                     .flex()
-                    .items_baseline()
+                    .items_end()
                     .justify_between()
                     .mb(u(4.0))
-                    .child(kit::caps(&t("accounts.limits.title")))
-                    .when(seen > 0.0, |d| d.child(div().text_color(c("txt3")).text_size(u(11.0)).child(tp("accounts.asOf", &[("time", &fmt::hour(seen))])))),
+                    .child(shape::spaced(&shape::upper(&t("accounts.limits.title")), 0.14, u(11.0)).css_font(mono(), 11.0).font_weight(FontWeight::BOLD).text_color(c("accent")))
+                    .when(seen > 0.0, |d| d.child(div().mb(u(1.0)).text_color(c("txt3")).css_font(sans(), 11.0).child(tp("accounts.asOf", &[("time", &fmt::hour(seen))])))),
             )
             .children(blocks)
-            .child(div().mt(u(2.0)).pt(u(4.0)).border_t_1().border_color(hair()).flex().flex_col().child(add).child(action("pop-manage", mine::DIAL, t("accounts.manage"), None, false)))
-            .backdrop(MENU.0, MENU.1, u(12.0))
+            .child(div().mt(u(2.0)).pt(u(4.0)).border_t_1().border_color(hair()).flex().flex_col().child(add).child(action("pop-manage", mine::DIAL, t("accounts.manage"), None, false, cx)))
+            .backdrop(MENU.0, MENU.1, u(12.0));
+        // The bar it hangs from is drawn with the dashboard's em; this is measured in the page's own.
+        scope::base(pop)
     }
 }

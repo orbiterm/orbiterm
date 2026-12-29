@@ -160,6 +160,6 @@ pub fn side_row(cx: &mut App) -> Option<AnyElement> {
                 row.opacity(come).top(e(-0.3 * (1.0 - come))).shadow(vec![halo(0.65 * (1.0 - fade), 30.0)])
             })
             .into_any_element(),
-        None => row.into_any_element(),
+        None => row.transition(orbiterm_ui::motion::ms_out(150).calm()).into_any_element(),
     })
 }

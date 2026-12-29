@@ -123,9 +123,28 @@ fn kept(widths: &[Pixels], room: Pixels, middle: bool) -> (usize, usize) {
     (front, fits(&mut widths[front..].iter().rev(), room - used))
 }
 
+impl Tight {
+    /// The letters that have a place in `width`, and what they say.
+    fn fitted(&self, width: Pixels, look: &Look, window: &Window) -> (Vec<ShapedLine>, String) {
+        let mut lines = letters(&self.parts, look, window);
+        let mut said: Vec<char> = self.parts.iter().flat_map(|(text, _)| text.chars()).collect();
+        let step = look.size * self.by;
+        let widths: Vec<Pixels> = lines.iter().map(|s| s.width + step).collect();
+        let natural = widths.iter().fold(px(0.0), |a, b| a + *b);
+        if natural > width + px(0.5) {
+            let dots = look.shape("\u{2026}", window);
+            let (front, back) = kept(&widths, width - dots.width, self.middle);
+            lines.splice(front..lines.len() - back, [dots]);
+            said.splice(front..said.len() - back, ['\u{2026}']);
+        }
+        (lines, said.into_iter().collect())
+    }
+}
+
 impl Element for Tight {
     type RequestLayoutState = Look;
-    type PrepaintState = ();
+    /// What is painted, what it says, and that text noted as one that can be selected.
+    type PrepaintState = (Vec<ShapedLine>, String, Option<NotedLine>);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -153,23 +172,26 @@ impl Element for Tight {
         (id, look)
     }
 
-    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut Look, _: &mut Window, _: &mut App) {}
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, look: &mut Look, window: &mut Window, _: &mut App) -> Self::PrepaintState {
+        let (lines, said) = self.fitted(bounds.size.width, look, window);
+        let noted = window.is_noting_text().then(|| {
+            let whole: String = self.parts.iter().map(|(text, _)| text.as_ref()).collect();
+            let rooms: Vec<Pixels> = lines.iter().map(|l| l.width + look.size * self.by).collect();
+            window.note_line(&whole.into(), look.shape(&said, window), &rooms, look.line, bounds)
+        });
+        (lines, said, noted.flatten())
+    }
 
-    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut Look, _: &mut (), window: &mut Window, cx: &mut App) {
-        let look = &Look::of(window);
-        let mut lines = letters(&self.parts, look, window);
-        let step = look.size * self.by;
-        let widths: Vec<Pixels> = lines.iter().map(|s| s.width + step).collect();
-        let natural = widths.iter().fold(px(0.0), |a, b| a + *b);
-        if natural > bounds.size.width + px(0.5) {
-            let dots = look.shape("\u{2026}", window);
-            let (front, back) = kept(&widths, bounds.size.width - dots.width, self.middle);
-            lines.splice(front..lines.len() - back, [dots]);
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, look: &mut Look, (lines, said, noted): &mut Self::PrepaintState, window: &mut Window, cx: &mut App) {
+        if let Some(noted) = noted {
+            noted.paint_selection(window);
         }
         let mut x = bounds.left();
-        for line in lines {
+        for (line, (start, _)) in lines.drain(..).zip(said.char_indices()) {
+            let room = line.width + look.size * self.by;
+            let line = noted.iter().fold(line, |line, noted| noted.colored(line, start, window));
             let _ = line.paint(point(x, bounds.top()), look.line, TextAlign::Left, None, window, cx);
-            x += line.width + step;
+            x += room;
         }
     }
 }

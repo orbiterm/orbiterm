@@ -76,6 +76,13 @@ pub fn clean_name(raw: &str) -> String {
     n
 }
 
+/// Whether Windows would take the name for a device's ("con", "nul.txt", "com1").
+fn is_device(name: &str) -> bool {
+    let first = name.split('.').next().unwrap_or("").to_lowercase();
+    let numbered = |of: &str| first.strip_prefix(of).is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| c.is_ascii_digit() || "¹²³".contains(c)));
+    matches!(&*first, "con" | "prn" | "aux" | "nul") || numbered("com") || numbered("lpt")
+}
+
 fn mime_of(name: &str) -> &'static str {
     match ext(name).as_str() {
         "png" => "image/png",
@@ -136,6 +143,9 @@ pub fn add(data: &[u8], name: &str, mime: Option<&str>, store: &Store) -> Value 
 /// A name to save a file under: a program's or script's name gets ".txt", so it can't be run by opening it.
 pub fn save_name(raw: &str) -> String {
     let mut n = clean_name(raw);
+    if cfg!(windows) && is_device(&n) {
+        n.insert(0, '_');
+    }
     if is_blocked(&n) {
         n.push_str(".txt");
     }

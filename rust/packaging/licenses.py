@@ -88,6 +88,12 @@ def read(path):
         return f.read().strip()
 
 
+def highlight():
+    """The notice that packaging/highlight-rules.mjs copies out of the library."""
+    with open(os.path.join(ROOT, "crates", "orbiterm-ui-messages", "data", "highlight.json"), encoding="utf-8") as f:
+        return "\n".join(json.load(f)["notice"]).strip()
+
+
 def hand_written():
     """What no crate says: (title, text before, files to quote)."""
     mac = os.path.join(REPO, "mac", "Resources")
@@ -111,6 +117,9 @@ def hand_written():
          "The editor pages carry Monaco (MIT; the full third-party list is Resources/web/editor/ThirdPartyNotices.txt, which the bundle "
          "holds), vscode-textmate and the TextMate grammars, and the themes' colours come from the projects named below.",
          [os.path.join(mac, "web", "editor", "LICENSE.txt"), os.path.join(mac, "web", "tm", "LICENSES.txt"), os.path.join(mac, "web", "themes", "LICENSES.txt")]),
+        ("highlight.js",
+         "The colours and the guessed language of the code in messages follow highlight.js's rules (crates/orbiterm-ui-messages/data/highlight.json).\n\n"
+         f"```text\n{highlight()}\n```", []),
         ("Microsoft WebView2 loader (Windows)", f"Linked into the Windows program.\n\n```text\n{WEBVIEW2}\n```", []),
         ("Programs the bundle carries",
          "caveman (github.com/JuliusBrussee/caveman, MIT): its rules, put in the AIs' settings only when the user turns it on. rtk "

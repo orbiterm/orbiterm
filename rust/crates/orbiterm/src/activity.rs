@@ -219,12 +219,9 @@ fn place(p: Place, front: Option<&str>, svg_em: f32, jumps: usize, cx: &mut Cont
         .when(!p.foot, |d| d.children(companion::mark(format!("view:{view}"))))
         .when(on && !p.foot, |d| d.child(div().absolute().inset(cpx(2.0)).rounded(cpx(6.0)).bg(ca("accent", 0.18))))
         .child(div().relative().group_hover("ab", |s| s.opacity(0.0)).child(if fresh {
-            ui::motion::looping(Duration::from_millis(2400), move |k| {
-                let k = ui::ease::ease_in_out(1.0 - (2.0 * k - 1.0).abs());
-                let glyph = ui::glow::glow(ui::codicon::glyph("rocket").to_string(), 10.0, ca("accent", 0.9 * k));
-                div().flex().justify_center().size(cpx(24.0)).font_family("codicon").text_size(cpx(24.0)).line_height(relative(1.0)).text_color(ui::mix(base, c("accent"), k)).child(glyph).into_any_element()
-            })
-            .into_any_element()
+            let glyph = ui::glow::glow(ui::codicon::glyph("rocket").to_string(), 10.0, ca("accent", 0.9));
+            let lit = div().flex().justify_center().size(cpx(24.0)).font_family("codicon").text_size(cpx(24.0)).line_height(relative(1.0)).text_color(c("accent")).child(glyph);
+            div().relative().child(drawn(base)).child(ui::motion::breathing(Duration::from_millis(2400), lit)).into_any_element()
         } else {
             drawn(base)
         }))
@@ -271,6 +268,7 @@ fn ring(place: Stateful<Div>) -> Stateful<Div> {
         .border_color(ca("accent", 0.6))
         .bg(ca("accent", 0.14))
         .shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.35)).blur_radius(cpx(12.0))])
+        .transition(ui::motion::ms(180))
         .hover(|s| s.bg(c("accent")).shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.75)).blur_radius(cpx(22.0))]))
         .child(div().absolute().inset(px(-1.0)).group_hover("ring", |s| s.invisible()).child(beacon()))
         .child(div().absolute().inset(px(-1.0)).flex().items_center().justify_center().child(place))

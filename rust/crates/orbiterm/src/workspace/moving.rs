@@ -343,6 +343,9 @@ impl Workspace {
 
     /// The button is up: what was dragged goes where it was shown to.
     pub(super) fn let_go(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dividing.take().is_some() {
+            cx.notify();
+        }
         let Some((id, whole)) = self.carried.take() else { return };
         self.mark(None, cx);
         let Some(drop) = self.drop_at(id, whole, at, window, cx).filter(|_| cx.has_active_drag()) else { return };

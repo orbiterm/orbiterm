@@ -24,6 +24,8 @@ impl Render for TerminalView {
         let search_input = self.search_open.then(|| self.search_input.clone()).flatten();
         let search_label = self.find_label();
         let name = self.name.clone();
+        let tracks = self.grid.borrow().vt.mouse_tracking();
+        let bar_view = selection_view.clone();
 
         div()
             .id(SharedString::from(format!("term-{name}")))
@@ -60,11 +62,15 @@ impl Render for TerminalView {
                 this.paste_paths(paths.paths(), cx);
             }))
             .on_scroll(cx.listener(Self::scroll))
-            .when(self.link.is_some(), |d| d.cursor_pointer())
+            // On Windows a hand over a link, and an arrow where the program has the mouse; on the Mac always the text's pointer.
+            .cursor_text()
+            .when(cfg!(windows) && tracks, |d| d.cursor_default())
+            .when(cfg!(windows) && self.link.is_some(), |d| d.cursor_pointer())
             .when(cfg!(windows) && matches!(self.link, Some(links::Target::File(_))), |d| d.tooltip(|_, cx| cx.new(|_| Hint(orbiterm_base::t("chat.ctrlClick").into())).into()))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered {
                     this.grid.borrow_mut().hover = None;
+                    this.bar_pointer(false, None, cx);
                     if this.link.is_some() {
                         cx.notify();
                     }
@@ -86,15 +92,25 @@ impl Render for TerminalView {
             .on_mouse_move(cx.listener(Self::moved))
             .child(
                 canvas(
-                    move |bounds, window, _cx| {
+                    move |bounds, window, cx| {
                         let (cols, rows) = grid_size(bounds.size, cell);
-                        let mut grid = grid.borrow_mut();
-                        grid.fit(cols, rows, cell, window.scale_factor());
+                        let (wait, room) = {
+                            let mut grid = grid.borrow_mut();
+                            grid.fit(cols, rows, cell, window.scale_factor());
+                            (grid.lay_bar(bounds, cx.reduce_motion()), grid.bar_room())
+                        };
+                        if let Some(wait) = wait {
+                            let _ = bar_view.update(cx, |this, cx| this.watch_bar(wait, cx));
+                        }
+                        room.filter(|_| cfg!(windows)).map(|room| window.insert_hitbox(room, HitboxBehavior::Normal))
                     },
-                    move |bounds, _, window, cx| {
+                    move |bounds, bar, window, cx| {
                         window.with_content_mask(Some(ContentMask { bounds }), |window| {
                             paint_grid(bounds, &grid_paint, focused, window, cx);
                         });
+                        if let Some(bar) = bar {
+                            window.set_cursor_style(CursorStyle::Arrow, &bar);
+                        }
                         let view = selection_view.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
@@ -134,29 +150,12 @@ impl TerminalView {
         self.grid.borrow_mut().link_spans = spans.unwrap_or_default();
     }
 
-    /// The left button: a link, the scrollbar, the program, or the start of a selection.
+    /// The left button: the bar, a link, the program, or the start of a selection.
     fn press(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         cx.notify();
+        if self.press_bar(ev, cx) { return cx.stop_propagation(); }
         if link_mods(&ev.modifiers) && self.click_link(ev.position, cx) { return; }
-        let mut g = self.grid.borrow_mut();
-        if let (Some(track), Some(thumb)) = (g.track, g.thumb)
-            && track.contains(&ev.position)
-        {
-            let grab = scrollbar_grab_at(f32::from(thumb.origin.y), f32::from(thumb.size.height), f32::from(ev.position.y));
-            self.scrollbar_grab = Some(grab);
-            if !thumb.contains(&ev.position) {
-                let sb = g.vt.scrollbar();
-                let top = f32::from(ev.position.y - track.origin.y) - grab;
-                let min = f32::from(g.cell.height);
-                g.vt.scroll_to_row(scrollbar_row_at(sb.total, sb.len, f32::from(track.size.height), min, top));
-            }
-            drop(g);
-            cx.notify();
-            cx.stop_propagation();
-            return;
-        }
-        drop(g);
         if self.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
             // The program took the click: the old selection ends, so a copy can't repeat it.
             self.clear_selection(cx);
@@ -180,6 +179,7 @@ impl TerminalView {
     /// The pointer moved over the terminal.
     fn moved(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.grid.borrow_mut().hover = Some(ev.position);
+        self.bar_pointer(true, Some(ev.position), cx);
         let moved = cfg!(windows) && {
             let g = self.grid.borrow();
             let (x, y) = local(&g, ev.position);
@@ -194,20 +194,9 @@ impl TerminalView {
         }
     }
 
-    /// The pointer moved anywhere in the window while a button may be held: the scrollbar's thumb, the program's drag, a selection.
+    /// The pointer moved anywhere in the window while a button may be held: the bar, the program's drag, a selection.
     fn drag(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if self.scrollbar_grab.is_some() {
-            if ev.pressed_button != Some(MouseButton::Left) {
-                self.scrollbar_grab = None;
-                return;
-            }
-            let mut g = self.grid.borrow_mut();
-            let sb = g.vt.scrollbar();
-            let (track, min) = (f32::from(g.cell.height) * f32::from(g.vt.rows), f32::from(g.cell.height));
-            let top = f32::from(ev.position.y - g.origin.y) - self.scrollbar_grab.unwrap_or(0.0);
-            g.vt.scroll_to_row(scrollbar_row_at(sb.total, sb.len, track, min, top));
-            drop(g);
-            cx.notify();
+        if self.drag_bar(ev, cx) {
             return;
         }
         if !self.selecting && ev.pressed_button.is_some() && !self.grid.borrow().buttons_down.is_empty() {
@@ -229,12 +218,8 @@ impl TerminalView {
 
     /// A button was let go anywhere in the window.
     fn let_go(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) {
-        if self.scrollbar_grab.is_some() {
-            if ev.button == MouseButton::Left {
-                self.scrollbar_grab = None;
-                cx.stop_propagation();
-            }
-            return;
+        if ev.button == MouseButton::Left && self.let_bar_go(cx) {
+            return cx.stop_propagation();
         }
         if ev.button == MouseButton::Left {
             self.edge_drag = None;

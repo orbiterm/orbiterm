@@ -174,22 +174,24 @@ impl Now {
         all
     }
 
-    /// The lines from `top` down: each rises into its place.
-    fn words(&self, lines: Vec<Line>, mut top: f32, fast: bool, r: &mut Running, window: &Window) -> Vec<Div> {
-        let Some(after) = self.after else { return Vec::new() };
+    /// The lines from `top` down: each rises into its place, and goes out of focus as it all leaves.
+    fn words(&self, lines: Vec<Line>, mut top: f32, unit: f32, fast: bool, r: &mut Running, window: &Window) -> Vec<Div> {
         let mut all = Vec::new();
         for (i, l) in lines.into_iter().enumerate() {
+            // One at a time while it is still dark and the badge's own pictures are made: the burst's frames are as quick as the others.
+            if self.after.is_none() && self.ms < 500.0 + 150.0 * i as f32 {
+                break;
+            }
             top += l.gap;
             let (y, tall) = (top, l.size * l.tall);
             top += tall;
-            let come = ((after - if fast { 0.0 } else { l.at }) / 450.0).clamp(0.0, 1.0);
-            // Made ahead, so that the frame it comes in is as quick as the others.
-            let look = || Look { family: orbiterm_ui::mono(), size: l.size, weight: l.weight, apart: l.apart, tall: l.tall, shades: l.shades, blur: 0.0, fine: 1.0 };
+            let look = || Look { family: orbiterm_ui::mono(), size: l.size, weight: l.weight, apart: l.apart, tall: l.tall, shades: l.shades, blur: 4.0 * unit, fine: 1.0 };
             let words = r.shelf.words(("reveal", i), &[(l.text, l.color)], look, l.size, window);
+            let come = self.after.map_or(0.0, |after| (after - if fast { 0.0 } else { l.at }) / 450.0);
             if come <= 0.0 {
                 continue;
             }
-            let e = bezier(0.2, 0.9, 0.3, 1.2, come);
+            let e = bezier(0.2, 0.9, 0.3, 1.2, come.min(1.0));
             let indent = if l.even { l.size * l.apart } else { 0.0 };
             let left = (self.w - words.size.width.as_f32() + indent) / 2.0;
             let pose = Pose { scale: 0.96 + 0.04 * e, shift: point(px(0.0), self.vh(1.6 * (1.0 - e))), ..self.words_pose() };
@@ -199,7 +201,7 @@ impl Now {
     }
 
     fn words_pose(&self) -> Pose {
-        Pose { about: point(px(self.w / 2.0), px(self.h / 2.0)), grow: 1.0 + 0.04 * self.out, ..Pose::default() }
+        Pose { about: point(px(self.w / 2.0), px(self.h / 2.0)), grow: 1.0 + 0.04 * self.out, sharp: 1.0 - self.out, ..Pose::default() }
     }
 
     /// Behind the badge: rays, a light that grows until the burst and then breathes, two rings running out from it.
@@ -357,7 +359,7 @@ pub fn view(tk: &Takeover, of: &Of, r: &mut Running, screen: Size<Pixels>, windo
         .child(veil)
         .children(now.behind(r))
         .child(now.art(of.badge))
-        .children(now.words(lines, top, tk.fast, r, window))
+        .children(now.words(lines, top, unit, tk.fast, r, window))
         .child(now.frame().absolute().inset_0().size_full())
         .child(now.sparks(r).absolute().inset_0().size_full())
         .children(flash)

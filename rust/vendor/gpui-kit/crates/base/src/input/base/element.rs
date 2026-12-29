@@ -1706,6 +1706,16 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<Path> {
+        let beyond = self.state.read(cx).beyond;
+        let ranges = self.selected_parts(last_layout, window, cx).into_iter();
+        ranges.filter_map(|range| match beyond {
+            Some(beyond) => Self::layout_range_outline(&range, last_layout, bounds).and_then(|p| super::beyond::rounded(p, beyond.round)),
+            None => Self::layout_match_range(range, last_layout, bounds),
+        }).collect()
+    }
+
+    /// ORBITERM: the visible bytes that are to be seen as selected.
+    fn selected_parts(&self, last_layout: &LastLayout, window: &Window, cx: &App) -> Vec<Range<usize>> {
         let state = self.state.read(cx);
         // ORBITERM: under a minimap it stays to be seen, fainter (the page's `selection`).
         if state.beyond.is_none() && !state.has_selection_focus(window, cx) {
@@ -1713,7 +1723,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         }
 
         let active_id = state.active_selection().id;
-        let mut paths = Vec::new();
+        let mut parts = Vec::new();
 
         for selection in state.selections.iter() {
             let is_active = selection.id == active_id;
@@ -1761,24 +1771,17 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     .take_while(|s| s.range().start < range.end)
                 {
                     if start < span.range().start {
-                        paths.extend(Self::layout_match_range(
-                            start..span.range().start,
-                            last_layout,
-                            bounds,
-                        ));
+                        parts.push(start..span.range().start);
                     }
                     start = span.range().end.max(start);
                 }
             }
             if start < range.end {
-                paths.extend(match state.beyond {
-                    Some(beyond) => Self::layout_range_outline(&(start..range.end), last_layout, bounds).and_then(|p| super::beyond::rounded(p, beyond.round)),
-                    None => Self::layout_match_range(start..range.end, last_layout, bounds),
-                });
+                parts.push(start..range.end);
             }
         }
 
-        paths
+        parts
     }
 
     /// Calculate the visible range of lines in the viewport.
@@ -3434,6 +3437,8 @@ pub(super) struct PrepaintState {
     current_row: Option<usize>,
     active_row: Option<usize>,
     selection_paths: Vec<Path>,
+    /// ORBITERM: a field's selection.
+    selection_boxes: Vec<Bounds<Pixels>>,
     hover_highlight_path: Option<Path>,
     search_match_paths: Vec<(Path, bool)>,
     document_color_paths: Vec<(Path, Hsla)>,
@@ -3610,7 +3615,8 @@ fn clamp_frame_to_content_mask(
 }
 
 impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R> {
-    type RequestLayoutState = ();
+    /// ORBITERM: how wide the layout made a text area, before its box was put on whole device pixels.
+    type RequestLayoutState = Rc<std::cell::Cell<Option<Pixels>>>;
     type PrepaintState = PrepaintState;
 
     fn id(&self) -> Option<ElementId> {
@@ -3649,7 +3655,18 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             style.size.height = line_height.into();
         };
 
-        (window.request_layout(style, [], cx), ())
+        let laid_out = Rc::new(std::cell::Cell::new(None));
+        if state.wrapping() != crate::input::WrappingIndent::TextArea {
+            return (window.request_layout(style, [], cx), laid_out);
+        }
+        let width = laid_out.clone();
+        let id = window.request_measured_layout(style, move |known, room, _, _| {
+            if let gpui::AvailableSpace::Definite(room) = room.width {
+                width.set(Some(room));
+            }
+            known.map(Option::unwrap_or_default)
+        });
+        (id, laid_out)
     }
 
     fn prepaint(
@@ -3657,7 +3674,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         _id: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        laid_out: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
@@ -3743,8 +3760,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let wrapping_indent = state.wrapping();
         let text_area = wrapping_indent == crate::input::WrappingIndent::TextArea;
         let wrap_width = if multi_line && state.soft_wrap {
-            // ORBITERM: a text area's rows are as wide as it is, as in a browser.
-            Some(if text_area { text_width } else { text_width - RIGHT_MARGIN })
+            // ORBITERM: a text area's rows are as wide as it is, as in a browser: not as its box, which is on whole pixels.
+            let more = laid_out.get().map_or(px(0.), |w| w - bounds.size.width);
+            let more = if more.abs() <= px(1.) { more } else { px(0.) };
+            Some(if text_area { text_width + more } else { text_width - RIGHT_MARGIN })
         } else {
             None
         };
@@ -3949,6 +3968,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 marked_run.underline,
             )
             .into_vec()
+        };
+        // ORBITERM: Chromium has the selected letters of a field in a colour of their own.
+        let selected = if state.is_plain_field() { self.selected_parts(&last_layout, window, cx) } else { Vec::new() };
+        let runs = match state.selected_colors(window, cx).1.filter(|_| !selected.is_empty()) {
+            Some(color) => super::selected::recolored(runs, &selected, color),
+            None => runs,
         };
 
         let document_colors = state
@@ -4225,7 +4250,16 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         });
 
         let search_match_paths = self.layout_search_matches(&last_layout, &mut bounds, cx);
-        let selection_paths = self.layout_selections(&last_layout, &mut bounds, window, cx);
+        // ORBITERM: a field's in the browser's boxes, an editor's in paths.
+        let plain = self.state.read(cx).is_plain_field();
+        let selection_paths = if plain { Vec::new() } else { self.layout_selections(&last_layout, &mut bounds, window, cx) };
+        let selection_boxes = if plain {
+            let letters = window.text_system().shape_line("x".into(), text_size, &[text_style.to_run(1)], None);
+            let scale = window.scale_factor();
+            self.selected_parts(&last_layout, window, cx).iter().flat_map(|part| last_layout.selected_boxes(part, &bounds, &letters, scale)).collect()
+        } else {
+            Vec::new()
+        };
         let hover_highlight_path = self.layout_hover_highlight(&last_layout, &mut bounds, cx);
         let document_color_paths =
             self.layout_document_colors(&document_colors, &last_layout, &bounds, cx);
@@ -4408,6 +4442,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             current_row,
             active_row,
             selection_paths,
+            selection_boxes,
             search_match_paths,
             hover_highlight_path,
             hover_definition_hitbox,
@@ -4608,6 +4643,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             }
             for (path, color) in &prepaint.range_decoration_frames {
                 window.paint_path(path.clone(), *color);
+            }
+
+            // ORBITERM: a field's selection stays in a window that isn't in front.
+            if !prepaint.selection_boxes.is_empty() {
+                let color = self.state.read(cx).selected_colors(window, cx).0;
+                for at in prepaint.selection_boxes.drain(..) {
+                    window.paint_quad(fill(at, color));
+                }
             }
 
             // Paint selections

@@ -96,8 +96,8 @@ impl ChatsView {
     pub(super) fn row(&self, r: &RowItem, cx: &Context<Self>) -> AnyElement {
         let id = SharedString::from(format!("row-{}", r.row.id));
         let (row, clicked) = (r.row.clone(), r.row.id.clone());
-        let title = match self.rename_field(&r.row.id, cx) {
-            Some(field) => field.flex_1().bg(ca("accent", 0.08)).into_any_element(),
+        let title = match self.rename_field(&r.row.id, false, cx) {
+            Some(field) => field.into_any_element(),
             None => one_line(r.title.clone())
                 .flex_1()
                 .text_color(if r.front || r.state != "ended" { c("hi") } else { c("txt") })
@@ -162,7 +162,8 @@ impl ChatsView {
     fn row_end(&self, r: &RowItem, over: bool, cx: &Context<Self>) -> AnyElement {
         if !over {
             if r.row.fav {
-                return sign(icons::STAR_FILL, 1.1, c("amber")).into_any_element();
+                // It stands on its line of text, as main's does.
+                return sign(icons::STAR_FILL, 1.1, c("amber")).mb(em(0.3)).into_any_element();
             }
             let ink = c(if r.front || r.in_window { "txt2" } else { "txt3" });
             return div().flex_none().text_color(ink).text_size(em(0.88)).child(r.age.clone()).into_any_element();
@@ -179,11 +180,11 @@ impl ChatsView {
             .gap(em(0.2))
             .child(act("star", picture, 1.8, t(label), c(tint)).aria_label(t(spoken)).on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.row_action(&star, "favorite", window, cx);
+                this.row_action(&star, false, "favorite", window, cx);
             })))
             .child(act("archive", icons::ARCHIVE, 1.8, t("chats.archive.title"), c("txt3")).aria_label(t("chats.archive.aria")).on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.row_action(&archive, "archive", window, cx);
+                this.row_action(&archive, false, "archive", window, cx);
             })))
             .into_any_element()
     }
@@ -279,7 +280,8 @@ impl ChatsView {
                     .flex_none()
                     .gap(em(0.15))
                     .opacity(if over { 1.0 } else { 0.45 })
-                    .child(act("folder-archive", icons::ARCHIVE, 1.9, t("chats.folder.archive.title"), c("txt3")).aria_label(t("chats.folder.archive.aria")).when(!over, |d| d.invisible()).on_click(cx.listener(
+                    .transition(ui::motion::ms(120).calm())
+                    .child(act("folder-archive", icons::ARCHIVE, 1.9, t("chats.folder.archive.title"), c("txt3")).aria_label(t("chats.folder.archive.aria")).when(!over, |d| d.opacity(0.0)).transition(ui::motion::ms(120).only(&[Fading::Opacity]).calm()).on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
                             let (key, cwd) = archive.clone();

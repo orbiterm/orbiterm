@@ -169,6 +169,7 @@ impl Comments {
                     .rounded(p(4.0))
                     .border_1()
                     .border_color(if self.draft.focus_handle(cx).is_focused(window) { c("accent") } else { ca("accent", 0.3) })
+                    .transition(orbiterm_ui::motion::ms(120).calm())
                     .bg(black().opacity(0.3))
                     .child(div().px(p(12.0)).pt(p(10.0)).pb(p(4.0)).min_h(p(52.0)).text_color(c("hi")).text_size(p(13.0)).line_height(p(18.0)).child(Textarea::new(&self.draft)))
                     .child(

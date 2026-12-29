@@ -131,7 +131,7 @@ impl CleanupPage {
         let wide = if swapped { (ram / (ram + m.swap.min(ram))) as f32 } else { 1.0 };
         let (from, to, since) = self.pick;
         let picked = mix(from, to, out(part(since, 0.0, 220.0)));
-        let note = |d: Div| d.absolute().bottom(relative(1.0)).whitespace_nowrap().text_size(r(0.6875)).line_height(r(0.8125)).font_weight(FontWeight::SEMIBOLD);
+        let note = |d: Div| d.text_selectable(false).absolute().bottom(relative(1.0)).whitespace_nowrap().text_size(r(0.6875)).line_height(r(0.8125)).font_weight(FontWeight::SEMIBOLD);
         let mut track = div().relative().flex().items_stretch().h(r(1.5)).child(ram_box(shares, picked, dots).w(relative(wide)));
         if swapped {
             let size = fmt(m.ram, false);

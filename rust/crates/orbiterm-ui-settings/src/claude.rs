@@ -12,6 +12,7 @@ use orbiterm_model::accounts::{ClaudeAccounts, HUES};
 use orbiterm_notes::mcp::{self, connect};
 use crate::acct_menu::{AcctMenu, Row as AcctRow};
 use std::{cell::RefCell, rc::Rc};
+use orbiterm_ui::motion::ms;
 use orbiterm_ui::{ask, c, ca, icon, one_line, shape};
 use crate::icons as mine;
 use serde_json::Value;
@@ -208,6 +209,18 @@ impl SettingsPage {
 
     /// The form for one more account, with a colour no other has.
     pub(crate) fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.acct.list.is_null() {
+            // Settings was opened for it: what the form suggests depends on the accounts there are.
+            cx.spawn_in(window, async move |this, cx| {
+                let list = cx.background_executor().spawn(async { ClaudeAccounts::web_json() }).await;
+                let _ = this.update_in(cx, |p, window, cx| {
+                    p.acct.list = list;
+                    p.open_form(window, cx);
+                });
+            })
+            .detach();
+            return;
+        }
         let taken = |hue: &str| self.acct.accounts().iter().any(|a| a["hue"].as_str() == Some(hue));
         self.acct.hue = HUES.into_iter().find(|h| !taken(h)).unwrap_or(HUES[0]);
         // With a "work" one there already the second is probably the personal one.
@@ -500,6 +513,7 @@ impl SettingsPage {
                     .py(u(10.0))
                     .cursor(shape::pointer())
                     .text_color(c("accent-soft"))
+                    .transition(ms(120))
                     .hover(|s| s.text_color(c("hi")))
                     .tab_index(0)
                     .focus_visible(|s| s.text_color(c("hi")))
@@ -613,7 +627,10 @@ impl SettingsPage {
         if now != "off" {
             out.push((30, self.connect_group(cx).into_any_element()));
         }
-        let notes = kit::sentence("mcp-notes", &t("settings.mcp.notesNote"), &[("link", t("settings.notesAi"))], |_, window, cx| host(cx).open_notes_ai(window, cx));
+        let notes = kit::sentence("mcp-notes", &t("settings.mcp.notesNote"), &[("link", t("settings.notesAi"))], |_, window, cx| {
+            crate::close_settings(window, cx);
+            host(cx).open_notes_ai(window, cx);
+        });
         let sign = t(if cfg!(windows) { "settings.mcp.signTray" } else { "settings.mcp.signMenu" });
         out.push((
             40,

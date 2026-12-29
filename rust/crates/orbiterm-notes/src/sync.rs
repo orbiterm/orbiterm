@@ -11,6 +11,7 @@ use anyhow::{anyhow, bail, Result};
 use parking_lot::{Condvar, Mutex};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -84,6 +85,7 @@ pub struct Sharing {
     account: Mutex<Option<String>>,
     /// Who is in which shared note now (`note.presence`).
     presence: Mutex<HashMap<String, Value>>,
+    no_network: AtomicBool,
 }
 
 /// A screen's hold on a note's line; dropped, it lets go (the last one closes the line).
@@ -198,6 +200,7 @@ impl Sharing {
             reconciling: Mutex::default(),
             account: Mutex::default(),
             presence: Mutex::default(),
+            no_network: AtomicBool::new(false),
         });
         let live: Weak<dyn Live> = me.me.clone();
         me.library.set_live(live);
@@ -372,6 +375,19 @@ impl Sharing {
         Some(Visit { sharing: self, id, errors, warm })
     }
 
+    /// The network went, or is back.
+    pub fn network(&self, up: bool) {
+        self.no_network.store(!up, Ordering::Relaxed);
+        if up {
+            self.net_back();
+        }
+    }
+
+    /// This computer has no network: a line that is down can't come back soon.
+    pub fn no_network(&self) -> bool {
+        self.no_network.load(Ordering::Relaxed)
+    }
+
     /// The network is back, or the computer woke up: every line tries now, and the notes nobody has open are visited.
     pub fn net_back(&self) {
         let mut shut = vec![];
@@ -440,6 +456,11 @@ impl Sharing {
             // (What a newer version keeps there stays.)
             let mut next = was.as_object().cloned().unwrap_or_default();
             next.extend(shared_keep(Some(&Value::Object(merged)))?.as_object().cloned().unwrap_or_default());
+            // A face keeps the colour it once had here: only the open note's line tells them.
+            for m in next.get_mut("members").and_then(Value::as_array_mut).into_iter().flatten().filter(|m| text(m, "color").is_empty()) {
+                let had = was.get("members").and_then(Value::as_array).and_then(|l| l.iter().find(|w| text(w, "id") == text(m, "id"))).map(|w| w["color"].clone());
+                m["color"] = had.unwrap_or_default();
+            }
             Some(Value::Object(next))
         });
     }

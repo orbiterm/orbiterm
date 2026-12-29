@@ -59,7 +59,7 @@ impl ChatPage {
             Some((art, name, tier))
         });
         let high = 124.0 + 64.0 + 30.0 + if badge.is_some() { 54.0 } else { 48.0 };
-        let (left, top, arrow) = self.stand(card, high, cx);
+        let (left, top, arrow) = self.stand(card, high);
         let rank = rank_color(who.xp.as_ref().map_or(1, |x| x.level));
         let inside = div()
             .relative()
@@ -91,13 +91,12 @@ impl ChatPage {
     }
 
     /// Where the card stands in the page, in its css px, and its arrow.
-    fn stand(&self, card: &Card, high: f32, cx: &App) -> (f32, f32, Option<Arrow>) {
+    fn stand(&self, card: &Card, high: f32) -> (f32, f32, Option<Arrow>) {
         const GAP: f32 = 11.0;
         let area = self.area.get();
-        let k = rem(cx) / ui::TEXT;
-        let (wide, tall) = (area.size.width / k, area.size.height / k);
-        let by = Bounds::new(card.by.origin - area.origin, card.by.size);
-        let (from, to, up, down) = (by.left() / k, by.right() / k, by.top() / k, by.bottom() / k);
+        let (wide, tall) = (area.size.width.as_f32(), area.size.height.as_f32());
+        let by = Bounds::new(card.by.origin - area.origin, card.by.size).map(|v| v.as_f32());
+        let (from, to, up, down) = (by.left(), by.right(), by.top(), by.bottom());
         let fit = |v: f32| v.min(wide - WIDE - 8.0).max(8.0);
         if card.under {
             let left = fit(from);

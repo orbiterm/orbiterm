@@ -185,6 +185,7 @@ fn plain_act(id: impl Into<ElementId>, icon: Option<&'static str>, label: String
         .line_height(relative(1.0))
         .whitespace_nowrap()
         .aria_label(label.clone())
+        .transition(ui::motion::ms(120).only(&[Fading::Background, Fading::Border, Fading::Text, Fading::Opacity]).calm())
         .children(icon.map(|i| drawing(i, 15.0)))
         .child(label)
 }

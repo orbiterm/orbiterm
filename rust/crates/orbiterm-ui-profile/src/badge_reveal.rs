@@ -224,9 +224,9 @@ fn gleam(bright: Arc<RenderImage>, k: f32, pose: Pose) -> impl Iterator<Item = D
         let below = if step == 0 { 0.0 } else { strength(step - 1) };
         let stripe = canvas(|_, _, _| {}, move |b, _, window, _| {
             let b = pose.placed(b, b.center());
-            // The stripe leans 20 degrees: rows thin enough that its edge has no stairs.
+            // The stripe leans 20 degrees: rows thin enough that the stairs of a step this faint can't be seen.
             let (w, h) = (b.size.width.as_f32(), b.size.height.as_f32());
-            let rows = (h / 1.5).ceil().clamp(1.0, 400.0) as usize;
+            let rows = (h / 3.0).ceil().clamp(1.0, 200.0) as usize;
             let (mid, half) = (w * (-0.5 + 2.0 * k), 0.24 * w + 0.0291 * h);
             let reach = half * (1.0 - step as f32 / STEPS as f32);
             for row in 0..rows {

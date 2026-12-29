@@ -69,6 +69,7 @@ impl FriendsPage {
             .relative()
             .cursor(pointer())
             .text_selectable(true)
+            .transition(ui::motion::ms(150).only(&[Fading::Border, Fading::Background]).calm())
             .hover(|s| s.border_color(ca("accent", 0.55)).bg(ca("accent", 0.05)))
             .aria_label(t("cloud.me.cardTip"))
             .tooltip(ui::tip(t("cloud.me.cardTip")))
@@ -179,6 +180,7 @@ impl FriendsPage {
             .border_1()
             .border_color(if active { c("accent") } else { ca("accent", 0.38) })
             .bg(ca("accent", 0.06))
+            .transition(ui::motion::ms(150).calm())
             .when(active, |d| d.shadow(vec![shade(ca("accent", 0.18), 0.0, 30.0, 0.0), shade(ca("accent", 0.14), 0.0, 0.0, 3.0)]))
             .map(|d| if self.width <= 1180.0 { d.w_full() } else { d.flex_none().w(u(600.0)) })
             .child(

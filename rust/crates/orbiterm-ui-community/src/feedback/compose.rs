@@ -8,14 +8,14 @@ mod tiles;
 use super::files::{self, Have, Note, Source, Taken};
 use super::parts::{self, rem};
 use crate::chrome;
-use crate::common::arrive;
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Enter, InputEvent, Textarea, TextareaState};
 use orbiterm_base::{t, tp};
-use orbiterm_cloud::feedback::{self, Kind, Sent};
+use orbiterm_cloud::feedback::{self, Going, Kind, Sent};
 use orbiterm_ui::online::Online;
-use orbiterm_ui::{self as ui, c, ca, em, layer};
+use orbiterm_ui::scope::cpx;
+use orbiterm_ui::{self as ui, c, ca, layer};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -42,11 +42,8 @@ impl Render for Shown {
     }
 }
 
-/// How far the files are: the one that goes up now, and what has gone of each.
-struct Up {
-    now: usize,
-    sent: Vec<u64>,
-}
+/// How far each file is; None: its turn hasn't come.
+type Up = Vec<Option<Going>>;
 
 pub struct FeedbackWindow {
     body: Entity<TextareaState>,
@@ -69,7 +66,7 @@ pub struct FeedbackWindow {
 
 impl FeedbackWindow {
     fn new(text: String, files: Vec<Taken>, next_id: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let body = cx.new(|cx| TextareaState::new(window, cx).rows(6));
+        let body = cx.new(|cx| TextareaState::new(window, cx).rows(1));
         body.update(cx, |b, cx| b.set_value(SharedString::from(text), window, cx));
         let subs = vec![cx.subscribe_in(&body, window, |this, input, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
@@ -173,6 +170,10 @@ impl FeedbackWindow {
             let _ = this.update(cx, |this, cx| {
                 this.picking = false;
                 this.next_id += out.files.len() as u64;
+                if let Some(first) = out.files.first() {
+                    let said = tp("cloud.feedback.say.added", &[("count", &out.files.len().to_string()), ("name", &first.name)]);
+                    ui::announce::announce(said, ui::announce::Weight::Soon, cx);
+                }
                 this.files.extend(out.files);
                 this.same = out.notes.iter().find_map(|n| n.same);
                 this.notes = out.notes;
@@ -210,14 +211,14 @@ impl FeedbackWindow {
         self.sending = true;
         self.error = None;
         let list: Vec<(PathBuf, String)> = self.files.iter().map(|f| (f.path.clone(), f.name.clone())).collect();
-        self.up = (!list.is_empty()).then(|| Up { now: 0, sent: vec![0; list.len()] });
+        self.up = (!list.is_empty()).then(|| vec![None; list.len()]);
         cx.notify();
         let client = Online::global(cx).map(|o| o.read(cx).cloud.client().clone());
-        let (tx, rx) = async_channel::unbounded::<(usize, u64)>();
+        let (tx, rx) = async_channel::unbounded::<(usize, Going)>();
         let task = cx.background_spawn(async move {
             match client {
-                Some(client) => feedback::send(&client, &text, &list, &mut |i, sent, _| {
-                    let _ = tx.try_send((i, sent));
+                Some(client) => feedback::send(&client, &text, &list, &mut |i, going| {
+                    let _ = tx.try_send((i, going));
                 }),
                 None => Sent::Api(orbiterm_cloud::ApiError::offline()),
             }
@@ -228,9 +229,8 @@ impl FeedbackWindow {
                 let news: Vec<_> = std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())).collect();
                 let _ = this.update(cx, |this, cx| {
                     let Some(up) = this.up.as_mut() else { return };
-                    for (i, sent) in news {
-                        up.now = i;
-                        up.sent[i] = sent;
+                    for (i, going) in news {
+                        up[i] = Some(going);
                     }
                     cx.notify();
                 });
@@ -288,12 +288,11 @@ impl Render for FeedbackWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let text = self.text(cx);
         let notes: Vec<Div> = self.notes.iter().enumerate().map(|(i, note)| self.note(i, note, cx)).collect();
-        let (field, foot, drop_overlay) = (self.field(&text, cx), self.foot(&text, cx), self.drop_overlay());
+        let focused = self.body.focus_handle(cx).is_focused(window);
+        let (field, foot, drop_overlay) = (self.field(&text, focused, cx), self.foot(&text, cx), self.drop_overlay(cx));
+        let title = parts::title_bar(parts::BUBBLE, t("cloud.feedback.title"), layer::close_sheet, cx);
 
-        // A share of the screen in pixels: a percentage of a box that is as wide as its content leaves the content off centre.
-        let widest = window.viewport_size().width * 0.92;
-        chrome::pk(41.6)
-            .max_w(widest)
+        let dialog = chrome::pk(41.6)
             .id("feedback")
             .key_context("Feedback")
             .role(Role::Dialog)
@@ -315,10 +314,12 @@ impl Render for FeedbackWindow {
                 this.add(paths.paths().iter().cloned().map(Source::File).collect(), cx);
                 cx.notify();
             }))
-            .child(parts::title_bar(parts::BUBBLE, t("cloud.feedback.title"), layer::close_sheet))
-            .child(chrome::pk_body().gap(rem(0.5)).child(field).child(div().flex().flex_col().gap(rem(0.375)).children(notes)))
+            .child(title)
+            .child(chrome::pk_body().child(field).when(!notes.is_empty(), |d| d.child(div().flex().flex_col().gap(rem(0.375)).mt(rem(0.5)).children(notes))))
             .child(foot)
             .children(drop_overlay)
+            .child(chrome::pk_edge());
+        chrome::framed(dialog)
     }
 }
 
@@ -341,6 +342,6 @@ pub fn open(window: &mut Window, cx: &mut App) -> Entity<FeedbackWindow> {
     view.update(cx, |v, _| (v.notes, v.same, v.error, v.drag) = (Vec::new(), None, None, None));
     let shown = cx.new(|_| Shown(view.clone()));
     cx.set_global(Kept { view: view.clone(), window: here, shown: shown.downgrade() });
-    layer::sheet(shown, window, cx);
+    layer::sheet_screen(shown, window, cx);
     view
 }

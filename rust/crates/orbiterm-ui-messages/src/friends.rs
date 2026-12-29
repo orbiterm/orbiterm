@@ -25,7 +25,7 @@ use orbiterm_ui::person::{self, Mark, admin_mark, dot, rank_color};
 use orbiterm_ui::gradient::{Far, radial};
 use orbiterm_ui::tagged::styled_as as rich;
 use orbiterm_ui::shape::{capital, pointer, spaced, upper};
-use orbiterm_ui::{self as ui, c, ca, icons, one_line};
+use orbiterm_ui::{self as ui, c, ca, one_line};
 use orbiterm_ui::moderation::Mode;
 use regex::Regex;
 use std::cell::RefCell;
@@ -106,10 +106,6 @@ impl Focusable for FriendsPage {
 impl Page for FriendsPage {
     fn title(&self, _: &App) -> SharedString {
         t("cloud.friends.title").into()
-    }
-
-    fn icon(&self) -> &'static str {
-        icons::PEOPLE
     }
 }
 
@@ -246,7 +242,7 @@ impl Render for FriendsPage {
                 .child(div().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(14.5)).line_height(u(20.0)).text_color(c("hi")).child(title)).children(text.map(|t| div().text_color(c("txt2")).child(t))))
         };
         let body: AnyElement = if !loaded {
-            if offline { div().mt(u(40.0)).text_center().text_color(c("dim")).child(t("cloud.friends.offline")).into_any_element() } else { skeleton(self.grid(), cx).into_any_element() }
+            if offline { div().px(u(8.0)).py(u(18.0)).text_color(c("dim")).child(t("cloud.friends.offline")).into_any_element() } else { skeleton(self.grid(), cx).into_any_element() }
         } else if list.is_empty() {
             div()
                 .flex()
@@ -257,7 +253,7 @@ impl Render for FriendsPage {
                 .child(div().relative().flex().items_center().justify_center().size(u(92.0)).child(radial((0.5, 0.5), Far::Corner, vec![(0.0, ca("accent", 0.18)), (0.68, ca("accent", 0.0))], 46.0)).child(div().absolute().top(u(6.0)).left(u(60.0)).size(u(8.0)).rounded_full().bg(c("accent-soft")).shadow(vec![BoxShadow { color: ca("accent", 0.7), offset: point(px(0.0), px(0.0)), blur_radius: px(12.0), spread_radius: px(3.0), inset: false }])).child(div().flex().items_center().justify_center().size(u(72.0)).rounded_full().border_1().border_dashed().border_color(ca("accent", 0.35)).child(ui::icon(TWO, 34.0 / ui::TEXT, c("accent-soft")))))
                 .child(div().mt(u(18.0)).font_weight(FontWeight::BOLD).text_size(u(22.0)).line_height(u(28.0)).text_color(c("hi")).child(t("cloud.friends.emptyTitle")))
                 .child(div().mt(u(8.0)).max_w(u(500.0)).text_size(u(13.5)).line_height(u(20.0)).text_color(c("txt2")).child(t("cloud.friends.emptyBody")))
-                .child(div().flex().items_center().gap(u(6.0)).mt(u(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(ui::icon(ADD_PERSON, 15.0 / ui::TEXT, c("accent-soft"))).child(t("cloud.friends.emptyUp")))
+                .child(div().flex().items_center().gap(u(6.0)).mt(u(14.0)).line_height(u(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(ui::icon(ADD_PERSON, 15.0 / ui::TEXT, c("accent-soft"))).child(t("cloud.friends.emptyUp")))
                 .into_any_element()
         } else if !shown.is_empty() {
             let tiles: Vec<Stateful<Div>> = shown.iter().enumerate().map(|(i, f)| self.tile(i, f, &typed, window, cx)).collect();
@@ -323,7 +319,7 @@ impl Render for FriendsPage {
                                 .w_full()
                                 .h(px(0.0)),
                             )
-                            .child(div().flex().gap(u(16.0)).when(self.width <= 1180.0, |d| d.flex_col()).child(self.me_card(cx).when(self.width <= 1180.0, |d| d.flex_none())).child(self.add_card(list.is_empty() || (!typed.is_empty() && by_text.is_empty()), window, cx)))
+                            .child(div().flex().gap(u(16.0)).when(self.width <= 1180.0, |d| d.flex_col()).child(self.me_card(cx).when(self.width <= 1180.0, |d| d.flex_none())).child(self.add_card(loaded && (list.is_empty() || (!typed.is_empty() && by_text.is_empty())), window, cx)))
                             .children(shelf)
                             .children(head)
                             .child(body),

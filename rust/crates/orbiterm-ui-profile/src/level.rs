@@ -109,8 +109,8 @@ impl LevelChip {
         // The bar where the picture's lower edge is, and nothing of it beside the picture.
         let bar = shape::top_tone(0.75);
         let hole = (!me.status.is_empty()).then(|| {
-            let cut = div().absolute().right(u(-3.0)).bottom(u(-3.0)).size(u(16.0)).rounded_full().bg(bar).group_hover("id-me", move |s| s.bg(bar.blend(ca("accent", 0.09))));
-            div().absolute().inset_0().child(div().absolute().inset_0().overflow_hidden().child(cut)).child(dot(&me.status, bar).absolute().right_0().bottom_0())
+            let cut = div().absolute().right(u(-3.0)).bottom(u(-3.0)).size(u(16.0)).rounded_full().bg(bar).transition(orbiterm_ui::motion::ms_out(120).calm()).group_hover("id-me", move |s| s.bg(bar.blend(ca("accent", 0.09))));
+            div().absolute().inset_0().child(div().absolute().inset_0().overflow_hidden().child(cut)).child(dot(&me.status, bar).absolute().right_0().bottom_0().transition(orbiterm_ui::motion::ms_out(150).only(&[Fading::Background]).calm()))
         });
         // The rank's ring, and a dark one inside it.
         let ring = div().absolute().inset_0().rounded(u(7.0)).border(u(1.5)).border_color(color.opacity(0.95));
@@ -219,6 +219,9 @@ impl LevelChip {
         let line = me.xp.as_ref().map(|x| {
             let level = tp("cloud.id.lv", &[("level", &x.level.to_string())]);
             let text = upper(&if wide { format!("{} · {level}", xp::rank(x.level).name()) } else { level });
+            let far = orbiterm_ui::motion::toward("id-xp", (xp::pct(x) / 100.0) as f32, Duration::from_millis(600), move |k| {
+                div().h_full().w(relative(k)).rounded_full().bg(color).shadow(vec![light(color.opacity(0.7), 6.0)]).into_any_element()
+            });
             div()
                 .flex()
                 .items_center()
@@ -227,7 +230,7 @@ impl LevelChip {
                 .font_weight(FontWeight::BOLD)
                 .text_size(u(11.0))
                 .child(shape::spaced(&text, 0.09, u(11.0)))
-                .child(div().flex_none().w(u(44.0)).h(u(3.0)).rounded_full().overflow_hidden().bg(rgba(0xfff4e61f)).child(div().h_full().w(relative((xp::pct(x) / 100.0) as f32)).rounded_full().bg(color).shadow(vec![light(color.opacity(0.7), 6.0)])))
+                .child(div().flex_none().w(u(44.0)).h(u(3.0)).rounded_full().overflow_hidden().bg(rgba(0xfff4e61f)).child(far.curve(orbiterm_ui::ease::rest).calm()))
         });
         let name = div()
             .flex()
@@ -275,6 +278,7 @@ impl Render for LevelChip {
             .tab_index(0)
             .aria_label(said)
             .aria_expanded(account::menu_open(cx))
+            .transition(orbiterm_ui::motion::ms_out(120).calm())
             .hover(|s| s.bg(ca("accent", 0.09)))
             .active(|s| s.bg(ca("accent", 0.15)))
             .focus_visible(|s| s.shadow(common::outline(1.0, c("accent-soft"), c("panel")).to_vec()))

@@ -192,7 +192,8 @@ impl ChatPage {
                 self.message_row(m, &name, window, cx)
             }
         };
-        col.child(line.relative().top(u(4.0 * (1.0 - slide))).opacity(slide)).into_any_element()
+        let led_to = self.flash.as_ref().is_some_and(|(key, _)| *key == entry.key());
+        col.child(line.relative().top(u(4.0 * (1.0 - slide))).opacity(slide).when(led_to, |d| d.child(self.to_middle(ix)))).into_any_element()
     }
 
     pub(super) fn head_row(&self, id: &str, m: &Msg, top: f32, cx: &mut Context<Self>) -> Div {
@@ -234,7 +235,38 @@ impl ChatPage {
             )
     }
 
-    pub(super) fn message_row(&mut self, m: &Msg, name: &str, _: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// The message this one answers: a click goes to it.
+    fn quote(&self, key: &str, q: Quote, name: &str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let uuid = q.uuid.clone().unwrap_or_default();
+        let who = if q.who == "me" { t("messages.you") } else { name.to_owned() };
+        div()
+            .id(SharedString::from(format!("q-{key}")))
+            .flex()
+            .flex_col()
+            .self_start()
+            .max_w_full()
+            .gap(px(1.0))
+            .mt(u(2.0))
+            .mb(u(3.0))
+            .py(u(2.0))
+            .pl(u(8.0))
+            .pr(u(10.0))
+            .border_l_2()
+            .border_color(c("accent"))
+            .rounded_r(u(3.0))
+            .bg(ca("deep", 0.45))
+            .hover(|s| s.bg(ca("deep", 0.7)))
+            .text_size(u(12.0))
+            .line_height(u(16.0))
+            .cursor(pointer())
+            .aria_label(t("messages.showThat"))
+            .tooltip(ui::tip(t("messages.showThat")))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(who))
+            .child(one_line(if q.text.is_empty() { "…".to_owned() } else { q.text.replace('\n', " ") }).text_color(c("dim")))
+            .on_click(cx.listener(move |this, _, _, cx| this.jump_to(uuid.clone(), 0, cx)))
+    }
+
+    pub(super) fn message_row(&mut self, m: &Msg, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let key = m.uuid.clone();
         let over = self.over.as_ref() == Some(&key);
         let failed = matches!(m.state, Sent::Failed(_));
@@ -244,39 +276,11 @@ impl ChatPage {
             let read = self.read_of(&key, &m.body, cx);
             let page = cx.weak_entity();
             let press = Rc::new(move |p: Press, _: &mut Window, cx: &mut App| _ = page.update(cx, |this, cx| this.pressed_code(p, cx)));
-            let selected = self.selected.as_ref().filter(|s| s.key == key).map(Selected::range);
+            let selected = self.selected.as_ref().filter(|s| s.key == key && !s.is_empty()).map(|s| (s.range(), ui::select::colors(window)));
             body::draw(&read, read.jumbo && m.reply.is_none(), &Shown { key: &key, selected, open: &self.open, copied: self.copied.as_ref().map(|c| c.0.as_str()), press })
         };
         let keep = (self.selected.as_ref().is_some_and(|s| s.key == key)).then(|| (self.parts.clone(), parts.clone()));
-        let quote = m.reply.clone().map(|q| {
-            let uuid = q.uuid.clone().unwrap_or_default();
-            let who = if q.who == "me" { t("messages.you") } else { name.to_owned() };
-            div()
-                .id(SharedString::from(format!("q-{key}")))
-                .flex()
-                .flex_col()
-                .self_start()
-                .max_w_full()
-                .gap(px(1.0))
-                .mt(u(2.0))
-                .mb(u(3.0))
-                .py(u(2.0))
-                .pl(u(8.0))
-                .pr(u(10.0))
-                .border_l_2()
-                .border_color(c("accent"))
-                .rounded_r(u(3.0))
-                .bg(ca("deep", 0.45))
-                .hover(|s| s.bg(ca("deep", 0.7)))
-                .text_size(u(12.0))
-                .line_height(u(16.0))
-                .cursor(pointer())
-                .aria_label(t("messages.showThat"))
-                .tooltip(ui::tip(t("messages.showThat")))
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(who))
-                .child(one_line(if q.text.is_empty() { "…".to_owned() } else { q.text.replace('\n', " ") }).text_color(c("dim")))
-                .on_click(cx.listener(move |this, _, window, cx| this.jump_to(uuid.clone(), 0, window, cx)))
-        });
+        let quote = m.reply.clone().map(|q| self.quote(&key, q, name, cx));
         let note = match &m.state {
             Sent::Failed(code) => Some(t(match code.as_str() {
                 "not_friends" => "messages.note.not_friends",

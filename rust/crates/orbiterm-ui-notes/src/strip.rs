@@ -78,17 +78,15 @@ impl NotePanel {
             div()
                 .id("note-meta")
                 .min_w_0()
-                .child(if own { orbiterm_ui::one_line(line).text_color(c("dim")) } else { shape::meta(line) })
+                .child(if own { orbiterm_ui::one_line(line).text_color(c("dim")).line_height(crate::line_px(10.5, 1.45)) } else { shape::meta(line) })
                 .when_some(unsaved, |d, why| d.tooltip(orbiterm_ui::tip(tp("notes.unsaved.title", &[("error", &why)]))))
         });
         let items = self.strip_items(away, chip, cx);
         let given = self.brief.as_ref().is_some_and(|b| b.given == name);
         let hint = if given { t("notes.nameHint") } else { name.clone() };
-        let tag = if own { shape::tag_window(name) } else { shape::tag(t("app.panel.notes"), Some(1)) }.max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis();
-        // In the dashboard the strip's word stays whole; the grey line beside it gives way. Where a theme numbers its panels this one is
-        // always 1: main's note is a container of its own, which counts for itself.
-        let label = div().id("note-name").child(tag).map(|d| if own { d.min_w_0().tooltip(orbiterm_ui::tip(hint)) } else { d.flex_none().h_full() });
         if own {
+            let label = shape::tag_window(name).id("note-name").flex_shrink(1.0).min_w_0().max_w(relative(0.55)).h(pt(19.0)).mr(pt(4.0));
+            let label = label.overflow_hidden().whitespace_nowrap().text_ellipsis().tooltip(orbiterm_ui::tip(hint));
             return div()
                 .id("note-bar")
                 .flex()
@@ -103,12 +101,15 @@ impl NotePanel {
                 .border_color(ca("accent", 0.25))
                 .window_control_area(WindowControlArea::Drag)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-                .child(label.max_w(relative(0.55)).mr(pt(4.0)))
+                .child(label)
                 // The name and the grey line give way together, each by its length.
                 .child(div().min_w_0().text_size(pt(10.5)).children(meta))
                 .child(div().flex().flex_none().items_center().ml_auto().gap(pt(6.0)).children(items))
                 .into_any_element();
         }
+        // In the dashboard the strip's word stays whole; the grey line beside it gives way. Where a theme numbers its panels this one is
+        // always 1: main's note is a container of its own, which counts for itself.
+        let tag = shape::tag(t("app.panel.notes"), Some(1)).max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis();
         div()
             .relative()
             .flex()
@@ -121,7 +122,7 @@ impl NotePanel {
             .border_b_1()
             .border_color(shape::header_rule())
             .children(shape::header_ground())
-            .child(label)
+            .child(div().id("note-name").flex_none().h_full().child(tag))
             .child(div().flex().flex_1().min_w_0().pr(pt(7.0)).children(meta.map(|m| m.ml_auto())))
             .children(items)
             .child(orbiterm_ui::motion::sweep())
@@ -188,13 +189,13 @@ impl NotePanel {
         if down < BLINK {
             return None;
         }
-        if down >= OFFLINE_AFTER {
-            return offline();
-        }
         // (Its first try is still on its way; later tries, a moment each, keep the word that is there.)
         if !line.tried {
             let waits = self.editor().is_some_and(|e| e.read(cx).locked());
             return plain(Tone::Wait, "notes.chip.connecting", t(if waits { "notes.chip.arrives" } else { "notes.chip.connecting" }));
+        }
+        if down >= OFFLINE_AFTER || state::sharing(cx).is_some_and(|s| s.no_network()) {
+            return offline();
         }
         plain(Tone::Wait, "notes.chip.reconnecting", mach("notes.chip.reconnectingTip"))
     }
@@ -389,6 +390,7 @@ impl NotePanel {
             .text_color(c(if dim { "txt3" } else { "txt2" }))
             .whitespace_nowrap()
             .cursor(shape::pointer())
+            .transition(orbiterm_ui::motion::ms(120))
             .hover(|s| s.border_color(ca("accent", 0.65)).bg(ca("accent", 0.16)).text_color(c("hi")))
             .role(Role::Button)
             .aria_label(tp("notes.share.aria", &[("tip", &tip)]))

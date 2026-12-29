@@ -3,10 +3,12 @@
 
 use gpui::*;
 use orbiterm_base::paths::hidden;
-
+pub use orbiterm_ui::display::{place, screens};
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::calibrated;
 #[cfg(target_os = "macos")]
 use mac as system;
 #[cfg(windows)]
@@ -31,7 +33,7 @@ pub fn terminal(window: &Window) {
     #[cfg(target_os = "macos")]
     system::terminal(window);
     #[cfg(windows)]
-    system::opacity(window, 90);
+    orbiterm_ui::system::see_through(window);
 }
 
 /// The Mac's ⌃fn with an arrow, F, C or R tiles a window of terminals. False: the key is for something else.
@@ -137,15 +139,6 @@ pub fn shift_down(window: &Window) -> bool {
     window.modifiers().shift
 }
 
-/// Where a window is, in the points GPUI opens windows by, whichever display it is on.
-pub fn place(window: &Window) -> Bounds<Pixels> {
-    #[cfg(target_os = "macos")]
-    if let Some(b) = system::place(window) {
-        return b;
-    }
-    window.bounds()
-}
-
 /// Where a window goes back to when it is neither maximised nor full screen, counted as `place` counts, and which of them it is.
 pub fn kept_place(window: &Window) -> WindowBounds {
     let shift = place(window).origin - window.bounds().origin;
@@ -155,15 +148,6 @@ pub fn kept_place(window: &Window) -> WindowBounds {
         WindowBounds::Maximized(b) => WindowBounds::Maximized(moved(b)),
         WindowBounds::Fullscreen(b) => WindowBounds::Fullscreen(moved(b)),
     }
-}
-
-/// The displays, counted as `place` counts: each whole, and without the menu bar, the Dock and the taskbar.
-pub fn screens(cx: &App) -> Vec<(Bounds<Pixels>, Bounds<Pixels>)> {
-    #[cfg(target_os = "macos")]
-    if let Some(all) = system::screens() {
-        return all;
-    }
-    cx.displays().iter().map(|d| (d.bounds(), d.visible_bounds())).collect()
 }
 
 /// What the system knows a window by.

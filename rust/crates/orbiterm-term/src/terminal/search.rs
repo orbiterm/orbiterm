@@ -194,6 +194,7 @@ impl TerminalView {
             .border_color(crate::settings::color("border"))
             .bg(crate::settings::color("popover"))
             .shadow_md()
+            .cursor_default()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().flex_1().min_w(px(48.0)).self_stretch().child(Input::new(&input)))
             .when(!label.is_empty(), |bar| {

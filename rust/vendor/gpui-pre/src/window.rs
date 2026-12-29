@@ -1355,6 +1355,8 @@ pub struct Window {
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
     pub(crate) refreshing: bool,
+    /// ORBITERM: when the frame that is being drawn began. All of it takes its place on the way of a transition from this.
+    pub(crate) frame_time: Instant,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
@@ -2569,6 +2571,7 @@ impl Window {
             long_press_timer: None,
             long_press_capture: None,
             refreshing: false,
+            frame_time: Instant::now(),
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
             focus_enabled: true,
@@ -4001,6 +4004,7 @@ impl Window {
         debug_assert!(self.rendered_entity_stack.is_empty());
         self.invalidator.set_dirty(false);
         self.requested_autoscroll = None;
+        self.frame_time = Instant::now();
         self.accessed_image_assets.clear();
 
         // Restore the previously-used input handler.
@@ -4595,6 +4599,9 @@ impl Window {
             let deferred_draw = &mut deferred_draws[deferred_draw_ix];
             self.element_id_stack
                 .clone_from(&deferred_draw.element_id_stack);
+            // ORBITERM: with the text style it was prepainted with: some elements shape their text while they paint.
+            self.text_style_stack
+                .clone_from(&deferred_draw.text_style_stack);
             self.next_frame
                 .dispatch_tree
                 .set_active_node(deferred_draw.parent_node);
@@ -4620,6 +4627,7 @@ impl Window {
         }
         self.next_frame.deferred_draws = deferred_draws;
         self.element_id_stack.clear();
+        self.text_style_stack.clear();
     }
 
     fn deferred_draw_traversal_order(&mut self) -> SmallVec<[usize; 8]> {
@@ -5797,7 +5805,31 @@ impl Window {
         out.into_iter().map(|v| v.round().min(255.) as u8).collect()
     }
 
+    /// ORBITERM: what `f` paints inside `whole` moves or fades as `way` says, without anything drawn anew: glyphs about the window's
+    /// corner, clipped by the content mask where they are and as strong there as the edge fades say; of shadows and fills only the
+    /// alpha counts.
+    pub fn with_timed<R>(
+        &mut self,
+        way: crate::TimedTransformation,
+        whole: Bounds<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        let mask = self.snapped_content_mask();
+        self.next_frame.scene.start_moving();
+        self.content_mask_stack.push(ContentMask { bounds: whole });
+        let result = f(self);
+        self.content_mask_stack.pop();
+        let scale_factor = self.scale_factor();
+        self.next_frame.scene.finish_moving(mask, way, scale_factor);
+        result
+    }
+
     fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {
+        if self.next_frame.scene.is_gathering() {
+            return false;
+        }
+
         // Checked first because it's cheap, while some platforms lock the window to read its
         // background appearance, and this runs for every glyph.
         if !self.platform_window.is_subpixel_rendering_supported() {

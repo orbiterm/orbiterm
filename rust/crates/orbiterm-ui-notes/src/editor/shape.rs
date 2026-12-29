@@ -3,6 +3,7 @@
 //! of the real text; here they become byte offsets of the shown text.
 
 use super::moves::prev;
+use super::rules::{self, Kind, Rule};
 use super::Geom;
 use gpui::*;
 use orbiterm_notes::document::Block;
@@ -76,15 +77,7 @@ struct Patch {
     s: usize,
     e: usize,
     color: Option<Hsla>,
-    line: Line,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Line {
-    None,
-    Link,
-    /// Under the dots of something hidden by hand.
-    Hidden,
+    line: Option<Kind>,
 }
 
 /// What a block needs to be shaped, besides its own text.
@@ -100,6 +93,8 @@ pub struct Look {
     pub open: Option<(usize, usize)>,
     /// Drawn through: a to-do that is done.
     pub done: bool,
+    /// How long a css pixel is.
+    pub unit: f32,
 }
 
 pub struct Shaped {
@@ -116,6 +111,7 @@ pub struct Shaped {
     pub rows: Vec<(f32, usize, usize)>,
     pub masks: Vec<Run>,
     pub links: Vec<Link>,
+    pub rules: Vec<Rule>,
 }
 
 pub fn key_of(b: &Block, look: &Look, geom: &Geom) -> u64 {
@@ -232,19 +228,19 @@ fn patches_of(real: &str, masks: &[Run], links: &[Link], open_link: Option<usize
         if Some(i) == open_link {
             // The brackets and the address, seen while the caret is in them.
             for (a, z) in [(k.s, k.ts), (k.te, k.e)] {
-                patches.push(Patch { s: shown_at(a), e: shown_at(z), color: Some(crate::c("dim")), line: Line::None });
+                patches.push(Patch { s: shown_at(a), e: shown_at(z), color: Some(crate::c("dim")), line: None });
             }
         }
         if e > s {
-            patches.push(Patch { s: shown_at(s), e: shown_at(e), color: Some(crate::c("accent")), line: Line::Link });
+            patches.push(Patch { s: shown_at(s), e: shown_at(e), color: Some(crate::c("accent")), line: Some(Kind::Link) });
         }
     }
-    patches.extend(masks.iter().filter(|m| m.man).map(|m| Patch { s: shown_at(m.s), e: shown_at(m.e), color: None, line: Line::Hidden }));
+    patches.extend(masks.iter().filter(|m| m.man).map(|m| Patch { s: shown_at(m.s), e: shown_at(m.e), color: None, line: Some(Kind::Hidden) }));
     patches
 }
 
 fn runs_of(len: usize, patches: &[Patch], font: &Font, look: &Look) -> Vec<TextRun> {
-    let plain = |len: usize| TextRun { len, font: font.clone(), color: look.color, background_color: None, underline: None, strikethrough: look.done.then(|| StrikethroughStyle { thickness: px(1.0), color: None }) };
+    let plain = |len: usize| TextRun { len, font: font.clone(), color: look.color, background_color: None, underline: None, strikethrough: None };
     let mut points: Vec<usize> = vec![0, len];
     points.extend(patches.iter().flat_map(|p| [p.s.min(len), p.e.min(len)]));
     points.sort_unstable();
@@ -256,10 +252,6 @@ fn runs_of(len: usize, patches: &[Patch], font: &Font, look: &Look) -> Vec<TextR
         for p in patches.iter().filter(|p| p.s <= s && p.e >= e) {
             if let Some(c) = p.color {
                 run.color = c.opacity(look.color.a);
-            }
-            if p.line != Line::None {
-                let k = if p.line == Line::Link { 0.5 } else { 0.55 };
-                run.underline = Some(UnderlineStyle { thickness: px(1.0), color: Some(crate::ca("accent", k * look.color.a)), wavy: false });
             }
         }
         runs.push(run);
@@ -304,7 +296,8 @@ impl Shaped {
         }
         let cuts = cuts_of(real, &masks, &links, open_link, look, breaks, |address| fits(window, address, &font, look));
         let (shown, map) = shown_of(real, &cuts, look.mono);
-        let runs = runs_of(shown.len(), &patches_of(real, &masks, &links, open_link, &map), &font, look);
+        let patches = patches_of(real, &masks, &links, open_link, &map);
+        let runs = runs_of(shown.len(), &patches, &font, look);
         let shown: SharedString = shown.into();
         let lines = window
             .text_system()
@@ -321,10 +314,14 @@ impl Shaped {
         }
         let height = y.max(look.line_h);
         let rows = rows_of(&lines, &starts, &ys, look.line_h);
-        Shaped { key, shown, map, lines, starts, ys, line_h: look.line_h, height, rows, masks, links }
+        let mut along: Vec<_> = patches.iter().filter_map(|p| Some((p.s, p.e, p.line?))).collect();
+        along.extend(look.done.then_some((0, shown.len(), Kind::Done)));
+        let mut s = Shaped { key, shown, map, lines, starts, ys, line_h: look.line_h, height, rows, masks, links, rules: Vec::new() };
+        s.rules = rules::rules_of(&s, &along, &font, look, window);
+        s
     }
 
-    fn line_of(&self, at: usize) -> usize {
+    pub(super) fn line_of(&self, at: usize) -> usize {
         self.starts.partition_point(|s| *s <= at).saturating_sub(1)
     }
 
@@ -340,7 +337,7 @@ impl Shaped {
 
     /// How far along the row that starts at `from` the letter at `at` is. Spaces hang over a full row's end: among them it is
     /// at the end.
-    fn along(&self, from: usize, at: usize) -> f32 {
+    pub(super) fn along(&self, from: usize, at: usize) -> f32 {
         let li = self.line_of(from);
         let Some(line) = self.lines.get(li) else { return 0.0 };
         let x = |i: usize| line.unwrapped_layout.x_for_index(i - self.starts[li]);
@@ -371,28 +368,18 @@ impl Shaped {
         self.rows.iter().rposition(|r| r.0 <= y + self.line_h * 0.5).unwrap_or(0)
     }
 
-    /// The pieces of a selection from `a16` to `b16` to paint: (x, y, width), a row each.
+    /// The pieces of a selection from `a16` to `b16` to paint: (x, y, width), a row each. (A line break has no width.)
     pub fn span_rects(&self, real: &str, a16: usize, b16: usize) -> Vec<(f32, f32, f32)> {
         let a = self.map.to_shown(real, byte_of(real, a16));
         let b = self.map.to_shown(real, byte_of(real, b16));
         let mut out = Vec::new();
         for &(y, rs, re) in &self.rows {
             let (s, e) = (a.max(rs), b.min(re));
-            let last = re == self.shown.len() || self.shown.as_bytes().get(re) == Some(&b'\n');
-            // The line break is part of the selection when it goes on past this row's end.
-            let breaks = last && b > re && a <= re;
-            if e <= s && !breaks {
-                continue;
+            if e > s {
+                // Along the row, not by place: a row's end is the next one's start where a line wraps.
+                let (x0, x1) = (self.along(rs, s), self.along(rs, e));
+                out.push((x0, y, (x1 - x0).max(0.0)));
             }
-            if s > e {
-                continue;
-            }
-            // Along the row, not by place: a row's end is the next one's start where a line wraps.
-            let (x0, mut x1) = (self.along(rs, s), self.along(rs, e));
-            if breaks {
-                x1 += self.line_h * 0.35;
-            }
-            out.push((x0, y, (x1 - x0).max(0.0)));
         }
         out
     }

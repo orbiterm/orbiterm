@@ -10,7 +10,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_cloud::xp;
 use orbiterm_ui::glow::glow;
 use orbiterm_ui::notice::light;
-use orbiterm_ui::motion::toward;
+use orbiterm_ui::motion::{ms, toward};
 use orbiterm_ui::pages;
 use orbiterm_ui::shape::{pointer, spaced};
 use orbiterm_ui::{c, ca, fmt, hair, icons, one_line, sysmono, tip};
@@ -276,14 +276,14 @@ impl Leaderboard {
             .child(div().relative().flex_1().min_w_0().child(self.row_names(&u_, cx)).child(line_of(under, marks).mt(px(1.0)).text_color(c("txt3")).line_height(u(18.2))))
             .when(!tight, |d| d.child(div().relative().child(self.spark(ix, &u_))))
             .child(score)
-            .child(div().relative().flex_none().w(r(1.0)).when(!anon, |d| d.child(svg().data(CHEVRON.as_bytes()).w(u(8.0)).h(u(14.0)).text_color(transparent_black()).group_hover("person", |s| s.text_color(c("txt3"))))));
+            .child(div().relative().flex_none().w(r(1.0)).when(!anon, |d| d.child(svg().data(CHEVRON.as_bytes()).w(u(8.0)).h(u(14.0)).text_color(transparent_black()).transition(ms(120).calm()).group_hover("person", |s| s.text_color(c("txt3"))))));
         if anon {
             return row.aria_label(tp("leaderboard.anonRowAria", &[("pos", &u_.pos.to_string()), ("level", &u_.level.to_string()), ("score", &score_words)])).into_any_element();
         }
         let label = self.row_label(&u_, &rank, &score_words);
         let id = u_.id.clone();
         let ring = |ring: Option<Hsla>| ring.map(|c| cm::inner(1.0, 0.0, c)).into_iter().chain([cm::inner(0.0, 1.0, hsla(0xfff4e6).opacity(0.08))]).collect::<Vec<_>>();
-        row.map(|d| if u_.me { d.shadow(ring(Some(ca("accent", 0.4)))).bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.22), 0.0), linear_color_stop(ca("accent", 0.11), 1.0))) } else { d.hover(|s| s.bg(ca("accent", 0.07))) })
+        row.map(|d| if u_.me { d.shadow(ring(Some(ca("accent", 0.4)))).bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.22), 0.0), linear_color_stop(ca("accent", 0.11), 1.0))) } else { d.transition(ms(120).only(&[Fading::Background]).calm()).hover(|s| s.bg(ca("accent", 0.07))) })
             .cursor(pointer())
             .role(Role::Button)
             .aria_label(format!("{label}. {}", t("leaderboard.opens")))
@@ -372,7 +372,7 @@ impl Leaderboard {
             .child(score);
         // It comes a little towards the pointer.
         let lift = if self.over == Some(place) && !anon { 0.1875 } else { 0.0 };
-        let top = toward(("champ-lift", place), lift, Duration::from_millis(200), move |lift| top.top(r(0.75 * (1.0 - pop) - lift)).into_any_element());
+        let top = toward(("champ-lift", place), lift, Duration::from_millis(200), move |lift| top.top(r(0.75 * (1.0 - pop) - lift)).into_any_element()).curve(orbiterm_ui::ease::rest).calm();
         let id = u_.id.clone();
         div()
             .id(("champ", place))

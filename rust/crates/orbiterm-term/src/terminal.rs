@@ -3,6 +3,7 @@
 
 // This and terminal/ are taken from Herdr (https://github.com/herdrdev/herdr-app, Apache-2.0, see vendor/LICENSE-HERDR) and changed for Orbiterm.
 
+mod bar;
 mod bidi;
 mod clipboard;
 mod font;
@@ -18,6 +19,7 @@ mod view;
 
 pub use font::cell_size;
 pub use scroll::ScrollTarget;
+use bar::*;
 use bidi::*;
 use font::*;
 use keys::*;
@@ -67,16 +69,17 @@ fn output_turn(
     })
 }
 
-fn pad() -> (f32, f32) {
-    let p = crate::settings::get().terminal_padding;
+/// What stays free round the cells: left, top, right, bottom. The Mac's terminal fills its place; on Windows it is the page's padding, and
+/// at the right the room xterm keeps for its scroll bar.
+fn pad() -> [f32; 4] {
     let zoom = crate::settings::zoom();
-    (p[0] * zoom, p[1] * zoom)
+    if cfg!(windows) { [8.0, 6.0, 4.0 + BAR_ROOM, 4.0].map(|p| p * zoom) } else { [0.0; 4] }
 }
 
 pub fn grid_size(bounds: Size<Pixels>, cell: Size<Pixels>) -> (u16, u16) {
-    let (px_, py_) = pad();
-    let cols = ((f32::from(bounds.width) - 2.0 * px_) / f32::from(cell.width)).floor().max(2.0) as u16;
-    let rows = ((f32::from(bounds.height) - 2.0 * py_) / f32::from(cell.height)).floor().max(1.0) as u16;
+    let [left, top, right, bottom] = pad();
+    let cols = ((f32::from(bounds.width) - left - right) / f32::from(cell.width)).floor().max(2.0) as u16;
+    let rows = ((f32::from(bounds.height) - top - bottom) / f32::from(cell.height)).floor().max(1.0) as u16;
     (cols, rows)
 }
 
@@ -136,10 +139,7 @@ struct Grid {
     /// The cursor's cell in window coordinates, from the last paint: where the
     /// input method puts its candidate window.
     cursor_at: Option<Bounds<Pixels>>,
-    /// The scroll thumb's grabbable lane from the last paint, in window
-    /// coordinates (wider than the few px drawn).
-    thumb: Option<Bounds<Pixels>>,
-    track: Option<Bounds<Pixels>>,
+    bar: Bar,
     /// Each row's drawing, kept while the row is the same `Rc`, wherever it moved.
     painted: Vec<PaintedRow>,
     /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and `terminal_rtl` used to draw.
@@ -160,8 +160,6 @@ pub struct TerminalView {
     /// That drag began with Shift+click on a selection: it moves the selection's end.
     extending: bool,
     published_selection: Option<vt::SelectionPositions>,
-    /// A scroll thumb drag is: the px into the thumb it was grabbed at.
-    scrollbar_grab: Option<f32>,
     selection_pointer: Point<Pixels>,
     selection_scroll: Option<Task<()>>,
     /// A drag that an AI's full-screen view has, held past the top or bottom edge: where the pointer is, and what turns the
@@ -285,7 +283,6 @@ impl TerminalView {
             selecting: false,
             extending: false,
             published_selection: None,
-            scrollbar_grab: None,
             selection_pointer: Point::default(),
             selection_scroll: None,
             edge_drag: None,
@@ -305,8 +302,7 @@ impl TerminalView {
                 link_spans: Vec::new(),
                 marked: None,
                 cursor_at: None,
-                thumb: None,
-                track: None,
+                bar: Bar::default(),
                 painted: Vec::new(),
                 painted_with: (0, Size::default(), font(""), 0, 0, false, false),
                 blinks: false,

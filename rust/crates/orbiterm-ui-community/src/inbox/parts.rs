@@ -7,6 +7,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_ui::glow::glow;
 use orbiterm_ui::gradient::{self, Far};
+use orbiterm_ui::motion::ms;
 use orbiterm_ui::pictures::{logo_glowing, picture};
 use orbiterm_ui::shape::{spaced, tabular};
 use orbiterm_ui::{c, ca, em, icon, icons, lit};
@@ -73,7 +74,7 @@ pub fn dev_avatar(side: f32, wide: f32) -> Div {
         .shadow(vec![shade(rgba(0xff880038).into(), 0.0, 12.0)])
         .child(gradient::radial((0.5, 0.35), Far::Corner, vec![(0.0, rgb(0x3a1d08).into()), (1.0, rgb(0x140a03).into())], corner(side * 8.0)))
         .child(div().absolute().inset_0().rounded_full().shadow(vec![edge(ca("accent", 0.45))]))
-        .children(logo_glowing(wide * 16.0 * 320.0 / 404.0, 8.0, 0.5, u).map(|l| l.relative()))
+        .children(logo_glowing(wide * 16.0 * 320.0 / 404.0, 4.0, 0.5, u).map(|l| l.relative()))
 }
 
 /// A tile of one colour that ends dark, lit from above: a level, the weekly goal.
@@ -231,6 +232,7 @@ fn pill(id: ElementId, label: SharedString, look: Pill, k: f32) -> Stateful<Div>
         .whitespace_nowrap()
         .aria_label(label.clone())
         .text_color(orbiterm_ui::mix(c("panel"), ink, k))
+        .transition(ms(120).only(&[Fading::Background]).gradients().calm())
         .when(k == 1.0, |d| {
             d.hover(move |s| s.border_color(ca("accent", 0.6)).text_color(c("hi")).bg(match look {
                 Pill::Main => molten(1.08, 1.0),
@@ -258,6 +260,7 @@ pub fn fresh_pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> S
     let label = label.into();
     div()
         .id(id)
+        .occlude()
         .flex()
         .flex_none()
         .items_center()

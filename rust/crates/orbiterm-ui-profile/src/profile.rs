@@ -473,14 +473,6 @@ impl Page for ProfilePage {
         name(self.data.as_ref()).or_else(|| name(self.opts.seed.as_ref())).or_else(|| self.friend(cx).map(|f| f.name)).unwrap_or_else(|| t("profile.defaultName")).into()
     }
 
-    fn icon(&self) -> &'static str {
-        icons::PERSON
-    }
-
-    fn dirty(&self, cx: &App) -> bool {
-        self.edit.as_ref().is_some_and(|(e, _)| e.read(cx).dirty(cx))
-    }
-
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(edit) = self.edit.as_ref().map(|e| e.0.clone()).filter(|e| e.read(cx).dirty(cx)) else { return true };
         self.leaving = true;

@@ -257,7 +257,8 @@ pub fn face(url: Option<&str>, name: &str, size: f32, radius: f32, color: Hsla, 
             .text_color(orbiterm_ui::c("hi"))
             .font_family(sans())
             .font_weight(FontWeight::BOLD)
-            .text_size(u(size * 0.42))
+            .text_size(u(15.0))
+            .line_height(relative(1.0))
             .child(name.trim().chars().next().map_or("?".to_owned(), |l| l.to_uppercase().to_string())),
     }
 }

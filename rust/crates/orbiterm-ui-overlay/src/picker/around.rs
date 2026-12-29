@@ -2,6 +2,7 @@
 //! filled with the picker's own choice, a right-click has their menu.
 
 use super::*;
+use orbiterm_ui::line::tall;
 use orbiterm_ui::mix as blend;
 
 pub(super) const TILE_W: f32 = 150.0;
@@ -69,7 +70,6 @@ impl Picker {
         let tile = div()
             .id(("tile", i))
             .role(Role::Button)
-            .tab_index(0)
             .relative()
             .left(px(dx * reach))
             .top(px(dy * reach))
@@ -97,23 +97,32 @@ impl Picker {
             .border_1()
             .cursor(shape::pointer())
             .text_size(px(11.0))
-            .line_height(px(13.0))
+            .line_height(tall(&mono(), px(11.0)))
             .font_weight(FontWeight::SEMIBOLD)
             .opacity(come.min(1.0) * (1.0 - gone) * if dim { 0.55 } else { 1.0 })
+            // (Not while the place itself flies: that moves its opacity every frame.)
+            .when(come >= 1.0 && gone == 0.0, |d| d.transition(orbiterm_ui::motion::ms(if slot.is_some() { 200 } else { 180 }).only(if slot.is_some() { &[Fading::Opacity] } else { &[Fading::Opacity, Fading::Border, Fading::Background] })))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.tile_click(i, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 this.tile_menu(i, ev.position, window, cx);
             }))
-            .child(div().absolute().top(px(6.0)).left(px(9.0)).text_size(px(8.5)).line_height(px(10.0)).font_weight(FontWeight::BOLD).text_color(c("dim")).child((i + 1).to_string()));
+            .child(div().absolute().top(px(6.0)).left(px(9.0)).text_size(px(8.5)).line_height(tall(&mono(), px(8.5))).font_weight(FontWeight::BOLD).text_color(c("dim")).child((i + 1).to_string()));
         match &slot {
-            Some(s) => self.filled(tile, i, s, assigning, warm),
+            Some(s) => self.filled(tile, i, s, assigning, warm, cx),
             None => self.empty(tile, i, assigning, hot, calm),
         }
     }
 
-    fn filled(&self, tile: Stateful<Div>, i: usize, s: &Shown, assigning: bool, warm: f32) -> Stateful<Div> {
+    fn filled(&self, tile: Stateful<Div>, i: usize, s: &Shown, assigning: bool, warm: f32, cx: &App) -> Stateful<Div> {
+        let fonts = cx.text_system();
+        let family = fonts.resolve_font(&font(mono()));
+        // What fits stands in the middle; a cut text begins at its box's left.
+        let words = |text: String, size: f32| {
+            let wide: f32 = text.chars().filter_map(|ch| fonts.advance(family, px(size), ch).ok()).map(|a| f32::from(a.width)).sum();
+            one_line(text).map(|d| if wide > TILE_W - 26.0 { d.w_full() } else { d.max_w_full() })
+        };
         let flash = self.flash.filter(|f| f.0 == i).map_or(0.0, |f| 1.0 - out(part(f.1, 0.0, FLASH)));
         let seen = |d: Div| d.opacity(if s.missing { 0.4 } else { 1.0 });
         let ground = linear_gradient(
@@ -140,8 +149,8 @@ impl Picker {
         .aria_label(s.display.clone())
         .tooltip(orbiterm_ui::tip(format!("{}{}", s.display, if s.missing { t("picker.tile.missing") } else { String::new() })))
         .child(seen(folder))
-        .child(seen(one_line(s.name.clone())).max_w_full().text_color(if assigning { c("hi") } else { c("txt") }))
-        .child(seen(one_line(parent(&s.display))).max_w_full().text_size(px(9.0)).line_height(px(10.0)).font_weight(FontWeight::NORMAL).text_color(c("dim")))
+        .child(seen(words(s.name.clone(), 11.0)).text_color(if assigning { c("hi") } else { c("txt") }))
+        .child(seen(words(parent(&s.display), 9.0)).text_size(px(9.0)).line_height(tall(&mono(), px(9.0))).font_weight(FontWeight::NORMAL).text_color(c("dim")))
     }
 
     fn empty(&self, tile: Stateful<Div>, i: usize, assigning: bool, hot: bool, calm: bool) -> Stateful<Div> {

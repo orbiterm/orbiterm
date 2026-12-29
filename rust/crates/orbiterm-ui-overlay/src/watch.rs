@@ -174,9 +174,7 @@ fn rounds(mine: u64, cleanup: Option<Arc<Cleanup>>, found: &Mutex<Found>, strip:
         if changed {
             let _ = tx.try_send(Note::Runaways(runaways.found.clone()));
         }
-        // LOOK_O: only for the throwaway pictures, goes again.
-        let look = std::env::var_os("LOOK_O").is_some();
-        if let Some(c) = cleanup.as_ref().filter(|_| !look) {
+        if let Some(c) = &cleanup {
             let open = c.view_open();
             let others = open || last_others.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
             if others {

@@ -15,6 +15,7 @@ use orbiterm_git::repos::Change;
 use orbiterm_ui::fmt;
 use orbiterm_ui::menu::Item;
 use orbiterm_ui::{c, ca, hair, one_line, tip};
+use std::time::Duration;
 
 pub const ROW: f32 = 22.0;
 
@@ -61,6 +62,11 @@ fn name_and(name: String, after: String, strike: bool, selected: bool) -> Div {
         .when(strike, |d| d.line_through())
         .child(one_line(name).flex_shrink_0().max_w_full())
         .child(one_line(after).ml(u(6.5)).min_w_0().text_size(u(11.7)).when(!selected, |d| d.opacity(0.7)))
+}
+
+/// What a list says that has nothing to show.
+fn welcome(text: impl Into<SharedString>) -> AnyElement {
+    div().px(u(16.0)).pb(u(13.0)).line_height(relative(1.4)).child(text.into()).into_any_element()
 }
 
 impl SourceControl {
@@ -125,7 +131,8 @@ impl SourceControl {
             .overflow_hidden()
             .cursor_pointer()
             .hover(|s| s.bg(look::hover()))
-            .when(which == 1, |d| d.child(div().absolute().top_0().left_0().right_0().h(px(1.0)).bg(hair())))
+            // The head's round corners cut the ends of its line.
+            .when(which == 1, |d| d.child(div().absolute().top_0().left(px(2.0)).right(px(2.0)).h(px(1.0)).bg(hair())))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_pane(which, cx)))
             .child(ci(if self.pane_shut[which] { "chevron-right" } else { "chevron-down" }, look::icon_color()).mx(u(2.0)))
             .child(one_line(title).flex_none().text_size(u(12.0)).font_weight(FontWeight::SEMIBOLD))
@@ -175,7 +182,7 @@ impl SourceControl {
         let list_focused = self.lists[0].is_focused(window);
         let body: AnyElement = match self.view.empty.clone() {
             _ if !self.loaded => div().into_any_element(),
-            Some(text) => div().px(u(16.0)).pb(u(13.0)).line_height(relative(1.4)).child(text).into_any_element(),
+            Some(text) => welcome(text),
             None => {
                 let this = cx.entity();
                 list(self.changes.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.changes_item(ix, list_focused, cx))).scroll_bar(orbiterm_ui::scroll::NONE).size_full().into_any_element()
@@ -596,7 +603,7 @@ impl SourceControl {
                 .size_full()
                 .into_any_element()
         } else if repo.is_none() && self.loaded {
-            div().px(u(16.0)).child(t("git.noRepo")).into_any_element()
+            welcome(t("git.noRepo"))
         } else {
             div().into_any_element()
         };
@@ -610,6 +617,7 @@ impl SourceControl {
                 .h(cpx(4.0))
                 .cursor_row_resize()
                 .when(self.drag == Some(Drag::Graph), |d| d.bg(c("accent")))
+                .transition(orbiterm_ui::motion::ms(100).after(Duration::from_millis(300)).coming())
                 .hover(|s| s.bg(c("accent")))
                 .on_mouse_down(
                     MouseButton::Left,

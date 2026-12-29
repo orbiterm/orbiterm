@@ -12,14 +12,14 @@ pub(super) struct Line {
 }
 
 /// The page of a note: its strip, what it says, smaller, and `over` them. `strip`: what stands before the time, and whether the
-/// text is still on its way; None for the note in the hand. `em`: of the dashboard, in points.
-pub(super) fn page(n: &Tile, side: f32, em: f32, strip: Option<(String, bool)>, marks: Vec<AnyElement>, over: Vec<AnyElement>, cx: &App) -> Div {
+/// text is still on its way.
+fn page(n: &Tile, side: f32, em: f32, strip: (String, bool), marks: Vec<AnyElement>, over: Vec<AnyElement>, cx: &App) -> Div {
     let note = &n.note;
-    let coming = strip.as_ref().is_some_and(|s| s.1);
+    let (place, coming) = strip;
     let hidden = state::streamer(cx);
     let name = if hidden { t("notes.windowTitle") } else { note.title.clone() };
     let when = if note.changed > 0.0 { tp("notes.edited", &[("when", &state::ago(note.changed))]) } else { t("notes.tile.empty") };
-    let place = strip.map(|s| s.0).filter(|s| !s.is_empty());
+    let place = Some(place).filter(|s| !s.is_empty());
     let head = div()
         .relative()
         .flex()
@@ -31,7 +31,7 @@ pub(super) fn page(n: &Tile, side: f32, em: f32, strip: Option<(String, bool)>, 
         .children(shape::header_ground())
         .map(|d| {
             if coming {
-                return d.child(bar(0.38, 0.7, cx).flex_none()).child(div().flex_1());
+                return d.child(bar(0.38, 0.7, cx).flex_none());
             }
             let tip = if note.title == note.name { t("notes.nameHint") } else { name.clone() };
             d.child(div().id("name").max_w(relative(0.62)).flex_shrink_0().h_full().overflow_hidden().child(shape::tag_written(name.clone()).max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis()).tooltip(orbiterm_ui::tip(tip)))
@@ -59,7 +59,6 @@ pub(super) fn page(n: &Tile, side: f32, em: f32, strip: Option<(String, bool)>, 
                 )
         })
         .children(marks)
-        .child(div().w(pt(if coming { 4.0 } else { 0.0 })))
         .child(orbiterm_ui::motion::sweep());
     let body = div().flex_1().min_h_0().overflow_hidden().px(pt(10.0)).py(pt(8.0)).text_size(px(0.86 * em)).line_height(px((0.86 * 1.55 * em).floor())).text_color(c("txt"));
     let body = if coming {
@@ -183,95 +182,102 @@ pub(super) fn small_line(l: &Line, m: f32, hidden: bool) -> Div {
 /// A tile and what in it answers to the pointer over it.
 const TILE: &str = "note-tile";
 
+/// Who else is in a shared note, and who has it open now.
+fn shared_marks(note: &Card, cx: &App) -> Vec<AnyElement> {
+    let Some(s) = &note.shared else { return Vec::new() };
+    let me = state::me(cx);
+    let small = |text: String, color: Hsla| div().flex_none().ml(pt(14.0)).text_size(pt(11.0)).whitespace_nowrap().text_color(color).child(text);
+    let members = s.get("members").and_then(Value::as_array).cloned().unwrap_or_default();
+    let field = |m: &Value, k: &str| m.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let others: Vec<String> = members.iter().filter(|m| Some(field(m, "id")) != me).map(|m| field(m, "name")).collect();
+    let names = if others.is_empty() { t("notes.tile.noOne") } else { others.join(", ") };
+    let in_it = members.iter().filter(|m| m.get("invited") != Some(&Value::Bool(true))).count();
+    let mut marks = vec![
+        small(in_it.to_string(), c("accent"))
+            .id("shared")
+            .flex()
+            .flex_row_reverse()
+            .items_center()
+            .gap(pt(3.0))
+            .child(crate::panel::svg_icon(glyph::ONE, 11.0, c("accent")))
+            .tooltip(orbiterm_ui::tip(tp("notes.tile.sharedWith", &[("names", &names)])))
+            .into_any_element(),
+    ];
+    let here = state::sharing(cx).map(|sh| sh.presence(s.get("id").and_then(Value::as_str).unwrap_or_default())).unwrap_or_default();
+    let here: Vec<String> = here
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|p| Some(*p) != me.as_deref())
+        .filter_map(|p| members.iter().find(|m| field(m, "id") == p).map(|m| field(m, "name")))
+        .collect();
+    if !here.is_empty() {
+        let more = if here.len() > 2 { format!(" +{}", here.len() - 2) } else { String::new() };
+        let names = format!("{}{more}", here.iter().take(2).cloned().collect::<Vec<_>>().join(", "));
+        marks.push(small(tp("notes.tile.here", &[("names", &names)]), rgb(0x6fdc8c).into()).id("here").tooltip(orbiterm_ui::tip(t("notes.tile.inNote"))).into_any_element());
+    }
+    marks
+}
+
+/// A glyph that says something in its tooltip. (It stands a little higher than the line's middle, as main's do.)
+fn icon(id: &'static str, sign: Div, color: Hsla, label: String) -> AnyElement {
+    let place = ButtonPlace::default();
+    div().id(id).relative().flex_none().ml(pt(8.0)).mr(pt(3.0)).text_color(color).child(sign).child(place.mark()).role(Role::Image).aria_label(label.clone()).tooltip(tip_at(place, label)).into_any_element()
+}
+
+fn trash(id: String) -> AnyElement {
+    div()
+        .id("delete")
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(pt(21.0))
+        .h(pt(19.0))
+        .ml(pt(8.0))
+        .mr(pt(1.0))
+        .text_color(c("dim"))
+        .opacity(0.7)
+        .group_hover(TILE, |s| s.opacity(1.0))
+        .cursor(shape::pointer())
+        .hover(|s| s.text_color(c("red")))
+        .role(Role::Button)
+        .aria_label(t("notes.delete.tip"))
+        .tooltip(orbiterm_ui::tip(t("notes.delete.tip")))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            crate::panel::ask_delete(&id, false, window, cx);
+        })
+        .child(glyph::sign(glyph::TRASH, 14.0).mt(pt(-1.0)))
+        .into_any_element()
+}
+
 impl NotesBoard {
     pub(super) fn tile(&self, n: &Rc<Tile>, side: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (note, id) = (&n.note, n.note.id.clone());
-        let me = state::me(cx);
-        let u = orbiterm_ui::scope::zoom();
-        let held = self.lift.as_ref().is_some_and(|l| l.id == id);
-        let coming = self.coming.contains_key(&id);
-        if held {
+        let id = &n.note.id;
+        if self.lift.as_ref().is_some_and(|l| l.id == *id) || self.slides.get(id).is_some_and(|s| s.landing) {
             // Its place, kept empty.
             return div().size(px(side)).into_any_element();
         }
-        let small = |text: String, color: Hsla| div().flex_none().ml(pt(14.0)).text_size(pt(11.0)).whitespace_nowrap().text_color(color).child(text);
-        let mut marks: Vec<AnyElement> = Vec::new();
-        if let Some(s) = &note.shared {
-            let members = s.get("members").and_then(Value::as_array).cloned().unwrap_or_default();
-            let field = |m: &Value, k: &str| m.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
-            let others: Vec<String> = members.iter().filter(|m| Some(field(m, "id")) != me).map(|m| field(m, "name")).collect();
-            let names = if others.is_empty() { t("notes.tile.noOne") } else { others.join(", ") };
-            let in_it = members.iter().filter(|m| m.get("invited") != Some(&Value::Bool(true))).count();
-            marks.push(
-                small(in_it.to_string(), c("accent"))
-                    .id("shared")
-                    .flex()
-                    .flex_row_reverse()
-                    .items_center()
-                    .gap(pt(3.0))
-                    .child(crate::panel::svg_icon(glyph::ONE, 11.0, c("accent")))
-                    .tooltip(orbiterm_ui::tip(tp("notes.tile.sharedWith", &[("names", &names)])))
-                    .into_any_element(),
-            );
-            let here = state::sharing(cx).map(|sh| sh.presence(s.get("id").and_then(Value::as_str).unwrap_or_default())).unwrap_or_default();
-            let here: Vec<String> = here
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .filter(|p| Some(*p) != me.as_deref())
-                .filter_map(|p| members.iter().find(|m| field(m, "id") == p).map(|m| field(m, "name")))
-                .collect();
-            if !here.is_empty() {
-                let more = if here.len() > 2 { format!(" +{}", here.len() - 2) } else { String::new() };
-                let names = format!("{}{more}", here.iter().take(2).cloned().collect::<Vec<_>>().join(", "));
-                marks.push(small(tp("notes.tile.here", &[("names", &names)]), rgb(0x6fdc8c).into()).id("here").tooltip(orbiterm_ui::tip(t("notes.tile.inNote"))).into_any_element());
-            }
-        }
-        // (The glyphs stand a little higher than the line's middle, as main's do.)
-        let icon = |id: &'static str, sign: Div, color: Hsla, label: String| {
-            let place = ButtonPlace::default();
-            div().id(id).relative().flex_none().ml(pt(8.0)).mr(pt(3.0)).text_color(color).child(sign).child(place.mark()).role(Role::Image).aria_label(label.clone()).tooltip(tip_at(place, label))
-        };
-        if let Some(tip) = aibar::friend_did(&id) {
-            marks.push(icon("ai", glyph::sign(glyph::SPARKLE, 13.0).mb(pt(2.5)), c("accent-soft"), tip).into_any_element());
-        } else if let Some(a) = self.spark.as_ref().filter(|a| a.id == id && !aibar::kept(&a.id, a.at)) {
-            let kind = if a.kind.is_empty() { "edit" } else { &a.kind };
-            let tip = tp(&format!("notes.ai.mark.{kind}"), &[("by", &a.by), ("when", &state::ago(a.at))]);
-            marks.push(icon("ai", glyph::sign(glyph::SPARKLE, 13.0).mb(pt(2.5)), c("accent-soft"), tip).into_any_element());
-        }
+        let off = self.slides.get(id).filter(|s| s.going()).map_or(Point::default(), Slide::offset);
+        let em = f32::from(orbiterm_ui::scope::em_size(window.viewport_size().width));
+        let face = self.face(n, side, em, cx).left(px(off.x)).top(px(off.y));
+        self.answering_tile(face, n, window, cx).into_any_element()
+    }
+
+    /// A note as the board shows it. `em`: of the dashboard, in points.
+    pub(super) fn face(&self, n: &Tile, side: f32, em: f32, cx: &App) -> Div {
+        let note = &n.note;
+        let coming = self.coming.contains_key(&note.id);
+        let mut marks = shared_marks(note, cx);
+        marks.extend(self.ai_mark(note));
         if note.ai_hidden {
-            marks.push(icon("ai-off", glyph::sign(glyph::EYE_OFF, 14.0).mb(pt(3.5)), c("dim"), t("notes.ai.hidden")).into_any_element());
+            marks.push(icon("ai-off", glyph::sign(glyph::EYE_OFF, 14.0).mb(pt(3.5)), c("dim"), t("notes.ai.hidden")));
         }
         if !coming {
-            let key = id.clone();
-            marks.push(
-                div()
-                    .id("delete")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .w(pt(21.0))
-                    .h(pt(19.0))
-                    .ml(pt(8.0))
-                    .mr(pt(1.0))
-                    .text_color(c("dim"))
-                    .opacity(0.7)
-                    .group_hover(TILE, |s| s.opacity(1.0))
-                    .cursor(shape::pointer())
-                    .hover(|s| s.text_color(c("red")))
-                    .role(Role::Button)
-                    .aria_label(t("notes.delete.tip"))
-                    .tooltip(orbiterm_ui::tip(t("notes.delete.tip")))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        crate::panel::ask_delete(&key, false, window, cx);
-                    })
-                    .child(glyph::sign(glyph::TRASH, 14.0).mt(pt(-1.0)))
-                    .into_any_element(),
-            );
+            marks.push(trash(note.id.clone()));
         }
         let mut whose = Vec::new();
         if note.pinned {
@@ -280,58 +286,70 @@ impl NotesBoard {
         if note.in_window {
             whose.push(t("notes.tile.open"));
         }
-        let lit = note.pinned || note.in_window;
-        let label = note.project.as_ref().filter(|_| !coming).map(|(dir, name)| {
-            let gone = self.lost.contains(dir);
-            div()
-                .id("project")
-                .absolute()
-                .left(pt(8.0))
-                .bottom(pt(7.0))
-                .flex()
-                .items_center()
-                .gap(pt(5.0))
-                .max_w(px(side - 16.0 * u))
-                .h(pt(18.0))
-                .pl(pt(6.0))
-                .pr(pt(7.0))
-                .border_1()
-                .border_color(crate::line())
-                .bg(c("panel"))
-                .text_size(crate::em(0.9))
-                .text_color(c(if gone { "dim" } else { "txt2" }))
-                .child(crate::panel::svg_icon(glyph::FOLDER, 11.0, c("accent-soft")))
-                .child(orbiterm_ui::one_line(name.clone()).when(gone, |d| d.line_through()))
-                .tooltip(orbiterm_ui::tip(self.folder(dir)))
-                .into_any_element()
-        });
-        let (off, coming_down) = self.sliding(&id);
-        let picked = self.picked.as_ref() == Some(&id) && self.focus.is_focused(window) && window.last_input_was_keyboard();
-        let aria = if coming { t("notes.tile.loading") } else { note.title.clone() };
+        let lit = !whose.is_empty();
+        let label = note.project.as_ref().filter(|_| !coming).map(|(dir, name)| self.project_label(dir, name, side));
+        page(n, side, em, (whose.join(" · "), coming), marks, label.into_iter().collect(), cx)
+            .when(lit, |d| d.border_color(c("accent")).shadow(vec![BoxShadow { color: ca("accent", 0.25), offset: Point::default(), blur_radius: px(14.0), spread_radius: px(0.0), inset: false }]))
+    }
+
+    /// What a note does under the pointer: a click opens it, a drag takes it along.
+    pub(super) fn answering_tile(&self, face: Div, n: &Rc<Tile>, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = &n.note.id;
+        let coming = self.coming.contains_key(id);
+        let picked = self.picked.as_ref() == Some(id) && self.focus.is_focused(window) && window.last_input_was_keyboard();
+        let aria = if coming { t("notes.tile.loading") } else { n.note.title.clone() };
         let (open, menu) = (id.clone(), id.clone());
-        let carried = Carried { tile: n.clone(), side, grab: Rc::default(), since: Instant::now() };
-        let em = f32::from(orbiterm_ui::scope::em_size(window.viewport_size().width));
-        let tile = page(n, side, em, Some((whose.join(" · "), coming)), marks, label.into_iter().collect(), cx)
-            .id(SharedString::from(format!("note-{id}")))
+        let (carried, press) = (Carried { id: id.clone(), press: self.press.clone(), grab: Rc::default() }, self.press.clone());
+        face.id(SharedString::from(format!("note-{id}")))
             .group(TILE)
             .role(Role::ListItem)
             .aria_label(aria)
-            .left(px(off.x))
-            .top(px(off.y))
             .cursor(shape::pointer())
-            .when(lit, |d| d.border_color(c("accent")).shadow(vec![BoxShadow { color: ca("accent", 0.25), offset: Point::default(), blur_radius: px(14.0), spread_radius: px(0.0), inset: false }]))
             .when(picked, |d| d.child(div().absolute().inset(px(-4.0)).border_1().border_color(c("accent"))))
+            .transition(orbiterm_ui::motion::ms(200).only(&[Fading::Border, Fading::Shadow]))
             .hover(|s| s.border_color(c("accent-soft")))
             .on_click(move |_, _, cx| window::show(&open, cx))
             .on_mouse_down(MouseButton::Right, cx.listener(move |b, ev: &MouseDownEvent, window, cx| b.context_menu(&menu, ev.position, window, cx)))
-            .when(self.scope.is_none() && self.found.is_none(), |d| d.on_drag(carried, |c, at, _, cx| {
-                c.grab.set(at);
-                cx.new(|_| Carried { since: Instant::now(), ..c.clone() })
-            }));
-        match coming_down {
-            Some(left) => landing(tile, side, left).into_any_element(),
-            None => tile.into_any_element(),
-        }
+            .when(self.scope.is_none() && self.found.is_none(), |d| {
+                d.on_mouse_down(MouseButton::Left, move |ev, _, _| press.set(ev.position)).on_drag(carried, |c, at, window, cx| {
+                    c.grab.set(at - (window.mouse_position() - c.press.get()));
+                    cx.new(|_| c.clone())
+                })
+            })
+    }
+
+    fn ai_mark(&self, note: &Card) -> Option<AnyElement> {
+        let tip = aibar::friend_did(&note.id).or_else(|| {
+            let a = self.spark.as_ref().filter(|a| a.id == note.id && !aibar::kept(&a.id, a.at))?;
+            let kind = if a.kind.is_empty() { "edit" } else { &a.kind };
+            Some(tp(&format!("notes.ai.mark.{kind}"), &[("by", &a.by), ("when", &state::ago(a.at))]))
+        })?;
+        Some(icon("ai", glyph::sign(glyph::SPARKLE, 13.0).mb(pt(2.5)), c("accent-soft"), tip))
+    }
+
+    fn project_label(&self, dir: &str, name: &str, side: f32) -> AnyElement {
+        let gone = self.lost.contains(dir);
+        div()
+            .id("project")
+            .absolute()
+            .left(pt(8.0))
+            .bottom(pt(7.0))
+            .flex()
+            .items_center()
+            .gap(pt(5.0))
+            .max_w(px(side) - pt(16.0))
+            .h(pt(18.0))
+            .pl(pt(6.0))
+            .pr(pt(7.0))
+            .border_1()
+            .border_color(crate::line())
+            .bg(c("panel"))
+            .text_size(crate::em(0.9))
+            .text_color(c(if gone { "dim" } else { "txt2" }))
+            .child(crate::panel::svg_icon(glyph::FOLDER, 11.0, c("accent-soft")))
+            .child(orbiterm_ui::one_line(name.to_owned()).when(gone, |d| d.line_through()))
+            .tooltip(orbiterm_ui::tip(self.folder(dir)))
+            .into_any_element()
     }
 
     pub(super) fn new_square(&self, side: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -350,6 +368,7 @@ impl NotesBoard {
             .border_color(crate::line())
             .text_color(c("dim"))
             .cursor(shape::pointer())
+            .transition(orbiterm_ui::motion::ms(200).only(&[Fading::Border, Fading::Background]))
             .hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.05)).text_color(c("hi")))
             .role(Role::Button)
             .aria_label(short.clone())

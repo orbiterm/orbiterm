@@ -18,6 +18,15 @@ pub fn zoom() -> f32 {
     f32::from_bits(ZOOM.load(Ordering::Relaxed))
 }
 
+/// For the windows the setting leaves alone (the chats, the corner's cards, the shows): call it when one begins to draw, and put
+/// what it gives in last: once all is drawn, that sets the main window's zoom again.
+pub fn usual_size(window: &mut Window) -> impl IntoElement + use<> {
+    let main = zoom();
+    set_zoom(1.0);
+    window.set_rem_size(px(crate::TEXT));
+    deferred(canvas(|_, _, _| (), move |_, (), _, _| set_zoom(main)).absolute().size_0()).with_priority(usize::MAX)
+}
+
 /// One em of the dashboard in a window `width` points wide.
 pub fn em_size(width: Pixels) -> Pixels {
     let z = zoom();

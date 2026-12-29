@@ -23,9 +23,7 @@ impl ChatsView {
             view::status_word(&s.status).unwrap_or_else(|| t("chats.st.ended")),
             if row_fav { format!(", {}", t("chats.card.fav")) } else { String::new() }
         );
-        // An ended chat has a row below too: the field is there.
-        let below = |id: &str| self.saved_shown && self.list.favorites.iter().chain(self.list.folders.iter().flat_map(|f| &f.items)).any(|r| r.row.id == id);
-        let rename = row.as_ref().filter(|r| !below(&r.id)).and_then(|r| self.rename_field(&r.id, cx));
+        let rename = row.as_ref().and_then(|r| self.rename_field(&r.id, true, cx));
         let id = SharedString::from(format!("card-{}", s.id));
         let soft = ui::shape::current().soft_lines;
         let card = div()
@@ -66,17 +64,15 @@ impl ChatsView {
                     .when(!soft, |d| d.shadow(vec![BoxShadow::new(px(0.0), px(0.0), stripe).blur_radius(cpx(10.0))])),
             )
             .child(self.card_head(s, shown, row_fav, cx))
-            .children(rename.map(|d| d.mt(cpx(4.0))))
             .when(!folded, |d| d.children(self.card_body(s, hub, self.changes_chip(s, cx))).children(self.flags(s, clash, cx)))
+            .children(rename)
             .children(self.ring(&Stop::Card(s.id.clone())));
         // `.card:hover`: the border lights and the card moves 2 px to the right.
         let line = if waiting { c("warn") } else { ui::shape::frame() };
-        let over = if self.over(&id) { 1.0 } else { 0.0 };
+        let over = self.over(&id);
+        let card = card.border_color(if over && !waiting { c("accent-soft") } else { line }).transition(ui::motion::ms(300).only(&[Fading::Border]));
         let new = if waiting { 1.0 } else { self.arrived(&s.id) };
-        ui::motion::toward((ElementId::from(id), "over"), over, Duration::from_millis(200), move |k| {
-            let card = card.border_color(ui::mix(line, c("accent-soft"), k)).left(cpx(2.0 * k));
-            moves::card_in(card, new)
-        })
+        ui::motion::toward((ElementId::from(id), "over"), if over { 1.0 } else { 0.0 }, Duration::from_millis(200), move |k| moves::card_in(card.left(cpx(2.0 * k)), new))
         .into_any_element()
     }
 

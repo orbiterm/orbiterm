@@ -113,14 +113,12 @@ pub fn init(cx: &mut App) {
         let cloud = cloud.clone();
         move |is_up| {
             cloud.network_changed(is_up);
-            if is_up {
-                let _ = up.try_send(());
-            }
+            let _ = up.try_send(is_up);
         }
     });
     cx.spawn(async move |cx| {
-        while net.recv().await.is_ok() {
-            cx.update(|cx| sharing::back(cx));
+        while let Ok(is_up) = net.recv().await {
+            cx.update(|cx| sharing::network(is_up, cx));
         }
     })
     .detach();

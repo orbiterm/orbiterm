@@ -2,6 +2,7 @@
 //! the mouse. Links stay text, as in the original.
 
 use crate::flow::{FlowLayout, flow};
+use crate::marked::Marked;
 use crate::text::{self, Block, Piece, Tok};
 use crate::{sans, u};
 use gpui::prelude::*;
@@ -75,16 +76,16 @@ pub fn around(parts: &[Part], s: Spot, line: bool) -> (Spot, Spot) {
 }
 
 /// What a selection covers in one part.
-fn covered(sel: Option<(Spot, Spot)>, part: usize, len: usize) -> Range<usize> {
-    match sel {
-        Some((a, b)) if (a.part..=b.part).contains(&part) => (if a.part == part { a.at.min(len) } else { 0 })..(if b.part == part { b.at.min(len) } else { len }),
-        _ => 0..0,
+fn covered((a, b): (Spot, Spot), part: usize, len: usize) -> Range<usize> {
+    if !(a.part..=b.part).contains(&part) {
+        return 0..0;
     }
+    (if a.part == part { a.at.min(len) } else { 0 })..(if b.part == part { b.at.min(len) } else { len })
 }
 
 pub fn selected_text(parts: &[Part], sel: (Spot, Spot)) -> String {
     let each = parts.iter().enumerate().skip(sel.0.part).take(sel.1.part + 1 - sel.0.part);
-    each.filter_map(|(i, p)| p.text.get(covered(Some(sel), i, p.text.len()))).collect::<Vec<_>>().join("\n")
+    each.filter_map(|(i, p)| p.text.get(covered(sel, i, p.text.len()))).collect::<Vec<_>>().join("\n")
 }
 
 enum Made {
@@ -205,11 +206,20 @@ pub enum Press {
 
 pub struct Shown<'a> {
     pub key: &'a str,
-    pub selected: Option<(Spot, Spot)>,
+    /// With the colours behind it and of its letters.
+    pub selected: Option<((Spot, Spot), (Hsla, Option<Hsla>))>,
     /// The code boxes shown whole, and the one just copied.
     pub open: &'a HashSet<String>,
     pub copied: Option<&'a str>,
     pub press: Rc<dyn Fn(Press, &mut Window, &mut App)>,
+}
+
+impl Shown<'_> {
+    fn marked(&self, part: usize, len: usize) -> Option<Marked> {
+        let (sel, (back, letters)) = self.selected?;
+        let m = Marked { range: covered(sel, part, len), on: (sel.0.part..sel.1.part).contains(&part), back, letters };
+        (!m.range.is_empty() || m.on).then_some(m)
+    }
 }
 
 pub fn draw(read: &Read, jumbo: bool, s: &Shown) -> (Div, Vec<Part>) {
@@ -217,14 +227,15 @@ pub fn draw(read: &Read, jumbo: bool, s: &Shown) -> (Div, Vec<Part>) {
     let mut col = div().flex().flex_col().min_w_0().font_family(sans());
     col = if jumbo { col.text_size(u(28.0)).line_height(u(32.0)) } else { col.text_size(u(14.0)).line_height(u(18.0)) };
     for (i, made) in read.blocks.iter().enumerate() {
-        // The text itself, with what is selected of it over its own colours.
+        // The text itself, over what is selected of it.
         let mut part = |text: SharedString, marks: Vec<(Range<usize>, HighlightStyle)>| {
-            let sel = covered(s.selected, parts.len(), text.len());
-            let over = (!sel.is_empty()).then(|| (sel, HighlightStyle { background_color: Some(ca("accent", 0.38)), ..Default::default() }));
+            let marked = s.marked(parts.len(), text.len());
+            let over = marked.as_ref().filter(|m| !m.range.is_empty()).and_then(|m| Some((m.range.clone(), HighlightStyle { color: Some(m.letters?), ..Default::default() })));
             let marks: Vec<_> = combine_highlights(marks, over).collect();
             let styled = StyledText::new(text.clone()).with_highlights(marks);
-            parts.push(Part { text, layout: Drawn::Text(styled.layout().clone()) });
-            styled
+            let layout = styled.layout().clone();
+            parts.push(Part { text: text.clone(), layout: Drawn::Text(layout.clone()) });
+            div().relative().children(marked.map(|m| m.under(text, layout))).child(styled)
         };
         col = match made {
             Made::Words { text, chips, quote } => {
@@ -232,7 +243,7 @@ pub fn draw(read: &Read, jumbo: bool, s: &Shown) -> (Div, Vec<Part>) {
                 let line = if chips.is_empty() {
                     line.child(part(text.clone(), Vec::new()))
                 } else {
-                    let words = flow(text.clone(), chips.clone(), covered(s.selected, parts.len(), text.len()));
+                    let words = flow(text.clone(), chips.clone(), s.marked(parts.len(), text.len()));
                     parts.push(Part { text: text.clone(), layout: Drawn::Flow(words.layout().clone()) });
                     line.child(words)
                 };
@@ -251,7 +262,7 @@ pub fn draw(read: &Read, jumbo: bool, s: &Shown) -> (Div, Vec<Part>) {
     (col, parts)
 }
 
-fn code_box(id: String, name: &str, code: &str, styled: StyledText, folded: Option<usize>, s: &Shown) -> Div {
+fn code_box(id: String, name: &str, code: &str, styled: Div, folded: Option<usize>, s: &Shown) -> Div {
     let copied = s.copied == Some(&id);
     let (press, open) = (s.press.clone(), s.press.clone());
     let (code, key, open_key) = (code.to_owned(), id.clone(), id.clone());

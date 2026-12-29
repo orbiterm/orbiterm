@@ -25,17 +25,7 @@ impl Welcome {
             Tone::Bad => (c("red"), "✕ "),
             Tone::Wait => (c("dim"), ""),
         };
-        // The three dots after a wait come one by one, 0 to 3 of them, four steps in 1.2 s (cloud.css `hk-dots`).
-        let dots = (tone == Tone::Wait && !text.is_empty()).then(|| {
-            let calm = cx.reduce_motion();
-            div().flex().children((0..3usize).map(move |i| {
-                let dot = div().child(".");
-                if calm {
-                    return dot.into_any_element();
-                }
-                dot.with_animation(("hk-dot", i), Animation::new(Duration::from_millis(1200)).repeat().with_max_fps(10.0), move |d, k| d.opacity(if ((k * 4.0) as usize) > i { 1.0 } else { 0.0 })).into_any_element()
-            }))
-        });
+        let dots = (tone == Tone::Wait && !text.is_empty()).then(|| crate::chrome::waiting_dots(cx));
         div().min_h(em(1.4)).flex().text_color(color).child(div().min_w_0().child(if text.is_empty() { String::new() } else { format!("{mark}{text}") })).children(dots)
     }
 
@@ -68,12 +58,13 @@ impl Welcome {
             .items_center()
             .gap(cpx(9.0))
             .h(cpx(44.0))
-            .mt(cpx(12.0))
+            // Its own margin above is 0 after a heading and goes into the one of a paragraph.
             .mb(cpx(6.0))
             .px(cpx(12.0))
             .border_1()
             .border_color(if focused { c("accent") } else { ca("accent", 0.4) })
             .bg(black().opacity(0.42))
+            .transition(ui::motion::ms(200))
             .when(focused, |d| d.shadow(vec![BoxShadow { color: ca("accent", 0.35), offset: point(px(0.0), px(0.0)), blur_radius: px(16.0), spread_radius: px(0.0), inset: false }, BoxShadow { color: ca("accent", 0.1), offset: point(px(0.0), px(0.0)), blur_radius: px(14.0), spread_radius: px(0.0), inset: true }]))
             .child(div().text_color(c("accent")).font_weight(FontWeight::BOLD).child(glow(prompt, 8.0, ca("accent", 0.8))))
             // `.hk-input::placeholder`: dim2 and regular, where what is typed is bold.
@@ -98,6 +89,7 @@ impl Welcome {
             .cursor(ui::shape::pointer())
             .role(Role::Button)
             .aria_label(format!("{title}. {sub}"))
+            .transition(ui::motion::ms(150))
             .hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.15)).shadow(vec![BoxShadow { color: ca("accent", 0.32), offset: point(px(0.0), px(0.0)), blur_radius: px(16.0), spread_radius: px(0.0), inset: false }]))
             .on_click(cx.listener(move |this, _, window, cx| go(this, window, cx)))
             .child(div().flex_none().w(cpx(18.0)).flex().justify_center().text_color(c("accent")).child(glyph))

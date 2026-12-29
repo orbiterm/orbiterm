@@ -25,7 +25,7 @@ pub struct SignIn {
     step: Step,
     email: String,
     input: Option<(Entity<InputState>, Subscription)>,
-    /// What it says, and whether that is bad news.
+    /// The key of what it says, and whether that is bad news.
     said: Option<(String, bool)>,
     busy: bool,
     /// Asks whether the browser is done, while the card is there.
@@ -36,7 +36,7 @@ impl EventEmitter<SignedIn> for SignIn {}
 
 fn error(code: &str, other: &str) -> String {
     let own = format!("notes.si.err.{code}");
-    crate::known(&own).unwrap_or_else(|| t(other))
+    if crate::known(&own).is_some() { own } else { other.into() }
 }
 
 impl SignIn {
@@ -44,8 +44,8 @@ impl SignIn {
         SignIn { why, step: Step::Choose, email: String::new(), input: None, said: None, busy: false, poll: None }
     }
 
-    fn say(&mut self, text: String, bad: bool, cx: &mut Context<Self>) {
-        self.said = Some((text, bad));
+    fn say(&mut self, key: impl Into<String>, bad: bool, cx: &mut Context<Self>) {
+        self.said = Some((key.into(), bad));
         cx.notify();
     }
 
@@ -56,7 +56,7 @@ impl SignIn {
             let code = step == Step::Code;
             let email = self.email.clone();
             let input = cx.new(|cx| {
-                let s = InputState::new(window, cx).placeholder(if code { t("notes.si.code") } else { "you@example.com".into() });
+                let s = InputState::new(window, cx).placeholder_from(move || if code { t("notes.si.code") } else { "you@example.com".into() });
                 if code { s } else { s.default_value(email) }
             });
             input.update(cx, |i, cx| {
@@ -75,7 +75,7 @@ impl SignIn {
 
     fn github(&mut self, cx: &mut Context<Self>) {
         self.busy = true;
-        self.say(t("notes.si.opening"), false, cx);
+        self.say("notes.si.opening", false, cx);
         let got = ask(cx, account::github_start);
         self.poll = Some(cx.spawn(async move |this, cx| {
             let got = got.await;
@@ -84,11 +84,11 @@ impl SignIn {
                 match got {
                     Ok(url) if url.starts_with("https://github.com/login/oauth/authorize?") => {
                         cx.open_url(&url);
-                        s.say(t("notes.si.finish"), false, cx);
+                        s.say("notes.si.finish", false, cx);
                         true
                     }
                     Ok(_) => {
-                        s.say(t("notes.si.githubOff"), true, cx);
+                        s.say("notes.si.githubOff", true, cx);
                         false
                     }
                     Err(e) => {
@@ -115,7 +115,7 @@ impl SignIn {
         if self.step == Step::Address {
             self.email = text.clone();
             self.busy = true;
-            self.say(t("notes.si.sending"), false, cx);
+            self.say("notes.si.sending", false, cx);
             let sent = ask(cx, move |client| account::email_start(client, &text));
             cx.spawn_in(window, async move |this, cx| {
                 let sent = sent.await;
@@ -124,7 +124,7 @@ impl SignIn {
                     match sent {
                         Ok(()) => {
                             s.go(Step::Code, window, cx);
-                            s.say(tp("notes.si.sent", &[("email", &s.email)]), false, cx);
+                            s.say("notes.si.sent", false, cx);
                         }
                         Err(e) => s.say(error(&e.code, "notes.si.sendFail"), true, cx),
                     }
@@ -135,7 +135,7 @@ impl SignIn {
         }
         let Some(code) = account::clean_code(&text) else { return };
         self.busy = true;
-        self.say(t("notes.si.checking"), false, cx);
+        self.say("notes.si.checking", false, cx);
         let email = self.email.clone();
         let got = ask(cx, move |client| account::email_verify(client, &email, &code));
         cx.spawn(async move |this, cx| {
@@ -144,7 +144,7 @@ impl SignIn {
                 s.busy = false;
                 match got {
                     // That address has an account of its own: joining the two is done in the settings, which show both and ask.
-                    Ok((r, _)) if r == "merge" => s.say(t("notes.si.merge"), true, cx),
+                    Ok((r, _)) if r == "merge" => s.say("notes.si.merge", true, cx),
                     Ok(_) => cx.emit(SignedIn),
                     Err(e) => s.say(error(&e.code, "common.error.generic"), true, cx),
                 }
@@ -211,6 +211,6 @@ impl Render for SignIn {
             .gap(pt(10.0))
             .child(div().text_color(c("txt2")).child(t(self.why)))
             .child(body)
-            .children(self.said.clone().map(|(text, bad)| div().id("si-said").role(if bad { Role::Alert } else { Role::Status }).map(|d| if bad { d.my(pt(6.0)).text_size(pt(11.5)).line_height(line_px(11.5, 1.45)).text_color(c("red")) } else { d.text_size(pt(10.8)).line_height(line_px(10.8, 1.45)).text_color(c("dim")) }).child(text)))
+            .children(self.said.as_ref().map(|&(ref key, bad)| div().id("si-said").role(if bad { Role::Alert } else { Role::Status }).map(|d| if bad { d.my(pt(6.0)).text_size(pt(11.5)).line_height(line_px(11.5, 1.45)).text_color(c("red")) } else { d.text_size(pt(10.8)).line_height(line_px(10.8, 1.45)).text_color(c("dim")) }).child(tp(key, &[("email", &self.email)]))))
     }
 }

@@ -46,7 +46,11 @@ fn live(button: Stateful<Div>, kind: Kind, act: impl Fn(&ClickEvent, &mut Window
             let s = s.border_color(c("accent")).text_color(c("hi")).shadow(vec![shade(ca("accent", 0.45), 0.0, 10.0)]);
             if kind == Kind::Main { s.bg(c("accent-soft")) } else { s }
         })
-        .focus_visible(|s| s.border_color(c("accent-soft")))
+        // `outline: 2px solid; outline-offset: 2px`, the gap in the bar's own dark.
+        .focus_visible(|s| {
+            let ring = |color, wide| BoxShadow { spread_radius: px(wide), ..shade(color, 0.0, 0.0) };
+            s.shadow(vec![ring(c("accent-soft"), 4.0), ring(c("bg"), 2.0)])
+        })
         .on_click(act)
 }
 
@@ -60,7 +64,7 @@ impl Picker {
         let part = |color: &'static str| div().flex_none().text_color(c(color));
         // With no room for more than its dots it goes to a second line, out of sight.
         let shown = tild(target);
-        let name = div().max_w_full().min_w(px(if shown.len() > 3 { 18.0 } else { 0.0 })).overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(shown);
+        let name = div().max_w_full().min_w(px(if shown.len() > 3 { 18.0 } else { 0.0 })).overflow_hidden().whitespace_nowrap().text_ellipsis_start().text_right().child(shown);
         let path = div().flex().flex_wrap().h(px(16.0)).min_w_0().overflow_hidden().child(div().h_full()).child(name);
         let line = div().flex().flex_1().min_w_0().gap(px(5.4)).overflow_hidden().whitespace_nowrap().text_color(c("accent-soft")).child(part("dim").child(label)).child(path);
         let Some(g) = self.git.get(target).filter(|_| self.assign.is_none()) else { return line };
@@ -81,7 +85,7 @@ impl Picker {
 
     /// Which Claude account a new terminal gets, with two or more of them.
     fn account_chip(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let account = self.account.as_ref().filter(|_| self.assign.is_none() && ClaudeAccounts::multiple()).and_then(|id| ClaudeAccounts::account(Some(id)))?;
+        let account = self.account.as_ref().filter(|_| ClaudeAccounts::multiple()).and_then(|id| ClaudeAccounts::account(Some(id)))?;
         let mark = AcctMark::new(&account);
         let (r, g, b) = mark.rgb();
         let hue = Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 };

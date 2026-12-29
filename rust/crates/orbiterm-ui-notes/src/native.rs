@@ -86,8 +86,9 @@ mod os {
         ShowWindow, WS_MAXIMIZEBOX,
     };
 
-    /// (A double click on its strip doesn't fill the screen.)
+    /// (A double click on its strip doesn't fill the screen.) As see-through as a terminal window, all of it.
     pub fn bare(window: &Window) {
+        orbiterm_ui::system::see_through(window);
         if let Some(own) = own(window) {
             unsafe { SetWindowLongPtrW(own, GWL_STYLE, GetWindowLongPtrW(own, GWL_STYLE) & !(WS_MAXIMIZEBOX as isize)) };
         }

@@ -4,6 +4,10 @@ use super::*;
 /// Where a text stands among those of the frame. A row of a list that isn't drawn now is in front of or behind those that are.
 type Place = (i64, usize, u32);
 
+/// By how many texts or rows an end is looked for, when others came or went in front of it: a row the mouse is over shows
+/// buttons instead of its time.
+const FEW: i64 = 8;
+
 /// The texts of a frame by what they are.
 struct Here<'a> {
     texts: &'a [NotedText],
@@ -45,6 +49,17 @@ impl<'a> Here<'a> {
         self.text(key).map_or_else(|| self.place(key).is_some(), |t| t.text == *text || same_but(text, &t.text).is_some())
     }
 
+    /// Finds the place again in this frame.
+    fn find(&self, spot: &mut Spot) -> bool {
+        if !self.has(spot.key, &spot.text) {
+            let mut near = (1..=FEW).flat_map(|n| [(0, -n), (0, n), (-n, 0), (n, 0)]).filter_map(|(rows, texts)| step(spot.key, rows, texts));
+            let Some(key) = near.find(|k| self.text(*k).is_some_and(|t| t.text == spot.text)) else { return false };
+            spot.key = key;
+        }
+        self.keep(spot);
+        true
+    }
+
     /// The same place in a text of which a part has changed.
     fn keep(&self, spot: &mut Spot) {
         let Some(now) = self.text(spot.key).filter(|t| t.text != spot.text) else { return };
@@ -66,17 +81,21 @@ struct Shift {
 }
 
 impl Shift {
-    fn of(&self, mut key: TextKey) -> Option<TextKey> {
+    fn of(&self, key: TextKey) -> Option<TextKey> {
         if key.view != self.view || key.list != self.list {
-            return Some(key);
-        }
-        if key.list != 0 {
-            key.row = usize::try_from(key.row as i64 + self.by).ok()?;
+            Some(key)
+        } else if key.list != 0 {
+            step(key, self.by, 0)
         } else {
-            key.nth = u32::try_from(i64::from(key.nth) + self.by).ok()?;
+            step(key, 0, self.by)
         }
-        Some(key)
     }
+}
+
+fn step(key: TextKey, rows: i64, texts: i64) -> Option<TextKey> {
+    let row = usize::try_from(key.row as i64 + rows).ok()?;
+    let nth = u32::try_from(i64::from(key.nth) + texts).ok()?;
+    Some(TextKey { row, nth, ..key })
 }
 
 /// A text of which only a small part is another now, a clock or "3s ago": how much of its front and of its end is the same.
@@ -110,18 +129,13 @@ impl Selecting {
     pub(super) fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let still = {
             let here = Here::new(window.noted_texts().all());
-            loop {
-                let Some(gone) = self.pieces.iter().find(|p| !here.has(p.key, &p.text)) else { break true };
-                match self.moved(gone, &here) {
-                    Some(shift) => self.shift(shift),
-                    // The texts in the middle may change, the ends hold it.
-                    None => break self.ends.iter().flat_map(|((a, b), (c, d))| [a, b, c, d]).all(|s| here.has(s.key, &s.text)),
-                }
+            while let Some(shift) = self.pieces.iter().find(|p| !here.has(p.key, &p.text)).and_then(|gone| self.moved(gone, &here)) {
+                self.shift(shift);
             }
+            // The texts in the middle may change, the ends hold it.
+            self.ends.iter_mut().flat_map(|((a, b), (c, d))| [a, b, c, d]).all(|s| here.find(s))
         };
         if still {
-            let here = Here::new(window.noted_texts().all());
-            self.ends.iter_mut().flat_map(|((a, b), (c, d))| [a, b, c, d]).for_each(|s| here.keep(s));
             if self.press.as_ref().is_some_and(|p| p.moved) {
                 self.reach(window);
             }

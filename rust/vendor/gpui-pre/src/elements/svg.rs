@@ -300,6 +300,10 @@ impl Transformation {
         self
     }
 
+    pub(crate) fn translation(&self) -> Point<Pixels> {
+        self.translate
+    }
+
     pub(crate) fn alpha_factor(&self) -> f32 {
         self.alpha
     }
@@ -402,6 +406,11 @@ pub struct TimedTransformation {
 }
 
 impl TimedTransformation {
+    /// ORBITERM: the poses it goes from and to.
+    pub(crate) fn ends(&self) -> [Transformation; 2] {
+        [self.from, self.to]
+    }
+
     /// Create a timed transformation that repeats every `period`. It animates
     /// nothing until [`Self::from`] and [`Self::to`] differ.
     pub fn new(period: Duration) -> Self {
@@ -421,8 +430,9 @@ impl TimedTransformation {
         }
     }
 
-    /// ORBITERM: moves one time and stays there; it has to be painted anew without this when it is over.
-    pub(crate) fn once(began: Duration, lasts: Duration) -> Self {
+    /// ORBITERM: moves one time and stays there; it has to be painted anew without this when it is over. It began then by
+    /// `App::animation_time`.
+    pub fn once(began: Duration, lasts: Duration) -> Self {
         Self { once: Some(began), always: true, ..Self::new(lasts) }
     }
 

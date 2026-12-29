@@ -270,12 +270,11 @@ pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focus
     let mut g = grid.borrow_mut();
     let cell = g.cell;
     let metrics = cell_metrics(window);
-    let (pad_x, pad_y) = pad();
-    // Rows rarely fill the height exactly: split what's left above and below.
-    let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
+    // Rows rarely fill the height exactly: what is left stays under them.
+    let [left, top, ..] = pad();
     let scale = window.scale_factor();
     let frame = g.vt.frame();
-    let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
+    let origin = bounds.origin + point(px(left), px(top));
     let place = Place { origin, cell, scale };
     let origin = point(place.snap(origin.x), place.snap(origin.y));
     let place = Place { origin, ..place };
@@ -345,7 +344,7 @@ pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focus
     {
         let mut g = grid.borrow_mut();
         g.cursor_at = frame.cursor_cell.map(|(x, y)| Bounds::new(place.at(visual_column(&frame, x, y), y as usize), cell));
-        paint_scrollbar(&mut g, bounds, place, window);
+        g.paint_bar(window, cx);
     }
 }
 

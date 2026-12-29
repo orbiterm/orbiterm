@@ -519,10 +519,10 @@ fn recolored_runs(all: &[DecorationRun], part: Range<usize>, color: Hsla) -> Vec
 }
 
 impl Window {
-    /// Lets the text of this window be selected, or no longer. `settle` runs in each frame that has a selection, when
-    /// everything has its place and nothing is painted yet: the selection follows its text there.
-    pub fn let_text_be_selected(&mut self, settle: Option<Rc<dyn Fn(&mut Window, &mut App)>>) {
-        self.text_select.settle = settle;
+    /// Lets the text of this window be selected. `settle` runs in each frame that has a selection, when everything has its
+    /// place and nothing is painted yet: the selection follows its text there.
+    pub fn let_text_be_selected(&mut self, settle: Rc<dyn Fn(&mut Window, &mut App)>) {
+        self.text_select.settle = Some(settle);
     }
 
     /// Whether the text of this window can be selected.
@@ -653,12 +653,12 @@ impl Window {
     }
 
     /// For the prepaint of an element that draws its letters itself: they can be selected as other text. `text` is all of
-    /// it, `line` what is shown of it in one piece, `apart` the room it puts behind each letter.
+    /// it, `line` what is shown of it in one piece, `rooms` how wide each letter stands there, if not as in `line`.
     pub fn note_line(
         &mut self,
         text: &SharedString,
         line: ShapedLine,
-        apart: Pixels,
+        rooms: &[Pixels],
         line_height: Pixels,
         bounds: Bounds<Pixels>,
     ) -> Option<NotedLine> {
@@ -666,12 +666,20 @@ impl Window {
             return None;
         }
         let mut letters = Arc::unwrap_or_clone(line.layout);
-        let mut before = 0;
-        for glyph in letters.runs.iter_mut().flat_map(|run| run.glyphs.iter_mut()) {
-            glyph.position.x += apart * before as f32;
-            before += 1;
+        if !rooms.is_empty() {
+            let mut x = Pixels::ZERO;
+            let place = |((ix, _), room): ((usize, char), &Pixels)| {
+                x += *room;
+                (ix, x - *room)
+            };
+            let places: Vec<(usize, Pixels)> = line.text.char_indices().zip(rooms).map(place).collect();
+            for glyph in letters.runs.iter_mut().flat_map(|run| run.glyphs.iter_mut()) {
+                if let Ok(ix) = places.binary_search_by_key(&glyph.index, |(ix, _)| *ix) {
+                    glyph.position.x = places[ix].1;
+                }
+            }
+            letters.width = x;
         }
-        letters.width += apart * before as f32;
         let layout = Arc::new(WrappedLineLayout {
             unwrapped_layout: Arc::new(letters),
             wrap_boundaries: SmallVec::new(),

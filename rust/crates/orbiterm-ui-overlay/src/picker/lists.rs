@@ -8,8 +8,11 @@ const SMALL: f32 = 9.84;
 impl Picker {
     pub(super) fn side(&self, turn: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let head = |text: String, first: bool| {
-            let d = div().flex_none().mx(px(8.0)).mt(px(if first { 2.0 } else { 10.0 })).mb(px(4.0)).text_color(c("accent"));
-            d.text_size(px(SMALL)).line_height(px(13.0)).font_weight(FontWeight::BOLD).child(spaced(&text, 0.18, px(SMALL)))
+            // A long one goes on in a second line, word by word.
+            let last = text.split(' ').count() - 1;
+            let words = text.split(' ').enumerate().map(|(i, w)| spaced(&if i < last { format!("{w} ") } else { w.into() }, 0.18, px(SMALL)));
+            let d = div().flex().flex_wrap().flex_none().mx(px(8.0)).mt(px(if first { 2.0 } else { 10.0 })).mb(px(4.0)).text_color(c("accent"));
+            d.text_size(px(SMALL)).line_height(px(13.0)).font_weight(FontWeight::BOLD).children(words)
         };
         let mut col = div()
             .id("pk-side")
@@ -18,6 +21,7 @@ impl Picker {
             .w(px(200.0))
             .flex_none()
             .overflow_y_scroll()
+            .scroll_bar(orbiterm_ui::scroll::thin())
             .px(px(6.0))
             .py(px(10.0))
             .border_r_1()
@@ -61,6 +65,7 @@ impl Picker {
             .map(|d| if on { d.bg(ca("accent", 0.2)) } else { d.hover(|d| d.bg(ca("accent", 0.1))) })
             .tooltip(orbiterm_ui::tip(tild(&p.path)))
             .aria_label(p.name.clone())
+            .text_selectable(true)
             .on_click(cx.listener(move |this, _, window, cx| this.go(path.clone(), None, window, cx)))
             .child(div().flex_none().w(px(14.0)).text_center().text_color(c("accent")).child(glyph.to_owned()))
             .child(words)
@@ -80,6 +85,7 @@ impl Picker {
         }
         uniform_list("pk-rows", self.visible.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| range.map(|v| this.row(v, cx)).collect::<Vec<_>>()))
             .track_scroll(&self.scroll)
+            .scroll_bar(orbiterm_ui::scroll::thin())
             .size_full()
             .px(px(8.0))
             .py(px(6.0))
@@ -112,6 +118,7 @@ impl Picker {
             .id(("pk-row", v))
             .role(Role::ListItem)
             .aria_label(e.name.clone())
+            .text_selectable(true)
             .relative()
             .w_full()
             .top(px(5.0 * (1.0 - come)))

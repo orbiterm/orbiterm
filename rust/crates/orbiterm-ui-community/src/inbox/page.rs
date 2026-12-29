@@ -12,7 +12,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_cloud::cloud::{Link, State};
 use orbiterm_ui::online::{Online, OnlineEvent};
 use orbiterm_ui::pages::Page;
-use orbiterm_ui::{c, ca, em, icons, mono};
+use orbiterm_ui::{c, ca, em, mono};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -330,10 +330,6 @@ impl Focusable for InboxPage {
 impl Page for InboxPage {
     fn title(&self, _: &App) -> SharedString {
         t("inbox.title").into()
-    }
-
-    fn icon(&self) -> &'static str {
-        icons::BELL
     }
 }
 

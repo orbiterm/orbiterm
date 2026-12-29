@@ -62,7 +62,10 @@ impl SettingsPage {
         let mode = ai::mode();
         let modes: Vec<(Mode, SharedString)> = [Mode::Off, Mode::Read, Mode::Write].map(|m| (m, t(&format!("settings.na.{}", m.name())).into())).to_vec();
         let choice = kit::segments("notes-ai", Some(&mode), &modes, true, |m, window, cx| set_ai(*m, window, cx));
-        let link = kit::sentence("na-note", &t("settings.na.note2"), &[("link", t("settings.notesAi"))], |_, window, cx| host(cx).open_notes_ai(window, cx));
+        let link = kit::sentence("na-note", &t("settings.na.note2"), &[("link", t("settings.notesAi"))], |_, window, cx| {
+            crate::close_settings(window, cx);
+            host(cx).open_notes_ai(window, cx);
+        });
         out.push((
             40,
             kit::group(t("settings.g.notesAi"), vec![kit::line(t("settings.na"), t(&format!("cloud.notesai.{}", mode.name())), choice).into_any_element()])

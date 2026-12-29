@@ -1,4 +1,4 @@
-//! Scrolling: the wheel, the keys and menus, and the bar at the side.
+//! Scrolling: the wheel, the keys and menus.
 use super::*;
 
 #[derive(Debug, PartialEq)]
@@ -11,43 +11,6 @@ pub enum ScrollTarget {
 
 pub(super) fn pages_to_lines(pages: f64, rows: u16) -> isize {
     (pages * f64::from(rows)).round() as isize
-}
-
-/// A scroll thumb's top and length in px inside a `track` px lane: the
-/// scrollable area is `total` rows, the `len`-row viewport sits `offset` rows
-/// from its top. None when nothing scrolls; `min` keeps a huge scrollback
-/// grabbable. The proportions are Herdr's scrollbar's.
-pub(super) fn scrollbar_thumb(total: u64, offset: u64, len: u64, track: f32, min: f32) -> Option<(f32, f32)> {
-    if total <= len || len == 0 || track <= 0.0 {
-        return None;
-    }
-    let thumb = (track * len as f32 / total as f32).clamp(min.min(track), track);
-    let travel = track - thumb;
-    let top = if travel <= 0.0 { 0.0 } else { offset.min(total - len) as f32 / (total - len) as f32 * travel };
-    Some((top, thumb))
-}
-
-// Use existing padding when possible, otherwise overlay the last few pixels.
-// Scrollback appearing must not resize the terminal or reflow its output.
-pub(super) fn scrollbar_lane(bounds: Bounds<Pixels>, origin: Point<Pixels>, text_width: Pixels, height: Pixels) -> Bounds<Pixels> {
-    let edge = bounds.origin.x + bounds.size.width;
-    let left = (origin.x + text_width).min(edge - px(8.0)).max(bounds.origin.x);
-    Bounds::new(point(left, origin.y), size(edge - left, height))
-}
-
-pub(super) fn scrollbar_grab_at(top: f32, len: f32, y: f32) -> f32 {
-    if y >= top && y < top + len { y - top } else { len / 2.0 }
-}
-
-/// The scroll position a thumb dragged to `top` px lands on, as a row offset
-/// from the scrollback's top (`Vt::scroll_to_row`'s).
-pub(super) fn scrollbar_row_at(total: u64, len: u64, track: f32, min: f32, top: f32) -> usize {
-    let Some((_, thumb)) = scrollbar_thumb(total, 0, len, track, min) else { return 0 };
-    let travel = track - thumb;
-    if travel <= 0.0 {
-        return 0;
-    }
-    (top.clamp(0.0, travel) / travel * (total - len) as f32).round() as usize
 }
 
 pub(super) fn scroll_delta_steps(scrolled: &mut Point<f32>, delta: ScrollDelta, phase: TouchPhase, cell: Size<Pixels>, cols: u16, rows: u16, speed: f32) -> Point<i32> {
@@ -139,6 +102,7 @@ impl TerminalView {
             self.send_pointer_input(&g, &out, true);
         } else {
             g.vt.scroll_viewport(if up { -(n as isize) } else { n as isize });
+            g.bar.wheel();
         }
         drop(g);
         cx.notify();

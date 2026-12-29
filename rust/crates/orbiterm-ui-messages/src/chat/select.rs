@@ -67,21 +67,15 @@ impl ChatPage {
         }
     }
 
-    pub(super) fn jump_to(&mut self, uuid: String, tries: u8, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn jump_to(&mut self, uuid: String, tries: u8, cx: &mut Context<Self>) {
         let Some(id) = self.shown.clone() else { return };
         let conv = self.store.read(cx).convs.get(&id);
         let at = conv.and_then(|c| c.entries.iter().position(|e| e.msg().is_some_and(|m| m.uuid == uuid)));
         if let Some(at) = at {
             let ix = at + 1;
-            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.0) });
-            // Into the middle, once the rows around it are laid out.
-            let list = self.list.clone();
-            cx.on_next_frame(window, move |_, _, cx| {
-                let row = list.bounds_for_item(ix).map_or(px(0.0), |b| b.size.height);
-                list.scroll_by(-(list.viewport_bounds().size.height - row).max(px(0.0)) / 2.0);
-                cx.notify();
-            });
+            self.list.glide_to(ListOffset { item_ix: ix, offset_in_item: -self.list.viewport_bounds().size.height / 2.0 }, cx);
             self.flash = Some((uuid, Instant::now()));
+            self.found = Rc::new(Cell::new(false));
             cx.notify();
         } else if tries < 6 && conv.is_some_and(|c| c.more) {
             self.jump = Some((uuid, tries));
@@ -89,6 +83,22 @@ impl ChatPage {
         } else {
             self.say(t("messages.jump.far"), cx);
         }
+    }
+
+    /// Lies in the message a quote led to, and brings its middle into the list's: how high it is shows only when it is drawn.
+    pub(super) fn to_middle(&self, ix: usize) -> impl IntoElement + use<> {
+        let (list, found) = (self.list.clone(), self.found.clone());
+        let aim = move |room: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            window.defer(cx, move |_, cx| {
+                let Some(to) = list.middle_of(ix, room.size.height) else { return };
+                let first = !found.replace(true);
+                // It is there already if nothing moves here, or if it came in a single step.
+                if !list.aim_at(to) && first {
+                    list.glide_to(to, cx);
+                }
+            });
+        };
+        canvas(aim, |_, _, _, _| {}).absolute().inset_0()
     }
 
     pub(super) fn show_menu(&mut self, menu: Entity<Menu>, cx: &mut Context<Self>) {

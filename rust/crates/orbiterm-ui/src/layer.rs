@@ -25,6 +25,13 @@ struct Sheet {
     closed: Option<Instant>,
 }
 
+impl Sheet {
+    /// Opened by `sheet_screen`.
+    fn dialog(&self) -> bool {
+        self.screen && !self.bare
+    }
+}
+
 struct Toast {
     /// The appearance it belongs to: a new text in place of one that is there doesn't fade in again.
     shown: usize,
@@ -81,7 +88,8 @@ fn sheet_at<V: Render + Focusable>(view: Entity<V>, veil: (f32, f32), deep: bool
     open(view, |s| Sheet { veil, deep, region, ..s }, window, cx);
 }
 
-/// `sheet` for a dialog of the pages (`.pk`), which draws all of itself: it goes on and off as an old screen.
+/// `sheet` for a dialog of the pages (`.pk`), which draws all of itself: it goes on and off as an old screen. There is one at a time
+/// (`#cloudui`): it takes another's place, and hides Settings until it is closed.
 pub fn sheet_screen<V: Render + Focusable>(view: Entity<V>, window: &mut Window, cx: &mut App) {
     open(view, |s| Sheet { screen: true, ..s }, window, cx);
 }
@@ -110,6 +118,10 @@ fn open<V: Render + Focusable>(view: Entity<V>, as_what: impl FnOnce(Sheet) -> S
     });
     layers.update(cx, |l, cx| {
         l.leaving.retain(|s| s.window != id);
+        let mut sheet = sheet;
+        if sheet.dialog() && let Some(at) = l.sheets.iter().rposition(|s| s.window == id && s.dialog()) {
+            sheet.before = l.sheets.remove(at).before;
+        }
         l.sheets.push(sheet);
         cx.notify();
     });
@@ -134,10 +146,13 @@ pub fn screen<V: 'static>(panel: impl IntoElement, cx: &mut Context<V>) -> Crt {
 pub fn close_sheet(window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     let layers = cx.global::<Global_>().0.clone();
-    let Some(gone) = layers.update(cx, |l, cx| {
+    let Some((gone, back)) = layers.update(cx, |l, cx| {
         cx.notify();
         let at = l.sheets.iter().rposition(|s| s.window == id)?;
-        Some(l.sheets.remove(at))
+        let gone = l.sheets.remove(at);
+        let hidden = l.sheets.iter_mut().rfind(|s| s.window == id).filter(|_| gone.dialog());
+        let back = hidden.map(|s| s.opened = Instant::now()).is_some();
+        Some((gone, back))
     }) else {
         return;
     };
@@ -147,7 +162,7 @@ pub fn close_sheet(window: &mut Window, cx: &mut App) {
         None if gone.screen => window.blur(cx),
         None => {}
     }
-    if gone.screen && !cx.reduce_motion() {
+    if gone.screen && !back && !cx.reduce_motion() {
         let view = gone.view.entity_id();
         layers.update(cx, |l, _| l.leaving.push(Sheet { closed: Some(Instant::now()), ..gone }));
         window
@@ -222,12 +237,19 @@ pub fn has_sheet(window: &Window, cx: &App) -> bool {
     cx.global::<Global_>().0.read(cx).sheets.iter().any(|s| s.window == id)
 }
 
+/// Whether a dialog of the pages (`sheet_screen`) is open over this window.
+pub fn has_dialog(window: &Window, cx: &App) -> bool {
+    let id = window.window_handle().window_id();
+    cx.global::<Global_>().0.read(cx).sheets.iter().any(|s| s.window == id && s.dialog())
+}
+
 /// Everything to draw over this window: call it last in the window's own `render`.
 pub fn layers(window: &Window, cx: &App) -> Vec<AnyElement> {
     let id = window.window_handle().window_id();
     let l = cx.global::<Global_>().0.read(cx);
     let mut out: Vec<AnyElement> = Vec::new();
-    for s in l.sheets.iter().chain(&l.leaving).filter(|s| s.window == id) {
+    let first = l.sheets.iter().rposition(|s| s.window == id && s.dialog()).unwrap_or(0);
+    for s in l.sheets[first..].iter().chain(&l.leaving).filter(|s| s.window == id) {
         // One that goes off takes no press any more.
         let shield = s.closed.map(|_| div().absolute().inset_0().occlude());
         if s.bare {
@@ -256,7 +278,11 @@ pub fn layers(window: &Window, cx: &App) -> Vec<AnyElement> {
                     .p(em(2.0))
                     .bg(if s.deep { ca("deep", s.veil.0) } else { black().opacity(s.veil.0) })
                     .font_family(mono())
-                    .on_click(|_, window, cx| close_sheet(window, cx))
+                    // The pages' dialogs close on the press, the others on the click.
+                    .map(|d| match s.screen {
+                        true => d.on_mouse_down(MouseButton::Left, |_, window, cx| close_sheet(window, cx)),
+                        false => d.on_click(|_, window, cx| close_sheet(window, cx)),
+                    })
                     .on_key_down(|ev, window, cx| {
                         if ev.keystroke.key == "escape" {
                             cx.stop_propagation();
@@ -268,9 +294,11 @@ pub fn layers(window: &Window, cx: &App) -> Vec<AnyElement> {
                         div()
                             .id("sheet-body")
                             .max_h_full()
-                            .max_w_full()
+                            // `.pk`: 92vw at most.
+                            .max_w(relative(if s.screen { 0.92 } else { 1.0 }))
                             .flex()
                             .flex_col()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(|_, _, cx| cx.stop_propagation())
                             .child(view)
                             .map(|d| if s.screen { d.into_any_element() } else { d.backdrop(backdrop::SHEET.0, backdrop::SHEET.1, em(0.8)).into_any_element() }),
@@ -283,46 +311,47 @@ pub fn layers(window: &Window, cx: &App) -> Vec<AnyElement> {
         );
     }
     if let Some(t) = l.toast.as_ref().filter(|t| t.window.is_none_or(|w| w == id)) {
-        let note = div()
-            .py(cpx(6.0))
-            .px(cpx(12.0))
-            .border_1()
-            .border_color(c("accent-soft"))
-            .bg(ca("surface", 0.8))
-            .text_color(c("txt"))
-            .text_size(em(1.0))
-            .line_height(relative(1.35))
-            .child(t.text.clone())
-            .backdrop(backdrop::MENU.0, backdrop::MENU.1, px(0.0));
-        let leaves = t.leaves;
-        let note = div().child(note).with_animation((if leaves { "toast-out" } else { "toast-in" }, t.shown), Animation::new(TOAST_FADES).with_easing(ease::ease), move |d, k| {
-            d.opacity(if leaves { 1.0 - k } else { k })
-        });
-        out.push(
-            // Half the window at most, as what stands at `left: 50%` has no more room.
-            deferred(div().absolute().bottom(cpx(40.0)).left_0().right_0().flex().justify_center().font_family(mono()).child(div().max_w(relative(0.5)).child(scope::fs(note))))
-                .with_priority(4)
-                .into_any_element(),
-        );
+        out.push(said(t));
     }
     out
 }
 
+fn said(t: &Toast) -> AnyElement {
+    let note = div()
+        .py(cpx(6.0))
+        .px(cpx(12.0))
+        .border_1()
+        .border_color(c("accent-soft"))
+        .bg(ca("surface", 0.8))
+        .text_color(c("txt"))
+        .text_size(em(1.0))
+        .line_height(relative(1.35))
+        .child(t.text.clone())
+        .backdrop(backdrop::MENU.0, backdrop::MENU.1, px(0.0));
+    let leaves = t.leaves;
+    let note = div().child(note).with_animation((if leaves { "toast-out" } else { "toast-in" }, t.shown), Animation::new(TOAST_FADES).with_easing(ease::ease), move |d, k| {
+        d.opacity(if leaves { 1.0 - k } else { k })
+    });
+    // Half the window at most, as what stands at `left: 50%` has no more room.
+    deferred(div().absolute().bottom(cpx(40.0)).left_0().right_0().flex().justify_center().font_family(mono()).child(div().max_w(relative(0.5)).child(scope::fs(note))))
+        .with_priority(4)
+        .into_any_element()
+}
+
 /// The ground of a dialog (`.pk`): `--glass-a` over three stops from the top (the glass-top colour, the surface, the
-/// background) and a pale light from the top left. Put its `backdrop(DIALOG)` last on the dialog.
-pub fn dialog_ground(d: Div) -> Div {
-    ground(d, 0.8)
+/// background) and a pale light from the top left, each with the dialog's round `corner`. Put its `backdrop(DIALOG)` last on the dialog.
+pub fn dialog_ground(d: Div, corner: Pixels) -> Div {
+    ground(d, 0.8, corner)
 }
 
 /// `dialog_ground` with nothing shining through (`--glass-a: 1`).
-pub fn dialog_ground_solid(d: Div) -> Div {
-    ground(d, 1.0)
+pub fn dialog_ground_solid(d: Div, corner: Pixels) -> Div {
+    ground(d, 1.0, corner)
 }
 
-fn ground(d: Div, a: f32) -> Div {
+fn ground(d: Div, a: f32, r: Pixels) -> Div {
     let stop = |color: Hsla, at: f32| linear_color_stop(color, at);
-    // Each layer has the dialog's round corners: `overflow_hidden` cuts to a rectangle.
-    let r = px(12.0);
+    // (`overflow_hidden` cuts to a rectangle.)
     d.relative().overflow_hidden().child(
         div()
             .absolute()

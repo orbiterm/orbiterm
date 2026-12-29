@@ -23,7 +23,7 @@ use orbiterm_ui::ask::{self, Kind, Look};
 use orbiterm_ui::hub::{Hub, HubEvent};
 use orbiterm_ui::menu::{self, Item};
 use orbiterm_ui::pages::{self, Page};
-use orbiterm_ui::{c, icons, layer};
+use orbiterm_ui::{c, layer};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -269,14 +269,6 @@ impl Page for SourceControl {
         t("git.title").into()
     }
 
-    fn icon(&self) -> &'static str {
-        icons::SOURCE_CONTROL
-    }
-
-    fn dirty(&self, cx: &App) -> bool {
-        fileedit::dirty(cx)
-    }
-
     /// The files stay open behind it, saved; a new one's text is kept.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.files.update(cx, |f, cx| f.save_all(window, cx));
@@ -302,6 +294,7 @@ impl Render for SourceControl {
                 .w(cpx(4.0))
                 .cursor_col_resize()
                 .when(self.drag == Some(Drag::Side), |d| d.bg(c("accent")))
+                .transition(orbiterm_ui::motion::ms(100).after(Duration::from_millis(300)).coming())
                 .hover(|s| s.bg(c("accent")))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.drag = Some(Drag::Side);

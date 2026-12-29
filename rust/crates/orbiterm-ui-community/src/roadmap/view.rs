@@ -11,6 +11,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_ui::line::CssFont;
+use orbiterm_ui::motion::{ms, toward};
 use orbiterm_ui::shape::spaced;
 use orbiterm_ui::{c, ca, fmt, icon, one_line, panel_numbered};
 use std::time::Duration;
@@ -214,6 +215,7 @@ impl Roadmap {
                 .border(px(2.0))
                 .border_color(if it.mine { c("accent") } else { ca("accent", 0.6) })
                 .when(it.mine, |d| d.bg(c("accent")).when(!small, |d| d.shadow(glow(ca("accent", 0.55), 12.0))))
+                .transition(ms(150))
                 .when(!it.mine, |d| d.group_hover("opt", |s| s.border_color(c("accent"))))
                 .when(it.mine, |d| d.child(icon(CHECK, (if small { 12.0 } else { 15.0 }) / orbiterm_ui::TEXT, c("ink"))));
             let title = div().text_color(c("hi")).text_size(p(tsz)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.35)).child(it.title.clone());
@@ -231,7 +233,7 @@ impl Roadmap {
                     if grow {
                         bar.with_animation(("rm-grow", id as usize), Animation::new(Duration::from_millis(900)).with_easing(|t| orbiterm_ui::ease::bezier(0.2, 0.8, 0.2, 1.0, t)), move |d, at| d.w(relative(share as f32 * at))).into_any_element()
                     } else {
-                        bar.w(relative(share as f32)).into_any_element()
+                        toward("far", share as f32, Duration::from_millis(600), move |k| bar.w(relative(k)).into_any_element()).curve(|t| orbiterm_ui::ease::bezier(0.2, 0.8, 0.2, 1.0, t)).calm().into_any_element()
                     }
                 })
             });
@@ -294,6 +296,7 @@ impl Roadmap {
                         d.border_color(ca("accent", 0.2)).bg(ca("accent", 0.035))
                     }
                 })
+                .transition(ms(150))
                 .hover(|s| if on { s } else { s.border_color(ca("accent", 0.6)).bg(ca("accent", 0.07)) })
                 .child(body)
                 .on_click(cx.listener(move |this, _, window, cx| this.vote(id, window, cx)))
@@ -361,7 +364,7 @@ impl Roadmap {
             Some(po) => {
                 let (status, caption) = self.status_and_caption(po, true);
                 inner = inner.child(self.poll_rows(po, variant, width, cx));
-                foot = foot.child(status).child(div().text_color(c("txt3")).text_size(p(12.0)).line_height(relative(1.45)).map(|d| if across { d.flex_grow(1.0).flex_shrink(1.0).flex_basis(p(260.0)) } else { d.mt(p(5.0)).mb(p(10.0)) }).child(caption));
+                foot = foot.child(status).child(div().text_color(c("txt3")).text_size(p(12.0)).line_height(relative(1.45)).map(|d| if across { d.min_w_0().flex_grow(1.0).flex_shrink(1.0).flex_basis(p(260.0)) } else { d.mt(p(5.0)).mb(p(10.0)) }).child(caption));
             }
         }
         let ghost = self.ghost("idea-col", cx).tooltip(orbiterm_ui::tip(t("roadmap.idea.title"))).justify_center().text_size(p(13.0)).map(|d| if across { d.h(p(32.0)).ml_auto() } else { d.w_full().h(p(34.0)) });
@@ -377,7 +380,9 @@ pub(crate) fn size(n: i64) -> String {
 
 /// The page's heading.
 pub(crate) fn headline(text: String) -> Div {
-    div().text_color(c("hi")).text_size(p(26.0)).font_weight(FontWeight::BOLD).child(spaced(&text, -0.01, p(26.0)))
+    // Word by word, so that it can wrap; a space at this size is 5.2 wide.
+    let words = text.split(' ').map(|word| spaced(word, -0.01, p(26.0)));
+    div().text_color(c("hi")).text_size(p(26.0)).font_weight(FontWeight::BOLD).child(div().flex().flex_wrap().gap_x(p(5.2)).children(words))
 }
 
 /// A line that says there is nothing to show (`.mn-empty`).

@@ -64,6 +64,7 @@ impl ChatsView {
     }
 
     pub(super) fn arrive(&mut self, id: &str, star: bool, cx: &mut Context<Self>) {
+        self.reveal.replace((star && self.page.query.is_empty()).then(|| (id.to_owned(), Instant::now())));
         self.play(Moving::Arrive(id.to_owned(), star), Duration::from_millis(300), cx, |_, _, _| {});
     }
 
@@ -120,7 +121,7 @@ impl ChatsView {
 
     /// A folder's arrow, on its way round while the folder opens or shuts.
     pub(super) fn chevron(&self, key: &str, shut: bool) -> AnyElement {
-        let arrow = |turn: f32| saved::sign(icons::CHEVRON_RIGHT, 0.8, c("txt3")).with_transformation(Transformation::rotate(percentage(0.25 * turn)));
+        let arrow = |turn: f32| saved::sign(icons::CHEVRON_RIGHT, 1.1, c("txt3")).with_transformation(Transformation::rotate(percentage(0.25 * turn)));
         let id = ("chevron", self.turn);
         let (from, to) = match &self.moving {
             Some(Moving::Open(k)) if k == key => (0.0, 1.0),
@@ -146,6 +147,8 @@ impl ChatsView {
 
     /// A chat's row in the place a star has just given it: it grows in from the left, with a light that goes out.
     pub(super) fn arriving(&self, r: &RowItem, row: Stateful<Div>) -> AnyElement {
+        let sought = r.row.fav && self.reveal.borrow().as_ref().is_some_and(|(id, _)| *id == r.row.id);
+        let row = row.when(sought, |d| d.child(self.into_sight()));
         if !matches!(&self.moving, Some(Moving::Arrive(id, star)) if *id == r.row.id && *star == r.row.fav) {
             return row.into_any_element();
         }
@@ -158,6 +161,26 @@ impl ChatsView {
                 d.max_h(em(4.0 * grown)).opacity(grown).relative().left(em(-0.5 * (1.0 - lit))).bg(ca("accent", 0.28 * (1.0 - lit)))
             })
             .into_any_element()
+    }
+
+    /// Once for a new favourite: the list glides as far as it takes to see its whole row.
+    fn into_sight(&self) -> impl IntoElement + use<> {
+        let (reveal, scroll) = (self.reveal.clone(), self.scroll.clone());
+        let look = move |own: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+            if !reveal.take().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(1)) {
+                return;
+            }
+            let (view, mut to) = (scroll.bounds(), scroll.offset());
+            if own.top() < view.top() {
+                to.y += view.top() - own.top();
+            } else if own.bottom() > view.bottom() {
+                to.y -= own.bottom() - view.bottom();
+            } else {
+                return;
+            }
+            cx.defer(move |cx| scroll.glide(to, cx));
+        };
+        canvas(look, |_, _, _, _| {}).absolute().inset_0()
     }
 
     /// The bar where the folded chats went, the moment it appears: it drops in with one warm glow.

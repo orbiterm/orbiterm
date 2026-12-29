@@ -1,6 +1,6 @@
 //! The box under a link (its address, Edit, Open, Unlink) or under selected words (make them a link).
 
-use super::{geom, NoteEditor, Pos};
+use super::{floating, geom, NoteEditor, Pos};
 use crate::{c, ca, em, pt};
 use gpui::prelude::*;
 use gpui::*;
@@ -66,7 +66,7 @@ impl NoteEditor {
             let md = slice16(&self.blocks[at.b].text, k.te + 2, k.e - 1);
             if md.is_empty() { k.href.clone() } else { md.to_owned() }
         });
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("notes.link.ph")).default_value(now.unwrap_or_default()));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder_from(|| t("notes.link.ph")).default_value(now.unwrap_or_default()));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.set_link(window, cx),
             InputEvent::Change => {
@@ -161,19 +161,8 @@ impl NoteEditor {
         out
     }
 
-    pub(crate) fn render_link(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if f32::from(self.area.size.height) <= 0.0 || self.menu.is_some() {
-            return None;
-        }
-        let input = self.link.as_ref().map(|l| (l.input.clone(), l.bad));
-        let at = match &self.link {
-            Some(l) => l.at.clone(),
-            None if self.drag.is_some() || self.link_off || self.locked() || self.away || self.slash.is_some() || !self.focus.is_focused(window) => return None,
-            None => self.link_at()?,
-        };
-        let from = at.link.as_ref().map_or(at.s, |k| k.ts);
-        let (x, y, lh) = self.place_of(Pos { b: at.b, at: from }, window);
-        let p = self.on_window(x, y);
+    /// The box at a link or at chosen words: the address in `input` (and whether it is a wrong one), or what can be done.
+    fn link_box(&self, input: Option<(Entity<InputState>, bool)>, at: LinkAt, cx: &mut Context<Self>) -> Stateful<Div> {
         let btn = |id: &'static str, label: String| {
             div().id(id).flex().items_center().flex_none().gap(pt(6.0)).px(pt(8.0)).py(pt(4.0)).rounded(pt(5.0)).cursor_pointer().whitespace_nowrap().aria_label(label.clone()).text_color(c("txt")).hover(|s| s.bg(ca("accent", 0.18)).text_color(c("hi"))).child(label)
         };
@@ -193,21 +182,24 @@ impl NoteEditor {
             .shadow(vec![BoxShadow::new(px(0.0), pt(10.0), black().opacity(0.55)).blur_radius(pt(30.0))])
             .font_family(orbiterm_ui::mono())
             .text_size(pt(12.0))
-            .line_height(pt(15.6))
+            .line_height(crate::line_px(12.0, 1.3))
             .text_color(c("txt"))
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
             });
-        let row = match (input, &at.link) {
+        match (input, &at.link) {
             (Some((input, bad)), link) => row
                 .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_link(window, cx)))
                 .child(
                     div()
                         .flex_1()
                         .min_w(pt(180.0))
+                        .flex()
+                        .items_center()
+                        .h(pt(25.6))
+                        .pt(pt(1.0))
                         .px(pt(8.0))
-                        .py(pt(4.0))
                         .rounded(pt(5.0))
                         .border_1()
                         .border_color(c(if bad { "red" } else { "accent" }))
@@ -251,13 +243,25 @@ impl NoteEditor {
                     .child(div().text_color(c("dim")).child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }))
                     .on_click(cx.listener(|this, _, window, cx| this.open_link(window, cx))),
             ),
+        }
+    }
+
+    pub(crate) fn render_link(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if f32::from(self.area.size.height) <= 0.0 || self.menu.is_some() {
+            return None;
+        }
+        let input = self.link.as_ref().map(|l| (l.input.clone(), l.bad));
+        let at = match &self.link {
+            Some(l) => l.at.clone(),
+            None if self.drag.is_some() || self.link_off || self.locked() || self.away || self.slash.is_some() || !self.focus.is_focused(window) => return None,
+            None => self.link_at()?,
         };
-        let h = px(38.0 * self.unit);
-        // 6 px from the letters, not from their line.
-        let (middle, letters) = (p.y + px(lh / 2.0), px(geom(&self.blocks[at.b], self.unit, at.b == 0).font_px * 0.58));
-        let (below, above) = (middle + letters + px(6.0), middle - letters - px(6.0) - h);
-        let room = below + h < window.viewport_size().height || above < px(4.0);
-        let top = if room { below } else { above };
-        Some(deferred(anchored().position(point(p.x, top)).snap_to_window_with_margin(px(4.0)).child(row)).with_priority(2).into_any_element())
+        let from = at.link.as_ref().map_or(at.s, |k| k.ts);
+        let (x, letters, foot) = self.letters_at(Pos { b: at.b, at: from }, window);
+        let h = pt(if input.is_some() { 33.6 } else { 31.0 });
+        let row = self.link_box(input, at, cx);
+        let (below, above) = (foot + pt(6.0), letters - pt(6.0) - h);
+        let room = below + h < window.viewport_size().height || above < pt(4.0);
+        Some(floating(point(x, if room { below } else { above }), pt(4.0), row))
     }
 }

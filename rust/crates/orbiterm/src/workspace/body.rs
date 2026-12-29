@@ -2,10 +2,12 @@
 
 use super::{STARTING, Workspace};
 use super::moving::Landing;
+use super::strip::several_accounts;
 use super::tree::{Node, Side};
 use crate::{accounts, worktrees};
 use crate::head::{self, Facts};
-use crate::ui::{c, ca, em, menu};
+use crate::ui::scope::cpx;
+use crate::ui::{self, c, ca, menu};
 use orbiterm_base::{t, tp};
 use orbiterm_model::shortcuts::{Platform, Shortcuts};
 use orbiterm_model::streamer;
@@ -191,7 +193,12 @@ impl Workspace {
         }
     }
 
-    /// A terminal with what stands around it, or a page.
+    /// The note under a head: about the terminal's account, else about its folder. `width`: of the window, in points.
+    pub(super) fn note(session: &str, width: f32, cx: &mut App) -> Option<AnyElement> {
+        accounts::note(session, width, cx).or_else(|| worktrees::note(session, width, cx))
+    }
+
+    /// A terminal, in a split with its bar over it, or a page.
     fn leaf(&self, id: EntityId, many: bool, front: EntityId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(page) = self.tabs.iter().filter_map(|t| t.page.as_ref()).find(|p| p.view.entity_id() == id) {
             return page.view.clone().into_any_element();
@@ -200,10 +207,14 @@ impl Workspace {
         let (view, session) = (pane.view.clone(), pane.view.read(cx).name.clone());
         let this = cx.weak_entity();
         let Some(facts) = self.facts(id, id == front, window, cx) else { return div().into_any_element() };
-        let starred = head::starred(facts.brief.as_ref(), self.hub.read(cx));
-        let rename = self.rename_field(id, false, cx);
-        let head = if many { head::bar(&facts, starred, rename, cx).into_any_element() } else { head::head(&facts, starred, !self.dashboard, !self.dashboard && self.tabs.len() > 1, false, window, cx).into_any_element() };
-        let note = accounts::note(&session, facts.width, cx).or_else(|| worktrees::note(&session, facts.width, cx));
+        let bar = many.then(|| {
+            let starred = head::starred(facts.brief.as_ref(), self.hub.read(cx));
+            let account = accounts::mark(&session, cx).filter(|_| facts.brief.is_some() && several_accounts(self.panes.iter(), cx));
+            let field = self.rename_field(id, false, cx);
+            head::bar(&facts, starred, field, account, cx)
+        });
+        // Windows says it under the bar of its own terminal, the Mac under the window's head.
+        let note = (many && cfg!(windows)).then(|| Self::note(&session, facts.width * ui::TEXT, cx)).flatten();
         let mark = self.landing.filter(|l| l.over() == Some(id)).map(landing_mark);
         // Over a terminal's own bar too, but for one of the window's own tabs on the Mac.
         let (over_bar, under_bar) = if many && !(cfg!(target_os = "macos") && self.carried.is_some_and(|(_, tab)| tab)) { (mark, None) } else { (None, mark) };
@@ -227,26 +238,15 @@ impl Workspace {
             .relative()
             .overflow_hidden()
             .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.clicked(id, cx)))
-            .child(view)
-            // Which one has the keyboard, only when there are several.
-            .when(many, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_1()
-                        .border_color(if id == front { ca("accent", 0.55) } else { transparent_black() })
-                        .when(id != front, |d| d.bg(ca("bg", 0.25))),
-                )
-            })
+            // Without the keys it dims a little.
+            .child(div().size_full().when(id != front && cfg!(windows), |d| d.opacity(0.7)).child(view))
+            .when(id != front && !cfg!(windows), |d| d.child(div().absolute().inset_0().bg(ca("code-bg", 0.3))))
             .children((!many).then(|| measured(this.clone())))
             // What a terminal shows can't be swapped for made-up text: it goes on under this.
             .when(streamer::on(), |d| d.child(div().absolute().inset_0().bg(c("surface"))))
             .children(env)
             .children(reader)
-            .when_some(badge, |d, b| {
-                d.child(div().absolute().right(em(1.2)).bottom(em(0.6)).px(em(0.4)).rounded(em(0.25)).bg(c("accent")).text_color(c("ink")).text_size(em(0.85)).child(b))
-            })
+            .children(badge.map(badge_drawn))
             .children(under_bar);
         div()
             // The buttons of its bar have the same names in every pane.
@@ -257,21 +257,34 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .children(many.then(|| measured(this)))
-            .child(head)
-            // Under the header, as the tab bar of today's window is.
-            .children((!self.dashboard && self.tabs.len() > 1 && !many).then(|| div().flex_none().pl(px(14.0)).pr(px(10.0)).child(self.tab_strip(cx))))
+            .children(bar)
             .children(note)
-            // The panes' room has margins in a terminal window (ChatWindow's paneArea: 14 left, 6 right, 4 above the footer).
-            .child(div().flex_1().min_h_0().flex().flex_col().when(!self.dashboard && !many, |d| d.pl(px(14.0)).pr(px(6.0)).pb(px(4.0))).child(body))
+            .child(body)
             .children(over_bar)
             .into_any_element()
     }
 }
 
+/// What is selected, or was copied, in the corner of its terminal.
+fn badge_drawn(text: SharedString) -> Div {
+    let badge = div().absolute().right(cpx(10.0)).bottom(cpx(6.0)).font_family(ui::sysmono()).text_size(cpx(10.5)).text_color(c("accent")).bg(black().opacity(0.55));
+    if cfg!(windows) {
+        let letters = ui::shape::spaced(&text, 0.06, cpx(10.5));
+        badge.px(cpx(7.0)).py(cpx(2.0)).rounded(cpx(3.0)).border(cpx(1.0)).border_color(ca("accent", 0.45)).font_weight(FontWeight::BOLD).child(letters)
+    } else {
+        badge.px(cpx(2.0)).font_weight(FontWeight::SEMIBOLD).child(text)
+    }
+}
+
+/// The frame over the place what is dragged would take.
+pub(super) fn landing_frame() -> Div {
+    div().absolute().rounded(cpx(6.0)).border(cpx(2.0)).border_color(ca("accent", 0.9)).bg(ca("accent", 0.2))
+}
+
 /// Where what is dragged over a terminal would land in it.
 fn landing_mark(landing: Landing) -> Div {
     let half = relative(0.5);
-    let z = div().absolute().border_2().border_color(c("accent")).bg(ca("accent", 0.22));
+    let z = landing_frame();
     match landing {
         Landing::Beside(_, Side::Left) => z.left_0().top_0().h_full().w(half),
         Landing::Beside(_, Side::Right) => z.right_0().top_0().h_full().w(half),

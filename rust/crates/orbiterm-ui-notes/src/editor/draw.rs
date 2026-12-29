@@ -1,5 +1,6 @@
 //! Drawing the page: only the blocks on the screen are shaped and painted. The cards of files are elements laid over it.
 
+use super::rules::Kind;
 use super::{geom, Drag, Geom, NoteEditor, Pos, FONT, STEP};
 use crate::{c, ca, glyph};
 use gpui::prelude::*;
@@ -232,25 +233,17 @@ impl NoteEditor {
         })
     }
 
-    fn paint_block(&self, k: usize, focused: bool, blank: bool, window: &mut Window, cx: &mut App) {
-        let (i, ref s) = (self.vis[k].0, self.vis[k].2.clone());
-        let b = &self.blocks[i];
-        let u = self.unit;
-        let g = geom(b, u, i == 0);
-        let (h, w) = (self.height_of(i), self.width);
-        let risen = self.risen(i);
-        let at = self.on_window(0.0, self.vis[k].1 + 4.0 * u * (1.0 - risen));
-        let (left, y) = (f32::from(at.x), f32::from(at.y));
-        let moving = matches!(self.drag, Some(Drag::Grip { unit, slot: Some(_), .. }) if i >= unit.0 && i < unit.1);
-        let dim = |color: Hsla| color.opacity(if moving { 0.4 } else { risen });
-        if self.bsel.is_some_and(|(a, z)| i >= a && i <= z) {
-            window.paint_quad(fill(bx(left, y + g.top, w, h - g.top - g.bottom), ca("accent", 0.16)));
-        }
-        let (text_x, text_y) = (left + g.x, y + g.top + g.pad_t);
+    /// What a block has beside or under its words, and whether words follow.
+    fn paint_before(&self, i: usize, place: Bounds<Pixels>, g: &Geom, dim: impl Fn(Hsla) -> Hsla, window: &mut Window, cx: &mut App) -> bool {
+        let (b, u) = (&self.blocks[i], self.unit);
+        let (left, y, w, h) = (f32::from(place.left()), f32::from(place.top()), f32::from(place.size.width), f32::from(place.size.height));
         let mark_x = left + b.indent as f32 * STEP * u;
         match b.kind.as_str() {
-            "divider" => return window.paint_quad(fill(bx(mark_x, y + (h - 1.0) / 2.0, w - (mark_x - left), 1.0), dim(crate::line()))),
-            "file" => return,
+            "divider" => {
+                window.paint_quad(fill(bx(mark_x, y + (h - 1.0) / 2.0, w - (mark_x - left), 1.0), dim(crate::line())));
+                return false;
+            }
+            "file" => return false,
             "code" => window.paint_quad(quad(bx(left, y + g.top, w, h - g.top - g.bottom), 4.0 * u, dim(c("code-bg")), 1.0, dim(crate::hair()), BorderStyle::Solid)),
             "quote" => window.paint_quad(fill(bx(left, y, 3.0 * u, h), dim(c("accent")))),
             "todo" => {
@@ -281,29 +274,57 @@ impl NoteEditor {
             kind if !is_known(kind) => {
                 window.paint_quad(quad(bx(left, y + 3.0 * u, w, h - 6.0 * u), 4.0, transparent_black(), 1.0, dim(crate::line()), BorderStyle::Dashed));
                 self.words(&t("notes.block.newer"), left + 8.0 * u + 1.0, y + 3.0 * u, FONT * 0.9 * u, dim(c("dim")), h - 6.0 * u, window, cx);
-                return;
+                return false;
             }
             _ => {}
         }
+        true
+    }
+
+    fn paint_block(&self, k: usize, focused: bool, blank: bool, window: &mut Window, cx: &mut App) {
+        let (i, ref s) = (self.vis[k].0, self.vis[k].2.clone());
+        let b = &self.blocks[i];
+        let u = self.unit;
+        let g = geom(b, u, i == 0);
+        let (h, w) = (self.height_of(i), self.width);
+        let risen = self.risen(i);
+        let at = self.on_window(0.0, self.vis[k].1 + 4.0 * u * (1.0 - risen));
+        let (left, y) = (f32::from(at.x), f32::from(at.y));
+        let moving = matches!(self.drag, Some(Drag::Grip { unit, slot: Some(_), .. }) if i >= unit.0 && i < unit.1);
+        let dim = |color: Hsla| color.opacity(if moving { 0.4 } else { risen });
+        if self.bsel.is_some_and(|(a, z)| i >= a && i <= z) {
+            window.paint_quad(fill(bx(left, y + g.top, w, h - g.top - g.bottom), ca("accent", 0.16)));
+        }
+        let (text_x, text_y) = (left + g.x, y + g.top + g.pad_t);
+        if !self.paint_before(i, bx(left, y, w, h), &g, dim, window, cx) {
+            return;
+        }
         // The selection under the letters.
         if let Some((a, z)) = self.part_in(i).filter(|_| self.link.is_none() && self.selection().is_some()) {
-            let goes_on = self.selection().is_some_and(|(_, end)| i < end.b);
-            let rects = s.span_rects(&b.text, a, z);
-            let last = rects.len().saturating_sub(1);
-            for (n, (rx, ry, rw)) in rects.into_iter().enumerate() {
-                let rw = if goes_on && n == last { rw + g.line_h * 0.3 } else { rw };
-                window.paint_quad(fill(bx(text_x + rx, text_y + ry, rw.max(1.0), g.line_h), ca("accent", 0.35)));
+            let (drop, tall) = self.letters(&g, window);
+            for (rx, ry, rw) in s.span_rects(&b.text, a, z) {
+                // As tall as the letters, and up to those of the row above.
+                let top = if ry > 0.0 { drop + tall - g.line_h } else { drop };
+                window.paint_quad(fill(bx(text_x + rx, text_y + ry + top, rw, drop + tall - top), ca("accent", 0.35)));
             }
-            if goes_on && b.text.is_empty() {
-                window.paint_quad(fill(bx(text_x, text_y, g.line_h * 0.3, g.line_h), ca("accent", 0.35)));
+            if b.text.is_empty() && self.selection().is_some_and(|(_, end)| i < end.b) {
+                window.paint_quad(fill(bx(text_x, text_y + drop, g.line_h * 0.3, tall), ca("accent", 0.35)));
             }
         }
-        // In streamer mode the lines are bars: their length, not their words.
+        // In streamer mode the lines are bars: their length, not their words. (The pages' blur leaves large headings readable.)
         if crate::state::streamer(cx) {
             for (x, y, w) in s.span_rects(&b.text, 0, len16(&b.text)) {
                 window.paint_quad(fill(bx(text_x + x, text_y + y + g.line_h * 0.28, w, g.line_h * 0.44), c("txt").opacity(0.22)).corner_radii(px(g.line_h * 0.2)));
             }
             return;
+        }
+        for r in &s.rules {
+            let step = if r.kind == Kind::Hidden { 2.0 * r.h } else { f32::INFINITY };
+            let mut x = 0.0;
+            while x < r.w && (x == 0.0 || x + r.h <= r.w) {
+                window.paint_quad(fill(bx(text_x + r.x + x, text_y + r.y, r.w.min(step / 2.0), r.h), r.color));
+                x += step;
+            }
         }
         for (li, line) in s.lines.iter().enumerate() {
             let origin = point(px(text_x), px(text_y + s.ys[li]));
@@ -360,8 +381,7 @@ impl NoteEditor {
                 let b = &self.blocks[*i];
                 let g = geom(b, u, *i == 0);
                 let at = |x: f32, y: f32| self.on_window(g.x + x, top + g.top + g.pad_t + y);
-                let letters = self.letters_h(&g, window).min(s.line_h);
-                let drop = ((s.line_h - letters) / 2.0).floor();
+                let (drop, letters) = self.letters(&g, window);
                 (tall, line) = (letters, s.line_h);
                 let mut saw = |p: Point<Pixels>| {
                     let (y0, y1) = (f32::from(p.y), f32::from(p.y) + s.line_h);
@@ -423,18 +443,23 @@ impl NoteEditor {
         self.paint_whose(window, cx);
     }
 
-    /// How tall the letters of a block are, as the browser measures a run of text: whole points over and under the base line.
-    fn letters_h(&self, g: &Geom, window: &Window) -> f32 {
+    /// How far under the top of its line the letters of a block begin, and how tall they are, as the browser measures a run of text:
+    /// whole points over and under the base line.
+    fn letters(&self, g: &Geom, window: &Window) -> (f32, f32) {
         let f = if g.mono { font(self.mono.clone()) } else { font(self.family.clone()) };
         let (text, size) = (window.text_system(), px(g.font_px));
         let id = text.resolve_font(&f);
-        f32::from(text.ascent(id, size)).round() + f32::from(text.descent(id, size)).abs().round()
+        let tall = (f32::from(text.ascent(id, size)).round() + f32::from(text.descent(id, size)).abs().round()).min(g.line_h);
+        (((g.line_h - tall) / 2.0).floor(), tall)
     }
 
-    /// Where a place of the text is on the window (its line's top left), and the line's height.
-    pub fn spot(&mut self, p: Pos, window: &mut Window) -> (Point<Pixels>, f32) {
-        let (x, y, h) = self.place_of(p, window);
-        (self.on_window(x, y), h)
+    /// The letters' own box at a place of the text, on the window, as a page gets it (`getClientRects`): where it starts (a whole
+    /// point), its top and its bottom.
+    pub(super) fn letters_at(&mut self, p: Pos, window: &mut Window) -> (Pixels, Pixels, Pixels) {
+        let (x, y, _) = self.place_of(p, window);
+        let (drop, tall) = self.letters(&geom(&self.blocks[p.b], self.unit, p.b == 0), window);
+        let at = self.on_window(x, y + drop);
+        (at.x.floor(), at.y, at.y + px(tall))
     }
 }
 

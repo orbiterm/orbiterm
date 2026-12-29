@@ -10,10 +10,12 @@ mod windows;
 #[cfg(windows)]
 use windows as native;
 
-use super::{backdrop::BackdropExt, c, ca, em, mono, system::may_show};
+use super::scope::{self, cpx};
+use super::{backdrop::BackdropExt, c, ca, ease, em, mono, shape, system::may_show};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::t;
+use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -32,6 +34,9 @@ struct Question {
     text: String,
     buttons: Vec<(String, Kind)>,
     picked: usize,
+    /// The keyboard went over its buttons: the picked one shows it (`:focus-visible`).
+    keyed: bool,
+    opened: Instant,
     answer: Answer,
     focus: FocusHandle,
     /// Where the keyboard was.
@@ -89,6 +94,7 @@ pub fn init(cx: &mut App) {
             all.update(cx, |all, cx| {
                 if let Some(q) = all.drawn.iter_mut().rfind(|q| q.window == id) {
                     q.picked = (q.picked as isize + by).rem_euclid(q.buttons.len().max(1) as isize) as usize;
+                    q.keyed = true;
                     cx.notify();
                 }
             });
@@ -132,6 +138,8 @@ pub fn ask_picking(
         text: text.into(),
         picked: picked.min(buttons.len().saturating_sub(1)),
         buttons,
+        keyed: false,
+        opened: Instant::now(),
         answer: Box::new(answer),
         before: window.focused(cx),
         focus: focus.clone(),
@@ -325,23 +333,34 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
             .role(Role::Button)
             .aria_label(label.clone())
             .when(i == q.picked, |d| d.aria_active_descendant())
+            .relative()
             .flex()
             .items_center()
-            .h(em(2.2))
-            .px(em(1.0))
-            .rounded(em(0.4))
+            .h(cpx(26.0))
+            .px(cpx(12.0))
+            .rounded(cpx(5.0))
             .border_1()
-            .cursor_pointer()
+            .cursor(shape::pointer())
             .map(|d| match kind {
-                Kind::Plain => d.border_color(ca("accent", 0.4)).text_color(c("txt")),
-                Kind::Main => d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD),
-                Kind::Danger => d.border_color(rgb(0xff5f57)).bg(rgb(0xff5f57)).text_color(rgb(0x1a0505)).font_weight(FontWeight::BOLD),
+                Kind::Plain => d.border_color(ca("accent", 0.4)).text_color(c("txt")).hover(|d| d.border_color(c("accent-soft"))),
+                Kind::Main => d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD).hover(|d| d.bg(c("accent-soft"))),
+                Kind::Danger => d.border_color(rgb(0xff5f57)).bg(rgb(0xff5f57)).text_color(rgb(0x1a0505)).font_weight(FontWeight::BOLD).hover(|d| d.bg(rgb(0xff7a73))),
             })
-            .when(i == q.picked && q.buttons.len() > 1, |d| d.shadow(vec![BoxShadow { color: c("accent-soft"), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(2.0), inset: false }]))
+            .when(i == q.picked && q.keyed, |d| d.child(div().absolute().inset(px(-4.0)).rounded(cpx(8.0)).border_2().border_color(c("accent-soft"))))
             .on_click(move |_, window, cx| finish(&all, id, Some(i), window, cx))
             .child(label.clone())
     });
     let outside = all.clone();
+    let body = div()
+        .text_size(em(1.0))
+        .line_height(relative(1.5))
+        .child(div().mb(cpx(6.0)).truncate().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(em(1.1)).child(q.title.clone()))
+        .when(!q.text.is_empty(), |d| d.child(div().mb(cpx(14.0)).text_color(ca("txt", 0.85)).child(q.text.clone())))
+        .child(div().flex().flex_wrap().justify_end().gap(cpx(8.0)).children(buttons));
+    let come = if cx.reduce_motion() { 1.0 } else { (q.opened.elapsed().as_secs_f32() / 0.15).min(1.0) };
+    if come < 1.0 {
+        window.request_animation_frame();
+    }
     Some(
         deferred(
             div()
@@ -354,6 +373,7 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
                 .justify_center()
                 .bg(black().opacity(0.45))
                 .font_family(mono())
+                .opacity(ease::ease_out(come))
                 .child(
                     div()
                         .id("question")
@@ -363,20 +383,18 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
                         .role(Role::AlertDialog)
                         .aria_label(q.title.clone())
                         .when(!q.text.is_empty(), |d| d.aria_description(q.text.clone()))
-                        .w(px(420.0))
+                        .w(cpx(420.0))
                         .max_w(relative(0.9))
-                        .px(px(20.0))
-                        .pt(px(18.0))
-                        .pb(px(14.0))
-                        .rounded(px(10.0))
+                        .px(cpx(20.0))
+                        .pt(cpx(18.0))
+                        .pb(cpx(14.0))
+                        .rounded(cpx(10.0))
                         .border_1()
                         .border_color(ca("accent", 0.55))
                         .bg(ca("surface", 0.8))
                         .shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.25)).blur_radius(px(24.0)), BoxShadow::new(px(0.0), px(20.0), black().opacity(0.6)).blur_radius(px(60.0))])
-                        .child(div().mb(px(6.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(em(1.1)).child(q.title.clone()))
-                        .when(!q.text.is_empty(), |d| d.child(div().text_color(ca("txt", 0.85)).child(q.text.clone())))
-                        .child(div().mt(px(14.0)).flex().flex_wrap().justify_end().gap(px(8.0)).children(buttons))
-                        .backdrop(16.0, 1.4, px(10.0)),
+                        .child(scope::dialog(body))
+                        .backdrop(16.0, 1.4, cpx(10.0)),
                 )
                 .backdrop(3.0, 1.0, px(0.0)),
         )

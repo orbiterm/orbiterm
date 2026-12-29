@@ -6,7 +6,7 @@ use crate::hub::{Hub, HubEvent};
 use crate::panel::{self, Spot};
 use crate::ui::online::Online;
 use crate::window::in_main;
-use crate::{cleanup, joins, look};
+use crate::{cleanup, joins};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_engine::view::StateView;
@@ -183,7 +183,6 @@ pub fn init(cx: &mut App) {
                 });
                 Some(orbiterm_ui_messages::Strike { over: div().absolute().inset_0().children(fire).child(hit.over).into_any_element(), shake: hit.shake })
             })),
-            scale: Some(look::ui_scale),
         },
         cx,
     );

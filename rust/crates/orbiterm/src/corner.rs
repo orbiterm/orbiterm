@@ -6,7 +6,7 @@ use crate::ui::notice::ROOM;
 use crate::ui::{c, em, mono, pt};
 use crate::watch::{Watch, WatchEvent};
 use crate::window::{in_main, quietly};
-use crate::{joins, look, ui};
+use crate::{joins, ui};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::prefs;
@@ -189,18 +189,19 @@ impl Corner {
 
     /// The most a card may take, with its room.
     fn width(&self) -> Pixels {
-        px((ui::TEXT * look::ui_scale() * WIDTH_EM.max(self.wide)).ceil()) + room() * 2.0
+        px((ui::TEXT * WIDTH_EM.max(self.wide)).ceil()) + room() * 2.0
     }
 }
 
 /// The room round the cards for their glow.
 fn room() -> Pixels {
-    pt(ROOM).to_pixels(px(ui::TEXT * look::ui_scale()))
+    pt(ROOM).to_pixels(px(ui::TEXT))
 }
 
 impl Render for Corner {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.set_rem_size(px(ui::TEXT * look::ui_scale()));
+        // The cards keep the usual size, whatever the text size setting says.
+        let last = ui::scope::usual_size(window);
         self.frost(cx);
         let this = cx.entity().downgrade();
         let (width, stands) = (self.width(), self.stands);
@@ -235,5 +236,6 @@ impl Render for Corner {
                     .child(measure.absolute().inset_0().size_full()),
             ),
         )
+        .child(last)
     }
 }

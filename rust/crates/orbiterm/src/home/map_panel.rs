@@ -3,14 +3,18 @@ use super::*;
 
 /// One of the map's switches (`.pwr-sw`): its name, why it is on by itself, and a rail of 20 x 11 with a knob of 7 px.
 fn switch(id: &'static str, on: bool, label: String, why: Option<String>, lit: &'static str, change: impl Fn(bool, &mut App) + 'static) -> Stateful<Div> {
-    let knob = div()
-        .absolute()
-        .top(cpx(1.0))
-        .left(cpx(if on { 10.0 } else { 1.0 }))
-        .size(cpx(7.0))
-        .rounded_full()
-        .bg(if on { c(lit) } else { c("dim") })
-        .when(on, |d| d.shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), ca(lit, 0.7)).blur_radius(cpx(5.0))]));
+    let knob = ui::motion::toward("knob", if on { 9.0 } else { 0.0 }, Duration::from_millis(180), move |x| {
+        div()
+            .absolute()
+            .top(cpx(1.0))
+            .left(cpx(1.0 + x))
+            .size(cpx(7.0))
+            .rounded_full()
+            .bg(if on { c(lit) } else { c("dim") })
+            .transition(ui::motion::ms(180).only(&[Fading::Background]))
+            .when(on, |d| d.shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), ca(lit, 0.7)).blur_radius(cpx(5.0))]))
+            .into_any_element()
+    });
     let rail = div()
         .relative()
         .flex_none()

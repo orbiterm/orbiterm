@@ -24,7 +24,7 @@ use crate::{
     KeyboardButton, KeyboardClickEvent, LINE, LayoutId, LongPressEvent, ModifiersChangedEvent,
     MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels,
-    Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled, Task,
+    Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement, StyleTransition, Styled, Task,
     TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
 };
 use collections::HashMap;
@@ -893,6 +893,14 @@ pub trait InteractiveElement: Sized {
             group: group_name.into(),
             style: Box::new(f(StyleRefinement::default())),
         });
+        self
+    }
+
+    /// ORBITERM: css's `transition`: the styles its states give it (hover, pressed, focused, a changed base) come and go in this
+    /// time. Without an id of its own it is known by the place in the code: several from one place in one parent need ids.
+    #[track_caller]
+    fn transition(mut self, transition: StyleTransition) -> Self {
+        self.interactivity().transition = Some(Box::new((transition, core::panic::Location::caller())));
         self
     }
 
@@ -2312,6 +2320,9 @@ pub struct Interactivity {
     pub(crate) group_hover_style: Option<GroupStyle>,
     pub(crate) active_style: Option<Box<StyleRefinement>>,
     pub(crate) group_active_style: Option<GroupStyle>,
+    pub(crate) transition: Option<Box<(StyleTransition, &'static core::panic::Location<'static>)>>,
+    /// ORBITERM: where the state of an element with a transition and without an id is kept.
+    pub(crate) state_id: Option<GlobalElementId>,
     pub(crate) drag_over_styles: Vec<(
         TypeId,
         Box<dyn Fn(&dyn Any, &mut Window, &mut App) -> StyleRefinement>,
@@ -2386,8 +2397,15 @@ impl Interactivity {
             },
         );
 
+        if let Some(transition) = self.transition.as_ref()
+            && global_id.is_none()
+        {
+            let place = ElementId::CodeLocation(*transition.1);
+            self.state_id = Some(window.with_global_id(place, |id, _| id.clone()));
+        }
+        let state_id = self.state_id.clone();
         window.with_optional_element_state::<InteractiveElementState, _>(
-            global_id,
+            state_id.as_ref().or(global_id),
             |element_state, window| {
                 let mut element_state =
                     element_state.map(|element_state| element_state.unwrap_or_default());
@@ -2449,6 +2467,7 @@ impl Interactivity {
                 }
 
                 let mut style = self.compute_style_internal(None, element_state.as_mut(), window, cx);
+                self.fade_style(&mut style, element_state.as_mut(), None, window, cx);
                 self.leave_room_for_scroll_bars(&mut style, window);
                 let layout_id = f(style, window, cx);
                 (layout_id, element_state)
@@ -2509,12 +2528,14 @@ impl Interactivity {
                     .set_active_descendant(global_id.accesskit_node_id());
             }
         }
+        let state_id = self.state_id.clone();
         window.with_optional_element_state::<InteractiveElementState, _>(
-            global_id,
+            state_id.as_ref().or(global_id),
             |element_state, window| {
                 let mut element_state =
                     element_state.map(|element_state| element_state.unwrap_or_default());
-                let style = self.compute_style_internal(None, element_state.as_mut(), window, cx);
+                let mut style = self.compute_style_internal(None, element_state.as_mut(), window, cx);
+                self.fade_style(&mut style, element_state.as_mut(), None, window, cx);
 
                 if let Some(element_state) = element_state.as_mut() {
                     if let Some(clicked_state) = element_state.clicked_state.as_ref() {
@@ -2775,13 +2796,16 @@ impl Interactivity {
         f: impl FnOnce(&Style, &mut Window, &mut App),
     ) {
         self.hovered = hitbox.map(|hitbox| hitbox.is_hovered(window));
+        let state_id = self.state_id.clone();
+        let state_id = state_id.as_ref().or(global_id);
         window.with_optional_element_state::<InteractiveElementState, _>(
-            global_id,
+            state_id,
             |element_state, window| {
                 let mut element_state =
                     element_state.map(|element_state| element_state.unwrap_or_default());
 
-                let style = self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
+                let mut style = self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
+                self.fade_style(&mut style, element_state.as_mut(), state_id, window, cx);
 
                 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
                 if let Some(debug_selector) = &self.debug_selector {
@@ -3714,6 +3738,29 @@ impl Interactivity {
         })
     }
 
+    /// ORBITERM: takes the style back to where its transition is. `painted` is the element's id when it is being painted.
+    fn fade_style(
+        &self,
+        style: &mut Style,
+        element_state: Option<&mut InteractiveElementState>,
+        painted: Option<&GlobalElementId>,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let (Some(transition), Some(element_state)) = (self.transition.as_ref(), element_state) else {
+            return;
+        };
+        if transition.0.is_off(cx) {
+            element_state.fade = None;
+            return;
+        }
+        let fade = element_state.fade.get_or_insert_with(Default::default);
+        match painted {
+            Some(id) => fade.paint(style, transition.0, id, window),
+            None => fade.lay_out(style, transition.0, window),
+        }
+    }
+
     /// Called from internal methods that have already called with_element_state.
     fn compute_style_internal(
         &self,
@@ -3922,6 +3969,7 @@ pub struct InteractiveElementState {
     pub(crate) focus_handle: Option<FocusHandle>,
     pub(crate) clicked_state: Option<Rc<RefCell<ElementClickedState>>>,
     pub(crate) hover_state: Option<Rc<RefCell<ElementHoverState>>>,
+    fade: Option<Box<super::StyleFade>>,
     pub(crate) hover_listener_state: Option<Rc<RefCell<bool>>>,
     pub(crate) pending_mouse_down: Option<Rc<RefCell<Option<MouseDownEvent>>>>,
     /// Set to the window's [`focus_generation`](crate::Window::focus_generation)
@@ -3993,21 +4041,6 @@ pub(crate) fn clear_active_tooltip(
     }
 }
 
-pub(crate) fn clear_active_tooltip_if_not_hoverable(
-    active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
-    window: &mut Window,
-) {
-    let should_clear = match active_tooltip.borrow().as_ref() {
-        None | Some(ActiveTooltip::SuppressedUntilExit | ActiveTooltip::WaitingForShow { .. }) => false,
-        Some(ActiveTooltip::Visible { is_hoverable, .. }) => !is_hoverable,
-        Some(ActiveTooltip::WaitingForHide { .. }) => false,
-    };
-    if should_clear {
-        active_tooltip.borrow_mut().take();
-        window.refresh();
-    }
-}
-
 pub(crate) fn set_tooltip_on_window(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
     window: &mut Window,
@@ -4033,6 +4066,11 @@ pub(crate) fn register_tooltip_mouse_handlers(
 ) {
     let current_view = window.current_view();
     let show_delay = show_delay.unwrap_or(DEFAULT_TOOLTIP_SHOW_DELAY);
+
+    // ORBITERM: the element went from under the pointer while its label waited: it doesn't come any more.
+    if !source_bounds.contains(&window.mouse_position()) && matches!(*active_tooltip.borrow(), Some(ActiveTooltip::WaitingForShow { .. })) {
+        active_tooltip.borrow_mut().take();
+    }
 
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();
@@ -4132,8 +4170,10 @@ pub(crate) fn register_tooltip_mouse_handlers(
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();
         move |_: &ScrollEvent, _phase, window: &mut Window, _cx| {
-            if !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window)) {
-                clear_active_tooltip_if_not_hoverable(&active_tooltip, window);
+            // ORBITERM: as in the browsers, a turn of the wheel drops the label that waits, and any that stands but one it turns in.
+            let suppressed = matches!(*active_tooltip.borrow(), Some(ActiveTooltip::SuppressedUntilExit));
+            if !suppressed && !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window)) {
+                clear_active_tooltip(&active_tooltip, window);
             }
         }
     });

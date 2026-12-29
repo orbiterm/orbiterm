@@ -66,7 +66,7 @@ impl Picker {
             .relative()
             .rounded_t(px(12.0))
             .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.0), 1.0)))
-            .child(orbiterm_ui::chrome::title_grid())
+            .child(orbiterm_ui::chrome::title_grid(px(1.0)))
             .child(
                 div()
                     .flex()
@@ -133,7 +133,7 @@ impl Picker {
                         this.refilter();
                         cx.notify();
                     }))
-                    .child(tick_box(self.show_hidden))
+                    .child(orbiterm_ui::controls::page_check(self.show_hidden, px))
                     .child(t("picker.hidden")),
             )
     }
@@ -164,7 +164,7 @@ impl Picker {
         let list = self.list_el(shimmer, cx);
         let main = div().flex().flex_1().min_h_0().child(side).child(div().flex_1().min_w_0().child(list));
         let foot = self.foot(cx);
-        let panel = layer::dialog_ground(div().rounded(px(12.0)))
+        let panel = layer::dialog_ground(div().rounded(px(12.0)), px(12.0))
             .id("pk")
             .flex()
             .flex_col()
@@ -291,12 +291,4 @@ fn hexagon() -> impl IntoElement {
         .text_color(transparent_black())
         .child(div().absolute().inset_0().child(glow("⬡", 10.0, c("accent"))))
         .child(light(icon(crate::icons::HEXAGON, 0.0, c("accent")).with_timed_transformation(turn)))
-}
-
-/// The system's own tick box as the page shows it: a white one in WebKit, the browser's flat one on Windows; ticked in the accent.
-fn tick_box(on: bool) -> Div {
-    let win = cfg!(windows);
-    let d = div().flex().flex_none().items_center().justify_center().size(px(if win { 13.0 } else { 11.0 })).rounded(px(if win { 2.5 } else { 3.0 }));
-    let d = if win { d.m(px(3.0)).ml(px(4.0)) } else { d.mx(px(2.5)).my(px(0.5)) };
-    if on { d.bg(c("accent")).child(icon(crate::icons::CHECK, 0.0, white()).size(px(9.0))) } else { d.bg(white()).border_1().border_color(rgb(if win { 0x767676 } else { 0x8e8e8e })) }
 }

@@ -7,10 +7,12 @@ use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_base::{t, tp};
 use orbiterm_model::sidebar::SidebarModel;
 use orbiterm_model::trash::Roots;
+use orbiterm_ui::crt::crt;
 use orbiterm_ui::hub::{Hub, HubEvent};
 use orbiterm_ui::{ask, c, ca, fmt, layer, line, one_line, shape, tip};
 use serde_json::Value;
 use std::rc::Rc;
+use std::time::Instant;
 
 /// The days a deleted chat is kept, as the empty sheet says it.
 const KEPT_DAYS: &str = "30";
@@ -37,6 +39,7 @@ pub struct ArchiveSheet {
     rows: Rc<Vec<Row>>,
     total: usize,
     list: ListState,
+    opened: Instant,
     _sub: Subscription,
 }
 
@@ -53,7 +56,7 @@ impl ArchiveSheet {
                 this.rebuild(cx);
             }
         });
-        let mut s = ArchiveSheet { tab, focus: cx.focus_handle(), rows: Rc::new(Vec::new()), total: 0, list: ListState::new(0, ListAlignment::Top, px(300.0)), _sub: sub };
+        let mut s = ArchiveSheet { tab, focus: cx.focus_handle(), rows: Rc::new(Vec::new()), total: 0, list: ListState::new(0, ListAlignment::Top, px(300.0)), opened: Instant::now(), _sub: sub };
         s.rebuild(cx);
         s
     }
@@ -243,16 +246,14 @@ impl Render for ArchiveSheet {
             .h(height);
             div().child(head).child(list)
         };
-        // `#arcmodal`: rgba(0,0,0,.62) and a 10 px blur.
-        kit::over_dimmed(true, &self.focus, 0.62).child(
-            kit::sheet(u(560.0))
-                .max_w(relative(0.92))
-                .aria_label(title.clone())
-                .child(kit::sheet_title(title, false))
-                .child(div().pt(u(16.0)).px(u(18.0)).pb(u(14.0)).child(inside))
-                .child(kit::sheet_foot(t("cloud.settings.escClose")).child(kit::foot_button("close", t("common.close"), Look::Plain, true, |_, window, cx| layer::close_sheet(window, cx))))
-                .child(kit::sheet_edge()),
-        )
-        .backdrop(10.0, 1.0, px(0.0))
+        let panel = kit::sheet(u(560.0))
+            .max_w(relative(0.92))
+            .aria_label(title.clone())
+            .child(kit::sheet_title(title, false))
+            .child(div().pt(u(16.0)).px(u(18.0)).pb(u(14.0)).child(inside))
+            .child(kit::sheet_foot(t("cloud.settings.escClose")).child(kit::foot_button("close", t("common.close"), Look::Plain, true, |_, window, cx| layer::close_sheet(window, cx))))
+            .child(kit::sheet_edge());
+        // `#arcmodal`: rgba(0,0,0,.62) and a 10 px blur. It comes on as a screen and is gone at once.
+        kit::over_dimmed(true, &self.focus, 0.62).child(crt(panel, self.opened, None)).backdrop(10.0, 1.0, px(0.0))
     }
 }

@@ -21,6 +21,7 @@ impl NoticeStack {
             .border_1()
             .border_color(if focused { c("accent") } else { ca("accent", 0.35) })
             .bg(black().opacity(0.42))
+            .transition(ui::motion::ms(200))
             .when(focused, |d| d.shadow(vec![notice::light(ca("accent", 0.35), 14.0)]))
             .line_height(u(20.0))
             .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(c("accent")).child(ui::glow::glow("$", 8.0, ca("accent", 0.8))))

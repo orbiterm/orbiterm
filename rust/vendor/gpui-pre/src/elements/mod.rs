@@ -15,6 +15,7 @@ mod scroll_stretch;
 mod surface;
 mod svg;
 mod text;
+mod transition;
 mod uniform_list;
 
 pub use anchored::*;
@@ -32,4 +33,6 @@ pub(crate) use scroll_keys::ScrollKeys;
 pub use surface::*;
 pub use svg::*;
 pub use text::*;
+pub use transition::{Fading, StyleTransition};
+pub(crate) use transition::StyleFade;
 pub use uniform_list::*;

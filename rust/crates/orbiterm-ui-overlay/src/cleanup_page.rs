@@ -130,10 +130,6 @@ impl pages::Page for CleanupPage {
         t("cleanup.tag").into()
     }
 
-    fn icon(&self) -> &'static str {
-        icons::SPARKLE
-    }
-
     fn may_close(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.phase == Phase::Run {
             self.look(false);
@@ -476,10 +472,6 @@ impl CleanupPage {
     }
 
     fn send(&self, items: Vec<RunItem>) {
-        // LOOK_O: only for the throwaway pictures, goes again.
-        if std::env::var_os("LOOK_O").is_some() {
-            return;
-        }
         let Some(e) = self.engine.clone() else { return };
         // Blocks until it is done (about 15 s at most for the chats): a thread of its own.
         std::thread::spawn(move || {

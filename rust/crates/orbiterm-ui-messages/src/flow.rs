@@ -1,6 +1,7 @@
 //! Words with `inline code` among them, laid out as a browser does (messages.css `.mb-ic`): the code smaller and in the page's own
 //! font, on a ground of its own with 4 px clear at its two ends. A text without code is a plain `StyledText`.
 
+use crate::marked::{Marked, Row};
 use crate::u;
 use gpui::*;
 use orbiterm_ui::{c, ca, mono};
@@ -9,14 +10,14 @@ use std::ops::Range;
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
-pub fn flow(text: SharedString, chips: Vec<Range<usize>>, selected: Range<usize>) -> Flow {
-    Flow { text, chips, selected, laid: FlowLayout::default() }
+pub fn flow(text: SharedString, chips: Vec<Range<usize>>, marked: Option<Marked>) -> Flow {
+    Flow { text, chips, marked, laid: FlowLayout::default() }
 }
 
 pub struct Flow {
     text: SharedString,
     chips: Vec<Range<usize>>,
-    selected: Range<usize>,
+    marked: Option<Marked>,
     laid: FlowLayout,
 }
 
@@ -46,6 +47,16 @@ struct Line {
     /// From its top to the letters' foot.
     base: Pixels,
     pieces: Vec<Piece>,
+}
+
+impl Line {
+    /// Where the letter at this byte begins, and where the one before it ends.
+    fn sides(&self, at: usize) -> (Pixels, Pixels) {
+        let x = |p: &Piece| p.x + p.line.x_for_index(at - p.at);
+        let after = self.pieces.iter().find(|p| at < p.at + p.line.len()).map(|p| if at <= p.at { p.x } else { x(p) });
+        let before = self.pieces.iter().rev().find(|p| p.at < at).map(|p| if at > p.at + p.line.len() { p.x + p.line.width } else { x(p) });
+        (after.or(before).unwrap_or_default(), before.or(after).unwrap_or_default())
+    }
 }
 
 struct Piece {
@@ -259,8 +270,11 @@ impl Element for Flow {
         let look = Look::now(window);
         let round = u(3.0).to_pixels(look.rem);
         let (up, down) = look.shape("x", true, window).whole_metrics(look.scale);
+        let letters = look.shape("x", false, window).whole_metrics(look.scale);
         let laid = self.laid.0.borrow();
-        for line in &laid.lines {
+        let last = laid.lines.len().saturating_sub(1);
+        let mut above = None;
+        for (n, line) in laid.lines.iter().enumerate() {
             let origin = bounds.origin + point(px(0.0), line.top);
             for p in &line.pieces {
                 let foot = origin + point(p.x, line.base);
@@ -270,17 +284,42 @@ impl Element for Flow {
                     let ground = Bounds::new(foot - point(left, up), size(left + p.line.width + right, up + down));
                     window.paint_quad(fill(ground, ca("deep", 0.6)).corner_radii(Corners { top_left: l, bottom_left: l, top_right: r, bottom_right: r }));
                 }
-                let (from, to) = (self.selected.start.clamp(p.at, p.at + p.line.len()) - p.at, self.selected.end.clamp(p.at, p.at + p.line.len()) - p.at);
-                if from < to {
-                    let (a, b) = (p.line.x_for_index(from), p.line.x_for_index(to));
-                    window.paint_quad(fill(Bounds::new(origin + point(p.x + a, px(0.0)), size(b - a, line.height)), ca("accent", 0.38)));
-                }
+            }
+            let row = Row { top: origin.y, height: line.height, foot: origin.y + line.base, letters };
+            self.paint_marked(line, row, above, n == last, bounds, window);
+            above = Some(row.foot + letters.1);
+            for p in &line.pieces {
+                let foot = origin + point(p.x, line.base);
                 let height = look.line_height(p.chip.is_some());
                 let top = foot - point(px(0.0), p.line.baseline(height, look.scale));
-                if let Err(e) = p.line.paint(top, height, TextAlign::Left, None, window, cx) {
+                let colored = self.colored(p, &look, window);
+                if let Err(e) = colored.as_ref().unwrap_or(&p.line).paint(top, height, TextAlign::Left, None, window, cx) {
                     tracing::warn!("a message's words: {e}");
                 }
             }
         }
+    }
+}
+
+impl Flow {
+    fn paint_marked(&self, line: &Line, row: Row, above: Option<Pixels>, last: bool, bounds: Bounds<Pixels>, window: &mut Window) {
+        let Some(m) = self.marked.as_ref().filter(|m| m.range.start <= line.range.end && (m.range.end > line.range.start || m.on)) else { return };
+        let goes_on = if last { m.on } else { m.range.end > line.range.end };
+        let left = if m.range.start <= line.range.start { px(0.0) } else { line.sides(m.range.start).0 };
+        let right = line.sides(m.range.end.min(line.range.end)).1;
+        let ends = (bounds.left() + left, bounds.left() + right);
+        m.paint(row, above, ends, goes_on.then_some(bounds.right()), window);
+    }
+
+    /// The piece with its selected letters in their colour, where the system has one.
+    fn colored(&self, p: &Piece, look: &Look, window: &Window) -> Option<ShapedLine> {
+        let m = self.marked.as_ref()?;
+        let color = m.letters?;
+        let (from, to) = (m.range.start.clamp(p.at, p.at + p.line.len()) - p.at, m.range.end.clamp(p.at, p.at + p.line.len()) - p.at);
+        let style = if p.chip.is_some() { &look.chip } else { &look.plain };
+        let run = |len: usize, color: Hsla| TextRun { color, ..style.to_run(len) };
+        let runs = [run(from, style.color), run(to - from, color), run(p.line.len() - to, style.color)];
+        let runs: Vec<TextRun> = runs.into_iter().filter(|r| r.len > 0).collect();
+        (from < to).then(|| window.text_system().shape_line(p.line.text.clone(), style.font_size.to_pixels(look.rem), &runs, None))
     }
 }

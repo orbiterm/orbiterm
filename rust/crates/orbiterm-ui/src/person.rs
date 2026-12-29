@@ -147,7 +147,7 @@ pub enum Mark {
 /// The plate an admin carries by their name: "root" on black with an orange "#" cell, both slanted. Fixed colours. Only the
 /// server says who has it, never a name.
 pub fn admin_mark(size: Mark) -> Stateful<Div> {
-    const HASH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 10" fill="none" stroke="black" stroke-width="1.35" stroke-linecap="square"><path d="M2.75 .7v8.6M5.25 .7v8.6M.7 3.55h6.6M.7 6.45h6.6"/></svg>"#;
+    const HASH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 0 10 10" fill="none" stroke="black" stroke-width="1.35" stroke-linecap="square"><path transform="matrix(1 0 -.2126 1 1.063 0)" d="M2.75 .7v8.6M5.25 .7v8.6M.7 3.55h6.6M.7 6.45h6.6"/></svg>"#;
     let (height, text, before, after) = match size {
         Mark::Row => (16.0, 10.0, 7.0, 4.0),
         Mark::Small => (14.0, 9.0, 5.0, 4.0),
@@ -155,16 +155,19 @@ pub fn admin_mark(size: Mark) -> Stateful<Div> {
         Mark::Danger => (20.0, 12.0, 0.0, 8.0),
         Mark::Large => (24.0, 13.0, 4.0, 4.0),
     };
-    let slanted = |color: Hsla, inside: f32| {
+    // `high`: only so many pixels from the top.
+    let slanted = |color: Hsla, inside: f32, high: Option<f32>| {
         canvas(|_, _, _| {}, move |b, _, window, _| {
             let b = Bounds::new(b.origin + point(px(inside), px(inside)), gpui::size(b.size.width - px(2.0 * inside), b.size.height - px(2.0 * inside)));
             // CSS's skewX(-12deg) about the middle.
             let dx = b.size.height * 0.2126 / 2.0;
+            let foot = high.map_or(b.size.height, px);
+            let at_foot = dx - foot * 0.2126;
             let mut path = PathBuilder::fill();
             path.move_to(b.origin + point(dx, px(0.0)));
             path.line_to(b.top_right() + point(dx, px(0.0)));
-            path.line_to(b.bottom_right() - point(dx, px(0.0)));
-            path.line_to(b.bottom_left() - point(dx, px(0.0)));
+            path.line_to(b.top_right() + point(at_foot, foot));
+            path.line_to(b.origin + point(at_foot, foot));
             path.close();
             if let Ok(path) = path.build() {
                 window.paint_path(path, color);
@@ -175,7 +178,7 @@ pub fn admin_mark(size: Mark) -> Stateful<Div> {
         .size_full()
     };
     let label = t("social.adminAria");
-    let hash = svg().data(HASH.as_bytes()).w(pt(height * 0.64 * 0.8)).h(pt(height * 0.64)).text_color(rgb(0x1a0d00));
+    let hash = svg().data(HASH.as_bytes()).size(pt(height * 0.64)).text_color(rgb(0x1a0d00));
     div()
         .id("admin")
         .relative()
@@ -192,8 +195,8 @@ pub fn admin_mark(size: Mark) -> Stateful<Div> {
         .text_color(rgb(0xfff1de))
         .aria_label(label.clone())
         .tooltip(tip(label))
-        .child(slanted(rgba(0xfff1de42).into(), 0.0))
-        .child(slanted(rgb(0x0f0907).into(), 1.0))
+        .child(slanted(rgba(0xfff1de42).into(), 0.0, None))
+        .child(slanted(rgb(0x0f0907).into(), 1.0, None))
         .child(div().pl(pt(6.0)).pr(pt(5.0)).child("root"))
-        .child(div().relative().h_full().w(pt(height * 0.68)).flex().items_center().justify_center().child(slanted(rgb(0xff8a1a).into(), 0.0)).child(div().relative().child(hash)))
+        .child(div().relative().h_full().w(pt(height * 0.68)).flex().items_center().justify_center().child(slanted(rgb(0xff8a1a).into(), 0.0, None)).child(slanted(rgba(0xffe8c48c).into(), 0.0, Some(1.0))).child(div().relative().child(hash)))
 }

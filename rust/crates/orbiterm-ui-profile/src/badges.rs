@@ -437,7 +437,7 @@ impl Render for Inventory {
         root.children(guest)
             .when(is_self, |d| d.child(self.medal.clone()))
             .child(bar)
-            .child(div().when(self.dim, |d| d.opacity(0.42)).children(up_next).when(wide > 0.0, |d| d.children(body)))
+            .child(div().opacity(if self.dim { 0.42 } else { 1.0 }).transition(orbiterm_ui::motion::ms(200).calm()).children(up_next).when(wide > 0.0, |d| d.children(body)))
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
     }
 }

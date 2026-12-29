@@ -896,8 +896,7 @@ impl Platform for MacPlatform {
                 panel.setCanChooseFiles(options.files);
                 panel.setAllowsMultipleSelection(options.multiple);
 
-                panel.setCanCreateDirectories(true);
-                panel.setResolvesAliases(false);
+                // ORBITERM: no new folders, and an alias is the file it stands for: the panel's own defaults.
 
                 let done_tx = Cell::new(Some(done_tx));
                 let handler = RcBlock::new({

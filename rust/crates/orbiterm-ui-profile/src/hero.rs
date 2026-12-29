@@ -377,6 +377,7 @@ impl ProfilePage {
                     .tab_index(0)
                     .text_color(c("txt"))
                     .font_weight(FontWeight::MEDIUM)
+                    .transition(orbiterm_ui::motion::ms(150))
                     .hover(|d| d.border_color(c("accent")).text_color(c("hi")))
                     .focus_visible(|d| d.border_color(c("accent-soft")).text_color(c("hi")))
                     .aria_label(format!("{}: {text}", site.label))
@@ -481,6 +482,7 @@ impl ProfilePage {
                 .whitespace_nowrap()
                 .text_color(c(if on { "hi" } else { "accent-pale" }))
                 .font_weight(FontWeight::SEMIBOLD)
+                .transition(orbiterm_ui::motion::ms(140))
                 .hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.2)).text_color(c("hi")))
                 .focus_visible(|s| s.border_color(c("accent-pale")).text_color(c("hi")))
                 .child(icon(glyph, 1.12, c("accent-pale")).flex_none())
@@ -488,7 +490,7 @@ impl ProfilePage {
         };
         let share = framed("pp-share", crate::sharecard::SHARE, t("profile.share"), false).on_click(|_, window, cx| crate::sharecard::open(window, cx));
         let editing = self.edit.is_some();
-        let edit = framed("pp-edit", PEN, t("profile.edit"), editing).aria_expanded(editing).track_focus(&self.edit_button).on_click(cx.listener(|this, _, window, cx| this.start_edit(window, cx)));
+        let edit = framed("pp-edit", PEN, t("profile.edit"), editing).transition(orbiterm_ui::motion::ms(140).calm()).aria_expanded(editing).track_focus(&self.edit_button).on_click(cx.listener(|this, _, window, cx| this.start_edit(window, cx)));
         div().flex().gap(u(8.0)).map(|d| if room == Room::Small { d.flex_none().flex_wrap().items_center() } else { d.flex_none().flex_col() }).child(share).child(edit)
     }
 

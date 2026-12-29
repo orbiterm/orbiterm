@@ -105,7 +105,8 @@ pub fn guess_lang(code: &str) -> String {
 /// What a line in the code tells of its language.
 fn told(code: &str) -> Option<String> {
     static TELLS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
-        let r = |l, p: &str| (l, Regex::new(p).expect("a fixed pattern"));
+        // A word is one of ASCII, as in JavaScript.
+        let r = |l, p: &str| (l, Regex::new(&p.replace(r"\w", "[0-9A-Za-z_]").replace(r"\b", r"(?-u:\b)")).expect("a fixed pattern"));
         vec![
             r("go", r"(?m)^\s*package \w+|\w+ := |^\s*func \(\w+ \*?\w+\) "),
             r("swift", r"(?m)^\s*(import (Foundation|SwiftUI|AppKit|UIKit|Combine)\b|guard let |@MainActor|@State |func \w+\(.*\)\s*(->|async|throws))"),

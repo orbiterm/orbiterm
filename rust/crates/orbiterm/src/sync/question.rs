@@ -129,8 +129,7 @@ fn differs(list: &[&Conflict], size: f32) -> Div {
     let line = |text: String| one_line(text).line_height(relative(1.35));
     let head = |text: String| {
         let small = cpx(size * 0.8);
-        // As high as the lines beside it, on their baseline.
-        div().h(cpx(size * 1.35)).flex().items_end().child(shape::spaced(&shape::upper(&text), 0.08, small).text_color(c("dim")).text_size(small))
+        shape::spaced(&shape::upper(&text), 0.08, small).text_color(c("dim")).text_size(small)
     };
     let column = |grows: bool, first: Div, rows: Vec<Div>| div().flex().flex_col().gap(cpx(6.0)).map(|d| if grows { d.flex_1().min_w_0() } else { d.flex_none() }).child(first).children(rows);
     let values = |of: fn(&Conflict) -> &Value| list.iter().map(|x| line(said(&x.key, of(x))).text_color(c("hi")).font_weight(FontWeight::BOLD)).collect();
@@ -139,7 +138,7 @@ fn differs(list: &[&Conflict], size: f32) -> Div {
         .gap(cpx(14.0))
         .mt(cpx(12.0))
         .mb(cpx(16.0))
-        .child(column(false, head(String::new()), list.iter().map(|x| line(label(&x.key)).text_color(c("txt2"))).collect()))
+        .child(column(false, head("\u{a0}".into()), list.iter().map(|x| line(label(&x.key)).text_color(c("txt2"))).collect()))
         .child(column(true, head(t("sync.ask.account")), values(|x| &x.account)))
         .child(column(true, head(t("sync.ask.device")), values(|x| &x.here)))
 }

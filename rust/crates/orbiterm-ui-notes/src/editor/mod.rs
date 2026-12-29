@@ -13,6 +13,7 @@ mod marks;
 mod mouse;
 mod moves;
 pub(crate) mod others;
+mod rules;
 pub mod shape;
 mod slash;
 
@@ -65,6 +66,12 @@ pub struct Geom {
 
 /// A step of indent.
 pub(crate) const STEP: f32 = 20.0;
+
+/// A box floating over the note with its top left at `at`. GPUI puts such a box on whole points; the rest is room over it.
+fn floating(at: Point<Pixels>, margin: Pixels, child: impl IntoElement) -> AnyElement {
+    let whole = at.y.floor();
+    deferred(anchored().position(point(at.x, whole)).snap_to_window_with_margin(margin).child(div().pt(at.y - whole).child(child))).with_priority(2).into_any_element()
+}
 
 pub fn geom(b: &Block, u: f32, first: bool) -> Geom {
     let ind = b.indent as f32 * STEP * u;
@@ -585,6 +592,7 @@ impl NoteEditor {
             mono: g.mono,
             open,
             done: b.kind == "todo" && b.checked,
+            unit: self.unit,
         };
         let key = shape::key_of(b, &look, &g);
         if let Some(s) = self.cache.get(&b.id).filter(|s| s.key == key) {
@@ -593,7 +601,9 @@ impl NoteEditor {
         let family = if g.mono { crate::CODE_FONT.into() } else { self.family.clone() };
         let s = Rc::new(Shaped::build(window, b, &look, key, &family));
         if g.fixed.is_none() {
-            self.set_height(i, g.top + g.pad_t + s.height.max(g.mark) + g.pad_b + g.bottom);
+            // An empty block has the height its line is written with (`min-height`), a little more than whole points.
+            let least = if b.text.is_empty() { g.font_px * if g.bold { 1.3 } else { 1.5 } } else { g.mark };
+            self.set_height(i, g.top + g.pad_t + s.height.max(least) + g.pad_b + g.bottom);
         }
         // Only what is near the screen is worth keeping.
         if self.cache.len() > 600 {

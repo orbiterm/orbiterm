@@ -12,7 +12,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_ui::ease::ease_in_out;
 use orbiterm_ui::fade::{Edge, faded};
-use orbiterm_ui::motion::toward;
+use orbiterm_ui::motion::{ms, toward};
 use orbiterm_ui::shape::{spaced, spaced_line, tabular};
 use orbiterm_ui::{c, ca, em, icon, one_line};
 use std::time::Duration;
@@ -73,7 +73,7 @@ fn icon_in(m: &Model, it: &Item, kid: bool, cx: &mut App) -> AnyElement {
 
 /// The pencil on a note's invite, from the font the Mac takes it from; Windows finds its own.
 fn pencil() -> Div {
-    div().when(cfg!(target_os = "macos"), |d| d.font_family("Helvetica")).child("\u{270E}")
+    div().when(cfg!(target_os = "macos"), |d| d.font_family("Helvetica").relative().top(u(1.0))).child("\u{270E}")
 }
 
 /// A small note under a row, in its colour.
@@ -118,7 +118,9 @@ impl InboxPage {
                 .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.46), 0.0), linear_color_stop(ca("accent", 0.28), 1.0)))
                 .shadow(vec![shade(ca("accent", 0.28), 4.0, 12.0), edge(ca("accent", 0.55)), line_in(Hsla::from(rgb(0xffe2be)).opacity(0.32), 1.0)])
                 .into_any_element()
-        });
+        })
+        .curve(orbiterm_ui::ease::spring)
+        .calm();
         let choice = |(i, f): (usize, Filter)| {
             let on = f == self.filter;
             let dot_on = f != Filter::All && lit.contains_key(f.key());
@@ -138,6 +140,7 @@ impl InboxPage {
                 .text_size(em(0.8125))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c(if on { "hi" } else { "txt2" }))
+                .transition(ms(150).calm())
                 .hover(|s| s.text_color(c("hi")))
                 .role(Role::RadioButton)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
@@ -149,6 +152,7 @@ impl InboxPage {
         let glass = Hsla::from(rgb(0xffecd6));
         let seg = div()
             .id("nf-seg")
+            .occlude()
             .role(Role::RadioGroup)
             .aria_label(t("inbox.show"))
             .p(em(0.1875))
@@ -218,7 +222,7 @@ impl InboxPage {
                     .bg(linear_gradient(180.0, linear_color_stop(over(k.opacity(0.22)), 0.0), linear_color_stop(over(k.opacity(0.11)), 1.0)))
                     .shadow(vec![edge(k.opacity(0.4)), line_in(warm_white(0.08), 1.0)]),
                 (_, true) => d.bg(over(ca("glass-top", 0.42))).shadow(vec![edge(ca("accent", 0.14)), line_in(warm_white(0.07), 1.0)]).hover(move |s| s.bg(over(ca("glass-top", 0.6)))),
-                _ => d.hover(|s| s.bg(ca("accent", 0.07))),
+                _ => d.transition(ms(120).only(&[Fading::Background]).calm()).hover(|s| s.bg(ca("accent", 0.07))),
             })
             .child(div().flex_none().size(em(0.5)).mt(em(1.0)).when(it.unread, |d| d.child(dot(0.5, 0.85))))
             .child(div().flex_none().size(em(if kid { 2.25 } else { 2.5 })).child(picture))

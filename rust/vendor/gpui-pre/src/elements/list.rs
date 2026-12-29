@@ -712,9 +712,29 @@ impl ListState {
     }
 
     /// ORBITERM: the same as `behavior: 'smooth'` does it: on its way there from wherever it is, as long as nobody else moves it.
-    /// It is there at once under reduced motion.
+    /// It is there at once under reduced motion. An offset below zero leaves that much room above the row.
     pub fn glide_to(&self, scroll_top: ListOffset, cx: &mut App) {
         self.go_to(scroll_top, Way::Smooth, cx);
+    }
+
+    /// ORBITERM: the place that has the middle of a row's last `height` in the middle of the list. None before the row was drawn.
+    pub fn middle_of(&self, ix: usize, height: Pixels) -> Option<ListOffset> {
+        let state = &*self.0.borrow();
+        let room = state.last_layout_bounds?.size.height;
+        let mut cursor = state.items.cursor::<Count>(());
+        cursor.seek(&Count(ix), Bias::Right);
+        let size = cursor.item()?.size()?;
+        Some(ListOffset { item_ix: ix, offset_in_item: size.height - (height + room) / 2. })
+    }
+
+    /// ORBITERM: another end for the way it is on to this row. False if it is on none.
+    pub fn aim_at(&self, to: ListOffset) -> bool {
+        let aim = &mut self.0.borrow_mut().aim;
+        let on_its_way = aim.is_some_and(|aim| aim.item_ix == to.item_ix);
+        if on_its_way {
+            *aim = Some(to);
+        }
+        on_its_way
     }
 
     /// False when it is there.
@@ -1038,6 +1058,10 @@ impl StateInner {
 
     fn arrive(&mut self, to: ListOffset) {
         let count = self.items.summary().count;
+        // A place above a row, to have the row in the middle: it lies in one of the rows before it.
+        if to.item_ix < count && to.offset_in_item < px(0.) {
+            return self.place_at(self.estimate_of(to).max(px(0.)));
+        }
         if to.item_ix < count {
             self.follow_state.stop_following();
             return self.set_scroll_anchor(Some(to));
@@ -1072,6 +1096,7 @@ impl StateInner {
         match self.aim {
             None => self.shift(&top, height, point(px(0.), by)),
             Some(aim) if part >= 1. => {
+                self.aim = None;
                 self.arrive(aim);
                 true
             }

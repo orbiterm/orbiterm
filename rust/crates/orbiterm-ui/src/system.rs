@@ -17,7 +17,7 @@ pub use mac::{ns_window, view};
 #[cfg(windows)]
 pub(crate) use windows::*;
 #[cfg(windows)]
-pub use windows::{hwnd, wide};
+pub use windows::{hwnd, see_through, wide};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -105,6 +105,7 @@ mod windows {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED};
 
     /// The app is dark whatever Windows is, and so are its menus, the one beside the clock too: uxtheme's SetPreferredAppMode and
     /// FlushMenuThemes, which have no names.
@@ -128,6 +129,18 @@ mod windows {
     pub fn hwnd(window: &Window) -> Option<HWND> {
         let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
         Some(h.hwnd.get() as HWND)
+    }
+
+    /// The whole window 90 % opaque (main.js WINDOW_OPACITY), its text and title bar too, as Electron's `opacity` makes it: a
+    /// layered window's alpha.
+    pub fn see_through(window: &Window) {
+        if let Some(h) = hwnd(window).filter(|_| super::may_show()) {
+            // SAFETY: the window's own extended style gets the layered bit, then its alpha.
+            unsafe {
+                SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | WS_EX_LAYERED as isize);
+                SetLayeredWindowAttributes(h, 0, (255 * 90 / 100) as u8, LWA_ALPHA);
+            }
+        }
     }
 
     /// A text as Windows takes it, with its end.

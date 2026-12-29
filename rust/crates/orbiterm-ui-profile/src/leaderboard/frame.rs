@@ -58,6 +58,7 @@ impl Leaderboard {
             .children(options.into_iter().enumerate().map(|(i, (text, hint))| {
                 let on = (i == 1) == second;
                 part((id, i), false)
+                    .transition(orbiterm_ui::motion::ms(150).only(&[Fading::Text]).calm())
                     .relative()
                     .when(on, |d| d.text_color(c("hi")))
                     .min_w(r(4.75))

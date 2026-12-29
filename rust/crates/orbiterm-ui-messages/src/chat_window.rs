@@ -5,7 +5,6 @@
 use crate::chat::ChatPage;
 use crate::native::{self, Frame, Native};
 use crate::parts::jolt;
-use crate::rem;
 use crate::store::{Messages, MessagesEvent};
 use gpui::prelude::*;
 use gpui::*;
@@ -21,11 +20,6 @@ const SIZE: &str = "chatWindowSize";
 const RING: f64 = 8.0;
 const SMALLEST: (f64, f64) = (400.0, 400.0);
 const FIRST: (f64, f64) = (740.0, 650.0);
-
-/// The window is as much larger as the text is; its size is kept as it is at the usual text.
-fn zoom(cx: &App) -> f64 {
-    f64::from(rem(cx) / px(ui::TEXT))
-}
 
 struct Open {
     handle: AnyWindowHandle,
@@ -70,7 +64,7 @@ pub fn start(cx: &mut App) -> Entity<ChatWindow> {
     });
     let quit = me.downgrade();
     cx.on_app_quit(move |cx| {
-        let _ = quit.update(cx, |w, cx| w.save.take().map(|_| w.keep(cx)));
+        let _ = quit.update(cx, |w, _| w.save.take().map(|_| w.keep()));
         async {}
     })
     .detach();
@@ -207,7 +201,7 @@ impl ChatWindow {
         if self.open.is_some() || self.store.read(cx).tabs.is_empty() {
             return;
         }
-        let (place, zoom) = (self.place(cx), zoom(cx));
+        let place = self.place();
         let (store, me) = (self.store.clone(), cx.weak_entity());
         store.update(cx, |m, cx| m.load_me(cx));
         let options = WindowOptions {
@@ -216,7 +210,7 @@ impl ChatWindow {
             focus: false,
             show: false,
             is_minimizable: false,
-            window_min_size: Some(size(px((SMALLEST.0 * zoom + 2.0 * RING) as f32), px((SMALLEST.1 * zoom + 2.0 * RING) as f32))),
+            window_min_size: Some(size(px((SMALLEST.0 + 2.0 * RING) as f32), px((SMALLEST.1 + 2.0 * RING) as f32))),
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
@@ -241,13 +235,12 @@ impl ChatWindow {
     }
 
     /// Where it was left, if that is on the dashboard's display; else the middle of it. Always all of it there.
-    fn place(&self, cx: &App) -> Frame {
+    fn place(&self) -> Frame {
         let pair = |key: &str| {
             let v = prefs::get(key)?;
             Some((v.get(0)?.as_f64()?, v.get(1)?.as_f64()?))
         };
         let (width, height) = pair(SIZE).map_or(FIRST, |(w, h)| (w.max(SMALLEST.0), h.max(SMALLEST.1)));
-        let (width, height) = (width * zoom(cx), height * zoom(cx));
         let Some(area) = Native::area(self.main.as_ref()) else { return Frame { left: 0.0, top: 0.0, width, height } };
         let up = if cfg!(target_os = "macos") { -1.0 } else { 1.0 };
         let left = pair(PLACE).map(|(x, y)| (x + RING, y * up + RING)).filter(|(x, y)| {
@@ -284,18 +277,18 @@ impl ChatWindow {
         }
         self.save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(400)).await;
-            let _ = this.update(cx, |w, cx| {
+            let _ = this.update(cx, |w, _| {
                 w.save = None;
-                w.keep(cx);
+                w.keep();
             });
         }));
     }
 
-    fn keep(&self, cx: &App) {
+    fn keep(&self) {
         let Some(f) = self.native().filter(Native::visible).map(|n| n.frame()) else { return };
         let up = if cfg!(target_os = "macos") { -1.0 } else { 1.0 };
         prefs::set(PLACE, json!([f.left, f.top * up]));
-        prefs::set(SIZE, json!([((f.width - 2.0 * RING) / zoom(cx)).round(), ((f.height - 2.0 * RING) / zoom(cx)).round()]));
+        prefs::set(SIZE, json!([(f.width - 2.0 * RING).round(), (f.height - 2.0 * RING).round()]));
     }
 
     /// A friend whose chat is open here nudged you, in front or behind: the window buzzes.
@@ -364,7 +357,7 @@ impl ChatRoot {
 
 impl Render for ChatRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.set_rem_size(rem(cx));
+        let last = ui::scope::usual_size(window);
         // The window's name follows a change of language.
         let title = t("messages.chat.windowTitle");
         if self.title != title {
@@ -389,5 +382,6 @@ impl Render for ChatRoot {
                 .children(ui::layer::layers(window, cx))
                 .children(ui::ask::layer(window, cx)),
         )
+        .child(last)
     }
 }

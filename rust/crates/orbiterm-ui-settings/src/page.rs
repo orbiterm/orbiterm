@@ -6,19 +6,22 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t, themes};
 use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
+use orbiterm_ui::motion::ms;
 use orbiterm_ui::notice::light;
 use orbiterm_ui::online::Online;
 use orbiterm_ui::pages::Page;
 use orbiterm_ui::pictures::shining;
 use orbiterm_ui::pinned::pinned;
-use orbiterm_ui::{c, ca, icon, icons, layer, one_line, shape};
+use orbiterm_ui::scope::{cpx, zoom};
+use orbiterm_ui::{c, ca, icon, layer, one_line, shape};
 use std::collections::HashMap;
 
 const KEY: &str = "settings.pane";
 /// Under this width (44 times the browser's 16 pixels) the list shows its icons only.
 const NARROW: f32 = 704.0;
 
-struct Open(WeakEntity<SettingsPage>);
+/// The page and the sheet it is in.
+struct Open(WeakEntity<SettingsPage>, EntityId);
 impl Global for Open {}
 
 /// A category in the list.
@@ -276,6 +279,7 @@ impl SettingsPage {
                     .line_height(relative(1.2))
                     .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                     .text_color(if on { c("hi") } else { c("txt2") })
+                    .transition(ms(120).only(&[Fading::Background, Fading::Text]))
                     .map(|d| {
                         if on {
                             d.bg(ca("accent", 0.17)).child(div().absolute().left_0().top(u(9.0)).bottom(u(9.0)).w(px(3.0)).rounded(px(2.0)).bg(c("accent")).shadow(vec![light(ca("accent", 0.75), 8.0)])).when(ring, |d| d.shadow(kit::ring_in("accent", 2.0)))
@@ -307,10 +311,6 @@ impl SettingsPage {
 impl Page for SettingsPage {
     fn title(&self, _: &App) -> SharedString {
         t("settings.title").into()
-    }
-
-    fn icon(&self) -> &'static str {
-        icons::GEAR
     }
 }
 
@@ -425,20 +425,25 @@ pub fn open_add_account(window: &mut Window, cx: &mut App) {
 }
 
 fn with(window: &mut Window, cx: &mut App, act: impl FnOnce(&mut SettingsPage, &mut Window, &mut Context<SettingsPage>)) {
-    let open = cx.try_global::<Open>().and_then(|o| o.0.upgrade());
-    let page = open.unwrap_or_else(|| {
+    let page = now(cx).unwrap_or_else(|| {
         let page = cx.new(|cx| SettingsPage::new(window, cx));
-        cx.set_global(Open(page.downgrade()));
         let sheet = cx.new(|_| Sheet { page: page.clone() });
+        cx.set_global(Open(page.downgrade(), sheet.entity_id()));
         layer::sheet_bare(sheet, window, cx);
         page
     });
     page.update(cx, |p, cx| act(p, window, cx));
 }
 
+/// The page that is open; one that goes off isn't any more.
+fn now(cx: &App) -> Option<Entity<SettingsPage>> {
+    let open = cx.try_global::<Open>().filter(|o| layer::is_sheet(o.1, cx))?;
+    open.0.upgrade()
+}
+
 /// Whether Settings is open.
 pub fn is_open(cx: &App) -> bool {
-    cx.try_global::<Open>().is_some_and(|o| o.0.upgrade().is_some())
+    now(cx).is_some()
 }
 
 /// Closes Settings.
@@ -455,7 +460,7 @@ const FREE: f32 = 24.0;
 /// Where the window is.
 pub(crate) fn bounds(window: &Window) -> Bounds<Pixels> {
     let (all, css) = (window.viewport_size(), window.rem_size() / orbiterm_ui::TEXT);
-    let side = |want: f32, room: Pixels| (css * want).min(room - px(FREE * 2.0));
+    let side = |want: f32, room: Pixels| (css * want).min(room - css * FREE * 2.0);
     Bounds::centered_at(point(all.width / 2.0, all.height / 2.0), size(side(SIZE.0, all.width), side(SIZE.1, all.height)))
 }
 
@@ -471,7 +476,7 @@ impl Focusable for Sheet {
 }
 
 impl Render for Sheet {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = kit::sheet_title(t("cloud.settings.title"), true);
         let foot = div()
             .flex()
@@ -486,13 +491,35 @@ impl Render for Sheet {
             .text_color(c("dim"))
             .font_family(orbiterm_ui::mono())
             .child(t("cloud.settings.escClose"));
+        let panel = kit::glass(div())
+            .id("settings-box")
+            .font_family(orbiterm_ui::mono())
+            .text_size(u(12.0))
+            .line_height(relative(1.4))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .relative()
+            .flex()
+            .flex_col()
+            .w(u(SIZE.0))
+            .max_w_full()
+            .h(u(SIZE.1))
+            .max_h_full()
+            .overflow_hidden()
+            .rounded(cpx(12.0))
+            .shadow(vec![BoxShadow { offset: point(px(0.0), cpx(30.0)), ..light(black().opacity(0.6), 90.0 * zoom()) }, light(ca("accent", 0.3), 40.0 * zoom())])
+            .text_color(c("txt"))
+            .child(title)
+            .child(div().flex_1().min_h_0().child(self.page.clone()))
+            .child(foot)
+            .child(kit::sheet_edge())
+            .backdrop(DIALOG.0, DIALOG.1, cpx(12.0));
         div()
             .id("settings-sheet")
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .p(px(FREE))
+            .p(cpx(FREE))
             .bg(black().opacity(0.4))
             .on_click(|_, window, cx| layer::close_sheet(window, cx))
             .on_key_down(|ev, window, cx| {
@@ -501,33 +528,7 @@ impl Render for Sheet {
                     layer::close_sheet(window, cx);
                 }
             })
-            .child(
-                kit::glass(div())
-                    .id("settings-box")
-                    .font_family(orbiterm_ui::mono())
-                    .text_size(u(12.0))
-                    .line_height(relative(1.4))
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .w(u(SIZE.0))
-                    .max_w_full()
-                    .h(u(SIZE.1))
-                    .max_h_full()
-                    .overflow_hidden()
-                    .rounded(px(12.0))
-                    .shadow(vec![
-                        BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), px(30.0)), blur_radius: px(90.0), spread_radius: px(0.0), inset: false },
-                        BoxShadow { color: ca("accent", 0.3), offset: point(px(0.0), px(0.0)), blur_radius: px(40.0), spread_radius: px(0.0), inset: false },
-                    ])
-                    .text_color(c("txt"))
-                    .child(title)
-                    .child(div().flex_1().min_h_0().child(self.page.clone()))
-                    .child(foot)
-                    .child(orbiterm_ui::edge::turning(5.0, 12.0, 2.0))
-                    .backdrop(DIALOG.0, DIALOG.1, px(12.0)),
-            )
+            .child(layer::screen(panel, cx))
             .backdrop(4.0, 1.0, px(0.0))
     }
 }

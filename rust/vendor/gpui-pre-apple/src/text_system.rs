@@ -53,7 +53,7 @@ use {
     std::sync::OnceLock,
 };
 
-use crate::open_type::apply_features_and_fallbacks;
+use crate::{open_type::apply_features_and_fallbacks, variable};
 
 #[allow(non_upper_case_globals)]
 const kCGImageAlphaOnly: u32 = 7;
@@ -76,14 +76,15 @@ struct AppleTextSystemState {
     font_ids_by_postscript_name: HashMap<String, FontId>,
     font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
     postscript_names_by_font_id: HashMap<FontId, String>,
-    /// ORBITERM: the copies of fonts that stand in for a bold or an italic their family doesn't have.
+    /// ORBITERM: the copies of fonts that stand in for a weight, a bold or an italic their family has no face for.
     made: HashMap<FontId, Made>,
 }
 
-/// ORBITERM: a font's copy, drawn thicker, slanted or both.
+/// ORBITERM: a font's copy, drawn thicker, slanted or both; a variable font's at a weight between its faces.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Made {
     of: FontId,
+    weight: Option<u16>,
     bold: bool,
     slanted: bool,
 }
@@ -192,9 +193,13 @@ impl PlatformTextSystem for AppleTextSystem {
             )?;
 
             let (of, found) = (candidates[ix], &candidate_properties[ix]);
+            let own = variable::weight(&lock.fonts[of.0]);
             let font_id = lock.made(Made {
                 of,
-                bold: font.weight.0 >= BOLD_FROM && found.weight.0 < BOLD_FROM,
+                weight: own
+                    .filter(|own| (own - font.weight.0).abs() >= 0.5)
+                    .map(|_| font.weight.0.round() as u16),
+                bold: own.is_none() && font.weight.0 >= BOLD_FROM && found.weight.0 < BOLD_FROM,
                 slanted: font.style != FontStyle::Normal && found.style == FontkitStyle::Normal,
             });
             lock.font_selections.insert(font.clone(), font_id);
@@ -426,17 +431,31 @@ impl AppleTextSystemState {
         Ok(font_ids)
     }
 
-    /// ORBITERM: the copy of a font that is thicker or slanted, made when it is first asked for; the font itself when it is neither.
+    /// ORBITERM: the copy of a font that has another weight, is thicker or slanted, made when it is first asked for; the font itself when
+    /// it is none of these.
     fn made(&mut self, made: Made) -> FontId {
-        if !made.bold && !made.slanted {
+        if made.weight.is_none() && !made.bold && !made.slanted {
             return made.of;
         }
         if let Some((copy, _)) = self.made.iter().find(|(_, m)| **m == made) {
             return *copy;
         }
         let copy = FontId(self.fonts.len());
-        self.fonts.push(self.fonts[made.of.0].clone());
-        if let Some(name) = self.postscript_names_by_font_id.get(&made.of).cloned() {
+        let of = &self.fonts[made.of.0];
+        let font = match made.weight {
+            Some(weight) => variable::at_weight(of, f32::from(weight)),
+            None => of.clone(),
+        };
+        // San Francisco keeps its face's name at any weight, its monospaced sister gets a name for each.
+        let name = match made.weight {
+            Some(_) => font.postscript_name(),
+            None => self.postscript_names_by_font_id.get(&made.of).cloned(),
+        };
+        self.fonts.push(font);
+        if let Some(name) = name {
+            self.font_ids_by_postscript_name
+                .entry(name.clone())
+                .or_insert(copy);
             self.postscript_names_by_font_id.insert(copy, name);
         }
         self.made.insert(copy, made);
@@ -453,21 +472,35 @@ impl AppleTextSystemState {
 
     /// ORBITERM: the copy a shaped run is drawn with, when its text asks for one: also for a font that stood in for the text's own,
     /// unless that has the bold or the italic by itself or is in colors.
-    fn made_run(&mut self, font_runs: &[FontRun], index: usize, shaped: FontId) -> FontId {
+    fn made_run(&mut self, font_runs: &[FontRun], index: usize, shaped: CTFont) -> FontId {
         let mut end = 0;
         let run = font_runs.iter().find(|run| {
             end += run.len;
             index < end
         });
-        let Some(asked) = run.and_then(|run| self.made.get(&run.font_id)).copied() else {
-            return shaped;
+        let Some((id, asked)) =
+            run.and_then(|run| Some((run.font_id, *self.made.get(&run.font_id)?)))
+        else {
+            return self.id_for_native_font(shaped);
         };
+        // The very font that was asked for: at some sizes CoreText gives a variable one a name of its own.
+        if asked.weight.is_some()
+            && self.fonts[id.0]
+                .native_font()
+                .clone_with_font_size(shaped.pt_size())
+                .postscript_name()
+                == shaped.postscript_name()
+        {
+            return id;
+        }
+        let shaped = self.id_for_native_font(shaped);
         if self.is_emoji(shaped) {
             return shaped;
         }
         let own = properties(&self.fonts[shaped.0]);
         self.made(Made {
             of: shaped,
+            weight: None,
             bold: asked.bold && own.weight.0 < BOLD_FROM,
             slanted: asked.slanted && own.style == FontkitStyle::Normal,
         })
@@ -719,14 +752,15 @@ impl AppleTextSystemState {
                     .downcast::<CTFont>()
                     .unwrap()
             };
-            let mut font_id = self.id_for_native_font(font);
-            if makes
-                && let Some(&first) = run.string_indices().first()
-            {
-                let mut place = StringIndexConverter::new(text);
-                place.advance_to_utf16_ix(usize::try_from(first).unwrap_or(0));
-                font_id = self.made_run(font_runs, place.utf8_ix, font_id);
-            }
+            let first = run.string_indices().first().copied();
+            let font_id = match first.filter(|_| makes) {
+                Some(first) => {
+                    let mut place = StringIndexConverter::new(text);
+                    place.advance_to_utf16_ix(usize::try_from(first).unwrap_or(0));
+                    self.made_run(font_runs, place.utf8_ix, font)
+                }
+                None => self.id_for_native_font(font),
+            };
             let thickened = self.is_thickened(font_id);
 
             let glyphs = match runs.last_mut() {

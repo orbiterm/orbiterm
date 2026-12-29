@@ -247,16 +247,20 @@ pub fn tabular() -> FontFeatures {
     WIDE.clone()
 }
 
-/// How it went, with its sign (`.hk-status`). The Mac has its cross from Menlo, as in today's pages.
+/// How it went, with its sign (`.hk-status`).
 pub fn status_line(text: &str, bad: bool) -> Div {
+    div().text_color(c(if bad { "red" } else { "green" })).child(status_sign(&format!(" {text}"), bad))
+}
+
+/// The sign of how it went, and what follows it. The Mac has its cross from Menlo, as in today's pages.
+pub fn status_sign(rest: &str, bad: bool) -> StyledText {
     let sign = if bad { "\u{2715}" } else { "\u{2713}" };
-    let line = StyledText::new(format!("{sign} {text}"));
-    let line = if bad && cfg!(target_os = "macos") {
+    let line = StyledText::new(format!("{sign}{rest}"));
+    if bad && cfg!(target_os = "macos") {
         line.with_highlights([(0..sign.len(), HighlightStyle::default())]).with_font_family_overrides([(0..sign.len(), "Menlo".into())])
     } else {
         line
-    };
-    div().text_color(c(if bad { "red" } else { "green" })).child(line)
+    }
 }
 
 /// The theme's own font, if this computer has one of its families.
@@ -564,7 +568,8 @@ impl Spaced {
 
 impl Element for Spaced {
     type RequestLayoutState = ();
-    type PrepaintState = Option<NotedLine>;
+    /// The letters that fit, and their height.
+    type PrepaintState = (Vec<(Pixels, ShapedLine)>, Pixels, Option<NotedLine>);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -584,26 +589,27 @@ impl Element for Spaced {
         (window.request_layout(style, None, cx), ())
     }
 
-    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) -> Option<NotedLine> {
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) -> Self::PrepaintState {
+        let (lines, fit, height) = self.fitted(bounds.size.width, window);
         if !window.is_noting_text() {
-            return None;
+            return (lines, height, None);
         }
-        let fit = self.fitted(bounds.size.width, window).1;
         let shown = if fit < self.text.chars().count() { self.text.chars().take(fit).chain(['\u{2026}']).collect() } else { self.text.clone() };
-        super::select::note(&self.text.clone().into(), shown.into(), self.by, bounds, window)
+        let rooms: Vec<Pixels> = lines.iter().map(|l| l.0).collect();
+        let noted = super::select::note(&self.text.clone().into(), shown.into(), &rooms, bounds, window);
+        (lines, height, noted)
     }
 
-    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), noted: &mut Option<NotedLine>, window: &mut Window, cx: &mut App) {
-        let (lines, _, height) = self.fitted(bounds.size.width, window);
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), (lines, height, noted): &mut Self::PrepaintState, window: &mut Window, cx: &mut App) {
         if let Some(noted) = noted {
             noted.paint_selection(window);
         }
         let mut x = bounds.left();
         let mut starts = self.text.char_indices().map(|(i, _)| i);
-        for (room, line) in lines {
+        for (room, line) in lines.drain(..) {
             let start = starts.next().unwrap_or(self.text.len());
             let line = noted.iter().fold(line, |line, noted| noted.colored(line, start, window));
-            let _ = line.paint(point(x, bounds.top()), height, TextAlign::Left, None, window, cx);
+            let _ = line.paint(point(x, bounds.top()), *height, TextAlign::Left, None, window, cx);
             x += room;
         }
     }

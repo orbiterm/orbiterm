@@ -21,8 +21,6 @@ pub struct Settings {
     pub terminal_line_height: f32,
     pub terminal_cell_width: f32,
     pub terminal_scroll_speed: f32,
-    pub terminal_padding: [f32; 2],
-    pub pane_scrollbars: bool,
     /// Whether a program may write to the clipboard (OSC 52).
     pub clipboard_write: bool,
     pub copy_on_select: bool,
@@ -46,8 +44,6 @@ impl Default for Settings {
             terminal_line_height: 1.0,
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
-            terminal_padding: [10.0, 8.0],
-            pane_scrollbars: true,
             clipboard_write: true,
             // Windows copies what the mouse selects as the button comes up; the Mac doesn't.
             copy_on_select: cfg!(windows),
@@ -122,7 +118,7 @@ pub const DEFAULT_FONT: &str = "JetBrains Mono";
 pub const SYMBOLS_FONT: &str = "Symbols Nerd Font";
 pub const SYMBOLS_FONT_FILE: &[u8] = include_bytes!("../assets/SymbolsNerdFont-Regular.ttf");
 
-/// A colour of the view's own parts (its find bar, its scroll thumb), from the theme.
+/// A colour of the view's own parts (its find bar), from the theme.
 pub fn color(name: &str) -> Hsla {
     let theme = themes::current();
     let (token, alpha) = match name {

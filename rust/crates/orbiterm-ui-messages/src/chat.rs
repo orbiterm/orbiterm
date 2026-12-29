@@ -17,7 +17,7 @@ use crate::data::{self, Friend, WhoXp};
 use crate::emoji::{self, Closed, Emoji, Picked, Picker};
 use crate::parts::{self, CODE, COPY, EMOJI, NUDGE, REPLY, SEND, jolt_css, pic};
 use crate::store::{Change, Draft, Entry, Messages, MessagesEvent, Msg, Nudge, Place, Sent};
-use crate::{hooks, native, rem, sans, text, u};
+use crate::{hooks, native, sans, text, u};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Copy, InputEditorStyle, Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Paste, Textarea, TextareaState};
@@ -90,6 +90,8 @@ pub struct ChatPage {
     card: Option<Card>,
     fresh: Option<(String, Instant)>,
     flash: Option<(String, Instant)>,
+    /// Whether that message was drawn since.
+    found: Rc<Cell<bool>>,
     /// A word that shows for a moment above the box (main's `.mb-toast`).
     said: Option<(SharedString, Task<()>)>,
     /// Tabs that were just nudged.
@@ -117,10 +119,6 @@ impl Page for ChatPage {
             Some(f) => s.name_of(f).into(),
             _ => t("cloud.friends.message").into(),
         }
-    }
-
-    fn icon(&self) -> &'static str {
-        icons::FEEDBACK
     }
 }
 
@@ -172,6 +170,7 @@ impl ChatPage {
             card: None,
             fresh: None,
             flash: None,
+            found: Rc::default(),
             said: None,
             jolts: HashMap::new(),
             jump: None,
@@ -202,7 +201,7 @@ impl ChatPage {
     fn heard(&mut self, ev: &MessagesEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             MessagesEvent::Friends => self.swap(window, cx),
-            MessagesEvent::Conv(id, change) if self.shown.as_ref() == Some(id) => self.sync(change, window, cx),
+            MessagesEvent::Conv(id, change) if self.shown.as_ref() == Some(id) => self.sync(change, cx),
             MessagesEvent::Shake(id) if self.shown.as_ref() != Some(id) => _ = self.jolts.insert(id.clone(), Instant::now()),
             MessagesEvent::Say(text) => return self.say(text.clone(), cx),
             MessagesEvent::Nudged(id) => {
@@ -226,7 +225,7 @@ impl ChatPage {
         self.list.set_follow_mode(FollowMode::Tail);
     }
 
-    fn sync(&mut self, change: &Change, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync(&mut self, change: &Change, cx: &mut Context<Self>) {
         match change {
             Change::Reset => {
                 self.list.reset(self.rows(cx));
@@ -251,7 +250,7 @@ impl ChatPage {
                     self.list.scroll_to(ListOffset { item_ix: n + 1, offset_in_item: px(0.0) });
                 }
                 if let Some((uuid, tries)) = self.jump.take() {
-                    if *n > 0 { self.jump_to(uuid, tries + 1, window, cx) } else { self.say(t("messages.jump.far"), cx) }
+                    if *n > 0 { self.jump_to(uuid, tries + 1, cx) } else { self.say(t("messages.jump.far"), cx) }
                 }
             }
         }
@@ -327,31 +326,10 @@ fn ease_out(p: f32) -> f32 {
     1.0 - (1.0 - p.clamp(0.0, 1.0)).powi(3)
 }
 
-impl Render for ChatPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Something moves only while one of these is on its way.
-        self.fresh.take_if(|f| f.1.elapsed() > JOLT);
-        self.flash.take_if(|f| f.1.elapsed() > FLASH);
-        self.jolts.retain(|_, at| at.elapsed() < JOLT);
-        // With Reduce Motion only the soft ring (0.9 s) moves.
-        let moving = if native::reduce_motion() {
-            self.fresh.iter().any(|f| f.1.elapsed().as_secs_f32() < 0.9) || self.jolts.values().any(|at| at.elapsed().as_secs_f32() < 0.9)
-        } else {
-            self.fresh.is_some() || !self.jolts.is_empty()
-        };
-        if moving || self.flash.is_some() {
-            window.request_animation_frame();
-        }
-        if self.list.item_count() != self.rows(cx) {
-            self.list.reset(self.rows(cx));
-            self.to_newest();
-        }
-        let card = self.card.take().and_then(|c| {
-            let drawn = self.card(&c, cx);
-            self.card = drawn.is_some().then_some(c);
-            drawn
-        });
-        let body: AnyElement = match self.shown.clone() {
+impl ChatPage {
+    /// The open chat with its field, or the empty page.
+    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match self.shown.clone() {
             None => ui::controls::empty(icons::FEEDBACK, t("cloud.friends.message"), t("messages.last.none")).into_any_element(),
             Some(id) => {
                 let s = self.store.read(cx);
@@ -385,7 +363,54 @@ impl Render for ChatPage {
                     .child(self.composer(&id, window, cx))
                     .into_any_element()
             }
+        }
+    }
+
+    /// What was just said to you, above the field.
+    fn word(&self) -> Option<Div> {
+        self.said.as_ref().map(|(text, _)| {
+            div().absolute().left_0().right_0().bottom(u(76.0)).flex().justify_center().child(
+                div()
+                    .px(u(10.0))
+                    .py(u(3.0))
+                    .rounded(u(10.0))
+                    .border_1()
+                    .border_color(ca("accent", 0.4))
+                    .bg(ca("bg", 0.95))
+                    .text_size(u(12.0))
+                    .line_height(u(18.0))
+                    .text_color(c("hi"))
+                    .child(text.clone()),
+            )
+        })
+    }
+}
+
+impl Render for ChatPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Something moves only while one of these is on its way.
+        self.fresh.take_if(|f| f.1.elapsed() > JOLT);
+        self.flash.take_if(|f| f.1.elapsed() > FLASH);
+        self.jolts.retain(|_, at| at.elapsed() < JOLT);
+        // With Reduce Motion only the soft ring (0.9 s) moves.
+        let moving = if native::reduce_motion() {
+            self.fresh.iter().any(|f| f.1.elapsed().as_secs_f32() < 0.9) || self.jolts.values().any(|at| at.elapsed().as_secs_f32() < 0.9)
+        } else {
+            self.fresh.is_some() || !self.jolts.is_empty()
         };
+        if moving || self.flash.is_some() {
+            window.request_animation_frame();
+        }
+        if self.list.item_count() != self.rows(cx) {
+            self.list.reset(self.rows(cx));
+            self.to_newest();
+        }
+        let card = self.card.take().and_then(|c| {
+            let drawn = self.card(&c, cx);
+            self.card = drawn.is_some().then_some(c);
+            drawn
+        });
+        let body = self.body(window, cx);
         div()
             .id("chat")
             .key_context("Chat")
@@ -432,20 +457,7 @@ impl Render for ChatPage {
             .child(body)
             .children(card)
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
-            .children(self.said.as_ref().map(|(text, _)| {
-                div().absolute().left_0().right_0().bottom(u(76.0)).flex().justify_center().child(
-                    div()
-                        .px(u(10.0))
-                        .py(u(3.0))
-                        .rounded(u(10.0))
-                        .border_1()
-                        .border_color(ca("accent", 0.4))
-                        .bg(ca("bg", 0.95))
-                        .text_size(u(12.0))
-                        .text_color(c("hi"))
-                        .child(text.clone()),
-                )
-            }))
+            .children(self.word())
     }
 }
 

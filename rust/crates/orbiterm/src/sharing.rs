@@ -94,7 +94,15 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// The network is back, or the computer woke up: the notes' lines don't wait out their turn.
+/// The network came or went: a shared note whose line is down says so at once.
+pub fn network(up: bool, cx: &mut App) {
+    if let Some(s) = cx.try_global::<Shared>() {
+        s.0.network(up);
+        cx.refresh_windows();
+    }
+}
+
+/// The computer woke up: the notes' lines don't wait out their turn.
 pub fn back(cx: &App) {
     if let Some(s) = cx.try_global::<Shared>() {
         s.0.net_back();

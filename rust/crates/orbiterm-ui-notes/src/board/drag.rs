@@ -1,5 +1,6 @@
 //! Moving a tile: where each one sits, sliding to a new place, carrying it, dropping it.
 use super::*;
+use orbiterm_ui::scope;
 
 /// A spring as the earlier page has them: how long, how much bounce.
 #[derive(Clone, Copy)]
@@ -35,7 +36,7 @@ pub(super) struct Slide {
     spring: Spring,
     speed: f32,
     /// It is the note let go: it comes down over the others.
-    landing: bool,
+    pub(super) landing: bool,
 }
 
 impl Slide {
@@ -65,46 +66,30 @@ pub(super) struct Lift {
     /// Scrolls while it is held at the list's edge.
     edge: Option<Task<()>>,
     pointer: Point<Pixels>,
-    /// Where on it it was taken.
+    /// Where on it it was taken, and when.
     grab: Point<Pixels>,
+    since: Instant,
 }
 
+/// What GPUI drags: nothing to see, the board draws the note itself (`aloft`), under the page's scan lines.
 #[derive(Clone)]
 pub(super) struct Carried {
-    pub(super) tile: Rc<Tile>,
-    pub(super) side: f32,
-    /// Where on it it was taken, known once it is.
+    pub(super) id: String,
+    /// Where on the window the button went down, and where on the note that was, known once it is dragged.
+    pub(super) press: Rc<Cell<Point<Pixels>>>,
     pub(super) grab: Rc<Cell<Point<Pixels>>>,
-    pub(super) since: Instant,
 }
-
-/// How much larger a note in the hand is.
-const LARGER: f32 = 0.04;
 
 impl Render for Carried {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.since.elapsed().as_secs_f32();
-        let up = if cx.reduce_motion() || t >= LIFT.rests(0.0) { 1.0 } else { LIFT.at(t, 0.0) };
-        if up != 1.0 {
-            window.request_animation_frame();
-        }
-        let size = 1.0 + LARGER * up;
-        let deep = up.clamp(0.0, 1.0);
-        let grown = self.side * size;
-        let em = f32::from(orbiterm_ui::scope::em_size(window.viewport_size().width));
-        let tile = page(&self.tile, grown, em * size, None, Vec::new(), Vec::new(), cx)
-            .absolute()
-            .left(px((self.side - grown) / 2.0))
-            .top(px((self.side - grown) / 2.0))
-            .bg(ca("bg", 1.0))
-            .border_color(c("accent"))
-            .shadow(carried_light(deep))
-            .font_family(orbiterm_ui::mono())
-            .text_size(px(em * size))
-            .text_color(c("txt"));
-        orbiterm_ui::scope::fs(tile)
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
     }
 }
+
+/// A press that wanders less than this is still a click.
+const STILL: f64 = 6.0;
+/// How much larger a note in the hand is.
+const LARGER: f32 = 0.04;
 
 /// The shadow under a note in the hand and the light around it.
 fn carried_light(k: f32) -> Vec<BoxShadow> {
@@ -156,19 +141,12 @@ impl NotesBoard {
         }
     }
 
-    /// How far from its place a tile is drawn now, how much of the way a note let go still has, and whether it is one.
-    pub(super) fn sliding(&self, id: &str) -> (Point<f32>, Option<f32>) {
-        self.slides.get(id).filter(|s| s.going()).map_or((Point::default(), None), |s| (s.offset(), s.landing.then(|| s.left().0)))
-    }
-
     pub(super) fn carry(&mut self, note: &Carried, pointer: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.scope.is_some() || self.found.is_some() {
+        if self.scope.is_some() || self.found.is_some() || self.lift.is_none() && (pointer - note.press.get()).magnitude() < STILL {
             return;
         }
-        let id = &note.tile.note.id;
-        let Some(from) = self.notes.iter().position(|n| n.note.id == *id) else { return };
-        let grab = note.grab.get();
-        let lift = self.lift.get_or_insert_with(|| Lift { id: id.clone(), at: from, over: None, wait: None, edge: None, pointer, grab });
+        let Some(from) = self.notes.iter().position(|n| n.note.id == note.id) else { return };
+        let lift = self.lift.get_or_insert_with(|| Lift { id: note.id.clone(), at: from, over: None, wait: None, edge: None, pointer, grab: note.grab.get(), since: Instant::now() });
         lift.pointer = pointer;
         let over = self.under(pointer, cx);
         let lift = self.lift.as_mut().expect("just set");
@@ -287,18 +265,72 @@ impl NotesBoard {
         }
         cx.notify();
     }
-}
 
-impl Slide {
-    fn offset(&self) -> Point<f32> {
-        let k = self.left().0;
-        point(self.from.x * k, self.from.y * k)
+    /// The note in the hand or coming down from it, over the board.
+    pub(super) fn aloft(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.lift.is_none() && !self.slides.values().any(|s| s.landing) {
+            return None;
+        }
+        let view = cx.entity();
+        let over = canvas(
+            move |_, window, cx| {
+                let (mut note, at, em) = view.update(cx, |b, cx| b.raised(window, cx))?;
+                window.with_rem_size(Some(em), |window| note.prepaint_as_root(at, AvailableSpace::min_size(), window, cx));
+                Some((note, em))
+            },
+            |_, note, window, cx| {
+                if let Some((mut note, em)) = note {
+                    window.with_rem_size(Some(em), |window| note.paint(window, cx));
+                }
+            },
+        );
+        Some(over.absolute())
+    }
+
+    /// That note, its corner on the window, and its em.
+    fn raised(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<(AnyElement, Point<Pixels>, Pixels)> {
+        let (_, side, area) = self.grid;
+        let shown = self.shown();
+        let (n, at, up) = if let Some(l) = &self.lift {
+            let t = l.since.elapsed().as_secs_f32();
+            let up = if cx.reduce_motion() || t >= LIFT.rests(0.0) { 1.0 } else { LIFT.at(t, 0.0) };
+            if up != 1.0 {
+                window.request_animation_frame();
+            }
+            (shown.iter().find(|n| n.note.id == l.id)?, l.pointer - l.grab, up)
+        } else {
+            let (i, s) = shown.iter().enumerate().find_map(|(i, n)| Some((i, self.slides.get(&n.note.id).filter(|s| s.landing)?)))?;
+            let (p, top) = (self.place(i, cx) + s.offset(), self.list.0.borrow().base_handle.offset().y);
+            (&shown[i], area.origin + point(px(p.x), px(p.y) + top), s.left().0)
+        };
+        let by = 1.0 + LARGER * up;
+        let em = f32::from(scope::em_size(window.viewport_size().width)) * by;
+        let k = up.clamp(0.0, 1.0);
+        let rest = if n.note.pinned || n.note.in_window { c("accent") } else { shape::frame() };
+        let face = enlarged(by, || self.face(n, side * by, em, cx))
+            .bg(c("bg").blend(orbiterm_ui::glass()).blend(orbiterm_ui::glass()))
+            .border_color(orbiterm_ui::mix(rest, c("accent"), k))
+            .shadow(carried_light(k))
+            .font_family(orbiterm_ui::mono())
+            .text_size(px(em));
+        let note = if self.lift.is_some() { face.into_any_element() } else { self.answering_tile(face, n, window, cx).into_any_element() };
+        let more = px(side * (by - 1.0) / 2.0);
+        Some((note, at - point(more, more), px(em)))
     }
 }
 
-/// The look of a note coming down, `left` of its way still to go: as in the hand, less and less.
-pub(super) fn landing(tile: Stateful<Div>, side: f32, left: f32) -> Deferred {
-    let k = left.clamp(0.0, 1.0);
-    let grown = side * (1.0 + LARGER * k);
-    deferred(div().size(px(side)).relative().child(tile.absolute().size(px(grown)).bg(ca("bg", 1.0)).border_color(orbiterm_ui::mix(shape::frame(), c("accent"), k)).shadow(carried_light(k)).ml(px((side - grown) / 2.0)).mt(px((side - grown) / 2.0))))
+/// What `draw` makes, `by` times as large: the lengths it gives are for a page with that much more zoom.
+fn enlarged<T>(by: f32, draw: impl FnOnce() -> T) -> T {
+    let zoom = scope::zoom();
+    scope::set_zoom(zoom * by);
+    let made = draw();
+    scope::set_zoom(zoom);
+    made
+}
+
+impl Slide {
+    pub(super) fn offset(&self) -> Point<f32> {
+        let k = self.left().0;
+        point(self.from.x * k, self.from.y * k)
+    }
 }

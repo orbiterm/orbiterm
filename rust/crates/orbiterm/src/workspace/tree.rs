@@ -1,7 +1,8 @@
 //! A tab's splits: the tree of its terminals and the dividers between them.
 
 use super::Workspace;
-use crate::ui::ca;
+use crate::ui::scope::cpx;
+use crate::ui::{c, ca};
 use gpui::prelude::*;
 use gpui::*;
 
@@ -133,6 +134,8 @@ impl Node {
 }
 
 const SMALLEST: f32 = 0.08;
+/// Between two terminals.
+const GAP: f32 = 5.0;
 
 fn move_divider(children: &mut [(Node, f32)], first: usize, by: f32) {
     let both = children[first].1 + children[first + 1].1;
@@ -170,16 +173,29 @@ impl Workspace {
             ids[0]
         };
         let (before, after) = (edge(before), edge(after));
-        let line = div().bg(ca("accent", 0.28)).when(axis == Axis::Horizontal, |d| d.w(px(1.0)).h_full()).when(axis == Axis::Vertical, |d| d.h(px(1.0)).w_full());
+        let across = axis == Axis::Horizontal;
+        // Windows' lights up under the pointer and while it is dragged.
+        let (color, thick) = match (cfg!(windows), self.dividing == Some((before, after))) {
+            (true, false) => (ca("accent", 0.2), 1.0),
+            (true, true) => (c("accent"), 2.0),
+            (false, _) => (ca("accent", 0.45), 1.5),
+        };
+        let line = div().bg(color).when(across, |d| d.w(cpx(thick)).h_full()).when(!across, |d| d.h(cpx(thick)).w_full());
+        let line = line.when(cfg!(windows), |d| {
+            d.group_hover("divider", move |s| {
+                let s = s.bg(c("accent"));
+                if across { s.w(cpx(2.0)) } else { s.h(cpx(2.0)) }
+            })
+        });
         div()
             .id(SharedString::from(format!("divider-{before}-{after}")))
+            .group("divider")
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .when(axis == Axis::Horizontal, |d| d.w(px(5.0)).h_full().cursor_col_resize())
-            .when(axis == Axis::Vertical, |d| d.h(px(5.0)).w_full().cursor_row_resize())
-            .hover(|s| s.bg(ca("accent", 0.35)))
+            .when(axis == Axis::Horizontal, |d| d.w(cpx(GAP)).h_full().cursor_col_resize())
+            .when(axis == Axis::Vertical, |d| d.h(cpx(GAP)).w_full().cursor_row_resize())
             .on_drag(DividerDrag { before, after, axis }, |d, _, _, cx| cx.new(|_| DividerDrag { before: d.before, after: d.after, axis: d.axis }))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 // Double click: the two share their room evenly.
@@ -220,6 +236,7 @@ impl Workspace {
         let drag = ev.drag(cx);
         let (before, after, axis) = (drag.before, drag.after, drag.axis);
         let drawn = self.drawn.clone();
+        self.dividing = Some((before, after));
         self.with_divider(before, after, |children, i| {
             let span = |n: &Node| {
                 let mut ids = Vec::new();

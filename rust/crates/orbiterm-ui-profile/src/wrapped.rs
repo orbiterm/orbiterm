@@ -522,6 +522,7 @@ impl Render for EntryCard {
             .font_family(common::sans())
             .text_color(c("txt"))
             .cursor_pointer()
+            .transition(orbiterm_ui::motion::ms(140).only(&[Fading::Border, Fading::Shadow]).calm())
             .hover(move |s| s.border_color(accent).shadow(vec![BoxShadow { color: accent.opacity(0.16), offset: point(px(0.0), px(6.0)), blur_radius: px(20.0), spread_radius: px(0.0), inset: false }]))
             .focus_visible(|s| s.border_color(c("hi")))
             .on_click(|_, window, cx| open(window, cx))

@@ -3,7 +3,6 @@
 
 use super::notes;
 use super::update::install;
-use crate::chrome::pk_button;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
@@ -212,15 +211,42 @@ impl Notices {
     }
 }
 
+/// What a note's strip says.
+fn says(who: String) -> Div {
+    notice::whose().child(div().flex_none().child(who))
+}
+
 /// The strip of a note: its plate, what it says, then the rest.
 fn strip(tag: Tag, who: String, rest: impl IntoIterator<Item = AnyElement>) -> Div {
-    let who = div().relative().flex().items_center().min_w_0().overflow_hidden().whitespace_nowrap().gap(pt(6.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).child(div().flex_none().child(who));
-    head(tag, std::iter::once(who.into_any_element()).chain(rest))
+    head(tag, std::iter::once(says(who).into_any_element()).chain(rest))
 }
 
 /// A line of what's new: `›` before it.
 fn news(line: String, tint: Hsla) -> Div {
     div().relative().pl(pt(14.0)).text_color(c("hi")).line_height(relative(1.55)).child(div().absolute().left(pt(1.0)).text_color(tint).font_weight(FontWeight::BOLD).child("›")).child(ui::one_line(line))
+}
+
+/// `.mb-actions button`, in the card's glow.
+fn action(id: &'static str, label: String, main: bool, glow: Hsla) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(pt(26.0))
+        .px(pt(12.0))
+        .rounded(pt(4.0))
+        .border_1()
+        .whitespace_nowrap()
+        .cursor(ui::shape::pointer())
+        .map(|d| if main { d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD) } else { d.border_color(glow.opacity(0.5)).text_color(c("txt")) })
+        .hover(move |s| {
+            let s = s.border_color(c("accent")).shadow(vec![notice::light(glow.opacity(0.4), 10.0)]);
+            if main { s.bg(c("accent-soft")) } else { s.text_color(c("hi")) }
+        })
+        .child(label)
 }
 
 impl Notices {
@@ -238,8 +264,8 @@ impl Notices {
             Kind::Update(version) => {
                 let tint = c("cyan");
                 let tag = Tag::strip(tag_words(&t("messages.update.tag")), tint).light(light);
-                let see = div().relative().flex_none().text_size(pt(10.0)).text_color(c("dim")).child(t("messages.update.see")).into_any_element();
-                (Look::new(tint), Some(NoticeEvent::OpenUpdate), strip(tag, tp("messages.update.out", &[("version", &version)]), [see]))
+                let see = div().flex_none().text_size(pt(10.0)).text_color(c("dim")).font_weight(FontWeight::NORMAL).child(t("messages.update.see"));
+                (Look::new(tint), Some(NoticeEvent::OpenUpdate), head(tag, [says(tp("messages.update.out", &[("version", &version)])).child(see).into_any_element()]))
             }
             Kind::Updated { version, lines } => {
                 let tint = c("cyan");
@@ -264,12 +290,12 @@ impl Notices {
                 let tint = c("warn");
                 let tag = Tag::new(tag_words(&t("messages.restart.tag")), tint).light(light);
                 let words = div().px(pt(12.0)).pt(pt(9.0)).pb(pt(4.0)).text_color(c("hi")).text_size(pt(13.0)).line_height(relative(1.45)).child(tp("messages.restart.text", &[("version", &version)]));
-                let now = pk_button("restart-now", t("messages.restart.now"), true).h(pt(26.0)).rounded(pt(4.0)).px(pt(12.0)).on_click(cx.listener(|this, _, _, cx| {
+                let now = action("restart-now", t("messages.restart.now"), true, tint).on_click(cx.listener(|this, _, _, cx| {
                     this.queue.retain(|k| !matches!(k, Kind::Restart { .. }));
                     this.close(cx);
                     install(cx);
                 }));
-                let later = pk_button("restart-ok", t("messages.ok"), false).h(pt(26.0)).rounded(pt(4.0)).px(pt(12.0)).on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+                let later = action("restart-ok", t("messages.ok"), false, tint).on_click(cx.listener(|this, _, _, cx| this.close(cx)));
                 let body = div()
                     .child(strip(tag, tp("messages.restart.at", &[("time", &notice::stamp(at_ms))]), [close(tint, cx)]))
                     .child(words)

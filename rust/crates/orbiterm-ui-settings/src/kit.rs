@@ -5,8 +5,11 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::prefs;
 use orbiterm_ui::notice::light;
+use orbiterm_ui::scope::{cpx, zoom};
+use orbiterm_ui::motion::{ms, toward};
 use orbiterm_ui::{c, ca, em, layer, mono, shape};
 use std::rc::Rc;
+use std::time::Duration;
 
 /// A size in the page's pixels, larger with the app's text.
 pub fn u(size: f32) -> Rems {
@@ -173,7 +176,7 @@ pub fn fold(id: &'static str, title: impl Into<SharedString>, what: impl Into<Sh
                 .child(caps_plain(&title))
                 .child(div().font_family(sans()).text_size(u(SMALL)).line_height(relative(1.2)).text_color(c("txt3")).child(what.into())),
         )
-        .when(open, |d| d.child(bx(inner).w_full().mt(u(6.0))))
+        .when(open, |d| d.child(bx(inner).w_full()))
 }
 
 /// The keyboard's ring drawn inside what has it.
@@ -194,8 +197,9 @@ pub(crate) fn switch_low(id: impl Into<ElementId>, on: bool, label: impl Into<Sh
 fn switch_in(w: f32, h: f32, id: impl Into<ElementId>, on: bool, able: bool, label: impl Into<SharedString>, change: impl Fn(bool, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     let label: SharedString = label.into();
     let color = if on { c("green") } else { ca("accent", 0.45) };
-    let knob = div().absolute().top(u(h / 2.0 - 9.2)).left(u(if on { 18.0 } else { 2.0 })).size(u(16.4)).rounded_full();
+    let knob = div().absolute().top(u(h / 2.0 - 9.2)).size(u(16.4)).rounded_full().transition(ms(180).only(&[Fading::Background]).calm());
     let knob = if on { knob.bg(color).shadow(vec![light(ca("green", 0.7), 8.0)]) } else { knob.bg(c("dim")) };
+    let knob = toward("knob", if on { 18.0 } else { 2.0 }, Duration::from_millis(180), move |x| knob.left(u(x)).into_any_element()).calm();
     div()
         .id(id)
         .relative()
@@ -317,6 +321,7 @@ pub fn button_bare(id: impl Into<ElementId>, label: SharedString, look: Look, ab
         .whitespace_nowrap()
         .role(Role::Button)
         .aria_label(label)
+        .when(look != Look::Danger, |d| d.transition(ms(120).only(&[Fading::Background, Fading::Border, Fading::Text])))
         .map(|d| {
             if main && able {
                 d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD)
@@ -375,12 +380,12 @@ pub fn over_dimmed(free: bool, focus: &FocusHandle, alpha: f32) -> Stateful<Div>
 
 /// The glass of a dialog: dark from the top, the accent's glow in the top two fifths.
 pub fn glass(d: Div) -> Div {
-    orbiterm_ui::layer::dialog_ground(d)
+    orbiterm_ui::layer::dialog_ground(d, cpx(12.0))
 }
 
 /// The sheet itself, as wide as asked where there is room.
 pub fn sheet(width: Rems) -> Stateful<Div> {
-    sheet_on(orbiterm_ui::layer::dialog_ground_solid(div()), width)
+    sheet_on(orbiterm_ui::layer::dialog_ground_solid(div(), cpx(12.0)), width)
 }
 
 /// `sheet` on a ground of its own.
@@ -394,7 +399,7 @@ pub fn sheet_on(ground: Div, width: Rems) -> Stateful<Div> {
         .w(width)
         .max_w(relative(0.94))
         .max_h(relative(0.9))
-        .rounded(px(12.0))
+        .rounded(u(12.0))
         .shadow(vec![
             BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), px(30.0)), blur_radius: px(90.0), spread_radius: px(0.0), inset: false },
             BoxShadow { color: ca("accent", 0.3), offset: point(px(0.0), px(0.0)), blur_radius: px(40.0), spread_radius: px(0.0), inset: false },
@@ -409,7 +414,8 @@ pub fn sheet_on(ground: Div, width: Rems) -> Stateful<Div> {
 
 /// The sheet's lit edge (`.pk-border`), laid over the content: its last child.
 pub fn sheet_edge() -> Div {
-    orbiterm_ui::edge::over_border_turning(5.0, 12.0, 2.0, 0.0)
+    let z = zoom();
+    orbiterm_ui::edge::over_border_turning(5.0, 12.0 * z, 2.0 * z, 0.0)
 }
 
 /// A window's three lights: the red one closes the sheet on top, the other two are dim.
@@ -433,10 +439,10 @@ pub fn sheet_title(title: impl Into<SharedString>, with_lights: bool) -> Div {
         .gap(u(9.0))
         .h(u(34.0))
         .px(u(14.0))
-        .rounded_t(px(12.0))
+        .rounded_t(u(12.0))
         .relative()
         .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.0), 1.0)))
-        .child(orbiterm_ui::chrome::title_grid())
+        .child(orbiterm_ui::chrome::title_grid(cpx(1.0)))
         .when(with_lights, |d| d.child(lights()))
         .children(orbiterm_ui::pictures::title_logo(16.0, u))
         .child(shape::spaced(&title.into(), 0.14, u(12.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).line_height(relative(1.4)))
@@ -454,7 +460,7 @@ pub fn sheet_foot(note: impl Into<SharedString>) -> Div {
         .border_t_1()
         .border_color(ca("accent", 0.3))
         .bg(black().opacity(0.3))
-        .rounded_b(px(12.0))
+        .rounded_b(u(12.0))
         // `.pk-sel`: clipped, not shortened with dots.
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(note.into()))
 }

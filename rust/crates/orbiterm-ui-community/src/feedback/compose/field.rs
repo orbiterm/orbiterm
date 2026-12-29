@@ -8,7 +8,7 @@ fn paste_key() -> &'static str {
 }
 
 impl FeedbackWindow {
-    pub(super) fn field(&self, text: &str, cx: &Context<Self>) -> Div {
+    pub(super) fn field(&self, text: &str, focused: bool, cx: &Context<Self>) -> Div {
         let n = self.files.len();
         let tiles = self.files.iter().enumerate().map(|(i, f)| self.tile(i, f, cx));
         let area = div()
@@ -16,18 +16,16 @@ impl FeedbackWindow {
             .overflow_hidden()
             .px(rem(0.75))
             .pt(rem(0.625))
-            .text_color(c("hi"))
-            .text_size(em(1.04))
+            .text_color(c(if self.sending { "txt3" } else { "hi" }))
+            .text_size(cpx(13.0))
+            .line_height(relative(1.5))
             .relative()
             .child(Textarea::new(&self.body))
             // The hint is drawn here, not by the field: it is two lines that wrap, as on the page.
-            .when(text.is_empty(), |d| d.child(div().absolute().top(rem(0.625)).left(rem(0.75)).right(rem(0.75)).text_color(c("dim2")).text_size(em(1.04)).line_height(relative(1.5)).child(t("cloud.feedback.placeholder"))));
-        div()
+            .when(text.is_empty(), |d| d.child(div().absolute().top(rem(0.625)).left(rem(0.75)).right(rem(0.75)).text_color(c("dim2")).child(t("cloud.feedback.placeholder"))));
+        chrome::pk_field(focused)
             .flex()
             .flex_col()
-            .border_1()
-            .border_color(ca("accent", 0.4))
-            .bg(black().opacity(0.42))
             .child(area)
             .when(n > 0, |d| d.child(div().id("fbk-tray").role(Role::List).aria_label(t("cloud.feedback.attached")).flex().gap(rem(0.5)).px(rem(0.75)).py(rem(0.625)).overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::NONE).children(tiles)))
             .child(self.bar(cx))
@@ -41,6 +39,7 @@ impl FeedbackWindow {
         let add_off = self.busy() || full;
         let add = div()
             .id("fbk-add")
+            .group("fbk-add")
             .flex()
             .flex_none()
             .items_center()
@@ -52,20 +51,21 @@ impl FeedbackWindow {
             .border_1()
             .whitespace_nowrap()
             .text_size(rem(0.75))
+            .line_height(relative(1.0))
             .aria_label(t("cloud.feedback.attach"))
-            .child(ui::icon(parts::PLUS, 0.9, if add_off { c("dim") } else { c("accent-soft") }))
+            .child(parts::glyph(parts::PLUS, 14.0, if add_off { c("dim") } else { c("accent-soft") }).when(!add_off, |i| i.group_hover("fbk-add", |s| s.text_color(c("hi")))))
             .child(t("cloud.feedback.attach"));
         let add = if add_off {
-            add.border_color(c("dim2")).text_color(c("dim")).cursor_default()
+            add.border_color(ca("dim2", 0.9)).text_color(c("dim")).cursor_default()
         } else {
             add.border_color(ca("accent", 0.35))
                 .bg(ca("accent", 0.08))
                 .text_color(c("accent-soft"))
-                .cursor_pointer()
+                .cursor(ui::shape::pointer())
                 .hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.16)).text_color(c("hi")))
                 .on_click(cx.listener(|this, _, _, cx| this.pick(cx)))
         };
-        let kbd = div().px(rem(0.25)).rounded(rem(0.1875)).bg(white().opacity(0.08)).text_color(c("txt2")).child(paste_key());
+        let kbd = div().px(rem(0.25)).py(rem(0.125)).rounded(rem(0.1875)).bg(parts::cream(0.08)).text_color(c("txt2")).child(paste_key());
         let hint = if full {
             div().child(t("cloud.feedback.full"))
         } else if n > 0 && has_video {
@@ -89,8 +89,8 @@ impl FeedbackWindow {
             .border_color(ca("accent", 0.16))
             .bg(ca("accent", 0.035))
             .child(add)
-            .child(div().flex_1().min_w_0().overflow_hidden().h_full().flex().items_center().whitespace_nowrap().text_size(rem(0.6875)).text_color(c("dim")).child(hint.min_w_0().overflow_hidden().text_ellipsis()))
-            .child(div().flex_none().pr(rem(0.375)).text_size(rem(0.6875)).text_color(c("txt3")).child(count))
+            .child(div().flex_1().min_w_0().overflow_hidden().h_full().flex().items_center().whitespace_nowrap().text_size(rem(0.6875)).line_height(relative(1.0)).text_color(c("dim")).child(hint.min_w_0().overflow_hidden().text_ellipsis()))
+            .child(div().flex_none().pr(rem(0.375)).text_size(rem(0.6875)).line_height(relative(1.0)).text_color(c("txt3")).child(count))
     }
 
     /// Why a file wasn't added, until the user puts it away.
@@ -113,7 +113,8 @@ impl FeedbackWindow {
             .bg(bg)
             .text_color(tone)
             .text_size(rem(0.71875))
-            .child(div().mt(rem(0.125)).child(ui::icon(if same { parts::SAME } else { parts::WARN }, 1.1, tone)))
+            .line_height(relative(1.45))
+            .child(div().flex_none().w(rem(1.0)).mt(rem(0.125)).child(parts::glyph(if same { parts::SAME } else { parts::WARN }, 14.0, tone)))
             .child(
                 div()
                     .flex_1()
@@ -124,6 +125,7 @@ impl FeedbackWindow {
             .child(
                 div()
                     .id(("fbk-nx", i))
+                    .group("fbk-nx")
                     .flex()
                     .items_center()
                     .justify_center()
@@ -131,9 +133,9 @@ impl FeedbackWindow {
                     .rounded(rem(0.25))
                     .text_color(c("txt3"))
                     .cursor_pointer()
-                    .hover(|s| s.bg(white().opacity(0.08)).text_color(c("hi")))
+                    .hover(|s| s.bg(parts::cream(0.08)))
                     .aria_label(t("cloud.feedback.dismiss"))
-                    .child(ui::icon(parts::X, 0.8, c("txt3")))
+                    .child(parts::glyph(parts::X, 12.0, c("txt3")).group_hover("fbk-nx", |s| s.text_color(c("hi"))))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if i < this.notes.len() {
                             let gone = this.notes.remove(i);

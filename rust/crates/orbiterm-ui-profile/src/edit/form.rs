@@ -36,8 +36,8 @@ fn picture_name(path: &std::path::Path) -> bool {
 }
 
 /// A site's sign in its place, 16 px wide.
-fn sign(glyph: &'static str, color: Hsla) -> Div {
-    div().flex().flex_none().items_center().justify_center().size(u(16.0)).child(mark(glyph, 15.0, color))
+fn sign(mark: Svg) -> Div {
+    div().flex().flex_none().items_center().justify_center().size(u(16.0)).child(mark)
 }
 
 impl Render for Edit {
@@ -304,7 +304,7 @@ impl Edit {
             .when(!full, |d| {
                 d.child(label(t("profile.edit.addLink"))).child(
                     field(self.add_in.focus_handle(cx).is_focused(window), bad)
-                        .child(sign(glyph, if known { c("accent-soft") } else { c("txt3") }))
+                        .child(sign(mark(glyph, 15.0, if known { c("accent-soft") } else { c("txt3") }).transition(orbiterm_ui::motion::ms(120))))
                         .child(div().flex_1().min_w_0().text_color(c("hi")).child(Input::new(&self.add_in)))
                         .child(add),
                 )
@@ -330,7 +330,7 @@ impl Edit {
             .border_1()
             .border_color(ca("accent", 0.16))
             .bg(black().opacity(0.22))
-            .child(sign(s.glyph, c("accent-soft")))
+            .child(sign(mark(s.glyph, 15.0, c("accent-soft"))))
             .child(div().flex().flex_col().flex_1().min_w_0().child(div().text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD).text_size(u(11.0)).line_height(u(14.0)).child(s.label)).child(div().id(SharedString::from(format!("pe-url-{id}"))).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("hi")).tooltip(tip(url.clone())).child(short_text(s.id, &url))))
             .child(
                 cross(SharedString::from(format!("pe-del-{id}")), tp("profile.edit.removeLink", &[("site", s.label)]), t("common.remove"), true).on_click(cx.listener(move |this, _, window, cx| {
@@ -434,7 +434,7 @@ impl Edit {
             .border_color(ca("accent", 0.3))
             .bg(ca("accent", 0.06))
             .text_color(c("txt2"))
-            .child(sign(GITHUB_SVG, c("accent-soft")))
+            .child(sign(mark(GITHUB_SVG, 15.0, c("accent-soft"))))
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(common::rich(&tp("profile.edit.suggest", &[("url", gh.trim_start_matches("https://"))]), FontWeight::SEMIBOLD)))
             .child(button("pe-suggest", t("profile.edit.add"), Kind::Plain, true).on_click(cx.listener(move |this, _, _, cx| this.put("github", gh.clone(), cx))))
     }

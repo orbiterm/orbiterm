@@ -9,6 +9,9 @@ use std::sync::Arc;
 /// Which AIs work in a folder, asked from any thread.
 pub type AskAis = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 
+/// The folders the AIs ran in lately, newest first, with when (ms), asked from another thread: the engine may be busy.
+pub type AskRecent = Box<dyn FnOnce() -> Vec<(String, f64)> + Send>;
+
 pub trait Host {
     /// A terminal in `dir` (the Ring's slice, a folder of the picker). `account`: the Claude account picked in the picker's chip
     /// (only with two or more); `told`: the picker's bottom bar said who works there, so the new chat doesn't say it again.
@@ -24,9 +27,9 @@ pub trait Host {
         false
     }
 
-    /// The folders the AIs ran in lately, newest first, with when (ms): the picker's RECENT list.
-    fn recent_folders(&self, _max: usize, _cx: &App) -> Vec<(String, f64)> {
-        Vec::new()
+    /// The picker's RECENT list, `max` folders at most.
+    fn recent_folders(&self, _max: usize, _cx: &App) -> AskRecent {
+        Box::new(Vec::new)
     }
 
     /// The AI tools working in the repo `dir` is in (`["Claude", "Codex"]`): the picker's bottom bar says so.

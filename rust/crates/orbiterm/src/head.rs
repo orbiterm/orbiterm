@@ -25,6 +25,10 @@ use orbiterm_model::streamer;
 use orbiterm_ui_env as env;
 use std::time::Duration;
 
+/// How high the head of a terminal window is, and its foot.
+pub const HEIGHT: f32 = 62.0;
+pub const FOOT: f32 = 26.0;
+
 /// One terminal, as its head and foot tell it.
 pub struct Facts {
     pub id: EntityId,

@@ -68,8 +68,9 @@ impl AcctChipState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum AcctNoteKind {
-    /// A rate limit was hit. `what`: "5h" or "week". `to`: the account that has room; else `other_out` says why none.
-    Limit { from: AcctMark, what: String, fills: String, to: Option<AcctMark>, other_out: Option<String> },
+    /// A rate limit was hit. `what`: "5h" or "week". `fills`: when it fills again, as a part of a sentence, `when` the time alone, if it is
+    /// known. `to`: the account that has room; else `other_out` says why none.
+    Limit { from: AcctMark, what: String, fills: String, when: String, to: Option<AcctMark>, other_out: Option<String> },
     /// 5% or less in a window, and another account has more than 20% in it. `key`: once per account, window and reset.
     Low { from: AcctMark, what: String, to: AcctMark, idle: bool, key: String },
     /// A switch was made: the quiet note until the next prompt.
@@ -95,6 +96,10 @@ impl AcctNote {
     /// The bold part (what happened).
     pub fn main_text(&self) -> String {
         match &self.kind {
+            // Windows says until when in one sentence where no other account has room.
+            AcctNoteKind::Limit { from, what, fills, when, to: None, .. } if cfg!(windows) => {
+                tp(&format!("claudeAccounts.limit.outUntil.{what}"), &[("label", &from.label), ("when", if when.is_empty() { fills } else { when })])
+            }
             AcctNoteKind::Limit { from, what, .. } => tp(&format!("claudeAccounts.limit.out.{what}"), &[("label", &from.label)]),
             AcctNoteKind::Low { from, what, .. } => tp(&format!("claudeAccounts.low.{what}"), &[("label", &from.label)]),
             AcctNoteKind::Went { to, .. } => tp("claudeAccounts.went.main", &[("label", &to.label)]),
@@ -105,12 +110,14 @@ impl AcctNote {
     /// The dim part after it (a narrow window leaves it out).
     pub fn tail_text(&self) -> String {
         match &self.kind {
+            AcctNoteKind::Limit { to: None, other_out, .. } if cfg!(windows) => other_out.clone().unwrap_or_default(),
             AcctNoteKind::Limit { fills, to, other_out, .. } => {
                 // With an account to go on with, its button says so.
                 let f = tp("claudeAccounts.limit.fills", &[("when", fills)]);
                 if let (None, Some(o)) = (to, other_out) { format!("{f} {o}") } else { f }
             }
             AcctNoteKind::Low { to, idle, .. } => tp(if *idle { "claudeAccounts.limit.continue" } else { "claudeAccounts.low.switchEnd" }, &[("label", &to.label)]),
+            AcctNoteKind::Went { from_label, fills: None, .. } if cfg!(windows) && !from_label.is_empty() => tp("claudeAccounts.went.fills", &[("from", from_label), ("when", &t("claudeAccounts.fills.later"))]),
             AcctNoteKind::Went { from_label, fills, .. } => fills.as_ref().map(|f| tp("claudeAccounts.went.fills", &[("from", from_label), ("when", f)])).unwrap_or_default(),
             AcctNoteKind::Switching { .. } => String::new(),
         }
@@ -297,10 +304,11 @@ pub fn decide_note(
         });
         let week_out = w.week.map_or(100.0, |x| x.0) <= 0.0 && w.five.map_or(0.0, |x| x.0) > 0.0;
         let reset = if week_out { w.week.map(|x| x.1) } else { w.five.map(|x| x.1) }.unwrap_or(0.0);
-        let fills = if reset > 0.0 { tp(if week_out { "claudeAccounts.fills.on" } else { "claudeAccounts.fills.at" }, &[("when", &clock_text(reset, false))]) } else { t("claudeAccounts.fills.later") };
+        let when = if reset > 0.0 { clock_text(reset, false) } else { String::new() };
+        let fills = if reset > 0.0 { tp(if week_out { "claudeAccounts.fills.on" } else { "claudeAccounts.fills.at" }, &[("when", &when)]) } else { t("claudeAccounts.fills.later") };
         let what = if week_out { "week" } else { "5h" }.to_owned();
         if let Some((best, _)) = best {
-            return Some(AcctNote { kind: AcctNoteKind::Limit { from: me, what, fills, to: Some(AcctMark::new(best)), other_out: None }, sid: b.id.clone() });
+            return Some(AcctNote { kind: AcctNoteKind::Limit { from: me, what, fills, when, to: Some(AcctMark::new(best)), other_out: None }, sid: b.id.clone() });
         }
         if let Some(first) = others.first() {
             let r = windows_of(first).five.map_or(0.0, |x| x.1);
@@ -310,7 +318,7 @@ pub fn decide_note(
             } else {
                 t("claudeAccounts.others.many")
             };
-            return Some(AcctNote { kind: AcctNoteKind::Limit { from: me, what, fills, to: None, other_out: Some(other_out) }, sid: b.id.clone() });
+            return Some(AcctNote { kind: AcctNoteKind::Limit { from: me, what, fills, when, to: None, other_out: Some(other_out) }, sid: b.id.clone() });
         }
         return None;
     }

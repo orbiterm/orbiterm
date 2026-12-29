@@ -92,30 +92,6 @@ pub(crate) fn topbtn(id: impl Into<ElementId>, label: String, main: bool) -> Sta
         .child(label)
 }
 
-/// The browser's own cross of a search field with something in it (`type=search`). A click empties the field.
-pub(crate) fn clear_find(field: &Entity<gpui_base::input::InputState>, cx: &App) -> Option<Stateful<Div>> {
-    let full = !field.read(cx).value().is_empty();
-    full.then(|| {
-        div()
-            .id("clear-find")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .ml(pt(4.0))
-            .size(pt(10.0))
-            .rounded_full()
-            .bg(white().opacity(0.25))
-            .text_color(c("bg"))
-            // The press stays with the field, which keeps the caret.
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .child(glyph::sign(glyph::CLOSE, 7.0))
-    })
-}
-
 /// A text of the catalogs, when they have it.
 pub(crate) fn known(key: &str) -> Option<String> {
     Some(orbiterm_base::t(key)).filter(|s| s != key)

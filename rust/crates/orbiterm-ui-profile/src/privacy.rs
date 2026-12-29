@@ -429,7 +429,7 @@ impl Privacy {
                     .items_baseline()
                     .gap(u(4.0))
                     .child(orbiterm_ui::one_line(name.clone()).text_color(c("hi")).font_weight(FontWeight::BOLD))
-                    .child(div().flex_none().text_color(c("txt3")).font_family(mono()).text_size(u(11.0)).line_height(relative(1.0)).child(common::tag(int(person, "tag")))),
+                    .child(div().flex_none().text_color(c("txt3")).font_family(mono()).pb(u(3.5)).text_size(u(11.0)).line_height(relative(1.0)).child(common::tag(int(person, "tag")))),
             )
             .child(button(SharedString::from(format!("unblock-{}", s(person, "id"))), t("comments.blocks.unblock"), move |cx| me.update(cx, |m, cx| m.set_blocked(&who, false, cx))))
     }

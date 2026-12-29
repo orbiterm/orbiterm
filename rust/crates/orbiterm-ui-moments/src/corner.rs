@@ -174,6 +174,11 @@ impl Badged {
     }
 }
 
+/// A friend's picture and level. Of somebody else the cards know neither: the letter is in the first rank's colour.
+fn looks(m: &Moments, id: &str) -> (Option<String>, i64) {
+    m.world.friend(id).map_or((None, 1), |f| (f.who.avatar.clone(), f.who.level))
+}
+
 /// A ring of one colour round a shape, `wide` points from its edge.
 fn ring(color: Hsla, wide: f32, inset: bool) -> BoxShadow {
     BoxShadow { color, offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(wide), inset }
@@ -335,8 +340,9 @@ impl Corner {
         let accent = c("accent");
         let m = moments.read(cx);
         let f = m.world.friend(&by.id);
-        let p = f.map_or(&by, |f| &f.who).clone();
         let name = f.and_then(|f| f.nick.clone()).unwrap_or_else(|| by.some_name());
+        let (avatar, level) = looks(m, &by.id);
+        let avatar = avatar.or(by.avatar);
         let mut tag = div().flex().items_center().gap(u(6.0)).child(icon(BUBBLE, 13.0 / orbiterm_ui::TEXT, c("ink"))).child(tag_words(&t("messages.comment.tag")));
         if more > 0 {
             let others = tp("messages.comment.more", &[("count", &more.to_string()), ("n", &more.to_string())]);
@@ -344,14 +350,14 @@ impl Corner {
         }
         let place = whose().text_color(c("txt2")).font_weight(FontWeight::NORMAL).child(t("messages.comment.where"));
         let picture = Badged { side: 44.0, letter: 18.0, mark: 22.0, out: 6.0, ground: c("glass-top"), shadows: vec![ring(c("surface"), 2.0, false), ring(ca("accent", 0.55), 1.0, true)] };
-        let quote = (!text.is_empty()).then(|| div().mt(u(3.0)).text_size(u(12.5)).line_height(relative(1.45)).text_color(c("txt2")).child(quoted(&text, u(12.5), Some(2))));
+        let quote = (!text.is_empty()).then(|| div().mt(u(3.0)).text_size(u(12.5)).line_height(relative(1.45)).text_color(c("txt2")).child(quoted(&text, u(12.5), 6, Some(2))));
         let body = div()
             .flex()
             .gap(u(12.0))
             .pt(u(12.0))
             .px(u(12.0))
             .pb(u(13.0))
-            .child(picture.view(p.avatar.as_deref(), &name, p.level, icon(BUBBLE, 13.0 / orbiterm_ui::TEXT, accent), cx))
+            .child(picture.view(avatar.as_deref(), &name, level, icon(BUBBLE, 13.0 / orbiterm_ui::TEXT, accent), cx))
             .child(div().flex_1().min_w_0().child(line(tp("messages.comment.line", &[("name", &name)]), 14.0)).children(quote));
         let head = head(Tag::new(tag, accent).light(light), row(place, end(Some(at), vec![self.close(accent)])));
         Face { look: Look::new(accent), press: opens("messages.comment.title", What::Comments), body: div().child(head).child(body) }

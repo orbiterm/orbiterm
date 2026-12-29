@@ -15,8 +15,8 @@ use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoi
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GWL_EXSTYLE, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SM_SWAPBUTTON,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED,
+    FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetCursorPos, GetSystemMetrics, HWND_NOTOPMOST, HWND_TOPMOST, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SetWindowPos,
 };
 
 /// Above every other app's windows, or an ordinary window again.
@@ -26,21 +26,6 @@ pub fn pin(window: &Window, on: bool) {
     }
     if let Some(h) = hwnd(window) {
         unsafe { SetWindowPos(h, if on { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
-    }
-}
-
-/// The whole window `percent` opaque, its text and title bar too, as Electron's `opacity` makes it (a layered window's alpha).
-pub fn opacity(window: &Window, percent: u8) {
-    if hidden() {
-        return;
-    }
-    if let Some(h) = hwnd(window) {
-        // SAFETY: the window's own extended style gets the layered bit, then its alpha.
-        unsafe {
-            let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
-            SetWindowLongPtrW(h, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
-            SetLayeredWindowAttributes(h, 0, (255 * percent as u32 / 100) as u8, LWA_ALPHA);
-        }
     }
 }
 

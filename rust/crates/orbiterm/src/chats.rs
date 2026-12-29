@@ -16,7 +16,7 @@ use orbiterm_model::streamer;
 use orbiterm_model::trash::{self, Roots};
 use orbiterm_ui::{modes, party};
 use orbiterm_ui_git as git;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 mod cards;
 mod controls;
 mod moves;
+mod renaming;
 mod saved;
 pub use cards::bars;
 
@@ -59,8 +60,7 @@ pub struct ChatsView {
     page: PageState,
     list: ListView,
     search: Entity<InputState>,
-    /// A chat being renamed: its id and its field.
-    rename: Option<(String, Entity<InputState>, Subscription)>,
+    rename: Option<renaming::Renaming>,
     /// Live cards folded to one line.
     collapsed: HashSet<String>,
     saved_shown: bool,
@@ -74,6 +74,8 @@ pub struct ChatsView {
     /// Where the stop was drawn, and whether it still has to be scrolled into sight.
     place: Rc<Cell<Option<Bounds<Pixels>>>>,
     reach: Rc<Cell<bool>>,
+    /// A new favourite the list still has to scroll to, and since when.
+    reveal: Rc<RefCell<Option<(String, Instant)>>>,
     /// The shared envs' row, once their panel runs.
     envs: Option<Subscription>,
     /// What Source Control found: the changes chip on the cards.
@@ -151,6 +153,7 @@ impl ChatsView {
             keyboard: false,
             place: Rc::default(),
             reach: Rc::default(),
+            reveal: Rc::default(),
             envs: None,
             scm,
             over: None,
@@ -180,7 +183,7 @@ impl ChatsView {
         self.page.active_alt = hub.list.active_alt.clone();
         self.page.picked_chats = hub.chats.selected_chats.clone();
         self.page.picked_folders = hub.chats.selected_folders.clone();
-        self.page.renaming = self.rename.as_ref().map(|(id, _, _)| id.clone());
+        self.page.renaming = self.rename.as_ref().filter(|r| !r.card).map(|r| r.id.clone());
         self.list = view::build(&hub.list, &self.page, now_ms());
         cx.notify();
     }
@@ -428,56 +431,6 @@ impl ChatsView {
         self.hub.read(cx).chats.everything().into_iter().find(|i| i.id == id)
     }
 
-    fn start_rename(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx));
-        input.update(cx, |state, cx| {
-            // Set the way a typed change does (a default value is not in the field's own text until it is drawn: an Enter before
-            // that read an empty name and cleared the one the chat had).
-            state.set_value(title.clone(), window, cx);
-            state.focus(window, cx);
-            state.select_all(window, cx);
-        });
-        // Enter keeps what the field held before the key: an Enter that is also fed to the text handler as a character
-        // (a newline, dropped by a one-line field) would first empty a selected field, so the last typed state is tracked here.
-        let typed = std::rc::Rc::new(std::cell::RefCell::new(title));
-        // Enter keeps the name (as main, also an unchanged one); Esc or a click elsewhere leaves it.
-        let watch = cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                *typed.borrow_mut() = input.read(cx).value().to_string();
-            } else if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
-                && let Some((id, _, _)) = this.rename.take()
-            {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    let name = typed.borrow().trim().to_owned();
-                    this.hub.update(cx, |hub, cx| hub.rename(&id, &name, cx));
-                }
-                this.rebuild(cx);
-            }
-        });
-        self.rename = Some((id, input, watch));
-        self.rebuild(cx);
-    }
-
-    /// The field of the chat being renamed, in its row or its card.
-    fn rename_field(&self, id: &str, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        let (_, input, _) = self.rename.as_ref().filter(|r| r.0 == id)?;
-        Some(
-            div()
-                .id("rename")
-                .aria_label(t("chats.rename.aria"))
-                .w_full()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                    if ev.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        this.rename = None;
-                        this.rebuild(cx);
-                    }
-                }))
-                .child(ui::field(Input::new(input))),
-        )
-    }
-
     fn show_menu(&mut self, items: Vec<view::MenuItem>, at: Point<Pixels>, act: impl Fn(&mut Self, &str, &mut Window, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
         let act = std::rc::Rc::new(act);
         let this = cx.weak_entity();
@@ -512,13 +465,13 @@ impl ChatsView {
         let selected = hub.chats.selected_chats.contains(&row.id);
         let many = (selected && hub.chats.selected_chats.len() > 1).then_some(hub.chats.selected_chats.len());
         let items = view::chat_menu(&row, many, selected, card, &hub.list, self.page.mac);
-        self.show_menu(items, at, move |this, id, window, cx| this.row_action(&row, id, window, cx), window, cx);
+        self.show_menu(items, at, move |this, id, window, cx| this.row_action(&row, card, id, window, cx), window, cx);
     }
 
-    fn row_action(&mut self, row: &RowView, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn row_action(&mut self, row: &RowView, card: bool, action: &str, window: &mut Window, cx: &mut Context<Self>) {
         let id = row.id.clone();
         match action {
-            "rename" => self.start_rename(id, row.title.clone(), window, cx),
+            "rename" => self.start_rename(id, card, row.title.clone(), window, cx),
             "favorite" | "archive" => {
                 let Some(item) = self.item(&id, cx) else { return };
                 if action == "favorite" {

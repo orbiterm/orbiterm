@@ -20,7 +20,11 @@ use orbiterm_cloud::cloud::Link;
 use orbiterm_cloud::social;
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use orbiterm_ui::person::{Mark, admin_mark};
-use orbiterm_ui::{icon, layer, mono, shape, tip};
+use orbiterm_ui::ease;
+use orbiterm_ui::motion::ms;
+use orbiterm_ui::notice::light;
+use orbiterm_ui::scope::cpx;
+use orbiterm_ui::{ca, down, icon, layer, mix, mono, shape, sysmono, tip};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -72,6 +76,8 @@ pub struct Console {
     just_held: bool,
     /// 0: two columns, 1: one, 2: a very narrow one (the page's 46rem and 30rem).
     tier: u8,
+    /// The mode was just turned on over this person: the console comes in once.
+    entering: bool,
     durs: FocusHandle,
     cools: FocusHandle,
     focus: FocusHandle,
@@ -96,8 +102,9 @@ impl Console {
         // A profile just opened: "turned itself off" belonged to the one before.
         mode.update(cx, |m, _| m.timed_out = false);
         let mut subs = vec![
-            cx.subscribe(&mode, |this: &mut Self, _, _: &ModeEvent, cx| {
+            cx.subscribe(&mode, |this: &mut Self, mode, _: &ModeEvent, cx| {
                 this.form = None;
+                this.entering = mode.read(cx).on;
                 cx.notify();
             }),
             cx.observe(&mode, |_, _, cx| cx.notify()),
@@ -144,6 +151,7 @@ impl Console {
             hold_gen: 0,
             just_held: false,
             tier: 0,
+            entering: false,
             durs: cx.focus_handle(),
             cools: cx.focus_handle(),
             focus: cx.focus_handle(),
@@ -408,29 +416,45 @@ fn small_button(id: impl Into<ElementId>, label: String, disabled: bool) -> Stat
         .px(rem(0.75))
         .rounded_full()
         .bg(cream(0.07))
-        .border_1()
-        .border_color(line())
+        .shadow(vec![ring(line())])
         .text_color(cream(1.0))
         .font_family(read_font())
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(fs(13.0))
+        .line_height(relative(1.0))
         .whitespace_nowrap()
+        .role(Role::Button)
         .aria_label(label.clone())
         .child(label);
-    if disabled { b.opacity(0.4).cursor_default() } else { b.cursor_pointer().hover(|s| s.bg(cream(0.13)).border_color(cream(0.4))) }
+    let b = b.transition(ms(120).only(&[Fading::Background, Fading::Shadow]).calm());
+    if disabled { b.opacity(0.4).cursor_default() } else { b.cursor(shape::pointer()).hover(|s| s.bg(cream(0.13)).shadow(vec![ring(cream(0.4))])) }
 }
 
-fn skel(w: Pixels, h: Pixels) -> Div {
-    div().w(w).h(h).rounded(rem(0.375)).bg(cream(0.07))
+/// A line that isn't there yet (`.bd-skel`).
+fn skel(id: impl Into<ElementId>, w: impl Into<Length> + Clone, h: f32) -> impl IntoElement {
+    let bar = div().w(w).h(rem(h)).rounded(rem(0.375));
+    bar.with_animation(id, Animation::new(Duration::from_millis(1400)).repeat().with_easing(pulsating_between(0.0, 1.0)), |d, k| d.bg(ca("accent", 0.06 + 0.1 * k)))
 }
 
-impl Render for Console {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let narrow = self.tier > 0;
-        let this = cx.weak_entity();
-        let name = self.name.clone();
-        let region = tp("admin.region", &[("name", &name)]);
-        let head = div()
+impl Console {
+    fn head(&self) -> Div {
+        let title = div()
+            .flex()
+            .items_baseline()
+            .gap(rem(0.375))
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_color(cream(1.0))
+            .font_weight(FontWeight(650.0))
+            .text_size(fs(15.0))
+            .line_height(fs(20.0))
+            .child(text("admin.mode"))
+            .child(orbiterm_ui::one_line(format!("· {}", self.name)).text_color(txt2()).font_weight(FontWeight::MEDIUM))
+            .child(div().text_color(txt3()).font_family(sysmono()).font_weight(FontWeight::MEDIUM).text_size(fs(13.0)).line_height(relative(1.0)).relative().top(cpx(-2.0)).child(self.tag.clone()));
+        let only = div().flex().flex_none().items_center().gap(rem(0.375)).ml_auto().text_color(txt3()).text_size(fs(12.0)).whitespace_nowrap();
+        div()
+            .relative()
             .flex()
             .flex_wrap()
             .items_center()
@@ -442,42 +466,23 @@ impl Render for Console {
             .border_b_1()
             .border_color(hair())
             .child(admin_mark(Mark::Large).mx_0())
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap(rem(0.375))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_color(cream(1.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(fs(15.0))
-                    .child(text("admin.mode"))
-                    .child(orbiterm_ui::one_line(format!("· {name}")).text_color(txt2()).font_weight(FontWeight::MEDIUM))
-                    .child(div().text_color(txt3()).font_family(orbiterm_ui::mono()).text_size(fs(13.0)).child(self.tag.clone())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(rem(0.375))
-                    .ml_auto()
-                    .text_color(txt3())
-                    .text_size(fs(12.0))
-                    .whitespace_nowrap()
-                    .child(icon(EYE, 0.95, txt3()))
-                    .child(text("admin.only")),
-            );
+            .child(title)
+            .child(only.child(icon(EYE, 1.12, txt3())).child(text("admin.only")))
+    }
+}
+
+impl Render for Console {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
         let body = if self.prof.is_none() {
-            self.skeleton(narrow)
+            self.skeleton()
         } else if self.view().is_none() {
-            div().px(rem(1.25)).pb(rem(1.125)).pt(rem(0.5)).text_color(txt2()).child(text("admin.noView")).into_any_element()
+            div().px(rem(1.25)).pb(rem(1.125)).pt(rem(0.75)).text_color(txt2()).child(text("admin.noView")).into_any_element()
         } else {
-            self.full(narrow, cx)
+            self.full(self.reason.focus_handle(cx).is_focused(window), cx)
         };
-        div()
+        let corner = || div().absolute().size(rem(0.625)).border_color(orange());
+        let console = div()
             .id("moderation-console")
             .track_focus(&self.focus)
             .key_context("Moderation")
@@ -490,21 +495,20 @@ impl Render for Console {
             .flex()
             .flex_col()
             .w_full()
-            .rounded(px(4.0))
+            .rounded(cpx(4.0))
             .bg(bg())
-            .border_1()
-            .border_color(line())
+            .shadow(vec![BoxShadow { offset: point(px(0.0), rem_px(1.0)), ..light(black().opacity(0.5), 40.0) }])
             .text_color(cream(1.0))
             .font_family(read_font())
             .text_size(fs(13.0))
+            .line_height(fs(18.0))
             .role(Role::Region)
-            .aria_label(region)
-            .shadow_lg()
+            .aria_label(tp("admin.region", &[("name", &self.name)]))
             .child(
                 // Its own width decides the layout.
                 canvas(
-                    move |bounds, window, cx| {
-                        let under = |n: f32| bounds.size.width < rem(n).to_pixels(window.rem_size());
+                    move |bounds, _, cx| {
+                        let under = |n: f32| bounds.size.width < rem_px(n);
                         let tier = u8::from(under(46.0)) + u8::from(under(30.0));
                         let _ = this.update(cx, |this, cx| {
                             if this.tier != tier {
@@ -518,9 +522,14 @@ impl Render for Console {
                 .absolute()
                 .size_full(),
             )
-            .child(div().absolute().top(px(-1.0)).left(px(-1.0)).size(px(10.0)).border_t_2().border_l_2().border_color(orange()))
-            .child(div().absolute().bottom(px(-1.0)).right(px(-1.0)).size(px(10.0)).border_b_2().border_r_2().border_color(orange()))
-            .child(head)
+            // Lit from above, inside its hairline.
+            .child(div().absolute().top_0().left_0().right_0().h(rem(3.25)).rounded_t(cpx(4.0)).bg(down(rgb(0x1c110a).into(), bg())))
+            .child(div().absolute().inset_0().rounded(cpx(4.0)).shadow(vec![ring(line())]))
+            .child(self.head())
             .child(body)
+            .child(corner().top_0().left_0().border_t(cpx(2.0)).border_l(cpx(2.0)))
+            .child(corner().bottom_0().right_0().border_b(cpx(2.0)).border_r(cpx(2.0)));
+        let whole = div().w_full().child(console);
+        if self.entering { drop_in("md-in", 8.0, whole).into_any_element() } else { whole.into_any_element() }
     }
 }

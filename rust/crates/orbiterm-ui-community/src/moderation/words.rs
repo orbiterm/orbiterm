@@ -90,7 +90,7 @@ pub fn when_text(ms: f64) -> String {
     } else if diff == 1 {
         tp("admin.when.yesterday", &[("time", &fmt::hour(ms))])
     } else {
-        fmt::date(ms)
+        fmt::day_at(ms)
     }
 }
 
@@ -101,7 +101,8 @@ pub fn log_time(ms: f64) -> String {
 
 /// A moment in full, for a tip.
 pub fn full(ms: f64) -> String {
-    format!("{} {}", fmt::date(ms), fmt::hour(ms))
+    let between = if crate::common::lang() == "tr" { " " } else { " at " };
+    format!("{}{between}{}", fmt::day_year(fmt::local(ms).date_naive()), fmt::time_of_day(ms))
 }
 
 /// One line of the record: the words, and where the person's name stands in them (it is drawn bold).

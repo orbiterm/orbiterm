@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 impl Moments {
     /// `what`: xp, fire, fire-hot, rare, note, comment, noteinvite, envinvite, clash, fired, fired-many, alarm, alarm-many, levelup,
-    /// rankup, reveal, reveal-grand, flames, flames-hot, lock, lost, show, danger, plate, strike-<friend's id>. `ms`: how far into it.
+    /// rankup, reveal, reveal-grand, flames, flames-hot, lock, lost, show, danger, seek, lock-seek, plate, strike-<friend's id>. `ms`: how
+    /// far into it.
     pub fn demo(&mut self, what: &str, ms: u64, cx: &mut Context<Self>) {
         let ago = |ms: u64| Instant::now().checked_sub(Duration::from_millis(ms)).unwrap_or_else(Instant::now);
         let person = |id: &str, name: &str, tag: i64, admin: bool| Person { id: id.into(), name: name.into(), tag, avatar: None, level: 30 + tag % 40, admin };

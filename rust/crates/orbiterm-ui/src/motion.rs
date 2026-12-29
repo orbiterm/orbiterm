@@ -75,6 +75,17 @@ pub fn blink(step: usize, from: f32) -> f32 {
     [from, (from + 0.25) / 2.0, 0.25, (from + 0.25) / 2.0][step % 4]
 }
 
+/// css's `transition: … <ms>ms` (its curve `ease`) for the colours, strength and shadows an element's states change:
+/// `.transition(motion::ms(120))`. Where main's says more: `.only(&[Fading::Border])`, `.calm()` (at once with reduced motion).
+pub fn ms(ms: u64) -> StyleTransition {
+    StyleTransition::new(Duration::from_millis(ms), super::ease::ease)
+}
+
+/// The same with `ease-out`.
+pub fn ms_out(ms: u64) -> StyleTransition {
+    StyleTransition::new(Duration::from_millis(ms), super::ease::ease_out)
+}
+
 /// An element built from a number on its way to `target`, as css `transition: … <period> ease` brings it there. The first time it
 /// stands at it.
 #[derive(IntoElement)]
@@ -82,11 +93,26 @@ pub struct Toward<F: FnOnce(f32) -> AnyElement + 'static> {
     id: ElementId,
     target: f32,
     period: Duration,
+    curve: fn(f32) -> f32,
+    calm: bool,
     build: F,
 }
 
 pub fn toward<F: FnOnce(f32) -> AnyElement + 'static>(id: impl Into<ElementId>, target: f32, period: Duration, build: F) -> Toward<F> {
-    Toward { id: id.into(), target, period, build }
+    Toward { id: id.into(), target, period, curve: super::ease::ease, calm: false, build }
+}
+
+impl<F: FnOnce(f32) -> AnyElement + 'static> Toward<F> {
+    pub fn curve(mut self, curve: fn(f32) -> f32) -> Self {
+        self.curve = curve;
+        self
+    }
+
+    /// At once with reduced motion.
+    pub fn calm(mut self) -> Self {
+        self.calm = true;
+        self
+    }
 }
 
 struct Way {
@@ -97,12 +123,15 @@ struct Way {
 
 impl<F: FnOnce(f32) -> AnyElement + 'static> RenderOnce for Toward<F> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (target, period) = (self.target, self.period.as_secs_f32());
+        let (target, period, curve) = (self.target, self.period.as_secs_f32(), self.curve);
+        let at_once = self.calm && cx.reduce_motion();
         let way = window.use_keyed_state(self.id, cx, |_, _| Way { from: target, to: target, since: None });
         let (value, moves) = way.update(cx, |way, _| {
+            if at_once {
+                *way = Way { from: target, to: target, since: None };
+            }
             let done = way.since.map_or(1.0, |at| (at.elapsed().as_secs_f32() / period).min(1.0));
-            let now = super::ease::ease(done);
-            let now = way.from + (way.to - way.from) * now;
+            let now = way.from + (way.to - way.from) * curve(done);
             if way.to != target {
                 *way = Way { from: now, to: target, since: Some(Instant::now()) };
                 return (now, true);
@@ -194,28 +223,61 @@ impl RenderOnce for Sweep {
         if !shape::current().sweep {
             return Empty.into_any_element();
         }
+        // It is drawn 300 x 40 and stretched to three headers' width and one's height, about its middle.
+        let pose = |w: f32, h: f32, at: f32| Transformation::scale(size(w / 100.0, h / 40.0)).with_translation(point(px((2.0 * at - 0.5) * w - 150.0), px(h / 2.0 - 20.0)));
         let moves = front::app(window, cx);
-        let color = ca("accent-soft", 0.18);
-        canvas(
-            move |b, window, cx| {
-                let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-                // It is drawn 300 x 40 and stretched to three headers' width and one's height, about its middle.
-                let pose = |at: f32| Transformation::scale(size(w / 100.0, h / 40.0)).with_translation(point(px((2.0 * at - 0.5) * w - 150.0), px(h / 2.0 - 20.0)));
-                let light = svg().data(LIGHT.as_bytes()).absolute().top_0().left_0().w(px(300.0)).h(px(40.0)).text_color(color);
-                let light = if moves {
-                    light.with_timed_transformation(TimedTransformation::new(PERIOD).from(pose(0.0)).to(pose(1.0)).with_max_fps(30.0).always())
-                } else {
-                    light.with_transformation(pose(phase(PERIOD)))
-                };
-                let mut light = div().relative().size_full().overflow_hidden().child(light).into_any_element();
-                light.prepaint_as_root(b.origin, b.size.map(AvailableSpace::Definite), window, cx);
-                light
-            },
-            |_, mut light, window, cx| light.paint(window, cx),
-        )
-        .absolute()
-        .inset_0()
-        .size_full()
+        light(LIGHT, size(300.0, 40.0), ca("accent-soft", 0.18), move |b, light| {
+            let (w, h) = (f32::from(b.width), f32::from(b.height));
+            if moves {
+                light.with_timed_transformation(TimedTransformation::new(PERIOD).from(pose(w, h, 0.0)).to(pose(w, h, 1.0)).with_max_fps(30.0).always())
+            } else {
+                light.with_transformation(pose(w, h, phase(PERIOD)))
+            }
+        })
         .into_any_element()
     }
+}
+
+/// A light of `color`, `part` as wide as its box, that crosses it from left to right again and again (`shimmer`).
+pub fn crossing(color: Hsla, part: f32, period: Duration) -> impl IntoElement {
+    const BAR: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10"><defs><linearGradient id="l"><stop offset="0" stop-opacity="0"/><stop offset=".5"/><stop offset="1" stop-opacity="0"/></linearGradient></defs><rect width="100" height="10" fill="url(#l)"/></svg>"##;
+    light(BAR, size(100.0, 10.0), color, move |b, light| {
+        let (w, h) = (f32::from(b.width), f32::from(b.height));
+        let pose = |middle: f32| Transformation::scale(size(w * part / 100.0, h / 10.0)).with_translation(point(px(middle * w - 50.0), px(h / 2.0 - 5.0)));
+        light.with_timed_transformation(TimedTransformation::new(period).from(pose(-part / 2.0)).to(pose(1.0 + part / 2.0)).with_max_fps(60.0).always())
+    })
+}
+
+/// `picture`, an svg of this size, over the whole box and cut off at its edges; `place` puts it where it belongs in a box so large.
+fn light(picture: &'static str, own: Size<f32>, color: Hsla, place: impl Fn(Size<Pixels>, Svg) -> Svg + 'static) -> impl IntoElement {
+    canvas(
+        move |b, window, cx| {
+            let light = svg().data(picture.as_bytes()).absolute().top_0().left_0().w(px(own.width)).h(px(own.height)).text_color(color);
+            let mut light = div().relative().size_full().overflow_hidden().child(place(b.size, light)).into_any_element();
+            light.prepaint_as_root(b.origin, b.size.map(AvailableSpace::Definite), window, cx);
+            light
+        },
+        |_, mut light, window, cx| light.paint(window, cx),
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
+/// `what`, over the whole box, comes and goes once in each `period`: text with the light round it, shadows.
+pub fn breathing(period: Duration, what: impl IntoElement) -> impl IntoElement {
+    let mut what = what.into_any_element();
+    canvas(
+        move |b, window, cx| {
+            what.prepaint_as_root(b.origin, b.size.map(AvailableSpace::Definite), window, cx);
+            what
+        },
+        move |b, mut what, window, cx| {
+            let breath = TimedTransformation::new(period).from(Transformation::alpha(0.0)).to(Transformation::alpha(1.0)).with_alpha_easing(Easing::EaseInOut).alternate();
+            window.with_timed(breath, b.dilate(px(100.0)), |window| what.paint(window, cx));
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
 }

@@ -198,6 +198,7 @@ pub(super) fn item(cm: &Comment, scope: &'static str, first: bool, filter: bool,
         .ml_auto()
         .opacity(0.0)
         .group_hover(group.clone(), |s| s.opacity(1.0))
+        .transition(orbiterm_ui::motion::ms(120).calm())
         .when(cm.can_delete, |d| {
             d.child(act(key("del"), TRASH, "comments.delete", "comments.deleteTip", true).on_click(move |_, window, cx| {
                 let _ = d1.owner.update(cx, |me, cx| me.delete(c1.clone(), window, cx));

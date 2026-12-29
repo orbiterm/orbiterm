@@ -638,6 +638,7 @@ fn act(id: &'static str, label: String, mark: &'static str, main: bool, able: bo
         .text_size(u(14.0))
         .text_color(ink)
         .shadow(lights(false))
+        .transition(ui::motion::ms(120))
         .map(|d| match main {
             true => d.font_weight(FontWeight::BOLD).bg(fill("accent-soft", "accent")),
             false => d.font_weight(FontWeight::SEMIBOLD).bg(ca("glass-top", 0.55)),
@@ -648,7 +649,7 @@ fn act(id: &'static str, label: String, mark: &'static str, main: bool, able: bo
             _ => d.cursor(pointer()).tab_index(0).hover(move |s| s.shadow(lights(true)).text_color(c("hi"))),
         })
         .when(able, |d| d.focus_visible(move |s| s.shadow([lights(false), vec![common::around(c("accent-soft"))]].concat())))
-        .child(icon(mark, 1.12, ink).when(able && !main, |i| i.group_hover(id, |s| s.text_color(c("hi")))))
+        .child(icon(mark, 1.12, ink).when(able && !main, |i| i.transition(ui::motion::ms(120)).group_hover(id, |s| s.text_color(c("hi")))))
         .child(label)
 }
 

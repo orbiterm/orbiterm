@@ -424,7 +424,7 @@ impl Menu {
             .when(picked == Some(i) && self.in_sub == sub, |d| d.aria_active_descendant())
             .when(!chat && !fr && self.over.is_none(), |d| d.px(em(0.8)).py(em(0.35)).rounded(em(0.3)))
             .when(matches!(self.over, Some(Over::Place(_))), |d| d.px(px(8.0)).py(px(5.0)).rounded(px(4.0)))
-            .when(self.over == Some(Over::Account), |d| d.flex().items_center().gap(px(6.0)).pl(px(4.0)).pr(px(10.0)).py(px(5.0)).rounded(px(5.0)))
+            .when(self.over == Some(Over::Account), |d| d.flex().items_center().gap(px(6.0)).h(px(24.0)).pl(px(4.0)).pr(px(10.0)).rounded(px(5.0)))
             .when(fr, |d| d.flex().items_center().px(cpx(9.0)).py(cpx(6.0)).rounded(cpx(4.0)))
             .when(chat, |d| d.flex().items_center().gap(em(6.0 / TEXT)).min_h(em(26.0 / TEXT)).px(em(10.0 / TEXT)).rounded(em(3.0 / TEXT)))
             .cursor_pointer()
@@ -508,7 +508,7 @@ impl Menu {
                 .border_b_1()
                 .border_color(ca("accent", 0.2))
                 .text_size(px(9.5))
-                .line_height(px(11.0))
+                .line_height(crate::line::tall(&mono(), px(9.5)))
                 .text_color(c("dim"))
                 .into_any_element(),
             Item::Off { label, .. } | Item::Head(label) if !(sub && self.panel && matches!(item, Item::Head(_))) => still(label).px(em(0.8)).py(em(0.35)).whitespace_nowrap().text_color(c("dim")).into_any_element(),
@@ -541,6 +541,10 @@ impl Menu {
                 let dot = (chat && !more.presence.is_empty()).then(|| person::dot(&more.presence, 9.0, c("panel")));
                 let unread = (chat && more.unread > 0).then(|| person::unread(more.unread, 13.0));
                 let row = row.when(!more.presence.is_empty(), |d| d.aria_description(format!("{} {}", person::presence_label(&more.presence, false), more.unread)));
+                // `.mn-ctx`: a long name wraps in the narrow menu, and a picture makes its row 1 px taller.
+                if self.friends && !self.panel {
+                    return row.when(icon.is_some(), |d| d.pt(cpx(7.0))).children(pic(*icon, color)).child(div().min_w_0().child(label.clone())).into_any_element();
+                }
                 row.children(dot).children(pic(*icon, color)).child(label.clone()).children(unread).children(end).into_any_element()
             }
             Item::Choice { label, detail, on, icon, .. } if self.panel => self
@@ -676,7 +680,7 @@ fn over_list(over: Over) -> Stateful<Div> {
             .bg(ca("surface", 0.8))
             .font_family(mono())
             .text_size(px(11.0))
-            .line_height(px(13.0))
+            .line_height(crate::line::tall(&mono(), px(11.0)))
             .shadow(vec![shade(black().opacity(0.6), 12.0, 30.0), shade(ca("accent", 0.25), 0.0, 18.0)]),
         Over::Account => list
             .min_w(px(176.0))

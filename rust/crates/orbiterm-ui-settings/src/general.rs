@@ -126,7 +126,10 @@ impl SettingsPage {
         }
         let idle = kit::segments("cu-idle", Some(&(cleanup::idle_hours() as i64)), &idles, true, keep("cleanupIdleHours"));
         rows.push(kit::line(t("settings.cu.idle"), t("settings.cu.idle.hint"), idle).into_any_element());
-        let open = kit::button("cleanup-open", t("settings.cu.open"), Look::Plain, true, |_, window, cx| host(cx).open_cleanup(window, cx));
+        let open = kit::button("cleanup-open", t("settings.cu.open"), Look::Plain, true, |_, window, cx| {
+            crate::close_settings(window, cx);
+            host(cx).open_cleanup(window, cx);
+        });
         rows.push(kit::line(t("settings.cu.now"), t(if cfg!(windows) { "settings.cu.now.hintWin" } else { "settings.cu.now.hint" }), open).into_any_element());
         out.push((50, kit::group(t("settings.g.memory"), rows).into_any_element()));
         out

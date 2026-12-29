@@ -55,6 +55,7 @@ impl ShipSheet {
     }
 
     pub(super) fn line_field(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        self.line.update(cx, |l, _| l.set_editor_style(typed()));
         let focus = self.line.read(cx).focus_handle(cx);
         if !self.busy() {
             self.stops.add(focus.clone());
@@ -84,6 +85,7 @@ impl ShipSheet {
         body.push(label(t("ship.field.title")).mb(u(6.0)).into_any_element());
         body.push(self.line_field(window, cx));
         body.push(hint(ship_sheet::suggest_title(&d.title, d.create.as_ref(), &s.branch, d.mask.is_some()).hint));
+        self.text.update(cx, |t, _| t.set_editor_style(typed()));
         let text_focus = self.text.read(cx).focus_handle(cx);
         if !busy {
             self.stops.add(text_focus.clone());

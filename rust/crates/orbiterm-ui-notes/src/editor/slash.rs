@@ -1,6 +1,6 @@
 //! The "/" menu: the blocks one can make, found by what is typed after the slash.
 
-use super::{geom, NoteEditor, Pos};
+use super::{floating, NoteEditor, Pos};
 use crate::{c, ca, em};
 use gpui::prelude::*;
 use gpui::*;
@@ -70,6 +70,22 @@ fn matching(q: &str) -> Vec<Cmd> {
     let mut ranked: Vec<(i32, Cmd)> = all.into_iter().map(|c| (rank(&c), c)).filter(|(r, _)| *r < 9).collect();
     ranked.sort_by_key(|(r, _)| *r);
     ranked.into_iter().map(|(_, c)| c).collect()
+}
+
+/// The square with a command's sign.
+fn tile(on: bool, u: f32) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(30.0 * u))
+        .rounded(px(4.0 * u))
+        .border_1()
+        .border_color(if on { c("accent") } else { crate::line() })
+        .bg(black().opacity(0.3))
+        .text_color(if on { c("accent") } else { c("hi") })
+        .font_weight(FontWeight::BOLD)
 }
 
 impl NoteEditor {
@@ -152,8 +168,7 @@ impl NoteEditor {
         if block >= self.blocks.len() || f32::from(self.area.size.height) <= 0.0 {
             return None;
         }
-        let (x, y, line_h) = self.place_of(Pos { b: block, at: self.caret.at }, window);
-        let at = self.on_window(x, y);
+        let (x, letters, foot) = self.letters_at(Pos { b: block, at: self.caret.at }, window);
         let u = self.unit;
         let s = self.slash.as_ref()?;
         let rows = s.items.iter().enumerate().map(|(i, cmd)| {
@@ -177,27 +192,13 @@ impl NoteEditor {
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(30.0 * u))
-                        .rounded(px(4.0 * u))
-                        .border_1()
-                        .border_color(if on { c("accent") } else { crate::line() })
-                        .bg(black().opacity(0.3))
-                        .text_color(if on { c("accent") } else { c("hi") })
-                        .font_weight(FontWeight::BOLD)
-                        .child(cmd.icon),
-                )
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.choose(i, window, cx)))
+                .child(tile(on, u).child(cmd.icon))
                 .child(
                     div()
                         .min_w_0()
-                        .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).line_height(px(16.2 * u)).child(cmd.name.clone()))
-                        .child(orbiterm_ui::one_line(cmd.hint.clone()).text_color(c("dim")).text_size(px(10.5 * u)).line_height(px(14.175 * u))),
+                        .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).line_height(px((16.2 * u).floor())).child(cmd.name.clone()))
+                        .child(orbiterm_ui::one_line(cmd.hint.clone()).text_color(c("dim")).text_size(px(10.5 * u)).line_height(px((14.175 * u).floor()))),
                 )
         });
         let rows: Vec<_> = rows.collect();
@@ -232,14 +233,12 @@ impl NoteEditor {
         let list = if rows.is_empty() {
             list.child(div().px(em(0.7)).py(em(0.5)).text_color(c("dim")).child(t("notes.menu.none")))
         } else {
-            list.child(div().px(px(8.0 * u)).pt(px(5.0 * u)).pb(px(4.0 * u)).text_color(c("dim2")).text_size(px(10.0 * u)).line_height(px(13.5 * u)).child(orbiterm_ui::shape::spaced(&orbiterm_ui::shape::upper(&t("notes.menu.basic")), 0.14, px(10.0 * u)))).children(rows)
+            list.child(div().px(px(8.0 * u)).pt(px(5.0 * u)).pb(px(4.0 * u)).text_color(c("dim2")).text_size(px(10.0 * u)).line_height(px((13.5 * u).floor())).child(orbiterm_ui::shape::spaced(&orbiterm_ui::shape::upper(&t("notes.menu.basic")), 0.14, px(10.0 * u)))).children(rows)
         };
-        // Under the line, or over it where there is no room below.
-        let height = px((if s.items.is_empty() { 40.0 } else { (32.5 + 38.0 * s.items.len() as f32).min(320.0) }) * u);
-        // (4 px from the letters, which are lower than their line.)
-        let letters = geom(&self.blocks[block], u, block == 0).font_px * 0.58;
-        let below = at.y + px(line_h / 2.0 + letters + 4.0);
-        let top = if below + height > window.viewport_size().height - px(8.0) { (at.y - height - px(4.0)).max(px(8.0)) } else { below };
-        Some(deferred(anchored().position(point(at.x, top)).snap_to_window_with_margin(px(8.0)).child(list)).with_priority(2).into_any_element())
+        // Under the letters, or over them where there is no room below.
+        let height = px((if s.items.is_empty() { 40.0 } else { (32.0 + 38.0 * s.items.len() as f32).min(320.0) }) * u);
+        let below = foot + px(4.0 * u);
+        let top = if below + height > window.viewport_size().height - px(8.0 * u) { (letters - height - px(4.0 * u)).max(px(8.0 * u)) } else { below };
+        Some(floating(point(x, top), px(8.0 * u), list))
     }
 }

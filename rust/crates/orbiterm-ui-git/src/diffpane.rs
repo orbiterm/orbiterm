@@ -265,7 +265,7 @@ impl Render for DiffPane {
             State::Ready(r) => {
                 let (mode, single) = (r.model.mode, r.model.single);
                 let this = cx.entity();
-                let list = list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full();
+                let list = list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).scroll_bar(orbiterm_ui::scroll::NONE).size_full();
                 let mark = |side: char| self.cursor.filter(|c| mode != ViewMode::Split || c.side == side).map(|c| c.top);
                 let split = mode == ViewMode::Split;
                 let right = if mode == ViewMode::Single { single } else { 'b' };

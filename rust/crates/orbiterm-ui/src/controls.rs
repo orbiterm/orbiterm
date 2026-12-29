@@ -1,6 +1,6 @@
-//! Buttons, switches and the other controls the screens are made of.
+//! Buttons, the choice of one of many, and the other controls the screens are made of.
 
-use super::{c, ca, em, hair, icon, icons, line, menu, one_line};
+use super::{c, ca, em, icon, icons, menu, one_line};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::InputState;
@@ -46,43 +46,6 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, look: Lo
 /// How a button that can't be used now looks; leave out its `on_click`.
 pub fn off(button: Stateful<Div>) -> Stateful<Div> {
     button.opacity(0.4).cursor_not_allowed()
-}
-
-/// On or off. `change` gets the new state.
-pub fn switch(id: impl Into<ElementId>, on: bool, label: impl Into<SharedString>, change: impl Fn(bool, &mut Window, &mut App) + 'static) -> Stateful<Div> {
-    div()
-        .id(id)
-        .relative()
-        .flex_none()
-        .w(em(2.7))
-        .h(em(1.5))
-        .rounded_full()
-        .border_1()
-        .cursor_pointer()
-        .aria_label(label.into())
-        .border_color(if on { c("accent") } else { ca("accent", 0.35) })
-        .bg(if on { c("accent") } else { black().opacity(0.3) })
-        .child(div().absolute().top(em(0.14)).left(if on { em(1.34) } else { em(0.16) }).size(em(1.06)).rounded_full().bg(if on { c("ink") } else { c("txt3") }))
-        .on_click(move |_, window, cx| change(!on, window, cx))
-}
-
-/// A choice of a few, side by side.
-pub fn segments<T: Clone + PartialEq + 'static>(id: &'static str, now: &T, all: &[(T, SharedString)], pick: impl Fn(&T, &mut Window, &mut App) + 'static) -> Div {
-    let pick = std::rc::Rc::new(pick);
-    div().flex().flex_none().p(em(0.15)).rounded(em(0.4)).border_1().border_color(hair()).bg(black().opacity(0.22)).children(all.iter().enumerate().map(|(i, (value, label))| {
-        let (value, pick, on) = (value.clone(), pick.clone(), value == now);
-        div()
-            .id((id, i))
-            .px(em(0.8))
-            .py(em(0.25))
-            .rounded(em(0.3))
-            .cursor_pointer()
-            .whitespace_nowrap()
-            .aria_label(label.clone())
-            .map(|d| if on { d.bg(ca("accent", 0.26)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD) } else { d.text_color(c("txt3")).hover(|s| s.text_color(c("hi"))) })
-            .child(label.clone())
-            .on_click(move |_, window, cx| pick(&value, window, cx))
-    }))
 }
 
 /// A choice of many: shows the one picked, and the rest in a menu under it.
@@ -224,67 +187,6 @@ impl Render for Select {
     }
 }
 
-/// A line of settings: what it is and what it does at the left, its control at the right.
-pub fn row(title: impl Into<SharedString>, hint: impl Into<SharedString>, control: impl IntoElement) -> Div {
-    let hint = hint.into();
-    div()
-        .flex()
-        .items_center()
-        .gap(em(1.5))
-        .py(em(0.75))
-        .border_b_1()
-        .border_color(hair())
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_color(c("hi")).child(title.into()))
-                .when(!hint.is_empty(), |d| d.child(div().mt(em(0.15)).text_color(c("txt3")).text_size(em(0.92)).child(hint))),
-        )
-        .child(div().flex_none().child(control))
-}
-
-/// A part's heading inside a page.
-pub fn heading(text: impl Into<SharedString>) -> Div {
-    div().pt(em(1.6)).pb(em(0.5)).text_color(c("accent-soft")).font_weight(FontWeight::BOLD).text_size(em(1.05)).child(text.into())
-}
-
-/// A small label with a colour of its own ("WORKING", "NEW").
-pub fn pill(text: impl Into<SharedString>, color: Hsla) -> Div {
-    div().flex_none().px(em(0.45)).border_1().border_color(color).text_color(color).text_size(em(0.82)).child(text.into())
-}
-
-/// How far something is, 0 to 1.
-pub fn meter(share: f32, color: Hsla) -> Div {
-    div().h(px(5.0)).w_full().bg(white().opacity(0.07)).child(div().h_full().w(relative(share.clamp(0.0, 1.0))).bg(color))
-}
-
-/// A picture from the web in a circle, the first letter of the name until it is there.
-pub fn avatar(url: Option<&str>, name: &str, size: f32, cx: &mut App) -> Div {
-    // Twice the size on the screen's points, at the app's largest text.
-    let picture = url.and_then(|u| crate::pictures::picture(u, (size * 32.0) as u32, cx));
-    let letter = name.chars().next().map(|l| l.to_uppercase().to_string()).unwrap_or_default();
-    let first = div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(c("accent-soft"))
-        .text_size(em(size * 0.45))
-        .font_weight(FontWeight::BOLD)
-        .child(letter);
-    div()
-        .relative()
-        .flex_none()
-        .size(em(size))
-        .rounded_full()
-        .overflow_hidden()
-        .bg(ca("accent", 0.16))
-        .child(first)
-        .when_some(picture, |d, p| d.child(img(p).absolute().inset_0().size_full().rounded_full().object_fit(ObjectFit::Cover)))
-}
-
 /// What stands where a list has nothing: an icon, a title, a sentence.
 pub fn empty(svg_text: &'static str, title: impl Into<SharedString>, text: impl Into<SharedString>) -> Div {
     div()
@@ -300,11 +202,30 @@ pub fn empty(svg_text: &'static str, title: impl Into<SharedString>, text: impl 
         .child(div().max_w(em(34.0)).text_color(c("txt3")).child(text.into()))
 }
 
-/// A page's body: a scrolling column, no wider than text reads well.
-pub fn column(id: impl Into<ElementId>, scroll: &ScrollHandle, width: f32) -> (Stateful<Div>, Div) {
-    let outer = div().id(id).size_full().overflow_y_scroll().track_scroll(scroll).flex().flex_col().items_center();
-    let inner = div().w_full().max_w(em(width)).px(em(2.0)).pb(em(3.0));
-    (outer, inner)
+/// The tick box a page has from its browser (`accent-color: var(--accent)`): WebKit's on the Mac, Chromium's on Windows, each with
+/// its own way to keep the tick seen on a light accent. `u` makes a length of css pixels.
+pub fn page_check(on: bool, u: impl Fn(f32) -> Pixels) -> Div {
+    const WEBKIT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.400 5.250 8.900 9 3.500"/></svg>"##;
+    const CHROMIUM: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 13 13" fill="none" stroke="#000" stroke-width="1.9"><path d="M2.700 6.900 5.250 9.300 10.400 2.700"/></svg>"##;
+    let win = cfg!(windows);
+    let (side, corner) = if win { (13.0, 2.0) } else if on { (12.0, 3.5) } else { (11.0, 3.2) };
+    let margin = (16.0 - side) / 2.0;
+    let d = div().flex_none().size(u(side)).rounded(u(corner));
+    let d = if win { d.m(u(3.0)).ml(u(4.0)) } else { d.mx(u(margin)).my(u(margin - 2.0)) };
+    if !on {
+        return d.bg(white()).border_1().border_color(rgb(if win { 0x767676 } else { 0x8a8a8a }));
+    }
+    let mut ground = Rgba::from(c("accent"));
+    let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let bright = 0.2126 * linear(ground.r) + 0.7152 * linear(ground.g) + 0.0722 * linear(ground.b);
+    let mut ink = white();
+    if win && 1.05 / (bright + 0.05) < 3.0 {
+        ink = rgb(0x3b3b3b).into();
+    } else if !win && bright > 0.5 {
+        let k = (0.5 / bright).powf(1.0 / 2.25);
+        ground = Rgba { r: ground.r * k, g: ground.g * k, b: ground.b * k, a: ground.a };
+    }
+    d.bg(ground).child(svg().data(if win { CHROMIUM } else { WEBKIT }.as_bytes()).size_full().text_color(ink))
 }
 
 /// The end of a search field with something in it: the x that empties it, as each system's browser draws its own.
@@ -329,9 +250,4 @@ pub fn search_clear(field: &Entity<InputState>, cx: &App) -> Option<Stateful<Div
                 })
             })
     })
-}
-
-/// A line around a box that belongs together.
-pub fn card() -> Div {
-    div().p(em(1.0)).rounded(em(0.5)).border_1().border_color(line()).bg(c("panel"))
 }

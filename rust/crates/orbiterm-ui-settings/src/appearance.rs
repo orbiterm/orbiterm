@@ -13,6 +13,8 @@ use orbiterm_model::shortcuts::Shortcuts;
 use orbiterm_model::termlook::TerminalFont;
 use orbiterm_term::settings as term;
 use orbiterm_ui::controls::{Picked, Select};
+use orbiterm_ui::motion::{ms, toward};
+use orbiterm_ui::scope::cpx;
 use orbiterm_ui::{c, ca, fmt, layer, mono, shape, sysmono};
 
 pub const UI_SCALES: [f64; 4] = [1.0, 1.1, 1.25, 1.4];
@@ -111,6 +113,7 @@ pub fn mascot_slot(cx: &App) -> Option<AnyElement> {
         .px(u(18.0))
         .rounded(u(8.0))
         .text_size(u(14.0))
+        .transition(ms(120).only(&[Fading::Shadow]))
     };
     Some(match host(cx).mascot_asset(cx)? {
         MascotAsset::Ready => return None,
@@ -135,7 +138,7 @@ pub fn mascot_slot(cx: &App) -> Option<AnyElement> {
                         .rounded(u(3.0))
                         .overflow_hidden()
                         .bg(ca("accent", 0.18))
-                        .child(div().h_full().w(relative(share)).bg(c("accent"))),
+                        .child(toward("far", share, std::time::Duration::from_millis(250), |k| div().h_full().w(relative(k)).bg(c("accent")).into_any_element()).curve(|t| t)),
                 )
                 .child(div().min_w(u(72.0)).text_color(c("txt")).text_size(u(12.0)).line_height(relative(1.0)).font_weight(FontWeight::SEMIBOLD).font_features(shape::tabular()).child(format!("{} / {of} MB", got / 1_048_576)))
                 .child(
@@ -243,7 +246,10 @@ impl SettingsPage {
             .items_center()
             .gap(u(12.0))
             .child(kit::value(themes::chosen().spec.name.clone()))
-            .child(kit::button("theme-change", t("settings.theme.change"), Look::Plain, true, |_, window, cx| crate::open_themes(window, cx)));
+            .child(kit::button("theme-change", t("settings.theme.change"), Look::Plain, true, |_, window, cx| {
+                crate::close_settings(window, cx);
+                crate::open_themes(window, cx);
+            }));
         let colours = kit::group(t("settings.g.colours"), vec![kit::line(t("settings.theme"), t("settings.theme.hint"), theme).into_any_element()]);
 
         // The text of the interface.
@@ -353,7 +359,7 @@ impl SettingsPage {
             .bg(c("code-bg"))
             .text_color(c("code-fg"))
             .font_family(SharedString::from(if term::has_font(&family) { family } else { term::terminal_font() }))
-            .text_size(px(points))
+            .text_size(cpx(points))
             .line_height(relative(1.35))
             .whitespace_nowrap()
             .overflow_hidden()
@@ -362,7 +368,7 @@ impl SettingsPage {
             .child(div().text_color(c("a2")).child("\u{276f} "))
             .child("claude ")
             .child(div().text_color(c("a3")).child("\"make the login page faster\""))
-            .child(div().ml(px(points * 1.6)).text_color(c("dim")).child("0O 1lI {}"));
+            .child(div().ml(cpx(points * 1.6)).text_color(c("dim")).child("0O 1lI {}"));
         kit::group(
             t("settings.g.termText"),
             vec![

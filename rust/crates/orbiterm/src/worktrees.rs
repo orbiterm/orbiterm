@@ -1,21 +1,22 @@
-//! The worktrees of the terminals: the chip and the button in a terminal's head, the note a second AI gets where another one
-//! works, moving a chat to a worktree of its own, and what the worktree sheets ask of the app.
+//! The worktrees of the terminals: the chip and the button in a terminal's head (chip.rs), the note a second AI gets where another
+//! one works, moving a chat to a worktree of its own, and what the worktree sheets ask of the app.
 
-use crate::accounts::{strip, strip_button};
+mod chip;
+
+pub use chip::{button, chip};
+
 use crate::desk::{self, Desk};
-use crate::head::Facts;
 use crate::hub::{Hub, HubEvent};
-use crate::ui::{self, c, ca, em, icon, icons, layer, menu, mono};
-use crate::{accounts, mcp, window};
+use crate::ui::{ease, layer, menu};
+use crate::{accounts, headnote, mcp, window};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{proc, t, tp};
 use orbiterm_engine::view::SessionBrief;
 use orbiterm_git::nudge::{self, Offer};
-use orbiterm_git::ship::{ChecksKind, Phase, WorktreeStatus, phase};
 use orbiterm_git::ship_state::{ShipEvent, create_keys};
 use orbiterm_git::worktrees::{self as trees, Created, WorktreeInfo};
-use orbiterm_git::{model_source, ship_state};
+use orbiterm_git::model_source;
 use orbiterm_model::accounts::{ClaudeAccounts, DEFAULT_ID};
 use orbiterm_model::launch::{self, AccountPick};
 use orbiterm_model::shortcuts::{Platform, Shortcuts};
@@ -210,7 +211,7 @@ fn drop_offer(name: &str, cx: &mut App) {
     accounts::draw_again(cx);
 }
 
-/// The note under a terminal's head.
+/// The note under a terminal's head. `width`: of the window, in points.
 pub fn note(name: &str, width: f32, cx: &mut App) -> Option<AnyElement> {
     let o = cx.try_global::<Worktrees>()?.offers.get(name)?.clone();
     let (main, rest) = match &o.opened_in {
@@ -223,170 +224,21 @@ pub fn note(name: &str, width: f32, cx: &mut App) -> Option<AnyElement> {
     let words = if opened { ["chat.nudge.closeChat", "chat.nudge.helpClose", "chat.nudge.dismiss"] } else { ["chat.nudge.open", "chat.nudge.helpOpen", "chat.nudge.notNow"] }.map(t);
     let [go, help, later] = words;
     let later_help = if opened { t("chat.nudge.helpDismiss") } else { tp("chat.nudge.helpNotNow", &[("folder", &o.folder)]) };
-    Some(
-        strip(c("accent"), icons::BRANCH, main, if width < 34.0 { String::new() } else { rest }, spoken)
-            .child(strip_button("nudge-yes", go, true, Some(help)).on_click(move |_, window, cx| {
-                if opened {
-                    desk::with(&yes, window, cx, |w, id, window, cx| w.ask_end_opened(id, window, cx));
-                } else {
-                    move_chat(&yes, window, cx);
-                }
-            }))
-            .child(strip_button("nudge-no", later, false, Some(later_help)).on_click(move |_, _, cx| {
-                if !opened {
-                    nudge::quiet(&o.top);
-                }
-                drop_offer(&no, cx);
-            }))
-            .into_any_element(),
-    )
-}
-
-// ---------- the head ----------
-
-fn checks(kind: ChecksKind) -> Option<Div> {
-    let (face, color) = match kind {
-        ChecksKind::Pass => ("✓", c("accent-soft")),
-        ChecksKind::Fail => ("✕", c("red")),
-        ChecksKind::Run => ("◌", c("amber")),
-        _ => return None,
-    };
-    Some(div().text_color(color).font_weight(FontWeight::BOLD).child(face))
-}
-
-/// What follows the branch's name in the chip.
-fn tail(s: &WorktreeStatus, deleted: bool, compact: bool) -> Option<Div> {
-    let row = div().flex().items_center().gap(em(0.35));
-    let word = |text: String, color: Hsla| div().text_color(color).font_weight(FontWeight::SEMIBOLD).child(text);
-    let quiet = |key: &str| Some(div().text_color(c("dim")).child(t(key)));
-    if deleted {
-        return quiet("wtship.chip.deleted");
-    }
-    let number = s.pr.as_ref().map_or(0, |p| p.number).to_string();
-    match (phase(s), &s.pr) {
-        (Phase::Gone, _) => quiet("wtship.chip.folderGone"),
-        (Phase::Work, Some(pr)) if pr.state == "CLOSED" => Some(word(tp("wtship.chip.closed", &[("number", &number)]), c("txt2"))),
-        (Phase::Work, _) if !compact => Some(row.child(div().text_color(c("accent-soft")).child(format!("+{}", s.add))).child(div().text_color(c("red")).child(format!("−{}", s.del)))),
-        (Phase::Pr, Some(pr)) if pr.draft => Some(word(tp("wtship.chip.draft", &[("number", &number)]), c("txt2"))),
-        (Phase::Pr, Some(pr)) => Some(row.child(word(format!("#{number}"), c("txt2"))).children(checks(pr.checks.kind))),
-        (Phase::Merged, _) => Some(row.child(word(t("wtship.chip.merged"), c("txt2"))).children(checks(ChecksKind::Pass))),
-        _ => None,
-    }
-}
-
-/// The chip of a terminal in a linked worktree: its branch and what there is in it. A click shows the changes.
-pub fn chip(f: &Facts, compact: bool, _: &mut App) -> Option<AnyElement> {
-    let tree = linked(&f.cwd)?;
-    let (ship, hidden) = (model_source::ship(), streamer::on());
-    let (status, deleted) = (ship.status(&tree.top), ship.is_deleted(&tree.top));
-    let branch = status.as_ref().map_or(&tree.branch, |s| &s.branch).clone();
-    let words = if deleted { Some(ship_state::deleted_chip(&branch, hidden)) } else { ship.chip(&tree.top, hidden) };
-    let gone = deleted || status.as_ref().is_some_and(|s| phase(s) == Phase::Gone);
-    let can = !gone && status.as_ref().is_some_and(|s| phase(s) != Phase::Nothing);
-    let ink = if gone { c("dim") } else { c("accent-soft") };
-    let tail = status.as_ref().and_then(|s| tail(s, deleted, compact));
-    let label = words.as_ref().map_or_else(|| tp("wtship.chip.name", &[("branch", &branch)]), |w| w.label.clone());
-    Some(
-        div()
-            .id(ElementId::from(SharedString::from(format!("wt-{}", f.session))))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(em(0.4))
-            .h(em(1.6))
-            .px(em(0.45))
-            .rounded(px(3.0))
-            .border_1()
-            .border_color(ink.opacity(0.5))
-            .when(!gone, |d| d.bg(ca("accent", 0.06)))
-            .font_family(mono())
-            .text_size(em(0.85))
-            .aria_label(SharedString::from(label))
-            .when_some(words.map(|w| w.tip).filter(|t| !t.is_empty()), |d, tip| d.tooltip(ui::tip(tip)))
-            .when(can, |d| {
-                d.cursor_pointer().hover(|s| s.bg(ca("accent", 0.14))).on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    git::ship_action("changes", &tree.top, window, cx);
-                })
-            })
-            .child(icon(icons::BRANCH, 0.75, ink))
-            .when(!compact && f.width > 80.0, |d| d.child(div().text_color(c("txt3")).child(format!("{} ·", t("wtship.chip.worktree")))))
-            .child(div().max_w(em(18.0)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(ink).font_weight(FontWeight::SEMIBOLD).child(if hidden { streamer::fake("branch", &branch) } else { branch }))
-            .when_some(tail, |d, t| d.child(div().w(px(1.0)).h(em(0.8)).bg(ink.opacity(0.4))).child(t))
-            .into_any_element(),
-    )
-}
-
-/// The button beside it: the worktree's next step, and ▾ with every one.
-pub fn button(f: &Facts, _: &mut App) -> Option<AnyElement> {
-    let tree = linked(&f.cwd)?;
-    let ship = model_source::ship();
-    if ship.is_deleted(&tree.top) {
-        return None;
-    }
-    let face = ship.face(&tree.top, streamer::on(), create_keys())?;
-    let busy = ship.busy(&tree.top);
-    let (can, soft) = (busy.is_none() && face.enabled, c("accent-soft"));
-    let (top, session, asks) = (tree.top.clone(), f.session.clone(), f.session.clone());
-    let main = div()
-        .id("ship")
-        .flex()
-        .items_center()
-        .h_full()
-        .px(em(0.65))
-        .text_color(soft)
-        .when(!can && busy.is_none(), |d| d.opacity(0.42))
-        .when(busy.is_none() && !face.tip.is_empty(), |d| d.tooltip(ui::tip(face.tip.clone())))
-        .aria_label(SharedString::from(busy.clone().unwrap_or_else(|| format!("{}. {}", face.label, face.tip))))
-        .when(can, |d| {
-            let top = tree.top.clone();
-            d.cursor_pointer().hover(|s| s.bg(ca("accent", 0.14)).text_color(c("hi"))).on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                step(face.kind, &top, &asks, window, cx);
-            })
-        })
-        .child(busy.unwrap_or(face.label));
-    let place = menu::ButtonPlace::default();
-    let under = place.clone();
-    let more_label = if streamer::on() { t("wtship.chip.more.label") } else { tp("wtship.chip.more.labelBranch", &[("branch", &tree.branch)]) };
-    let more = div()
-        .id("ship-more")
-        .relative()
-        .child(place.mark())
-        .flex()
-        .items_center()
-        .justify_center()
-        .h_full()
-        .w(em(1.4))
-        .border_l_1()
-        .border_color(ca("accent", 0.5))
-        .cursor_pointer()
-        .hover(|s| s.bg(ca("accent", 0.14)))
-        .aria_label(SharedString::from(more_label))
-        .tooltip(ui::tip(t("wtship.chip.more.tip")))
-        .on_click(move |ev, window, cx| {
-            cx.stop_propagation();
-            // Windows' hangs from the button, the Mac's from the pointer.
-            let at = if cfg!(windows) { under.below(px(2.0)) } else { ev.position() + point(px(0.0), px(6.0)) };
-            open_menu(&session, &top, at, window, cx);
-        })
-        .child(icon(icons::CHEVRON_DOWN, 0.65, soft));
-    Some(
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(em(1.8))
-            .rounded(em(0.45))
-            .overflow_hidden()
-            .border_1()
-            .border_color(c("accent"))
-            .text_size(em(0.88))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(main)
-            .child(more)
-            .into_any_element(),
-    )
+    let line = headnote::line(headnote::Kind::Nudge, main, &rest, spoken, width)
+        .child(headnote::go("nudge-yes", go, Some(help), None).on_click(move |_, window, cx| {
+            if opened {
+                desk::with(&yes, window, cx, |w, id, window, cx| w.ask_end_opened(id, window, cx));
+            } else {
+                move_chat(&yes, window, cx);
+            }
+        }))
+        .child(headnote::quiet("nudge-no", later, Some(later_help)).on_click(move |_, _, cx| {
+            if !opened {
+                nudge::quiet(&o.top);
+            }
+            drop_offer(&no, cx);
+        }));
+    Some(line.with_animation("nudge-in", Animation::new(Duration::from_millis(150)).with_easing(ease::ease_out), |d, k| d.opacity(k)).into_any_element())
 }
 
 /// A step of a worktree from the head of one of its chats: "Ask … to fix" goes to that chat.

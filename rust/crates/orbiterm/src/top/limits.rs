@@ -119,7 +119,7 @@ fn name(a: &Value, high: Pixels) -> Div {
         .text_size(em(SIZE))
         .child(ui::shape::spaced("claude", 0.04, em(SIZE)).text_color(c("dim")))
         .children(list.iter().map(chip))
-        .child(ui::shape::spaced(&label, 0.04, em(SIZE)).max_w(em(SIZE * 7.5)).overflow_hidden().text_color(c("txt2")))
+        .child(ui::shape::spaced_line(&label, 0.04).max_w(em(SIZE * 7.5)).text_color(c("txt2")))
 }
 
 /// One limit: how much is left as a bar and in %, and when it is full again once less than half is left.

@@ -653,9 +653,14 @@ impl Render for MapView {
                     .children(self.tip_view())
                     .children(self.save_view(window))
                     .children(self.menu.as_ref().map(|m| m.0.clone()))
-                    .children(touring.then(|| {
+                    // (It is there at once and goes in 0.8 s.)
+                    .child(orbiterm_ui::motion::toward("cine-tag", if touring { 1.0 } else { 0.0 }, std::time::Duration::from_millis(800), move |left| {
+                        let seen = if touring { breath } else { 0.85 * left };
+                        if seen == 0.0 {
+                            return div().into_any_element();
+                        }
                         let tag = div().px(pt(11.0)).py(pt(3.0)).border_1().border_color(ca("accent", 0.35)).bg(ca("bg", 0.55)).text_color(c("accent-soft")).text_size(pt(10.0));
-                        div().absolute().left_0().right_0().bottom(pt(30.0)).flex().justify_center().opacity(breath).child(tag.child(i18n::t("orbit.cine.tag")))
+                        div().absolute().left_0().right_0().bottom(pt(30.0)).flex().justify_center().opacity(seen).child(tag.child(i18n::t("orbit.cine.tag"))).into_any_element()
                     }))
             }
         }
