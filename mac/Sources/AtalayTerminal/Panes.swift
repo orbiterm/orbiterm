@@ -104,7 +104,7 @@ final class ExtraPane: NSObject, LocalProcessTerminalViewDelegate {
             let name = Detached.extraName(parent: parent ?? Detached.prefix + owner.id.lowercased(), kind: kind)
             // A new tab or split is a new terminal: it starts with the same Claude account a new window there would (another AI's
             // own chat has none, as in MainWindowController.makeChat).
-            let other = Helpers.otherBinaries.contains(claudeArgs?.first ?? "")
+            let other = HelperAgent.commands(claudeArgs)
             adopt(Sessions.start(name: name, cwd: cwd, claudeArgs: claudeArgs, fontSize: fontSize, size: size,
                                  account: other ? nil : ClaudeAccounts.newTerminalAccount(in: cwd), giver: giver), fontSize: fontSize)
         }

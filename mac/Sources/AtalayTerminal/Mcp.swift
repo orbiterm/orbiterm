@@ -467,6 +467,8 @@ extension McpTools {
         let kind: String
         /// The session that hosts it: a pty of the app's own, or a screen session an older build left (`stuff` goes either way).
         let screen: String
+        /// What it is doing, by its own word when it gives one.
+        let work: AIWork
     }
 
     /// The AI sessions in Orbiterm's own terminals (never one in another terminal app, never a plain shell). `includeAll`: the other
@@ -474,25 +476,15 @@ extension McpTools {
     static func targets(includeAll: Bool = false) -> [Target] {
         McpShared.shared.briefs.compactMap { b in
             guard b.live, b.status != "ended", let pid = b.pid else { return nil }
-            var kind = "claude"
-            if b.id.hasPrefix("ai:") {
-                switch b.name {
-                case "Codex": kind = "codex"
-                case "Antigravity": kind = "agy"
-                case "Cursor": kind = "cursor"
-                default:
-                    guard includeAll, let k = Helpers.kind(ofProcName: b.name) else { return nil }
-                    kind = k
-                }
-            }
-            guard let screen = Detached.sessionName(hosting: pid) else { return nil }
-            return Target(brief: b, kind: kind, screen: screen)
+            guard let ai = HelperAgent.of(proc: b.id.hasPrefix("ai:") ? b.name : "Claude Code"), ai.sessions || includeAll,
+                  let screen = Detached.sessionName(hosting: pid) else { return nil }
+            return Target(brief: b, kind: ai.key, screen: screen, work: AIWork(b, Sessions.report(of: screen, pid: pid)))
         }
     }
 
     private static let cleanStatus = ["busy": "working", "waiting": "needs_you", "idle": "idle"]
     static func status(_ b: SessionBrief) -> String { cleanStatus[b.status] ?? b.status }
-    static func ai(_ t: Target) -> String { ["claude": "Claude Code", "codex": "Codex", "agy": "Antigravity", "cursor": "Cursor"][t.kind] ?? t.brief.name }
+    static func ai(_ t: Target) -> String { HelperAgent.named(t.kind)?.proc ?? t.brief.name }
 
     /// Output on its way out: masked, then wrapped so it reads as data.
     static func wrap(_ label: String, _ body: String) -> String {
@@ -592,16 +584,8 @@ extension McpTools {
         return wrap("Session read (\(ai(t))). \(envelopeNote)", body)
     }
 
-    static func lastReply(_ t: Target) -> String? {
-        switch t.kind {
-        case "claude": return LastReply.text(sessionId: t.brief.id)
-        case "codex", "agy", "cursor":
-            guard let path = McpEngine.logPath(of: t.brief.id) else { return nil }
-            return t.kind == "codex" ? McpReply.codex(path) : t.kind == "cursor" ? McpReply.cursor(path) : McpReply.agy(path)
-        // The other AIs keep no record Orbiterm reads: the end of their terminal is all there is.
-        default: return nil
-        }
-    }
+    /// Nil for an AI that keeps no record Orbiterm reads: the end of its terminal is all there is.
+    static func lastReply(_ t: Target) -> String? { HelperAgent.named(t.kind)?.lastReply?(t.brief.id) }
 
     static func terminalTail(_ t: Target, lines: Int) -> String? {
         var text: String?
@@ -691,20 +675,21 @@ extension McpTools {
     /// `sent`: after its Enter.
     static func check(_ t: Target, text: String? = nil, bypassOK: Bool = false, proveEmpty: Bool = false, whileWorking: Bool = false,
                       pasted: Bool = false, sent: Bool = false) -> (why: String?, front: Int32) {
-        guard let cur = targets(includeAll: !["claude", "codex", "agy", "cursor"].contains(t.kind)).first(where: { $0.brief.id == t.brief.id }) else { return ("The session is gone.", 0) }
-        guard cur.brief.status == "idle" || (whileWorking && cur.brief.status == "busy") else {
-            return (cur.brief.status == "waiting" ? "The session waits for an approval or an answer in Orbiterm; a prompt could answer it by accident. The user must answer it first."
+        guard let cur = targets(includeAll: true).first(where: { $0.brief.id == t.brief.id }) else { return ("The session is gone.", 0) }
+        // A question for the user, whichever of the two sees it: never typed into.
+        let blocked = cur.work.state == .blocked || cur.brief.status == "waiting", working = cur.work.state == .working
+        guard !blocked, whileWorking || !working else {
+            return (blocked ? "The session waits for an approval or an answer in Orbiterm; a prompt could answer it by accident. The user must answer it first."
                                                   : "The AI is still working. Use wait_for_update first.", 0)
         }
         // A prompt just sent: its answer (or a dialog it raised) may not show yet. Wait until the AI has worked on it.
         // One seen at work takes the next one too.
-        guard sent || cur.brief.status == "busy" || McpShared.shared.promptGate(t.brief.id) else { return ("A prompt was just sent to this session. Use wait_for_update first.", 0) }
+        guard sent || working || McpShared.shared.promptGate(t.brief.id) else { return ("A prompt was just sent to this session. Use wait_for_update first.", 0) }
         // The AI itself must be what's in front on its terminal: when it quit, the session's shell stays (…; exec shell -il).
         guard let shell = Detached.shellPid(t.screen), let front = Proc.foregroundGroup(shell), front != shell else {
             return ("The AI isn't running in front of this session (only a shell is). Nothing was typed.", 0)
         }
-        let isAI = t.kind == "claude" ? Proc.isClaude(front) : Proc.otherAI(front) == t.brief.name
-        guard isAI else { return ("The AI isn't running in front of this session (something else is). Nothing was typed.", 0) }
+        guard HelperAgent.running(front)?.key == t.kind else { return ("The AI isn't running in front of this session (something else is). Nothing was typed.", 0) }
         let screen = screenText(t)
         guard let screen else { return ("This session's terminal can't be read, so it can't be checked. Nothing was typed.", 0) }
         // Not for the text Orbiterm itself types for the user's own helpers (Helpers.swift): it gives the AI no power it lacks.
@@ -768,12 +753,12 @@ extension McpTools {
         func focus(_ on: Bool) {
             DispatchQueue.main.sync { MainActor.assumeIsolated { MainWindowController.shared?.terminalView(session: t.screen)?.reportFocus(whileTyping: on) } }
         }
-        let cursorAI = t.kind == "cursor"
-        if cursorAI {
+        let needsFocus = HelperAgent.named(t.kind)?.needsFocus ?? false
+        if needsFocus {
             focus(true)
             Thread.sleep(forTimeInterval: 0.3)
         }
-        defer { if cursorAI { focus(false) } }
+        defer { if needsFocus { focus(false) } }
         // An AI at work redraws all the time, and a look can fall in the middle of it: a few looks before giving up.
         let began = nowMs()
         var before = check(t, bypassOK: true, proveEmpty: true, whileWorking: whileWorking)
@@ -805,8 +790,8 @@ extension McpTools {
         }
         // Only under the same proof: our own characters come back out (a stand-in goes with one backspace), the user's text never.
         func takeBack(_ why: String) -> (ok: Bool, text: String) {
-            // The user may have left Cursor's pane meanwhile, and its caret with that.
-            if cursorAI { focus(true); Thread.sleep(forTimeInterval: 0.2) }
+            // The user may have left the pane meanwhile, and its caret with that.
+            if needsFocus { focus(true); Thread.sleep(forTimeInterval: 0.2) }
             switch shown() {
             case .whole, .end: _ = stuff(t.screen, String(repeating: "\u{7f}", count: typed.count))
             case .standIn: _ = stuff(t.screen, "\u{7f}")
@@ -817,7 +802,7 @@ extension McpTools {
         guard stuff(t.screen, paste ? "\u{1b}[200~" + text + "\u{1b}[201~" : typed) else { return takeBack("Couldn't type the whole prompt into the session. Nothing was sent.") }
         var steady = Shown.no
         for _ in 0..<(paste ? 16 : 8) {
-            if cursorAI { focus(true) }
+            if needsFocus { focus(true) }
             Thread.sleep(forTimeInterval: 0.2)
             let now = shown()
             guard now != .no else { continue }
@@ -834,7 +819,7 @@ extension McpTools {
         // The Enter can still have come too early: when the box goes on holding exactly our text, once more.
         for _ in 0..<2 {
             Thread.sleep(forTimeInterval: 0.6)
-            if cursorAI { focus(true) }
+            if needsFocus { focus(true) }
             guard shown() == steady else { return (true, "") }
             Thread.sleep(forTimeInterval: 0.3)
             guard shown() == steady, check(t, text: text, bypassOK: true, whileWorking: whileWorking, pasted: true, sent: true).why == nil else { return (true, "") }

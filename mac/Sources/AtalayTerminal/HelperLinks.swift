@@ -94,7 +94,7 @@ enum HelperLinks {
         // By the command that opened it.
         if !launches.isEmpty {
             for s in live where own[s.id] == nil && out[s.id] == nil {
-                guard let started = Proc.info(s.pid).map({ Double($0.started) / 1000 }), let tool = tool(s) else { continue }
+                guard let started = Proc.info(s.pid).map({ Double($0.started) / 1000 }), let tool = HelperAgent.running(s.pid)?.key else { continue }
                 let by = Set(launches.filter { l in
                     l.by != s.id && l.tools.contains(tool) && started >= l.at - 1_500 && started <= (l.end ?? .infinity) + 8_000
                 }.map(\.by))
@@ -106,28 +106,16 @@ enum HelperLinks {
         return out
     }
 
-    /// The AI of a session, as its command is called.
-    private static func tool(_ s: Live) -> String? {
-        if Proc.isClaude(s.pid) { return "claude" }
-        switch Proc.otherAI(s.pid) {
-        case "Codex": return "codex"
-        case "Antigravity": return "agy"
-        case "Cursor": return "cursor-agent"
-        case "Gemini": return "gemini"
-        default: return nil
-        }
-    }
-
     private static let opens = try! NSRegularExpression(pattern: #"(?:^|[;&|(\s/])(?:(hc)\s+(?:-\S+\s+)*run|tmux|zellij|wezterm|kitty|kitten|alacritty|ghostty|osascript|open|screen|dtach|abduco)(?=\s)"#)
-    private static let names = try! NSRegularExpression(pattern: #"(?<![\w.\-])(claude|codex|agy|antigravity|cursor-agent|gemini)(?![\w.\-/])"#)
+    private static let names = try! NSRegularExpression(pattern: #"(?<![\w.\-])("# + HelperAgent.all.flatMap { [$0.binary] + $0.aliases }
+        .map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|") + #")(?![\w.\-/])"#)
 
-    /// The AIs a shell command opens in a terminal of its own; empty for any other command. `hc run` may name a template: any AI.
+    /// The AIs (HelperAgent keys) a shell command opens in a terminal of its own; empty for any other command. `hc run` may name a template: any AI.
     static func opened(by command: String) -> Set<String> {
         let all = NSRange(command.startIndex..., in: command)
         guard let m = opens.firstMatch(in: command, range: all) else { return [] }
-        let found = Set(names.matches(in: command, range: all).compactMap { Range($0.range(at: 1), in: command).map { String(command[$0]) } }
-            .map { $0 == "antigravity" ? "agy" : $0 })
-        if found.isEmpty, m.range(at: 1).location != NSNotFound { return ["claude", "codex", "agy", "cursor-agent", "gemini"] }
+        let found = Set(names.matches(in: command, range: all).compactMap { Range($0.range(at: 1), in: command).flatMap { HelperAgent.named(String(command[$0]))?.key } })
+        if found.isEmpty, m.range(at: 1).location != NSNotFound { return Set(HelperAgent.all.map(\.key)) }
         return found
     }
 }

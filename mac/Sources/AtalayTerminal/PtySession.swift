@@ -108,6 +108,13 @@ final class PtySession: NSObject, LocalProcessTerminalViewDelegate {
         owner?.hostCurrentDirectoryUpdate(source: source, directory: directory)
     }
 
+    /// What the program in it says of its own work.
+    func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
+        guard !finished else { return }
+        Sessions.report(name, records)
+        Helpers.refreshSoon()
+    }
+
     /// Its shell exited (`exit`, Ctrl-D, a crash), or was ended: the session is gone. The window or pane showing it hears
     /// of it; a parked one has none, and its car goes at the next terminals update.
     func processTerminated(source: TerminalView, exitCode: Int32?) {
@@ -165,6 +172,17 @@ enum Sessions {
     /// Name to shell pid, readable from any thread: the MCP tools and Runaways ask from theirs.
     private static let lock = NSLock()
     nonisolated(unsafe) private static var shells: [String: Int32] = [:]
+    nonisolated(unsafe) private static var reports: [String: ProgramReport] = [:]
+
+    /// What the program in session `name` last said of its own work, when it was `pid` (or one it runs) that said it.
+    nonisolated static func report(of name: String, pid: Int32) -> ProgramReport? {
+        guard let r = lock.withLock({ reports[name] }), let started = Proc.info(pid)?.started, r.at * 1_000_000 >= Double(started) else { return nil }
+        return r
+    }
+
+    fileprivate static func report(_ name: String, _ records: [TerminalProgramStatus]) {
+        lock.withLock { reports[name, default: ProgramReport()].take(records) }
+    }
 
     nonisolated static func shell(named name: String) -> Int32? { lock.withLock { shells[name] } }
 
@@ -177,7 +195,10 @@ enum Sessions {
     nonisolated static func isShell(_ pid: Int32) -> Bool { lock.withLock { shells.values.contains(pid) } }
 
     fileprivate static func setShell(_ name: String, _ pid: Int32?) {
-        lock.withLock { shells[name] = pid }
+        lock.withLock {
+            shells[name] = pid
+            if pid == nil { reports[name] = nil }
+        }
     }
 
     /// A shell in `cwd` in a pty of the app's own (running Claude, Codex, Antigravity or Cursor first when `claudeArgs` is given, as
@@ -247,6 +268,7 @@ enum Sessions {
         lock.withLock {
             shells[old] = nil
             if let pid { shells[new] = pid }
+            reports[new] = reports.removeValue(forKey: old)
         }
         // A helper (or the AI that gave it work) moved with it.
         Helpers.renamed(old, to: new)

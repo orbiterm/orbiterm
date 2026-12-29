@@ -64,6 +64,15 @@ enum NotesAI {
             }
         }
 
+        /// Our server under `name` as it should be: run by `launcher`, or gone (nil). Only what differs is changed. On `queue`.
+        func set(_ name: String, _ launcher: String?, shell: String) {
+            let now = registered(name)
+            guard now != launcher else { return }
+            if self == .cursor { return NotesAI.cursorSet(name, launcher) }
+            if now != nil { _ = NotesAI.run(shell, remove(name)) }
+            if let launcher { _ = NotesAI.run(shell, add(name, launcher)) }
+        }
+
         /// What the tool has under `name` now: the command it runs, nil when none (read from its own settings file).
         func registered(_ name: String) -> String? {
             switch self {
@@ -157,29 +166,14 @@ enum NotesAI {
         let known = launcher != nil
         let shell = TerminalFactory.userShell()
         queue.async {
-            if known {
-                for tool in Tool.allCases where tool.present {
-                    let now = tool.registered(name)
-                    if tool == .cursor {
-                        if want != nil ? now != want : now != nil { cursorSet(name, want) }
-                        continue
-                    }
-                    if let want {
-                        if now == want { continue }
-                        if now != nil { _ = run(shell, tool.remove(name)) }
-                        _ = run(shell, tool.add(name, want))
-                    } else if now != nil {
-                        _ = run(shell, tool.remove(name))
-                    }
-                }
-            }
+            if known { for tool in Tool.allCases where tool.present { tool.set(name, want, shell: shell) } }
             // The other Claude accounts' configs follow (ClaudeAccounts.syncMcp).
             ClaudeAccounts.syncMcp()
             if let done { DispatchQueue.main.async { done() } }
         }
     }
 
-    nonisolated static func run(_ shell: String, _ command: String) -> Bool {
+    private nonisolated static func run(_ shell: String, _ command: String) -> Bool {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: shell)
         p.arguments = ["-ilc", command]

@@ -611,7 +611,7 @@ enum TerminalFactory {
         // Antigravity's, Codex's and Cursor's own command lines (a saved conversation opened from the chats list), else Claude's.
         // A Claude of another account: its folder is set on the command itself (the shell's rc files run after our
         // environment and may set their own), and a key in the environment that would override the account's sign-in is dropped.
-        let other = Helpers.otherBinaries.contains(claudeArgs.first ?? "")
+        let other = HelperAgent.commands(claudeArgs)
         let prefix = !other ? ClaudeAccounts.account(account)?.envDir.map { ["env", "-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR=" + $0] } ?? [] : []
         let cmd = (other ? claudeArgs : prefix + ["claude"] + claudeArgs).map(shellQuote).joined(separator: " ")
         return ["-ilc", "cd -- \(shellQuote(cwd)) && \(cmd); exec \(shellQuote(shell)) -il"]
