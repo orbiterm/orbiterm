@@ -68,6 +68,8 @@ final class ExtraPane: NSObject, LocalProcessTerminalViewDelegate {
     private(set) var kind: PaneKind
     let cwd: String
     private(set) var link: DetachedLink?
+    /// The AI that gave this pane's AI its work (Helpers.swift), for the pane's title; nil for an ordinary pane.
+    var helperFrom: String?
     weak var owner: ChatWindowController?
     /// Stopped on purpose (closed, or the app quits): its process ending isn't news.
     private var closing = false
@@ -78,9 +80,10 @@ final class ExtraPane: NSObject, LocalProcessTerminalViewDelegate {
 
     /// `session` names a pty still running (a closed pane brought back, one restored after a restart): the pane takes its
     /// view over. A screen session an older build left (`session`, not a pty): the pane shows it once `start` attaches it.
-    /// Without `session`, a new shell starts in a pty of its own, named after the window's session `parent`.
+    /// Without `session`, a new shell starts in a pty of its own, named after the window's session `parent`; `claudeArgs` (an AI's
+    /// command line, as a chat opened from the menu has it) starts that AI in it first.
     init(owner: ChatWindowController, cwd: String, kind: PaneKind, fontSize: CGFloat, session: String? = nil, parent: String? = nil,
-         size: NSSize? = nil) {
+         size: NSSize? = nil, claudeArgs: [String]? = nil, giver: String? = nil) {
         self.owner = owner
         self.cwd = cwd
         self.kind = kind
@@ -99,9 +102,11 @@ final class ExtraPane: NSObject, LocalProcessTerminalViewDelegate {
             try? terminal.setUseMetal(true)
         } else {
             let name = Detached.extraName(parent: parent ?? Detached.prefix + owner.id.lowercased(), kind: kind)
-            // A new tab or split is a new terminal: it starts with the same Claude account a new window there would.
-            adopt(Sessions.start(name: name, cwd: cwd, claudeArgs: nil, fontSize: fontSize, size: size,
-                                 account: ClaudeAccounts.newTerminalAccount(in: cwd)), fontSize: fontSize)
+            // A new tab or split is a new terminal: it starts with the same Claude account a new window there would (another AI's
+            // own chat has none, as in MainWindowController.makeChat).
+            let other = Helpers.otherBinaries.contains(claudeArgs?.first ?? "")
+            adopt(Sessions.start(name: name, cwd: cwd, claudeArgs: claudeArgs, fontSize: fontSize, size: size,
+                                 account: other ? nil : ClaudeAccounts.newTerminalAccount(in: cwd), giver: giver), fontSize: fontSize)
         }
     }
 
@@ -191,7 +196,7 @@ final class ExtraPane: NSObject, LocalProcessTerminalViewDelegate {
     func end() {
         guard !closing else { return }
         closing = true
-        if let link { Detached.quit(link.name) }
+        if let link { Helpers.ended(screen: link.name, closed: true, code: nil); Detached.quit(link.name) }
         terminal.terminate()
     }
 
@@ -208,7 +213,7 @@ final class ExtraPane: NSObject, LocalProcessTerminalViewDelegate {
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         guard !closing else { return }
         closing = true
-        if let link { Detached.forgetHistory(link.name) }
+        if let link { Helpers.ended(screen: link.name, closed: false, code: exitCode); Detached.forgetHistory(link.name) }
         owner?.paneEnded(self)
     }
 }

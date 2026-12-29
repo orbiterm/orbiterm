@@ -58,6 +58,8 @@ struct McpCaller {
     let mode: String
     let peer: pid_t
     let insideScreen: String?
+    /// Whether the caller's connection is still open (a call it gave up on, Esc in its AI, closes it). Nil: not known.
+    var connected: (@Sendable () -> Bool)? = nil
     var inside: Bool { insideScreen != nil }
 }
 
@@ -67,10 +69,15 @@ struct McpTool {
     var required: [String] = []
     var readOnly: Bool
     var audience: McpAudience = .both
+    /// Which bridge scope offers it: nil, the full server and the notes' one; "helpers", only the helpers' server (Helpers.swift),
+    /// which offers nothing else, and no other server offers these.
+    var scope: String? = nil
     /// Asked at every call and every listing: false hides the tool and refuses the call (its own switch is off). Nil: always on.
     var enabled: (@Sendable () -> Bool)? = nil
     /// Runs on a background thread; text it returns should already be masked (`redactMore`) and wrapped (`McpTools.wrap`).
     let handler: @Sendable (_ args: [String: Any], _ caller: McpCaller) -> (ok: Bool, text: String)
+
+    func visible(in scope: String) -> Bool { scope == "helpers" ? self.scope == "helpers" : self.scope == nil }
 }
 
 enum McpRegistry {
@@ -83,8 +90,9 @@ enum McpRegistry {
     /// What a caller is offered. `builtins`: the session tools too (the Claude access is on and the caller isn't a notes-only one);
     /// `hubOn`: Claude access is on, which the tools for callers outside Orbiterm need. `inside` only picks what to offer: it is the
     /// caller's process chain and no proof of anything.
-    static func definitions(inside: Bool, builtins: Bool, hubOn: Bool) -> [[String: Any]] {
+    static func definitions(inside: Bool, builtins: Bool, hubOn: Bool, scope: String = "full") -> [[String: Any]] {
         let extra = lock.withLock { Array(tools.values) }
+            .filter { $0.visible(in: scope) }
             .filter { inside ? $0.audience != .outside : $0.audience != .inside }
             // A caller outside Orbiterm needs the Claude access on; one inside gets its tools whatever that says (each tool checks its own switch).
             .filter { _ in inside || hubOn }
@@ -246,7 +254,12 @@ private enum Sock {
 
 enum McpBridge {
     private static let out = NSLock()
-    /// "full": the session tools and whatever else is registered; "notes": only what the AIs inside Orbiterm get (Notes tools).
+    /// Calls waiting for the app, by the request's id, and the ones the AI gave up on (`notifications/cancelled`, Esc): the socket
+    /// is shut so the app sees the caller gone and stops a wait, and no answer is sent for them.
+    nonisolated(unsafe) private static var inflight: [String: Int32] = [:]
+    nonisolated(unsafe) private static var cancelled = Set<String>()
+    /// "full": the session tools and whatever else is registered; "notes": only what the AIs inside Orbiterm get (Notes tools);
+    /// "helpers": only the tools for giving work to another AI (Helpers.swift).
     nonisolated(unsafe) private static var scope = "full"
 
     private static func send(_ obj: [String: Any]) {
@@ -262,31 +275,54 @@ enum McpBridge {
         return McpPaths.tag
     }()
 
-    /// The app answers on its socket; closed, it says so plainly.
-    static func call(_ tool: String, _ args: [String: Any]) -> (ok: Bool, text: String) {
+    /// A call from a Codex chat (`thread`) goes to the app whose terminal shows it: this one first, then the other builds' (Codex
+    /// knows every build's server and calls any of them). Only the app that has the chat does anything; with none, this one's answer.
+    static func call(_ tool: String, _ args: [String: Any], key: String? = nil, thread: String?) -> (ok: Bool, text: String) {
+        guard let thread, scope == "helpers", CodexCaller.viaService(getpid()) else { return call(tool, args, key: key) }
+        var first: (ok: Bool, text: String)?
+        for tag in [serverTag] + Detached.allPrefixes.map({ String($0.dropLast()) }).filter({ $0 != serverTag }) {
+            var here = false
+            let r = call(tool, args, key: key, tag: tag, thread: thread, here: &here)
+            if here { return r }
+            if first == nil { first = r }
+        }
+        return first ?? (false, CodexCaller.notHere)
+    }
+
+    static func call(_ tool: String, _ args: [String: Any], key: String? = nil) -> (ok: Bool, text: String) {
+        var here = false
+        return call(tool, args, key: key, tag: serverTag, thread: nil, here: &here)
+    }
+
+    /// The app answers on its socket; closed, it says so plainly. `here`: the app has the Codex chat `thread` in one of its terminals.
+    private static func call(_ tool: String, _ args: [String: Any], key: String?, tag: String, thread: String?, here: inout Bool) -> (ok: Bool, text: String) {
         let notOpen = "Orbiterm isn't open, or Claude access is turned off. Open Orbiterm and turn it on in Settings > Claude."
-        let tag = serverTag
         guard let token = KeyFile.load(McpPaths.tokenName(tag: tag)).flatMap({ String(data: $0, encoding: .utf8) }),
               var addr = Sock.address(McpPaths.socket(tag: tag)) else { return (false, notOpen) }
         let fd = Sessions.cloexec(socket(AF_UNIX, SOCK_STREAM, 0))
         guard fd >= 0 else { return (false, notOpen) }
-        defer { close(fd) }
-        Sock.timeout(fd, seconds: 40)
+        defer { close(fd); if let key { out.withLock { inflight[key] = nil } } }
+        if let key { out.withLock { inflight[key] = fd } }
+        // Longer than the longest wait (Helpers.maxWait).
+        Sock.timeout(fd, seconds: 200)
         let connected = withUnsafePointer(to: &addr) { p in
             p.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         guard connected == 0 else { return (false, notOpen) }
-        Sock.writeAll(fd, Sock.json(["token": token, "tool": tool, "args": args, "scope": scope]))
+        var ask: [String: Any] = ["token": token, "tool": tool, "args": args, "scope": scope]
+        if let thread { ask["thread"] = thread }
+        Sock.writeAll(fd, Sock.json(ask))
         guard let line = Sock.readLine(fd), let reply = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
             return (false, "Orbiterm didn't answer. It may have just been closed or Claude access turned off.")
         }
+        here = reply["here"] as? Bool == true
         if reply["ok"] as? Bool == true { return (true, reply["text"] as? String ?? "") }
         return (false, reply["error"] as? String ?? "Orbiterm refused the request.")
     }
 
     /// Never returns: speaks MCP (JSON-RPC lines) on stdin/stdout until Claude closes it.
     static func run(scope: String = "full") -> Never {
-        self.scope = scope == "notes" ? "notes" : "full"
+        self.scope = ["notes", "helpers"].contains(scope) ? scope : "full"
         signal(SIGPIPE, SIG_IGN)
         let queue = DispatchQueue(label: "orbiterm.mcp.bridge", attributes: .concurrent)
         let group = DispatchGroup()
@@ -300,12 +336,12 @@ enum McpBridge {
                 let asked = (msg["params"] as? [String: Any])?["protocolVersion"] as? String
                 reply(["protocolVersion": asked ?? "2025-06-18", "capabilities": ["tools": [String: Any]()],
                        "serverInfo": ["name": "orbiterm", "title": "Orbiterm", "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"],
-                       "instructions": (scope == "notes" ? "The user's notes in Orbiterm. " : "Orbiterm's AI sessions on this computer. ") + McpTools.envelopeNote])
+                       "instructions": (scope == "notes" ? "The user's notes in Orbiterm. " : scope == "helpers" ? Helpers.instructions : "Orbiterm's AI sessions on this computer. ") + McpTools.envelopeNote])
             case "ping":
                 reply([:])
             case "tools/list":
                 // The app knows every tool (others add theirs to McpRegistry); closed, the built-in ones are all there is.
-                var tools = scope == "notes" ? [] : McpTools.list
+                var tools = scope == "full" ? McpTools.list : []
                 let asked = call("__tools", [:])
                 if asked.ok, let data = asked.text.data(using: .utf8), let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] { tools = list }
                 reply(["tools": tools])
@@ -313,11 +349,19 @@ enum McpBridge {
                 let params = msg["params"] as? [String: Any] ?? [:]
                 let name = params["name"] as? String ?? ""
                 let args = params["arguments"] as? [String: Any] ?? [:]
+                let key = String(describing: id ?? "")
+                let thread = CodexCaller.thread(in: params["_meta"])
                 group.enter()
                 queue.async {
-                    let r = call(name, args)
-                    reply(["content": [["type": "text", "text": r.text]], "isError": !r.ok])
+                    let r = call(name, args, key: key, thread: thread)
+                    let gaveUp = out.withLock { cancelled.remove(key) != nil }
+                    if !gaveUp { reply(["content": [["type": "text", "text": r.text]], "isError": !r.ok]) }
                     group.leave()
+                }
+            case "notifications/cancelled":
+                if let rid = (msg["params"] as? [String: Any])?["requestId"] {
+                    let key = String(describing: rid)
+                    out.withLock { if let fd = inflight[key] { cancelled.insert(key); shutdown(fd, SHUT_RDWR) } }
                 }
             default:
                 if let id { send(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Method not found"]]) }
@@ -391,18 +435,26 @@ final class McpServer: @unchecked Sendable {
         var len = socklen_t(MemoryLayout<pid_t>.size)
         getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &len)
         guard let line = Sock.readLine(fd), let req = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
-        func fail(_ why: String) { Sock.writeAll(fd, Sock.json(["ok": false, "error": why])) }
+        var here = false
+        func fail(_ why: String) { Sock.writeAll(fd, Sock.json(["ok": false, "error": why, "here": here])) }
         guard let token = KeyFile.load(McpPaths.tokenName).flatMap({ String(data: $0, encoding: .utf8) }),
               req["token"] as? String == token else { return fail("Orbiterm refused the request (wrong key).") }
         let mode = McpShared.shared.mode
-        let scope = req["scope"] as? String == "notes" ? "notes" : "full"
-        // The socket serves the Claude access and the notes' tools, each with its own switch; a call is checked against its own.
-        guard mode != "off" || NotesAI.mode != .off else { return fail("Claude access is turned off in Orbiterm.") }
+        let scope = ["notes", "helpers"].contains(req["scope"] as? String ?? "") ? req["scope"] as! String : "full"
+        // The socket serves the Claude access, the notes' tools and the helpers' tools, each with its own switch; a call is checked against its own.
+        guard mode != "off" || NotesAI.mode != .off || Helpers.on else { return fail("Claude access is turned off in Orbiterm.") }
         let tool = req["tool"] as? String ?? ""
         let args = req["args"] as? [String: Any] ?? [:]
-        let result = McpTools.run(tool, args, mode: mode, peer: peer, scope: scope)
+        // A caller that gave up closes its end: a waiting tool looks (`connected`) and stops.
+        let alive: @Sendable () -> Bool = { var b: UInt8 = 0; return recv(fd, &b, 1, MSG_PEEK | MSG_DONTWAIT) != 0 }
+        // A helpers' call from Codex's background service names its chat instead of coming from a terminal (CodexCaller).
+        let service = scope == "helpers" && CodexCaller.viaService(peer)
+        let screen = service ? (req["thread"] as? String).flatMap { CodexCaller.screen(ofThread: $0) } : nil
+        here = screen?.hasPrefix(Detached.prefix) == true
+        let result = service && tool != "__tools" && !here ? (ok: false, text: CodexCaller.notHere)
+            : McpTools.run(tool, args, mode: mode, peer: peer, scope: scope, codex: service ? .some(screen) : nil, connected: alive)
         McpAudit.log(tool, session: args["id"] as? String, ok: result.ok, bytes: result.text.utf8.count, note: result.ok ? "" : String(result.text.prefix(60)))
-        if result.ok { Sock.writeAll(fd, Sock.json(["ok": true, "text": result.text])) } else { fail(result.text) }
+        if result.ok { Sock.writeAll(fd, Sock.json(["ok": true, "text": result.text, "here": here])) } else { fail(result.text) }
     }
 }
 
@@ -417,8 +469,9 @@ extension McpTools {
         let screen: String
     }
 
-    /// The AI sessions in Orbiterm's own terminals (never one in another terminal app, never a plain shell).
-    static func targets() -> [Target] {
+    /// The AI sessions in Orbiterm's own terminals (never one in another terminal app, never a plain shell). `includeAll`: the other
+    /// AIs the dashboard knows too (Gemini, OpenCode…), which only the helpers' tools reach (Helpers.swift).
+    static func targets(includeAll: Bool = false) -> [Target] {
         McpShared.shared.briefs.compactMap { b in
             guard b.live, b.status != "ended", let pid = b.pid else { return nil }
             var kind = "claude"
@@ -427,7 +480,9 @@ extension McpTools {
                 case "Codex": kind = "codex"
                 case "Antigravity": kind = "agy"
                 case "Cursor": kind = "cursor"
-                default: return nil
+                default:
+                    guard includeAll, let k = Helpers.kind(ofProcName: b.name) else { return nil }
+                    kind = k
                 }
             }
             guard let screen = Detached.sessionName(hosting: pid) else { return nil }
@@ -436,8 +491,8 @@ extension McpTools {
     }
 
     private static let cleanStatus = ["busy": "working", "waiting": "needs_you", "idle": "idle"]
-    private static func status(_ b: SessionBrief) -> String { cleanStatus[b.status] ?? b.status }
-    private static func ai(_ t: Target) -> String { ["claude": "Claude Code", "codex": "Codex", "agy": "Antigravity", "cursor": "Cursor"][t.kind] ?? t.kind }
+    static func status(_ b: SessionBrief) -> String { cleanStatus[b.status] ?? b.status }
+    static func ai(_ t: Target) -> String { ["claude": "Claude Code", "codex": "Codex", "agy": "Antigravity", "cursor": "Cursor"][t.kind] ?? t.brief.name }
 
     /// Output on its way out: masked, then wrapped so it reads as data.
     static func wrap(_ label: String, _ body: String) -> String {
@@ -447,22 +502,23 @@ extension McpTools {
         return "\(label)\n<<<ORBITERM_DATA_\(nonce)\n\(safe)\nORBITERM_DATA_\(nonce)>>>"
     }
 
-    static func run(_ tool: String, _ args: [String: Any], mode: String, peer: pid_t, scope: String) -> (ok: Bool, text: String) {
+    /// `codex`: the caller is Codex's background service, with the terminal of the chat that asks (nil inside: not known, only the list of tools is given).
+    static func run(_ tool: String, _ args: [String: Any], mode: String, peer: pid_t, scope: String, codex: String?? = nil, connected: (@Sendable () -> Bool)? = nil) -> (ok: Bool, text: String) {
         let shared = McpShared.shared
         guard shared.allow("all", limit: 120) else { return (false, "Too many requests. Wait a little.") }
         let hubOn = mode != "off"
         // Where the caller runs, from its process chain: used to offer the notes' tools and to refuse typing, never to allow anything
         // more (a caller that hides from it only loses the notes' tools).
-        let insideScreen = peer > 0 ? Detached.sessionName(hosting: peer, anyBuild: true) : nil
-        let inside = insideScreen != nil
-        // A caller registered as notes-only (the AIs inside Orbiterm get `orbiterm-notes`) never reaches the session tools.
-        let sessionTools = hubOn && scope != "notes"
+        let insideScreen = codex ?? (peer > 0 ? Detached.sessionName(hosting: peer, anyBuild: true) : nil)
+        let inside = insideScreen != nil || codex != nil
+        // A caller registered as notes-only or helpers-only (the AIs inside Orbiterm get `orbiterm-notes`, `orbiterm-helpers`) never reaches the session tools.
+        let sessionTools = hubOn && scope == "full"
         switch tool {
         case "__tools":
-            let data = (try? JSONSerialization.data(withJSONObject: McpRegistry.definitions(inside: inside, builtins: sessionTools, hubOn: hubOn))) ?? Data("[]".utf8)
+            let data = (try? JSONSerialization.data(withJSONObject: McpRegistry.definitions(inside: inside, builtins: sessionTools, hubOn: hubOn, scope: scope))) ?? Data("[]".utf8)
             return (true, String(decoding: data, as: UTF8.self))
         case "list_sessions", "list_pending", "read_session", "wait_for_update", "send_prompt":
-            guard sessionTools else { return (false, hubOn ? "This server is notes-only." : "Claude access to sessions is turned off in Orbiterm.") }
+            guard sessionTools else { return (false, hubOn ? "This server doesn't offer session tools." : "Claude access to sessions is turned off in Orbiterm.") }
             switch tool {
             case "list_sessions": return (true, listSessions(mode: mode, inside: inside))
             case "list_pending": return (true, listPending())
@@ -481,12 +537,12 @@ extension McpTools {
                 return send(t, args["text"] as? String ?? "")
             }
         default:
-            guard let t = McpRegistry.tool(tool), t.enabled?() ?? true else { return (false, "Unknown tool, or turned off in Orbiterm.") }
+            guard let t = McpRegistry.tool(tool), t.visible(in: scope), t.enabled?() ?? true else { return (false, "Unknown tool, or turned off in Orbiterm.") }
             if inside, t.audience == .outside { return (false, "This tool isn't available to sessions inside Orbiterm.") }
             if !inside, t.audience == .inside { return (false, "This tool is only for sessions inside Orbiterm.") }
             if scope == "notes", t.audience == .outside { return (false, "This server is notes-only.") }
             if !inside, !hubOn { return (false, "Claude access is turned off in Orbiterm.") }
-            return t.handler(args, McpCaller(mode: mode, peer: peer, insideScreen: insideScreen))
+            return t.handler(args, McpCaller(mode: mode, peer: peer, insideScreen: insideScreen, connected: connected))
         }
     }
 
@@ -536,16 +592,18 @@ extension McpTools {
         return wrap("Session read (\(ai(t))). \(envelopeNote)", body)
     }
 
-    private static func lastReply(_ t: Target) -> String? {
+    static func lastReply(_ t: Target) -> String? {
         switch t.kind {
         case "claude": return LastReply.text(sessionId: t.brief.id)
-        default:
+        case "codex", "agy", "cursor":
             guard let path = McpEngine.logPath(of: t.brief.id) else { return nil }
             return t.kind == "codex" ? McpReply.codex(path) : t.kind == "cursor" ? McpReply.cursor(path) : McpReply.agy(path)
+        // The other AIs keep no record Orbiterm reads: the end of their terminal is all there is.
+        default: return nil
         }
     }
 
-    private static func terminalTail(_ t: Target, lines: Int) -> String? {
+    static func terminalTail(_ t: Target, lines: Int) -> String? {
         var text: String?
         DispatchQueue.main.sync { text = MainActor.assumeIsolated { MainWindowController.shared?.terminalText(session: t.screen) } }
         guard var text else { return nil }
@@ -596,6 +654,11 @@ extension McpTools {
 
     private static let placeholders = ["Try \"", "Ask Codex", "Plan, search, build anything", "Add a follow-up", "Improve documentation", "Type your message", "Send a message", "Write tests for", "Summarize recent", "Find and fix", "Explain this codebase", "Ask anything"]
 
+    /// An input line's text that is nothing, or only a placeholder of the AI (not typed text).
+    static func emptyOrPlaceholder(_ rest: String) -> Bool {
+        rest.isEmpty || rest.hasSuffix("(shift+tab to cycle)") || placeholders.contains { rest.hasPrefix($0) }
+    }
+
     /// The input line from the end of the terminal: the bottom-most line that starts with an AI's prompt mark (❯ › >), or `!` (bash mode).
     /// Nothing like a prompt found: unknown, and then nothing is typed.
     static func inputState(_ text: String?) -> Input {
@@ -624,42 +687,217 @@ extension McpTools {
 
     /// Why a prompt can't go into this session right now (nil when it can), and the process in front. The text must never reach a
     /// shell, answer a menu, or go to a session that runs with its permission checks off. When unsure: no.
-    static func check(_ t: Target, text: String? = nil) -> (why: String?, front: Int32) {
-        guard let cur = targets().first(where: { $0.brief.id == t.brief.id }) else { return ("The session is gone.", 0) }
-        guard cur.brief.status == "idle" else {
+    /// `whileWorking`: an AI at work is fine too. `pasted`: the text went in as a paste, so what the box shows is judged by the caller;
+    /// `sent`: after its Enter.
+    static func check(_ t: Target, text: String? = nil, bypassOK: Bool = false, proveEmpty: Bool = false, whileWorking: Bool = false,
+                      pasted: Bool = false, sent: Bool = false) -> (why: String?, front: Int32) {
+        guard let cur = targets(includeAll: !["claude", "codex", "agy", "cursor"].contains(t.kind)).first(where: { $0.brief.id == t.brief.id }) else { return ("The session is gone.", 0) }
+        guard cur.brief.status == "idle" || (whileWorking && cur.brief.status == "busy") else {
             return (cur.brief.status == "waiting" ? "The session waits for an approval or an answer in Orbiterm; a prompt could answer it by accident. The user must answer it first."
                                                   : "The AI is still working. Use wait_for_update first.", 0)
         }
         // A prompt just sent: its answer (or a dialog it raised) may not show yet. Wait until the AI has worked on it.
-        guard McpShared.shared.promptGate(t.brief.id) else { return ("A prompt was just sent to this session. Use wait_for_update first.", 0) }
+        // One seen at work takes the next one too.
+        guard sent || cur.brief.status == "busy" || McpShared.shared.promptGate(t.brief.id) else { return ("A prompt was just sent to this session. Use wait_for_update first.", 0) }
         // The AI itself must be what's in front on its terminal: when it quit, the session's shell stays (…; exec shell -il).
         guard let shell = Detached.shellPid(t.screen), let front = Proc.foregroundGroup(shell), front != shell else {
             return ("The AI isn't running in front of this session (only a shell is). Nothing was typed.", 0)
         }
-        let isAI: Bool
-        switch t.kind {
-        case "claude": isAI = Proc.isClaude(front)
-        case "codex": isAI = Proc.otherAI(front) == "Codex"
-        case "cursor": isAI = Proc.otherAI(front) == "Cursor"
-        default: isAI = Proc.otherAI(front) == "Antigravity"
-        }
+        let isAI = t.kind == "claude" ? Proc.isClaude(front) : Proc.otherAI(front) == t.brief.name
         guard isAI else { return ("The AI isn't running in front of this session (something else is). Nothing was typed.", 0) }
         let screen = screenText(t)
         guard let screen else { return ("This session's terminal can't be read, so it can't be checked. Nothing was typed.", 0) }
-        if let why = bypassing(front, t, screen: screen) { return ("This session may run with permissions bypassed (\(why)). Typing into it from here is off.", 0) }
+        // Not for the text Orbiterm itself types for the user's own helpers (Helpers.swift): it gives the AI no power it lacks.
+        if !bypassOK, let why = bypassing(front, t, screen: screen) { return ("This session may run with permissions bypassed (\(why)). Typing into it from here is off.", 0) }
         switch inputState(screen) {
         case .empty: break
+        // Text that shows in an empty box (a hint cut short in a narrow pane, Claude's suggestion): the cursor and the text's look decide below.
+        case .typed where (text == nil && proveEmpty) || pasted: break
         case .typed(let now):
             // After our own typing: the input must hold what we typed.
             guard let text, !text.isEmpty, now.hasPrefix(String(text.prefix(12))) else { return ("The input box isn't empty (the user is typing). Nothing was typed.", 0) }
         case .bash: return ("The input is in bash mode (!). Nothing was typed.", 0)
         case .unknown: return ("The AI's input box can't be found on the screen. Nothing was typed.", 0)
         }
-        if text == nil, case .typed = inputState(screen) { return ("The input box isn't empty (the user is typing). Nothing was typed.", 0) }
+        if text == nil, !proveEmpty, case .typed = inputState(screen) { return ("The input box isn't empty (the user is typing). Nothing was typed.", 0) }
+        // The text alone can't tell a draft that starts like a placeholder, or whose first line is empty, from an empty box: the cursor
+        // does (typed text moves it off the prompt mark). Not proved: not typed.
+        if proveEmpty, text == nil, inputProof(t)?.empty != true { return ("The input box can't be proved empty. Nothing was typed.", 0) }
         return (nil, front)
     }
 
     static func sendBlock(_ t: Target) -> String? { check(t).why }
+
+    /// What the AI's input box shows (ChatTerminalView.inputBox).
+    private static func inputProof(_ t: Target) -> ChatTerminalView.InputBox? {
+        var out: ChatTerminalView.InputBox?
+        DispatchQueue.main.sync { out = MainActor.assumeIsolated { MainWindowController.shared?.terminalView(session: t.screen)?.inputBox() } }
+        return out
+    }
+
+    /// Types `raw` into the session for Orbiterm itself (a note to the giver, a follow-up to a helper), more carefully than
+    /// send(): the box must be proved empty by the cursor, the same text must show twice in a row (nothing typed by the user
+    /// meanwhile) right before Enter, and when anything else shows up the user's text is never cleared: ours is taken back with
+    /// backspaces only when the box is exactly ours, else it is left as it is and Enter isn't pressed. Not on the main thread.
+    /// `whileWorking`: also into an AI at work, whose box takes the text for its running turn or right after it; never into one
+    /// that waits for an approval. One line up to `maxCareful` characters is typed; what is longer or has more lines goes in as
+    /// one paste, up to `maxPasted`, for which the AI may show a stand-in ("[Pasted text #1 +12 lines]").
+    static let maxCareful = 800
+    static let maxPasted = 20_000
+    /// A draft the user left alone for this many seconds holds a helper's news and messages no longer (`overDraft`).
+    static let draftHold = 60.0
+
+    /// How many characters' width the session's input box can show whole: a full-screen Claude gives it about half of the pane, and
+    /// what doesn't show can't be compared (sendCareful), so it would stay there unsent.
+    static func room(_ t: Target) -> Int {
+        guard let p = inputProof(t) else { return maxCareful }
+        return min(maxCareful, max(1, p.rows / 2 - 2) * max(1, p.cols - 6))
+    }
+
+    private static func width(_ s: String) -> Int { s.unicodeScalars.reduce(0) { $0 + ($1.isASCII ? 1 : 2) } }
+
+    /// `overDraft`: a draft in the box waits only `draftHold` seconds from the user's last key; then one line of ours goes in at its
+    /// end and both are sent. Never after a command (/, !) or with the caret somewhere in the draft.
+    static func sendCareful(_ t: Target, _ raw: String, whileWorking: Bool = false, overDraft: Bool = false) -> (ok: Bool, text: String) {
+        let lines = cleanLines(raw)
+        let paste = lines.contains("\n") || lines.utf16.count > maxCareful
+        let text = paste ? lines : clean(raw)
+        guard !text.isEmpty else { return (false, "The prompt is empty.") }
+        guard text.utf16.count <= maxPasted else { return (false, "The text is longer than \(maxPasted) characters. Put it in a file and send its path.") }
+        guard let first = text.first, first != "/", first != "!" else { return (false, "A prompt can't start with / or !.") }
+        func focus(_ on: Bool) {
+            DispatchQueue.main.sync { MainActor.assumeIsolated { MainWindowController.shared?.terminalView(session: t.screen)?.reportFocus(whileTyping: on) } }
+        }
+        let cursorAI = t.kind == "cursor"
+        if cursorAI {
+            focus(true)
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        defer { if cursorAI { focus(false) } }
+        // An AI at work redraws all the time, and a look can fall in the middle of it: a few looks before giving up.
+        let began = nowMs()
+        var before = check(t, bypassOK: true, proveEmpty: true, whileWorking: whileWorking)
+        if whileWorking {
+            for _ in 0..<5 where before.why != nil {
+                Thread.sleep(forTimeInterval: 0.15)
+                before = check(t, bypassOK: true, proveEmpty: true, whileWorking: true)
+            }
+        }
+        var draft = ""
+        if before.why != nil, overDraft, !paste, let left = leftDraft(t) {
+            let again = check(t, text: text, bypassOK: true, whileWorking: whileWorking, pasted: true)
+            if again.why == nil { (before, draft) = (again, left) }
+        }
+        if let why = before.why { return (false, why) }
+        let typed = draft.isEmpty ? text : " " + text
+        guard paste || width(typed) + width(draft) <= room(t) else { return (false, "The session's pane is too small to show the whole text. Send a shorter one, or put it in a file and send its path.") }
+        guard !paste || takesPaste(t) else { return (false, "The AI doesn't take pasted text. Send one line of at most \(maxCareful) characters, or put it in a file and send its path.") }
+        // The box as it shows now: from the prompt mark to the caret exactly our text (over every row it wraps to, spaces and box
+        // characters left out), and nothing after the caret up to the box's end.
+        let ours = draft + squeezed(text)
+        func shown() -> Shown {
+            guard let p = inputProof(t), p.after.isEmpty else { return .no }
+            if p.before == ours { return .whole }
+            guard paste else { return .no }
+            if standsForPaste(p.before, text) { return .standIn }
+            // Cursor keeps a small box and scrolls a longer text in it: its end shows, and nobody typed since it was proved empty.
+            return p.before.count >= 24 && ours.hasSuffix(p.before) && !typedSince(t, began) ? .end : .no
+        }
+        // Only under the same proof: our own characters come back out (a stand-in goes with one backspace), the user's text never.
+        func takeBack(_ why: String) -> (ok: Bool, text: String) {
+            // The user may have left Cursor's pane meanwhile, and its caret with that.
+            if cursorAI { focus(true); Thread.sleep(forTimeInterval: 0.2) }
+            switch shown() {
+            case .whole, .end: _ = stuff(t.screen, String(repeating: "\u{7f}", count: typed.count))
+            case .standIn: _ = stuff(t.screen, "\u{7f}")
+            case .no: break
+            }
+            return (false, why)
+        }
+        guard stuff(t.screen, paste ? "\u{1b}[200~" + text + "\u{1b}[201~" : typed) else { return takeBack("Couldn't type the whole prompt into the session. Nothing was sent.") }
+        var steady = Shown.no
+        for _ in 0..<(paste ? 16 : 8) {
+            if cursorAI { focus(true) }
+            Thread.sleep(forTimeInterval: 0.2)
+            let now = shown()
+            guard now != .no else { continue }
+            // A paste takes the AI a moment to take in, and an Enter in that moment would be a line break of it.
+            Thread.sleep(forTimeInterval: paste ? 0.4 : 0.15)
+            if shown() == now { steady = now }
+            break
+        }
+        let last = check(t, text: text, bypassOK: true, whileWorking: whileWorking, pasted: paste || !draft.isEmpty)
+        guard steady != .no, last.why == nil, last.front == before.front, shown() == steady else { return takeBack("The input box changed while typing. Nothing was sent.") }
+        guard stuff(t.screen, "\r") else { return (false, "Typed the prompt but couldn't press Enter.") }
+        McpShared.shared.markSent(t.brief.id)
+        guard paste else { return (true, "") }
+        // The Enter can still have come too early: when the box goes on holding exactly our text, once more.
+        for _ in 0..<2 {
+            Thread.sleep(forTimeInterval: 0.6)
+            if cursorAI { focus(true) }
+            guard shown() == steady else { return (true, "") }
+            Thread.sleep(forTimeInterval: 0.3)
+            guard shown() == steady, check(t, text: text, bypassOK: true, whileWorking: whileWorking, pasted: true, sent: true).why == nil else { return (true, "") }
+            _ = stuff(t.screen, "\r")
+        }
+        Thread.sleep(forTimeInterval: 0.5)
+        return shown() == steady ? (false, "Typed the prompt but the AI didn't take the Enter. It is still in the input box.") : (true, "")
+    }
+
+    nonisolated(unsafe) private static var drafts: [String: (text: String, since: Double)] = [:]
+    private static let draftLock = NSLock()
+
+    /// The draft the user left in the box (as the box shows it, `squeezed`): not touched for `draftHold` seconds, the caret at its end.
+    /// Since their last key, or, when this app never saw one (typed before it started), since the box was first found like that.
+    private static func leftDraft(_ t: Target) -> String? {
+        let typedAt = DispatchQueue.main.sync { MainActor.assumeIsolated { MainWindowController.shared?.terminalView(session: t.screen)?.typedAt ?? 0 } }
+        guard let p = inputProof(t), !p.empty, p.after.isEmpty,
+              let first = p.before.first, first != "/", first != "!", first != "[" else { return nil }
+        let since = draftLock.withLock { () -> Double in
+            if let d = drafts[t.screen], d.text == p.before { return d.since }
+            drafts = drafts.filter { Sessions.shell(named: $0.key) != nil }
+            drafts[t.screen] = (p.before, nowMs())
+            return nowMs()
+        }
+        return nowMs() - max(since, typedAt) >= draftHold * 1000 ? p.before : nil
+    }
+
+    private enum Shown { case no, whole, standIn, end }
+
+    /// Text without what a wrapped box adds or loses (ChatTerminalView.inputBox).
+    private static func squeezed(_ s: String) -> String { String(s.filter { !$0.isWhitespace && !["│", "┃", "|"].contains($0) }) }
+
+    /// What the AIs show in place of a paste, and nothing beside it: Claude's and Cursor's "[Pasted text #1 +12 lines]", Codex's
+    /// "[Pasted Content 1200 chars]" (without the spaces here). The size it names must be ours.
+    static func standsForPaste(_ box: String, _ text: String) -> Bool {
+        let rx = try! NSRegularExpression(pattern: #"^\[Pasted(?:text|content)?:?(?:#\d+)?(?:[+:]?([\d.,]+)(lines?|chars?|characters?))?\]$"#, options: [.caseInsensitive])
+        guard let m = rx.firstMatch(in: box, range: NSRange(box.startIndex..., in: box)) else { return false }
+        guard let n = Range(m.range(at: 1), in: box), let unit = Range(m.range(at: 2), in: box) else { return true }
+        guard let size = Int(box[n].filter(\.isNumber)) else { return false }
+        let real = box[unit].lowercased().hasPrefix("line") ? text.components(separatedBy: "\n").count : text.count
+        return abs(size - real) <= max(1, real / 50)
+    }
+
+    /// Whether the program in front asked for pastes in one piece (mode 2004): without it each line break would be an Enter.
+    private static func takesPaste(_ t: Target) -> Bool {
+        DispatchQueue.main.sync { MainActor.assumeIsolated { MainWindowController.shared?.terminalView(session: t.screen)?.takesPaste ?? false } }
+    }
+
+    /// Whether the user typed into the session's terminal since `ms` (what Orbiterm types doesn't count); yes when it can't be told.
+    private static func typedSince(_ t: Target, _ ms: Double) -> Bool {
+        DispatchQueue.main.sync { MainActor.assumeIsolated { MainWindowController.shared?.terminalView(session: t.screen).map { $0.typedAt >= ms } ?? true } }
+    }
+
+    /// Plain text with its line breaks: `clean` for each line. Esc goes, so nothing in it can end the paste early.
+    static func cleanLines(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: CharacterSet(charactersIn: "\n\r\u{2028}\u{2029}"))
+            .map { l in
+                let indent = l.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+                let c = clean(l)
+                return c.isEmpty ? "" : String(repeating: " ", count: indent) + c
+            }
+            .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     /// Whether the AI (or what it launched from) runs with its permission checks off, or might: the reason, nil when it surely doesn't.
     private static func bypassing(_ pid: Int32, _ t: Target, screen: String) -> String? {
@@ -861,13 +1099,13 @@ extension McpTools {
         return String(out).trimmingCharacters(in: .whitespaces)
     }
 
-    private static func send(_ t: Target, _ raw: String) -> (ok: Bool, text: String) {
+    static func send(_ t: Target, _ raw: String, bypassOK: Bool = false) -> (ok: Bool, text: String) {
         guard raw.count <= 4000 else { return (false, "The prompt is longer than 4000 characters.") }
         let text = clean(raw)
         guard !text.isEmpty else { return (false, "The prompt is empty.") }
         // "/" and "!" begin a command of the AI's (or a shell command, in Claude's and Codex's "!" mode): not a prompt.
         guard let first = text.first, first != "/", first != "!" else { return (false, "A prompt can't start with / or !.") }
-        let before = check(t)
+        let before = check(t, bypassOK: bypassOK)
         if let why = before.why { return (false, why) }
         // Anything that goes wrong after the text is in: take it out again (Ctrl-U), and no Enter.
         func abort(_ why: String) -> (ok: Bool, text: String) {
@@ -879,7 +1117,7 @@ extension McpTools {
         var again: (why: String?, front: Int32) = ("The typed prompt didn't show in the AI's input box.", 0)
         for _ in 0..<6 {
             Thread.sleep(forTimeInterval: 0.25)
-            again = check(t, text: text)
+            again = check(t, text: text, bypassOK: bypassOK)
             if again.why == nil { break }
         }
         if let why = again.why { return abort(why) }
@@ -892,9 +1130,9 @@ extension McpTools {
     /// "Ask <AI> to fix" (worktree sheets): a prompt into the AI session `sid` by the same safe path as send_prompt: the AI idle and in
     /// front, its input box empty, permissions not bypassed; when one doesn't hold nothing is typed and the reason comes back. Not
     /// on the main thread (it waits for the screen to show the text). Needs no MCP mode: the user pressed the button.
-    static func askFromApp(_ sid: String, _ text: String) -> (ok: Bool, text: String) {
+    static func askFromApp(_ sid: String, _ text: String, bypassOK: Bool = false) -> (ok: Bool, text: String) {
         guard let t = targets().first(where: { $0.brief.id == sid }) else { return (false, "That chat isn't running in Orbiterm.") }
-        let r = send(t, text)
+        let r = send(t, text, bypassOK: bypassOK)
         return (r.ok, r.ok ? "" : r.text)
     }
 
@@ -1073,7 +1311,7 @@ final class McpHub: NSObject {
 
     /// The socket is open while either the Claude access or the notes' tools (NotesAI) are on, and closed the moment both are off.
     func refreshServer() {
-        let wanted = mode != .off || NotesAI.mode != .off
+        let wanted = mode != .off || NotesAI.mode != .off || Helpers.on
         if wanted {
             if !McpServer.shared.running {
                 McpConnect.writeLauncher()
@@ -1089,7 +1327,10 @@ final class McpHub: NSObject {
     }
 
     /// The engine's sessions changed.
-    func update(_ list: [SessionBrief]) { McpShared.shared.set(briefs: list.filter(\.live)) }
+    func update(_ list: [SessionBrief]) {
+        McpShared.shared.set(briefs: list.filter(\.live))
+        Helpers.refresh(stopping: Sessions.stopping)
+    }
 
     func setMode(_ m: Mode) {
         guard m != mode else { return }
@@ -1152,12 +1393,14 @@ enum McpConnect {
 
     /// The notes-only launcher, for the AIs inside Orbiterm (NotesAI): the same bridge, which then offers no session tool.
     static var notesLauncher: URL { launcher.deletingLastPathComponent().appendingPathComponent(launcher.lastPathComponent + "-notes") }
+    /// The helpers-only launcher (HelperAI): the same bridge, which then offers only the tools for giving work to another AI.
+    static var helpersLauncher: URL { launcher.deletingLastPathComponent().appendingPathComponent(launcher.lastPathComponent + "-helpers") }
 
     /// The files Claude (and the AIs in Orbiterm) run: they start this app as the stdio bridge, wherever the app is now (rewritten at every start).
     static func writeLauncher() {
         guard let exe = Bundle.main.executablePath else { return }
         try? FileManager.default.createDirectory(at: launcher.deletingLastPathComponent(), withIntermediateDirectories: true)
-        for (url, arg, what) in [(launcher, "", "Orbiterm's sessions"), (notesLauncher, " notes", "the notes in Orbiterm")] {
+        for (url, arg, what) in [(launcher, "", "Orbiterm's sessions"), (notesLauncher, " notes", "the notes in Orbiterm"), (helpersLauncher, " helpers", "giving work to another AI in Orbiterm")] {
             let script = "#!/bin/sh\n# Written by Orbiterm: an AI runs this to reach \(what) on this Mac.\nexec \(TerminalFactory.shellQuote(exe)) --mcp-bridge\(arg)\n"
             if (try? String(contentsOf: url, encoding: .utf8)) != script { try? script.write(to: url, atomically: true, encoding: .utf8) }
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)

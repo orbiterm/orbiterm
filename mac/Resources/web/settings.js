@@ -170,6 +170,8 @@ window.Settings = (() => {
         row(T('settings.mcp.ext'), T('settings.mcp.ext.hint'), `<button type="button" class="st-btn mcp-ext">${T('settings.mcp.ext.btn')}</button>`)) +
       '</div>' +
       '<p class="st-note mcp-error" hidden></p>' +
+      // Only where the app answers (the "helpers" handler): AIs inside Orbiterm giving work to each other. On until turned off.
+      (c.helpers ? group(T('settings.g.helpers'), row(T('settings.helpers'), T('settings.helpers.hint'), sw('st-helpers', t('settings.helpers.tip'), true))) : '') +
       // Only where the notes' AI switch is (Settings > Privacy, the "notesai" handler).
       (c.notesai ? `<p class="st-note">${withLinks('settings.mcp.notesNote', { link: naiOpen })}</p>` : '') +
       `<p class="st-note">${T('settings.mcp.note1')}</p>` +

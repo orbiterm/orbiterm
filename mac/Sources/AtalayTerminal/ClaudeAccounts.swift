@@ -494,7 +494,7 @@ enum ClaudeAccounts {
         }
     }
 
-    /// Orbiterm's two MCP servers (the Claude access and the notes) follow the default account's config into every other
+    /// Orbiterm's three MCP servers (the Claude access, the notes and the helpers) follow the default account's config into every other
     /// account's: registered there, they are registered everywhere; taken out there, taken out everywhere (the default's own
     /// entries are only read). At launch, when an account is added, and when the app (un)registers them.
     static func syncMcp() {
@@ -502,8 +502,8 @@ enum ClaudeAccounts {
         guard list.count > 1, let def = list.first(where: \.isDefault) else { return }
         // The names are the main actor's (one per build); asked before the lock is taken.
         let names: [String] = Thread.isMainThread
-            ? MainActor.assumeIsolated { [McpConnect.serverName, NotesAI.serverName] }
-            : DispatchQueue.main.sync { MainActor.assumeIsolated { [McpConnect.serverName, NotesAI.serverName] } }
+            ? MainActor.assumeIsolated { [McpConnect.serverName, NotesAI.serverName, HelperAI.serverName] }
+            : DispatchQueue.main.sync { MainActor.assumeIsolated { [McpConnect.serverName, NotesAI.serverName, HelperAI.serverName] } }
         io.lock(); defer { io.unlock() }
         let mine = servers(inFile: configFile(of: def))
         for a in list where !a.isDefault {

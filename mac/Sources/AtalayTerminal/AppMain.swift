@@ -12,6 +12,7 @@ enum AppMain {
         // The session name a parent Orbiterm gave this process's shell (Detached.sessionName) isn't this app's: its own
         // sessions name themselves through the environment of their shells only.
         unsetenv("ORBITERM_SESSION")
+        unsetenv("ORBITERM_GIVER")
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

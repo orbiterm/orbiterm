@@ -37,6 +37,14 @@ final class RadarEngine {
     /// Bash tool uses that spawn another AI CLI (Codex, Antigravity, Gemini): tool_use id → the SubAgent holding the
     /// drone on the orbit, so the pending clears and the drone retires on the tool's result.
     private var externalBashAgent: [String: SubAgent] = [:]
+    /// Commands an AI ran that open another one in a terminal of its own (HelperLinks), by the call's id.
+    private var launches: [String: HelperLinks.Launch] = [:]
+    private func launched(_ key: String, by id: String, _ command: String, _ ts: Double) {
+        let tools = HelperLinks.opened(by: command)
+        guard !tools.isEmpty else { return }
+        launches[key] = .init(by: id, tools: tools, at: ts, end: nil)
+        if launches.count > 300 { launches = launches.filter { $0.value.at > ts - 86_400_000 } }
+    }
     /// End signals that reached an agent's key before its own transcript did (the main file is read first).
     private var earlyEnds: [String: Double] = [:]
     private var log: [LogEntry] = []
@@ -763,6 +771,7 @@ final class RadarEngine {
             var r: [String: Any] = ["id": id, "t": ts, "s": S.id, "l": sm.label, "cmd": sm.cmd ?? "", "ok": NSNull(), "d": NSNull()]
             if let A { r["a"] = A.id }
             ringPush(&G.shells, r, 40)
+            if let cmd = sm.cmd { launched(id, by: S.id, cmd, ts) }
             // Claude running another AI CLI (codex, agy, gemini) in a shell: treat the shell as a subagent of this
             // session so a drone orbits it while it works, just as a Task would. A nested subagent (already inside one)
             // is not given its own.
@@ -892,6 +901,7 @@ final class RadarEngine {
         actor.pendingRemove(id)
         S.pendingRemove(id)
         let ok = (b["is_error"] as? Bool) != true
+        launches[id]?.end = ts
         let d: Double? = p.map { ts > 0 ? max(0, ts - $0.t) : 0 }
         // External-AI shell (Codex, agy, Gemini run as a Bash subagent): its drone retires on the result.
         if let X = externalBashAgent.removeValue(forKey: id) {
@@ -1529,6 +1539,7 @@ final class RadarEngine {
             var r: [String: Any] = ["id": key, "t": ts, "s": O.id, "l": p.l, "cmd": p.l, "ok": NSNull(), "d": NSNull()]
             if let aid { r["a"] = aid }
             ringPush(&G.shells, r, 40)
+            launched(key, by: O.id, p.l, ts)
         }
         for f in files { touchFile(f, c == "read" ? "Read" : "Edit", sid: O.id, aid: aid, ts) }
         touchShell(O.id, shell())
@@ -1541,6 +1552,7 @@ final class RadarEngine {
             O.errors += 1
             stateDirty = true
         }
+        launches[key]?.end = ts
         guard let call = otherCalls[key], !call.done else { return }
         otherCalls[key]?.done = true
         if !ok { G.errors += 1 }
@@ -1589,17 +1601,45 @@ final class RadarEngine {
         emit(ev(kind, ts, sid: O.id, aid: nil, ["l": clip(redact(t), kind == "prompt" ? 180 : 160)]), true)
     }
 
+    /// Whether this Codex runs without the background service all the others share; by its arguments, which don't change.
+    private static func codexAlone(_ pid: Int32) -> Bool {
+        if let known = aloneCache[pid], known.started == Proc.info(pid)?.started { return known.alone }
+        guard let info = Proc.info(pid), let args = Proc.arguments(pid) else { return false }
+        let alone = args.prefix { $0 != "--" }.contains("--no-daemon")
+        aloneCache[pid] = (info.started, alone)
+        return alone
+    }
+    nonisolated(unsafe) private static var aloneCache: [Int32: (started: UInt64, alone: Bool)] = [:]
+
     /// Codex's own log (~/.codex/sessions/<date>/rollout-….jsonl): its turn open or over, the tool call it's on, the
     /// prompt, the context and the model. Matched to the process by its folder and start, looked for again every 30 s
     /// until found; read on from where it was.
     private func readCodexLog(_ O: OtherAI, cwd: String, since: Double, now: Double) {
-        if O.log == nil, now - O.logChecked > 30_000 {
+        // A Codex without its background service (`--no-daemon`, as every helper is started) has its log open itself: no guess, and
+        // another conversation begun in it (/new) is followed. The first one, when a subagent's is open beside it.
+        let alone = Self.codexAlone(O.pid)
+        if alone, now - O.logChecked > (O.log == nil ? 900 : 5_000) {
+            O.logChecked = now
+            let open = ([O.pid] + Proc.children(of: O.pid)).flatMap { Proc.openFiles($0) { $0.contains("/rollout-") && $0.hasSuffix(".jsonl") } }.sorted()
+            if let path = open.first, O.log.map({ !open.contains($0) }) ?? true {
+                if O.log != nil {
+                    O.turnOpen = nil
+                    O.call = nil
+                    O.prompt = ""
+                    O.codexTokenTotal = nil
+                }
+                O.log = path
+                O.logOffset = 0
+                stateDirty = true
+            }
+        }
+        if !alone, O.log == nil, now - O.logChecked > 30_000 {
             O.logChecked = now
             let claimed = Set(others.values.compactMap { $0 !== O && $0.endedAt == 0 ? $0.log : nil })
             // A saved conversation resumed here keeps writing its old log, which may sit in a day older than a week.
             let folder = URL(fileURLWithPath: cwd).standardizedFileURL.path
             let saved = history.values.filter { $0.tool == "codex" && $0.cwd == folder }.map(\.path)
-            if let path = Self.codexLog(cwd: cwd, since: since, excluding: claimed, saved: saved) {
+            if let path = CodexCaller.resumedLog(O.pid) ?? Self.codexLog(cwd: cwd, since: since, excluding: claimed, saved: saved) {
                 O.log = path
                 O.logOffset = 0
             }
@@ -1613,10 +1653,19 @@ final class RadarEngine {
         let data = fh.readDataToEndOfFile()
         guard let lastBreak = data.lastIndex(of: 0x0A) else { return }
         O.logOffset = from + UInt64(lastBreak - data.startIndex + 1)
+        var newest = 0.0
+        // A turn cut off by the end of an earlier Codex (a restart) isn't running in this one, which only opened its conversation.
+        defer {
+            if O.turnOpen == true, newest > 0, newest < O.firstTs {
+                O.turnOpen = false
+                O.call = nil
+            }
+        }
         for line in data[data.startIndex...lastBreak].split(separator: 0x0A) {
             guard let j = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
                   let p = j["payload"] as? [String: Any] else { continue }
             let ts = parseISO(j["timestamp"] as? String)
+            newest = max(newest, ts)
             // A line's own name for the day's counts: its log, and when in it. A turn's prompt and answers are named by
             // the turn and what they say: Codex writes each as an event, as an item, or (some versions) both.
             let at = "codex:\(path):\(j["timestamp"] as? String ?? "")", turn = "codex:\(path):turn\(O.turns)"
@@ -2893,8 +2942,10 @@ final class RadarEngine {
             try? fh.close()
             guard let first = head.split(separator: 0x0A).first,
                   let j = try? JSONSerialization.jsonObject(with: Data(first)) as? [String: Any],
-                  (j["payload"] as? [String: Any])?["cwd"] as? String == cwd else { continue }
-            let created = parseISO(j["timestamp"] as? String)
+                  let meta = j["payload"] as? [String: Any], meta["cwd"] as? String == cwd else { continue }
+            // When the chat began. The line's own time is when the log was first written: with the first message, which may be long
+            // after, and then two Codex chats in one folder took each other's logs.
+            let created = parseISO(meta["timestamp"] as? String ?? j["timestamp"] as? String)
             let score = created > 0 ? abs(created / 1000 - since) : abs(mtime.timeIntervalSince1970 - since)
             if found == nil || score < found!.score || (score == found!.score && mtime.timeIntervalSince1970 > found!.mtime) {
                 found = (path, score, mtime.timeIntervalSince1970)
@@ -2987,8 +3038,9 @@ final class RadarEngine {
             if S.supersededBy != nil, !S.live { continue }
             // Claude quit (Ctrl+C, /exit, its terminal closed): the chat leaves the dashboard now, its planet blowing up,
             // as one ended from a chat window does. It stayed 30 more minutes as a dim "ended" planet. Its window still
-            // hears that it ended, and it comes back if the conversation is resumed.
-            if !S.live, S.endedAt > 0 {
+            // hears that it ended, and it comes back if the conversation is resumed. The same for one that had ended before the app
+            // started (no process of it was ever seen): each start brought back the half hour's ended chats as dim planets.
+            if !S.live, S.endedAt > 0 || statusOf(S, now) == "ended" {
                 guard now - S.lastTs < 30 * Self.MIN else { continue }
                 var brief = SessionBrief(id: S.id, name: S.name.isEmpty ? String(S.id.prefix(8)) : S.name, title: ChatNames.resolve(S.id, S.title.isEmpty ? S.lastPrompt : S.title),
                                          status: "ended", waitingFor: nil, cwd: S.cwd, live: false, pid: S.pid, host: nil, tab: nil)
@@ -3000,7 +3052,7 @@ final class RadarEngine {
                 brief.tools = S.tools
                 brief.web = S.web
                 brief.errors = S.errors
-                brief.statusSince = S.endedAt
+                brief.statusSince = S.endedAt > 0 ? S.endedAt : S.lastTs
                 briefs.append(brief)
                 continue
             }
@@ -3132,6 +3184,8 @@ final class RadarEngine {
             brief.model = O.model.isEmpty ? O.tool : O.model
             brief.effort = O.effort
             brief.fresh = O.prompt.isEmpty && O.title.isEmpty && O.turns == 0
+            brief.guessed = O.turnOpen == nil
+            brief.turnHere = O.turnStart > 0 && O.turnStart >= O.firstTs
             brief.ctx = O.ctx
             brief.ctxMax = O.ctxMax
             brief.tools = O.tools
@@ -3147,6 +3201,36 @@ final class RadarEngine {
                 brief.actionSince = running.t
             }
             briefs.append(brief)
+        }
+        // A session another one gave work to (Helpers.swift, HelperLinks.swift) says whose: the giver's id as it is now, so it follows
+        // /clear, an account switch or a resume, and is gone with the giver.
+        let running = briefs.compactMap { b in b.live && b.status != "ended" ? b.pid.map { (id: b.id, pid: $0) } : nil }
+        var helperLinks = Helpers.links(running)
+        let foreign = HelperLinks.others(running, own: helperLinks.giver, launches: Array(launches.values))
+        for (h, g) in foreign {
+            helperLinks.giver[h] = g
+            // Just opened, its work not begun yet.
+            if let b = briefs.first(where: { $0.id == h }), b.fresh, b.status == "idle", let pid = b.pid, let started = Proc.info(pid)?.started,
+               now - Double(started) / 1000 < Helpers.startWindow * 1000 {
+                helperLinks.starting.insert(h)
+                helperLinks.helping.insert(g)
+            }
+        }
+        // Its work is over: it leaves the map, back into the one it worked for. Not while one it opened itself still works for it.
+        var done = Set(briefs.filter { b in helperLinks.giver[b.id] != nil && b.status == "idle" && !b.guessed && !b.fresh && b.agentsRunning == 0
+            && !helperLinks.starting.contains(b.id) && !helperLinks.helping.contains(b.id) }.map(\.id))
+        for _ in 0..<8 {
+            let still = done.filter { id in !helperLinks.giver.contains { $0.value == id && !done.contains($0.key) } }
+            if still.count == done.count { break }
+            done = still
+        }
+        for i in briefs.indices { briefs[i].helperOf = helperLinks.giver[briefs[i].id] }
+        for i in list.indices {
+            let id = list[i]["id"] as? String ?? ""
+            list[i]["helperOf"] = orNull(helperLinks.giver[id])
+            list[i]["helperStart"] = helperLinks.starting.contains(id)
+            list[i]["helping"] = helperLinks.helping.contains(id)
+            list[i]["helperDone"] = done.contains(id)
         }
         list.sort {
             let a = Self.statusOrder[$0["status"] as? String ?? "ended"] ?? 3, b = Self.statusOrder[$1["status"] as? String ?? "ended"] ?? 3

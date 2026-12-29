@@ -133,7 +133,7 @@ enum NotesAI {
     // MARK: on and off
 
     /// Every change to the three tools, one at a time.
-    private static let queue = DispatchQueue(label: "notes-ai", qos: .utility)
+    static let queue = DispatchQueue(label: "notes-ai", qos: .utility)
 
     /// At a launch: what's on is kept (a moved app gets its launcher path put right), what's off is taken out again.
     static func autoStart() {
@@ -179,7 +179,7 @@ enum NotesAI {
         }
     }
 
-    private nonisolated static func run(_ shell: String, _ command: String) -> Bool {
+    nonisolated static func run(_ shell: String, _ command: String) -> Bool {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: shell)
         p.arguments = ["-ilc", command]

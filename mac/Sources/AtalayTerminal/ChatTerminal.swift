@@ -267,6 +267,9 @@ final class ChatTerminalView: LocalProcessTerminalView {
         return best
     }
 
+    /// The terminal's size in columns and rows (a helper's pane is only opened beside this one when there is room: Helpers.swift).
+    var gridSize: (cols: Int, rows: Int)? { engine.map { ($0.cols, $0.rows) } }
+
     /// SwiftTerm keeps its engine to itself; ⌘-click reads the lines on screen from it.
     private var engine: Terminal? {
         var mirror: Mirror? = Mirror(reflecting: self)
@@ -374,6 +377,109 @@ final class ChatTerminalView: LocalProcessTerminalView {
         }
         return false
     }
+
+    /// What the AI's input box shows, from its prompt mark to the end of the box (over all rows it wraps to).
+    /// `before`: the text from the mark to the caret; `after`: everything after the caret up to the box's end; both with spaces,
+    /// line breaks and box characters left out (a wrap can't change them). `rowRest`: the caret row's text after the caret.
+    /// `empty`: the caret is right after the mark (typed text would have moved it) and nothing but a placeholder follows: a known one, or
+    /// text the AI draws faint (its hint, cut short in a narrow pane; Claude's own suggestion for the next prompt). A menu line like
+    /// "❯ No (recommended)" is drawn plain, so it isn't an empty box.
+    struct InputBox { let before: String; let after: String; let rowRest: String; let empty: Bool; let cols: Int; let rows: Int }
+
+    /// The caret is the terminal's cursor; Cursor hides it and draws its own as one inverse cell, so for it the caret is that cell,
+    /// and exactly one must be in the box (read in the same lock as the text), else not proved. Nil when no ">", "❯", "›" or "→"
+    /// prompt line is found (a bash-mode "!" one, or a box with no mark such as Cursor's "[a] Trust this workspace"), or the caret
+    /// isn't in the box.
+    func inputBox() -> InputBox? {
+        guard let terminal = engine else { return nil }
+        let cursorAI = foregroundGroup().flatMap { Proc.otherAI($0) } == "Cursor"
+        let skip: Set<Character> = ["│", "┃", "|"]
+        let rules: Set<Character> = ["─", "━", "═", "╰", "└", "┗", "╭", "┌", "┏"]
+        return terminal.terminalLock.withLock {
+            let rows = (0..<terminal.rows).map { terminal.getLine(row: $0)?.translateToString(trimRight: true) ?? "" }
+            for (y, raw) in rows.enumerated().reversed().prefix(30) {
+                let chars = Array(raw)
+                var lead = 0
+                while lead < chars.count, chars[lead] == " " || skip.contains(chars[lead]) { lead += 1 }
+                guard lead < chars.count, ">❯›!→".contains(chars[lead]) else { continue }
+                guard chars[lead] != "!" else { return nil }
+                func first(_ r: Int) -> Character? { rows[r].first { $0 != " " } }
+                // The text runs to the first rule or blank row below the prompt line.
+                var end = y + 1
+                while end < rows.count, let f = first(end), !rules.contains(f) { end += 1 }
+                // A draft can have empty lines in it, so past a blank row the box goes on as far as its own background does (Codex, Cursor)
+                // or to its bottom rule (Claude, Antigravity). With neither, plain text further down counts as the box's too.
+                var bottom = end
+                if end < rows.count, first(end) == nil {
+                    let bg = terminal.getLine(row: y)?[lead].attribute.bg ?? .defaultColor
+                    if bg != .defaultColor, bg != .defaultInvertedColor {
+                        while bottom < rows.count, terminal.getLine(row: bottom)?[lead].attribute.bg == bg { bottom += 1 }
+                    } else if let rule = (end..<rows.count).first(where: { first($0).map(rules.contains) ?? false }) {
+                        bottom = rule
+                    } else if let next = (end..<rows.count).first(where: { first($0) != nil }), let line = terminal.getLine(row: next),
+                              let c = (0..<terminal.cols).first(where: { ![" ", "\0"].contains(line[$0].getCharacter()) }),
+                              line[c].attribute.fg == .defaultColor, !line[c].attribute.style.contains(.dim) {
+                        bottom = next + 1
+                    }
+                }
+                var caret: (x: Int, y: Int)?
+                if cursorAI {
+                    var cells: [(Int, Int)] = []
+                    for r in y..<max(end, bottom) {
+                        guard let line = terminal.getLine(row: r) else { continue }
+                        for c in 0..<terminal.cols where line[c].attribute.style.contains(.inverse) { cells.append((c, r)) }
+                    }
+                    if cells.count == 1 { caret = (cells[0].0, cells[0].1) }
+                } else {
+                    let c = terminal.getCursorLocation()
+                    // Past an empty line of the text too, as far as the box goes.
+                    if c.y >= y, c.y < max(end, bottom) { caret = (c.x, c.y) }
+                }
+                guard let caret else { return nil }
+                // "\0" is the second cell of a wide letter (an emoji, Chinese).
+                func squeeze(_ s: String) -> String { String(s.filter { !$0.isWhitespace && $0 != "\0" && !skip.contains($0) }) }
+                func cells(_ r: Int, _ from: Int, _ to: Int) -> String {
+                    guard let line = terminal.getLine(row: r), from < to else { return "" }
+                    return line.translateToString(trimRight: false, startCol: from, endCol: min(to, terminal.cols))
+                }
+                var before = ""
+                for r in y...caret.y { before += squeeze(cells(r, r == y ? lead + 1 : 0, r == caret.y ? caret.x : terminal.cols)) }
+                let rowRest = cells(caret.y, caret.x, terminal.cols).trimmingCharacters(in: .whitespaces)
+                var later = ""
+                if caret.y + 1 < bottom { for r in (caret.y + 1)..<bottom { later += squeeze(cells(r, 0, terminal.cols)) } }
+                var rest = rowRest
+                while let e = rest.last, skip.contains(e) { rest = String(rest.dropLast()).trimmingCharacters(in: .whitespaces) }
+                // Claude, Codex and Cursor draw such text dim, Antigravity in bright black; the caret may sit inverse on its first letter.
+                func faint() -> Bool {
+                    for r in caret.y..<bottom {
+                        guard let line = terminal.getLine(row: r) else { return false }
+                        for c in (r == caret.y ? caret.x : 0)..<terminal.cols {
+                            let ch = line[c].getCharacter()
+                            if ch == " " || ch == "\0" || skip.contains(ch) || (r == caret.y && c == caret.x && line[c].attribute.style.contains(.inverse)) { continue }
+                            guard line[c].attribute.style.contains(.dim) || line[c].attribute.fg == .ansi256(code: 8) else { return false }
+                        }
+                    }
+                    return true
+                }
+                let atMark = before.isEmpty && caret.y == y && caret.x <= lead + 2
+                let empty = atMark && ((later.isEmpty && McpTools.emptyOrPlaceholder(rest)) || faint())
+                return InputBox(before: before, after: squeeze(rowRest) + later, rowRest: rest, empty: empty, cols: terminal.cols, rows: terminal.rows)
+            }
+            return nil
+        }
+    }
+
+    /// Cursor draws its caret only while its terminal has the focus, and without a caret its box can't be proved empty (inputBox): it is
+    /// told it has the focus while Orbiterm types into it, and then what is true. Nothing moves on the user's screen. A program that
+    /// didn't ask for focus events gets nothing.
+    func reportFocus(whileTyping on: Bool) {
+        guard let terminal = engine else { return }
+        let focused = on || hasFocus
+        terminal.terminalLock.withLock { terminal.setTerminalFocus(focused) }
+    }
+
+    /// The program in front takes a paste in one piece (it switched mode 2004 on).
+    var takesPaste: Bool { engine.map { e in e.terminalLock.withLock { e.bracketedPasteMode } } ?? false }
 
     /// This view is a live pty session of this app's own (PtySession), not a screen display or a view with no session.
     private var isOwnPty: Bool { Sessions.live.values.contains { $0.terminal === self } }
@@ -505,7 +611,7 @@ enum TerminalFactory {
         // Antigravity's, Codex's and Cursor's own command lines (a saved conversation opened from the chats list), else Claude's.
         // A Claude of another account: its folder is set on the command itself (the shell's rc files run after our
         // environment and may set their own), and a key in the environment that would override the account's sign-in is dropped.
-        let other = ["agy", "codex", "cursor-agent"].contains(claudeArgs.first)
+        let other = Helpers.otherBinaries.contains(claudeArgs.first ?? "")
         let prefix = !other ? ClaudeAccounts.account(account)?.envDir.map { ["env", "-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR=" + $0] } ?? [] : []
         let cmd = (other ? claudeArgs : prefix + ["claude"] + claudeArgs).map(shellQuote).joined(separator: " ")
         return ["-ilc", "cd -- \(shellQuote(cwd)) && \(cmd); exec \(shellQuote(shell)) -il"]
@@ -636,7 +742,9 @@ enum TerminalFactory {
         for key in env.keys where key.hasPrefix("ITERM_") || key.hasPrefix("CLAUDECODE") || key.hasPrefix("CLAUDE_CODE_")
             || key.hasPrefix("CODEX_")
             || ["TERM_SESSION_ID", "LC_TERMINAL", "LC_TERMINAL_VERSION", "TERM_PROGRAM_VERSION", "OLDPWD",
-                "NO_COLOR", "LC_ALL", "LC_CTYPE", "GIT_PAGER", "GH_PAGER", "ORBITERM_SESSION"].contains(key) {
+                "NO_COLOR", "LC_ALL", "LC_CTYPE", "GIT_PAGER", "GH_PAGER", "ORBITERM_SESSION", "ORBITERM_GIVER",
+                // Its shells aren't the Herdr terminal the app may have been started from.
+                "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"].contains(key) {
             env.removeValue(forKey: key)
         }
         // Claude's full-screen renderer keeps the whole conversation scrollable inside Claude (the wheel goes there,

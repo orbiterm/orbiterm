@@ -185,7 +185,7 @@ enum Sessions {
     /// dimmed.
     @MainActor
     static func start(name: String, cwd: String, claudeArgs: [String]?, fontSize: CGFloat, ai: (tool: String, id: String)? = nil,
-                      history: [String] = [], notice: String? = nil, size: NSSize? = nil, account: String? = nil) -> PtySession {
+                      history: [String] = [], notice: String? = nil, size: NSSize? = nil, account: String? = nil, giver: String? = nil) -> PtySession {
         let session = PtySession(name: name, cwd: cwd, fontSize: fontSize)
         session.ai = ai
         session.account = account
@@ -199,7 +199,8 @@ enum Sessions {
         let shell = TerminalFactory.userShell()
         closeOnExec()
         tv.startProcess(executable: shell, args: TerminalFactory.shellArgs(shell, cwd: cwd, claudeArgs: claudeArgs, account: account),
-                        environment: TerminalFactory.childEnvironment(account: account) + ["ORBITERM_SESSION=" + name], execName: nil, currentDirectory: cwd)
+                        environment: TerminalFactory.childEnvironment(account: account) + ["ORBITERM_SESSION=" + name]
+                            + (giver.map { ["ORBITERM_GIVER=" + $0] } ?? []), execName: nil, currentDirectory: cwd)
         // The new pty's own master too, before the next process starts.
         closeOnExec()
         live[name] = session
@@ -247,6 +248,8 @@ enum Sessions {
             shells[old] = nil
             if let pid { shells[new] = pid }
         }
+        // A helper (or the AI that gave it work) moved with it.
+        Helpers.renamed(old, to: new)
     }
 
     @MainActor
@@ -254,6 +257,7 @@ enum Sessions {
         if live[session.name] === session { live[session.name] = nil }
         ended.insert(session.name)
         setShell(session.name, nil)
+        Helpers.giverEnded(session.name)
     }
 }
 

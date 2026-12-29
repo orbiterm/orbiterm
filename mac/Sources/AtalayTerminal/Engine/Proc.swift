@@ -67,6 +67,18 @@ enum Proc {
         return got > 0 ? Array(fds.prefix(Int(got) / stride)) : []
     }
 
+    /// The paths of the files `pid` has open that `keep` wants.
+    static func openFiles(_ pid: Int32, where keep: (String) -> Bool) -> [String] {
+        descriptors(pid).compactMap { fd in
+            guard fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) else { return nil }
+            var info = vnode_fdinfowithpath()
+            let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { return nil }
+            let path = withUnsafeBytes(of: &info.pvip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            return keep(path) ? path : nil
+        }
+    }
+
     /// The processes of a task `pid` started at `at` (ms): its descendants (five levels down, never itself) that started
     /// within three seconds of it, with theirs. Antigravity runs each background command in a terminal of its own and
     /// copies its output to the task's file itself, so the time is what ties a task to its processes.

@@ -51,5 +51,6 @@
   "layout.default": "varsayılan düzen",
   "notesAi.off": "kapalı",
   "notesAi.read": "okuyabilir",
-  "notesAi.write": "düzenleyebilir"
+  "notesAi.write": "düzenleyebilir",
+  "label.helpers.on": "AI'ların birbirine iş vermesi"
 }

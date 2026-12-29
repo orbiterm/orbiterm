@@ -678,6 +678,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 let running = (snapshot.map { self.startRestored($0, elsewhere: elsewhere, loop: loop) } ?? []) + legacy
+                // Which of them works for which.
+                Helpers.restore(Set(running.map(\.name)))
                 // Everything comes back hidden, so a launch doesn't throw windows on screen: chats are hexagons on the
                 // orbit and in the sidebar, terminals flying (or parked) cars, and a click on one opens its window.
                 // A window's tabs and split panes (sessions named after the window's) go back into it.
@@ -1111,6 +1113,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// The text of a session's terminal (the end of its scrollback and screen), for Claude's read_session; nil when no window shows it.
     func terminalText(session name: String) -> String? {
+        guard let view = terminalView(session: name) else { return nil }
+        var data = view.getBufferAsData(kind: .normal)
+        if data.count < 200 { data = view.getBufferAsData(kind: .alt) }
+        return String(decoding: data.suffix(60_000), as: UTF8.self)
+    }
+
+    /// The view that shows a session's terminal.
+    func terminalView(session name: String) -> ChatTerminalView? {
         // A pty session shows its view with or without a window (a parked pane too).
         var view: ChatTerminalView? = Sessions.live[name]?.terminal
         for c in chats.values where view == nil {
@@ -1118,10 +1128,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             else if let e = c.extras.first(where: { $0.link?.name == name }) { view = e.terminal }
             if view != nil { break }
         }
-        guard let view else { return nil }
-        var data = view.getBufferAsData(kind: .normal)
-        if data.count < 200 { data = view.getBufferAsData(kind: .alt) }
-        return String(decoding: data.suffix(60_000), as: UTF8.self)
+        return view
     }
 
     private func pushDiscord() {
@@ -1203,6 +1210,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         let args: [String]? = ai == "codex" ? ["codex"] : ai == "agy" ? ["agy"] : ai == "cursor" ? ["cursor-agent"] : ai == "terminal" ? nil : []
         makeChat(cwd: cwd, claudeArgs: args, sessionId: nil, title: (cwd as NSString).lastPathComponent, account: account)
+    }
+
+    /// A helper AI (Helpers.swift) opens in the window that holds the pane of the session `giver`. Returns the helper's session name.
+    func openHelper(giver: String, after previous: [String], args: [String], cwd: String, from: String, name: String?) -> String? {
+        guard let c = chats.values.first(where: { $0.holdsSession(giver) }),
+              let screen = c.openHelper(giver: giver, after: previous, args: args, cwd: cwd, from: from) else { return nil }
+        if let name { setTabName(name, for: screen) }
+        return screen
+    }
+
+    /// Ends the session `name` wherever it is: a helper's, when the chat that gave it its work ends or that AI closes it.
+    func endHelper(_ name: String) {
+        guard Sessions.live[name] != nil else { return }
+        if parked.removeValue(forKey: name) != nil {
+            Detached.quit(name)
+            saveParked()
+            pushTerminals()
+        } else if let c = window(showing: name) {
+            c.endSession(named: name)
+        } else {
+            Detached.quit(name)
+        }
     }
 
     /// Settings › Claude's "Sign in with Claude…": a terminal runs Claude's own `claude auth login` under the new account's folder.

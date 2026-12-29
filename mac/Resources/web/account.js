@@ -761,6 +761,7 @@ window.Account = (() => {
   const handlerCall = (name, msg) => (h[name] ? h[name].postMessage(msg).catch(() => null) : Promise.resolve(null));
   const keysCall = (msg) => handlerCall('keys', msg);
   const notesCall = (msg) => handlerCall('notesai', msg);
+  const helpersCall = (msg) => handlerCall('helpers', msg);
   const chatsCall = (msg) => handlerCall('chats', msg);
   const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
   const same = (a, b) => canon(a) === canon(b);
@@ -861,6 +862,15 @@ window.Account = (() => {
         await notesCall({ type: 'mode', mode: v });
       },
     },
+    {
+      key: 'helpers.on', cat: 'other', def: true,
+      set: async (v) => {
+        const cur = await helpersCall({ type: 'state' });
+        if (!cur || typeof cur.on !== 'boolean') return false;
+        if (cur.on === (v === true)) return true;
+        await helpersCall({ type: 'on', on: v === true });
+      },
+    },
     { key: 'discord.presence', cat: 'other', def: true, set: (v) => radarPost({ type: 'discordPresence', on: v === true }) },
     { key: 'discord.active', cat: 'other', def: true, set: (v) => radarPost({ type: 'discordActive', on: v === true }) },
     { key: 'discord.project', cat: 'other', def: false, set: (v) => radarPost({ type: 'discordProject', on: v === true }) },
@@ -891,7 +901,7 @@ window.Account = (() => {
   }
 
   async function collect() {
-    const [ui, list, sav, font, st, keys, nai, rd] = await Promise.all([
+    const [ui, list, sav, font, st, keys, nai, rd, hel] = await Promise.all([
       themeCall({ type: 'ui' }),
       themeCall({ type: 'list' }),
       saversCall({ type: 'state' }),
@@ -900,6 +910,7 @@ window.Account = (() => {
       keysCall({ type: 'list' }),
       notesCall({ type: 'state' }),
       cloud({ type: 'readerWpm' }),
+      helpersCall({ type: 'state' }),
     ]);
     if (list && list.themes) themeNames = Object.fromEntries(list.themes.map((t) => [t.id, t.name]));
     const shortcuts = keys && Array.isArray(keys.shortcuts) ? Object.fromEntries(keys.shortcuts.filter((a) => a.changed).map((a) => [a.id, a.combo])) : undefined;
@@ -922,6 +933,7 @@ window.Account = (() => {
       'mascot.mischief': Number.isFinite(mis) && window.__mascotMischief !== undefined ? mis : undefined,
       'chats.worktreeNudge': typeof window.__worktreeNudge === 'boolean' ? window.__worktreeNudge : undefined,
       'notes.ai': nai && nai.mode in rank ? nai.mode : undefined,
+      'helpers.on': hel && typeof hel.on === 'boolean' ? hel.on : undefined,
       'discord.presence': dc && typeof dc.on === 'boolean' ? dc.on : undefined,
       'discord.active': dc && typeof dc.active === 'boolean' ? dc.active : undefined,
       'discord.project': dc && typeof dc.project === 'boolean' ? dc.project : undefined,
@@ -1177,7 +1189,7 @@ window.Account = (() => {
 
   // A change here goes out at once: the settings' own events, a click or a key in Settings, the dashboard's layout or the
   // views' storage changing, the chats list folding.
-  for (const ev of ['settingschange', 'mascotchange', 'notesaichange', 'layoutchange', 'viewsync']) window.addEventListener(ev, () => Sync.kick());
+  for (const ev of ['settingschange', 'mascotchange', 'notesaichange', 'helperschange', 'layoutchange', 'viewsync']) window.addEventListener(ev, () => Sync.kick());
   for (const ev of ['click', 'change']) document.addEventListener(ev, () => Sync.kick(), true);
   // Keys: only in a page of the dashboard's menus (Settings' shortcuts are set by the keyboard), not every key typed.
   document.addEventListener('keyup', (e) => e.target.closest?.('.mn-page') && Sync.kick(), true);

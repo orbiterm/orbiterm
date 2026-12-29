@@ -813,7 +813,7 @@ window.Cloud = (() => {
         <div class="pk-border"></div>
         <div class="pk-title"><span class="lights"><i class="l-close" title="${esc(t('common.close'))}"></i><i class="l-min off" aria-hidden="true"></i><i class="l-max off" aria-hidden="true"></i></span><img class="hk-logo" src="logo.png" alt=""><b>${esc(t('cloud.settings.title'))}</b></div>
         <div class="mn-body">
-          <section class="mn-page mn-settings" data-page="settings">${window.Settings.html({ max: MAX, tag: tagText(S.tag), ui: UI, savers: SAVERS, notesai: NOTESAI, archive: ARCHIVE(), trash: TRASH(), keys: KEYS })}</section>
+          <section class="mn-page mn-settings" data-page="settings">${window.Settings.html({ max: MAX, tag: tagText(S.tag), ui: UI, savers: SAVERS, notesai: NOTESAI, helpers: HELPERS, archive: ARCHIVE(), trash: TRASH(), keys: KEYS })}</section>
         </div>
         <div class="pk-foot"><span class="pk-sel note">${esc(t('cloud.settings.escClose'))}</span></div>
       </div></div>`;
@@ -1527,6 +1527,7 @@ window.Cloud = (() => {
     setTimeout(() => window.Settings?.focusTarget()?.focus(), 100);
     renderSaver();
     renderNotesAI();
+    renderHelpers();
     renderUI();
     window.Fonts?.mount(q('.mn-settings'));
     window.ClaudeAcct?.mountSettings(q('.mn-settings'));
@@ -1742,6 +1743,26 @@ window.Cloud = (() => {
     });
   }
   window.addEventListener('notesaichange', () => q('.st-notesai') && showNotesAI(window.Notes?.aiState?.()));
+
+  // Whether AIs inside Orbiterm may give work to each other (Helpers.swift). On until the user turns it off.
+  const HELPERS = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.helpers);
+  const helpersCall = (msg) => window.webkit.messageHandlers.helpers.postMessage(msg);
+  function showHelpers(st) {
+    const b = q('.st-helpers');
+    if (!st || !b) return;
+    b.classList.toggle('on', !!st.on);
+    b.setAttribute('aria-checked', String(!!st.on));
+  }
+  async function renderHelpers() {
+    const b = HELPERS && q('.st-helpers');
+    if (!b) return;
+    showHelpers(await helpersCall({ type: 'state' }).catch(() => null));
+    b.onclick = async () => {
+      const on = b.getAttribute('aria-checked') !== 'true';
+      showHelpers((await helpersCall({ type: 'on', on }).catch(() => null)) || (await helpersCall({ type: 'state' }).catch(() => null)));
+      window.dispatchEvent(new Event('helperschange'));
+    };
+  }
 
   // ---------- shortcuts ----------
   // The keys of the app's actions, as the user wants them (the Mac app's Shortcuts.swift keeps them and sets the menus):

@@ -14,6 +14,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { GlowPoints, LineBatch, RING_BAND, ringMaterial, setRing } from './batch.js';
 import { droneTextures, hexGlowTexture, ICON, SessionIcon } from './icons.js';
+import { makeBridges, SHELL } from './bridge.js';
 import { buildCore } from './core.js';
 import { makeRaid } from './raid.js';
 import { buildBlueBox, buildRoadster, buildStation, CAR_LENGTH, carStudio } from './models.js';
@@ -93,11 +94,14 @@ const backdrop = buildBackdrop(glowTex, THEME);
 scene.add(backdrop.group);
 const core = buildCore(R, glowTex, K.CORE_R, THEME);
 scene.add(core.group);
+// The particle bridge between a chat and the chat it gave work to (bridge.js); nothing exists while no session has helperOf.
+const bridges = makeBridges(scene, (ms) => poke(ms));
 function paintTheme() {
   scene.background.copy(THEME.bg);
   ambient.color.copy(THEME.tint(0x8a7766));
   sunLight.color.copy(THEME.tint(0xffa04a));
   keyLight.color.copy(THEME.tint(0xffe2c0));
+  bridges.paint(THEME);
 }
 paintTheme();
 // A theme picked (or previewed) in Settings: Themes.swift's window.__theme swaps the page's tokens, then says so.
@@ -299,10 +303,10 @@ const VIEW0 = (() => {
   const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
   return { fwd, right, up };
 })();
-function atomQuat(phi, out) {
+function atomQuat(phi, tilt, out) {
   const u = tmp.a.copy(VIEW0.right).multiplyScalar(Math.cos(phi)).addScaledVector(VIEW0.up, Math.sin(phi));
   const w = tmp.b.copy(VIEW0.right).multiplyScalar(-Math.sin(phi)).addScaledVector(VIEW0.up, Math.cos(phi));
-  w.multiplyScalar(Math.cos(K.TILT)).addScaledVector(VIEW0.fwd, Math.sin(K.TILT)).normalize();
+  w.multiplyScalar(Math.cos(tilt)).addScaledVector(VIEW0.fwd, Math.sin(tilt)).normalize();
   const n = tmp.c.crossVectors(u, w).normalize();
   tmp.m.makeBasis(u, w, n);
   return out.setFromRotationMatrix(tmp.m);
@@ -339,7 +343,19 @@ function hiddenByCore(p) {
 
 // ---------- sessions ----------
 const NODES = new Map();
-const homeKindOf = (status) => (status === 'idle' || status === 'waiting' ? 'park' : 'orbit');
+// A chat at work for another (helperOf) circles its giver like a moon: 'helper'. The giver stays on its own orbit all that
+// time, its turn over or not (it isn't your turn yet). A helper can have helpers of its own: it then circles its giver with
+// them round it. Otherwise a chat orbits while it works and parks while it waits or has finished.
+// The short way round from one angle to another.
+const turnTo = (from, to) => ((((to - from) % TAU) + TAU * 1.5) % TAU) - Math.PI;
+const homeKindOf = (n) => (n.atWork ? 'helper' : n.gives ? 'orbit' : n.status === 'idle' || n.status === 'waiting' ? 'park' : 'orbit');
+// The live session that gave `s` its work, or null. A loop (A helps B helps A) counts as none.
+function helperGiver(s) {
+  const g = s.helperOf && s.helperOf !== s.id ? NODES.get(s.helperOf) : null;
+  if (!g || g.dying) return null;
+  for (let c = g, i = 0; c && c.s.helperOf && i < 8; c = NODES.get(c.s.helperOf), i++) if (c.s.helperOf === s.id) return null;
+  return g;
+}
 const statusColor = (st) => colorOf(STATUS[st]?.color || STATUS.busy.color);
 const raycaster = new THREE.Raycaster();
 const _ndc = new THREE.Vector2();
@@ -350,6 +366,7 @@ function rayAt(m) {
   return raycaster.ray;
 }
 
+const _tl = { x: 0, y: 0, z: 0 };
 class Session {
   constructor(s, now, delay) {
     this.sid = s.id;
@@ -391,14 +408,46 @@ class Session {
     this.theta = (this.ci * 2.39996 + 0.6) % TAU;
     this.r = this.rTarget = K.ATOM_R;
     this.phi = this.phiTarget = 0;
+    this.far = this.farTarget = 0; // how much further out it goes left and right of the core
+    this.tilt = K.TILT;
     this.fresh = true;
     this.scale = 0.04;
     this.homeScale = 1;
-    this.homeKind = homeKindOf(s.status);
+    this.giver = helperGiver(s);
+    this.atWork = false; // a helper on its job (link())
+    this.holdUntil = 0; // its job is done: it leaves its giver then, when the bridge has let go
+    this.moonAt = 0; // its place among its giver's helpers, as an angle
+    this.moonOff = null;
+    this.gives = false; // it gave work that goes on (or has just come back): it stays on its orbit, whoever's turn it is
+    this.stayUntil = 0;
+    this.moons = 0; // how many helpers are on a job for it, and how far round it they are
+    this.moonTheta = 0;
+    this.moonAxis = null; // which way it lies from the core, on the screen
+    this.depth = 0; // how many givers there are above it
+    this.eff = K.HEX; // the room it takes with its own helpers round it
+    this.plan = PLAN0; // the size of the circle its helpers go on (planMoons), and that size on its way there
+    this.circ = { ...PLAN0 };
+    this.deep = this.wide = 0; // how large that circle may be where it is now (famScale)
+    this.pace = 1;
+    this.rise = 0;
+    this.lead = null; // the first of several givers: they share one orbit, evenly apart
+    this.leadOff = 0;
+    this.labelUp = false;
+    this.titleHid = false;
+    this.homeKind = null; // link() says, once every session of the state is here
     this.slot = -1;
     this.mode = 'fly';
     this.fly = { from: new THREE.Vector3(), fromScale: 0.04, t0: now + delay, dur: 1500 };
     this.warp = true;
+    // A helper that appears later comes out of its giver: its planet leaves it once the particles have gathered (bridge.js).
+    if (this.giver && booted) {
+      this.pos.copy(this.giver.pos);
+      this.fly.of = this.giver; // which moves on meanwhile
+      this.fly.t0 = now + 700;
+      this.fly.dur = 2000;
+      this.warp = false;
+      poke(3400);
+    }
     this.kick = 0;
     this.drones = new Map();
     this.dying = 0;
@@ -424,21 +473,37 @@ class Session {
 
   setSession(s, now) {
     this.s = s;
-    if (s.status !== this.status) {
-      this.status = s.status;
-      this.color.copy(statusColor(s.status));
-    }
-    const kind = homeKindOf(s.status);
-    if (kind !== this.homeKind) {
-      this.homeKind = kind;
-      if (this.mode !== 'drag' && !this.dying) this.startFly(now);
-    }
+    this.status = s.status;
     this.syncDrones(s.agents || [], now);
+  }
+
+  // What the map shows it as: a chat whose turn is over while its helper still works is at work, not waiting for you.
+  get look() {
+    return (this.gives || this.onJob) && this.status === 'idle' ? 'busy' : this.status;
+  }
+  // A helper with work to do: at it, or its prompt is in and it is about to begin (Helpers.swift links), or its turn is over
+  // while a helper of its own still works for it.
+  get onJob() {
+    return !!this.giver && (this.status === 'busy' || this.status === 'waiting' || !!this.s.helperStart || (this.gives && this.status !== 'ended'));
+  }
+  // The shell of particles round it while it has a bridge (bridge.js); 0 without one.
+  get shell() {
+    return this.atWork || this.moons ? SHELL : 0;
+  }
+
+  // Where it lives follows its status and the work it gave or was given (link()).
+  rehome(now) {
+    this.color.copy(statusColor(this.look));
     this.refreshLabel();
+    const kind = homeKindOf(this), first = !this.homeKind;
+    if (kind === this.homeKind) return;
+    this.homeKind = kind;
+    if (!first && this.mode !== 'drag' && !this.dying) this.startFly(now);
   }
 
   startFly(now) {
     this.mode = 'fly';
+    this.fly.of = null;
     this.fly.from.copy(this.pos);
     this.fly.fromScale = this.scale;
     this.fly.t0 = now;
@@ -475,12 +540,14 @@ class Session {
   }
 
   home(out, now) {
+    if (this.homeKind === 'helper') return moonHome(this, out);
     if (this.homeKind === 'park' && this.slot >= 0) {
       this.homeScale = (K.PARK_HEX_PX / K.HEX) * parkPoint(this.slot, out);
       return out.addScaledVector(CAM.up, Math.sin(now / 760 + this.ci * 1.7) * 1.2 * this.homeScale);
     }
-    this.homeScale = 1;
-    return out.set(Math.cos(this.theta) * this.r, Math.sin(this.theta) * this.r, 0).applyQuaternion(this.quat);
+    out.set(Math.cos(this.theta) * (this.r + this.far), Math.sin(this.theta) * this.r, 0).applyQuaternion(this.quat).addScaledVector(VIEW0.up, this.rise + this.circ.rise);
+    this.homeScale = this.circ.nest > 0.01 ? famScale(this, out) : 1;
+    return out;
   }
 
   beginDrag(m) {
@@ -504,16 +571,37 @@ class Session {
   update(dt, now) {
     this.r += (this.rTarget - this.r) * damp(1.6, dt);
     this.phi += (this.phiTarget - this.phi) * damp(1.4, dt);
-    atomQuat(this.phi, this.quat);
+    this.far += (this.farTarget - this.far) * damp(1.4, dt);
+    this.tilt += ((this.gives ? MOON.GIVER_TILT : K.TILT) - this.tilt) * damp(1.4, dt);
+    this.rise += ((this.gives ? MOON.RISE : 0) - this.rise) * damp(1.4, dt);
+    atomQuat(this.phi, this.tilt, this.quat);
     this.kick = Math.max(0, this.kick - dt * 1.6);
     const ended = this.status === 'ended';
-    const omega = 0.42 * Math.sqrt(K.ATOM_R / this.r) * (ended ? 0.3 : 1) * (1 + this.kick * 1.2);
+    // Slower with a moon: what is seen going round is the moon.
+    this.pace += ((this.gives ? MOON.GIVER_PACE : 1) - this.pace) * damp(1.4, dt);
+    const omega = 0.42 * Math.sqrt(K.ATOM_R / this.r) * (ended ? 0.3 : 1) * (1 + this.kick * 1.2) * this.pace;
     this.theta = (this.theta + omega * dt) % TAU;
+    if (this.lead) this.theta += turnTo(this.theta, this.lead.theta + this.leadOff) * damp(0.8, dt);
+    for (const k in PLAN0) this.circ[k] += (this.plan[k] - this.circ[k]) * damp(1.8, dt);
+    if (this.moons) {
+      this.moonTheta = (this.moonTheta + (this.atWork ? MOON.SPEED2 : MOON.SPEED) * dt) % TAU;
+      // A helper's own circle doesn't turn with where it is; its first moon comes out on the side away from its giver.
+      const o = this.atWork ? this.giver.pos : sunNode.pos;
+      const to = Math.atan2(this.pos.dot(CAM.up) - o.dot(CAM.up), this.pos.dot(CAM.right) - o.dot(CAM.right));
+      this.moonAxis = this.moonAxis === null ? to : this.atWork ? this.moonAxis : this.moonAxis + turnTo(this.moonAxis, to) * damp(3, dt);
+    }
+    if (this.atWork) {
+      const at = this.moonAt;
+      this.moonOff = this.moonOff === null ? at : this.moonOff + (at - this.moonOff) * damp(2, dt);
+    }
     const H = this.home(this.homePos, now);
     this.prev.copy(this.pos);
 
     if (this.dying) {
-      const u = clamp((now - this.dying) / 700, 0, 1);
+      // A helper whose chat closed flows back into its giver instead of blowing up.
+      const back = this.dieInto && !this.dieInto.dying;
+      const u = clamp((now - this.dying) / (back ? 1400 : 700), 0, 1);
+      if (back) this.pos.lerpVectors(this.dieFrom, this.dieInto.pos, easeInOut(u));
       this.scale = this.dieScale * (1 - easeOut(u));
       if (u >= 1) return false;
     } else if (this.mode === 'drag') {
@@ -526,6 +614,7 @@ class Session {
       this.scale += (this.homeScale - this.scale) * damp(5, dt);
       if (this.pos.distanceTo(H) < 0.4 * this.homeScale && this.vel.length() < 4) this.mode = 'locked';
     } else if (this.mode === 'fly') {
+      if (this.fly.of) this.fly.from.copy(this.fly.of.pos);
       const u = clamp((now - this.fly.t0) / this.fly.dur, 0, 1), e = easeInOut(u);
       this.pos.lerpVectors(this.fly.from, H, this.warp ? easeOut(u) : e);
       this.scale = lerp(this.fly.fromScale, this.homeScale, this.warp ? easeOut(u) : e);
@@ -549,21 +638,26 @@ class Session {
   }
 
   updateLook(now) {
-    const st = this.status;
+    const st = this.look;
     let g = 0.1;
     if (st === 'busy') g = 0.6 + 0.2 * Math.sin(now / 280);
     else if (st === 'waiting') g = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(now / 160));
     else if (st === 'idle') g = 0.45;
     g += this.kick * 0.6 + (hover && hover.kind === 'session' && hover.owner === this ? 0.4 : 0);
-    this.glowSprite.material.color.copy(this.color).multiplyScalar(1.7 * g);
+    // In a shell its own glow steps back: the shell is what shines, and the name stays easy to read.
+    this.glowSprite.material.color.copy(this.color).multiplyScalar((this.shell ? 0.75 : 1.7) * g);
     this.sprite.material.opacity = st === 'ended' ? 0.5 : 1;
+    // Two at work together are drawn over the other chats, which pass under them: their names stay in sight.
+    const over = this.shell ? 3 : 0;
+    this.glowSprite.renderOrder = this.halo.renderOrder = 2 + over;
+    this.sprite.renderOrder = 3 + over;
     const u = this.halo.material.uniforms, busy = st === 'busy';
     this.halo.quaternion.copy(camera.quaternion);
     setRing(this.halo, K.HEX * (busy ? 1.62 : 1.8), busy ? 1.1 : 1.3);
     u.color.value.copy(this.color).multiplyScalar(1.4);
     u.time.value = now / 1000;
     u.dashes.value = busy ? 16 : 0;
-    u.opacity.value = busy ? 0.5 : st === 'idle' ? 0.2 + 0.3 * (0.5 + 0.5 * Math.sin(now / 900)) : st === 'waiting' ? 0.65 : 0;
+    u.opacity.value = this.shell && st !== 'waiting' ? 0 : busy ? 0.5 : st === 'idle' ? 0.2 + 0.3 * (0.5 + 0.5 * Math.sin(now / 900)) : st === 'waiting' ? 0.65 : 0;
   }
 
   updateOrbitRing(dt) {
@@ -572,7 +666,9 @@ class Session {
     this.orbitRing.visible = this.orbitAlpha > 0.01;
     if (!this.orbitRing.visible) return;
     this.orbitRing.quaternion.copy(this.quat);
+    this.orbitRing.position.copy(VIEW0.up).multiplyScalar(this.rise);
     setRing(this.orbitRing, this.r, 0.9, 12);
+    this.orbitRing.scale.x *= 1 + this.far / this.r;
     const u = this.orbitRing.material.uniforms;
     u.color.value.copy(this.hue);
     u.opacity.value = this.orbitAlpha;
@@ -584,23 +680,46 @@ class Session {
     const visible = this.root.visible && !this.dying && this.homeKind !== 'park' && !hiddenByCore(this.pos);
     this.labelObj.visible = this.ftObj.visible = visible;
     if (!visible) return;
-    const r = K.HEX * this.scale;
-    this.labelObj.position.copy(this.pos).addScaledVector(CAM.up, -r * 1.28);
-    this.ftObj.position.copy(this.pos).addScaledVector(CAM.up, r * 1.32);
+    // clear of the hexagon, and of the shell round it
+    const r = K.HEX * this.scale, sh = this.shell * this.scale;
+    // In a shell the title goes to the side away from the core, a moon's to the side away from its giver; and it steps
+    // back while it would lie across another planet or the core's numbers.
+    const y = this.pos.dot(CAM.up), side = this.atWork ? y - this.giver.pos.dot(CAM.up) : y;
+    this.labelUp = !!sh && side > (this.labelUp ? -12 : 12);
+    this.labelObj.center.y = this.labelUp ? 1 : 0;
+    this.labelObj.position.copy(this.pos).addScaledVector(CAM.up, this.labelUp ? sh * 1.08 : -Math.max(r * 1.28, sh * 1.06));
+    this.ftObj.position.copy(this.pos).addScaledVector(CAM.up, sh && !this.labelUp ? sh * 1.08 : r * 1.32);
+    const over = bridges.count > 0 && this.titleOver();
+    if (over !== this.titleHid) this.label.classList.toggle('under', (this.titleHid = over));
+  }
+  // Is there another planet, or the core, where the title is?
+  titleOver() {
+    const px = pxPerUnit(this.pos), wide = this.label.textContent.length * 3.2 + 6;
+    toScreen(this.labelObj.position, _tl);
+    const at = _tl.x, mid = _tl.y + (this.labelUp ? -8 : 8), hits = (p, r) => {
+      toScreen(p, _tl);
+      return Math.abs(_tl.x - at) < wide + r * px && Math.abs(_tl.y - mid) < 9 + r * px;
+    };
+    if (this.shell && hits(sunNode.pos, K.CORE_R)) return true;
+    for (const n of NODES.values()) if (n !== this && !n.dying && (n.shell || this.shell) && n.root.visible && hits(n.pos, K.HEX * n.scale)) return true;
+    return false;
   }
 
   refreshLabel() {
     const s = this.s;
-    this.icon.draw(R, s, this.hueCss);
+    this.icon.draw(R, this.look === s.status ? s : { ...s, status: this.look }, this.hueCss);
     this.label.classList.toggle('ended', s.status === 'ended');
     // A worktree's session: a leading ⎇ (the label is all the map shows until the planet is hovered).
     setText(this.label, (s.wt ? '⎇ ' : '') + R.clipT(s.title || s.lastPrompt || s.cwd || '', 32));
   }
 
-  die(now) {
+  // `into`: the one it worked for, when its work is over and it goes back there; else it blows up where it is.
+  die(now, into = this.atWork ? this.giver : null) {
     this.dying = now;
     this.dieScale = this.scale;
-    sparks(this.pos, this.color, 26, 90);
+    this.dieFrom = this.pos.clone();
+    this.dieInto = into;
+    if (!this.dieInto) sparks(this.pos, this.color, 26, 90);
     for (const d of this.drones.values()) d.dying = d.dying || now;
   }
 
@@ -702,12 +821,160 @@ class Drone {
 
 let booted = false;
 const sunNode = { pos: new THREE.Vector3(), scale: 1 };
+// A helper at work goes round its giver like a moon, its giver always in the middle of its circle, several times for every
+// turn the giver makes round the core. It passes between the giver and the core, never round the core as well: SIDE is how
+// far it is from the giver towards and away from the core where there is room (left and right of the core), TOP and LOW the
+// same above and below it, where the map is low, and WIDE along the giver's way. What is below is nearer and so larger:
+// RISE lifts the giver's orbit to make up for it. DEEP: above and below, the near half of the
+// circle passes in front and the far half behind. Several share the circle. More than four, or helpers with helpers of
+// their own, need more room: planMoons.
+const MOON = { SIDE: 128, TOP: 90, LOW: 70, WIDE: 155, RISE: 22, DEEP: 40, SPEED: 0.72, SPEED2: 1.1, SCALE: 0.86, SCALE2: 0.76, HOLD_MS: 2800, STAY_MS: 5000, GIVER_R: 222, GIVER_TILT: 0.6, GIVER_PACE: 0.4 };
+function moonAt(g, a, out) {
+  const s = g.scale, c = g.circ;
+  if (g.atWork) {
+    // a helper's own helpers: a plain circle round it, a little behind it
+    a += g.moonAxis;
+    return out.copy(g.pos).addScaledVector(CAM.right, Math.cos(a) * c.ring * s).addScaledVector(CAM.up, Math.sin(a) * c.ring * s).addScaledVector(CAM.fwd, 14 * s);
+  }
+  const ux = Math.cos(g.moonAxis), uy = Math.sin(g.moonAxis), full = lerp(c.side, uy > 0 ? c.top : c.low, uy * uy), deep = lerp(full, Math.min(full, g.deep), c.nest), wide = lerp(c.wide, Math.min(c.wide, g.wide), c.nest);
+  // evenly spaced along the circle, which is longer than it is deep (`even` 0: evenly in angle, as up to four are)
+  a -= (c.even * 0.5 * (wide - deep) / (wide + deep)) * Math.sin(2 * a);
+  const r = Math.cos(a) * deep * s, w = Math.sin(a) * wide * s;
+  out
+    .copy(g.pos)
+    .addScaledVector(CAM.right, ux * r - uy * w)
+    .addScaledVector(CAM.up, uy * r + ux * w)
+    .addScaledVector(CAM.fwd, uy * Math.cos(a) * MOON.DEEP * s);
+  // not past the lower edge of a wide, low map (at its default zoom)
+  const low = (CAM.fit + out.dot(CAM.fwd)) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) - Math.max(K.HEX * 1.25, c.eff * s + 3), y = out.dot(CAM.up);
+  return y < -low ? out.addScaledVector(CAM.up, -low - y) : out;
+}
+// The circle a giver's helpers go on, in units of its own scale: `side`, `top`, `low` and `wide` as in MOON for a giver on its
+// orbit, `ring` for one that is itself a helper; `kid`: a helper's scale to its giver's. Up to four helpers fit the circle
+// MOON describes. For more it gets longer, and past that they get smaller; where there is less room between the core and the
+// map's edge than they need (`need`, of which `eff` a helper's half), all of them get smaller as they pass (famScale). A helper
+// with helpers takes the room of its own circle: the giver then also goes further out left and right of the core (`far`).
+const PLAN0 = { far: 0, kid: MOON.SCALE, side: MOON.SIDE, top: MOON.TOP, low: MOON.LOW, wide: MOON.WIDE, ring: 0, even: 0, nest: 0, need: 0, eff: 0, rise: 0 };
+const halfView = () => CAM.fit * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)); // of the default view's height
+function planMoons(g, kids) {
+  const p = { ...PLAN0 }, n = kids.length, big = Math.max(...kids.map((k) => k.eff));
+  if (g.giver) {
+    p.kid = MOON.SCALE2 * Math.min(1, 5 / n);
+    const e = big * p.kid;
+    p.ring = Math.max(K.HEX + e + 5, n > 1 ? (e + 4) / Math.sin(Math.PI / n) : 0);
+    g.eff = p.ring + e;
+  } else if (n > 4 || big > K.HEX) {
+    const e = big * p.kid;
+    p.nest = 1;
+    p.eff = e;
+    p.need = K.HEX + 2 * e + 4;
+    if (big > K.HEX) {
+      p.side = p.top = p.low = p.need - e;
+      p.rise = clamp((285 - halfView() * 0.85) / 2, 0, 25); // on a low map: as much room below it as above
+      p.far = clamp(K.CORE_R + 6 + p.need - MOON.GIVER_R, 0, Math.max(0, halfView() * camera.aspect * 0.9 - p.need - MOON.GIVER_R));
+    }
+    // as long as their shells need side by side
+    const need = kids.reduce((a, k) => a + 2 * (k.eff * p.kid + 21), 0) / TAU;
+    p.wide = clamp(Math.sqrt(Math.max(0, 2 * need * need - p.low * p.low)), Math.max(MOON.WIDE, p.side), Math.max(200, p.side));
+    p.kid *= Math.min(1, Math.sqrt((p.low * p.low + p.wide * p.wide) / 2) / need);
+    p.even = 1;
+  }
+  g.plan = p;
+}
+// The scale of such a giver at `p`: what fits between the core and the map's edge there. How deep and
+// how wide the circle may be goes with it.
+function famScale(g, p) {
+  const c = g.circ, x = p.dot(CAM.right), y = p.dot(CAM.up), d = Math.hypot(x, y), near = 1 + p.dot(CAM.fwd) / CAM.fit;
+  // a helper below its giver is nearer still (moonAt), and has less room there; its title goes under it
+  const edge = halfView() * (near + (Math.min(0, y / d) * MOON.DEEP) / CAM.fit) - Math.abs(y) - Math.max(0, K.HEX * 1.25 - c.eff);
+  const room = Math.min(d - K.CORE_R * near, edge) - 4;
+  const s = clamp(room / Math.max(1, c.need), 0.5, 1);
+  g.deep = Math.max(room / s - c.eff, K.HEX * (1 + c.kid) + 2);
+  const deep = Math.min(c.side, g.deep), high = edge / s - c.eff;
+  g.wide = Math.max(Math.sqrt(Math.max(0, high * high - ((deep * y) / d) ** 2)) / Math.max(0.2, Math.abs(x / d)), deep);
+  return lerp(1, s, c.nest);
+}
+function moonHome(n, out) {
+  n.homeScale = n.giver.circ.kid * n.giver.homeScale;
+  return moonAt(n.giver, n.giver.moonTheta + (n.moonOff || 0), out);
+}
+// Who works for whom, and so where everyone lives. A helper that finished keeps going round until its answer is back and
+// the bridge lets go (bridge.js); then both go where their own state sends them.
+let relinkAt = 0;
+let ORDER = []; // the sessions, each after its giver: a helper's place follows from its giver's
+function link(now) {
+  const moons = new Map();
+  relinkAt = 0;
+  for (const n of NODES.values()) if (!n.dying) n.giver = helperGiver(n.s);
+  for (const n of NODES.values()) for (n.depth = 0, n.up = n.giver; n.up && n.depth < 9; n.up = n.up.giver) n.depth++;
+  // From the last helpers up: whether one still works depends on its own helpers.
+  ORDER = [...NODES.values()].sort((a, b) => b.depth - a.depth || a.ci - b.ci);
+  for (const n of ORDER) {
+    if (n.dying) continue;
+    linkMoons(n, moons.get(n) || [], now);
+    if (n.onJob) {
+      n.atWork = true;
+      n.holdUntil = 0;
+    } else if (n.atWork) {
+      if (!n.holdUntil) n.holdUntil = now + MOON.HOLD_MS;
+      if (!n.giver || n.status === 'ended' || now >= n.holdUntil) n.atWork = false;
+      else relinkAt = relinkAt ? Math.min(relinkAt, n.holdUntil) : n.holdUntil;
+    }
+    if (!n.atWork) {
+      n.holdUntil = 0;
+      n.moonOff = null;
+      // Its work is done: it goes back into the one it worked for, and no quiet planet of it stays at the edge. With the next
+      // work it comes out of it again (syncSessions).
+      if (n.giver && n.s.helperDone && n.mode !== 'drag') n.die(now, n.giver);
+      continue;
+    }
+    if (!moons.has(n.giver)) moons.set(n.giver, []);
+    moons.get(n.giver).push(n);
+  }
+  ORDER.reverse();
+  for (const n of ORDER) if (!n.dying) n.rehome(now);
+}
+function linkMoons(n, kids, now) {
+  const had = n.moons;
+  n.moons = kids.length;
+  // Its first moon comes out on the side away from the core.
+  if (n.moons && !had) {
+    n.moonTheta = 0;
+    n.moonAxis = null;
+  }
+  n.eff = K.HEX;
+  if (n.moons) planMoons(n, kids);
+  else n.plan = PLAN0;
+  // Each gets as much of the circle as it takes up.
+  const all = kids.reduce((a, k) => a + k.eff, 0);
+  let at = 0;
+  for (const k of kids) {
+    k.moonAt = ((at + (k.eff - kids[0].eff) / 2) / all) * TAU;
+    at += k.eff;
+  }
+  // From the moment it hands the work over, before the helper is even on the map, until a moment after the answer is back
+  // (its own next turn takes a few seconds to begin): it doesn't park in between.
+  if (n.moons || n.s.helping) {
+    n.gives = true;
+    n.stayUntil = 0;
+  } else if (n.gives) {
+    if (!n.stayUntil) n.stayUntil = now + MOON.STAY_MS;
+    if (n.status !== 'idle' || now >= n.stayUntil) {
+      n.gives = false;
+      n.stayUntil = 0;
+    } else relinkAt = relinkAt ? Math.min(relinkAt, n.stayUntil) : n.stayUntil;
+  }
+}
 function syncSessions(st, now) {
+  const first = !booted;
   const seen = new Set();
   const list = [...st.sessions].sort((a, b) => R.colorIndex(a.id) - R.colorIndex(b.id));
+  const ids = new Set(list.map((s) => s.id));
   let delay = 0;
   for (const s of list) {
     let n = NODES.get(s.id);
+    // A helper that is done and back in its giver isn't on the map (link()).
+    if (!n && s.helperDone && ids.has(s.helperOf)) continue;
     if (!n) {
       n = new Session(s, now, booted ? 0 : delay);
       delay += 160;
@@ -719,19 +986,29 @@ function syncSessions(st, now) {
   }
   booted = true;
   for (const n of NODES.values()) if (!seen.has(n.sid) && !n.dying) n.die(now);
+  link(now);
+  bridges.sync(NODES, now, first);
   assignOrbits();
   assignParking();
 }
 
 function assignOrbits() {
-  const orb = [...NODES.values()].filter((n) => !n.dying && n.homeKind === 'orbit').sort((a, b) => (a.status === 'ended') - (b.status === 'ended') || a.ci - b.ci);
+  // Those with a moon share one orbit, wider and rounder than the others': there is room for a moon all the way round
+  // between it and the core, and the moon stays in the picture.
+  const orb = [...NODES.values()].filter((n) => !n.dying && n.homeKind === 'orbit').sort((a, b) => b.gives - a.gives || (a.status === 'ended') - (b.status === 'ended') || a.ci - b.ci);
+  const givers = orb.filter((o) => o.gives), far = Math.max(0, ...givers.map((o) => o.plan.far));
   const n = orb.length;
   orb.forEach((o, i) => {
-    o.phiTarget = (i * Math.PI) / Math.max(1, n);
-    o.rTarget = K.ATOM_R + i * K.ATOM_STEP;
+    const k = givers.indexOf(o);
+    o.lead = k > 0 ? givers[0] : null;
+    o.leadOff = k > 0 ? (k / givers.length) * TAU : 0;
+    o.phiTarget = k >= 0 ? 0 : (i * Math.PI) / Math.max(1, n);
+    o.farTarget = k >= 0 ? far : 0;
+    o.rTarget = k >= 0 ? MOON.GIVER_R : K.ATOM_R + i * K.ATOM_STEP;
     if (o.fresh) {
       o.phi = o.phiTarget;
       o.r = o.rTarget;
+      o.far = o.farTarget;
     }
   });
   for (const o of NODES.values()) o.fresh = false;
@@ -1522,18 +1799,49 @@ function drawRipples(now) {
   }
 }
 
+const _round = Array.from({ length: 65 }, () => new THREE.Vector3());
+// A station's words step back while a chat in a shell passes under them: they would lie across its name.
+function clearStations() {
+  const over = [];
+  for (const n of NODES.values()) if (n.shell && !n.dying && n.root.visible) over.push(n);
+  for (const c of CATS) {
+    const st = STATIONS[c];
+    let hid = false;
+    if (over.length) {
+      toScreen(st.obj.position, _tl);
+      const x = _tl.x, y = _tl.y + 8;
+      for (const n of over) {
+        toScreen(n.pos, _tl);
+        const r = K.HEX * n.scale * pxPerUnit(n.pos);
+        if (Math.abs(_tl.x - x) < r + 30 && Math.abs(_tl.y - y) < r + 8) hid = true;
+      }
+    }
+    if (hid !== !!st.hid) st.el.classList.toggle('under', (st.hid = hid));
+  }
+}
+// The circle a helper goes on round its giver, as faint as the orbits round the core are.
+function drawMoonPaths() {
+  for (const g of NODES.values()) {
+    if (!g.moons || g.dying || !g.root.visible || g.moonAxis === null) continue;
+    for (const n of NODES.values()) if (n.giver === g && n.atWork && n.mode === 'locked') g.pathHue = n.hue;
+    if (!g.pathHue) continue;
+    for (let i = 0; i <= 64; i++) moonAt(g, (i / 64) * TAU, _round[i]);
+    lines.path(_round, g.pathHue, 0.4);
+  }
+}
 // Busy sessions: three dots run around the dashed ring. Parked ones keep sending out rings.
 function drawStatusFx(now) {
   for (const n of NODES.values()) {
     if (n.dying || !n.root.visible) continue;
-    if (n.status === 'busy') {
+    if (n.look === 'busy') {
+      if (n.shell) continue; // the shell says it
       const rad = K.HEX * 1.62 * n.scale;
       for (let i = 0; i < 3; i++) {
         const a = now / 520 + (i * TAU) / 3;
         tmp.p.copy(n.pos).addScaledVector(CAM.right, Math.cos(a) * rad).addScaledVector(CAM.up, Math.sin(a) * rad);
         glow.add(tmp.p, n.color, 1.5, 5 * n.scale);
       }
-    } else if (n.homeKind === 'park') {
+    } else if (n.homeKind === 'park' || n.status === 'waiting') {
       const period = n.status === 'waiting' ? 1300 : 2200;
       const count = n.status === 'waiting' ? 3 : 2;
       for (let k = 0; k < count; k++) {
@@ -1815,8 +2123,8 @@ function drawMinimap() {
   x.arc(cx, cy, 3.2, 0, TAU);
   x.fill();
   for (const n of NODES.values()) {
-    if (n.dying || n.homeKind !== 'orbit' || !n.root.visible) continue;
-    x.fillStyle = STATUS[n.status]?.color || '#f88008';
+    if (n.dying || n.homeKind === 'park' || !n.root.visible) continue;
+    x.fillStyle = STATUS[n.look]?.color || '#f88008';
     x.beginPath();
     x.arc(cx + n.pos.x * S, cy + n.pos.z * S, n.mode === 'drag' ? 3.4 : 2.4, 0, TAU);
     x.fill();
@@ -1880,7 +2188,7 @@ function onStatus(sid, status) {
   if (!n) return;
   poke(2000); // the three ripples of "waiting" end 1.92 s on
   if (status === 'waiting') for (let i = 0; i < 3; i++) ripple(n, STATUS.waiting.color, 90, 1400, i * 260);
-  else if (status === 'idle') ripple(n, STATUS.idle.color, 80, 1500);
+  else if (status === 'idle' && !n.gives) ripple(n, STATUS.idle.color, 80, 1500);
 }
 function seed(events) {
   const now = performance.now(), wall = Date.now();
@@ -2057,15 +2365,23 @@ function frame(now) {
   }
   backdrop.update(now, dt, SIZE.dpr);
   core.update(now, heat);
-  for (const [id, n] of NODES) {
+  for (const n of ORDER) {
+    if (NODES.get(n.sid) !== n) continue;
     if (n.update(dt, now) === false) {
       n.dispose();
-      NODES.delete(id);
+      NODES.delete(n.sid);
       if (hover?.owner === n) setHover(null);
       assignOrbits();
       assignParking();
     }
   }
+  if (relinkAt && now >= relinkAt) {
+    link(now);
+    bridges.sync(NODES, now, false);
+    assignOrbits();
+    assignParking();
+  }
+  bridges.update(now, { fwd: CAM.fwd, focal: CAM.focal * SIZE.dpr });
   updateStations(dt, now);
   updateShips(dt, now);
   updateBoxes(dt, now);
@@ -2079,6 +2395,8 @@ function frame(now) {
   drawTethers();
   drawBolts(now);
   drawRipples(now);
+  drawMoonPaths();
+  clearStations();
   drawStatusFx(now);
   drawSparks(dt, now);
   drawShips();
@@ -2120,6 +2438,7 @@ function activity(visible, focused, covered) {
 // Power save on (true) or off, from the app: see QUALITY. An idle camera tour going on ends.
 function power(saver) {
   ACT.saver = !!saver;
+  bridges.quality(ACT.saver);
   if (ACT.saver && cine && !cine.alarm) {
     cine = null;
     cineTag.classList.remove('on');

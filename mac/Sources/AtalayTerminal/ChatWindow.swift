@@ -1129,7 +1129,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         border.repaint()
         beam.paint()
         for tv in allTerminals { TerminalFactory.paint(tv) }
-        if tabs.count > 1 { tabBar.show(titles: tabs.indices.map(tabTitle), active: activeTab); updateTabStats() }
+        if tabs.count > 1 { tabBar.show(titles: tabs.indices.map(shownTabTitle), active: activeTab); updateTabStats() }
         for bar in paneBars.values { bar.paint() }
         updatePaneBars()
         func redraw(_ v: NSView) { v.needsDisplay = true; v.subviews.forEach(redraw) }
@@ -1897,9 +1897,9 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         pin(v, to: paneArea)
     }
 
-    private func makeExtra(kind: PaneKind, cwd: String, session: String? = nil, size: NSSize? = nil) -> ExtraPane {
+    private func makeExtra(kind: PaneKind, cwd: String, session: String? = nil, size: NSSize? = nil, claudeArgs: [String]? = nil, giver: String? = nil) -> ExtraPane {
         let pane = ExtraPane(owner: self, cwd: cwd, kind: kind, fontSize: terminal.font.pointSize, session: session, parent: detached?.name,
-                             size: size)
+                             size: size, claudeArgs: claudeArgs, giver: giver)
         pane.terminal.sessionShell = { [weak pane] in pane?.link?.shellPid ?? 0 }
         pane.terminal.workingDirectory = { [weak pane] in pane?.cwd }
         pane.terminal.onSelection = { [weak self] in self?.showSelection($0) }
@@ -1938,6 +1938,64 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         insert(pane.terminal, beside: old, vertical: vertical)
         refreshPanes()
         focus(pane.terminal)
+    }
+
+    /// The pane (terminal view) of the session `name`, when this window holds it.
+    private func terminal(ofSession name: String) -> ChatTerminalView? {
+        detached?.name == name ? terminal : extras.first { $0.link?.name == name }?.terminal
+    }
+
+    func holdsSession(_ name: String) -> Bool { terminal(ofSession: name) != nil }
+
+    /// A helper AI (Helpers.swift) opens beside the pane of the session `giver`: the first to its right, the next ones below the
+    /// first (`after`: the giver's helpers already open, oldest first), so the giver keeps its half. The user should see it at work, so in
+    /// a window too narrow for two sides of 40 columns it opens below the giver; only with no room there either (under 10 rows each),
+    /// or with the tab zoomed, in a new tab at the end, not selected.
+    /// Never moves the keyboard, the front window or a zoom, and works with the window hidden or minimized. Returns the helper's
+    /// session name; nil when this window doesn't hold the giver.
+    func openHelper(giver: String, after previous: [String], args: [String], cwd: String, from: String) -> String? {
+        guard let giverTV = terminal(ofSession: giver),
+              let t = tabs.indices.first(where: { terminals(in: $0).contains { $0 === giverTV } }) else { return nil }
+        let keyboard = window?.firstResponder as? ChatTerminalView
+        var kind = PaneKind.tab
+        var beside: ChatTerminalView?
+        var size = giverTV.frame.size
+        if !(zoomed && t == activeTab) {
+            if let prev = previous.compactMap(terminal(ofSession:)).last(where: { p in terminals(in: t).contains { $0 === p } }) {
+                if let grid = prev.gridSize, (grid.rows - 1) / 2 >= 10 {
+                    kind = .horizontal
+                    beside = prev
+                    size = prev.frame.size
+                    size.height = (size.height - 5) / 2
+                }
+            } else if let grid = giverTV.gridSize, (grid.cols - 1) / 2 >= 40 {
+                kind = .vertical
+                beside = giverTV
+                size.width = (size.width - 5) / 2
+            } else if let grid = giverTV.gridSize, (grid.rows - 1) / 2 >= 10 {
+                kind = .horizontal
+                beside = giverTV
+                size.height = (size.height - 5) / 2
+            }
+        }
+        let pane = makeExtra(kind: kind, cwd: cwd, size: size, claudeArgs: args, giver: giver)
+        pane.helperFrom = from
+        if let beside {
+            insert(pane.terminal, beside: beside, vertical: kind == .vertical)
+            // The helpers share their column evenly.
+            if kind == .horizontal, beside !== giverTV { (pane.terminal.superview as? PaneSplitView)?.equalize() }
+        } else {
+            tabs.append(pane.terminal)
+        }
+        // Moving the giver's view into a split took the keyboard off it: it goes back, without telling anyone it has it.
+        if let keyboard, keyboard.window === window, window?.firstResponder !== keyboard {
+            let onFocus = keyboard.onFocus
+            keyboard.onFocus = nil
+            window?.makeFirstResponder(keyboard)
+            keyboard.onFocus = onFocus
+        }
+        refreshPanes()
+        return pane.link?.name
     }
 
     /// A pane's session still running (⇧⌘T right after closing it, or after the app restarted) comes back: in a tab of
@@ -2731,7 +2789,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         if many {
             paneTop.isActive = false
             paneTopUnderTabs.isActive = true
-            tabBar.show(titles: tabs.indices.map(tabTitle), active: activeTab)
+            tabBar.show(titles: tabs.indices.map(shownTabTitle), active: activeTab)
             updateTabStats()
         } else {
             paneTopUnderTabs.isActive = false
@@ -2746,6 +2804,13 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     private func tabTitle(_ i: Int) -> String {
         if let key = tabKey(i), let custom = manager?.tabName(for: key) { return custom }
         return autoTabTitle(i)
+    }
+
+    /// The chip's text: a tab holding only a helper's pane says who gave it its work (the pane's bar does, in a split).
+    private func shownTabTitle(_ i: Int) -> String {
+        let ts = terminals(in: i)
+        guard ts.count == 1, let from = extra(of: ts[0])?.helperFrom else { return tabTitle(i) }
+        return L("chat.helper.from", ["ai": from]) + " · " + tabTitle(i)
     }
 
     /// The window's title for its own tab; else the AI's title in the tab (Claude, Codex, Antigravity), else its folder.
@@ -2933,6 +2998,13 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
 
     /// A pane's name, as a tab's: what the user typed, else its AI's title, else its folder.
     private func paneTitle(_ tv: ChatTerminalView) -> String {
+        let name = baseTitle(tv)
+        guard let from = extra(of: tv)?.helperFrom else { return name }
+        return L("chat.helper.from", ["ai": from]) + " · " + name
+    }
+
+    /// Without the "work from" note, which is not part of the name the user edits.
+    private func baseTitle(_ tv: ChatTerminalView) -> String {
         if let key = sessionName(of: tv), let custom = manager?.tabName(for: key) { return custom }
         return autoPaneTitle(tv)
     }
@@ -2945,7 +3017,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     }
 
     private func beginPaneRename(_ tv: ChatTerminalView) {
-        paneBars[ObjectIdentifier(tv)]?.beginEditing(text: paneTitle(tv))
+        paneBars[ObjectIdentifier(tv)]?.beginEditing(text: baseTitle(tv))
     }
 
     private func renamePane(_ tv: ChatTerminalView, to text: String?) {
@@ -3359,6 +3431,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
             } else {
                 a.informativeText = L("chat.claudeStops")
             }
+            a.informativeText = withHelpers(a.informativeText, of: [detached?.name] + extras.map { $0.link?.name })
             a.alertStyle = .warning
             a.addButton(withTitle: shellOnly ? L("chat.closeTerminal.ok") : L("chat.endChat.ok"))
             a.addButton(withTitle: L("common.cancel"))
@@ -3388,7 +3461,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     /// End Session on a tab of extra panes: they end (their shells and what runs in them), the window stays.
     private func endTab(_ i: Int, confirm: Bool) {
         let panes = terminals(in: i).compactMap { extra(of: $0) }
-        if confirm, busy(panes), !ask(L("chat.endTab.title"), L("chat.runsStops"), L("chat.endTab.ok")) { return }
+        if confirm, busy(panes), !ask(L("chat.endTab.title"), withHelpers(L("chat.runsStops"), of: panes.map { $0.link?.name }), L("chat.endTab.ok")) { return }
         endPanes(panes)
     }
 
@@ -3464,10 +3537,25 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         return true
     }
 
+    /// The session `name` of this window ends, asked already: its own chat, or one of its panes.
+    func endSession(named name: String) {
+        if detached?.name == name {
+            if tabs.count == 1 && extras.isEmpty { endChat(confirm: false) } else { endOwnTab(confirm: false) }
+        } else {
+            endPanes(extras.filter { $0.link?.name == name })
+        }
+    }
+
+    /// Said before something ends: the chats these sessions opened to give them work end too (Helpers.swift).
+    private func withHelpers(_ text: String, of names: [String?]) -> String {
+        let n = Helpers.dependents(of: names.compactMap { $0 }).count
+        return n == 0 ? text : text + "\n\n" + (n == 1 ? L("chat.helperStops") : L("chat.helpersStop", ["n": n]))
+    }
+
     private func endOwnTab(confirm: Bool) {
         let shellOnly = hud.status == "terminal"
         if confirm, !ask(shellOnly ? L("chat.endTerminal.title") : L("chat.endChat.title"),
-                         shellOnly ? L("chat.shellTabStops") : L("chat.claudeTabStops"),
+                         withHelpers(shellOnly ? L("chat.shellTabStops") : L("chat.claudeTabStops"), of: [detached?.name]),
                          shellOnly ? L("chat.endTerminal.ok") : L("chat.endChat.ok")) { return }
         manager?.dismiss(sessionId: sessionId, pid: hud.brief?.live == true ? hud.brief?.pid : nil)
         manager?.terminalEnding(carId)
@@ -3594,7 +3682,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     private func updateTabStats() {
         // A tab's name follows its AI's title: the chips are rebuilt only when a name changed (not mid-drag or mid-edit).
         if draggedTab == nil, !tabBar.isEditing {
-            let titles = tabs.indices.map(tabTitle)
+            let titles = tabs.indices.map(shownTabTitle)
             if titles != tabBar.shownTitles { tabBar.show(titles: titles, active: activeTab, reveal: false) }
         }
         // The account's initial on each chip, only when the window's tabs use more than one Claude account.
@@ -3653,7 +3741,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         if on { env?.mask() }
         streamVeil.isHidden = !on
         nameWindow()
-        if tabs.count > 1 { tabBar.show(titles: tabs.indices.map(tabTitle), active: activeTab); updateTabStats() }
+        if tabs.count > 1 { tabBar.show(titles: tabs.indices.map(shownTabTitle), active: activeTab); updateTabStats() }
         updatePaneBars()
     }
 

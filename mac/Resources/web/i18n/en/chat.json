@@ -151,5 +151,8 @@
   "closeTab.detail.w": "What runs in its panes stops.",
   "closeTerminal.detail.w": "The shell in this window stops, and what runs in it.",
   "toolStopsResume": "{tool} in this window stops. The conversation stays saved and you can resume it later.",
-  "hud.end": "end"
+  "hud.end": "end",
+  "helper.from": "work from {ai}",
+  "helperStops": "The chat it opened to give work closes too.",
+  "helpersStop": "The {n} chats it opened to give work close too."
 }

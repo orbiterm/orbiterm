@@ -151,5 +151,8 @@
   "closeTab.detail.w": "Bölmelerinde çalışan her şey durur.",
   "closeTerminal.detail.w": "Bu penceredeki shell ve içinde çalışan her şey durur.",
   "toolStopsResume": "Bu penceredeki {tool} durur. Sohbet kayıtlı kalır, sonra devam edebilirsin.",
-  "hud.end": "bitir"
+  "hud.end": "bitir",
+  "helper.from": "işi veren: {ai}",
+  "helperStops": "İş vermek için açtığı sohbet de kapanır.",
+  "helpersStop": "İş vermek için açtığı {n} sohbet de kapanır."
 }

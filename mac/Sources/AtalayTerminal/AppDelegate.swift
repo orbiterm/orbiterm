@@ -42,6 +42,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                          handler: { a, c in t.handler(a, NotesCaller(peer: c.peer, insideScreen: c.insideScreen, hubMode: c.mode)) }))
         }
         NotesAI.autoStart()
+        // The helpers' tools (AIs giving work to each other): their own server and scope, closed by their own switch.
+        HelperAI.launcher = McpConnect.helpersLauncher
+        Helpers.registerTools()
+        HelperAI.autoStart()
         AIColors.autoStart()
         controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

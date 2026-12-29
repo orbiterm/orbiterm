@@ -262,5 +262,9 @@
   "cmf.tip": "Yorumlardaki küfürleri gizle",
   "cmb": "engellenen kişiler",
   "cmb.hint": "profiline yorum yazamaz, sana mesaj atamaz, arkadaşlık isteği gönderemez; profilini görmeye devam eder",
-  "toast.cmtFailed": "kaydedilemedi · tekrar dene"
+  "toast.cmtFailed": "kaydedilemedi · tekrar dene",
+  "g.helpers": "AI'lar ve birbirleri",
+  "helpers": "AI'lar birbirine iş verebilsin",
+  "helpers.hint": "Diğer AI sohbetin yanında açılıp işe başlar; onaylarını orada sen verirsin. Bundan sonra açtığın sohbetlerde geçerli.",
+  "helpers.tip": "AI'lar birbirine iş verebilsin"
 }

@@ -51,5 +51,6 @@
   "layout.default": "the usual layout",
   "notesAi.off": "off",
   "notesAi.read": "can read",
-  "notesAi.write": "can edit"
+  "notesAi.write": "can edit",
+  "label.helpers.on": "AIs giving work to each other"
 }

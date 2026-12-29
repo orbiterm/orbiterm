@@ -197,6 +197,7 @@ final class RadarView: NSObject, WKScriptMessageHandler, WKNavigationDelegate, W
         ucc.addScriptMessageHandler(SaversBridge(), contentWorld: .page, name: "savers")
         ucc.addScriptMessageHandler(NotesBridge(), contentWorld: .page, name: "notes")
         ucc.addScriptMessageHandler(NotesAIBridge(), contentWorld: .page, name: "notesai")
+        ucc.addScriptMessageHandler(HelperAIBridge(), contentWorld: .page, name: "helpers")
         ucc.addScriptMessageHandler(AttackBridge(), contentWorld: .page, name: "attack")
         ucc.addScriptMessageHandler(ClaudeAccountsBridge(), contentWorld: .page, name: "claudeAccounts")
         webView.setValue(false, forKey: "drawsBackground")

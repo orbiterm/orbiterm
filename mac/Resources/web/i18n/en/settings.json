@@ -262,5 +262,9 @@
   "cmf.tip": "Hide bad words in comments",
   "cmb": "blocked people",
   "cmb.hint": "they can't comment on your profile, message you or send you a friend request, but they can still see your profile",
-  "toast.cmtFailed": "couldn't save that · try again"
+  "toast.cmtFailed": "couldn't save that · try again",
+  "g.helpers": "AIs and each other",
+  "helpers": "AIs can give work to each other",
+  "helpers.hint": "Another AI opens beside the chat and starts the work; you answer its approvals there. Chats opened from now on have it.",
+  "helpers.tip": "AIs can give work to each other"
 }
