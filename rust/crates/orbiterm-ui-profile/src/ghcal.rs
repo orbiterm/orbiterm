@@ -8,6 +8,8 @@ use chrono::{Datelike, Days, NaiveDate};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, t, tp};
+use orbiterm_ui::ease::ease_in_out;
+use orbiterm_ui::fade::{Edge, faded};
 use orbiterm_ui::shape::{self, pointer};
 use orbiterm_ui::{c, ca, fmt, icon, mono, online, tip};
 use serde_json::Value;
@@ -65,6 +67,8 @@ pub struct GhCal {
     /// The profile answer's `{ login, on }`.
     gh: Value,
     is_self: bool,
+    /// The colour of its owner's rank.
+    pub rc: Hsla,
     /// The switch as you set it, until the profile answer says so itself.
     choice: Option<bool>,
     state: State,
@@ -97,7 +101,7 @@ impl GhCal {
                 me.load(cx);
             }
         });
-        let mut this = GhCal { key: owner.to_owned(), gh: summary, is_self, choice: None, state: State::Wait, loading: false, asked: None, width: Rc::default(), over: None, scroll: ScrollHandle::new(), at_today: Rc::default(), _live: live };
+        let mut this = GhCal { key: owner.to_owned(), gh: summary, is_self, rc: ca("accent", 1.0), choice: None, state: State::Wait, loading: false, asked: None, width: Rc::default(), over: None, scroll: ScrollHandle::new(), at_today: Rc::default(), _live: live };
         this.load(cx);
         this
     }
@@ -193,18 +197,25 @@ fn key_row() -> Div {
         .gap(u(3.0))
         .text_size(u(12.0))
         .child(div().mr(u(4.0)).child(t("profile.gh.less")))
-        .children((0..5).map(|l| div().size(u(10.0)).rounded(px(2.0)).bg(level_color(l))))
+        .children((0..5).map(|l| {
+            let square = div().size(u(10.0)).rounded(px(2.0)).bg(level_color(l));
+            match l {
+                0 => square.shadow(vec![common::inner(1.0, 0.0, ca("accent", 0.07))]),
+                4 => square.shadow(vec![orbiterm_ui::notice::light(ca("accent", 0.45), 6.0)]),
+                _ => square,
+            }
+        }))
         .child(div().ml(u(4.0)).child(t("profile.gh.more")))
 }
 
 /// The link to GitHub under the calendar and beside its heading.
 fn link(id: &'static str, login: &str, text: String) -> Stateful<Div> {
     let url = format!("https://github.com/{login}");
-    div().id(id).cursor(pointer()).role(Role::Link).tab_index(0).hover(|s| s.text_color(c("hi")).underline()).focus_visible(|s| s.text_color(c("hi")).underline()).on_click(move |_, _, cx| cx.open_url(&url)).child(text)
+    div().id(id).cursor(pointer()).role(Role::Link).aria_label(text.clone()).tab_index(0).hover(|s| s.text_color(c("hi")).underline()).focus_visible(|s| s.text_color(c("hi")).underline()).on_click(move |_, _, cx| cx.open_url(&url)).child(text)
 }
 
 impl Render for GhCal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.shown() {
             return div().into_any_element();
         }
@@ -220,6 +231,10 @@ impl Render for GhCal {
         });
         let vis = self.is_self.then(|| {
             let this = cx.weak_entity();
+            let set = move |v: bool, cx: &mut App| {
+                let _ = this.update(cx, |me, cx| me.toggle(v, cx));
+            };
+            let by_text = set.clone();
             div()
                 .flex()
                 .items_center()
@@ -229,11 +244,9 @@ impl Render for GhCal {
                 .text_color(c("txt2"))
                 .font_weight(FontWeight::MEDIUM)
                 .when(!on, |d| d.child(div().flex().items_center().gap(u(6.0)).when(narrow, |d| d.mr_auto()).text_color(c("txt3")).child(icon(LOCK, 1.04, c("txt3"))).child(t("profile.gh.onlyYou"))))
-                .child(div().flex().items_center().gap(u(8.0)).child(t("profile.gh.show")).child(common::switch("gh-sw", on, true, t("profile.gh.showTip"), move |v, cx| {
-                    let _ = this.update(cx, |me, cx| me.toggle(v, cx));
-                })))
+                .child(div().flex().items_center().gap(u(8.0)).child(div().id("gh-show").cursor(pointer()).on_click(move |_, _, cx| by_text(!on, cx)).child(t("profile.gh.show"))).child(orbiterm_ui_settings::kit::switch("gh-sw", on, true, t("profile.gh.showTip"), move |v, _, cx| set(v, cx))))
         });
-        let title = shape::spaced("GITHUB", 0.16, u(11.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0));
+        let title = shape::spaced("GITHUB", 0.16, u(11.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0));
         let head = div().flex().flex_wrap().items_center().justify_between().gap_x(u(16.0)).gap_y(u(8.0)).min_h(u(28.0)).mb(u(12.0)).child(div().flex().items_baseline().gap(u(8.0)).min_w_0().child(title).children(who)).children(vis);
 
         let nothing = |key: &str| div().flex().items_center().justify_center().min_h(u(120.0)).text_center().text_color(c("txt3")).child(t(key)).into_any_element();
@@ -241,15 +254,15 @@ impl Render for GhCal {
         let body = match &self.state {
             State::Down => nothing("profile.gh.down"),
             State::Gone => nothing("profile.gh.gone"),
-            State::Wait => div().flex().flex_col().child(self.grid(None, cx)).child(foot().child(div().w(u(240.0)).max_w(relative(0.6)).h(u(14.0)).rounded(u(4.0)).bg(ca("accent", 0.1))).child(key_row())).into_any_element(),
+            State::Wait => div().flex().flex_col().child(self.grid(None, window, cx)).child(foot().child(div().w(u(240.0)).max_w(relative(0.6)).h(u(14.0)).rounded(u(4.0)).bg(ca("accent", 0.1))).child(key_row())).into_any_element(),
             State::None => div().into_any_element(),
             State::Ok(cal) => {
                 let cal = cal.clone();
                 let updated = cal.fetched_at.as_deref().and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok()).map(|d| orbiterm_ui_community::common::since(d.timestamp_millis() as f64));
                 let at = updated.map_or_else(|| t("profile.gh.from"), |ago| tp("profile.gh.fromUpdated", &[("ago", &ago)]));
                 let total = if cal.total > 0 { common::rich(&tp("profile.gh.total", &[("count", &cal.total.to_string()), ("n", &i18n::grouped(cal.total))]), FontWeight::SEMIBOLD).into_any_element() } else { t("profile.gh.totalNone").into_any_element() };
-                let note = (self.is_self && !cal.login.is_empty()).then(|| div().flex().flex_wrap().gap(u(4.0)).mt(u(8.0)).text_color(c("txt3")).text_size(u(12.0)).child(t("profile.gh.note")).child(link("gh-note", &cal.login, format!("{}.", t("profile.gh.onGithub"))).text_color(c("accent-soft"))));
-                div().flex().flex_col().child(self.grid(Some(cal), cx)).child(foot().child(div().id("gh-total").tooltip(tip(at)).child(total)).child(key_row())).children(note).into_any_element()
+                let note = (self.is_self && !cal.login.is_empty()).then(|| div().flex().flex_wrap().gap(u(4.0)).mt(u(8.0)).text_color(c("txt3")).text_size(u(12.0)).line_height(u(16.0)).child(t("profile.gh.note")).child(link("gh-note", &cal.login, format!("{}.", t("profile.gh.onGithub"))).text_color(c("accent-soft"))));
+                div().flex().flex_col().child(self.grid(Some(cal), window, cx)).child(foot().child(div().id("gh-total").font_features(common::tabular()).tooltip(tip(at)).child(total)).child(key_row())).children(note).into_any_element()
             }
         };
         div()
@@ -265,7 +278,7 @@ impl Render for GhCal {
             .pb(u(16.0))
             .rounded(u(4.0))
             .border_1()
-            .border_color(ca("accent", 0.2))
+            .border_color(self.rc.opacity(0.2))
             .bg(black().opacity(0.28))
             .font_family(sans())
             .text_size(u(13.0))
@@ -280,108 +293,39 @@ impl Render for GhCal {
 impl GhCal {
     /// The weeks with the months' names over them and the weekdays' beside them. `None`: the empty squares, one light sweeping
     /// over them. All squares are one drawing: a year of boxes would be laid out with every frame of the page.
-    fn grid(&self, cal: Option<Rc<Calendar>>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let n = cal.as_ref().map_or(53 * 7, |c| c.len());
-        // GitHub's weeks start on Sunday; the first one can start later.
-        let off = cal.as_ref().map_or(0, |c| c.from.weekday().num_days_from_sunday() as usize);
-        let weeks = (off + n).div_ceil(7).max(1);
-        let gap = 3.0_f32;
-        // The box's width less its padding, the weekdays and the room the outlines need.
-        let room = if self.width.get() > 0.0 { self.width.get() } else { 900.0 } - 42.0 - 28.0 - 4.0;
-        let cell = ((room - weeks as f32 * gap) / weeks as f32).clamp(8.0, 14.0);
-        let step = cell + gap;
-
-        // A month's name over the first week that starts in it, never closer than 3 weeks to the one before.
-        let mut months: Vec<Div> = Vec::new();
-        if let Some(cal) = &cal {
-            let (mut last, mut last_col) = (None, -9_i32);
-            for w in 0..weeks {
-                let day = cal.from + chrono::Duration::days(w as i64 * 7 - off as i64);
-                if Some(day.month()) != last && w as i32 - last_col >= 3 {
-                    months.push(div().absolute().left(u(2.0 + w as f32 * step)).whitespace_nowrap().child(fmt::month(day)));
-                    last_col = w as i32;
-                }
-                last = Some(day.month());
-            }
-        }
-        let small = || div().text_color(c("txt3")).text_size(u(10.0)).line_height(u(14.0));
-        let days = small().flex_none().w(u(28.0 + gap)).pt(u(2.0)).child(div().h(u(14.0 + gap))).children((0..7).map(|r| {
-            let name = matches!(r, 1 | 3 | 5).then(|| weekday(NaiveDate::from_ymd_opt(2024, 1, 7 + r).unwrap_or_default()));
-            div().flex().items_center().h(u(step)).pb(u(gap)).whitespace_nowrap().children(name)
-        }));
-
-        let (over, squares) = (self.over, cal.clone());
-        let today = cal.as_ref().is_some_and(|c| n > 0 && c.is_today(n - 1)).then(|| n - 1);
+    fn grid(&self, cal: Option<Rc<Calendar>>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let sheet = Sheet::of(cal.as_deref(), self.width.get());
+        let Sheet { n, off, cell, step, .. } = sheet;
         let still = cx.reduce_motion();
-        let drawing = canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                let one = u(1.0).to_pixels(window.rem_size());
-                let seen = window.content_mask().bounds;
-                let sweep = (common::clock() / 1.4).fract();
-                for i in 0..n {
-                    let (col, row) = ((off + i) / 7, (off + i) % 7);
-                    let at = Bounds { origin: bounds.origin + point(one * (2.0 + col as f32 * step), one * (row as f32 * step)), size: size(one * cell, one * cell) };
-                    if at.right() < seen.left() || at.left() > seen.right() {
-                        continue;
-                    }
-                    let level = squares.as_ref().map_or(0, |c| c.levels.get(i).copied().unwrap_or(0).clamp(0, 4));
-                    let color = if squares.is_some() {
-                        level_color(level)
-                    } else {
-                        // Brightest where the light is.
-                        let far = (col as f32 / weeks as f32 - (sweep * 1.6 - 0.3)).abs();
-                        ca("accent", if still { 0.06 } else { 0.035 + 0.05 * (1.0 - far * 3.0).max(0.0) })
-                    };
-                    if level == 4 {
-                        window.paint_drop_shadows(at, Corners::all(px(2.0)), &[BoxShadow { color: ca("accent", 0.45), offset: Point::default(), blur_radius: one * 6.0, spread_radius: px(0.0), inset: false }]);
-                    }
-                    window.paint_quad(fill(at, color).corner_radii(px(2.0)));
-                    let ring = if over == Some(i) { Some(c("hi")) } else { (today == Some(i)).then(|| rgba(0xfff8f0b3).into()) };
-                    if let Some(ring) = ring {
-                        window.paint_quad(outline(at.dilate(one * 2.0), ring, BorderStyle::Solid).corner_radii(px(3.0)));
-                    }
-                }
-            },
-        )
-        .size_full();
-
+        let small = || div().text_color(c("txt3")).text_size(u(10.0)).line_height(u(14.0));
+        let days = small().flex_none().w(u(28.0 + GAP)).pt(u(2.0)).child(div().h(u(14.0 + GAP))).children((0..7).map(|r| {
+            let name = matches!(r, 1 | 3 | 5).then(|| weekday(NaiveDate::from_ymd_opt(2024, 1, 7 + r).unwrap_or_default()));
+            div().flex().items_center().h(u(if r < 6 { step } else { cell })).pb(u(if r < 6 { GAP } else { 0.0 })).whitespace_nowrap().children(name)
+        }));
+        let (over, squares) = (self.over, cal.clone());
+        let drawing = canvas(|_, _, _| (), move |bounds, _, window, _| sheet.paint(squares.as_deref(), over, still, bounds, window)).size_full();
         let place = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let (seen_at, origin) = (place.clone(), self.at_today.clone());
         let (handle, loaded) = (self.scroll.clone(), cal.is_some());
-        let label = match &cal {
-            None => t("profile.gh.aria.loading"),
-            Some(c) => {
-                let mut label = tp("profile.gh.aria.year", &[("total", &i18n::grouped(c.total))]);
-                if let Some(best) = (0..n).max_by_key(|i| (c.count(*i), std::cmp::Reverse(*i))).filter(|i| c.count(*i) > 0) {
-                    let said = contrib(c.count(best)).to_lowercase();
-                    label = format!("{label} {}", tp("profile.gh.aria.busiest", &[("day", &short_day(c.day(best))), ("contrib", &said)]));
+        // The first one opens at today, on the right.
+        let opens = canvas(
+            move |bounds, _, _| {
+                seen_at.set(bounds);
+                if loaded && !origin.get() && handle.max_offset().x > px(0.0) {
+                    origin.set(true);
+                    handle.set_offset(point(-handle.max_offset().x, px(0.0)));
                 }
-                label
-            }
-        };
+            },
+            |_, _, _, _| (),
+        );
         let grid = div()
             .id("gh-weeks")
             .relative()
-            .w(u(4.0 + weeks as f32 * step))
-            .h(u(7.0 * step))
+            .w(u(sheet.long()))
+            .h(u(7.0 * step - GAP))
             .child(drawing)
-            // The first one opens at today, on the right.
-            .child(
-                canvas(
-                    move |bounds, _, _| {
-                        seen_at.set(bounds);
-                        if loaded && !origin.get() && handle.max_offset().x > px(0.0) {
-                            origin.set(true);
-                            handle.set_offset(point(-handle.max_offset().x, px(0.0)));
-                        }
-                    },
-                    |_, _, _, _| (),
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .when(cal.is_none(), |d| d.child(common::tick(60)))
+            .child(opens.absolute().inset_0())
+            .when(cal.is_none() && !still, |d| d.child(common::tick(60)))
             .when(cal.is_some(), |d| {
                 d.on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
                     let one = u(1.0).to_pixels(window.rem_size());
@@ -400,15 +344,119 @@ impl GhCal {
                     }
                 }))
             })
-            .children(cal.as_ref().zip(self.over).map(|(cal, i)| {
-                let (col, row) = ((off + i) / 7, (off + i) % 7);
-                let day = if cal.is_today(i) { t("common.time.today") } else { short_day(cal.day(i)) };
-                // Centred over the square, whatever it says, but not past the calendar's ends.
-                let middle = (2.0 + col as f32 * step + cell / 2.0).clamp(80.0, (weeks as f32 * step - 80.0).max(80.0));
-                let said = common::rich(&format!("<b>{}</b> · {day}", contrib(cal.count(i))), FontWeight::SEMIBOLD);
-                let box_ = div().px(u(8.0)).py(u(5.0)).rounded(u(6.0)).border_1().border_color(orbiterm_ui::line()).bg(c("panel")).shadow_lg().text_color(c("txt2")).text_size(u(12.0)).line_height(u(16.0)).whitespace_nowrap().child(said);
-                deferred(div().absolute().left(u(middle - 150.0)).top(u(row as f32 * step - 36.0)).w(u(300.0)).flex().justify_center().child(box_))
-            }));
-        div().id("gh-cal").aria_label(label).flex().child(days).child(div().id("gh-scroll").flex_1().min_w_0().overflow_x_scroll().track_scroll(&self.scroll).child(div().flex().flex_col().flex_none().w(u(4.0 + weeks as f32 * step)).pt(u(2.0)).pb(u(2.0)).child(small().relative().h(u(14.0 + gap)).children(months)).child(grid)))
+            .children(cal.as_deref().zip(self.over).map(|(cal, i)| sheet.said(cal, i)));
+        // Something of it is out of sight at the left: it grows faint there.
+        let cut = if self.scroll.offset().x < px(-2.0) { u(24.0).to_pixels(window.rem_size()) } else { px(0.0) };
+        let months = small().relative().h(u(14.0 + GAP)).children(cal.as_deref().map(|c| sheet.months(c)).unwrap_or_default());
+        let inside = div().flex().flex_col().flex_none().w(u(sheet.long())).pt(u(2.0)).pb(u(2.0)).child(months).child(grid);
+        div().id("gh-cal").aria_label(Sheet::label(cal.as_deref())).flex().child(days).child(faded(div().id("gh-scroll").flex_1().min_w_0().overflow_x_scroll().contain_scroll().scroll_bar(orbiterm_ui::scroll::thin_in(ca("accent", 0.3))).track_scroll(&self.scroll).child(inside)).edge(Edge::Left, move |_| cut))
+    }
+}
+
+/// Between two squares, in css pixels.
+const GAP: f32 = 3.0;
+
+/// How the squares of the year lie: `n` days in `weeks` columns, the first one `off` places down.
+#[derive(Clone, Copy)]
+struct Sheet {
+    n: usize,
+    off: usize,
+    weeks: usize,
+    cell: f32,
+    step: f32,
+}
+
+impl Sheet {
+    /// `None`: the year isn't there yet. `wide`: the box it stands in, 0 before it has been measured.
+    fn of(cal: Option<&Calendar>, wide: f32) -> Sheet {
+        let n = cal.map_or(53 * 7, |c| c.len());
+        // GitHub's weeks start on Sunday; the first one can start later.
+        let off = cal.map_or(0, |c| c.from.weekday().num_days_from_sunday() as usize);
+        let weeks = (off + n).div_ceil(7).max(1);
+        // The box's width less its padding, the weekdays and the room the outlines need.
+        let room = if wide > 0.0 { wide } else { 900.0 } - 40.0 - 28.0 - 4.0;
+        let cell = ((room - weeks as f32 * GAP) / weeks as f32).clamp(8.0, 14.0);
+        Sheet { n, off, weeks, cell, step: cell + GAP }
+    }
+
+    fn long(&self) -> f32 {
+        4.0 + self.weeks as f32 * self.step - GAP
+    }
+
+    /// A month's name over the first week that starts in it, never closer than 3 weeks to the one before.
+    fn months(&self, cal: &Calendar) -> Vec<Div> {
+        let mut months = Vec::new();
+        let (mut last, mut last_col) = (None, -9_i32);
+        for w in 0..self.weeks {
+            let day = cal.from + chrono::Duration::days(w as i64 * 7 - self.off as i64);
+            if Some(day.month()) != last && w as i32 - last_col >= 3 {
+                months.push(div().absolute().left(u(2.0 + w as f32 * self.step)).whitespace_nowrap().child(fmt::month(day)));
+                last_col = w as i32;
+            }
+            last = Some(day.month());
+        }
+        months
+    }
+
+    /// The squares, `over` the one under the mouse; with no year yet a light runs over them.
+    fn paint(&self, cal: Option<&Calendar>, over: Option<usize>, still: bool, bounds: Bounds<Pixels>, window: &mut Window) {
+        let Sheet { n, off, weeks, cell, step } = *self;
+        let today = cal.is_some_and(|c| n > 0 && c.is_today(n - 1)).then(|| n - 1);
+        let one = u(1.0).to_pixels(window.rem_size());
+        let seen = window.content_mask().bounds;
+        // The mask is three times as wide as the squares; it goes from its right end to its left one.
+        let sweep = ease_in_out((common::clock() / 1.4).fract()) * 2.0;
+        for i in 0..n {
+            let (col, row) = ((off + i) / 7, (off + i) % 7);
+            let at = Bounds { origin: bounds.origin + point(one * (2.0 + col as f32 * step), one * (row as f32 * step)), size: size(one * cell, one * cell) };
+            if at.right() < seen.left() || at.left() > seen.right() {
+                continue;
+            }
+            let level = cal.map_or(0, |c| c.levels.get(i).copied().unwrap_or(0).clamp(0, 4));
+            let color = if cal.is_some() {
+                level_color(level)
+            } else {
+                // Full in the mask's middle, 0.55 from a fifth of it away.
+                let at = ((col as f32 + 0.5) / weeks as f32 + if still { 0.0 } else { 2.0 - sweep }) / 3.0;
+                ca("accent", 0.06 * (0.55 + 0.45 * (1.0 - (at - 0.5).abs() / 0.2).max(0.0)))
+            };
+            if level == 4 {
+                window.paint_drop_shadows(at, Corners::all(px(2.0)), &[orbiterm_ui::notice::light(ca("accent", 0.45), one.as_f32() * 6.0)]);
+            }
+            // A day without one has a line round it.
+            let line = if level == 0 && cal.is_some() { ca("accent", 0.07) } else { transparent_black() };
+            window.paint_quad(quad(at, Corners::all(px(2.0)), color, Edges::all(px(1.0)), line, BorderStyle::Solid));
+            let ring = if over == Some(i) { Some(c("hi")) } else { (today == Some(i)).then(|| rgba(0xfff8f0b3).into()) };
+            if let Some(ring) = ring {
+                window.paint_quad(outline(at.dilate(one * 2.0), ring, BorderStyle::Solid).corner_radii(px(3.0)));
+            }
+        }
+    }
+
+    /// What a screen reader hears of the whole.
+    fn label(cal: Option<&Calendar>) -> String {
+        match cal {
+            None => t("profile.gh.aria.loading"),
+            Some(c) => {
+                let mut label = tp("profile.gh.aria.year", &[("total", &i18n::grouped(c.total))]);
+                if let Some(best) = (0..c.len()).max_by_key(|i| (c.count(*i), std::cmp::Reverse(*i))).filter(|i| c.count(*i) > 0) {
+                    let said = contrib(c.count(best)).to_lowercase();
+                    label = format!("{label} {}", tp("profile.gh.aria.busiest", &[("day", &short_day(c.day(best))), ("contrib", &said)]));
+                }
+                label
+            }
+        }
+    }
+
+    /// What day `i` has, over its square.
+    fn said(&self, cal: &Calendar, i: usize) -> impl IntoElement + use<> {
+        let Sheet { off, weeks, cell, step, .. } = *self;
+        let (col, row) = ((off + i) / 7, (off + i) % 7);
+        let day = if cal.is_today(i) { t("common.time.today") } else { short_day(cal.day(i)) };
+        // Centred over the square, whatever it says, but not past the calendar's ends.
+        let middle = (2.0 + col as f32 * step + cell / 2.0).clamp(80.0, (weeks as f32 * step - 80.0).max(80.0));
+        let said = common::rich(&format!("<b>{}</b> · {day}", contrib(cal.count(i))), FontWeight::SEMIBOLD);
+        let box_ = div().px(u(8.0)).py(u(5.0)).rounded(u(6.0)).border_1().border_color(orbiterm_ui::line()).bg(c("panel")).shadow_lg().text_color(c("txt2")).text_size(u(12.0)).line_height(u(16.0)).whitespace_nowrap().child(said);
+        deferred(div().absolute().left(u(middle - 150.0)).top(u(row as f32 * step - 36.0)).w(u(300.0)).flex().justify_center().child(box_))
     }
 }

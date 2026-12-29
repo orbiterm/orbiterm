@@ -12,10 +12,10 @@ use crate::{What, hex, sans, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, t, tp};
-use orbiterm_ui::notice::{self, Coming, IN_MS, Look, OUT_MS, Stand, Tag, head, stamp, tag_words};
+use orbiterm_ui::notice::{self, Coming, IN_MS, Look, OUT_MS, Stand, Tag, head, stamp, tag_words, whose};
 use orbiterm_ui::person::{Mark, admin_mark, dot, face, level_chip};
 use orbiterm_ui::shape::pointer;
-use orbiterm_ui::tagged::{plain, styled, styled_as};
+use orbiterm_ui::tagged::{plain, quoted, styled, styled_as};
 use orbiterm_ui::{c, ca, icon, one_line, tip};
 use rounds::{Egg, rounds};
 
@@ -88,11 +88,6 @@ impl Focusable for Corner {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
-}
-
-/// `.mb-who`: who or what a card is about, cut where the strip ends.
-fn whose() -> Div {
-    div().relative().flex().items_center().gap(u(6.0)).min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("hi")).font_weight(FontWeight::BOLD)
 }
 
 /// The strip's right end: when it was, and its buttons.
@@ -184,32 +179,6 @@ fn ring(color: Hsla, wide: f32, inset: bool) -> BoxShadow {
     BoxShadow { color, offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(wide), inset }
 }
 
-/// Quoted words; what a spoiler covers (a run of █) is a covered chip in them (`.cm-spm`).
-fn quoted(text: &str) -> Div {
-    let mut out = String::from("\u{201c}");
-    let mut chips = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("\u{2588}\u{2588}\u{2588}") {
-        out.push_str(&rest[..at]);
-        chips.push(out.len());
-        // Room that never breaks, a little wider than the chip.
-        out.push_str(&"\u{a0}".repeat(6));
-        rest = rest[at..].trim_start_matches('\u{2588}');
-    }
-    out.push_str(rest);
-    out.push('\u{201d}');
-    let words = StyledText::new(out);
-    let laid = words.layout().clone();
-    let drawn = canvas(|_, _, _| {}, move |b, _, window, _| {
-        let one = u(12.5).to_pixels(window.rem_size());
-        for at in chips.iter().filter_map(|at| laid.position_for_index(*at)).filter(|at| at.y < b.bottom()) {
-            let chip = Bounds::new(at + point(one * 0.2, one * 0.325), size(one * 3.2, one * 0.82));
-            window.paint_quad(fill(chip, c("txt3")).corner_radii(u(2.0).to_pixels(window.rem_size())));
-        }
-    });
-    div().relative().child(div().line_clamp(2).text_ellipsis().child(words)).child(drawn.absolute().inset_0().size_full())
-}
-
 /// "Claude and Codex", "Claude, Codex, and agy": as the language lists names.
 fn names(all: &[String]) -> String {
     let tr = i18n::lang() == "tr";
@@ -275,7 +244,8 @@ impl Render for Corner {
                     cx.notify();
                 }))
             })
-            .when_some(press, |d, (title, open)| d.cursor(pointer()).aria_label(title.clone()).tooltip(tip(title)).on_click(self.act(move |m, cx| open(m, cx))))
+            // The card of a hit says itself what it is, and has a button that does the same.
+            .when_some(press, |d, (title, open)| d.cursor(pointer()).when(!fired, |d| d.aria_label(title.clone())).tooltip(tip(title)).on_click(self.act(move |m, cx| open(m, cx))))
             .when(fired, |d| {
                 d.on_key_down(move |ev, _, cx| {
                     if ev.keystroke.key == "escape" {
@@ -374,7 +344,7 @@ impl Corner {
         }
         let place = whose().text_color(c("txt2")).font_weight(FontWeight::NORMAL).child(t("messages.comment.where"));
         let picture = Badged { side: 44.0, letter: 18.0, mark: 22.0, out: 6.0, ground: c("glass-top"), shadows: vec![ring(c("surface"), 2.0, false), ring(ca("accent", 0.55), 1.0, true)] };
-        let quote = (!text.is_empty()).then(|| div().mt(u(3.0)).text_size(u(12.5)).line_height(relative(1.45)).text_color(c("txt2")).child(quoted(&text)));
+        let quote = (!text.is_empty()).then(|| div().mt(u(3.0)).text_size(u(12.5)).line_height(relative(1.45)).text_color(c("txt2")).child(quoted(&text, u(12.5), Some(2))));
         let body = div()
             .flex()
             .gap(u(12.0))

@@ -4,10 +4,13 @@ use crate::kit::{self, sans, u};
 use crate::{FRIENDS_BOARD, appearance, chats, claude, general, icons as mine, keys, notices};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{prefs, t};
+use orbiterm_base::{prefs, t, themes};
 use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
+use orbiterm_ui::notice::light;
 use orbiterm_ui::online::Online;
 use orbiterm_ui::pages::Page;
+use orbiterm_ui::pictures::shining;
+use orbiterm_ui::pinned::pinned;
 use orbiterm_ui::{c, ca, icon, icons, layer, one_line, shape};
 use std::collections::HashMap;
 
@@ -26,6 +29,7 @@ struct Pane {
 }
 
 pub struct SettingsPage {
+    /// The page's own ground: a click beside every control leaves the keys here.
     focus: FocusHandle,
     /// The list of categories: one stop for Tab, the arrows move in it.
     list: FocusHandle,
@@ -126,15 +130,21 @@ impl SettingsPage {
             prefs::set(KEY, key);
         }
         if self.pane != key {
+            // The search field of Shortcuts goes with its pane: the keyboard stays with the page, so Esc still closes it.
+            if self.pane == "shortcuts" {
+                self.list.focus(window, cx);
+            }
             self.pane = key.to_owned().into();
             self.keys.stop();
             self.scroll.set_offset(point(px(0.0), px(0.0)));
             self.load(cx);
             cx.notify();
         }
-        if key == "shortcuts" {
-            self.keys.focus_search(window, cx);
-        }
+    }
+
+    /// Where the keys go when Settings is opened: the search of Shortcuts, else the list, on the pane shown.
+    fn take_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pane == "shortcuts" { self.keys.focus_search(window, cx) } else { self.list.focus(window, cx) }
     }
 
     fn panes(&self, cx: &App) -> Vec<Pane> {
@@ -176,8 +186,6 @@ impl SettingsPage {
         };
         let key = panes[to].key.clone();
         self.show(&key, true, window, cx);
-        // The keyboard stays in the list: the search of Shortcuts would take it.
-        self.list.focus(window, cx);
         true
     }
 
@@ -224,8 +232,10 @@ impl SettingsPage {
         .size_full()
     }
 
-    fn nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn nav(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = self.narrow;
+        let ring = window.last_input_was_keyboard() && self.list.is_focused(window);
+        let accent = themes::current().rgb("accent").to_u32();
         div()
             .id("settings-list")
             .track_focus(&self.list)
@@ -243,7 +253,7 @@ impl SettingsPage {
             .h_full()
             .overflow_y_scroll()
             .px(u(if narrow { 8.0 } else { 10.0 }))
-            .py(u(16.0))
+            .py(u(if narrow { 12.0 } else { 16.0 }))
             .gap(u(3.0))
             .border_r_1()
             .border_color(ca("accent", 0.16))
@@ -251,6 +261,7 @@ impl SettingsPage {
             .children(self.panes(cx).into_iter().map(|p| {
                 let on = p.key == self.pane;
                 let key = p.key.clone();
+                let glyph = if on { shining(p.icon, (16.8, 16.8), accent, 4.0, accent, 0.6, cx).into_any_element() } else { icon(p.icon, 16.8 / orbiterm_ui::TEXT, c("txt2")).into_any_element() };
                 div()
                     .id(SharedString::from(format!("pane-{}", p.key)))
                     .relative()
@@ -259,14 +270,15 @@ impl SettingsPage {
                     .items_center()
                     .gap(u(11.0))
                     .h(u(40.0))
-                    .px(u(12.0))
+                    .when(!narrow, |d| d.px(u(12.0)))
                     .rounded(u(8.0))
                     .cursor(shape::pointer())
+                    .line_height(relative(1.2))
                     .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                     .text_color(if on { c("hi") } else { c("txt2") })
                     .map(|d| {
                         if on {
-                            d.bg(ca("accent", 0.17)).child(div().absolute().left_0().top(u(9.0)).bottom(u(9.0)).w(px(3.0)).rounded(px(2.0)).bg(c("accent")))
+                            d.bg(ca("accent", 0.17)).child(div().absolute().left_0().top(u(9.0)).bottom(u(9.0)).w(px(3.0)).rounded(px(2.0)).bg(c("accent")).shadow(vec![light(ca("accent", 0.75), 8.0)])).when(ring, |d| d.shadow(kit::ring_in("accent", 2.0)))
                         } else {
                             d.hover(|s| s.bg(ca("accent", 0.08)).text_color(c("hi")))
                         }
@@ -275,7 +287,7 @@ impl SettingsPage {
                     .aria_label(p.title.clone())
                     .aria_selected(on)
                     .when(narrow, |d| d.justify_center().tooltip(orbiterm_ui::tip(p.title.clone())))
-                    .child(icon(p.icon, 16.8 / orbiterm_ui::TEXT, if on { c("accent") } else { c("txt2") }))
+                    .child(glyph)
                     .when(!narrow, |d| d.child(one_line(p.title).flex_1()))
                     .on_click(cx.listener(move |this, _, window, cx| this.show(&key, true, window, cx)))
             }))
@@ -304,7 +316,7 @@ impl Page for SettingsPage {
 
 impl Focusable for SettingsPage {
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+        self.list.clone()
     }
 }
 
@@ -312,12 +324,14 @@ impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let own = is_builtin(&self.pane);
         let title = self.panes(cx).into_iter().find(|p| p.key == self.pane).map(|p| p.title).unwrap_or_default();
-        // The search of Shortcuts stays in its place while the list under it scrolls.
-        let search = (self.pane == "shortcuts").then(|| self.search());
-        let wide = || div().w_full().max_w(u(820.0)).px(u(26.0));
-        let head = wide().flex_none().pt(u(20.0)).child(kit::title(title, self.lead())).children(search);
-        let content = wide().pb(u(30.0));
-        let content = if own {
+        let narrow = self.narrow;
+        let wide = || div().w_full().max_w(u(820.0)).px(u(if narrow { 16.0 } else { 26.0 }));
+        let head = wide().flex_none().pt(u(if narrow { 16.0 } else { 20.0 })).child(kit::title(title, self.lead()));
+        let content = wide().pb(u(if narrow { 24.0 } else { 30.0 }));
+        let content = if self.pane == "shortcuts" {
+            let (body, search) = (self.body(window, cx), self.search(window, cx));
+            content.pt(u(16.0)).child(pinned(div().h(u(36.0)), search, body))
+        } else if own {
             content.children(self.body(window, cx))
         } else {
             let (panes, _) = crate::extras(cx);
@@ -343,14 +357,13 @@ impl Render for SettingsPage {
             .line_height(relative(1.45))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.key_down(ev, window, cx)))
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| this.mouse_down(ev, cx)))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|_, ev: &KeyDownEvent, window, cx| {
                 let m = ev.keystroke.modifiers;
                 let done = match ev.keystroke.key.as_str() {
                     "tab" if !m.control && !m.alt && !m.platform => {
                         if m.shift { window.focus_prev(cx) } else { window.focus_next(cx) }
                         true
                     }
-                    key if this.focus.is_focused(window) && !m.modified() => this.step(key, window, cx),
                     _ => false,
                 };
                 if done {
@@ -376,7 +389,7 @@ impl Render for SettingsPage {
                 .absolute()
                 .size_full(),
             )
-            .child(self.nav(cx))
+            .child(self.nav(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -384,10 +397,7 @@ impl Render for SettingsPage {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .map(|d| {
-                        let body = div().id("settings-body").flex_1().min_h_0().w_full().overflow_y_scroll().track_scroll(&self.scroll);
-                        if self.pane == "shortcuts" { d.child(head).child(body.child(content)) } else { d.child(body.child(head).child(content)) }
-                    }),
+                    .child(div().id("settings-body").flex_1().min_h_0().w_full().overflow_y_scroll().scroll_bar(orbiterm_ui::scroll::thin()).track_scroll(&self.scroll).child(head).child(content)),
             )
     }
 }
@@ -402,6 +412,7 @@ pub fn open(pane: Option<&str>, window: &mut Window, cx: &mut App) {
         if let Some(pane) = pane {
             p.show(pane, false, window, cx);
         }
+        p.take_keys(window, cx);
     });
 }
 
@@ -437,6 +448,17 @@ pub fn close(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// The window's size, and what stays free around it.
+const SIZE: (f32, f32) = (860.0, 760.0);
+const FREE: f32 = 24.0;
+
+/// Where the window is.
+pub(crate) fn bounds(window: &Window) -> Bounds<Pixels> {
+    let (all, css) = (window.viewport_size(), window.rem_size() / orbiterm_ui::TEXT);
+    let side = |want: f32, room: Pixels| (css * want).min(room - px(FREE * 2.0));
+    Bounds::centered_at(point(all.width / 2.0, all.height / 2.0), size(side(SIZE.0, all.width), side(SIZE.1, all.height)))
+}
+
 /// The window Settings is in: a dialog over the app, with its title bar, the page, and a foot saying how to close it.
 struct Sheet {
     page: Entity<SettingsPage>,
@@ -444,7 +466,7 @@ struct Sheet {
 
 impl Focusable for Sheet {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.page.read(cx).focus.clone()
+        self.page.focus_handle(cx)
     }
 }
 
@@ -470,7 +492,7 @@ impl Render for Sheet {
             .flex()
             .items_center()
             .justify_center()
-            .p(px(24.0))
+            .p(px(FREE))
             .bg(black().opacity(0.4))
             .on_click(|_, window, cx| layer::close_sheet(window, cx))
             .on_key_down(|ev, window, cx| {
@@ -489,9 +511,9 @@ impl Render for Sheet {
                     .relative()
                     .flex()
                     .flex_col()
-                    .w(u(860.0))
+                    .w(u(SIZE.0))
                     .max_w_full()
-                    .h(u(760.0))
+                    .h(u(SIZE.1))
                     .max_h_full()
                     .overflow_hidden()
                     .rounded(px(12.0))

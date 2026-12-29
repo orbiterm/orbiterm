@@ -1,6 +1,6 @@
 //! The "/" menu: the blocks one can make, found by what is typed after the slash.
 
-use super::{NoteEditor, Pos};
+use super::{geom, NoteEditor, Pos};
 use crate::{c, ca, em};
 use gpui::prelude::*;
 use gpui::*;
@@ -101,8 +101,11 @@ impl NoteEditor {
     pub(crate) fn slash_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(s) = self.slash.as_mut() else { return false };
         match key {
-            "down" | "up" if !s.items.is_empty() => {
+            "down" | "up" => {
                 let n = s.items.len() as isize;
+                if n == 0 {
+                    return true;
+                }
                 s.active = (s.active as isize + if key == "down" { 1 } else { -1 }).rem_euclid(n) as usize;
                 // (The heading is the list's first child.)
                 s.list.scroll_to_item(if s.active == 0 { 0 } else { s.active + 1 });
@@ -207,11 +210,12 @@ impl NoteEditor {
             .max_h(px(320.0 * u))
             .track_scroll(&s.list)
             .overflow_y_scroll()
+            .scroll_bar(orbiterm_ui::scroll::slim())
             .p(px(4.0 * u))
             .rounded(px(8.0 * u))
             .border_1()
             .border_color(ca("accent", 0.45))
-            .bg(linear_gradient(170.0, linear_color_stop(ca("glass-top", 0.97), 0.0), linear_color_stop(ca("surface", 0.98), 0.6)))
+            .bg(crate::pop::ground())
             .shadow(vec![
                 BoxShadow { color: ca("accent", 0.18), offset: point(px(0.0), px(0.0)), blur_radius: px(22.0 * u), spread_radius: px(0.0), inset: false },
                 BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), px(16.0 * u)), blur_radius: px(44.0 * u), spread_radius: px(0.0), inset: false },
@@ -228,11 +232,13 @@ impl NoteEditor {
         let list = if rows.is_empty() {
             list.child(div().px(em(0.7)).py(em(0.5)).text_color(c("dim")).child(t("notes.menu.none")))
         } else {
-            list.child(div().px(px(8.0 * u)).pt(px(5.0 * u)).pb(px(4.0 * u)).text_color(c("dim2")).text_size(px(10.0 * u)).line_height(px(13.5 * u)).child(orbiterm_ui::shape::spaced(&t("notes.menu.basic").to_uppercase(), 0.14, px(10.0 * u)))).children(rows)
+            list.child(div().px(px(8.0 * u)).pt(px(5.0 * u)).pb(px(4.0 * u)).text_color(c("dim2")).text_size(px(10.0 * u)).line_height(px(13.5 * u)).child(orbiterm_ui::shape::spaced(&orbiterm_ui::shape::upper(&t("notes.menu.basic")), 0.14, px(10.0 * u)))).children(rows)
         };
         // Under the line, or over it where there is no room below.
         let height = px((if s.items.is_empty() { 40.0 } else { (32.5 + 38.0 * s.items.len() as f32).min(320.0) }) * u);
-        let below = at.y + px(line_h + 4.0);
+        // (4 px from the letters, which are lower than their line.)
+        let letters = geom(&self.blocks[block], u, block == 0).font_px * 0.58;
+        let below = at.y + px(line_h / 2.0 + letters + 4.0);
         let top = if below + height > window.viewport_size().height - px(8.0) { (at.y - height - px(4.0)).max(px(8.0)) } else { below };
         Some(deferred(anchored().position(point(at.x, top)).snap_to_window_with_margin(px(8.0)).child(list)).with_priority(2).into_any_element())
     }

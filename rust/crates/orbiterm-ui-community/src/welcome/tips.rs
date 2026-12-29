@@ -97,8 +97,8 @@ fn today() -> String {
 }
 
 pub struct TipOfDay {
-    /// The tip on screen and its text.
-    tip: Option<(&'static Tip, String)>,
+    /// The tip on screen and the keys its text names.
+    tip: Option<(&'static Tip, Keys)>,
     /// Its control went off the screen: the card goes with it.
     _gone: Option<Subscription>,
     _turns: Task<()>,
@@ -157,28 +157,31 @@ impl TipOfDay {
             kept.save();
         }
         // One whose keys were taken off waits for the next day's.
-        if let Some(text) = notes::tip_text(tip, &keys(cx)) {
-            self.show(tip, text, cx);
+        let keys = keys(cx);
+        if notes::tip_text(tip, &keys).is_some() {
+            self.show(tip, keys, cx);
         }
         Some(LATER)
     }
 
-    fn show(&mut self, tip: &'static Tip, text: String, cx: &mut Context<Self>) {
-        self.tip = Some((tip, text));
+    fn show(&mut self, tip: &'static Tip, keys: Keys, cx: &mut Context<Self>) {
+        self.tip = Some((tip, keys));
         cx.notify();
     }
 
     /// Shows a tip now (for a picture).
     pub fn preview(&mut self, id: &str, keys: &Keys, cx: &mut Context<Self>) {
         if let Some(tip) = TIPS.iter().find(|x| x.id == id) {
-            self.show(tip, notes::tip_text(tip, keys).unwrap_or_default(), cx);
+            self.show(tip, keys.clone(), cx);
         }
     }
 }
 
 impl Render for TipOfDay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some((tip, text)) = self.tip.clone() else { return Empty.into_any_element() };
+        let Some((tip, keys)) = self.tip.clone() else { return Empty.into_any_element() };
+        // Made anew each time: the language may change under it.
+        let text = notes::tip_text(tip, &keys).unwrap_or_default();
         if !Kept::load().open(tip) {
             self.tip = None;
             return Empty.into_any_element();

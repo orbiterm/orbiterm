@@ -1,5 +1,6 @@
 //! What stands over the picture: the names, a tip, and what power save changes.
 use super::*;
+use orbiterm_ui::glow::{self, Glow};
 
 impl MapView {
     fn px(&self, p: Vec3) -> Option<(f32, f32)> {
@@ -8,8 +9,8 @@ impl MapView {
     }
     /// A text anchored at a point: `up` puts it above the point, else under it.
     fn word(&self, at: (f32, f32), up: bool, child: impl IntoElement) -> Div {
-        let d = div().absolute().left(px(at.0)).w(px(0.0)).flex().justify_center();
-        if up { d.bottom(px(self.size.1 - at.1)) } else { d.top(px(at.1)) }.child(child)
+        let d = div().absolute().left(pt(at.0)).w(pt(0.0)).flex().justify_center();
+        if up { d.bottom(pt(self.size.1 - at.1)) } else { d.top(pt(at.1)) }.child(child)
     }
     pub(super) fn labels(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out: Vec<AnyElement> = Vec::new();
@@ -28,14 +29,14 @@ impl MapView {
             let last = w.station_last(st.i);
             let head = div()
                 .flex()
-                .gap(px(5.0))
+                .gap(pt(5.0))
                 .child(glow(i18n::t(&format!("app.station.{}", st.c)), 9.0, col, true))
                 .child(glow(st.count.to_string(), 9.0, c("txt"), false))
                 .child(
-                    div().ml(pt(4.0)).px(pt(5.0)).py(pt(1.0)).bg(c("accent")).opacity(blink).text_size(pt(5.4)).line_height(relative(1.3)).text_color(col)
-                        .children((st.live > 0).then(|| orbiterm_ui::shape::spaced(&i18n::tp("orbit.live", &[("n", &st.live.to_string())]), 0.1, pt(5.4)))),
+                    orbiterm_ui::faded(div(), c("accent"), col, black(), blink).ml(pt(4.0)).px(pt(5.0)).py(pt(1.0)).text_size(pt(5.4)).line_height(relative(1.3))
+                        .children((st.live > 0).then(|| halo(i18n::tp("orbit.live", &[("n", &st.live.to_string())])).spaced(0.1))),
                 );
-            let body = div().flex().flex_col().items_center().child(head).children((!far && !last.is_empty()).then(|| div().max_w(px(130.0)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(glow(last, 9.0, rgba(0xf5ebe09e).into(), false))));
+            let body = div().flex().flex_col().items_center().child(head).children((!far && !last.is_empty()).then(|| words(halo(last).within(pt(130.0)), 9.0, rgba(0xf5ebe09e).into(), false)));
             out.push(self.word(at, false, body).into_any_element());
         }
         for s in &w.sessions {
@@ -49,11 +50,11 @@ impl MapView {
                         .opacity(o)
                         .on_mouse_move(cx.listener(move |this, _, _, _| this.title = Some(moved.clone())))
                         .on_any_mouse_down(cx.listener(move |this, _, _, _| this.title = Some(pressed.clone())))
-                        .child(glow(title, 10.0, rgba(0xf5ebe0e0).into(), false));
+                        .child(words(glow::glow(title, 4.0, black()).and(2.0, black()).down(1.0), 10.0, rgba(0xf5ebe0e0).into(), false).line_height(relative(1.25)));
                     out.push(self.word(at, false, label).into_any_element());
                 }
                 if let Some(at) = self.px(s.ft_pos) {
-                    let stack = div().flex().flex_col().items_center().gap(px(2.0)).children(s.floats.iter().filter_map(|f| {
+                    let stack = div().flex().flex_col().items_center().gap(pt(2.0)).children(s.floats.iter().filter_map(|f| {
                         let age = ((now - f.t0) / f.life) as f32;
                         if !(0.0..1.0).contains(&age) {
                             return None;
@@ -61,7 +62,7 @@ impl MapView {
                         // `ft-life`: in over the first 8 %, out over the last 15 %.
                         let (op, ty) = if age < 0.08 { (age / 0.08, 8.0 * (1.0 - age / 0.08)) } else if age < 0.85 { (1.0, 0.0) } else { (1.0 - (age - 0.85) / 0.15, -10.0 * (age - 0.85) / 0.15) };
                         let [r, g, b] = f.color.to_srgb();
-                        Some(div().relative().top(px(ty)).opacity(op).px(px(5.0)).py(px(1.0)).max_w(px(320.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().bg(ca("bg", 0.8)).text_size(pt(if f.bold { 11.0 } else { 10.0 })).when(f.bold, |d| d.font_weight(FontWeight::BOLD)).text_color(Hsla::from(Rgba { r, g, b, a: 1.0 })).child(f.text.clone()))
+                        Some(div().relative().top(pt(ty)).opacity(op).px(pt(5.0)).py(pt(1.0)).max_w(pt(320.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().bg(ca("bg", 0.8)).text_size(pt(if f.bold { 11.0 } else { 10.0 })).when(f.bold, |d| d.font_weight(FontWeight::BOLD)).text_color(Hsla::from(Rgba { r, g, b, a: 1.0 })).child(f.text.clone()))
                     }));
                     out.push(self.word(at, true, stack).into_any_element());
                 }
@@ -75,7 +76,7 @@ impl MapView {
                 let fallback = i18n::t("orbit.subagent");
                 let name = clip(if !d.ag.raw.desc.is_empty() { &d.ag.raw.desc } else if !d.ag.raw.kind.is_empty() { &d.ag.raw.kind } else { &fallback }, if d.parked() { 14 } else { 18 });
                 let shown = if d.parked() { if d.label_hovered { format!("{name} · {idle}") } else { idle } } else { name };
-                out.push(self.word(at, false, div().whitespace_nowrap().px(px(4.0)).bg(rgba(0x080414d1)).text_color(rgba(0xd6c3ffff)).text_size(pt(8.0)).child(shown)).into_any_element());
+                out.push(self.word(at, false, div().whitespace_nowrap().px(pt(4.0)).bg(rgba(0x080414d1)).text_color(rgba(0xd6c3ffff)).text_size(pt(8.0)).child(shown)).into_any_element());
             }
         }
         for sh in &w.ships {
@@ -98,19 +99,20 @@ impl MapView {
             }
             let Some(at) = self.px(b.pos) else { continue };
             // `.mtl`, anchored at (0.5, 1.6): its bottom lies 60 % of its own height above the point.
+            let alarm = |text: String| glow::glow(text, 6.0, black()).and(3.0, black()).and(10.0, rgba(0xff321ecc).into());
             let body = div()
                 .flex()
                 .flex_col()
                 .items_center()
-                .mb(px(0.6 * 2.0 * 13.0))
-                .child(glow(i18n::tp("orbit.cpu.warn", &[("name", &b.r.name)]), 10.0, rgba(0xff5a3cff).into(), true))
-                .child(glow(i18n::tp("orbit.cpu", &[("n", &b.r.cpu.round().to_string())]), 10.0, rgba(0xffb3a6ff).into(), false));
+                .mb(pt(0.6 * 2.0 * 13.0))
+                .child(words(alarm(i18n::tp("orbit.cpu.warn", &[("name", &b.r.name)])), 10.0, rgba(0xff5a3cff).into(), true))
+                .child(words(alarm(i18n::tp("orbit.cpu", &[("n", &b.r.cpu.round().to_string())])), 10.0, rgba(0xffb3a6ff).into(), false));
             out.push(self.word(at, true, body).into_any_element());
         }
         for l in &w.bolt_labels {
             let Some(at) = self.px(l.pos) else { continue };
             let [r, g, b] = l.color.to_srgb();
-            out.push(div().absolute().left(px(at.0 + 9.0)).bottom(px(self.size.1 - at.1 + 6.0)).opacity(l.opacity).whitespace_nowrap().child(glow(l.text.clone(), 10.0, Hsla::from(Rgba { r, g, b, a: 1.0 }), false)).into_any_element());
+            out.push(div().absolute().left(pt(at.0 + 9.0)).bottom(pt(self.size.1 - at.1 + 6.0)).opacity(l.opacity).whitespace_nowrap().child(glow(l.text.clone(), 10.0, Hsla::from(Rgba { r, g, b, a: 1.0 }), false)).into_any_element());
         }
         if w.state.as_ref().is_some_and(|s| s.sessions.is_empty()) {
             if let Some(at) = self.px(-w.cam.up * (k::CORE_R * 1.7)) {
@@ -125,7 +127,7 @@ impl MapView {
     pub(super) fn tip_view(&self) -> Option<impl IntoElement> {
         let (tip, at) = self.tip.as_ref().filter(|_| self.world.cine.is_none())?;
         let lines = tip.iter().map(|(kind, text)| {
-            let row = |color: Hsla| div().mt(px(3.0)).text_color(color);
+            let row = |color: Hsla| div().mt(pt(3.0)).text_color(color);
             let hex = |hex: &u32| Hsla::from(rgba((hex << 8) | 0xff));
             match kind {
                 Kind::Head(h) => div().text_color(hex(h)).font_weight(FontWeight::BOLD).child(text.clone()),
@@ -134,17 +136,17 @@ impl MapView {
                 Kind::Branch(from) => row(c("dim")).child(StyledText::new(text.clone()).with_highlights([(*from..text.len(), HighlightStyle::color(c("accent-soft")))])),
             }
         });
-        let body = tip_box().max_w(px(360.0)).children(lines).backdrop(backdrop::MENU.0, backdrop::MENU.1, px(0.0));
+        let body = tip_box().max_w(pt(360.0)).children(lines).backdrop(backdrop::MENU.0, backdrop::MENU.1, pt(0.0));
         let (at, (w, h)) = (*at, self.size);
         Some(
             canvas(
                 move |b, window, cx| {
                     let mut body = body.into_any_element();
                     let own = body.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MinContent), window, cx);
-                    let (tw, th) = (f32::from(own.width), f32::from(own.height));
+                    let (tw, th) = (f32::from(own.width) / zoom(), f32::from(own.height) / zoom());
                     let left = if at.x + 16.0 + tw > w - 6.0 { at.x - tw - 16.0 } else { at.x + 16.0 };
                     let top = if at.y + 14.0 + th > h - 6.0 { at.y - th - 14.0 } else { at.y + 14.0 };
-                    body.prepaint_at(b.origin + point(px(left.max(6.0)), px(top.max(22.0))), window, cx);
+                    body.prepaint_at(b.origin + point(pt(left.max(6.0)), pt(top.max(22.0))), window, cx);
                     body
                 },
                 |_, mut body, window, cx| body.paint(window, cx),
@@ -164,25 +166,25 @@ impl MapView {
         let saved = SAVER.dpr.min(full);
         let row = |what: String, off: String, on: String| {
             div()
-                .mt(px(3.0))
+                .mt(pt(3.0))
                 .flex()
                 .text_color(c("txt"))
-                .child(div().flex_none().w(px(92.0)).text_color(c("dim")).child(what))
+                .child(div().flex_none().w(pt(92.0)).text_color(c("dim")).child(what))
                 .child(div().min_w_0().child(StyledText::new(format!("{off} → {on}")).with_highlights([(
                     off.len() + " → ".len()..off.len() + " → ".len() + on.len(),
                     HighlightStyle { color: Some(c("accent-soft")), font_weight: Some(FontWeight::BOLD), ..Default::default() },
                 )])))
         };
-        let dim = |text: String| div().mt(px(3.0)).text_color(c("dim")).child(text);
+        let dim = |text: String| div().mt(pt(3.0)).text_color(c("dim")).child(text);
         let fps = |n: f32| tp("fpsVal", &[("n", &n.to_string())]);
         let why = s.automatic.then(|| if s.low_power { tp("why.saver", &[("saver", saver)]) } else { tp("why.battery", &[("n", &s.battery.unwrap_or(0).to_string())]) });
         let auto = if s.auto { tp("auto.on", &[("n", &THRESHOLD.to_string()), ("saver", saver)]) } else { t("auto.off") };
         Some(
             tip_box()
                 .absolute()
-                .top(px(42.0))
-                .right(px(8.0))
-                .w(px(340.0))
+                .top(pt(42.0))
+                .right(pt(8.0))
+                .w(pt(340.0))
                 .child(
                     div()
                         .flex()
@@ -198,10 +200,10 @@ impl MapView {
                     row(t("res"), format!("{full}×"), tp("resVal", &[("saved", &saved.to_string()), ("pct", &less.to_string())]))
                 }))
                 .child(row(t("tour"), t("tour.away"), t("tour.never")))
-                .child(dim(tp("same", &[("bfps", &BEHIND.fps.to_string()), ("bdpr", &BEHIND.dpr.to_string()), ("ffps", &FRONT.fps.to_string())])).mt(px(8.0)))
+                .child(dim(tp("same", &[("bfps", &BEHIND.fps.to_string()), ("bdpr", &BEHIND.dpr.to_string()), ("ffps", &FRONT.fps.to_string())])).mt(pt(8.0)))
                 .child(dim(format!("{auto} · {}", t("settings"))))
                 .child(dim(t(if s.on { "clickOff" } else { "clickOn" })))
-                .backdrop(backdrop::MENU.0, backdrop::MENU.1, px(0.0)),
+                .backdrop(backdrop::MENU.0, backdrop::MENU.1, pt(0.0)),
         )
     }
 }
@@ -209,26 +211,24 @@ impl MapView {
 /// `#tip`, `#pwr-tip`: the box of a tip on the map.
 fn tip_box() -> Div {
     div()
-        .px(px(10.0))
-        .py(px(8.0))
+        .px(pt(10.0))
+        .py(pt(8.0))
         .border_1()
         .border_color(c("accent-soft"))
         .bg(ca("surface", 0.8))
-        .shadow(vec![BoxShadow { color: ca("accent", 0.3), offset: point(px(0.0), px(0.0)), blur_radius: px(24.0), spread_radius: px(0.0), inset: false }])
+        .shadow(vec![BoxShadow { color: ca("accent", 0.3), offset: point(pt(0.0), pt(0.0)), blur_radius: pt(24.0), spread_radius: pt(0.0), inset: false }])
         .text_size(em(1.0))
 }
 
-/// Text with the black halo main's labels have (`text-shadow: 0 0 4px #000`): the same words drawn dark a pixel to each side
-/// under it, since there is no text shadow.
+/// A text in the black halo that keeps it readable over the picture (`text-shadow: 0 0 4px #000, 0 0 2px #000`).
 fn glow(text: String, size: f32, color: Hsla, bold: bool) -> Div {
-    let line = |color: Hsla| {
-        let d = div().whitespace_nowrap().line_height(relative(1.3)).text_size(pt(size)).text_color(color).child(text.clone());
-        if bold { d.font_weight(FontWeight::BOLD) } else { d }
-    };
-    let shade = hsla(0.0, 0.0, 0.0, 0.55);
-    let mut d = div().relative();
-    for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-        d = d.child(div().absolute().left(px(x)).top(px(y)).child(line(shade)));
-    }
-    d.child(line(color))
+    words(halo(text), size, color, bold)
+}
+
+fn halo(text: String) -> Glow {
+    glow::glow(text, 4.0, black()).and(2.0, black())
+}
+
+fn words(text: Glow, size: f32, color: Hsla, bold: bool) -> Div {
+    div().whitespace_nowrap().line_height(relative(1.3)).text_size(pt(size)).text_color(color).when(bold, |d| d.font_weight(FontWeight::BOLD)).child(text)
 }

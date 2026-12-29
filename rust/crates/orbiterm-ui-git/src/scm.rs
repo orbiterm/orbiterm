@@ -10,7 +10,7 @@ mod tabs;
 use crate::data::{self, Listing, Reach};
 use crate::diffpane::{DiffPane, Spec};
 use crate::fileedit::{self, Files, Shown};
-use crate::look::u;
+use crate::look::{cpx, u};
 use crate::parts::Heights;
 use gpui::prelude::*;
 use gpui::*;
@@ -111,6 +111,8 @@ pub struct SourceControl {
     pub(crate) lines: Vec<GLine>,
     pub(crate) graph_scroll: UniformListScrollHandle,
     graph_seq: u64,
+    /// The language changed: the graph's words are made again at the next draw.
+    words_stale: bool,
     /// The diff's tab, and what its file's numbers were when it was read.
     pub(crate) diff: Option<(Entity<DiffPane>, Subscription)>,
     diff_sig: String,
@@ -140,6 +142,13 @@ pub fn open_page(cx: &App) -> Option<Entity<SourceControl>> {
 }
 
 impl SourceControl {
+    /// A new language: the group names, the graph's rows and the language label are made again.
+    pub fn language_changed(&mut self, cx: &mut Context<Self>) {
+        self.rebuild(cx);
+        self.words_stale = true;
+        cx.notify();
+    }
+
     pub fn new(key: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = Hub::global(cx);
         let files = fileedit::files(cx);
@@ -208,6 +217,7 @@ impl SourceControl {
             lines: vec![],
             graph_scroll: UniformListScrollHandle::new(),
             graph_seq: 0,
+            words_stale: false,
             diff: None,
             diff_sig: String::new(),
             front: Tab::Diff,
@@ -276,16 +286,20 @@ impl Page for SourceControl {
 
 impl Render for SourceControl {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.words_stale) {
+            self.load_graph(false, window, cx);
+        }
         self.watch(window, cx);
         let side = (!self.side_off).then(|| self.side(window, cx));
         let sash = (!self.side_off).then(|| {
             div()
                 .id("sash-v")
                 .absolute()
-                .left(px(self.side_w + 2.0))
+                .left(u(self.side_w))
+                .ml(cpx(4.0))
                 .top_0()
                 .bottom_0()
-                .w(px(4.0))
+                .w(cpx(4.0))
                 .cursor_col_resize()
                 .when(self.drag == Some(Drag::Side), |d| d.bg(c("accent")))
                 .hover(|s| s.bg(c("accent")))
@@ -305,15 +319,15 @@ impl Render for SourceControl {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(cpx(8.0))
             .text_color(c("txt"))
             .font_family(orbiterm_ui::shape::family_of("system"))
             .text_size(u(13.0))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if this.drag.is_some() && ev.pressed_button != Some(MouseButton::Left) {
                     this.drop_sash(cx);
                 }
-                this.dragged(ev.position, cx);
+                this.dragged(ev.position, window, cx);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_sash(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_sash(cx)))
@@ -323,7 +337,7 @@ impl Render for SourceControl {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .gap(px(8.0))
+                    .gap(cpx(8.0))
                     // How wide the page is, for the sash.
                     .child(canvas(move |b, _, cx| drop(this.update(cx, |this, _| this.page_w = f32::from(b.size.width))), |_, _, _, _| ()).absolute().size_full())
                     .children(side)

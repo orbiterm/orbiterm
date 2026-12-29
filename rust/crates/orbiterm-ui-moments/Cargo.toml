@@ -13,7 +13,6 @@ orbiterm-flame.workspace = true
 orbiterm-ui.workspace = true
 orbiterm-gpu.workspace = true
 gpui.workspace = true
-gpui-base.workspace = true
 chrono.workspace = true
 glam = { version = "0.30", features = ["bytemuck"] }
 bytemuck = { version = "1", features = ["derive"] }

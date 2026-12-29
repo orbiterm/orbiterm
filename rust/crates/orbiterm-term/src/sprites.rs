@@ -197,22 +197,15 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
 }
 
 fn paint_part(c: char, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
-    let scale = window.scale_factor();
-    let snap = |v: f32| (v * scale).round() / scale;
-    let (x, y, w, h) = (f32::from(cell.origin.x), f32::from(cell.origin.y), f32::from(cell.size.width), f32::from(cell.size.height));
-    let mut rect = |x0: f32, y0: f32, x1: f32, y1: f32, color: Hsla| {
-        let (x0, y0, x1, y1) = (snap(x0), snap(y0), snap(x1), snap(y1));
-        if x1 > x0 && y1 > y0 {
-            window.paint_quad(fill(Bounds::new(point(px(x0), px(y0)), size(px(x1 - x0), px(y1 - y0))), color));
-        }
-    };
-
+    let pen = Pen::new(cell, color, window.scale_factor());
+    let Pen { x, y, w, h, scale, .. } = pen;
+    let snap = |v| pen.snap(v);
     let (dx, dy) = ((x * scale).round(), (y * scale).round());
     let (dw, dh) = (((x + w) * scale).round() - dx, ((y + h) * scale).round() - dy);
     if let Some(dots) = braille(c, dw as i32, dh as i32) {
         for [x0, y0, x1, y1] in dots {
-            rect((dx + x0 as f32) / scale, (dy + y0 as f32) / scale,
-                (dx + x1 as f32) / scale, (dy + y1 as f32) / scale, color);
+            pen.rect(window, (dx + x0 as f32) / scale, (dy + y0 as f32) / scale,
+                (dx + x1 as f32) / scale, (dy + y1 as f32) / scale);
         }
         return;
     }
@@ -223,26 +216,75 @@ fn paint_part(c: char, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
         return;
     }
     if ('\u{E0B0}'..='\u{E0BF}').contains(&c) {
-        let line = (w / 8.0).round().max(1.0 / scale);
-        powerline(c, (x, y, w, h), line, color, window);
+        powerline(c, (x, y, w, h), pen.light, color, window);
         return;
     }
     if let Some((rects, alpha)) = blocks(c) {
-        let mut color = color;
-        color.a *= alpha;
+        let pen = Pen { color: Hsla { a: color.a * alpha, ..color }, ..pen };
         for [x0, y0, x1, y1] in rects {
-            rect(x + x0 * w, y + y0 * h, x + x1 * w, y + y1 * h, color);
+            pen.rect(window, x + x0 * w, y + y0 * h, x + x1 * w, y + y1 * h);
         }
         return;
     }
-    let light = (w / 8.0).round().max(1.0 / scale);
-    let (cx, cy) = (snap(x + w / 2.0), snap(y + h / 2.0));
-    // Center curves and nodes between the pixel-aligned edges of the solid arms.
-    let edges = |v| (snap(v - light / 2.0), snap(v + light / 2.0));
     if matches!(c, '\u{F5D2}'..='\u{F5D5}' | '\u{F5EE}'..='\u{F60D}') {
+        return pen.graph(c, window);
+    }
+    if let Some(toward) = arc(c) {
+        return pen.corner(toward, window);
+    }
+    if let Some(dashes) = dashes(c) {
+        return pen.dashed(dashes, window);
+    }
+    if let Some(dirs) = lines(c) {
+        pen.crossing(dirs, window);
+    }
+}
+
+/// One cell to draw in: its place and size in points, its middle, the thickness of a light line and the colour.
+#[derive(Clone, Copy)]
+struct Pen {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    light: f32,
+    cx: f32,
+    cy: f32,
+    color: Hsla,
+}
+
+impl Pen {
+    fn new(cell: Bounds<Pixels>, color: Hsla, scale: f32) -> Pen {
+        let (x, y, w, h) = (f32::from(cell.origin.x), f32::from(cell.origin.y), f32::from(cell.size.width), f32::from(cell.size.height));
+        let mut pen = Pen { x, y, w, h, scale, light: (w / 8.0).round().max(1.0 / scale), cx: 0.0, cy: 0.0, color };
+        (pen.cx, pen.cy) = (pen.snap(x + w / 2.0), pen.snap(y + h / 2.0));
+        pen
+    }
+
+    fn snap(&self, v: f32) -> f32 {
+        (v * self.scale).round() / self.scale
+    }
+
+    fn rect(&self, window: &mut Window, x0: f32, y0: f32, x1: f32, y1: f32) {
+        let (x0, y0, x1, y1) = (self.snap(x0), self.snap(y0), self.snap(x1), self.snap(y1));
+        if x1 > x0 && y1 > y0 {
+            window.paint_quad(fill(Bounds::new(point(px(x0), px(y0)), size(px(x1 - x0), px(y1 - y0))), self.color));
+        }
+    }
+
+    /// Center curves and nodes between the pixel-aligned edges of the solid arms.
+    fn edges(&self, v: f32) -> (f32, f32) {
+        (self.snap(v - self.light / 2.0), self.snap(v + self.light / 2.0))
+    }
+
+    /// A commit graph's fading line or node.
+    fn graph(&self, c: char, window: &mut Window) {
+        let Pen { x, y, w, h, cx, cy, color, .. } = *self;
+        let snap = |v| self.snap(v);
         use gpui::{BorderStyle, linear_color_stop, linear_gradient, outline};
 
-        let ((x0, x1), (y0, y1)) = (edges(cx), edges(cy));
+        let ((x0, x1), (y0, y1)) = (self.edges(cx), self.edges(cy));
         let (left, right, top, bottom) = (snap(x), snap(x + w), snap(y), snap(y + h));
         if c <= '\u{F5D5}' {
             let angle = [90., 270., 180., 0.][c as usize - 0xF5D2];
@@ -268,10 +310,10 @@ fn paint_part(c: char, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
         if r <= 0. { return; }
         let stroke = x1 - x0;
         let join = (r - stroke / 2.).max(0.);
-        if arms.contains('u') { rect(x0, top, x1, cy - join, color); }
-        if arms.contains('r') { rect(cx + join, y0, right, y1, color); }
-        if arms.contains('d') { rect(x0, cy + join, x1, bottom, color); }
-        if arms.contains('l') { rect(left, y0, cx - join, y1, color); }
+        if arms.contains('u') { self.rect(window, x0, top, x1, cy - join); }
+        if arms.contains('r') { self.rect(window, cx + join, y0, right, y1); }
+        if arms.contains('d') { self.rect(window, x0, cy + join, x1, bottom); }
+        if arms.contains('l') { self.rect(window, left, y0, cx - join, y1); }
         let bounds = Bounds::new(point(px(cx - r), px(cy - r)), size(px(2. * r), px(2. * r)));
         let node = if index % 2 == 0 {
             fill(bounds, color)
@@ -279,10 +321,13 @@ fn paint_part(c: char, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
             outline(bounds, color, BorderStyle::Solid).border_widths(px(stroke))
         };
         window.paint_quad(node.corner_radii(px(r)));
-        return;
     }
-    if let Some((sx, sy)) = arc(c) {
-        let ((x0, x1), (y0, y1)) = (edges(cx), edges(cy));
+
+    /// A rounded corner toward (sx, sy).
+    fn corner(&self, (sx, sy): (f32, f32), window: &mut Window) {
+        let Pen { x, y, w, h, cx, cy, color, .. } = *self;
+        let snap = |v| self.snap(v);
+        let ((x0, x1), (y0, y1)) = (self.edges(cx), self.edges(cy));
         let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
         let ex = snap(if sx > 0.0 { x + w } else { x });
         let ey = snap(if sy > 0.0 { y + h } else { y });
@@ -296,9 +341,10 @@ fn paint_part(c: char, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
         if let Ok(path) = path.build() {
             window.paint_path(path, color);
         }
-        return;
     }
-    if let Some((n, heavy, horizontal)) = dashes(c) {
+
+    fn dashed(&self, (n, heavy, horizontal): (u8, bool, bool), window: &mut Window) {
+        let Pen { x, y, w, h, cx, cy, light, scale, .. } = *self;
         // Gaps are at most half the cell. A horizontal line keeps half a gap
         // at each end and a vertical one its gap below, so neighbors tile evenly.
         let t = if heavy { light * 2.0 } else { light };
@@ -308,51 +354,54 @@ fn paint_part(c: char, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
         let mut at = from + if horizontal { gap / 2.0 } else { 0.0 };
         for _ in 0..n {
             if horizontal {
-                rect(at, cy - t / 2.0, at + dash, cy + t / 2.0, color);
+                self.rect(window, at, cy - t / 2.0, at + dash, cy + t / 2.0);
             } else {
-                rect(cx - t / 2.0, at, cx + t / 2.0, at + dash, color);
+                self.rect(window, cx - t / 2.0, at, cx + t / 2.0, at + dash);
             }
             at += dash + gap;
         }
-        return;
     }
-    let Some(dirs) = lines(c) else { return };
-    let thick = |k: u8| if k == 2 { light * 2.0 } else { light };
-    // Where a line along an arm starts, measured from the center toward the
-    // arm: `before` and `after` are the crossing arms on this line's side and
-    // the other side. Negative reaches past the center so joins close.
-    let cover = |k: u8| if k == 3 { light * 1.5 } else { thick(k) / 2.0 };
-    let start = |before: u8, after: u8, double: bool| -> f32 {
-        match (before, after) {
-            // A double line stops at a double crossing on its side (inner corner).
-            (3, _) if double => light / 2.0,
-            (0, 0) => 0.0,
-            (0, k) | (k, _) => -cover(k),
-        }
-    };
-    // Arms: (direction, sign along the axis, horizontal?).
-    for (i, sign, horizontal) in [(0usize, -1.0f32, false), (1, 1.0, true), (2, 1.0, false), (3, -1.0, true)] {
-        let k = dirs[i];
-        if k == 0 {
-            continue;
-        }
-        // The crossing arms on each side of this arm (up/down for a horizontal arm).
-        let (side_a, side_b) = if horizontal { (dirs[0], dirs[2]) } else { (dirs[3], dirs[1]) };
-        let lines: Vec<(f32, f32, u8, u8)> = if k == 3 {
-            vec![(-light, light, side_a, side_b), (light, light, side_b, side_a)]
-        } else {
-            let (a, b) = if side_a >= side_b { (side_a, side_b) } else { (side_b, side_a) };
-            vec![(0.0, thick(k), a, b)]
+
+    /// Lines from the middle: `dirs` up, right, down, left, each 0 none, 1 light, 2 heavy, 3 double.
+    fn crossing(&self, dirs: [u8; 4], window: &mut Window) {
+        let Pen { x, y, w, h, cx, cy, light, .. } = *self;
+        let thick = |k: u8| if k == 2 { light * 2.0 } else { light };
+        // Where a line along an arm starts, measured from the center toward the
+        // arm: `before` and `after` are the crossing arms on this line's side and
+        // the other side. Negative reaches past the center so joins close.
+        let cover = |k: u8| if k == 3 { light * 1.5 } else { thick(k) / 2.0 };
+        let start = |before: u8, after: u8, double: bool| -> f32 {
+            match (before, after) {
+                // A double line stops at a double crossing on its side (inner corner).
+                (3, _) if double => light / 2.0,
+                (0, 0) => 0.0,
+                (0, k) | (k, _) => -cover(k),
+            }
         };
-        for (off, t, before, after) in lines {
-            let near = start(before, after, k == 3);
-            let (c, edge) = if horizontal { (cx, if sign > 0.0 { x + w } else { x }) } else { (cy, if sign > 0.0 { y + h } else { y }) };
-            let from = c + sign * near;
-            let (a0, a1) = if sign > 0.0 { (from, edge) } else { (edge, from) };
-            if horizontal {
-                rect(a0, cy + off - t / 2.0, a1, cy + off + t / 2.0, color);
+        // Arms: (direction, sign along the axis, horizontal?).
+        for (i, sign, horizontal) in [(0usize, -1.0f32, false), (1, 1.0, true), (2, 1.0, false), (3, -1.0, true)] {
+            let k = dirs[i];
+            if k == 0 {
+                continue;
+            }
+            // The crossing arms on each side of this arm (up/down for a horizontal arm).
+            let (side_a, side_b) = if horizontal { (dirs[0], dirs[2]) } else { (dirs[3], dirs[1]) };
+            let lines: Vec<(f32, f32, u8, u8)> = if k == 3 {
+                vec![(-light, light, side_a, side_b), (light, light, side_b, side_a)]
             } else {
-                rect(cx + off - t / 2.0, a0, cx + off + t / 2.0, a1, color);
+                let (a, b) = if side_a >= side_b { (side_a, side_b) } else { (side_b, side_a) };
+                vec![(0.0, thick(k), a, b)]
+            };
+            for (off, t, before, after) in lines {
+                let near = start(before, after, k == 3);
+                let (c, edge) = if horizontal { (cx, if sign > 0.0 { x + w } else { x }) } else { (cy, if sign > 0.0 { y + h } else { y }) };
+                let from = c + sign * near;
+                let (a0, a1) = if sign > 0.0 { (from, edge) } else { (edge, from) };
+                if horizontal {
+                    self.rect(window, a0, cy + off - t / 2.0, a1, cy + off + t / 2.0);
+                } else {
+                    self.rect(window, cx + off - t / 2.0, a0, cx + off + t / 2.0, a1);
+                }
             }
         }
     }

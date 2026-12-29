@@ -177,12 +177,6 @@ const LANES: [LaneColor; 5] = [LaneColor::Amber, LaneColor::Orange, LaneColor::G
 const INCOMING: &str = "scm-graph-incoming-changes";
 const OUTGOING: &str = "scm-graph-outgoing-changes";
 
-/// Row height, lane width, curve radius and node radius of the graph's drawing (VS Code's scmHistory).
-pub const GRAPH_H: f32 = 22.0;
-pub const GRAPH_W: f32 = 11.0;
-pub const GRAPH_CURVE: f32 = 5.0;
-pub const GRAPH_R: f32 = 4.0;
-
 /// What kind of ref a badge is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum RefIcon {

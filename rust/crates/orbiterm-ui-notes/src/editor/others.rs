@@ -37,6 +37,8 @@ impl Remote {
 /// What an AI changed (or, `soon`, waits to change).
 pub struct AiMarks {
     pub ids: Vec<String>,
+    /// Those of them that weren't there before.
+    pub fresh: Vec<String>,
     pub soon: bool,
     /// Who and when, for the pointer on a mark.
     pub label: String,
@@ -119,11 +121,7 @@ impl NoteEditor {
         let Some(r) = self.remote.iter_mut().filter(|r| r.id == person && r.at.is_some()).max_by_key(|r| r.moved) else { return };
         r.moved = Instant::now();
         let at = r.at.map_or_else(Pos::default, |(_, h)| h);
-        let (_, y, line) = self.place_of(at, window);
-        let top = y + self.pad.0 * self.unit - self.scroll;
-        if top < 0.0 || top + line > self.view_h() {
-            self.scroll = (y - (self.view_h() - line) / 2.0).clamp(0.0, self.max_scroll());
-        }
+        self.glide_to(at.b.min(self.blocks.len() - 1), window, cx);
         self.names_go(cx);
         cx.notify();
     }
@@ -134,13 +132,14 @@ impl NoteEditor {
         let b = self.blocks.get(h.b)?;
         let veiled = orbiterm_notes::markdown::unlink(&orbiterm_notes::secrets::veil_of(&b.text, &b.hide, &b.show));
         let words = veiled.split_whitespace().collect::<Vec<_>>().join(" ");
-        Some(if words.chars().count() > 34 { words.chars().take(34).chain(['…']).collect() } else { words })
+        Some(if words.chars().count() > 34 { format!("{}…", words.chars().take(34).collect::<String>().trim_end()) } else { words })
     }
 
     /// The pointer near somebody's caret or bar brings their name back; on an AI's bar, its name.
     pub(crate) fn others_hover(&mut self, over: bool, x: f32, y: f32, cx: &mut Context<Self>) {
-        let near = |(rx, top, end, bar): &(f32, f32, f32, bool)| y >= top - 6.0 && y <= *end && (if *bar { x <= -14.0 * self.unit } else { (x - rx).abs() <= 6.0 });
-        let on = if over { self.others_at.iter().find(|(_, r)| near(r)).map(|(c, _)| *c) } else { None };
+        let near = |(rx, top, end, bar): &(f32, f32, f32, bool)| y >= top - 6.0 * self.unit && y <= *end && (if *bar { x <= (14.0 - self.pad.3) * self.unit } else { (x - rx).abs() <= 6.0 * self.unit });
+        let tag = self.other_tag.filter(|t| over && t.contains(&self.on_window(x, y))).and(self.other_on);
+        let on = if over { self.others_at.iter().find(|(_, r)| near(r)).map(|(c, _)| *c).or(tag) } else { None };
         if on != self.other_on {
             self.other_on = on;
             cx.notify();

@@ -12,14 +12,15 @@ use gpui::{Font, LineLayout, Pixels, ShapedGlyph, ShapedLine, ShapedRun, WindowT
 
 /// HERDR (B28): Whether input/editor tab-stop expansion runs on this OS.
 /// Only Windows DirectWrite shapes `\t` at zero width and needs expansion;
-/// macOS keeps CoreText's native stops and Linux keeps cosmic-text's 4-space
-/// stops (matching 1ccf011).
+/// Linux keeps cosmic-text's 4-space stops (matching 1ccf011).
+/// ORBITERM: and macOS in an editor, whose tabs are as wide as its indentation; elsewhere CoreText keeps its own stops
+/// (`InputBaseState::tab_columns`).
 pub(crate) const fn expands_tabs_for_os(os: gpui::OperatingSystem) -> bool {
-    matches!(os, gpui::OperatingSystem::Windows)
+    matches!(os, gpui::OperatingSystem::Windows | gpui::OperatingSystem::Mac)
 }
 
 /// The distance between two tab stops: `tab_size` spaces of `font`.
-/// Returns `0px` on macOS and Linux so platform shapers keep master's stops.
+/// Returns `0px` on Linux so platform shapers keep master's stops.
 pub(crate) fn tab_stop_width(
     text_system: &WindowTextSystem,
     font: &Font,
@@ -333,7 +334,7 @@ mod tests {
         // HERDR (B28): keep macOS CoreText and Linux cosmic-text native tab stops
         // while retaining the Windows DirectWrite zero-width fix.
         assert!(expands_tabs_for_os(gpui::OperatingSystem::Windows));
-        assert!(!expands_tabs_for_os(gpui::OperatingSystem::Mac));
+        assert!(expands_tabs_for_os(gpui::OperatingSystem::Mac));
         assert!(!expands_tabs_for_os(gpui::OperatingSystem::Linux));
     }
 

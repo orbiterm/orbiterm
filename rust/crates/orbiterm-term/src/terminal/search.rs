@@ -27,7 +27,7 @@ impl TerminalView {
         let input = if let Some(input) = self.search_input.clone() {
             input
         } else {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(orbiterm_base::t("chat.find.placeholder")));
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder_from(|| orbiterm_base::t("chat.find.placeholder")));
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     this.search_query = input.read(cx).value().to_string();

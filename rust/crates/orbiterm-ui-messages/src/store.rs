@@ -128,6 +128,8 @@ pub struct Conv {
     unread: i64,
     /// What each line looks like, to tell which ones changed.
     looks: Vec<u64>,
+    /// Own lines the server answered while the page was on its way: that page may be older than them.
+    settled: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -154,8 +156,6 @@ pub enum NoticeKind {
     Request(Request),
     Friend { friend: String, who: Who },
     Online { friend: String },
-    /// A friend's nudge with their chat not on the screen: only where the API has no `nudge-chat` (Windows).
-    Nudge { friend: String, who: Who, quiet: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -181,14 +181,14 @@ pub enum MessagesEvent {
     Friends,
     Conv(String, Change),
     Notice(Box<Notice>),
+    /// A word for the chat window's own toast (main's `.mb-toast`).
+    Say(String),
     /// A request was answered or taken back: its notice goes.
     RequestGone(String),
     /// A request was answered here, or that failed.
     Answered { request: String, ok: bool },
     /// A friend nudged you with their chat open: the chat window shakes, or their tab does.
     Shake(String),
-    /// A nudge's corner card came up with its buzz (Windows): the app shakes its terminals, or else the map's core.
-    NudgeCard,
     /// Yours went out.
     Nudged(String),
     /// A chat was opened, this friend's: the chat window comes to the front (`chat_window` does it once it has started).
@@ -228,8 +228,12 @@ pub struct Messages {
     /// What an open chat called its friend, for when they aren't one any more.
     names: HashMap<String, String>,
     offline_at: HashMap<String, i64>,
+    /// What failed for want of the line and goes again, oldest first: one at a time, so the server gets them in that order.
+    resend: std::collections::VecDeque<(String, String)>,
+    /// The uuid of the one of those that is on its way.
+    inflight: Option<String>,
     /// The chat window is really on the screen.
-    seen: bool,
+    pub(crate) seen: bool,
     /// The API's clock minus this computer's, in milliseconds.
     skew: i64,
     /// Nudges on their way, one at a time.
@@ -277,6 +281,8 @@ impl Messages {
                 avatar: None,
                 names: HashMap::new(),
                 offline_at: HashMap::new(),
+                resend: Default::default(),
+                inflight: None,
                 seen: false,
                 skew: 0,
                 nudging: false,
@@ -337,13 +343,8 @@ impl Messages {
         cx.notify();
     }
 
-    /// The app this one replaces runs beside it: what others do sounds and shows there.
-    fn beside(cx: &App) -> bool {
-        Online::global(cx).is_some_and(|o| o.read(cx).state.beside)
-    }
-
     fn heard(name: &'static str, cx: &App) {
-        if !Self::beside(cx) {
+        if !Online::beside(cx) {
             sfx(name);
         }
     }
@@ -525,6 +526,11 @@ impl Messages {
             Some(f) => Who::from(f),
             None => Who { id: id.into(), gone: true, short: self.name_of(id), presence: "offline".into(), ..Default::default() },
         }
+    }
+
+    /// Their chat was opened before the friends are here: neither a friend nor gone yet.
+    pub fn waits_for(&self, id: &str) -> bool {
+        !self.loaded && self.friend(id).is_none()
     }
 
     /// What you call them: the nickname, else their name without its tag.

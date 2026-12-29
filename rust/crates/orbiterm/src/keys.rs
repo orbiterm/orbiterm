@@ -70,7 +70,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(move |_: &Zoom, cx| on_window(cx, |w, _| w.zoom_window()));
     cx.on_action(move |_: &ToggleFullScreen, cx| {
         // A hidden run (pictures, checks) never takes a real display.
-        if std::env::var_os("ORBITERM_HIDDEN").is_some() {
+        if orbiterm_base::paths::hidden() {
             tracing::warn!("full screen asked (hidden run: not done)");
         } else {
             on_window(cx, |w, _| w.toggle_fullscreen());
@@ -265,6 +265,8 @@ pub fn bind(cx: &mut App) {
     add("cmd-c", "ctrl-shift-c", Copy.boxed_clone(), terminal);
     add("cmd-v", "ctrl-shift-v", Paste.boxed_clone(), terminal);
     add("cmd-a", "ctrl-shift-a", SelectAll.boxed_clone(), terminal);
+    // The pages' text (orbiterm_ui::select); Copy comes with gpui_base for a whole window.
+    add("cmd-a", "ctrl-a", SelectAll.boxed_clone(), Some("Main && !Terminal"));
     add("", "ctrl-f", Find.boxed_clone(), Some("!Terminal"));
     add("", "ctrl-tab", NextTab.boxed_clone(), Some("tabs"));
     add("", "ctrl-shift-tab", PreviousTab.boxed_clone(), Some("tabs"));

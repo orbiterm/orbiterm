@@ -1,4 +1,4 @@
-//! The notes' moving lights, as notes.css has them: a header's light sweep, the ember that runs round an AI's face while it works,
+//! The notes' moving lights, as notes.css has them: the ember that runs round an AI's face while it works,
 //! the ring that runs out while it waits for the user to stop typing, and the light through "is working".
 //! Where the system asks for less motion they stand still (the ember at the top, the words in one colour), and nothing is drawn
 //! again for them while they stand.
@@ -23,37 +23,11 @@ pub(crate) enum Sign {
 /// How long a change waits for the user to stop typing at most (agentApply in notes.js).
 pub(crate) const WAIT: Duration = Duration::from_secs(10);
 
-/// The light twice, with as much as the header's width between them: the one goes out at the right as the next comes in.
-const LIGHT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 40"><defs><linearGradient id="l"><stop offset="0" stop-opacity="0"/><stop offset=".5"/><stop offset="1" stop-opacity="0"/></linearGradient></defs><rect width="100" height="40" fill="url(#l)"/><rect x="200" width="100" height="40" fill="url(#l)"/></svg>"##;
-
-/// The light that crosses a header every 7 s (`.panel > header::after`). Only while the window is the one in front, as the earlier
-/// app's page rested behind others; the header must be `relative`. The window moves it by itself: the page isn't drawn again for a
-/// light that never stops.
-pub(crate) fn sweep(window: &Window, cx: &App) -> Option<AnyElement> {
-    if cx.reduce_motion() || !window.is_window_active() {
-        return None;
-    }
-    let color = ca("accent-soft", 0.18);
-    let light = canvas(
-        move |b, window, cx| {
-            let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-            // It is drawn 300 x 40 and stretched to three headers' width and one's height, about its middle.
-            let pose = |middle: f32| Transformation::scale(size(w / 100.0, h / 40.0)).with_translation(point(px(middle - 150.0), px(h / 2.0 - 20.0)));
-            let across = TimedTransformation::new(Duration::from_secs(7)).from(pose(-0.5 * w)).to(pose(1.5 * w)).with_max_fps(30.0);
-            let light = svg().data(LIGHT.as_bytes()).absolute().top_0().left_0().w(px(300.0)).h(px(40.0)).text_color(color).with_timed_transformation(across);
-            let mut light = div().relative().size_full().overflow_hidden().child(light).into_any_element();
-            light.prepaint_as_root(b.origin, b.size.map(AvailableSpace::Definite), window, cx);
-            light
-        },
-        |_, mut light, window, cx| light.paint(window, cx),
-    );
-    Some(light.absolute().inset_0().size_full().into_any_element())
-}
-
 /// The ember and the ring, over an AI's face of `side` (in the style sheet's pixels): both lie 0.25rem outside it.
 pub(crate) fn mark(sign: Sign, side: f32, id: u32, cx: &App) -> Vec<AnyElement> {
-    const OUT: f32 = 3.125;
-    let (mid, round) = (side / 2.0, side / 2.0 + OUT);
+    const OUT: f32 = 4.0;
+    // (The ember's middle is half a pixel inside its orbit's edge.)
+    let (mid, round) = (side / 2.0, side / 2.0 + OUT - 0.5);
     let glow = |color: Hsla, blur: f32, spread: f32| BoxShadow { color, offset: point(px(0.0), px(0.0)), blur_radius: px(blur), spread_radius: px(spread), inset: false };
     match sign {
         Sign::Still => Vec::new(),
@@ -113,6 +87,38 @@ pub(crate) fn mark(sign: Sign, side: f32, id: u32, cx: &App) -> Vec<AnyElement> 
             ]
         }
     }
+}
+
+/// A ring with a lit quarter that turns, once in 0.9 s: something is on its way.
+pub(crate) fn turning(side: f32, color: Hsla, cx: &App) -> AnyElement {
+    let ring = move |turn: f32| {
+        canvas(
+            |_, _, _| (),
+            move |b, _, window, _| {
+                let r = f32::from(b.size.width) / 2.0 - f32::from(pt(0.75));
+                let at = |a: f32| b.center() + point(px(r * a.cos()), px(r * a.sin()));
+                let mut arc = |from: f32, sweep: f32, color: Hsla| {
+                    let mut path = PathBuilder::stroke(pt(1.5));
+                    path.move_to(at(from));
+                    path.arc_to(point(px(r), px(r)), px(0.0), sweep > TAU * 0.5, true, at(from + sweep));
+                    if let Ok(p) = path.build() {
+                        window.paint_path(p, color);
+                    }
+                };
+                // The lit side is css's top border: the quarter around the top.
+                let from = TAU * turn - FRAC_PI_2 - FRAC_PI_2 * 0.5;
+                arc(from, FRAC_PI_2, color);
+                arc(from + FRAC_PI_2, TAU * 0.75, color.opacity(0.3));
+            },
+        )
+        .size(pt(side))
+        .flex_none()
+    };
+    if cx.reduce_motion() {
+        return ring(0.0).into_any_element();
+    }
+    let spin = Animation::new(Duration::from_millis(900)).repeat().with_max_fps(30.0);
+    div().flex_none().with_animation("turning", spin, move |d, t| d.child(ring(t))).into_any_element()
 }
 
 /// "Claude is working": the words in a dim colour with a light running through them (`.np-shim`, 1.8 s).

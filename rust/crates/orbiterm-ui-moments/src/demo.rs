@@ -76,6 +76,15 @@ impl Moments {
                 }
                 self.attack_window(cx);
             }
+            // The attack that is on, with its live show, moved to this moment (`lock-seek`: of its lock-on).
+            "seek" | "lock-seek" => {
+                let blast = ms.checked_sub(6670).filter(|ms| what == "seek" && *ms < crate::attack::BANNER_MS);
+                if let Some(run) = self.attacks.run.as_mut().filter(|r| !r.held) {
+                    run.stage = if what == "seek" { Stage::Show } else { Stage::Lock };
+                    (run.began, run.t0) = (ago(ms + if what == "seek" { 1600 } else { 0 }), ago(ms));
+                    self.attacks.danger = blast.map(|ms| Danger { name: run.name.clone(), admin: run.admin, t0: ago(ms) });
+                }
+            }
             "plate" => {
                 self.attacks.plate = Some(Plate { name: "emir".into(), avatar: None, t0: ago(ms) });
                 self.attack_window(cx);

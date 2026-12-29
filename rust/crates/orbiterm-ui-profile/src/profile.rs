@@ -35,6 +35,7 @@ use orbiterm_ui_community::moderation::{Console, Mode, OwnShield, mode_switch};
 use orbiterm_ui_messages::data::Friend;
 use orbiterm_ui_messages::store::{Messages, Place};
 use orbiterm_ui_moments::Moments;
+use orbiterm_ui_moments::words::Shelf;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -119,10 +120,11 @@ pub struct ProfilePage {
     loading: bool,
     /// An action in flight (add friend, accept).
     pub(crate) busy: bool,
-    how_open: bool,
+    /// Whether "How XP and ranks work" is folded out, once somebody has pressed it.
+    how_open: Option<bool>,
     pub(crate) zoom: bool,
-    /// To be scrolled to the comments once they are here (for some seconds).
-    reveal: Option<Instant>,
+    /// On the way to the comments, once they are here.
+    reveal: Option<Rc<Reveal>>,
     /// The tab closes once the panel's question is answered with Discard.
     leaving: bool,
     width: Rc<Cell<f32>>,
@@ -140,6 +142,8 @@ pub struct ProfilePage {
     rivalry: Option<Entity<Rivalry>>,
     /// Your picture as the rivalry shows it.
     my_picture: Option<String>,
+    /// The big letter that stands for a picture.
+    pub(crate) letter: Shelf,
     /// An admin's view of somebody: the answer with `adminView`, and what it is drawn by.
     admin_view: Option<Value>,
     console: Option<Entity<Console>>,
@@ -202,7 +206,7 @@ impl ProfilePage {
             asked: None,
             loading: false,
             busy: false,
-            how_open: false,
+            how_open: None,
             zoom: false,
             reveal: None,
             leaving: false,
@@ -220,6 +224,7 @@ impl ProfilePage {
             comments: None,
             rivalry: None,
             my_picture: None,
+            letter: Shelf::default(),
             admin_view: None,
             console: None,
             shield: None,
@@ -517,9 +522,4 @@ impl Render for ProfilePage {
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, _, window, cx| this.leave(window, cx)))
             .child(Themed { theme, child: page })
     }
-}
-
-// ---------- the nickname's field ----------
-
-impl NickPop {
 }

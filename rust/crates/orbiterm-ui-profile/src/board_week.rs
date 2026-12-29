@@ -1,7 +1,7 @@
 //! The leaderboard's right pane: how many code right now, the week day by day (everyone's and yours), the AIs' weekly limits,
 //! and the way back through the past weeks. cloud.js `weekPaneHTML`, `chartHTML`, `stackHTML`, `limitsCardHTML`, `liveHTML`.
 
-use crate::board_rank::{hsla, raise, skeleton, AI_ORDER, BRONZE, GOLD, SILVER};
+use crate::board_rank::{hsla, raise, raised, skeleton, AI_ORDER, BRONZE, GOLD, SILVER};
 use crate::common::{self as cm, ease, r, rich_in, u, upper};
 use crate::flame;
 use crate::leaderboard::{add_days, ai_color, ai_name, parse_day, since, since_monday, week_days, Leaderboard, Row};
@@ -12,8 +12,8 @@ use orbiterm_base::{dates, t, tp};
 use orbiterm_cloud::xp;
 use orbiterm_ui::hub::Hub;
 use orbiterm_ui::notice::light;
-use orbiterm_ui::shape::pointer;
-use orbiterm_ui::{c, ca, fmt, hair, icon, icons, mono, one_line, tip};
+use orbiterm_ui::shape::{pointer, spaced, spaced_line};
+use orbiterm_ui::{c, ca, fmt, icon, icons, one_line, sysmono, tip};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -49,7 +49,7 @@ struct Chart<'a> {
 }
 
 pub(crate) fn card() -> Div {
-    div().mb(r(0.75)).px(r(1.0)).pt(r(1.0)).pb(r(0.875)).rounded(r(1.0)).bg(raise()).border_1().border_color(hair())
+    div().mb(r(0.75)).px(r(1.0)).pt(r(1.0)).pb(r(0.875)).rounded(r(1.0)).bg(raise()).shadow(raised())
 }
 
 fn card_head(left: String, right: String) -> Div {
@@ -60,8 +60,8 @@ fn card_head(left: String, right: String) -> Div {
         .gap(r(0.5))
         .text_color(c("txt3"))
         .whitespace_nowrap()
-        .child(one_line(upper(&left)).text_size(u(11.0)).font_weight(FontWeight::BOLD))
-        .child(div().flex_none().text_size(u(12.0)).font_weight(FontWeight::MEDIUM).child(right))
+        .child(spaced_line(&upper(&left), 0.1).text_size(u(11.0)).line_height(u(16.0)).font_weight(FontWeight::BOLD))
+        .child(div().flex_none().text_size(u(12.0)).line_height(u(16.0)).font_weight(FontWeight::MEDIUM).child(right))
 }
 
 fn eyebrow(left: String, right: String) -> Div {
@@ -72,13 +72,13 @@ fn eyebrow(left: String, right: String) -> Div {
         .gap(r(0.75))
         .mx(r(0.25))
         .mb(r(0.75))
-        .child(div().flex_none().whitespace_nowrap().text_color(c("accent-soft")).font_family(mono()).text_size(u(11.0)).font_weight(FontWeight::BOLD).child(upper(&left)))
-        .child(one_line(right).text_color(c("txt3")).text_size(u(12.0)).font_weight(FontWeight::MEDIUM))
+        .child(div().flex_none().whitespace_nowrap().text_color(c("accent-soft")).font_family(sysmono()).text_size(u(11.0)).line_height(u(15.0)).font_weight(FontWeight::BOLD).child(spaced(&upper(&left), 0.14, u(11.0))))
+        .child(one_line(right).text_color(c("txt3")).text_size(u(12.0)).line_height(u(15.0)).font_weight(FontWeight::MEDIUM))
 }
 
 /// Everyone's number in molten gold with its words.
 fn big(number: String, word: String) -> Div {
-    div().flex().flex_wrap().items_baseline().gap_x(r(0.5)).mt(r(0.25)).child(cm::molten(number, 40.0).font_weight(FontWeight::EXTRA_BOLD)).child(div().text_color(c("txt2")).text_size(u(15.0)).font_weight(FontWeight::MEDIUM).child(word))
+    div().flex().flex_wrap().items_baseline().gap_x(r(0.5)).mt(r(0.25)).font_weight(FontWeight::EXTRA_BOLD).font_features(cm::tabular()).child(cm::molten(number, 40.0, (1.05, -0.045), (4.0, 20.0, 0.32))).child(div().text_color(c("txt2")).text_size(u(15.0)).font_weight(FontWeight::MEDIUM).child(word))
 }
 
 /// Yours, with your place at the right.
@@ -90,9 +90,11 @@ fn yours(number: String, word: String, place: Option<Div>) -> Div {
         .gap_x(r(0.5))
         .gap_y(r(0.125))
         .mt(r(0.25))
-        .child(div().text_color(c("hi")).font_weight(FontWeight::EXTRA_BOLD).text_size(u(26.0)).line_height(relative(1.05)).child(number))
-        .child(div().text_color(c("txt2")).text_size(u(15.0)).font_weight(FontWeight::MEDIUM).child(word))
-        .children(place.map(|p| p.ml_auto()))
+        // One line for the letters of all three: the last hangs a little below the number.
+        .pb(u(3.5))
+        .child(div().text_color(c("hi")).font_weight(FontWeight::EXTRA_BOLD).font_features(cm::tabular()).text_size(u(26.0)).line_height(relative(1.05)).child(spaced(&number, -0.03, u(26.0))))
+        .child(div().relative().top(u(1.5)).text_color(c("txt2")).text_size(u(15.0)).font_weight(FontWeight::MEDIUM).child(word))
+        .children(place.map(|p| p.relative().top(u(3.5)).ml_auto()))
 }
 
 fn fact(html: &str) -> Div {
@@ -168,6 +170,71 @@ fn plain(days: Vec<Option<f64>>) -> Vec<Bar> {
     days.into_iter().map(|value| Bar { value, parts: Vec::new() }).collect()
 }
 
+/// One bar of a chart, `high` of its room when `grown` is 1: in three colours, or in the AIs' parts.
+fn column(chart: &Chart, bar: &Bar, group: &SharedString, today: bool, high: f32, grown: f32) -> Div {
+    let shape = div().w(relative(0.64)).h(relative(high * (0.2 + 0.8 * grown))).min_h(r(0.1875)).rounded_t(r(0.3125)).opacity(grown);
+    if bar.parts.is_empty() {
+        // Three colours, so two gradients, one over the other.
+        let (over, mid, part) = if chart.you { (hsla(0xfff1c9), "amber", 0.4) } else { (hsla(0xffb057), "accent", 0.45) };
+        shape
+            .relative()
+            .flex()
+            .flex_col()
+            .child(div().h(relative(part)).rounded_t(r(0.3125)).bg(orbiterm_ui::down(over, c(mid))))
+            .child(div().flex_1().bg(orbiterm_ui::down(c(mid), ca(mid, 0.55))))
+            // `filter: brightness(1.25)`.
+            .when(!chart.weeks.is_empty(), |d| d.child(div().absolute().inset_0().rounded_t(r(0.3125)).group_hover(group.clone(), |s| s.bg(white().opacity(0.2)))))
+            .when(today, |d| d.shadow(vec![light(ca("accent", 0.7), 12.0)]))
+    } else {
+        let sum: f64 = bar.parts.iter().map(|(_, n)| n).sum();
+        shape.flex().flex_col_reverse().overflow_hidden().children(bar.parts.iter().enumerate().map(|(k, (a, n))| div().w_full().h(relative((n / sum) as f32)).bg(ai_color(a)).when(k > 0, |d| d.border_b_1().border_color(c("panel")))))
+    }
+}
+
+/// The days of the week that begins on `start`.
+fn day_labels(start: &str, today: Option<usize>) -> Vec<Label> {
+    (0..7)
+        .map(|i| {
+            let d = parse_day(&add_days(start, i as i64)).unwrap_or_default();
+            let name = dates::weekday(i);
+            let noon = d.and_hms_opt(12, 0, 0).and_then(|n| n.and_local_timezone(chrono::Local).single());
+            let short = fmt::weekday(noon.map_or(0.0, |n| n.timestamp_millis() as f64)).to_owned();
+            Label { a: if today == Some(i) { t("leaderboard.today") } else { short }, b: d.day().to_string(), long: format!("{name} {} {}", d.day(), fmt::month(d)) }
+        })
+        .collect()
+}
+
+/// Opens the week's card to share.
+fn share_button(week: String) -> Stateful<Div> {
+    div()
+        .id("lb-share")
+        .flex()
+        .items_center()
+        .gap(r(0.375))
+        .h(r(1.75))
+        .mt(r(-0.375))
+        .mr(r(-0.375))
+        .mb(r(-0.375))
+        .pl(r(0.625))
+        .pr(r(0.75))
+        .rounded_full()
+        .shadow(vec![cm::inner(1.0, 0.0, ca("accent", 0.28)), cm::inner(0.0, 1.0, hsla(0xffecd6).opacity(0.13))])
+        .bg(ca("glass-top", 0.55))
+        .text_color(c("accent-pale"))
+        .text_size(u(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor(pointer())
+        .role(Role::Button)
+        .tab_index(0)
+        .aria_label(t("leaderboard.share"))
+        .tooltip(tip(t("leaderboard.shareTip")))
+        .hover(|s| s.text_color(c("hi")).shadow(vec![cm::inner(1.0, 0.0, ca("accent", 0.55)), cm::inner(0.0, 1.0, hsla(0xffecd6).opacity(0.2))]))
+        .focus_visible(|s| s.shadow(vec![cm::around(c("accent-soft"))]))
+        .on_click(move |_, window, cx| crate::sharecard::open_week(&week, window, cx))
+        .child(icon(crate::sharecard::SHARE, 14.0 / 12.5, c("accent-pale")))
+        .child(t("leaderboard.share"))
+}
+
 impl Leaderboard {
     fn chart(&self, id: &'static str, chart: Chart, cx: &mut Context<Self>) -> Div {
         let max = chart.top.unwrap_or(0.0).max(chart.bars.iter().filter_map(|b| b.value).fold(1.0, f64::max));
@@ -191,24 +258,9 @@ impl Leaderboard {
                     let value = bar.value.unwrap_or(0.0);
                     let group: SharedString = format!("{id}-{i}").into();
                     let grown = if still { 1.0 } else { ease((since(self.grown) - 0.03 * i as f32) / 0.42) };
-                    let column = (value > 0.0).then(|| {
-                        let high = (value / max).clamp(0.04, 1.0) as f32 * (0.2 + 0.8 * grown);
-                        let fill = |a: Hsla, b: Hsla| linear_gradient(180.0, linear_color_stop(a, 0.0), linear_color_stop(b, 1.0));
-                        let shape = div().w(relative(0.64)).h(relative(high)).min_h(r(0.1875)).rounded_t(r(0.3125)).opacity(grown);
-                        if bar.parts.is_empty() {
-                            let bg = if chart.you { fill(hsla(0xfff1c9), ca("amber", 0.6)) } else { fill(hsla(0xffb057), ca("accent", 0.6)) };
-                            let lit = if chart.you { fill(white(), c("amber")) } else { fill(hsla(0xffd9a8), c("accent")) };
-                            shape
-                                .bg(bg)
-                                .when(!chart.weeks.is_empty(), |d| d.group_hover(group.clone(), |s| s.bg(lit)))
-                                .when(today, |d| d.shadow(vec![BoxShadow { color: ca("accent", 0.7), offset: Point::default(), blur_radius: px(12.0), spread_radius: px(0.0), inset: false }]))
-                        } else {
-                            let sum: f64 = bar.parts.iter().map(|(_, n)| n).sum();
-                            shape.flex().flex_col_reverse().overflow_hidden().children(bar.parts.iter().enumerate().map(|(k, (a, n))| div().w_full().h(relative((n / sum) as f32)).bg(ai_color(a)).when(k > 0, |d| d.border_b_1().border_color(c("panel")))))
-                        }
-                    });
+                    let column = (value > 0.0).then(|| column(&chart, bar, &group, today, (value / max).clamp(0.04, 1.0) as f32, grown));
                     let said = format!("{}: {}", label.long, bar.value.map_or_else(|| t("leaderboard.toCome"), |v| (chart.said)(v)));
-                    let flame = (chart.you && chart.weeks.is_empty() && bar.parts.is_empty() && value >= 5.0 * 3600.0).then(|| div().id(("fire", i)).role(Role::Image).aria_label(t("leaderboard.fivePlus")).flex_none().mr(u(2.0)).child(svg().data(flame::GLYPH.as_bytes()).w(u(8.0)).h(u(10.0)).text_color(hsla(0xff9a1f))));
+                    let flame = (chart.you && chart.weeks.is_empty() && bar.parts.is_empty() && value >= 5.0 * 3600.0).then(|| div().id(("fire", i)).role(Role::Image).aria_label(t("leaderboard.fivePlus")).flex_none().mt(u(2.0)).mr(u(2.0)).child(svg().data(flame::GLYPH.as_bytes()).w(u(8.0)).h(u(10.0)).text_color(hsla(0xff9a1f))));
                     let day = div()
                         .id((id, i))
                         .group(group.clone())
@@ -223,9 +275,10 @@ impl Leaderboard {
                             div()
                                 .h(r(1.0))
                                 .flex()
-                                .items_center()
+                                .items_start()
+                                .line_height(u(13.0))
                                 .whitespace_nowrap()
-                                .font_family(mono())
+                                .font_family(sysmono())
                                 .text_size(u(11.0))
                                 .text_color(c(if today { "hi" } else { "txt2" }))
                                 .font_weight(if today { FontWeight::EXTRA_BOLD } else { FontWeight::SEMIBOLD })
@@ -240,6 +293,7 @@ impl Leaderboard {
                                 .justify_end()
                                 .items_center()
                                 .w_full()
+                                .mt(r(0.3125))
                                 .h(r(chart.height))
                                 .border_b_1()
                                 .border_color(ca("accent", 0.28))
@@ -248,7 +302,6 @@ impl Leaderboard {
                         )
                         .child(
                             div()
-                                .mt(r(0.3125))
                                 .text_center()
                                 .whitespace_nowrap()
                                 .text_color(c("txt3"))
@@ -260,11 +313,9 @@ impl Leaderboard {
                         );
                     let Some(week) = chart.weeks.get(i).cloned() else { return day };
                     day.cursor(pointer())
-                        .border_1()
-                        .border_color(transparent_black())
                         .role(Role::Button)
                         .tab_index(0)
-                        .focus_visible(|s| s.border_color(c("accent-soft")))
+                        .focus_visible(|s| s.shadow(vec![cm::around(c("accent-soft"))]))
                         .tooltip(tip(t("leaderboard.openWeek")))
                         .on_click(cx.listener(move |this, _, _, cx| this.go_week(Some(week.clone()), cx)))
                 })
@@ -280,14 +331,13 @@ impl Leaderboard {
         let working = self.working.filter(|_| !self.offline);
         let loading = !self.offline && working.is_none();
         let lit = working.is_some_and(|n| n > 0);
-        let ground = linear_gradient(90.0, linear_color_stop(raise().blend(ca("accent", 0.16)), 0.0), linear_color_stop(raise(), 0.6));
         let ring = (lit && self.pinging.is_some() && !cx.reduce_motion()).then(|| {
             const RING: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34"><circle cx="17" cy="17" r="15" fill="none" stroke="#000" stroke-width="3"/></svg>"##;
             let out = TimedTransformation::new(Duration::from_millis(1600)).from(Transformation::scale(size(0.36, 0.36)).with_alpha(0.85)).to(Transformation::default().with_alpha(0.0)).with_easing(Easing::EaseOutQuint).with_max_fps(30.0);
             svg().absolute().top(u(-11.0)).left(u(-11.0)).data(RING.as_bytes()).size(u(34.0)).text_color(ca("green", 0.75)).with_timed_transformation(out)
         });
         let dot = div().relative().flex_none().ml(r(0.125)).size(r(0.75)).rounded_full().map(|d| match (lit, loading) {
-            (true, _) => d.bg(c("green")).shadow(vec![BoxShadow { color: ca("green", 0.85), offset: Point::default(), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }]).children(ring),
+            (true, _) => d.bg(c("green")).shadow(vec![light(ca("green", 0.85), 10.0)]).children(ring),
             (_, true) => d.bg(ca("accent", 0.16)),
             // Nobody, or nobody to ask: a hollow grey dot, the sentence says it.
             _ => d.border_2().border_color(c("txt3")),
@@ -309,9 +359,10 @@ impl Leaderboard {
                     .flex()
                     .items_baseline()
                     .gap(r(0.5))
+                    .h(u(side + 1.0))
                     .min_w_0()
-                    .child(div().relative().top(u(0.35 * side * (1.0 - tick))).opacity(tick).flex_none().text_color(c("hi")).font_weight(FontWeight::EXTRA_BOLD).text_size(u(side)).line_height(u(side)).child(xp::num(n)))
-                    .child(one_line(tp("leaderboard.coding", &[("count", &n.to_string())])).text_color(c("txt2")).text_size(u(if one { 14.0 } else { 15.0 })).font_weight(FontWeight::MEDIUM))
+                    .child(div().relative().top(u(0.35 * side * (1.0 - tick))).opacity(tick).flex_none().text_color(c("hi")).font_weight(FontWeight::EXTRA_BOLD).font_features(cm::tabular()).text_size(u(side)).line_height(u(side)).child(spaced(&xp::num(n), -0.035, u(side))))
+                    .child(one_line(tp("leaderboard.coding", &[("count", &n.to_string())])).relative().top(u(1.0)).text_color(c("txt2")).text_size(u(if one { 14.0 } else { 15.0 })).font_weight(FontWeight::MEDIUM))
             }
         };
         let card = div()
@@ -319,10 +370,12 @@ impl Leaderboard {
             .flex()
             .items_center()
             .gap(r(0.875))
+            .relative()
             .rounded(r(1.0))
-            .border_1()
-            .border_color(hair())
-            .map(|d| if self.offline { d.bg(raise()) } else { d.bg(ground) })
+            .bg(raise())
+            .shadow(raised())
+            // `radial-gradient(80% 160% at 0% 50%, …)`.
+            .when(!self.offline, |d| d.child(orbiterm_ui::gradient::radial((0.0, 0.5), orbiterm_ui::gradient::Far::Parts(0.8, 1.6), vec![(0.0, ca("accent", 0.16)), (0.72, ca("accent", 0.0))], 16.0)))
             .map(|d| if one { d.min_h(r(2.875)).mb(r(0.625)).px(r(0.875)).py(r(0.625)) } else { d.min_h(r(3.5)).mb(r(1.0)).px(r(1.0)).py(r(0.875)) });
         Some(card.when(!loading, |d| d.tooltip(tip(t("leaderboard.liveTip")))).child(dot).child(text))
     }
@@ -394,13 +447,12 @@ impl Leaderboard {
                     .h(r(1.5))
                     .px(r(0.375))
                     .rounded(r(0.5))
-                    .border_1()
-                    .font_family(mono())
+                    .font_family(sysmono())
                     .font_weight(FontWeight::EXTRA_BOLD)
                     .text_size(u(12.0))
                     .map(|d| match metal {
-                        Some(m) => d.border_color(m.opacity(0.5)).bg(linear_gradient(180.0, linear_color_stop(m.opacity(0.32), 0.0), linear_color_stop(m.opacity(0.08), 1.0))).text_color(m),
-                        None => d.border_color(hair()).bg(rgba(0xfff4e60d)).text_color(c("txt2")),
+                        Some(m) => d.shadow(vec![cm::inner(1.0, 0.0, m.opacity(0.5)), cm::inner(0.0, 1.0, white().opacity(0.24))]).bg(linear_gradient(180.0, linear_color_stop(m.opacity(0.32), 0.0), linear_color_stop(m.opacity(0.08), 1.0))).text_color(m),
+                        None => d.shadow(vec![cm::inner(1.0, 0.0, ca("accent", 0.14))]).bg(rgba(0xfff4e60d)).text_color(c("txt2")),
                     })
                     .child(place.map_or("\u{2014}".to_owned(), |p| format!("#{p}")));
                 let mut text = name.clone();
@@ -525,6 +577,25 @@ impl Leaderboard {
         (div().child(head).child(together).child(you), strip, strip_mine)
     }
 
+    /// The cards of a week in tokens, everybody's sum and the line about yours.
+    #[allow(clippy::too_many_arguments)]
+    fn week_tokens(&self, who: String, place: Option<Div>, me: Option<&Row>, from: &Value, days: Vec<Option<f64>>, my_days: Vec<Option<f64>>, labels: &[Label], today: Option<usize>, cx: &mut Context<Self>) -> (Vec<Div>, String, String) {
+        let unit = self.unit();
+        let total = from.get("tokens").and_then(Value::as_f64).unwrap_or_else(|| days.iter().flatten().sum());
+        let tools = from.get("tools").cloned().unwrap_or_default();
+        let mine = self.board.pointer("/mine/tools").cloned();
+        let my_tools: Value = AI_ORDER.iter().map(|a| ((*a).to_owned(), Value::from(mine.as_ref().map_or(0.0, |m| cm::list(m, a).iter().filter_map(Value::as_f64).sum::<f64>())))).collect::<serde_json::Map<_, _>>().into();
+        let my_total = me.map_or(0, |m| m.tokens) as f64;
+        let said = |v: f64| format!("{} {unit}", cm::tokens(v));
+        let people = if self.friends() { String::new() } else { tp("leaderboard.nBurned", &[("n", &xp::num(cm::int(from, "people")))]) };
+        let bars = Chart { bars: stacked(days, from.get("byTool"), &tools), labels, today, text: &cm::tokens, said: &said, top: None, height: 4.75, you: false, weeks: Vec::new(), room: None };
+        let mine_bars = Chart { bars: stacked(my_days, mine.as_ref(), &my_tools), labels, today, text: &cm::tokens, said: &said, top: None, height: 3.75, you: false, weeks: Vec::new(), room: None };
+        let together = card().child(card_head(who, people)).child(big(cm::tokens(total), t("leaderboard.burnedTogether"))).child(self.chart("tokens", bars, cx)).children(legend(&tools));
+        let you = card().child(card_head(t("leaderboard.you2"), String::new())).child(yours(cm::tokens(my_total), unit.clone(), place)).child(self.chart("my-tokens", mine_bars, cx)).children(legend(&my_tools));
+        let cards = [together, you].into_iter().chain(self.limits_card(cx)).collect();
+        (cards, cm::tokens(total), tp("leaderboard.stripWeekTokens", &[("mine", &cm::tokens(my_total))]))
+    }
+
     /// One week: a bar a day. Returns its cards and what the folded strip says.
     fn one_week(&self, who: String, place: Option<Div>, me: Option<&Row>, cx: &mut Context<Self>) -> (Div, String, String) {
         let (first, _) = self.bounds();
@@ -539,15 +610,7 @@ impl Leaderboard {
         // How many days of the week have begun.
         let begun = if live { Some(cm::list(&community, "days").iter().filter(|d| !d.is_null()).count()).filter(|n| *n > 0).unwrap_or_else(|| since_monday(days_end)).min(7) } else { 7 };
         let today = live.then(|| begun - 1);
-        let labels: Vec<Label> = (0..7)
-            .map(|i| {
-                let d = parse_day(&add_days(&start, i as i64)).unwrap_or_default();
-                let name = dates::weekday(i);
-                let noon = d.and_hms_opt(12, 0, 0).and_then(|n| n.and_local_timezone(chrono::Local).single());
-                let short = fmt::weekday(noon.map_or(0.0, |n| n.timestamp_millis() as f64)).to_owned();
-                Label { a: if today == Some(i) { t("leaderboard.today") } else { short }, b: d.day().to_string(), long: format!("{name} {} {}", d.day(), fmt::month(d)) }
-            })
-            .collect();
+        let labels = day_labels(&start, today);
         let left = match begun {
             _ if !live => t(if start == first { "leaderboard.finalFirst" } else { "leaderboard.final" }),
             7 => t("leaderboard.startsTonight"),
@@ -563,21 +626,9 @@ impl Leaderboard {
         let my_days: Vec<Option<f64>> = week_days(me.and_then(|m| m.days.as_deref()).unwrap_or(&[Some(0); 7]), days_end, live).into_iter().map(|d| d.map(|s| s as f64)).collect();
 
         if self.tokens {
-            let unit = self.unit();
             let from = circle.as_ref().unwrap_or(&community);
-            let days = days_of(from);
-            let total = from.get("tokens").and_then(Value::as_f64).unwrap_or_else(|| sum_of(&days));
-            let tools = from.get("tools").cloned().unwrap_or_default();
-            let mine = self.board.pointer("/mine/tools").cloned();
-            let my_tools: Value = AI_ORDER.iter().map(|a| ((*a).to_owned(), Value::from(mine.as_ref().map_or(0.0, |m| cm::list(m, a).iter().filter_map(Value::as_f64).sum::<f64>())))).collect::<serde_json::Map<_, _>>().into();
-            let my_total = me.map_or(0, |m| m.tokens) as f64;
-            let said = |v: f64| format!("{} {unit}", cm::tokens(v));
-            let people = if self.friends() { String::new() } else { tp("leaderboard.nBurned", &[("n", &xp::num(cm::int(from, "people")))]) };
-            let bars = Chart { bars: stacked(days, from.get("byTool"), &tools), labels: &labels, today, text: &cm::tokens, said: &said, top: None, height: 4.75, you: false, weeks: Vec::new(), room: None };
-            let mine_bars = Chart { bars: stacked(my_days, mine.as_ref(), &my_tools), labels: &labels, today, text: &cm::tokens, said: &said, top: None, height: 3.75, you: false, weeks: Vec::new(), room: None };
-            let together = card().child(card_head(who, people)).child(big(cm::tokens(total), t("leaderboard.burnedTogether"))).child(self.chart("tokens", bars, cx)).children(legend(&tools));
-            let you = card().child(card_head(t("leaderboard.you2"), String::new())).child(yours(cm::tokens(my_total), unit.clone(), place)).child(self.chart("my-tokens", mine_bars, cx)).children(legend(&my_tools));
-            return (div().child(head).child(together).child(you).children(self.limits_card(cx)), cm::tokens(total), tp("leaderboard.stripWeekTokens", &[("mine", &cm::tokens(my_total))]));
+            let (cards, sum, mine) = self.week_tokens(who, place, me, from, days_of(from), my_days, &labels, today, cx);
+            return (div().child(head).children(cards), sum, mine);
         }
 
         // An older server doesn't sum up your circle: the friends who show their hours are, and the card says so.
@@ -614,43 +665,14 @@ impl Leaderboard {
         if my_sum > 0.0 {
             facts += &format!(" · {}", tp("leaderboard.bestDay", &[("day", &format!("<b>{}</b>", dates::weekday(best.0))), ("dur", &xp::dur(best.1 as i64))]));
         }
-        let share = me.map(|_| {
-            let week = start.clone();
-            div()
-                .id("lb-share")
-                .flex()
-                .items_center()
-                .gap(r(0.375))
-                .h(r(1.75))
-                .mt(r(-0.375))
-                .mr(r(-0.375))
-                .mb(r(-0.375))
-                .pl(r(0.625))
-                .pr(r(0.75))
-                .rounded_full()
-                .border_1()
-                .border_color(ca("accent", 0.28))
-                .bg(ca("glass-top", 0.55))
-                .text_color(c("accent-pale"))
-                .text_size(u(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .cursor(pointer())
-                .role(Role::Button)
-                .tab_index(0)
-                .aria_label(t("leaderboard.share"))
-                .tooltip(tip(t("leaderboard.shareTip")))
-                .hover(|s| s.text_color(c("hi")).border_color(ca("accent", 0.55)))
-                .focus_visible(|s| s.border_color(c("accent-soft")))
-                .on_click(move |_, window, cx| crate::sharecard::open_week(&week, window, cx))
-                .child(icon(crate::sharecard::SHARE, 14.0 / 12.5, c("accent-pale")))
-                .child(t("leaderboard.share"))
-        });
         let said_d = |v: f64| xp::dur(v as i64);
         let you = card()
-            .child(div().flex().items_center().justify_between().child(card_head(t("leaderboard.you2"), String::new())).children(share))
+            // The button's letters and the word's are on one line.
+            .child(div().flex().items_start().justify_between().h(u(18.0)).child(card_head(t("leaderboard.you2"), String::new()).mt(u(3.5))).children(me.map(|_| share_button(start.clone()))))
             .child(yours(xp::dur(my_sum as i64), format!("+{} XP", xp::num(me.map_or(0, |m| m.week))), place))
             .child(self.chart("my-days", Chart { bars: plain(my_days), labels: &labels, today, text: &short_h, said: &said_d, top: Some(8.0 * 3600.0), height: 3.75, you: true, weeks: Vec::new(), room: None }, cx))
-            .child(fact(&facts));
+            // A paragraph's own space below it.
+            .child(fact(&facts).mb(u(13.0)));
         let strip = format!("{} {}", xp::num(whole_hours(total)), t("leaderboard.hShort"));
         (div().child(head).child(together).child(you), strip, tp("leaderboard.stripWeekHours", &[("mine", &xp::dur(my_sum as i64))]))
     }
@@ -664,10 +686,9 @@ impl Leaderboard {
             div()
                 .flex_none()
                 .px(r(0.5))
-                .py(r(0.0625))
+                .py(r(0.125))
                 .rounded_full()
-                .border_1()
-                .border_color(if gold { hsla(GOLD).opacity(0.45) } else { hair() })
+                .shadow(vec![cm::inner(1.0, 0.0, if gold { hsla(GOLD).opacity(0.45) } else { ca("accent", 0.14) })])
                 .bg(if gold { hsla(GOLD).opacity(0.13) } else { rgba(0xfff4e60d).into() })
                 .text_color(c(if gold { "amber" } else { "txt2" }))
                 .text_size(u(15.0))
@@ -697,16 +718,15 @@ impl Leaderboard {
                 .px(r(0.875))
                 .py(r(0.5))
                 .rounded(r(0.875))
-                .border_1()
-                .border_color(hair())
                 .bg(raise())
+                .shadow(raised())
                 .text_color(c("txt2"))
                 .cursor(pointer())
                 .role(Role::Button)
                 .tab_index(0)
                 .aria_label(format!("{sum} {mine}"))
                 .aria_expanded(open)
-                .focus_visible(|s| s.border_color(c("accent-soft")))
+                .focus_visible(|s| s.shadow(vec![cm::around(c("accent-soft"))]))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.week_open = !this.week_open;
                     cx.notify();

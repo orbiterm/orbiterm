@@ -29,7 +29,7 @@ fn options() -> Vec<(SharedString, SharedString)> {
 
 impl State {
     pub fn new(_: &mut Window, cx: &mut Context<SettingsPage>) -> Self {
-        let lang = cx.new(|_| Select::new(options(), i18n::setting(), t("settings.language")));
+        let lang = cx.new(|_| Select::new(options(), i18n::setting(), t("settings.language")).native());
         let mut subs = vec![cx.subscribe(&lang, |_, _, Picked(code): &Picked, cx| {
             i18n::set(code.as_ref());
             crate::changed(Changed::Language, cx);
@@ -161,7 +161,7 @@ impl SettingsPage {
             .justify_end()
             .items_center()
             .gap(kit::u(12.0))
-            .child(kit::value(host(cx).app_version()))
+            .child(kit::value(host(cx).app_version()).text_size(kit::u(14.0)))
             .children(status.map(|(text, color)| div().text_color(color).text_size(kit::u(13.0)).child(text)))
             // What's new is only on the Mac.
             .when(cfg!(target_os = "macos"), |d| {
@@ -172,7 +172,7 @@ impl SettingsPage {
             let _ = this.update(cx, |p, _| p.general.asked = true);
             online.read(cx).cloud.check_for_updates();
         });
-        let buttons = div().flex().items_center().gap(kit::u(12.0)).child(check).when(offer, |d| d.child(kit::button("update-open", t("cloud.update.now"), Look::Main, true, |_, window, cx| update::open(window, cx))));
+        let buttons = div().flex().items_center().gap(kit::u(12.0)).child(check).when(offer, |d| d.child(kit::button("update-open", t("cloud.update.now"), Look::Plain, true, |_, window, cx| update::open(window, cx))));
         let switch = kit::switch("updateRightAway", right_away, true, t("cloud.info.rightTip"), |on, _, cx| {
             match Online::global(cx) {
                 Some(o) => o.read(cx).cloud.set_update_right_away(on),
@@ -180,12 +180,14 @@ impl SettingsPage {
             }
             crate::changed(Changed::Pref("updateRightAway"), cx);
         });
+        // Main draws these three with the updates, their names not bold as the other settings'.
+        let line = |name: &str, hint: String, control: AnyElement| kit::line_of(kit::label(t(name), hint).font_weight(FontWeight::NORMAL), control).into_any_element();
         kit::group(
             t("settings.g.updates"),
             vec![
-                kit::line(t("cloud.info.version"), "", version).into_any_element(),
-                kit::line(t("cloud.info.updates"), t("cloud.info.updatesHint"), buttons).into_any_element(),
-                kit::line(t("cloud.info.right"), t("cloud.info.rightHint"), switch).into_any_element(),
+                line("cloud.info.version", String::new(), version.into_any_element()),
+                line("cloud.info.updates", t("cloud.info.updatesHint"), buttons.into_any_element()),
+                line("cloud.info.right", t("cloud.info.rightHint"), switch.into_any_element()),
             ],
         )
     }

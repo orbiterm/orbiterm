@@ -113,11 +113,10 @@ impl Focusable for AccountMenu {
     }
 }
 
-impl Render for AccountMenu {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl AccountMenu {
+    /// Who you are, and the button that copies it.
+    fn head(&self, font: Pixels, cx: &mut Context<Self>) -> Div {
         let a = self.a.clone();
-        // `font-size: 1.05em` of the page's text, which the menu hangs off.
-        let font = ui::scope::em_size(window.viewport_size().width) * 1.05;
         let name = a.name.clone().unwrap_or_default();
         let about = if a.signed_in {
             let mut who = a.github.as_ref().map_or_else(|| a.email.clone().unwrap_or_default(), |g| format!("GitHub · {g}"));
@@ -152,7 +151,7 @@ impl Render for AccountMenu {
             .gap(u(3.0))
             .child(div().flex().min_w_0().child(one_line(name).text_color(c("hi")).font_weight(FontWeight::BOLD)).child(div().flex_none().text_color(c("accent-soft")).child(xp::tag_text(a.tag))))
             .child(about.text_color(c("dim")).text_size(font / 1.2).line_height(relative(1.35)));
-        let head = div()
+        div()
             .flex()
             .items_center()
             .gap(u(4.0))
@@ -161,9 +160,12 @@ impl Render for AccountMenu {
             .border_b_1()
             .border_color(ca("accent", 0.2))
             .child(self.spot(Pick::Me, format!("{}. {}", handle(&a), t("account.menu.yourProfile")), cx).flex_1().min_w_0().p(u(8.0)).tooltip(tip(t("account.menu.yourProfile"))).child(face).child(words))
-            .child(self.spot(Pick::Copy, t("account.menu.copyLabel"), cx).flex_none().justify_center().size(u(30.0)).border_1().border_color(ca("accent", 0.35)).tooltip(tip(t("account.menu.copyTitle"))).child(icon(COPY, 1.12, c("txt"))));
-        let rule = || div().h(px(1.0)).mx(u(2.0)).my(u(4.0)).bg(ca("accent", 0.2));
-        let status = self.opts.status.clone().map(|now| {
+            .child(self.spot(Pick::Copy, t("account.menu.copyLabel"), cx).flex_none().justify_center().size(u(30.0)).border_1().border_color(ca("accent", 0.35)).tooltip(tip(t("account.menu.copyTitle"))).child(icon(COPY, 1.12, c("txt"))))
+    }
+
+    /// Your status, and the list of them beside it.
+    fn status(&self, font: Pixels, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        self.opts.status.clone().map(|now| {
             let label = t(&format!("social.presence.{now}"));
             let row = self
                 .spot(Pick::Status, format!("{}: {label}", t("account.menu.statusTitle")), cx)
@@ -178,9 +180,18 @@ impl Render for AccountMenu {
             let room = window.viewport_size().width - self.at.x > u(300.0 + 11.0 + 280.0 + 8.0).to_pixels(window.rem_size());
             let sub = self.sub.is_some().then(|| div().absolute().top(u(if room { -7.0 } else { 34.0 })).left(u(if room { 300.0 } else { 10.0 })).child(self.statuses(&now, font, cx)));
             div().relative().child(row).children(sub.map(|s| deferred(s).with_priority(3)))
-        });
-        let mut list = frame(300.0, false).child(head);
-        if let Some(status) = status {
+        })
+    }
+}
+
+impl Render for AccountMenu {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let a = self.a.clone();
+        // `font-size: 1.05em` of the page's text, which the menu hangs off.
+        let font = ui::scope::em_size(window.viewport_size().width) * 1.05;
+        let rule = || div().h(px(1.0)).mx(u(2.0)).my(u(4.0)).bg(ca("accent", 0.2));
+        let mut list = frame(300.0, false).child(self.head(font, cx));
+        if let Some(status) = self.status(font, window, cx) {
             list = list.child(status).child(rule());
         }
         list = list.child(self.item(Pick::Profile, USER, t("account.menu.profile"), None, cx)).child(self.item(Pick::Settings, ACCOUNT, t("account.menu.settings"), None, cx));

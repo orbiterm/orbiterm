@@ -284,10 +284,6 @@ pub fn pour(from: &Entity<Workspace>, to: &Entity<Workspace>, window: &mut Windo
     });
 }
 
-pub fn numbers(b: Bounds<Pixels>) -> Value {
-    json!([f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)])
-}
-
 /// The place a window was in, unless that screen isn't there anymore.
 pub fn placed(saved: &Value, cx: &App) -> Option<Bounds<Pixels>> {
     let n: Vec<f32> = saved.as_array()?.iter().filter_map(|v| v.as_f64().map(|v| v as f32)).collect();
@@ -636,7 +632,7 @@ impl Render for TabsWindow {
             .font_family(mono())
             .child(div().flex_1().min_h_0().child(self.workspace.clone()))
             // Windows: the window's own buttons lie over the header's right end, and hide it from the system, or a press on them drags.
-            .children(ui::caption::buttons(ui::caption::Controls::ALL, window, cx).map(|b| div().absolute().top_0().right_0().occlude().child(b)))
+            .children(ui::caption::buttons(window, cx).map(|b| div().absolute().top_0().right_0().occlude().child(b)))
             .children(ui::layer::layers(window, cx))
             .children(ask::layer(window, cx));
         crate::menubar::attach(root, window, cx)

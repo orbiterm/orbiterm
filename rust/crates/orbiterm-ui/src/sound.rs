@@ -112,8 +112,11 @@ fn decode(file: &'static [u8]) -> Result<Decoder<Cursor<&'static [u8]>>, rodio::
     Decoder::builder().with_data(Cursor::new(file)).with_byte_len(file.len() as u64).with_seekable(true).with_hint("m4a").build()
 }
 
-/// Plays a sound at a level, from `from` seconds into it, whatever do not disturb says.
+/// Plays a sound at a level, from `from` seconds into it, whatever do not disturb says. A hidden run is silent.
 pub fn sample(name: &str, volume: f32, from: f32) {
+    if orbiterm_base::paths::hidden() {
+        return;
+    }
     let Some((_, file)) = FILES.iter().find(|(n, _)| *n == name) else { return };
     let mut play = Play { file, volume, from: Duration::from_secs_f32(from.max(0.0)) };
     let mut player = PLAYER.lock();

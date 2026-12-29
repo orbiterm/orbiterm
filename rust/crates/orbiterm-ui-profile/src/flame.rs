@@ -4,11 +4,11 @@
 //!
 //! The tongues themselves are `orbiterm_flame::flame` (the roadmap's reward and the full-screen flames burn with the same shader).
 
-use crate::common::u;
+use crate::common::{self, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::t;
-use orbiterm_ui::{mono, tip};
+use orbiterm_ui::{sysmono, tip};
 
 pub use orbiterm_flame::flame;
 
@@ -20,8 +20,8 @@ pub fn words(fire: i64) -> String {
 }
 
 /// The small flame beside a name: orange, or blue with a 5 for the hottest.
-pub fn mark(fire: i64) -> Stateful<Div> {
-    let color = rgb(if fire >= 2 { 0x9fd0ff } else { 0xff9a1f });
+pub fn mark(fire: i64, cx: &mut App) -> Stateful<Div> {
+    let (ink, light, strength) = if fire >= 2 { (0x9fd0ff, 0x5aa0ff, 0.9) } else { (0xff9a1f, 0xff780a, 0.8) };
     div()
         .id("flame")
         .flex()
@@ -31,6 +31,6 @@ pub fn mark(fire: i64) -> Stateful<Div> {
         .role(Role::Image)
         .aria_label(words(fire))
         .tooltip(tip(words(fire)))
-        .child(svg().data(GLYPH.as_bytes()).w(u(11.5)).h(u(14.0)).text_color(color))
-        .when(fire >= 2, |d| d.child(div().text_color(color).font_family(mono()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(11.0)).line_height(u(14.0)).child("5")))
+        .child(common::shining(GLYPH, (12.0, 14.0), ink, 4.0, light, strength, cx))
+        .when(fire >= 2, |d| d.child(div().text_color(rgb(ink)).font_family(sysmono()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(11.0)).line_height(u(14.0)).child("5")))
 }

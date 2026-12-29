@@ -271,7 +271,12 @@ impl Workspace {
                 .absolute()
                 .size_full(),
             )
-            .child(div().id("tabs").flex().min_w_0().overflow_x_scroll().track_scroll(&self.strip).children(tabs))
+            .child({
+                let mut strip = div().id("tabs").flex().min_w_0().overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::NONE).track_scroll(&self.strip).children(tabs);
+                // Up and down move it as well (Panes.swift's scrollWheel, tabs.js).
+                strip.style().restrict_scroll_to_axis = Some(false);
+                strip
+            })
             // The place what is dragged here would take.
             .children(self.mark_at().map(|x| div().absolute().top_0().left(x).w(px(3.0)).h_full().bg(c("accent"))))
             .child(

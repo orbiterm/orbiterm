@@ -1,9 +1,9 @@
 //! The page's side bar (git.js): Changes with every repo's message box, button and files, and the history graph under it.
 
-use crate::codicon::{ci, ci_sized};
+use orbiterm_ui::codicon::{ci, ci_sized};
 use crate::graph;
-use crate::look::{self, u};
-use crate::parts::{Act, al, bare, corners, count_badge, file_icon, frame, hot};
+use crate::look::{self, cpx, u};
+use crate::parts::{Act, al, bare, count_badge, file_icon, frame, hot};
 use crate::scm::{CRow, Drag, GLine, MOD, SourceControl};
 use gpui::prelude::*;
 use gpui::*;
@@ -69,7 +69,8 @@ impl SourceControl {
         frame()
             .flex_col()
             .flex_none()
-            .w(px(self.side_w))
+            // Its lines are outside of it.
+            .w(u(self.side_w + 2.0))
             .h_full()
             .bg(look::side())
             // Where it is, for the sashes.
@@ -86,7 +87,7 @@ impl SourceControl {
             )
             .child(self.changes_pane(window, cx))
             .child(self.graph_pane(window, cx))
-            .children(corners())
+            .children(orbiterm_ui::shape::brackets())
     }
 
     fn views_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -177,7 +178,7 @@ impl SourceControl {
             Some(text) => div().px(u(16.0)).pb(u(13.0)).line_height(relative(1.4)).child(text).into_any_element(),
             None => {
                 let this = cx.entity();
-                list(self.changes.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.changes_item(ix, list_focused, cx))).size_full().into_any_element()
+                list(self.changes.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.changes_item(ix, list_focused, cx))).scroll_bar(orbiterm_ui::scroll::NONE).size_full().into_any_element()
             }
         };
         div()
@@ -502,11 +503,11 @@ impl SourceControl {
         let wide = |s: &str| s.chars().map(|ch| f32::from(window.text_system().layout_width(font, px(12.0 * scale), ch))).sum::<f32>() / scale;
         // The borders, the paddings, the chevron and the gap; the title; the pickers; the two buttons that always show.
         let taken = 2.0 + 16.0 + 20.0 + 8.0 + wide(&t("git.graph")) * 1.08 + pickers.iter().map(|p| 26.0 + wide(p).min(96.0)).sum::<f32>() + 2.0 * 24.0;
-        ((self.side_w / scale - taken) / 24.0).clamp(0.0, 4.0) as usize
+        ((self.side_w + 2.0 - taken) / 24.0).clamp(0.0, 4.0) as usize
     }
 
-    fn graph_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let repo = self.graph_root.as_ref().and_then(|r| self.repos.iter().find(|x| &x.root == r)).map(|r| r.name.clone());
+    /// The header's buttons: which repository, which branches, what is done with it.
+    fn graph_buttons(&self, repo: Option<&str>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let refs = t(if self.graph_all { "git.all" } else { "git.auto" });
         let many = self.repos.len() > 1;
         let picker = |id: &'static str, icon: &str, label: String, text: String| {
@@ -517,11 +518,11 @@ impl SourceControl {
                 .child(hot(ci(icon, look::icon_color())))
                 .child(one_line(text).ml(u(2.0)).max_w(u(96.0)).text_size(u(11.0)).text_color(c("txt")))
         };
-        let shown = self.fits(window, &if many { vec![repo.as_deref().unwrap_or(""), refs.as_str()] } else { vec![refs.as_str()] });
+        let shown = self.fits(window, &if many { vec![repo.unwrap_or(""), refs.as_str()] } else { vec![refs.as_str()] });
         let mut buttons = vec![];
         if many {
             buttons.push(
-                picker("graph-repo", "repo", t("git.repository"), repo.clone().unwrap_or_default())
+                picker("graph-repo", "repo", t("git.repository"), repo.unwrap_or_default().to_owned())
                     .act_menu(cx, |this, at, window, cx| {
                         let items = this
                             .repos
@@ -581,10 +582,17 @@ impl SourceControl {
                 })
                 .into_any_element(),
         );
+        buttons
+    }
+
+    fn graph_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let repo = self.graph_root.as_ref().and_then(|r| self.repos.iter().find(|x| &x.root == r)).map(|r| r.name.clone());
+        let buttons = self.graph_buttons(repo.as_deref(), window, cx);
         let shut = self.pane_shut[1];
         let body = if !self.graph.rows.is_empty() {
             uniform_list("graph", self.lines.len(), cx.processor(|this, range: std::ops::Range<usize>, window, cx| range.map(|i| this.graph_item(i, window, cx)).collect::<Vec<_>>()))
                 .track_scroll(&self.graph_scroll)
+                .scroll_bar(orbiterm_ui::scroll::NONE)
                 .size_full()
                 .into_any_element()
         } else if repo.is_none() && self.loaded {
@@ -596,10 +604,10 @@ impl SourceControl {
             div()
                 .id("sash-h")
                 .absolute()
-                .top(px(-2.0))
+                .top(cpx(-2.0))
                 .left_0()
                 .right_0()
-                .h(px(4.0))
+                .h(cpx(4.0))
                 .cursor_row_resize()
                 .when(self.drag == Some(Drag::Graph), |d| d.bg(c("accent")))
                 .hover(|s| s.bg(c("accent")))
@@ -620,7 +628,7 @@ impl SourceControl {
             .map(|d| match (shut, self.pane_shut[0]) {
                 (true, _) => d.flex_none(),
                 (_, true) => d.flex_1(),
-                _ if self.graph_h > 0.0 => d.flex_none().h(px(self.graph_h)).max_h(relative(0.9)),
+                _ if self.graph_h > 0.0 => d.flex_none().h(u(self.graph_h)).max_h(relative(0.9)),
                 _ => d.flex_none().h(relative(0.4)),
             })
             .child(self.pane_header(1, t("git.graph"), None, buttons, cx))

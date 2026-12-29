@@ -20,6 +20,7 @@ float4 to_device_position_transformed(float2 unit_vertex, Bounds_ScaledPixels bo
 
 float2 to_tile_position(float2 unit_vertex, AtlasTile tile,
                         constant Size_DevicePixels *atlas_size);
+float4 to_tile_box(AtlasTile tile, constant Size_DevicePixels *atlas_size);
 float4 distance_from_clip_rect_transformed(float2 unit_vertex, Bounds_ScaledPixels bounds,
                                Bounds_ScaledPixels clip_bounds, TransformationMatrix transformation);
 
@@ -226,9 +227,10 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
       // used by browsers, but also avoids dashes from different segments
       // overlapping when dash size is smaller than the border width.
       //
-      // Dash pattern: (2 * border width) dash, (1 * border width) gap
-      const float dash_length_per_width = 2.0;
-      const float dash_gap_per_width = 1.0;
+      // Dash pattern: (3 * border width) dash, (3 * border width) gap, as
+      // WebKit's (ORBITERM; GPUI's own is 2 and 1)
+      const float dash_length_per_width = 3.0;
+      const float dash_gap_per_width = 3.0;
       const float dash_period_per_width = dash_length_per_width + dash_gap_per_width;
 
       // Since the dash size is determined by border width, the density of
@@ -670,6 +672,7 @@ struct MonochromeSpriteFragmentInput {
   float2 tile_position;
   float4 color [[flat]];
   float4 clip_distance;
+  float4 tile_box [[flat]];
 };
 
 vertex MonochromeSpriteFragmentInput monochrome_sprite_vertex(
@@ -691,7 +694,8 @@ vertex MonochromeSpriteFragmentInput monochrome_sprite_vertex(
       device_position,
       tile_position,
       color,
-      {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w}};
+      {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w},
+      to_tile_box(sprite.tile, atlas_size)};
 }
 
 fragment float4 monochrome_sprite_fragment(
@@ -704,8 +708,9 @@ fragment float4 monochrome_sprite_fragment(
 
   constexpr sampler atlas_texture_sampler(mag_filter::linear,
                                           min_filter::linear);
-  float4 sample =
-      atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+  float4 sample = atlas_texture.sample(
+      atlas_texture_sampler,
+      clamp(input.tile_position, input.tile_box.xy, input.tile_box.zw));
   float4 color = input.color;
   color.a *= sample.a;
   return color;
@@ -716,6 +721,7 @@ struct PolychromeSpriteFragmentInput {
   float2 tile_position;
   uint sprite_id [[flat]];
   float opacity [[flat]];
+  float4 tile_box [[flat]];
 };
 
 vertex PolychromeSpriteFragmentInput polychrome_sprite_vertex(
@@ -739,7 +745,8 @@ vertex PolychromeSpriteFragmentInput polychrome_sprite_vertex(
       device_position,
       tile_position,
       sprite_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u),
-      sprite.opacity};
+      sprite.opacity,
+      to_tile_box(sprite.tile, atlas_size)};
 }
 
 fragment float4 polychrome_sprite_fragment(
@@ -748,8 +755,9 @@ fragment float4 polychrome_sprite_fragment(
     texture2d<float> atlas_texture [[texture(SpriteInputIndex_AtlasTexture)]]) {
   constexpr sampler atlas_texture_sampler(mag_filter::linear,
                                           min_filter::linear);
-  float4 color =
-      atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+  float4 color = atlas_texture.sample(
+      atlas_texture_sampler,
+      clamp(input.tile_position, input.tile_box.xy, input.tile_box.zw));
   if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
     return float4(color.rgb, color.a * input.opacity);
   }
@@ -1144,6 +1152,15 @@ float2 to_tile_position(float2 unit_vertex, AtlasTile tile,
   float2 tile_size = float2(tile.bounds.size.width, tile.bounds.size.height);
   return (tile_origin + unit_vertex * tile_size) /
          float2((float)atlas_size->width, (float)atlas_size->height);
+}
+
+// ORBITERM: the middles of the tile's outermost pixels. Beyond them the linear
+// filter would take in the tile's neighbour when a sprite is drawn larger.
+float4 to_tile_box(AtlasTile tile, constant Size_DevicePixels *atlas_size) {
+  float2 origin = float2(tile.bounds.origin.x, tile.bounds.origin.y);
+  float2 size = float2(tile.bounds.size.width, tile.bounds.size.height);
+  float2 atlas = float2((float)atlas_size->width, (float)atlas_size->height);
+  return float4((origin + 0.5) / atlas, (origin + size - 0.5) / atlas);
 }
 
 // Selects corner radius based on quadrant.

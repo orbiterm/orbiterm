@@ -32,7 +32,7 @@ struct Font {
 static MEDIUM: Font = Font { family: "Geist", weight: 500, bytes: include_bytes!("../assets/fonts/Geist-Medium.ttf") };
 static BOLD: Font = Font { family: "Geist", weight: 700, bytes: include_bytes!("../assets/fonts/Geist-Bold.ttf") };
 static HEAVY: Font = Font { family: "Geist", weight: 800, bytes: include_bytes!("../assets/fonts/Geist-ExtraBold.ttf") };
-static MONO: Font = Font { family: "Geist Mono SemiBold", weight: 600, bytes: include_bytes!("../../orbiterm-ui/assets/fonts/GeistMono-SemiBold.ttf") };
+static MONO: Font = Font { family: "Geist Mono", weight: 600, bytes: include_bytes!("../../orbiterm-ui/assets/fonts/GeistMono-SemiBold.ttf") };
 
 impl Font {
     fn face(&self) -> Option<ttf_parser::Face<'static>> {
@@ -77,6 +77,17 @@ impl Font {
         }
         format!("{}…", cut.iter().collect::<String>().trim_end())
     }
+}
+
+/// Gives the interface the card's bold face too, once, and says its name.
+pub(crate) fn title_font(cx: &gpui::App) -> &'static str {
+    static GIVEN: std::sync::Once = std::sync::Once::new();
+    GIVEN.call_once(|| {
+        if let Err(e) = cx.text_system().add_fonts(vec![BOLD.bytes.into()]) {
+            tracing::warn!("the card's font wasn't loaded: {e:#}");
+        }
+    });
+    BOLD.family
 }
 
 /// The card's fonts; `all`: the computer's own too, for a name in letters they don't have. Those are only looked up then.
@@ -242,11 +253,12 @@ impl Svg {
     }
 
     /// A canvas's shadow of blur `blur` in the colour `c`, `dy` lower, for what is drawn inside `x, y, w, h`. Returns its id.
+    /// Not `color-interpolation-filters="sRGB"`: resvg would then lift the shadow's colour, which already is sRGB.
     fn shadow(&mut self, blur: f64, c: String, dy: f64, (x, y, w, h): (f64, f64, f64, f64)) -> String {
         let (id, room) = (self.id(), blur * 1.6 + dy);
         let _ = write!(
             self.defs,
-            r#"<filter id="{id}" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB" x="{}" y="{}" width="{}" height="{}"><feDropShadow dx="0" dy="{dy}" stdDeviation="{}" flood-color="{c}"/></filter>"#,
+            r#"<filter id="{id}" filterUnits="userSpaceOnUse" x="{}" y="{}" width="{}" height="{}"><feDropShadow dx="0" dy="{dy}" stdDeviation="{}" flood-color="{c}"/></filter>"#,
             x - room,
             y - room,
             w + room * 2.0,
@@ -325,22 +337,60 @@ fn pill_text(d: &CardData) -> Option<String> {
     }
 }
 
+/// What stands where on the card, and the colours that come from the place and the flame.
+struct Stage {
+    /// The step: its left edge, its width, its top, and the floor line it stands on.
+    sx: f64,
+    sw: f64,
+    top: f64,
+    floor: f64,
+    /// The rank's colour, the step's, and the metal of the first three.
+    rc: Rgb,
+    m: Rgb,
+    medal: Option<[Rgb; 3]>,
+    /// 0: none, 1: orange, 2: blue.
+    fire: i64,
+    blue: bool,
+    flame: Rgb,
+    flame_glow: Rgb,
+}
+
+impl Stage {
+    fn of(d: &CardData, k: &Palette) -> Stage {
+        let rc = of(d.rc);
+        let (first, medal) = d.rank.and_then(|(pos, _)| metal(pos)).unzip();
+        let m = first.unwrap_or(if d.rank.is_some() { k.accent } else { rc });
+        let fire = if d.live { d.fire } else { 0 };
+        let blue = fire == 2;
+        let (flame, flame_glow) = if blue { (of((159, 208, 255)), of((90, 160, 255))) } else { (of((255, 154, 31)), of((255, 120, 10))) };
+        // The step stands on the floor line; with the hours kept off the card, it takes their place.
+        let floor = if d.hours.is_some() { 1070.0 } else { 1240.0 };
+        Stage { sx: 300.0, sw: 600.0, top: 420.0, floor, rc, m, medal, fire, blue, flame, flame_glow }
+    }
+}
+
 /// The card as SVG, with the pictures it names.
 fn draw(d: &CardData, k: &Palette) -> Svg {
     let mut s = Svg::default();
-    let (w, h) = (f64::from(W), f64::from(H));
-    let rc = of(d.rc);
-    let medal = d.rank.and_then(|(pos, _)| metal(pos));
-    let ranked = d.rank.is_some();
-    let m = medal.map_or(if ranked { k.accent } else { rc }, |m| m.0);
-    let fire = if d.live { d.fire } else { 0 };
-    let blue = fire == 2;
-    let (flame, flame_glow) = if blue { (of((159, 208, 255)), of((90, 160, 255))) } else { (of((255, 154, 31)), of((255, 120, 10))) };
-    // The stage: the step stands on the floor line; with the hours kept off the card, it takes their place.
-    let (sx, sw, top) = (300.0, 600.0, 420.0);
-    let floor = if d.hours.is_some() { 1070.0 } else { 1240.0 };
+    let g = Stage::of(d, k);
+    ground(&mut s, k, &g);
+    top_line(&mut s, k, d, &g);
+    who(&mut s, k, d, &g);
+    step(&mut s, k, d, &g);
+    numeral(&mut s, k, d, &g);
+    floor_line(&mut s, k, &g);
+    // The week: the hours (left) and a bar a day, Monday first (right). Not ranked and no hours this week: all time.
+    if let Some(hours) = d.hours {
+        week_part(&mut s, k, d, hours, g.floor + 168.0);
+    }
+    signature(&mut s, k);
+    s
+}
 
-    // 1. ground: a stage light from below the step, a wash from the top left, the orbit around the step, scan lines, a vignette
+/// The ground: a stage light from below the step, a wash from the top left, the orbit around the step, scan lines, a vignette.
+fn ground(s: &mut Svg, k: &Palette, g: &Stage) {
+    let (w, h) = (f64::from(W), f64::from(H));
+    let &Stage { top, floor, m, fire, flame_glow, .. } = g;
     s.put(format!(r#"<rect width="{w}" height="{h}" fill="{}"/>"#, css(k.bg, 1.0)));
     s.glow(160.0, -40.0, 900.0, k.soft, 0.07);
     s.glow(600.0, floor, 760.0, m, 0.2);
@@ -360,8 +410,12 @@ fn draw(d: &CardData, k: &Palette) -> Svg {
     ));
     s.defs.push_str(r##"<pattern id="scan" patternUnits="userSpaceOnUse" width="30" height="3"><rect width="30" height="1" fill="#fff" fill-opacity="0.016"/></pattern><radialGradient id="dark" gradientUnits="userSpaceOnUse" cx="600" cy="720" r="1060"><stop offset="0.302" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.5"/></radialGradient>"##);
     s.put(format!(r##"<rect width="{w}" height="{h}" fill="url(#scan)"/><rect width="{w}" height="{h}" fill="url(#dark)"/>"##));
+}
 
-    // 2. top line: which week (left); FINAL for a week that is written down, or the flame (right)
+/// The top line: which week (left); FINAL for a week that is written down, or the flame (right).
+fn top_line(s: &mut Svg, k: &Palette, d: &CardData, g: &Stage) {
+    let w = f64::from(W);
+    let &Stage { fire, blue, flame, flame_glow, .. } = g;
     let week = s.track(&d.week_label, P, 112.0, 0.16, At::Start, &ink(&MONO, 26.0, k.soft_text));
     if !d.week_range.is_empty() {
         s.track(&format!(" · {}", d.week_range), P + week, 112.0, 0.16, At::Start, &ink(&MONO, 26.0, k.txt3));
@@ -378,8 +432,12 @@ fn draw(d: &CardData, k: &Palette) -> Svg {
             s.put(format!(r##"<g filter="url(#{glow})"><path transform="translate({} 89) scale(2.2)" d="{FLAME}" fill="{}"/></g>"##, l + 22.0, css(flame, 1.0)));
         });
     }
+}
 
-    // 3. who: the picture in its rank-coloured frame, the name and tag, LEVEL · RANK; the top three badges on the right
+/// Who: the picture in its rank-coloured frame, the name and tag, LEVEL · RANK; the top three badges on the right.
+fn who(s: &mut Svg, k: &Palette, d: &CardData, g: &Stage) {
+    let w = f64::from(W);
+    let &Stage { rc, .. } = g;
     let (av, ay) = (136.0, 176.0);
     let mid = (P + av / 2.0, ay + av / 2.0 + 23.0);
     let ring = s.shadow(40.0, css(rc, 0.45), 0.0, (P - 6.0, ay - 6.0, av + 12.0, av + 12.0));
@@ -420,8 +478,11 @@ fn draw(d: &CardData, k: &Palette) -> Svg {
     s.put(format!(r#"<text x="{nx}" y="{}" font-family="Geist" font-weight="700" font-size="58" fill="{}">{}{span}</text>"#, ay + 64.0, css(if d.anon { k.txt2 } else { k.hi }, 1.0), esc(&name)));
     let level = format!("{} · {}", upper(&tp("profile.share.level", &[("level", &d.level.to_string())])), upper(&d.rank_name));
     s.track(&level, nx, ay + 114.0, 0.14, At::Start, &ink(&MONO, 24.0, k.legible(rc, 4.5)));
+}
 
-    // 4. the step: the podium's, struck in the metal, standing on the floor; the flame burns inside it from its foot
+/// The step: the podium's, struck in the metal, standing on the floor; the flame burns inside it from its foot.
+fn step(s: &mut Svg, k: &Palette, d: &CardData, g: &Stage) {
+    let &Stage { sx, sw, top, floor, m, fire, blue, .. } = g;
     let sh = floor - top;
     let step = format!("M{sx} {0}V{1}a40 40 0 0 1 40 -40H{2}a40 40 0 0 1 40 40V{0}Z", floor + 2.0, top + 40.0, sx + sw - 40.0);
     let _ = write!(s.defs, r#"<clipPath id="step"><path d="{step}"/></clipPath>"#);
@@ -436,13 +497,16 @@ fn draw(d: &CardData, k: &Palette) -> Svg {
         s.glow(600.0, floor, 340.0, m, 0.3);
     }
     s.put(format!(r##"<rect x="{sx}" y="{top}" width="{sw}" height="2" fill="#fff" fill-opacity="0.24"/></g><path d="{step}" fill="none" stroke="{}" stroke-width="2"/>"##, css(m, 0.34)));
+}
 
-    // the numeral: "#7" (ranked) or "LV 23" (not ranked this week); white over a flame, metal or molten without one
+/// The numeral: "#7" (ranked) or "LV 23" (not ranked this week); white over a flame, metal or molten without one.
+fn numeral(s: &mut Svg, k: &Palette, d: &CardData, g: &Stage) {
+    let &Stage { sx, sw, top, m, fire, .. } = g;
     let (pre, big) = match d.rank {
         Some((pos, _)) => ("#".to_owned(), num(pos)),
         None => (upper(&t("profile.share.lv")), d.level.to_string()),
     };
-    let (pre_font, pre_part, pre_em) = if ranked { (&HEAVY, 0.46, 0.0) } else { (&MONO, 0.2, 0.14) };
+    let (pre_font, pre_part, pre_em) = if d.rank.is_some() { (&HEAVY, 0.46, 0.0) } else { (&MONO, 0.2, 0.14) };
     let widths = |size: f64| (pre_font.tracked(&pre, pre_em, size * pre_part), HEAVY.tracked(&big, -0.04, size));
     let mut size = 320.0;
     while size > 120.0 && widths(size).0 + size * 0.04 + widths(size).1 > sw - 96.0 {
@@ -457,14 +521,14 @@ fn draw(d: &CardData, k: &Palette) -> Svg {
         let soft = s.shadow(30.0, "rgba(40,12,0,0.85)".into(), 8.0, around);
         (css(Rgb::WHITE, 1.0), vec![soft, s.shadow(3.0, "rgba(40,12,0,1)".into(), 0.0, around)])
     } else {
-        let stops: &[Rgb] = medal.as_ref().map_or(&k.molten, |m| &m.1);
+        let stops: &[Rgb] = g.medal.as_ref().map_or(&k.molten, |m| m);
         let stops: Vec<_> = stops.iter().enumerate().map(|(i, c)| (i as f64 / (stops.len() - 1) as f64, css(*c, 1.0))).collect();
         (s.gradient((0.0, base - cap), (0.0, base), &stops), vec![s.shadow(48.0, css(m, 0.45), 0.0, around)])
     };
     for light in lights {
         let paint = |font, size| Ink { font, size, fill: fill.clone(), filter: String::new() }.lit(&light);
         let pre_size = size * pre_part;
-        s.track(&pre, left, base - cap + pre_font.rise(if ranked { '#' } else { 'L' }, pre_size), pre_em, At::Start, &paint(pre_font, pre_size));
+        s.track(&pre, left, base - cap + pre_font.rise(if d.rank.is_some() { '#' } else { 'L' }, pre_size), pre_em, At::Start, &paint(pre_font, pre_size));
         s.track(&big, left + pw + size * 0.04, base, -0.04, At::Start, &paint(&HEAVY, size));
     }
     if d.rank.is_some_and(|(pos, _)| pos == 1) {
@@ -484,18 +548,20 @@ fn draw(d: &CardData, k: &Palette) -> Svg {
         s.put(format!(r#"<rect x="{}" y="{y}" width="{pw}" height="50" rx="25" fill="{}" stroke="{}" stroke-width="2"/>"#, 600.0 - pw / 2.0, css(k.deep, 0.62), css(k.amber, 0.55)));
         s.track(&pill, 600.0, y + 34.0, 0.14, At::Middle, &ink(&MONO, 24.0, k.amber_text));
     }
+}
 
-    // the floor: the podium's glowing line
+/// The floor: the podium's glowing line.
+fn floor_line(s: &mut Svg, k: &Palette, g: &Stage) {
+    let w = f64::from(W);
+    let &Stage { floor, .. } = g;
     let line = s.gradient((0.0, 0.0), (w, 0.0), &[(0.0, css(k.soft, 0.0)), (0.16, css(k.soft, 0.55)), (0.84, css(k.soft, 0.55)), (1.0, css(k.soft, 0.0))]);
     let glow = s.shadow(24.0, css(k.accent, 0.6), 0.0, (0.0, floor - 1.0, w, 2.0));
     s.put(format!(r##"<rect y="{}" width="{w}" height="2" fill="{line}" filter="url(#{glow})"/>"##, floor - 1.0));
+}
 
-    // 5. the week: the hours (left) and a bar a day, Monday first (right). Not ranked and no hours this week: all time.
-    if let Some(hours) = d.hours {
-        week_part(&mut s, k, d, hours, floor + 168.0);
-    }
-
-    // 6. the signature: the app's mark and name, what it's for, where to get it
+/// The signature: the app's mark and name, what it's for, where to get it.
+fn signature(s: &mut Svg, k: &Palette) {
+    let (w, h) = (f64::from(W), f64::from(H));
     let y = h - 68.0;
     let glow = s.shadow(12.0, "rgba(255,136,0,0.6)".into(), 0.0, (P, y - 33.0, 48.0, 38.0));
     s.picture(Arc::new(LOGO.to_vec()), (P, y - 33.0, 48.0, 38.0), &format!(r##" filter="url(#{glow})""##));
@@ -509,7 +575,6 @@ fn draw(d: &CardData, k: &Palette) -> Svg {
     }
     s.text(&tagline, x, y, At::Start, &ink(&MEDIUM, size, k.txt3));
     s.text("orbiterm.dev", w - P, y, At::End, &ink(&MONO, 28.0, k.soft_text));
-    s
 }
 
 fn week_part(s: &mut Svg, k: &Palette, d: &CardData, hours: i64, y: f64) {

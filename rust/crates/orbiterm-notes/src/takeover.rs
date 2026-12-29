@@ -6,7 +6,7 @@
 
 use crate::key::KeySource;
 use crate::note::{self, Note};
-use crate::store::{HEADER, INDEX, Pad, Store, StoreError, atomic_write, open_with, seal_with};
+use crate::store::{HEADER, INDEX, Pad, Store, StoreError, open_with, seal_with};
 use crate::util::{swift_json, valid_name, valid_sha};
 use anyhow::{Context, Result};
 use orbiterm_base::{now_ms, paths, prefs};
@@ -85,7 +85,7 @@ fn again(own: &Store, old: &Store, same_server: bool) -> Result<(usize, usize)> 
     if left.is_empty() {
         std::fs::remove_file(&file)?;
     } else {
-        atomic_write(&file, &serde_json::to_vec(&left)?)?;
+        paths::write_private(&file, &serde_json::to_vec(&left)?)?;
     }
     Ok((had.len().saturating_sub(left.len()), left.len()))
 }
@@ -122,7 +122,7 @@ fn whole(own: &Store, old: &Store, part: &Path, names: &[String], same_server: b
         std::fs::read(old.dir.join(format!("{}.note", names[0]))).context("not one note can be read")?;
     }
     if !left.is_empty() {
-        atomic_write(&part.join(LEFT), &serde_json::to_vec(&left)?)?;
+        paths::write_private(&part.join(LEFT), &serde_json::to_vec(&left)?)?;
     }
     own.keys.replace(&key)?;
     // Everything on the disk before the folder gets its name (the Mac's fsync leaves it in the disk's own memory).
@@ -151,7 +151,7 @@ fn copy(old: &Store, to: &Path, names: &[String], private: Option<[u8; 32]>) -> 
         }
         let made = private.as_ref().and_then(|key| as_private(&std::fs::read(old.dir.join(&note)).ok()?, name, key));
         match made {
-            Some(file) => atomic_write(&to.join(&note), &file)?,
+            Some(file) => paths::write_private(&to.join(&note), &file)?,
             // What a shared note hasn't sent yet is in its document. The note comes last: it says that both are here.
             None => {
                 let _ = (private.is_some() || bring(&old.dir.join(&doc), &to.join(&doc), name)?) && bring(&old.dir.join(&note), &to.join(&note), name)?;

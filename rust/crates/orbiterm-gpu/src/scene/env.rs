@@ -18,29 +18,26 @@ pub(crate) const FACE: u32 = 256;
 /// Levels: 256, 128, 64, 32 and 16 wide, then six more of 16.
 const LEVELS: u32 = 11;
 
-/// The levels of an environment, each made from the one before it (`env.wgsl` reads them). `faces`: the scene from its
-/// middle, +x, +y, +z, -x, -y, -z. `sigma` blurs it first, in radians.
-pub(crate) fn pmrem(gpu: &Gpu, enc: &mut wgpu::CommandEncoder, faces: &wgpu::TextureView, sigma: f32) -> wgpu::Texture {
-    let d = &gpu.device;
-    let atlas = |label| {
-        d.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d { width: 3 * FACE, height: 4 * FACE, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: HDR,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-    };
-    let (out, other) = (atlas("environment"), atlas("environment, in the making"));
-    let views = [out.create_view(&Default::default()), other.create_view(&Default::default())];
+/// An empty picture for all levels.
+fn atlas(d: &wgpu::Device, label: &str) -> wgpu::Texture {
+    d.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: 3 * FACE, height: 4 * FACE, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HDR,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+fn pipeline(d: &wgpu::Device) -> wgpu::RenderPipeline {
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("pmrem"),
         source: wgpu::ShaderSource::Wgsl([ENV_WGSL, include_str!("pmrem.wgsl")].concat().into()),
     });
-    let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("pmrem"),
         layout: None,
         vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
@@ -55,7 +52,16 @@ pub(crate) fn pmrem(gpu: &Gpu, enc: &mut wgpu::CommandEncoder, faces: &wgpu::Tex
         }),
         multiview_mask: None,
         cache: None,
-    });
+    })
+}
+
+/// The levels of an environment, each made from the one before it (`env.wgsl` reads them). `faces`: the scene from its
+/// middle, +x, +y, +z, -x, -y, -z. `sigma` blurs it first, in radians.
+pub(crate) fn pmrem(gpu: &Gpu, enc: &mut wgpu::CommandEncoder, faces: &wgpu::TextureView, sigma: f32) -> wgpu::Texture {
+    let d = &gpu.device;
+    let (out, other) = (atlas(d, "environment"), atlas(d, "environment, in the making"));
+    let views = [out.create_view(&Default::default()), other.create_view(&Default::default())];
+    let pipe = pipeline(d);
     let layout = pipe.get_bind_group_layout(0);
     let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
         mag_filter: wgpu::FilterMode::Linear,

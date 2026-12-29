@@ -91,13 +91,13 @@ fn fill(items: &[Item], pick: &Pick, n: &mut isize) -> Option<Object> {
             let made: Object = match item {
                 Item::Separator => msg_send![class!(NSMenuItem), separatorItem],
                 Item::Head(label) => head(label)?,
-                Item::Off { label, more } => {
+                Item::Off { label, more, .. } => {
                     let row = row(label, None)?;
                     dress(&row, more);
                     let _: () = msg_send![&*row, setEnabled: false];
                     row
                 }
-                Item::Under { label, items } => {
+                Item::Under { label, items, .. } => {
                     let (row, list) = (row(label, None)?, fill(items, pick, n)?);
                     let _: () = msg_send![&*row, setSubmenu: &*list];
                     row

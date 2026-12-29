@@ -8,10 +8,14 @@ use std::rc::Rc;
 type Go = Option<Rc<dyn Fn(&mut Window, &mut App)>>;
 type GoWith = Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>;
 
+type BadgeArt = dyn Fn(&str, i64, f32, Option<(f32, f32)>, &mut App) -> AnyElement;
+type EnvTile = dyn Fn(&str, &str, f32, bool, &mut App) -> AnyElement;
+type EnvFace = dyn Fn(&str, &str, Option<&str>, f32, &mut App) -> AnyElement;
+
 #[derive(Default, Clone)]
 pub struct Hooks {
-    /// A badge's picture, `side` em tall: (id, tier, side).
-    pub badge_art: Option<Rc<dyn Fn(&str, i64, f32, &mut App) -> AnyElement>>,
+    /// A badge's picture, `side` rem tall, and the light of its metal round it (css pixels, strength).
+    pub badge_art: Option<Rc<BadgeArt>>,
     /// A badge's name (id, the API's own name), its tier's name (id, tier, tiered) and its metal's colour.
     pub badge_name: Option<Rc<dyn Fn(&str, &str, &mut App) -> String>>,
     pub tier_name: Option<Rc<dyn Fn(&str, i64, Option<bool>, &mut App) -> String>>,
@@ -35,8 +39,11 @@ pub struct Hooks {
     /// A shared env's invite: the app answers the API and shows where the files go. (id, open)
     pub env_invite: Option<Rc<dyn Fn(&str, bool, &mut Window, &mut App)>>,
     pub env_sign_in: GoWith,
-    /// Last week's card with its buttons (share-card), for the week that starts on this date.
-    pub week_card: Option<Rc<dyn Fn(&str, &mut Window, &mut App) -> AnyElement>>,
+    /// A shared project's tile (id, title, rem wide, not yet yours) and a person's face (id, name, picture, rem wide).
+    pub env_tile: Option<Rc<EnvTile>>,
+    pub env_face: Option<Rc<EnvFace>>,
+    /// The card of the week that starts on this date (share-card), and its buttons.
+    pub week_card: Option<Rc<dyn Fn(&str, &mut Window, &mut App) -> [AnyElement; 2]>>,
     /// Whether this computer has no account yet (a hacker name only): shared invites then ask for the sign-in.
     pub guest: Option<Rc<dyn Fn(&App) -> bool>>,
 }

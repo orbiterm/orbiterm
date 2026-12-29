@@ -12,10 +12,10 @@ impl NoteEditor {
         let k = &ev.keystroke;
         let m = k.modifiers;
         let key = k.key.as_str();
-        // The find and link boxes have their own keys; Escape puts them away.
+        // The link box has its own keys; Escape puts it away.
         if !self.focus.is_focused(window) {
-            if key == "escape" && (self.link.is_some() || self.find.is_some()) {
-                if self.link.is_some() { self.close_link(window, cx) } else { self.close_find(window, cx) }
+            if key == "escape" && self.link.is_some() {
+                self.close_link(window, cx);
                 cx.stop_propagation();
             }
             return;
@@ -30,7 +30,7 @@ impl NoteEditor {
         }
         let taken = if main && !m.alt && self.main_key(key, m.shift, window, cx) {
             true
-        } else if self.bsel.is_some() || self.across().is_some() && !m.shift {
+        } else if self.bsel.is_some() || self.across().is_some() && !(m.shift && moves_caret(key)) {
             self.wide_key(k, main, window, cx)
         } else {
             self.plain_key(key, m, main, window, cx)
@@ -51,8 +51,6 @@ impl NoteEditor {
             ("v", _) => self.paste(window, cx),
             ("h", true) => self.toggle_hidden(cx),
             ("k", false) => self.open_link(window, cx),
-            ("f", false) => self.open_find(window, cx),
-            ("g", _) => self.find_step(if shift { -1 } else { 1 }, window, cx),
             _ => return false,
         }
         true
@@ -63,7 +61,7 @@ impl NoteEditor {
         let m = k.modifiers;
         match k.key.as_str() {
             "backspace" | "delete" if self.bsel.is_some() => self.clear_blocks(cx),
-            "backspace" | "delete" => self.cut_across(window, cx),
+            "backspace" | "delete" => self.cut_across(false, window, cx),
             "tab" if self.bsel.is_some() => self.indent_blocks(if m.shift { -1 } else { 1 }, cx),
             "up" | "left" | "home" | "pageup" => self.let_go(true, window, cx),
             "escape" | "down" | "right" | "end" | "pagedown" | "enter" | "tab" => self.let_go(false, window, cx),
@@ -150,6 +148,10 @@ impl NoteEditor {
         }
         true
     }
+}
+
+fn moves_caret(key: &str) -> bool {
+    matches!(key, "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown")
 }
 
 /// The system's text input works on the text of the block the caret is in.

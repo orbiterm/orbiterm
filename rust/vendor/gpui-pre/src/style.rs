@@ -215,8 +215,7 @@ pub struct Style {
     /// horizontally-scrollable elements, as when you get to the horizontally-scrollable elements the scroll will be
     /// hijacked.
     ///
-    /// Ideally we would match the web's behavior and not have a need for this, but right now we're adding this opt-in
-    /// style property to limit the potential blast radius.
+    /// ORBITERM: this is the default here, as on the web.
     pub restrict_scroll_to_axis: bool,
 
     // Position properties
@@ -805,7 +804,7 @@ impl Default for Style {
                 y: Overflow::Visible,
             },
             allow_concurrent_scroll: false,
-            restrict_scroll_to_axis: false,
+            restrict_scroll_to_axis: true,
             scrollbar_width: AbsoluteLength::default(),
             position: Position::Relative,
             inset: Edges::auto(),

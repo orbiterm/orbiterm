@@ -167,8 +167,8 @@ fn bake() -> &'static Bake {
     BAKE.get_or_init(do_bake)
 }
 
-fn do_bake() -> Bake {
-    let n = BAKE_MS + 1;
+/// Where the ship is in each of the `n` milliseconds, and which way it faces when it turns off (6.9 s).
+fn way(n: usize) -> (Vec<f64>, DVec3) {
     let dt = 0.001;
     let mut p_all = vec![0.0f64; n * 3];
     let v0 = loop_p(0.0, 1);
@@ -198,6 +198,54 @@ fn do_bake() -> Bake {
         }
         p_all[i * 3..i * 3 + 3].copy_from_slice(&q.to_array());
     }
+    (p_all, fwd0)
+}
+
+/// How much push the way asks for at `t` ms: `a_f` along it, `a_l` across.
+fn push_wanted(t: f64, a_f: f64, a_l: f64) -> f64 {
+    let mut cmd = 0.7 + a_f / 40.0 + 0.3 * (a_l.abs() / G_EFF).min(1.0);
+    if t > 6900.0 {
+        cmd = if t < 7120.0 {
+            mix(0.35, 0.7, 1.0 - smooth(6900.0, 7050.0, t))
+        } else {
+            mix(0.35, 2.0, smooth(7120.0, 7200.0, t)) * (1.0 - 0.55 * smooth(7900.0, 8700.0, t)) + 0.0
+        };
+    }
+    clamp(cmd, 0.2, 2.4)
+}
+
+/// How fast its turning changes, in its own axes: what the small engines answer.
+fn turning(s: &mut Bake) {
+    let ns = s.thr.len();
+    let q_of = |k: usize| DQuat::from_xyzw(s.quat[k * 4], s.quat[k * 4 + 1], s.quat[k * 4 + 2], s.quat[k * 4 + 3]);
+    let omega = |k: usize| -> DVec3 {
+        let (lo, hi) = (k.saturating_sub(3), (k + 3).min(ns - 1));
+        let (a, b) = (q_of(lo), q_of(hi));
+        let mut d = mul(b, conj(a));
+        if d.w < 0.0 {
+            d = DQuat::from_xyzw(-d.x, -d.y, -d.z, -d.w);
+        }
+        let sn = DVec3::new(d.x, d.y, d.z).length();
+        let sn = if sn == 0.0 { 1e-12 } else { sn };
+        let ang = 2.0 * sn.atan2(d.w);
+        let dtq = (hi - lo) as f64 * STEP as f64 / 1000.0;
+        DVec3::new(d.x / sn, d.y / sn, d.z / sn) * (ang / dtq)
+    };
+    let w: Vec<DVec3> = (0..ns).map(omega).collect();
+    for k in 0..ns {
+        let (lo, hi) = (k.saturating_sub(3), (k + 3).min(ns - 1));
+        let a = (w[hi] - w[lo]) / ((hi - lo) as f64 * STEP as f64 / 1000.0);
+        let a = rotate(conj(q_of(k)), a);
+        for j in 0..3 {
+            s.alpha[k * 3 + j] = a[j] as f32;
+        }
+    }
+}
+
+fn do_bake() -> Bake {
+    let n = BAKE_MS + 1;
+    let dt = 0.001;
+    let (p_all, fwd0) = way(n);
     let at = |i: i64| -> DVec3 {
         let k = i.clamp(0, n as i64 - 1) as usize;
         DVec3::new(p_all[k * 3], p_all[k * 3 + 1], p_all[k * 3 + 2])
@@ -250,15 +298,7 @@ fn do_bake() -> Bake {
         let lim = if i > 6900 { 35.0 * D2R } else { 72.0 * D2R };
         let bt = clamp(a_l.atan2(G_EFF), -lim, lim) * if i > 6900 { 1.0 } else { 1.0 - smooth(3700.0, 4500.0, t) };
         let b = bank.step(dt, [bt])[0];
-        let mut cmd = 0.7 + a_f / 40.0 + 0.3 * (a_l.abs() / G_EFF).min(1.0);
-        if i > 6900 {
-            cmd = if t < 7120.0 {
-                mix(0.35, 0.7, 1.0 - smooth(6900.0, 7050.0, t))
-            } else {
-                mix(0.35, 2.0, smooth(7120.0, 7200.0, t)) * (1.0 - 0.55 * smooth(7900.0, 8700.0, t)) + 0.0
-            };
-        }
-        let cmd = clamp(cmd, 0.2, 2.4);
+        let cmd = push_wanted(t, a_f, a_l);
         let tau = if cmd > thr_lag { 0.09 } else { 0.22 };
         thr_lag += (cmd - thr_lag) * (1.0 - (-dt / tau).exp());
         let th = clamp(thr.step(dt, [thr_lag])[0], 0.15, 2.6);
@@ -288,29 +328,7 @@ fn do_bake() -> Bake {
             s.speed[k] = v_.length() as f32;
         }
     }
-    let q_of = |k: usize| DQuat::from_xyzw(s.quat[k * 4], s.quat[k * 4 + 1], s.quat[k * 4 + 2], s.quat[k * 4 + 3]);
-    let omega = |k: usize| -> DVec3 {
-        let (lo, hi) = (k.saturating_sub(3), (k + 3).min(ns - 1));
-        let (a, b) = (q_of(lo), q_of(hi));
-        let mut d = mul(b, conj(a));
-        if d.w < 0.0 {
-            d = DQuat::from_xyzw(-d.x, -d.y, -d.z, -d.w);
-        }
-        let sn = DVec3::new(d.x, d.y, d.z).length();
-        let sn = if sn == 0.0 { 1e-12 } else { sn };
-        let ang = 2.0 * sn.atan2(d.w);
-        let dtq = (hi - lo) as f64 * STEP as f64 / 1000.0;
-        DVec3::new(d.x / sn, d.y / sn, d.z / sn) * (ang / dtq)
-    };
-    let w: Vec<DVec3> = (0..ns).map(omega).collect();
-    for k in 0..ns {
-        let (lo, hi) = (k.saturating_sub(3), (k + 3).min(ns - 1));
-        let a = (w[hi] - w[lo]) / ((hi - lo) as f64 * STEP as f64 / 1000.0);
-        let a = rotate(conj(q_of(k)), a);
-        for j in 0..3 {
-            s.alpha[k * 3 + j] = a[j] as f32;
-        }
-    }
+    turning(&mut s);
     s
 }
 
@@ -527,7 +545,7 @@ pub fn rcs_events() -> &'static [RcsEvent] {
                 let au = al / mag;
                 let s = clamp01((mag - 4.0) / 8.0);
                 let mut sc: Vec<(f64, usize)> = tq.iter().enumerate().map(|(i, q)| (q.dot(au), i)).filter(|x| x.0 > 0.55).collect();
-                sc.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+                sc.sort_by(|a, b| b.0.total_cmp(&a.0));
                 for (_, i) in sc.into_iter().take(2) {
                     ev.push(RcsEvent { t, port: i, s });
                 }
@@ -545,7 +563,7 @@ pub fn rcs_events() -> &'static [RcsEvent] {
         for (k, t) in [5560.0, 6020.0, 6480.0, 6750.0].into_iter().enumerate() {
             pair(t, 0.3, k % 2, if k % 2 == 1 { 4 } else { 5 });
         }
-        ev.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
+        ev.sort_by(|a, b| a.t.total_cmp(&b.t));
         ev
     })
 }

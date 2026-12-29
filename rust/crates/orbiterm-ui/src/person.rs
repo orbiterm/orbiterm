@@ -1,6 +1,6 @@
 //! How a person is drawn wherever they come up: their picture, the dot of their state, their level, the plate of an admin.
 
-use crate::{c, ca, mono, pictures, pt, tip};
+use crate::{c, ca, mono, notice, pictures, pt, shape::sans, sysmono, tip};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
@@ -41,13 +41,47 @@ pub fn presence_color(presence: &str) -> Hsla {
 /// social.js's dot: online filled, idle with a hole, do not disturb with a bar, offline a ring. `ground`: what it stands on.
 pub fn dot(presence: &str, size: f32, ground: Hsla) -> Div {
     let col = presence_color(presence);
-    let base = div().relative().flex_none().size(pt(size)).rounded_full();
+    let base = div().relative().flex_none().size(pt(size)).rounded_full().shadow(dot_light(presence, 8.0).into_iter().collect());
     match presence {
-        "online" => base.bg(col).shadow(vec![BoxShadow { color: ca("green", 0.75), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]),
+        "online" => base.bg(col),
         "idle" => base.bg(col).child(div().absolute().top(pt(size * -0.1)).left(pt(size * -0.1)).size(pt(size * 0.65)).rounded_full().bg(ground)),
-        "dnd" => base.bg(col).child(div().absolute().left(pt(size * 0.2)).top(pt(size * 0.4)).w(pt(size * 0.6)).h(pt(size * 0.2)).rounded_full().bg(ground)),
-        _ => base.border_1().border_color(col),
+        "dnd" => base.bg(col).child(div().absolute().left(pt(size * 2.0 / 9.0)).top(pt(size * 4.0 / 9.0)).w(pt(size * 5.0 / 9.0)).h(pt(size * 1.5 / 9.0)).rounded_full().bg(ground)),
+        _ => base.border(px(1.5)).border_color(col),
     }
+}
+
+/// How many of somebody's messages are unread (`.cnt.hot`), beside words this big.
+pub fn unread(n: i64, beside: f32) -> Div {
+    div()
+        .flex_none()
+        .min_w(pt(16.0))
+        .h(pt(16.0))
+        .px(pt(4.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(pt(8.0))
+        .bg(c("warn"))
+        .text_color(white())
+        .shadow(vec![notice::light(ca("warn", 0.6), 10.0)])
+        .font_family(sans())
+        .text_size(pt(beside * 0.82))
+        .line_height(relative(1.0))
+        .font_weight(FontWeight::BOLD)
+        .child(n.to_string())
+}
+
+/// The light round a dot, `soft` its css blur.
+fn dot_light(presence: &str, soft: f32) -> Option<BoxShadow> {
+    let strength = match presence { "online" => 0.75, "idle" => 0.6, "dnd" => 0.65, _ => return None };
+    Some(notice::light(presence_color(presence).opacity(strength), soft))
+}
+
+/// A dot on the corner of a picture: `ring` css pixels of the ground go round it, its light (`soft` its css blur) lies outside.
+/// Through an offline one's hole the picture is seen.
+pub fn ringed_dot(presence: &str, size: f32, ring: f32, soft: f32, ground: Hsla) -> Div {
+    let light = dot_light(presence, soft).map(|l| BoxShadow { spread_radius: px(-ring), ..l });
+    div().flex_none().border(pt(ring)).border_color(ground).rounded_full().when(light.is_some(), |d| d.bg(ground)).shadow(light.into_iter().collect()).child(dot(presence, size, ground).shadow(vec![]))
 }
 
 /// A person's picture with slightly round corners, or their first letter in their rank's colour (`.fc-pic`).
@@ -79,17 +113,20 @@ pub fn level_chip(level: i64) -> Div {
     let col = rank_color(level);
     div()
         .flex_none()
+        .flex()
+        .items_center()
+        .h(pt(15.0))
         .px(pt(5.0))
         .rounded(pt(3.0))
         .border_1()
-        .border_color(col.opacity(0.55))
-        .bg(col.opacity(0.1))
+        .border_color(col.opacity(0.7))
+        .bg(col.opacity(0.13))
         .text_color(col)
         .font_family(mono())
-        .text_size(pt(10.0))
-        .line_height(pt(14.0))
+        .text_size(pt(9.36))
+        .line_height(relative(1.0))
         .font_weight(FontWeight::BOLD)
-        .child(tp("xp.level.short", &[("level", &level.to_string())]))
+        .child(crate::glow::glow(tp("xp.level.short", &[("level", &level.to_string())]), 8.0, col.opacity(0.55)).spaced(0.04))
 }
 
 /// The sizes of the admin's plate (social.css `.adm`).
@@ -148,7 +185,7 @@ pub fn admin_mark(size: Mark) -> Stateful<Div> {
         .ml(pt(before))
         .mr(pt(after))
         .items_center()
-        .font_family(mono())
+        .font_family(sysmono())
         .text_size(pt(text))
         .line_height(relative(1.0))
         .font_weight(FontWeight::SEMIBOLD)

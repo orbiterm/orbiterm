@@ -8,9 +8,12 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::xp;
+use orbiterm_ui::glow::glow;
+use orbiterm_ui::notice::light;
+use orbiterm_ui::motion::toward;
 use orbiterm_ui::pages;
-use orbiterm_ui::shape::pointer;
-use orbiterm_ui::{c, ca, fmt, hair, icons, mono, one_line, tip};
+use orbiterm_ui::shape::{pointer, spaced};
+use orbiterm_ui::{c, ca, fmt, hair, icons, one_line, sysmono, tip};
 use orbiterm_ui::person::{Mark, admin_mark};
 use std::time::Duration;
 
@@ -36,12 +39,17 @@ pub(crate) fn raise() -> Hsla {
     rgba(0xfff4e609).into()
 }
 
+/// Its edge (`--bd-hair`) and the light on its upper one (`--bd-edge`).
+pub(crate) fn raised() -> Vec<BoxShadow> {
+    vec![cm::inner(1.0, 0.0, ca("accent", 0.14)), cm::inner(0.0, 1.0, hsla(0xfff4e6).opacity(0.07))]
+}
+
 fn you_pill() -> Div {
-    div().flex_none().px(r(0.4375)).py(px(1.0)).rounded_full().bg(c("accent")).text_color(c("ink")).text_size(u(10.0)).line_height(u(14.0)).font_weight(FontWeight::EXTRA_BOLD).child(t("leaderboard.you"))
+    div().flex_none().px(r(0.4375)).py(px(1.0)).rounded_full().bg(c("accent")).text_color(c("ink")).text_size(u(10.0)).line_height(u(14.0)).font_weight(FontWeight::EXTRA_BOLD).child(spaced(&t("leaderboard.you"), 0.06, u(10.0)))
 }
 
 fn tag_text(u_: &Row) -> Div {
-    div().flex_none().text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::MEDIUM).text_size(u(12.0)).child(xp::tag_text(u_.tag))
+    div().flex_none().text_color(c("txt3")).font_family(sysmono()).font_weight(FontWeight::MEDIUM).text_size(u(12.0)).child(xp::tag_text(u_.tag))
 }
 
 fn friend_mark() -> Stateful<Div> {
@@ -78,15 +86,16 @@ impl Leaderboard {
             .justify_center()
             .rounded(u(radius))
             .overflow_hidden()
-            .text_size(u(side * 0.4))
-            .font_weight(FontWeight::BOLD)
+            .text_size(u(match side as i32 { 76 => 28.0, 56 => 22.0, _ => (side * 0.4).round() }))
+            .font_weight(FontWeight::EXTRA_BOLD)
             .map(|d| match picture {
                 Some(p) => d.child(img(p).size_full().rounded(u(radius)).object_fit(ObjectFit::Cover)),
                 None if anon => d.bg(rgba(0xfff4e60d)).border_1().border_color(hair()).text_color(c("txt3")).child(letter),
-                None => d.bg(linear_gradient(135.0, linear_color_stop(rc.opacity(0.7), 0.0), linear_color_stop(rc.opacity(0.25), 1.0))).text_color(c("hi")).child(letter),
+                None => d.bg(linear_gradient(135.0, linear_color_stop(rc.opacity(0.7), 0.0), linear_color_stop(rc.opacity(0.25), 1.0))).text_color(c("hi")).child(glow(letter, 1.7, black().opacity(0.5)).down(1.0)),
             });
         let now = (self.is_live_week() && u_.working && !anon).then(|| {
-            div().id("now").absolute().right(u(-4.0)).bottom(u(-4.0)).size(u(13.0)).rounded_full().bg(c("green")).border_2().border_color(c("panel")).tooltip(tip(t("leaderboard.codingNow")))
+            let shine = BoxShadow { spread_radius: px(-2.0), ..light(ca("green", 0.8), 8.0) };
+            div().id("now").absolute().right(u(-5.0)).bottom(u(-5.0)).p(u(2.0)).rounded_full().bg(c("panel")).shadow(vec![shine]).tooltip(tip(t("leaderboard.codingNow"))).child(div().size(u(11.0)).rounded_full().bg(c("green")))
         });
         div().relative().flex_none().size(u(side)).child(face).children(now)
     }
@@ -125,23 +134,17 @@ impl Leaderboard {
             .gap(r(0.125))
             .h(r(1.375))
             .children(vals.iter().enumerate().map(|(i, v)| match v {
-                None => div().flex_1().border_t_2().border_dashed().border_color(ca("accent", 0.3)),
+                None => div().flex_1().h(px(2.0)).child(dots(ca("accent", 0.3))),
                 Some(0) => div().flex_1().h(relative(0.09)).min_h(px(2.0)).rounded(px(1.0)).bg(ca("accent", 0.22)),
                 Some(v) => div().flex_1().h(relative((*v as f32 / top).clamp(0.14, 1.0))).rounded(px(1.0)).bg(if Some(i) == today { c("amber") } else { ca("accent", 0.85) }),
             }))
             .into_any_element()
     }
 
-    fn row(&mut self, item: usize, ix: usize, tight: bool, cx: &mut Context<Self>) -> AnyElement {
-        let u_ = self.all[ix].clone();
-        let anon = u_.id.is_empty();
-        let (level, rank) = self.level_and_rank(&u_);
-        let score_words = format!("{} {}", self.score_text(&u_), self.unit());
-        let live = self.is_live_week();
-        let fire = self.fire(&u_);
-
-        // The second line: your distance to the next one, the level, the rank in its colour, and the hours or the AI.
-        let gap = if u_.me { self.behind(&u_).or_else(|| self.ahead(&u_)) } else { None };
+    /// The second line: your distance to the next one, the level, the rank in its colour, and the hours or the AI.
+    fn under(&self, u_: &Row, level: &str, rank: &str) -> (String, Vec<(std::ops::Range<usize>, HighlightStyle)>) {
+        let (anon, live) = (u_.id.is_empty(), self.is_live_week());
+        let gap = if u_.me { self.behind(u_).or_else(|| self.ahead(u_)) } else { None };
         let what = if anon {
             Some(t("leaderboard.anonNote"))
         } else if self.tokens {
@@ -164,41 +167,72 @@ impl Leaderboard {
         if !anon {
             marks.push((under.len()..under.len() + rank.len(), HighlightStyle { color: Some(rank_color(u_.level)), ..Default::default() }));
         }
-        under += &rank;
+        under += rank;
         if let Some(what) = what {
             under += &format!(" · {what}");
         }
+        (under, marks)
+    }
 
+    /// Its place, and how far you have come or gone since the week before.
+    fn row_place(&self, u_: &Row, tight: bool) -> Div {
+        let (anon, live) = (u_.id.is_empty(), self.is_live_week());
         let moved = (u_.me && live && u_.pos > 3 && !self.week_just_began()).then(|| u_.prev.map_or(0, |p| p - u_.pos)).filter(|d| *d != 0).map(|d| {
             let hint = tp(if d > 0 { "leaderboard.moveUp" } else { "leaderboard.moveDown" }, &[("count", &d.abs().to_string())]);
             let text = format!("{} {}", if d > 0 { "▲" } else { "▼" }, d.abs());
-            div().id("moved").text_color(c(if d > 0 { "green" } else { "txt3" })).font_family(cm::sans()).text_size(u(10.0)).line_height(u(13.0)).font_weight(FontWeight::BOLD).tooltip(tip(hint)).child(text)
+            div().id("moved").text_color(c(if d > 0 { "green" } else { "txt3" })).font_family(cm::sans()).mt(px(1.0)).text_size(u(10.0)).line_height(u(12.0)).font_weight(FontWeight::BOLD).tooltip(tip(hint)).child(text)
         });
         let place_ink = c(if u_.me { "hi" } else if u_.pos <= 10 && !anon { "txt2" } else { "txt3" });
-        let place = div()
+        div()
             .relative()
             .flex()
             .flex_col()
             .items_end()
             .flex_none()
             .w(r(if tight { 2.25 } else { 2.75 }))
-            .child(div().text_color(place_ink).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(15.0)).line_height(u(20.0)).child(u_.pos.to_string()))
-            .children(moved);
+            .child(div().text_color(place_ink).font_family(sysmono()).font_weight(FontWeight::BOLD).text_size(u(15.0)).line_height(u(18.0)).child(u_.pos.to_string()))
+            .children(moved)
+    }
 
+    /// The first line: the name and its marks.
+    fn row_names(&self, u_: &Row, cx: &mut Context<Self>) -> Div {
+        let (anon, fire) = (u_.id.is_empty(), self.fire(u_));
         let name = one_line(if anon { t("leaderboard.anon") } else { u_.name.clone() }).text_size(u(15.0)).line_height(u(19.5));
-        let names = div()
+        div()
             .flex()
             .items_center()
             .gap(r(0.375))
             .min_w_0()
-            .map(|d| if anon { d.child(name.italic().font_weight(FontWeight::MEDIUM).text_color(c("txt3"))) } else { d.child(name.font_weight(FontWeight::SEMIBOLD).text_color(c(if u_.me { "hi" } else { "txt" })).group_hover("person", |s| s.text_color(c("hi")))).child(tag_text(&u_)) })
+            .map(|d| if anon { d.child(name.italic().font_weight(FontWeight::MEDIUM).text_color(c("txt3"))) } else { d.child(name.font_weight(FontWeight::SEMIBOLD).text_color(c(if u_.me { "hi" } else { "txt" })).group_hover("person", |s| s.text_color(c("hi")))).child(tag_text(u_)) })
             .when(u_.admin && !anon, |d| d.child(admin_mark(Mark::Row)))
             .when(u_.me, |d| d.child(you_pill()))
             .when(u_.friend, |d| d.child(friend_mark()))
-            .children(self.badge(&u_, 22.0, cx))
-            .when(fire > 0, |d| d.child(flame::mark(fire)))
-            .when(u_.me && u_.anon, |d| d.child(div().id("hidden").flex_none().px(r(0.375)).rounded(u(4.0)).border_1().border_color(hair()).text_color(c("txt3")).text_size(u(11.0)).line_height(u(15.0)).tooltip(tip(t("leaderboard.hiddenTip"))).child(t("leaderboard.hidden"))));
+            .children(self.badge(u_, 22.0, cx))
+            .when(fire > 0, |d| d.child(flame::mark(fire, cx)))
+            .when(u_.me && u_.anon, |d| d.child(div().id("hidden").flex_none().px(r(0.375)).rounded(u(4.0)).border_1().border_color(hair()).text_color(c("txt3")).text_size(u(11.0)).line_height(u(15.0)).tooltip(tip(t("leaderboard.hiddenTip"))).child(t("leaderboard.hidden"))))
+    }
 
+    /// What a screen reader hears of a row.
+    fn row_label(&self, u_: &Row, rank: &str, score: &str) -> String {
+        let who = if u_.me { t("leaderboard.youAria") } else if u_.friend { t("leaderboard.friendAria") } else { String::new() };
+        let mut label = tp("leaderboard.rowAria", &[("pos", &u_.pos.to_string()), ("name", &u_.name), ("who", &who), ("level", &u_.level.to_string()), ("rank", rank), ("score", score)]);
+        if self.is_live_week() && u_.working {
+            label += &format!(", {}", t("leaderboard.codingNowAria"));
+        }
+        let fire = self.fire(u_);
+        if fire > 0 {
+            label += &format!(". {}", flame::words(fire));
+        }
+        label
+    }
+
+    fn row(&mut self, item: usize, ix: usize, tight: bool, cx: &mut Context<Self>) -> AnyElement {
+        let u_ = self.all[ix].clone();
+        let anon = u_.id.is_empty();
+        let (level, rank) = self.level_and_rank(&u_);
+        let score_words = format!("{} {}", self.score_text(&u_), self.unit());
+        let fire = self.fire(&u_);
+        let (under, marks) = self.under(&u_, &level, &rank);
         let score = div()
             .id(("score", ix))
             .relative()
@@ -209,8 +243,8 @@ impl Leaderboard {
             .gap(r(0.25))
             .w(r(if tight { 6.5 } else { 7.0 }))
             .whitespace_nowrap()
-            .child(div().text_color(c("hi")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(16.0)).child(self.score_text(&u_)))
-            .child(div().text_color(c("txt3")).text_size(u(11.0)).font_weight(FontWeight::SEMIBOLD).child(upper(&self.unit())))
+            .child(div().text_color(c("hi")).font_family(sysmono()).font_weight(FontWeight::BOLD).text_size(u(16.0)).child(spaced(&self.score_text(&u_), -0.01, u(16.0))))
+            .child(self.unit_small())
             .when_some(self.exact(&u_), |d, n| d.tooltip(tip(n)));
 
         // Coming in one after another, and sliding from the place it had a minute ago.
@@ -234,37 +268,52 @@ impl Leaderboard {
             .mt(r(0.125))
             .px(r(0.75))
             .rounded(r(0.875))
-            .border_1()
-            .border_color(transparent_black())
             .overflow_hidden()
             // the row's corners (0.875rem) cut the flame, as its overflow does in css
             .when(fire > 0, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(r(1.625)).child(flame::flame(("row-fire", u_.pos as usize), fire >= 2, 13.0, 7.0).opacity(0.9).rounded(14.0))))
-            .child(place)
+            .child(self.row_place(&u_, tight))
             .child(self.avatar(&u_, 40.0, 8.0, cx))
-            .child(div().relative().flex_1().min_w_0().child(names).child(line_of(under, marks).mt(px(1.0)).text_color(c("txt3")).line_height(u(18.2))))
+            .child(div().relative().flex_1().min_w_0().child(self.row_names(&u_, cx)).child(line_of(under, marks).mt(px(1.0)).text_color(c("txt3")).line_height(u(18.2))))
             .when(!tight, |d| d.child(div().relative().child(self.spark(ix, &u_))))
             .child(score)
             .child(div().relative().flex_none().w(r(1.0)).when(!anon, |d| d.child(svg().data(CHEVRON.as_bytes()).w(u(8.0)).h(u(14.0)).text_color(transparent_black()).group_hover("person", |s| s.text_color(c("txt3"))))));
         if anon {
             return row.aria_label(tp("leaderboard.anonRowAria", &[("pos", &u_.pos.to_string()), ("level", &u_.level.to_string()), ("score", &score_words)])).into_any_element();
         }
-        let who = if u_.me { t("leaderboard.youAria") } else if u_.friend { t("leaderboard.friendAria") } else { String::new() };
-        let mut label = tp("leaderboard.rowAria", &[("pos", &u_.pos.to_string()), ("name", &u_.name), ("who", &who), ("level", &u_.level.to_string()), ("rank", &rank), ("score", &score_words)]);
-        if live && u_.working {
-            label += &format!(", {}", t("leaderboard.codingNowAria"));
-        }
-        if fire > 0 {
-            label += &format!(". {}", flame::words(fire));
-        }
+        let label = self.row_label(&u_, &rank, &score_words);
         let id = u_.id.clone();
-        row.map(|d| if u_.me { d.border_color(ca("accent", 0.4)).bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.22), 0.0), linear_color_stop(ca("accent", 0.11), 1.0))) } else { d.hover(|s| s.bg(ca("accent", 0.07))) })
+        let ring = |ring: Option<Hsla>| ring.map(|c| cm::inner(1.0, 0.0, c)).into_iter().chain([cm::inner(0.0, 1.0, hsla(0xfff4e6).opacity(0.08))]).collect::<Vec<_>>();
+        row.map(|d| if u_.me { d.shadow(ring(Some(ca("accent", 0.4)))).bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.22), 0.0), linear_color_stop(ca("accent", 0.11), 1.0))) } else { d.hover(|s| s.bg(ca("accent", 0.07))) })
             .cursor(pointer())
             .role(Role::Button)
             .aria_label(format!("{label}. {}", t("leaderboard.opens")))
             .track_focus(&self.focus_of(&u_.id, cx).tab_stop(true).tab_index(0))
-            .focus_visible(|s| s.border_color(c("accent-soft")))
+            .focus_visible(|s| s.shadow(vec![cm::inner(2.0, 0.0, c("accent-soft"))]))
             .on_click(cx.listener(move |this, _, window, cx| this.open_person(&id, window, cx)))
             .into_any_element()
+    }
+
+    /// "XP" after a number.
+    fn unit_small(&self) -> Div {
+        div().text_color(c("txt3")).font_family(cm::sans()).text_size(u(11.0)).font_weight(FontWeight::SEMIBOLD).child(spaced(&self.unit(), 0.04, u(11.0)))
+    }
+
+    /// What a screen reader hears of one of the first three.
+    fn champ_label(&self, u_: &Row, place: usize, name: &str) -> String {
+        let (anon, fire) = (u_.id.is_empty(), self.fire(u_));
+        let (_, rank) = self.level_and_rank(u_);
+        let standing = tp(
+            "leaderboard.champAria",
+            &[
+                ("place", &t(["leaderboard.first", "leaderboard.second", "leaderboard.third"][place - 1])),
+                ("name", name),
+                ("you", &if u_.me { t("leaderboard.youAria") } else { String::new() }),
+                ("level", &u_.level.to_string()),
+                ("rank", &rank),
+                ("score", &format!("{} {}", self.score_text(u_), self.unit())),
+            ],
+        );
+        [Some(standing), (fire > 0).then(|| flame::words(fire)), (!anon).then(|| t("leaderboard.opens"))].into_iter().flatten().collect::<Vec<_>>().join(". ")
     }
 
     /// One of the first three on the podium.
@@ -275,33 +324,19 @@ impl Leaderboard {
         let (level, rank) = self.level_and_rank(&u_);
         let metal = hsla([GOLD, SILVER, BRONZE][place - 1]);
         let fire = self.fire(&u_);
-        let step = [56.0, 40.0, 28.0][place - 1];
         let side = if first { 80.0 } else { 60.0 };
         let radius = if first { 19.0 } else { 15.0 };
         let badge = self.badge(&u_, if first { 38.0 } else { 30.0 }, cx);
         let name = if anon { t("leaderboard.anon") } else { u_.name.clone() };
-        let glow = |color: Hsla, down: f32, blur: f32| BoxShadow { color, offset: point(px(0.0), px(down)), blur_radius: px(blur), spread_radius: px(0.0), inset: false };
         let face = div()
             .relative()
             .size(u(side))
             .p(u(2.0))
             .rounded(u(radius))
             .bg(linear_gradient(155.0, linear_color_stop(metal, 0.0), linear_color_stop(metal.opacity(0.3), 1.0)))
-            .shadow(vec![glow(metal.opacity(0.32), 0.0, 20.0), glow(black().opacity(0.4), 8.0, 16.0)])
+            .shadow(vec![BoxShadow { offset: point(px(0.0), px(8.0)), ..light(black().opacity(0.4), 16.0) }, light(metal.opacity(0.32), 20.0)])
             .child(self.avatar(&u_, side - 4.0, radius - 2.0, cx))
             .children(badge.map(|b| div().absolute().right(u(if first { -11.0 } else { -9.0 })).bottom(u(-8.0)).child(b)));
-        let names = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(r(0.3125))
-            .max_w_full()
-            .mt(r(0.625))
-            .child(one_line(name.clone()).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(if first { 17.0 } else { 15.0 })).line_height(relative(1.3)))
-            .when(!anon, |d| d.child(tag_text(&u_)))
-            .when(u_.admin && !anon, |d| d.child(admin_mark(Mark::Small)))
-            .when(u_.friend, |d| d.child(friend_mark()))
-            .when(fire > 0, |d| d.child(flame::mark(fire)));
         let number = self.score_text(&u_);
         let score = div()
             .id(("champ-score", place))
@@ -310,29 +345,17 @@ impl Leaderboard {
             .gap(r(0.25))
             .mt(r(0.3125))
             .whitespace_nowrap()
-            .font_family(mono())
+            .font_family(sysmono())
             .font_weight(FontWeight::EXTRA_BOLD)
-            .child(if first { cm::molten(number.clone(), 26.0) } else { div().text_color(c("hi")).text_size(u(18.0)).line_height(relative(1.2)).child(number.clone()) })
-            .child(div().text_color(c("txt3")).font_family(cm::sans()).text_size(u(11.0)).font_weight(FontWeight::SEMIBOLD).child(upper(&self.unit())))
+            .child(if first { cm::molten(number.clone(), 26.0, (1.2, -0.035), (3.0, 14.0, 0.4)) } else { div().text_color(c("hi")).text_size(u(18.0)).line_height(relative(1.2)).child(spaced(&number, -0.02, u(18.0))) })
+            .child(self.unit_small())
             .when_some(self.exact(&u_), |d, n| d.tooltip(tip(n)));
-        let standing = tp(
-            "leaderboard.champAria",
-            &[
-                ("place", &t(["leaderboard.first", "leaderboard.second", "leaderboard.third"][place - 1])),
-                ("name", &name),
-                ("you", &if u_.me { t("leaderboard.youAria") } else { String::new() }),
-                ("level", &u_.level.to_string()),
-                ("rank", &rank),
-                ("score", &format!("{number} {}", self.unit())),
-            ],
-        );
-        let label = [Some(standing), (fire > 0).then(|| flame::words(fire)), (!anon).then(|| t("leaderboard.opens"))].into_iter().flatten().collect::<Vec<_>>().join(". ");
+        let label = self.champ_label(&u_, place, &name);
         let landed = if cx.reduce_motion() { 1.0 } else { ((since(self.entered) - [0.0, 0.06, 0.12][place - 1]) / 0.54).clamp(0.0, 1.0) };
         // A little too far, then back.
         let pop = 1.0 + 1.95 * (landed - 1.0).powi(3) + 0.95 * (landed - 1.0).powi(2);
         let top = div()
             .relative()
-            .top(r(0.75 * (1.0 - pop)))
             .opacity((landed * 2.0).min(1.0))
             .flex()
             .flex_col()
@@ -342,29 +365,23 @@ impl Leaderboard {
             .px(r(0.5))
             .pt(r(0.5))
             .pb(r(0.625))
-            .when(first, |d| d.child(svg().data(CROWN.as_bytes()).w(u(24.0)).h(u(18.0)).mb(r(0.25)).text_color(hsla(GOLD))))
+            .when(first, |d| d.child(cm::shining(CROWN, (24.0, 18.0), GOLD, 6.0, GOLD, 0.7, cx).mb(r(0.25))))
             .child(face)
-            .child(names)
+            .child(champ_names(&u_, name, first, fire, cx))
             .child(div().flex().items_center().gap(r(0.375)).mt(px(1.0)).text_color(rank_color(u_.level)).text_size(u(12.0)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(format!("{level} · {rank}")).when(u_.me, |d| d.child(you_pill())))
             .child(score);
-        let stand = div()
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w_full()
-            .h(u(step))
-            .rounded_t(r(0.75))
-            .overflow_hidden()
-            .border_1()
-            .border_b_0()
-            .border_color(metal.opacity(0.3))
-            .bg(linear_gradient(180.0, linear_color_stop(c("panel").blend(metal.opacity(0.3)), 0.0), linear_color_stop(c("panel").blend(metal.opacity(0.05)), 1.0)))
-            .when(fire > 0, |d| d.child({ let reach = ([40.0f32, 30.0, 22.0][place - 1] / if fire >= 2 { 1.45 } else { 1.0 }).round(); flame::flame(("podium-fire", place), fire >= 2, reach, if reach > 15.0 { 8.0 } else { 7.0 }).opacity(0.85).fade_top(0.45) }))
-            .child(div().relative().text_color(if fire > 0 { white() } else { metal }).font_family(mono()).font_weight(FontWeight::EXTRA_BOLD).text_size(u([26.0, 20.0, 17.0][place - 1])).line_height(relative(1.0)).child(place.to_string()));
+        // It comes a little towards the pointer.
+        let lift = if self.over == Some(place) && !anon { 0.1875 } else { 0.0 };
+        let top = toward(("champ-lift", place), lift, Duration::from_millis(200), move |lift| top.top(r(0.75 * (1.0 - pop) - lift)).into_any_element());
         let id = u_.id.clone();
         div()
             .id(("champ", place))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                if *over || this.over == Some(place) {
+                    this.over = over.then_some(place);
+                    cx.notify();
+                }
+            }))
             .flex_1()
             .when(first, |d| d.flex_grow(1.12))
             .min_w_0()
@@ -372,28 +389,25 @@ impl Leaderboard {
             .flex_col()
             .items_center()
             .rounded_t(r(1.0))
-            .border_1()
-            .border_b_0()
-            .border_color(transparent_black())
             .role(Role::Button)
             .aria_label(label)
             .when(!anon, |d| {
                 d.cursor(pointer())
                     .track_focus(&self.focus_of(&u_.id, cx).tab_stop(true).tab_index(0))
-                    .hover(|s| s.bg(linear_gradient(0.0, linear_color_stop(ca("accent", 0.1), 0.0), linear_color_stop(ca("accent", 0.0), 1.0))))
-                    .focus_visible(|s| s.border_color(c("accent-soft")))
+                    .focus_visible(|s| s.shadow(vec![cm::around(c("accent-soft"))]))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_person(&id, window, cx)))
             })
             .child(top)
-            .child(stand)
+            .child(podium(place, metal, fire))
             .into_any_element()
     }
 
     /// The first three on a lit stage.
     fn stage(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let glow = BoxShadow { color: hsla(GOLD).opacity(0.16), offset: Point::default(), blur_radius: px(140.0), spread_radius: px(10.0), inset: false };
-        let light = canvas(|_, _, _| (), move |b, _, window, _| window.paint_drop_shadows(b, Corners::all(b.size.height / 2.0), &[glow])).absolute().left(relative(0.2)).right(relative(0.2)).bottom_0().h(relative(0.3));
-        let edge = |from: f32, to: f32| div().flex_1().h(px(1.0)).bg(linear_gradient(90.0, linear_color_stop(ca("accent-soft", from), 0.0), linear_color_stop(ca("accent-soft", to), 1.0)));
+        // `radial-gradient(60% 78% at 50% 100%, …)`: gold going over into the accent.
+        let lit = orbiterm_ui::gradient::radial((0.5, 1.0), orbiterm_ui::gradient::Far::Parts(0.6, 0.78), vec![(0.0, hsla(GOLD).opacity(0.2)), (0.55, ca("accent", 0.07)), (0.72, ca("accent", 0.0))], 0.0);
+        let behind = div().absolute().top(relative(0.12)).bottom_0().left(relative(-0.06)).right(relative(-0.06)).child(lit);
+        let edge = |from: f32, to: f32| div().w(relative(0.22)).h(px(1.0)).bg(linear_gradient(90.0, linear_color_stop(ca("accent-soft", from), 0.0), linear_color_stop(ca("accent-soft", to), 1.0)));
         div()
             .id("lb-stage")
             .role(Role::Group)
@@ -404,9 +418,9 @@ impl Leaderboard {
             .mb(r(1.25))
             .px(r(0.75))
             .pt(r(0.25))
-            .child(light)
+            .child(behind)
             .child(div().relative().flex().items_end().gap(r(0.375)).child(self.champ(2, cx)).child(self.champ(1, cx)).child(self.champ(3, cx)))
-            .child(div().absolute().left_0().right_0().bottom_0().flex().child(edge(0.0, 0.55)).child(edge(0.55, 0.0)))
+            .child(div().absolute().left_0().right_0().bottom_0().flex().shadow(vec![light(ca("accent", 0.5), 12.0)]).child(edge(0.0, 0.55)).child(div().flex_1().h(px(1.0)).bg(ca("accent-soft", 0.55))).child(edge(0.55, 0.0)))
     }
 
     fn columns(&self, tight: bool) -> Div {
@@ -417,24 +431,26 @@ impl Leaderboard {
             (false, false) => "XP".into(),
         };
         let days = if self.by_all { String::new() } else { upper(&t("leaderboard.monSun")) };
+        let word = |text: &str| spaced(text, 0.1, u(11.0));
         div()
             .flex()
             .items_center()
             .gap(r(0.75))
             .px(r(0.75))
             .pb(r(0.375))
-            .mb(r(0.25))
+            // The rows' own space above comes to it.
+            .mb(r(0.125))
             .border_b_1()
             .border_color(hair())
             .text_color(c("txt3"))
             .text_size(u(11.0))
             .font_weight(FontWeight::BOLD)
             .whitespace_nowrap()
-            .child(div().w(r(if tight { 2.25 } else { 2.75 })).flex_none().text_right().child("#"))
+            .child(div().w(r(if tight { 2.25 } else { 2.75 })).flex_none().flex().justify_end().child(word("#")))
             .child(div().w(r(2.5)).flex_none())
-            .child(div().flex_1().child(upper(&t("leaderboard.hacker"))))
-            .when(!tight, |d| d.child(div().w(r(5.25)).flex_none().text_center().child(days)))
-            .child(div().w(r(if tight { 6.5 } else { 7.0 })).flex_none().text_right().child(upper(&span)))
+            .child(div().flex_1().child(word(&upper(&t("leaderboard.hacker")))))
+            .when(!tight, |d| d.child(div().w(r(5.25)).flex_none().flex().justify_center().child(word(&days))))
+            .child(div().w(r(if tight { 6.5 } else { 7.0 })).flex_none().flex().justify_end().child(word(&upper(&span))))
             .child(div().w(r(1.0)).flex_none())
     }
 
@@ -553,7 +569,7 @@ impl Leaderboard {
                 .border_color(m.opacity(0.22))
                 .bg(linear_gradient(180.0, linear_color_stop(m.opacity(0.2), 0.0), linear_color_stop(m.opacity(0.03), 1.0)))
                 .text_color(m.opacity(0.7))
-                .font_family(mono())
+                .font_family(sysmono())
                 .font_weight(FontWeight::EXTRA_BOLD)
                 .text_size(u(20.0))
                 .child(n)
@@ -668,4 +684,67 @@ impl Leaderboard {
             .map(|d| if one { d.flex_col().child(side.px(r(1.0)).pt(r(6.75)).pb(r(0.75))).child(ranking) } else { d.child(ranking).child(side.w(relative(0.34)).min_w(r(21.0)).max_w(r(28.0)).h_full().px(r(1.25)).pt(r(4.25)).border_l_1().border_color(hair())) })
             .into_any_element()
     }
+}
+
+/// The name of one of the first three with its marks.
+fn champ_names(u_: &Row, name: String, first: bool, fire: i64, cx: &mut App) -> Div {
+    let anon = u_.id.is_empty();
+    div()
+        .flex()
+        .items_baseline()
+        .justify_center()
+        .gap(r(0.3125))
+        .max_w_full()
+        .mt(r(0.625))
+        .child(one_line(name).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(if first { 17.0 } else { 15.0 })).line_height(relative(1.3)))
+        .when(!anon, |d| d.child(tag_text(u_)))
+        .when(u_.admin && !anon, |d| d.child(admin_mark(Mark::Small)))
+        // They stand on the line a little higher than the letters.
+        .when(u_.friend, |d| d.child(friend_mark().relative().top(u(-4.25))))
+        .when(fire > 0, |d| d.child(flame::mark(fire, cx).relative().top(u(-4.25))))
+}
+
+/// The step one of the first three stands on, with its place on it.
+fn podium(place: usize, metal: Hsla, fire: i64) -> Div {
+    let step = [56.0, 40.0, 28.0][place - 1];
+    let number = place.to_string();
+    let figure = div().relative().font_family(sysmono()).font_weight(FontWeight::EXTRA_BOLD).text_size(u([26.0, 20.0, 17.0][place - 1])).line_height(relative(1.2)).map(|d| {
+        if fire > 0 {
+            let dark = hsla(0x280c00);
+            let near = div().absolute().inset_0().child(glow(number.clone(), 1.5, dark));
+            d.text_color(white()).child(glow(number, 3.4, dark.opacity(0.85)).down(1.0)).child(near)
+        } else {
+            d.text_color(metal).child(glow(number, 10.0, metal.opacity(0.55)))
+        }
+    });
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w_full()
+        .h(u(step))
+        .rounded_t(r(0.75))
+        .overflow_hidden()
+        .shadow(vec![cm::inner(1.0, 0.0, metal.opacity(0.3)), cm::inner(0.0, 1.0, white().opacity(0.24))])
+        .bg(linear_gradient(180.0, linear_color_stop(c("panel").blend(metal.opacity(0.3)), 0.0), linear_color_stop(c("panel").blend(metal.opacity(0.05)), 1.0)))
+        .when(fire > 0, |d| d.child({ let reach = ([40.0f32, 30.0, 22.0][place - 1] / if fire >= 2 { 1.45 } else { 1.0 }).round(); flame::flame(("podium-fire", place), fire >= 2, reach, if reach > 15.0 { 8.0 } else { 7.0 }).opacity(0.85).fade_top(0.45) }))
+        .child(figure)
+}
+
+/// css `border-top: 2px dotted`, which GPUI doesn't have: round dots as far apart as they are wide, or so much more or less
+/// that the line ends with one, as WebKit sets them.
+fn dots(color: Hsla) -> impl IntoElement {
+    const DOT: f32 = 2.0;
+    canvas(|_, _, _| {}, move |b, _, window, _| {
+        let long = b.size.width.as_f32();
+        let gap = |n: f32| (long - n * DOT) / (n - 1.0);
+        let few = ((long + DOT) / (2.0 * DOT)).floor().max(2.0);
+        let n = if (gap(few) - DOT).abs() < (gap(few + 1.0) - DOT).abs() { few } else { few + 1.0 };
+        for i in 0..n as usize {
+            let at = b.origin + point(px(i as f32 * (DOT + gap(n))), px(0.0));
+            window.paint_quad(fill(Bounds::new(at, size(px(DOT), px(DOT))), color).corner_radii(px(DOT / 2.0)));
+        }
+    })
+    .size_full()
 }

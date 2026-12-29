@@ -121,7 +121,7 @@ impl Render for Screen {
             blaze::keep(|s: &mut Self| &mut s.blaze, |s, cx| s.moments.read(cx).progress.flames, self, cx);
         }
         let strips = self.blaze.strips.clone();
-        let root = div().size_full().relative().overflow_hidden();
+        let root = div().size_full().relative().overflow_hidden().text_selectable(false);
         // No pointer over a takeover that takes no click yet.
         self.pointer.want_hidden(takeover.as_ref().is_some_and(|tk| !tk.free) && window.is_window_active());
         let Some(tk) = takeover else {
@@ -172,7 +172,7 @@ impl Render for Screen {
 pub fn hint(text: String, color: Hsla, ms: f32, screen: Size<Pixels>, r: &mut Running, window: &Window) -> Div {
     let unit = crate::u(1.0).to_pixels(window.rem_size()).as_f32();
     let size = (screen.width.as_f32() * 0.0095).clamp(11.0 * unit, 15.0 * unit);
-    let look = || Look { size, weight: FontWeight::BOLD, apart: 0.4, tall: 1.35, shades: vec![], blur: 0.0, fine: 1.0 };
+    let look = || Look { family: orbiterm_ui::mono(), size, weight: FontWeight::BOLD, apart: 0.4, tall: 1.35, shades: vec![], blur: 0.0, fine: 1.0 };
     let words = r.shelf.words(("hint", 0), &[(upper(&text), color)], look, size, window);
     // It fades in first: the page's transition goes before its blinking.
     let on = if ms < 400.0 { ease(ms / 400.0) } else { ((ms / 550.0) as i64 % 2 == 0) as u8 as f32 };
@@ -183,7 +183,7 @@ pub fn hint(text: String, color: Hsla, ms: f32, screen: Size<Pixels>, r: &mut Ru
 fn noise() -> Arc<RenderImage> {
     const SIDE: usize = 220;
     let mut dice = Dice::new(11);
-    let grains: Vec<f32> = (0..SIDE * SIDE * 4).map(|_| 0.5 + (dice.roll() + dice.roll() + dice.roll() + dice.roll() - 2.0) * 0.29).collect();
+    let grains: Vec<f32> = (0..SIDE * SIDE * 4).map(|_| 0.5 + (dice.roll() + dice.roll() + dice.roll() + dice.roll() - 2.0) * 0.21).collect();
     // Two pixels to a grain, one going over into the next, so that the tiles join without a seam.
     let mixed = |x: usize, y: usize, c: usize| {
         let at = |x: usize, y: usize| grains[(y / 2 % SIDE * SIDE + x / 2 % SIDE) * 4 + c];

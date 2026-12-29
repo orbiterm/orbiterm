@@ -1,22 +1,20 @@
 //! What the editor asks of a buffer's language: its colours and folds, kept up line by line as it is typed in, its indentation,
 //! the problems of a JSON file, and VS Code's keys that work on whole lines.
 
-use crate::highlight::{self, Lang, State, better, lex_line};
+use crate::highlight::{self, LONG, Lang, State, better, lex_line};
 use gpui::*;
 use gpui_base::input::{EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope, RopeExt, TabSize};
 use orbiterm_ui::c;
+use orbiterm_ui::code::{Bracket, Brackets};
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
-/// A line longer than this has no colours (VS Code's `editor.maxTokenizationLineLength`).
-const LONG: usize = 20_000;
-
-/// A line's colours, and its brackets that are code: where each is and how deep.
+/// A line's colours, and its brackets that are code.
 #[derive(Default)]
 pub struct Line {
     pub runs: Vec<(Range<usize>, HighlightStyle)>,
-    brackets: Vec<(usize, u32)>,
+    pub brackets: Vec<Bracket>,
     /// Where the line is a comment or a string: what is typed there brings no list of words (`quickSuggestions`).
     quiet: Vec<Range<usize>>,
 }
@@ -26,12 +24,14 @@ pub struct Line {
 pub struct Syntax {
     lang: Option<&'static Lang>,
     text: Rope,
+    /// How wide a tab is.
+    pub tab: usize,
     starts: RefCell<Vec<(State, u32)>>,
 }
 
 impl Syntax {
     pub fn new(lang: Option<&'static Lang>) -> Syntax {
-        Syntax { lang, text: Rope::new(), starts: RefCell::new(vec![(State::Code, 0)]) }
+        Syntax { lang, text: Rope::new(), tab: 4, starts: RefCell::new(vec![(State::Code, 0)]) }
     }
 
     pub fn set_text(&mut self, text: &Rope, edit: Option<InputEdit>) {
@@ -72,20 +72,9 @@ impl Syntax {
         let brackets = self.lang.is_none_or(Lang::brackets);
         let mut gap = |text: Range<usize>, out: &mut Line| {
             for (i, b) in line.as_bytes()[text.clone()].iter().enumerate().filter(|_| brackets) {
-                let level = match b {
-                    b'(' | b'[' | b'{' => {
-                        depth += 1;
-                        depth - 1
-                    }
-                    b')' | b']' | b'}' => {
-                        depth = depth.saturating_sub(1);
-                        depth
-                    }
-                    _ => continue,
-                };
-                let color = c(["a12", "a2", "a3", "a9", "a13", "a14"][level as usize % 6]);
-                out.runs.push((text.start + i..text.start + i + 1, HighlightStyle { color: Some(color), ..Default::default() }));
-                out.brackets.push((text.start + i, level));
+                let Some(bracket) = Bracket::read(*b, text.start + i, &mut depth) else { continue };
+                out.runs.push((bracket.at..bracket.at + 1, HighlightStyle { color: Some(c(bracket.color())), ..Default::default() }));
+                out.brackets.push(bracket);
             }
         };
         let mut at = 0;
@@ -117,41 +106,22 @@ impl Syntax {
         self.line(row).1.quiet.iter().any(|r| r.start < col && col <= r.end)
     }
 
-    /// The bracket at (or right before) a place in the text and the one it belongs to, when that is not far away.
-    pub fn pair(&self, at: usize) -> Option<(usize, usize)> {
-        let row = self.text.offset_to_point(at).row;
-        let from = self.text.line_start_offset(row);
-        let (text, line) = self.line(row);
-        let col = at - from;
-        let (here, (byte, level)) = [Some(col), col.checked_sub(1)].into_iter().flatten().find_map(|c| line.brackets.iter().enumerate().find(|(_, b)| b.0 == c)).map(|(i, b)| (i, *b))?;
-        let ch = text.as_bytes()[byte];
-        if matches!(ch, b'(' | b'[' | b'{') {
-            if let Some((b, _)) = line.brackets[here + 1..].iter().find(|b| b.1 == level) {
-                return Some((from + byte, from + b));
-            }
-            (row + 1..self.text.lines_len().min(row + FAR)).find_map(|r| {
-                let b = self.line(r).1.brackets.iter().find(|b| b.1 == level)?.0;
-                Some((from + byte, self.text.line_start_offset(r) + b))
-            })
-        } else {
-            if let Some((b, _)) = line.brackets[..here].iter().rev().find(|b| b.1 == level) {
-                return Some((from + byte, from + b));
-            }
-            (row.saturating_sub(FAR)..row).rev().find_map(|r| {
-                let b = self.line(r).1.brackets.iter().rev().find(|b| b.1 == level)?.0;
-                Some((from + byte, self.text.line_start_offset(r) + b))
-            })
-        }
+    pub fn brackets(&self, row: usize) -> Brackets {
+        let on = self.line(row).1.brackets;
+        Brackets { depth: self.starts.borrow()[row].1, on }
     }
 
     /// The lines whose blocks a line is in, from the outside in.
     pub fn above(&self, row: usize) -> Vec<usize> {
-        ancestors(&self.text, row).into_iter().map(|a| a.0).collect()
+        ancestors(&self.text, row, self.tab).into_iter().map(|a| a.0).collect()
+    }
+
+    /// Whether a line is no longer in the block that another one before it starts.
+    pub fn ends(&self, block: usize, line: usize) -> bool {
+        let depth = |row| indent_of(self.text.slice_line(row).chars(), self.tab);
+        depth(line).is_some_and(|d| depth(block).is_some_and(|b| d <= b))
     }
 }
-
-/// How many lines are looked through for a bracket's partner.
-const FAR: usize = 1500;
 
 /// The editor's hold on the colours of its buffer; the page looks at them too.
 pub struct Shared(pub Rc<RefCell<Syntax>>);
@@ -195,20 +165,21 @@ impl InputHighlighter for Shared {
     }
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
-        folds(text, 0, vec![], usize::MAX)
+        folds(text, 0, vec![], usize::MAX, self.0.borrow().tab)
     }
 
     /// The blocks around the changed lines, and those that start on them: the editor dropped them all.
     fn fold_ranges_for_edit(&self, range: Range<usize>, text: &Rope) -> Vec<FoldRange> {
         let first = text.offset_to_point(range.start).row;
         let last = text.offset_to_point(range.end.min(text.len())).row;
-        folds(text, first, ancestors(text, first), last)
+        let tab = self.0.borrow().tab;
+        folds(text, first, ancestors(text, first, tab), last, tab)
     }
 }
 
 /// The blocks (by indentation) that start on the lines `from..=to`, and those that are open there already. A fold's last line
 /// stays in view.
-fn folds(text: &Rope, from: usize, open: Vec<(usize, usize)>, to: usize) -> Vec<FoldRange> {
+fn folds(text: &Rope, from: usize, open: Vec<(usize, usize)>, to: usize, tab: usize) -> Vec<FoldRange> {
     let mut out = vec![];
     // The last: whether something is further in under it. Lines with only empty ones between them don't fold.
     let mut open: Vec<(usize, usize, bool)> = open.into_iter().map(|(row, depth)| (row, depth, true)).collect();
@@ -225,7 +196,7 @@ fn folds(text: &Rope, from: usize, open: Vec<(usize, usize)>, to: usize) -> Vec<
                     continue;
                 }
                 (b' ', Some(n)) => depth = Some(n + 1),
-                (b'\t', Some(n)) => depth = Some(n + 4 - n % 4),
+                (b'\t', Some(n)) => depth = Some(n + tab - n % tab),
                 (b'\r', _) => {}
                 (_, Some(n)) => {
                     while let Some((start, _, deeper)) = open.pop_if(|(_, d, _)| n <= *d) {
@@ -252,14 +223,14 @@ fn folds(text: &Rope, from: usize, open: Vec<(usize, usize)>, to: usize) -> Vec<
 }
 
 /// The lines whose blocks a line is in, from the outside in, and how far in each is.
-fn ancestors(text: &Rope, row: usize) -> Vec<(usize, usize)> {
+fn ancestors(text: &Rope, row: usize, tab: usize) -> Vec<(usize, usize)> {
     let mut out = vec![];
-    let mut depth = (row..text.lines_len()).take(200).find_map(|r| indent_of(text.slice_line(r).chars())).unwrap_or(0);
+    let mut depth = (row..text.lines_len()).take(200).find_map(|r| indent_of(text.slice_line(r).chars(), tab)).unwrap_or(0);
     for r in (0..row).rev() {
         if depth == 0 {
             break;
         }
-        if let Some(d) = indent_of(text.slice_line(r).chars()).filter(|d| *d < depth) {
+        if let Some(d) = indent_of(text.slice_line(r).chars(), tab).filter(|d| *d < depth) {
             out.push((r, d));
             depth = d;
         }
@@ -269,12 +240,12 @@ fn ancestors(text: &Rope, row: usize) -> Vec<(usize, usize)> {
 }
 
 /// How far in a line's text starts, in columns; None for a blank line.
-fn indent_of(chars: impl Iterator<Item = char>) -> Option<usize> {
+fn indent_of(chars: impl Iterator<Item = char>, tab: usize) -> Option<usize> {
     let mut n = 0;
     for ch in chars {
         match ch {
             ' ' => n += 1,
-            '\t' => n += 4 - n % 4,
+            '\t' => n += tab - n % tab,
             '\n' | '\r' => return None,
             _ => return Some(n),
         }
@@ -288,7 +259,7 @@ pub fn indent(text: &Rope) -> TabSize {
     let mut steps = [0usize; 9];
     for line in text.iter_lines().take(10_000) {
         let lead: Vec<char> = line.chars().take_while(|c| matches!(c, ' ' | '\t')).take(200).collect();
-        if indent_of(line.chars()).is_none() {
+        if indent_of(line.chars(), 1).is_none() {
             continue;
         }
         let n = lead.len();
@@ -431,85 +402,5 @@ pub fn json_problems(text: &str) -> Vec<Problem> {
             want = Want::Next;
         }
         comma = None;
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LineOp {
-    Comment,
-    Up,
-    Down,
-    Delete,
-    /// An empty line below, with the cursor in it.
-    Below,
-}
-
-/// One of VS Code's keys that change whole lines: what to replace with what, and the selection after it.
-pub fn line_op(text: &Rope, sel: Range<usize>, op: LineOp, lang: Option<&'static Lang>) -> Option<(Range<usize>, String, Range<usize>)> {
-    let first = text.offset_to_point(sel.start).row;
-    let mut last = text.offset_to_point(sel.end).row;
-    if last > first && text.line_start_offset(last) == sel.end {
-        last -= 1;
-    }
-    let (from, to) = (text.line_start_offset(first), text.line_end_offset(last));
-    let rows = text.lines_len();
-    let part = |a: usize, b: usize| text.slice(a..b).to_string();
-    match op {
-        LineOp::Comment => {
-            let mark = lang?.line.first()?;
-            let old = part(from, to);
-            let lines: Vec<&str> = old.split('\n').collect();
-            let filled = || lines.iter().filter(|l| !l.trim().is_empty());
-            let on = filled().all(|l| l.trim_start().starts_with(mark)) && filled().next().is_some();
-            let lead = filled().map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
-            let (mut before, mut after) = (0isize, 0isize);
-            let new: Vec<String> = lines
-                .iter()
-                .enumerate()
-                .map(|(i, l)| {
-                    if l.trim().is_empty() {
-                        return l.to_string();
-                    }
-                    let new = if on {
-                        let at = l.len() - l.trim_start().len();
-                        let rest = &l[at + mark.len()..];
-                        format!("{}{}", &l[..at], rest.strip_prefix(' ').unwrap_or(rest))
-                    } else {
-                        format!("{}{mark} {}", &l[..lead], &l[lead..])
-                    };
-                    let by = new.len() as isize - l.len() as isize;
-                    if i == 0 {
-                        before = by;
-                    }
-                    after += by;
-                    new
-                })
-                .collect();
-            let start = (sel.start as isize + before).max(from as isize) as usize;
-            let end = (sel.end as isize + after).max(start as isize) as usize;
-            Some((from..to, new.join("\n"), start..end))
-        }
-        LineOp::Up if first > 0 => {
-            let above = text.line_start_offset(first - 1);
-            let by = from - above;
-            Some((above..to, format!("{}\n{}", part(from, to), part(above, from - 1)), sel.start - by..sel.end - by))
-        }
-        LineOp::Down if last + 1 < rows => {
-            let end = text.line_end_offset(last + 1);
-            let below = part(text.line_start_offset(last + 1), end);
-            let by = below.len() + 1;
-            Some((from..end, format!("{below}\n{}", part(from, to)), sel.start + by..sel.end + by))
-        }
-        LineOp::Delete => {
-            let whole = if last + 1 < rows { from..text.line_start_offset(last + 1) } else { from.saturating_sub(1)..to };
-            let at = whole.start;
-            Some((whole, String::new(), at..at))
-        }
-        LineOp::Below => {
-            let lead: String = text.slice_line(last).chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
-            let at = to + 1 + lead.len();
-            Some((to..to, format!("\n{lead}"), at..at))
-        }
-        _ => None,
     }
 }

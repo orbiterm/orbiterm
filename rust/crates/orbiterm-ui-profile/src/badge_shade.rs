@@ -1,6 +1,6 @@
 //! What lies behind a badge on a page: css `drop-shadow`s of its shape, made once out of its picture.
 
-use crate::badge_reveal::{Field, Made, layer, over};
+use crate::badge_reveal::{Field, Made, bake, layer, over};
 use gpui::*;
 use orbiterm_ui_moments::words::Pose;
 use std::cell::RefCell;
@@ -33,6 +33,21 @@ pub(crate) fn behind(picture: &Arc<RenderImage>, side: f32, shades: &[Shade]) ->
         kept.entry((picture.id, key)).or_insert_with(|| make(Field::new(picture, picture.size(0).width.0 as f32 / side, finest, reach)?, picture, shades)).clone()
     });
     layer(made, Pose::default(), 1.0, true)
+}
+
+/// `picture` with css `brightness(by)`.
+pub(crate) fn brighter(picture: &Arc<RenderImage>, by: f32) -> Option<Arc<RenderImage>> {
+    thread_local!(static LIT: RefCell<Vec<(ImageId, u32, Option<Arc<RenderImage>>)>> = RefCell::default());
+    LIT.with_borrow_mut(|lit| {
+        if let Some((_, _, made)) = lit.iter().find(|l| (l.0, l.1) == (picture.id, by.to_bits())) {
+            return made.clone();
+        }
+        // Those of one badge.
+        lit.retain(|l| l.0 == picture.id);
+        let made = bake(picture, by, 1.0);
+        lit.push((picture.id, by.to_bits(), made.clone()));
+        made
+    })
 }
 
 fn make(field: Field, picture: &RenderImage, shades: &[Shade]) -> Option<Made> {

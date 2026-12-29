@@ -212,17 +212,9 @@ impl Runaways {
         })
     }
 
-    /// Looked at from MemoryWatch's round, every few seconds, with the one process snapshot it took (nothing scans twice).
-    /// `hosted(pid)`: the process is what a detached screen session of the app hosts (never a leftover). Returns the new
-    /// JSON when the runaways changed.
-    pub fn sample(&mut self, snap: &Snapshot, hosted: &dyn Fn(i32) -> bool) -> bool {
-        let now = seconds(snap.taken);
-        let wall = snap.wall;
-        let alive: HashSet<i32> = snap.pids.iter().copied().collect();
-        let infos = &snap.infos;
-
-        // Live AI sessions in terminals (besides those the engine passed), so background work a live session started in
-        // its project folder isn't mistaken for a leftover from a closed terminal.
+    /// Live AI sessions in terminals (besides those the engine passed), so background work a live session started in
+    /// its project folder isn't mistaken for a leftover from a closed terminal.
+    fn sessions_now(&self, infos: &HashMap<i32, Info>) -> Vec<LiveSession> {
         let mut sessions = self.live_sessions.clone();
         for (&pid, info) in infos {
             if (cfg!(windows) || info.tty.is_some())
@@ -233,7 +225,35 @@ impl Runaways {
                 sessions.push(LiveSession { cwd, started: started_ms(info), busy: true });
             }
         }
+        sessions
+    }
 
+    /// The processor a tree used since the last look (%), its processor time (s), and whether there was a last look.
+    fn measure(&mut self, tree: &[i32], infos: &HashMap<i32, Info>, now: f64) -> (f64, f64, bool) {
+        let (mut tree_cpu, mut tree_cpu_time, mut had_prev) = (0.0, 0.0, false);
+        for q in tree {
+            let Some(qi) = infos.get(q) else { continue };
+            tree_cpu_time += qi.cpu_time as f64 / 1e9;
+            if let Some(&(started, cpu, at)) = self.last.get(q)
+                && started == qi.started && now > at && qi.cpu_time >= cpu {
+                    tree_cpu += (qi.cpu_time - cpu) as f64 / 1e9 / (now - at) * 100.0;
+                    had_prev = true;
+                }
+            self.last.insert(*q, (qi.started, qi.cpu_time, now));
+        }
+        (tree_cpu, tree_cpu_time, had_prev)
+    }
+
+    /// Looked at from MemoryWatch's round, every few seconds, with the one process snapshot it took (nothing scans twice).
+    /// `hosted(pid)`: the process is what a detached screen session of the app hosts (never a leftover). Returns the new
+    /// JSON when the runaways changed.
+    pub fn sample(&mut self, snap: &Snapshot, hosted: &dyn Fn(i32) -> bool) -> bool {
+        let now = seconds(snap.taken);
+        let wall = snap.wall;
+        let alive: HashSet<i32> = snap.pids.iter().copied().collect();
+        let infos = &snap.infos;
+
+        let sessions = self.sessions_now(infos);
         let mut seen: HashSet<i32> = HashSet::new();
         let mut roots: HashSet<i32> = HashSet::new();
         let mut items: Vec<Item> = Vec::new();
@@ -264,31 +284,9 @@ impl Runaways {
             }
 
             // Measure the whole process tree under this orphan root (e.g. `npm run dev` waiting on a frozen `node` child).
-            let mut tree = vec![pid];
-            let mut level = vec![pid];
-            for _ in 0..6 {
-                if level.is_empty() {
-                    break;
-                }
-                level = level
-                    .iter()
-                    .flat_map(|q| snap.children.get(q).cloned().unwrap_or_default())
-                    .filter(|c| proc::path(*c).is_none_or(|cp| !is_excluded(&cp, proc::name(*c).as_deref())))
-                    .collect();
-                tree.extend(level.iter().copied());
-            }
-            let (mut tree_cpu, mut tree_cpu_time, mut had_prev) = (0.0, 0.0, false);
-            for q in &tree {
-                let Some(qi) = infos.get(q) else { continue };
-                seen.insert(*q);
-                tree_cpu_time += qi.cpu_time as f64 / 1e9;
-                if let Some(&(started, cpu, at)) = self.last.get(q)
-                    && started == qi.started && now > at && qi.cpu_time >= cpu {
-                        tree_cpu += (qi.cpu_time - cpu) as f64 / 1e9 / (now - at) * 100.0;
-                        had_prev = true;
-                    }
-                self.last.insert(*q, (qi.started, qi.cpu_time, now));
-            }
+            let tree = tree_of(pid, snap);
+            let (tree_cpu, tree_cpu_time, had_prev) = self.measure(&tree, infos, now);
+            seen.extend(tree.iter().copied().filter(|q| infos.contains_key(q)));
             roots.insert(pid);
             let started = started_ms(p);
             let proc_cwd = proc::cwd(pid).map(|c| c.to_string_lossy().into_owned());
@@ -384,4 +382,22 @@ impl Runaways {
     pub fn end_left(pid: i32, started: f64) -> Option<proc::Ended> {
         Self::end(pid, started, Duration::from_secs(2))
     }
+}
+
+/// A process and what it started, six levels deep, without the system's own.
+fn tree_of(pid: i32, snap: &Snapshot) -> Vec<i32> {
+    let mut tree = vec![pid];
+    let mut level = vec![pid];
+    for _ in 0..6 {
+        if level.is_empty() {
+            break;
+        }
+        level = level
+            .iter()
+            .flat_map(|q| snap.children.get(q).cloned().unwrap_or_default())
+            .filter(|c| proc::path(*c).is_none_or(|cp| !is_excluded(&cp, proc::name(*c).as_deref())))
+            .collect();
+        tree.extend(level.iter().copied());
+    }
+    tree
 }

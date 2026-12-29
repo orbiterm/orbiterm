@@ -28,6 +28,7 @@ pub struct AcctMenu {
     at: Point<Pixels>,
     focus: FocusHandle,
     before: Option<FocusHandle>,
+    /// The lit row; without one the keys start from the first.
     picked: Option<usize>,
 }
 
@@ -49,11 +50,7 @@ impl AcctMenu {
     }
 
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus.is_focused(window)
-            && let Some(before) = self.before.take()
-        {
-            window.focus(&before, cx);
-        }
+        orbiterm_ui::menu::give_back(&self.focus, &mut self.before, window, cx);
         cx.emit(DismissEvent);
     }
 
@@ -66,7 +63,7 @@ impl AcctMenu {
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let n = self.rows.len() as isize;
-        self.picked = Some(((self.picked.map_or(if by > 0 { -1 } else { 0 }, |p| p as isize) + by).rem_euclid(n)) as usize);
+        self.picked = Some((self.picked.unwrap_or(0) as isize + by).rem_euclid(n) as usize);
         cx.notify();
     }
 }
@@ -77,10 +74,10 @@ impl Render for AcctMenu {
             div()
                 .id(i)
                 .flex()
-                .items_center()
                 .w_full()
-                .line_height(u(12.0))
-                .py(u(5.0))
+                .h(u(22.0))
+                .line_height(u(16.0))
+                .pt(u(5.0))
                 .px(u(10.0))
                 .rounded(u(5.0))
                 .cursor(shape::pointer())
@@ -97,7 +94,7 @@ impl Render for AcctMenu {
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, _, window, cx| this.run(i, window, cx)))
-                .children(row.swatch.as_ref().map(|a| div().mr(u(6.0)).child(badge(a, 13.6, 10.1))))
+                .children(row.swatch.as_ref().map(|a| div().mt(u(3.7)).mr(u(6.0)).child(badge(a, 13.6, 10.1))))
                 .child(row.label.clone())
         });
         let list = div()
@@ -109,11 +106,7 @@ impl Render for AcctMenu {
                 match ev.keystroke.key.as_str() {
                     "down" => this.step(1, cx),
                     "up" => this.step(-1, cx),
-                    "enter" | "space" => {
-                        if let Some(i) = this.picked {
-                            this.run(i, window, cx);
-                        }
-                    }
+                    "enter" | "space" => this.run(this.picked.unwrap_or(0), window, cx),
                     "escape" => this.leave(window, cx),
                     _ => return,
                 }

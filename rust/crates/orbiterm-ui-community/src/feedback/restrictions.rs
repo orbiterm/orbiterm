@@ -9,7 +9,7 @@ use gpui::*;
 use gpui_base::input::{Enter, InputEvent, Textarea, TextareaState};
 use orbiterm_base::{prefs, t, tp};
 use orbiterm_cloud::account;
-use orbiterm_ui::{c, ca, layer, online};
+use orbiterm_ui::{c, ca, em, layer, online};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -290,7 +290,7 @@ impl RestrictionsWindow {
         if s(x, "state") == "lifted" {
             let a = appeal.cloned().unwrap_or_default();
             let line = match opt(&a, "decided_at") {
-                Some(d) => tp("cloud.sx.acceptedOn", &[("date", &parts::long_date(&d))]),
+                Some(d) => tp("cloud.sx.acceptedOn", &[("date", &parts::sx_date(&d))]),
                 None => t("cloud.sx.accepted"),
             };
             return section_box(c("green").opacity(0.4))
@@ -300,25 +300,27 @@ impl RestrictionsWindow {
         }
         let full = scope == "full";
         let until = match opt(x, "ends_at") {
-            Some(d) => tp("cloud.sx.until", &[("date", &parts::long_date(&d))]),
+            Some(d) => tp("cloud.sx.until", &[("date", &parts::sx_date(&d))]),
             None => t("cloud.sx.noEnd"),
         };
+        // main's grid column is as wide as its longest label
+        let lw = [t("cloud.sx.ends"), t("cloud.sx.reasonLabel")].iter().map(|l| l.chars().count()).max().unwrap_or(4) as f32 * 0.62;
         let facts = div()
             .flex()
             .flex_col()
             .gap(px(4.0))
             .mb(px(10.0))
-            .child(fact(t("cloud.sx.ends"), until))
-            .child(fact(t("cloud.sx.reasonLabel"), opt(x, "notice").unwrap_or_else(|| t("cloud.sx.reason"))));
+            .child(fact(t("cloud.sx.ends"), lw, until))
+            .child(fact(t("cloud.sx.reasonLabel"), lw, opt(x, "notice").unwrap_or_else(|| t("cloud.sx.reason"))));
         let mut out = section_box(if full { ca("red", 0.45) } else { ca("amber", 0.35) }).child(heading(title, tone(false, full))).child(div().mb(px(10.0)).text_color(c("hi")).line_height(relative(1.5)).child(what)).child(facts);
         let a_state = appeal.map(|a| s(a, "state")).unwrap_or_default();
         if a_state == "open" {
-            let when = appeal.and_then(|a| opt(a, "created_at")).map(|d| parts::long_date(&d)).unwrap_or_default();
+            let when = appeal.and_then(|a| opt(a, "created_at")).map(|d| parts::sx_date(&d)).unwrap_or_default();
             out = out.child(div().mt(px(4.0)).text_color(c("amber")).child(tp("cloud.sx.appealSent", &[("date", &when)])));
         } else if a_state == "rejected" {
             let a = appeal.cloned().unwrap_or_default();
             let line = match opt(&a, "decided_at") {
-                Some(d) => tp("cloud.sx.rejectedOn", &[("date", &parts::long_date(&d))]),
+                Some(d) => tp("cloud.sx.rejectedOn", &[("date", &parts::sx_date(&d))]),
                 None => t("cloud.sx.rejected"),
             };
             out = out.child(div().mt(px(4.0)).text_color(c("red")).child(line)).children(reply(&a));
@@ -377,8 +379,8 @@ fn heading(text: String, color: Hsla) -> Div {
     div().mb(px(6.0)).text_color(color).font_weight(FontWeight::SEMIBOLD).text_size(px(13.0)).child(upper(&text))
 }
 
-fn fact(label: String, value: String) -> Div {
-    div().flex().gap(px(14.0)).child(div().flex_none().w(rem(6.0)).text_color(c("dim")).child(label)).child(div().flex_1().min_w_0().text_color(c("hi")).child(value))
+fn fact(label: String, label_w: f32, value: String) -> Div {
+    div().flex().gap(px(14.0)).child(div().flex_none().w(em(label_w)).text_color(c("dim")).child(label)).child(div().flex_1().min_w_0().text_color(c("hi")).child(value))
 }
 
 impl Focusable for RestrictionsWindow {
@@ -397,7 +399,7 @@ impl Render for RestrictionsWindow {
             div().flex().flex_col().gap(px(12.0)).children(shown.into_iter().map(|x| self.section(x, window, cx)))
         };
         let widest = window.viewport_size().width * 0.92;
-        chrome::pk(36.8)
+        chrome::pk(40.0)
             .max_w(widest)
             .id("restrictions")
             .track_focus(&self.focus)

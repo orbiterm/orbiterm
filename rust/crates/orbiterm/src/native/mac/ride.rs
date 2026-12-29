@@ -159,7 +159,7 @@ pub fn minimized(window: &Window) -> bool {
 /// are. A terminal's own minimize does the same. When one comes back (or the dashboard does) the number is sent on.
 pub fn watch_minimize(main: &Window, back: async_channel::Sender<()>) {
     use block2::RcBlock;
-    let Some(dash) = (unsafe { ns_window(main) }) else { return };
+    let Some(dash) = ns_window(main) else { return };
     let dash = dash as usize;
     let center: *mut AnyObject = unsafe { msg_send![class!(NSNotificationCenter), defaultCenter] };
     let queue: *mut AnyObject = unsafe { msg_send![class!(NSOperationQueue), mainQueue] };

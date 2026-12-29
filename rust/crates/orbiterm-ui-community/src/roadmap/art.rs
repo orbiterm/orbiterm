@@ -1,9 +1,11 @@
 //! The drawings of this page (the web page's inline SVGs) and the small shared pieces of its look.
 
-use crate::common::{letter, read_font};
+use crate::common::{letter, upper};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_ui::{c, ca, em, icon};
+use orbiterm_ui::line::CssFont;
+use orbiterm_ui::shape::spaced;
+use orbiterm_ui::{c, ca, em, icon, lit, tagged};
 
 macro_rules! ic {
     ($name:ident, $view:literal, $width:literal, $body:literal) => {
@@ -39,9 +41,60 @@ ic!(HP_AT_RISK, "0 0 16 16", "1.5", r#"<path d="M8 2.2 14.2 13H1.8z"/><path d="M
 pub const HP_OFF_TRACK_BOX: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="3" fill="#000"/></svg>"##;
 ic!(HP_OFF_TRACK_X, "0 0 16 16", "1.6", r#"<path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8"/>"#);
 
+/// The tick in a box (css draws it with two borders, turned).
+pub const TICK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="2"><path d="M3.55 8.21 7.09 11.74 13.45 5.38"/></svg>"##;
+
+/// The roadmap's `--read`: the system's font, whatever the interface's is.
+pub fn read_font() -> SharedString {
+    orbiterm_ui::shape::family_of("system")
+}
+
 /// A size in the web page's pixels, in em of the app's text (12.5 px), so it grows with the text setting.
 pub fn p(px_: f32) -> Rems {
     em(px_ / orbiterm_ui::TEXT)
+}
+
+/// A box's edge as these cards draw it (`inset 0 0 0 1px`): it takes no room from what is inside.
+pub fn edge(color: Hsla) -> Vec<BoxShadow> {
+    vec![BoxShadow { color, offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: true }]
+}
+
+/// A light all round, `blur` px wide.
+pub fn glow(color: Hsla, blur: f32) -> Vec<BoxShadow> {
+    vec![BoxShadow { color, offset: point(px(0.0), px(0.0)), blur_radius: px(blur), spread_radius: px(0.0), inset: false }]
+}
+
+/// The shadow of a sheet over the page, and its frame, `width` px outside it.
+pub fn sheet_shadow(frame: Hsla, width: f32) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow { color: black().opacity(0.9), offset: point(px(0.0), px(30.0)), blur_radius: px(80.0), spread_radius: px(-20.0), inset: false },
+        BoxShadow { color: frame, offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(width), inset: false },
+    ]
+}
+
+/// How a text with `<b>` words looks: its size, its colour, theirs and their weight, the height of its lines.
+pub struct Look {
+    pub size: f32,
+    pub ink: &'static str,
+    pub bold: &'static str,
+    pub weight: FontWeight,
+    pub lines: f32,
+}
+
+pub const HINT: Look = Look { size: 12.0, ink: "txt3", bold: "txt2", weight: FontWeight::SEMIBOLD, lines: 1.45 };
+pub const NOTE: Look = Look { size: 13.0, ink: "txt2", bold: "hi", weight: FontWeight::SEMIBOLD, lines: 1.5 };
+pub const WHEN: Look = Look { lines: 1.35, ..NOTE };
+pub const NUDGE: Look = Look { weight: FontWeight::BOLD, ..WHEN };
+pub const IDEA: Look = Look { size: 14.0, ..NOTE };
+
+/// A text of the catalogs with its `<b>` words, `values` put in afterwards.
+pub fn rich(text: &str, values: &[(&str, &str)], look: &Look) -> Div {
+    div().text_size(p(look.size)).text_color(c(look.ink)).line_height(relative(look.lines)).child(tagged::styled_as(text, values, c(look.bold), look.weight))
+}
+
+/// The small label over a title, in capitals (`.bld-lbl`).
+pub fn label(text: &str) -> Div {
+    div().text_color(c("accent")).css_font(orbiterm_ui::mono(), 12.0).font_weight(FontWeight::BOLD).child(spaced(&upper(text), 0.06, p(12.0)))
 }
 
 /// A status icon at `size` px in a colour. Shipped is a disc with the check cut out of it.
@@ -72,16 +125,17 @@ pub fn status_color(kind: &str) -> Hsla {
     }
 }
 
-/// A health icon at `size` px.
+/// A health icon at `size` px, lit with a group "seg" it stands in.
 pub fn health_icon(kind: &str, size: f32, color: Hsla) -> AnyElement {
-    let one = |svg: &'static str| icon(svg, size / orbiterm_ui::TEXT, color).into_any_element();
+    let lit = |svg: &'static str| icon(svg, size / orbiterm_ui::TEXT, color).group_hover("seg", |s| s.text_color(c("hi")));
+    let one = |svg: &'static str| lit(svg).into_any_element();
     match kind {
         "at_risk" => one(HP_AT_RISK),
         "off_track" => div()
             .relative()
             .flex_none()
             .size(p(size))
-            .child(icon(HP_OFF_TRACK_BOX, size / orbiterm_ui::TEXT, color).absolute().top_0().left_0())
+            .child(lit(HP_OFF_TRACK_BOX).absolute().top_0().left_0())
             .child(icon(HP_OFF_TRACK_X, size / orbiterm_ui::TEXT, c("panel")).absolute().top_0().left_0())
             .into_any_element(),
         _ => one(HP_ON_TRACK),
@@ -117,7 +171,7 @@ pub fn person_av(name: &str, size: f32, picture: Option<&str>, you: bool, cx: &m
         .when(!you, |d| d.bg(ca("accent", 0.18)).text_color(c("accent-soft")))
         .when(pic.is_some(), |d| d.text_color(gpui::transparent_black()))
         .child(letter)
-        .when_some(pic, |d, pic| d.child(img(pic).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)))
+        .when_some(pic, |d, pic| d.child(img(pic).absolute().inset_0().size_full().rounded_full().object_fit(ObjectFit::Cover)))
 }
 
 /// The dashed circle of "nobody yet".
@@ -125,8 +179,16 @@ pub fn nobody(size: f32) -> Div {
     div().flex_none().size(p(size)).rounded_full().border_dashed().border_color(c("txt3")).border(px(1.5))
 }
 
-/// A small button of the page, as `.bld-btn`: a frame, the accent text; `primary` filled.
-pub fn bld_btn(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool, plain: bool) -> Stateful<Div> {
+/// The page's buttons (`.bld-btn`): in a frame, filled, filled but not to be used now, only words.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Btn {
+    Framed,
+    Filled,
+    FilledOff,
+    Plain,
+}
+
+pub fn bld_btn(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: Btn) -> Stateful<Div> {
     let label: SharedString = label.into();
     div()
         .id(id)
@@ -136,21 +198,27 @@ pub fn bld_btn(id: impl Into<ElementId>, label: impl Into<SharedString>, primary
         .justify_center()
         .gap(p(7.0))
         .min_h(p(36.0))
-        .px(p(if plain { 8.0 } else { 16.0 }))
+        .px(p(if kind == Btn::Plain { 8.0 } else { 16.0 }))
         .rounded(p(9.0))
         .border_1()
         .cursor_pointer()
+        .group("btn")
         .whitespace_nowrap()
         .font_family(read_font())
         .text_size(p(13.0))
         .font_weight(FontWeight::SEMIBOLD)
         .aria_label(label.clone())
-        .map(|d| {
-            if primary {
-                d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).hover(|s| s.bg(c("accent-soft")))
-            } else if plain {
+        .map(|d| match kind {
+            Btn::Filled => {
+                d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).hover(|s| s.border_color(lit(c("accent"), 1.08)).bg(lit(c("accent"), 1.08)).text_color(lit(c("ink"), 1.08)))
+            }
+            Btn::FilledOff => {
+                orbiterm_ui::faded(d, c("accent"), c("ink"), c("panel"), 0.5).border_color(gpui::transparent_black()).cursor_default()
+            }
+            Btn::Plain => {
                 d.border_color(gpui::transparent_black()).text_color(c("txt3")).hover(|s| s.text_color(c("hi")))
-            } else {
+            }
+            Btn::Framed => {
                 d.border_color(ca("accent", 0.5)).text_color(c("accent-soft")).hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.08)).text_color(c("hi")))
             }
         })
@@ -160,7 +228,8 @@ pub fn bld_btn(id: impl Into<ElementId>, label: impl Into<SharedString>, primary
 /// The same with its icon in front of the words.
 pub fn bld_icon(id: impl Into<ElementId>, ic: &'static str, label: impl Into<SharedString>, primary: bool) -> Stateful<Div> {
     let label: SharedString = label.into();
-    bld_btn(id, "", primary, false).aria_label(label.clone()).child(icon(ic, 16.0 / orbiterm_ui::TEXT, c(if primary { "ink" } else { "accent-soft" }))).child(label)
+    let mark = icon(ic, 16.0 / orbiterm_ui::TEXT, c(if primary { "ink" } else { "accent-soft" }));
+    bld_btn(id, "", if primary { Btn::Filled } else { Btn::Framed }).aria_label(label.clone()).child(if primary { mark } else { mark.group_hover("btn", |s| s.text_color(c("hi"))) }).child(label)
 }
 
 /// The same, but one that can't be used now.

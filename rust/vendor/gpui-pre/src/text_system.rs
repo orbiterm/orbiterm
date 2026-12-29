@@ -593,6 +593,11 @@ impl TextSystem {
         self.platform_text_system.glyph_dilation_for_color(color)
     }
 
+    /// ORBITERM: how often the light round a glyph of this font is laid down.
+    pub(crate) fn light_layers(&self, font_id: FontId) -> usize {
+        self.platform_text_system.light_layers(font_id)
+    }
+
     /// Returns the text rendering mode recommended by the platform for the given font and size.
     /// The return value will never be [`TextRenderingMode::PlatformDefault`].
     pub(crate) fn recommended_rendering_mode(

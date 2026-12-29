@@ -4,6 +4,7 @@
 use gpui::*;
 use image::{DynamicImage, Frame, ImageDecoder, imageops::FilterType};
 use orbiterm_base::paths;
+use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use smallvec::SmallVec;
 use std::collections::HashMap;
@@ -163,27 +164,36 @@ pub fn logo_shadow(blur: f32, alpha: f32, rgb: (u8, u8, u8)) -> Option<Arc<Rende
 
 /// The logo in a sheet's title bar, with the glow main gives it there (`drop-shadow(0 0 6px rgba(logo, .8))`), `h` high.
 pub fn title_logo<L: Clone + Into<Length>>(h: f32, unit: impl Fn(f32) -> L) -> Option<Div> {
+    logo_glowing(h, 6.0, 0.8, unit)
+}
+
+/// The logo `h` high with `filter: drop-shadow(0 0 <blur>px rgba(logo, <alpha>))` (css px, a Gaussian of half that sigma).
+pub fn logo_glowing<L: Clone + Into<Length>>(h: f32, blur: f32, alpha: f32, unit: impl Fn(f32) -> L) -> Option<Div> {
     const PAD: usize = 40;
-    static GLOW: LazyLock<Option<Arc<RenderImage>>> = LazyLock::new(|| {
-        let logo = logo()?;
-        let (src, size) = (logo.as_bytes(0)?, logo.size(0));
-        let (w, hh) = (size.width.0 as usize, size.height.0 as usize);
-        let (cw, ch) = (w + 2 * PAD, hh + 2 * PAD);
-        let mut a = vec![0f32; cw * ch];
-        for y in 0..hh {
-            for x in 0..w {
-                a[(y + PAD) * cw + x + PAD] = src[(y * w + x) * 4 + 3] as f32 / 255.0;
-            }
-        }
-        // 6 px of CSS blur on a logo shown 20.2 px wide, in the 96 px it is decoded at: sigma 3 px is 14 of these.
-        soften(&mut a, cw, ch, 3.0 * w as f32 / 20.2);
-        a.iter_mut().for_each(|a| *a *= 0.8);
-        stain(&a, cw, ch, (255, 136, 0))
-    });
+    static GLOWS: LazyLock<Mutex<HashMap<[u32; 3], Option<Arc<RenderImage>>>>> = LazyLock::new(Default::default);
     let logo = logo()?;
     let width = h * 404.0 / 320.0;
+    let key = [(blur * 100.0) as u32, (alpha * 100.0) as u32, (width * 100.0) as u32];
+    let glow = GLOWS
+        .lock()
+        .entry(key)
+        .or_insert_with(|| {
+            let (src, size) = (logo.as_bytes(0)?, logo.size(0));
+            let (w, hh) = (size.width.0 as usize, size.height.0 as usize);
+            let (cw, ch) = (w + 2 * PAD, hh + 2 * PAD);
+            let mut a = vec![0f32; cw * ch];
+            for y in 0..hh {
+                for x in 0..w {
+                    a[(y + PAD) * cw + x + PAD] = src[(y * w + x) * 4 + 3] as f32 / 255.0;
+                }
+            }
+            // The sigma is half the css blur, taken in the pixels the logo is decoded at.
+            soften(&mut a, cw, ch, blur * 0.5 * w as f32 / width);
+            a.iter_mut().for_each(|a| *a *= alpha);
+            stain(&a, cw, ch, (255, 136, 0))
+        })
+        .clone()?;
     let per = 96.0 / width;
-    let glow = GLOW.clone()?;
     let (gw, gh) = (glow.size(0).width.0 as f32 / per, glow.size(0).height.0 as f32 / per);
     let pad = PAD as f32 / per;
     Some(
@@ -196,6 +206,32 @@ pub fn title_logo<L: Clone + Into<Length>>(h: f32, unit: impl Fn(f32) -> L) -> O
             .child(img(logo).absolute().top_0().left_0().w(unit(width)).h(unit(h))),
     )
 }
+
+/// A one-colour icon (its svg text, drawn in `#000`) `wide` by `tall` css pixels with css `filter: drop-shadow(0 0 soft light)`
+/// round it, in the room of the icon alone.
+pub fn shining(glyph: &str, (wide, tall): (f32, f32), ink: u32, soft: f32, light: u32, strength: f32, cx: &mut App) -> Div {
+    let edge = (soft * 3.0).ceil();
+    let (w, h) = (wide + 2.0 * edge, tall + 2.0 * edge);
+    let inside = glyph.replacen("<svg ", &format!(r#"<svg x="{edge}" y="{edge}" width="{wide}" height="{tall}" "#), 1).replace("#000", &format!("#{ink:06x}"));
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}"><filter id="s" filterUnits="userSpaceOnUse" x="0" y="0" width="{w}" height="{h}"><feDropShadow dx="0" dy="0" stdDeviation="{soft}" flood-color="#{light:06x}" flood-opacity="{strength}"/></filter><g filter="url(#s)">{inside}</g></svg>"##
+    );
+    let picture = match cx.default_global::<Shining>().0.get(&svg) {
+        Some(kept) => kept.clone(),
+        None => {
+            let made = cx.svg_renderer().render_single_frame(svg.as_bytes(), 3.0).ok();
+            cx.default_global::<Shining>().0.insert(svg, made.clone());
+            made
+        }
+    };
+    let u = crate::pt;
+    div().relative().flex_none().w(u(wide)).h(u(tall)).children(picture.map(|p| img(p).absolute().left(u(-edge)).top(u(-edge)).w(u(w)).h(u(h))))
+}
+
+/// The icons of `shining`, by their svg text: a few of the app's own.
+#[derive(Default)]
+struct Shining(HashMap<String, Option<Arc<RenderImage>>>);
+impl Global for Shining {}
 
 /// A Gaussian blur of a picture's strengths, `sigma` in its own pixels, with nothing around it: three box passes make one.
 pub fn soften(a: &mut [f32], w: usize, h: usize, sigma: f32) {

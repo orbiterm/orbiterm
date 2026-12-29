@@ -128,7 +128,15 @@ impl<'a> Lexer<'a> {
         if lang.family == Family::Css {
             self.command = false;
         }
+        let (mut was, mut still) = (usize::MAX, 0);
         while self.at < self.line.len() {
+            // A rule that takes nothing must not hold the window for good: the letter goes by without a colour.
+            still = if self.at == was { still + 1 } else { 0 };
+            was = self.at;
+            if still > 3 {
+                self.to(self.at + self.next().len_utf8(), None);
+                continue;
+            }
             match *state {
                 State::Block => {
                     let end = lang.block.map_or("", |b| b.1);

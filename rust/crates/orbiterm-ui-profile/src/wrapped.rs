@@ -2,7 +2,9 @@
 //! how it is reached. Nothing opens by itself: a card on the dashboard until the story was watched once (`EntryCard`), then an
 //! icon on the activity bar (`EntryIcon`). The story itself is `story`.
 
+use crate::card;
 use crate::common::{self, r, u};
+use crate::orbited_sky::{Heat, ORBIT, SUN, heat, mix, on_orbit, planet, sky};
 use crate::story::{self, Film, Given, Story};
 use crate::slides;
 use gpui::prelude::*;
@@ -12,7 +14,7 @@ use orbiterm_cloud::client::Client;
 use orbiterm_cloud::orbs::{self, Wrapped, WrappedVideo};
 use orbiterm_cloud::{orbited as files, updates};
 use orbiterm_ui::online::{self, Online};
-use orbiterm_ui::{c, ca, layer, mono, tip};
+use orbiterm_ui::{c, ca, ease, gradient, layer, mono, shape, tip};
 use serde_json::Value;
 use std::cell::Cell;
 use std::path::Path;
@@ -46,6 +48,8 @@ pub struct Orbited {
     open: bool,
     /// Watched, and the account doesn't know yet: the season, the video's version, the send it belongs to.
     untold: Option<(String, Option<i64>, Option<String>)>,
+    /// When the card came for the first time.
+    came: Option<Instant>,
     /// When the icon took the card's place: it is lit for a while.
     fresh: Option<Instant>,
     /// Where the card's light was last, in the window.
@@ -84,6 +88,7 @@ impl Orbited {
             entry: Entry::None,
             open: false,
             untold: None,
+            came: None,
             fresh: None,
             light: Rc::default(),
             _asking: None,
@@ -153,6 +158,9 @@ impl Orbited {
             }
             _ => Entry::None,
         };
+        if self.entry == Entry::Card {
+            self.came.get_or_insert_with(Instant::now);
+        }
         cx.notify();
     }
 
@@ -197,6 +205,12 @@ impl Orbited {
                 let _ = this.update(cx, |me, cx| me.calm(cx));
             }));
         }
+    }
+
+    /// The card folds away while its light flies to the icon: for how long now.
+    fn folding(&self, cx: &App) -> Option<f32> {
+        let since = self.fresh.filter(|_| self.entry == Entry::Icon && !cx.reduce_motion())?.elapsed();
+        (since < FOLD).then(|| since.as_secs_f32())
     }
 
     fn calm(&mut self, cx: &mut Context<Self>) {
@@ -321,89 +335,8 @@ pub fn open(window: &mut Window, cx: &mut App) {
 /// The light's way from the card to the bar; how long the word beside the icon stays.
 const FLIGHT: Duration = Duration::from_millis(760);
 const COACH: Duration = Duration::from_secs(6);
-
-/// `k` of `a` in `b`, as CSS mixes them (`color-mix(in srgb, …)`).
-fn mix(a: Hsla, k: f32, b: Hsla) -> Hsla {
-    let (a, b) = (Rgba::from(a), Rgba::from(b));
-    let m = |x: f32, y: f32| x * k + y * (1.0 - k);
-    Rgba { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: 1.0 }.into()
-}
-
-fn hex(color: Hsla) -> String {
-    let v = Rgba::from(color);
-    let n = |x: f32| (x * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", n(v.r), n(v.g), n(v.b))
-}
-
-/// The accent hotter and deeper: the sun's core, its body, its dark limb.
-struct Heat {
-    hot: Hsla,
-    warm: Hsla,
-    deep: Hsla,
-}
-
-fn heat() -> Heat {
-    let a = c("accent");
-    Heat { hot: mix(a, 0.14, white()), warm: mix(a, 0.64, white()), deep: mix(a, 0.56, black()) }
-}
-
-/// A place on a tilted orbit after `share` of its way round: from its left end along the near side, then back along the far one.
-fn on_orbit(share: f32, (x, y): (f32, f32), (rx, ry): (f32, f32), tilt: f32) -> (f32, f32) {
-    const STEPS: usize = 96;
-    let at = |i: usize| {
-        let a = std::f32::consts::PI * (1.0 - 2.0 * i as f32 / STEPS as f32);
-        (rx * a.cos(), ry * a.sin())
-    };
-    let step = |i: usize| (at(i + 1).0 - at(i).0).hypot(at(i + 1).1 - at(i).1);
-    let mut left = share.rem_euclid(1.0) * (0..STEPS).map(step).sum::<f32>();
-    let mut i = 0;
-    while i + 1 < STEPS && left > step(i) {
-        left -= step(i);
-        i += 1;
-    }
-    let (a, b, k) = (at(i), at(i + 1), (left / step(i)).min(1.0));
-    let (px, py) = (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
-    let (sin, cos) = tilt.to_radians().sin_cos();
-    (x + px * cos - py * sin, y + px * sin + py * cos)
-}
-
-const SUN: (f32, f32) = (306.0, 84.0);
-const ORBIT: (f32, f32) = (104.0, 27.0);
-
-/// The sun low in the corner and the orbit round it: 328 × 114 units, the card at its usual size.
-fn sky() -> String {
-    const STARS: [(u32, u32, f32, f32); 14] = [
-        (18, 14, 0.5, 0.2), (64, 9, 0.6, 0.28), (112, 20, 0.5, 0.18), (150, 10, 0.7, 0.4), (176, 30, 0.5, 0.28), (208, 12, 0.8, 0.55), (232, 34, 0.5, 0.35),
-        (258, 8, 0.6, 0.5), (284, 22, 0.5, 0.3), (312, 10, 0.7, 0.45), (196, 52, 0.5, 0.3), (222, 104, 0.5, 0.25), (170, 100, 0.5, 0.2), (44, 104, 0.5, 0.14),
-    ];
-    let Heat { hot, warm, deep } = heat();
-    let (accent, txt, hot, warm, deep) = (hex(c("accent")), hex(c("txt")), hex(hot), hex(warm), hex(deep));
-    let stars: String = STARS.iter().map(|(x, y, r, o)| format!(r#"<circle cx="{x}" cy="{y}" r="{r}" fill="{txt}" opacity="{o}"/>"#)).collect();
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 328 114"><defs>
-<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(315 89) scale(176 128)"><stop offset="0" stop-color="{accent}" stop-opacity=".28"/><stop offset=".7" stop-color="{accent}" stop-opacity="0"/></radialGradient>
-<radialGradient id="s" cx=".34" cy=".26" r=".86"><stop offset="0" stop-color="{hot}"/><stop offset=".26" stop-color="{warm}"/><stop offset=".6" stop-color="{accent}"/><stop offset="1" stop-color="{deep}"/></radialGradient>
-<radialGradient id="b"><stop offset=".5" stop-color="{accent}" stop-opacity=".46"/><stop offset="1" stop-color="{accent}" stop-opacity="0"/></radialGradient>
-<clipPath id="c"><circle cx="306" cy="84" r="64"/></clipPath></defs>
-<rect width="328" height="114" fill="url(#g)"/>{stars}<circle cx="306" cy="84" r="112" fill="url(#b)"/>
-<g transform="rotate(14 306 84)"><ellipse cx="306" cy="84" rx="104" ry="27" fill="none" stroke="{warm}" stroke-opacity=".58"/></g>
-<circle cx="306" cy="84" r="64" fill="url(#s)"/>
-<g clip-path="url(#c)" fill="{deep}" fill-opacity=".26"><path d="M236 62q40-9 100-2v9q-60-7-100 2z"/><path d="M236 86q44-8 100-1v6q-56-7-100 1z"/><path d="M240 104q40-6 96 0v5q-56-6-96 0z"/></g>
-<path d="M246.5 60.5A64 64 0 0 1 300 20.3" fill="none" stroke="{hot}" stroke-opacity=".6" stroke-width=".8"/>
-<g transform="rotate(14 306 84)" fill="none"><path d="M202 84a104 27 0 1 0 208 0" stroke="{hot}" stroke-opacity=".82" stroke-width="1.1"/><path d="M202 84a104 27 0 1 0 208 0" stroke="{deep}" stroke-opacity=".78" stroke-width="1.3" clip-path="url(#c)"/></g></svg>"##
-    )
-}
-
-/// The same planet small, for the card of one line.
-fn planet() -> String {
-    let Heat { hot, warm, deep } = heat();
-    let (accent, hot, warm, deep) = (hex(c("accent")), hex(hot), hex(warm), hex(deep));
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs><radialGradient id="s" cx=".34" cy=".26" r=".86"><stop offset="0" stop-color="{hot}"/><stop offset=".26" stop-color="{warm}"/><stop offset=".6" stop-color="{accent}"/><stop offset="1" stop-color="{deep}"/></radialGradient></defs>
-<g transform="rotate(-20 16 16)"><ellipse cx="16" cy="16" rx="14.5" ry="5" fill="none" stroke="{warm}" stroke-opacity=".58"/></g><circle cx="16" cy="16" r="8.2" fill="url(#s)"/>
-<g transform="rotate(-20 16 16)"><path d="M1.5 16a14.5 5 0 1 0 29 0" fill="none" stroke="{hot}" stroke-opacity=".82" stroke-width="1.1"/><circle cx="6.4" cy="19.6" r="1.9" fill="{hot}"/></g></svg>"##
-    )
-}
+/// The card folding away.
+const FOLD: Duration = Duration::from_millis(440);
 
 const PLAY: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 10"><path fill="#000" d="M1.2.5 8.3 4.6a.46.46 0 0 1 0 .8L1.2 9.5A.47.47 0 0 1 .5 9.1V.9a.47.47 0 0 1 .7-.4z"/></svg>"##;
 const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12.2" r="5.5"/><path d="M5.2 12.34A10.4 4-30 0 0 2.99 17.4 10.4 4-30 0 0 21.01 7 10.4 4-30 0 0 15.52 6.38"/></svg>"##;
@@ -445,7 +378,9 @@ impl EntryCard {
 
     /// Whether there is a card now, for the space around it.
     pub fn shown(cx: &mut App) -> bool {
-        orbited(cx).read(cx).entry == Entry::Card
+        let o = orbited(cx);
+        let o = o.read(cx);
+        o.entry == Entry::Card || o.folding(cx).is_some()
     }
 
     fn action(small: bool) -> Div {
@@ -464,7 +399,7 @@ impl EntryCard {
             .text_size(r(if small { 0.75 } else { 0.8125 }))
             .font_weight(FontWeight::BOLD)
             .whitespace_nowrap()
-            .shadow(vec![BoxShadow { color: accent.opacity(0.4), offset: point(px(0.0), px(2.0)), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }])
+            .shadow(vec![common::inner(0.0, 1.0, white().opacity(0.38)), BoxShadow { color: accent.opacity(0.4), offset: point(px(0.0), px(2.0)), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }])
             .child(svg().data(PLAY.as_bytes()).w(r(0.5625)).h(r(0.625)).text_color(c("ink")))
             .child(t("orbited.card.watch"))
     }
@@ -485,71 +420,161 @@ impl EntryCard {
     }
 }
 
+/// How far the card has come after `since` seconds: its room, itself, its sun, the light that runs over it (each 0..1).
+struct Arriving {
+    room: f32,
+    card: f32,
+    sun: f32,
+    shine: f32,
+}
+
+impl Arriving {
+    const LASTS: f32 = 1.3;
+
+    fn at(since: f32) -> Arriving {
+        let part = |from: f32, long: f32| ((since - from) / long).clamp(0.0, 1.0);
+        let slow = |t: f32| ease::bezier(0.22, 1.0, 0.36, 1.0, t);
+        // SwiftUI's `.smooth`.
+        let spring = |t: f32| 1.0 - (1.0 + 8.6 * t) * (-8.6 * t).exp();
+        Arriving { room: spring(part(0.0, 0.46)), card: slow(part(0.08, 0.42)), sun: slow(part(0.1, 1.1)), shine: ease::ease_out(part(0.4, 0.9)) }
+    }
+
+    /// Going again.
+    fn folding(since: f32) -> Arriving {
+        let room = 1.0 - ease::bezier(0.22, 1.0, 0.36, 1.0, ((since - 0.1) / 0.34).clamp(0.0, 1.0));
+        Arriving { room, card: 1.0 - ease::ease_in((since / 0.2).min(1.0)), sun: 1.0, shine: 1.0 }
+    }
+
+    /// The light across the card, from its left to its right.
+    fn light(&self) -> Option<Div> {
+        let half = |from: f32, a: f32, b: f32| div().absolute().top_0().h_full().left(relative(from)).w(relative(0.12)).bg(linear_gradient(90.0, linear_color_stop(white().opacity(a), 0.0), linear_color_stop(white().opacity(b), 1.0)));
+        let at = self.shine * 2.2 - 1.1;
+        (self.shine > 0.0 && self.shine < 1.0).then(|| div().absolute().inset_0().child(half(at + 0.38, 0.0, 0.14)).child(half(at + 0.5, 0.14, 0.0)))
+    }
+}
+
+/// The title in lines about as long as each other (`text-wrap: balance`), none wider than `room`.
+fn balanced(text: &str, room: f32, wide: impl Fn(&str) -> f32) -> Vec<String> {
+    let fill = |room: f32| {
+        let mut lines: Vec<String> = Vec::new();
+        for word in text.split_whitespace() {
+            match lines.last_mut().filter(|l| wide(&format!("{l} {word}")) <= room) {
+                Some(line) => *line = format!("{line} {word}"),
+                None => lines.push(word.to_owned()),
+            }
+        }
+        lines
+    };
+    let most = fill(room).len();
+    let (mut low, mut high) = (0.0, room);
+    for _ in 0..8 {
+        let middle = (low + high) / 2.0;
+        if fill(middle).len() > most { low = middle } else { high = middle }
+    }
+    fill(high)
+}
+
+/// The title of the card in its own face, `size` rem big.
+fn title(text: &str, size: f32, room: Option<f32>, window: &Window, cx: &App) -> Div {
+    const APART: f32 = -0.018;
+    let family = card::title_font(cx);
+    let rem = window.rem_size();
+    let big = r(size).to_pixels(rem);
+    let bold = Font { weight: FontWeight::BOLD, ..font(family) };
+    let wide = |s: &str| {
+        let run = TextRun { len: s.len(), font: bold.clone(), color: white(), background_color: None, underline: None, strikethrough: None };
+        let line = window.text_system().shape_line(s.to_owned().into(), big, &[run], None);
+        (line.width() + big * APART * s.chars().count() as f32).as_f32()
+    };
+    let lines = room.map_or_else(|| vec![text.to_owned()], |most| balanced(text, r(most).to_pixels(rem).as_f32(), wide));
+    div().flex().flex_col().font_family(family).font_weight(FontWeight::BOLD).text_size(big).line_height(relative(1.15)).children(lines.iter().map(|l| shape::spaced(l, APART, big)))
+}
+
 impl Render for EntryCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let o = orbited(cx);
         let o = o.read(cx);
-        let (Entry::Card, Some(live)) = (o.entry, &o.live) else { return div() };
+        let folding = o.folding(cx);
+        let Some(live) = o.live.as_ref().filter(|_| o.entry == Entry::Card || folding.is_some()) else { return div() };
         let (season, sub, light) = (live.w.season.clone(), subline(&live.w), o.light.clone());
-        let title = tp("orbited.card.ready", &[("season", &season)]);
+        let came = if cx.reduce_motion() { None } else { o.came.map(|c| c.elapsed().as_secs_f32()).filter(|s| *s < Arriving::LASTS) };
+        let moving = folding.map(Arriving::folding).or(came.map(Arriving::at));
+        let words = tp("orbited.card.ready", &[("season", &season)]);
         let width = self.width.get();
         let view = window.viewport_size();
         let line = width < 272.0 || (view.height <= px(800.0) && view.width >= px(921.0));
         let wide = !line && width >= 480.0;
+        let high = if line { 3.25 } else if wide { 6.5 } else { 7.5 };
         let accent = c("accent");
-        let night = mix(c("bg"), 0.88, accent);
         let edge = accent.opacity(0.42);
         let card = div()
             .id("orbited-card")
             .role(Role::Button)
-            .aria_label(title.clone())
+            .aria_label(words.clone())
             .tab_index(0)
             .relative()
             .w_full()
+            .h(r(high))
             .overflow_hidden()
             .rounded(r(0.625))
             .border_1()
             .border_color(edge)
-            .bg(linear_gradient(100.0, linear_color_stop(night, 0.0), linear_color_stop(c("panel"), 1.0)))
             .font_family(common::sans())
             .text_color(c("txt"))
             .cursor_pointer()
             .hover(move |s| s.border_color(accent).shadow(vec![BoxShadow { color: accent.opacity(0.16), offset: point(px(0.0), px(6.0)), blur_radius: px(20.0), spread_radius: px(0.0), inset: false }]))
             .focus_visible(|s| s.border_color(c("hi")))
-            .on_click(|_, window, cx| open(window, cx));
-        let name = div().font_weight(FontWeight::BOLD).child(title);
-        let card = if line {
-            let art = common::svg_picture(&planet(), 96, cx);
-            card.flex()
-                .items_center()
-                .gap(r(0.4375))
-                .h(r(3.25))
-                .pl(r(0.5))
-                .pr(r(0.5625))
-                .children(art.map(|p| img(p).flex_none().size(r(1.75))))
-                .child(name.flex_1().min_w_0().text_size(r(0.8125)).line_height(r(0.975)).line_clamp(2))
-                .child(Self::action(true))
-        } else {
-            let high = if wide { 6.5 } else { 7.5 };
-            let scale = high * 16.0 / 114.0;
-            let art = common::svg_picture(&sky(), 984, cx);
-            card.flex()
-                .flex_col()
-                .justify_center()
-                .items_start()
-                .h(r(high))
-                .pl(r(if wide { 1.125 } else { 0.875 }))
-                .pr(r(0.875))
-                .children(art.map(|p| img(p).absolute().right_0().top_0().h_full().w(u(328.0 * scale)).object_fit(ObjectFit::Fill).rounded_tr(r(0.55)).rounded_br(r(0.55))))
-                .children(Self::you(scale))
-                .child(div().text_color(accent).font_family(mono()).font_weight(FontWeight::BOLD).text_size(r(0.625)).line_height(r(0.625)).child(format!("ORBITED · {season}")))
-                .child(name.mt(r(0.4375)).when(!wide, |d| d.max_w(r(11.25))).text_size(r(if wide { 1.375 } else { 1.0625 })).line_height(relative(1.15)))
-                .child(div().flex().items_center().gap(r(0.5625)).mt(r(0.625)).child(Self::action(false)).child(div().whitespace_nowrap().text_color(c("txt3")).font_weight(FontWeight::MEDIUM).text_size(r(0.6875)).child(sub)))
-                .child(common::tick(66))
-        };
+            .on_click(|_, window, cx| open(window, cx))
+            .child(ground());
+        let card = if line { Self::in_a_line(card, &words, cx) } else { Self::whole(card, &season, title(&words, if wide { 1.375 } else { 1.0625 }, (!wide).then_some(11.25), window, cx), sub, (high, wide), moving.as_ref().map_or(1.0, |m| m.sun), cx) };
         // Where the light flies from when the icon takes over.
         let spot = canvas(move |b, _, _| light.set(point(b.right() - b.size.height * 0.5, b.top() + b.size.height * 0.6)), |_, _, _, _| ()).absolute().inset_0();
-        div().relative().w_full().child(card.child(spot)).child(common::measure(&self.width))
+        let card = card.when(folding.is_none(), |d| d.child(spot));
+        let out = div().relative().w_full();
+        let Some(m) = moving else { return out.child(card).child(common::measure(&self.width)) };
+        window.request_animation_frame();
+        let lift = if folding.is_some() { 0.0 } else { 0.375 * (1.0 - m.card) };
+        out.h(r(high * m.room)).overflow_hidden().child(card.opacity(m.card).top(r(lift)).children(m.light())).child(common::measure(&self.width))
+    }
+}
+
+/// What the card stands on: the night, going over into the panels' colour.
+fn ground() -> Div {
+    let (night, panel) = (mix(c("bg"), 0.88, c("accent")), c("panel"));
+    gradient::ground(100.0, &[(night, 0.0), (mix(night, 0.55, panel), 0.62), (panel, 1.0)], r(0.5625))
+}
+
+impl EntryCard {
+    /// Where there is little room.
+    fn in_a_line(card: Stateful<Div>, words: &str, cx: &mut App) -> Stateful<Div> {
+        let art = common::svg_picture(&planet(), 96, cx);
+        card.flex()
+            .items_center()
+            .gap(r(0.4375))
+            .pl(r(0.5))
+            .pr(r(0.5625))
+            .children(art.map(|p| img(p).relative().flex_none().size(r(1.75))))
+            .child(div().relative().flex_1().min_w_0().font_family(card::title_font(cx)).font_weight(FontWeight::BOLD).text_size(r(0.8125)).line_height(r(0.975)).line_clamp(2).child(words.to_owned()))
+            .child(Self::action(true).relative())
+    }
+
+    /// The window on the season; `sun`: how far it has risen.
+    fn whole(card: Stateful<Div>, season: &str, title: Div, sub: String, (high, wide): (f32, bool), sun: f32, cx: &mut App) -> Stateful<Div> {
+        let scale = high * 16.0 / 114.0;
+        let art = common::svg_picture(&sky(), 984, cx);
+        let head = shape::spaced(&format!("ORBITED · {season}"), 0.14, r(0.625)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(r(0.625)).line_height(r(0.625));
+        card.flex()
+            .flex_col()
+            .justify_center()
+            .items_start()
+            .pl(r(if wide { 1.125 } else { 0.875 }))
+            .pr(r(0.875))
+            .children(art.map(|p| img(p).absolute().right_0().top(r(1.75 * (1.0 - sun))).h_full().w(u(328.0 * scale)).opacity(0.2 + 0.8 * sun).object_fit(ObjectFit::Fill).rounded_tr(r(0.55)).rounded_br(r(0.55))))
+            .children((sun >= 1.0).then(|| Self::you(scale)).into_iter().flatten())
+            .child(head.relative())
+            .child(title.relative().mt(r(0.4375)))
+            .child(div().relative().flex().items_center().gap(r(0.5625)).mt(r(0.625)).child(Self::action(false)).child(div().whitespace_nowrap().text_color(c("txt3")).font_weight(FontWeight::MEDIUM).text_size(r(0.6875)).child(sub)))
+            .child(common::tick(66))
     }
 }
 

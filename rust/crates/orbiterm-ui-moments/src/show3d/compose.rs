@@ -10,7 +10,8 @@ use anyhow::{Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use orbiterm_gpu::Gpu;
 use orbiterm_gpu::scene::*;
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 /// From here on the sealant retreats along the cracks.
 const TAIL_FROM: f64 = 11_400.0;
@@ -125,7 +126,7 @@ impl Show3d {
                 if self.sealing { [[0.0; 12]; 3] } else { self.over }
             }
             None => {
-                let mut c = self.cracks.lock().unwrap();
+                let mut c = self.cracks.lock();
                 if c.render(t) {
                     c.out.update_texture(&self.cracks_tex);
                 }

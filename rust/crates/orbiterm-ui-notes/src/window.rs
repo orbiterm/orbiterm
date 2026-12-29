@@ -4,8 +4,10 @@ use crate::panel::NotePanel;
 use crate::{native, state};
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_base::paths::hidden;
 use orbiterm_base::{prefs, t};
-use serde_json::{Map, Value, json};
+use orbiterm_ui::system::numbers;
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -53,12 +55,6 @@ pub fn windows(cx: &App) -> HashMap<String, (bool, bool)> {
     cx.try_global::<Windows>().map(|w| w.0.iter().map(|(id, o)| (id.clone(), (o.on_top, !o.aside))).collect()).unwrap_or_default()
 }
 
-/// The editor of the note's window, for whoever drives the window without a user (the drawing programs).
-pub fn editor_of(id: &str, cx: &App) -> Option<(AnyWindowHandle, Entity<crate::editor::NoteEditor>)> {
-    let own = cx.try_global::<Windows>()?.0.get(id)?;
-    Some((own.window.into(), own.panel.read(cx).editor()?.clone()))
-}
-
 pub(crate) fn on_top(id: &str, cx: &App) -> bool {
     cx.try_global::<Windows>().and_then(|w| w.0.get(id)).is_some_and(|o| o.on_top)
 }
@@ -96,10 +92,6 @@ fn main_window(cx: &mut App) -> Option<isize> {
     main.update(cx, |_, window, _| native::handle(window)).ok()?
 }
 
-fn hidden() -> bool {
-    std::env::var_os("ORBITERM_HIDDEN").is_some()
-}
-
 fn open(id: &str, focus: bool, cx: &mut App) {
     let Some(lib) = state::library(cx) else { return };
     let Some(brief) = lib.brief(id) else { return };
@@ -125,6 +117,7 @@ fn open(id: &str, focus: bool, cx: &mut App) {
         display_id: orbiterm_ui::display::at(&bounds, cx),
         titlebar: Some(TitlebarOptions { title: Some(title(if state::streamer(cx) { "" } else { &brief.name }).into()), appears_transparent: true, traffic_light_position: None }),
         app_owns_titlebar_drag: cfg!(target_os = "macos"),
+        is_minimizable: false,
         window_min_size: Some(size(px(280.0), px(160.0))),
         window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
@@ -224,10 +217,6 @@ pub fn step_aside(aside: bool, cx: &mut App) {
     }
 }
 
-fn numbers(b: Bounds<Pixels>) -> Value {
-    json!([f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)])
-}
-
 /// Where it was left, else 560 × 440 over the middle of the dashboard, each one more a step down.
 fn start(saved: Option<&Value>, cx: &mut App) -> Bounds<Pixels> {
     if let Some(b) = saved.and_then(|v| frame_of(v, cx)) {
@@ -245,10 +234,12 @@ fn start(saved: Option<&Value>, cx: &mut App) -> Bounds<Pixels> {
     fit(Bounds::new(point(area.center().x - own.width / 2.0 + step, top + step), own), cx)
 }
 
-/// Our four numbers, or the earlier app's "{{x, y}, {w, h}}", which counts from the bottom of the main display.
+/// Our four numbers, or the earlier app's: "{{x, y}, {w, h}}" on the Mac, which counts from the bottom of the main display, and
+/// { x, y, width, height } on Windows.
 fn frame_of(v: &Value, cx: &App) -> Option<Bounds<Pixels>> {
     let n: Vec<f32> = match v {
         Value::Array(a) => a.iter().filter_map(|v| Some(v.as_f64()? as f32)).collect(),
+        Value::Object(o) => ["x", "y", "width", "height"].iter().filter_map(|k| Some(o.get(*k)?.as_f64()? as f32)).collect(),
         Value::String(s) => s.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).filter_map(|x| x.parse().ok()).collect(),
         _ => return None,
     };
@@ -282,6 +273,8 @@ struct NoteWindow {
     panel: Entity<NotePanel>,
     /// Keeps where it was put, once it stands still.
     settle: Option<Task<()>>,
+    /// The title the window has now: a language change makes a nameless note's another.
+    titled: String,
     _subs: [Subscription; 2],
 }
 
@@ -302,7 +295,7 @@ impl NoteWindow {
             let name = if state::streamer(cx) { String::new() } else { panel.read(cx).name(cx) };
             window.set_window_title(&title(&name));
         });
-        NoteWindow { id, panel, settle: None, _subs: [moved, again] }
+        NoteWindow { id, panel, settle: None, titled: String::new(), _subs: [moved, again] }
     }
 }
 
@@ -310,6 +303,12 @@ impl Render for NoteWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = prefs::number("uiScale").filter(|s| (0.5..=3.0).contains(s)).unwrap_or(1.0) as f32;
         window.set_rem_size(px(orbiterm_ui::TEXT * scale));
+        let name = if state::streamer(cx) { String::new() } else { self.panel.read(cx).name(cx) };
+        let words = title(&name);
+        if words != self.titled {
+            window.set_window_title(&words);
+            self.titled = words;
+        }
         let id = self.id.clone();
         div()
             .key_context("Note")
@@ -322,7 +321,7 @@ impl Render for NoteWindow {
             .font_family(orbiterm_ui::mono())
             .on_key_down(move |ev, window, cx| {
                 let k = &ev.keystroke;
-                let closes = k.modifiers.secondary(cx) && !k.modifiers.shift && !k.modifiers.alt && k.key == "w";
+                let closes = k.modifiers.secondary(cx) && (cfg!(windows) || !k.modifiers.shift) && !k.modifiers.alt && k.key == "w";
                 // Esc closes it once nothing in the note wanted it.
                 if closes || (k.key == "escape" && !k.modifiers.modified() && !orbiterm_ui::layer::has_sheet(window, cx)) {
                     cx.stop_propagation();

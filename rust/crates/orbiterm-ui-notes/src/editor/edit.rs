@@ -56,34 +56,23 @@ impl NoteEditor {
         cx.notify();
     }
 
-    /// The text from `a` to `z` out of the document: the first block keeps what is before it and takes what the last had after
-    /// it, the blocks between go. What is typed on after it is the same step.
-    fn take_out(&mut self, a: Pos, z: Pos) {
-        let (ida, idz) = (self.blocks[a.b].id.clone(), self.blocks[z.b].id.clone());
-        let la = len16(&self.blocks[a.b].text);
-        let between: Vec<String> = self.blocks[(a.b + 1).min(z.b)..z.b].iter().map(|b| b.id.clone()).collect();
-        self.edit_from(a, |d| {
-            d.stop_capturing();
-            if a.b == z.b {
-                return d.text_delete(&ida, a.at, z.at - a.at);
-            }
-            d.text_delete(&ida, a.at, la - a.at);
-            d.text_delete(&idz, 0, z.at);
-            d.remove(&between);
-            d.merge(&ida, &idz);
-        });
-        self.reload();
-        self.set_caret(a, false);
-    }
-
-    /// The selection across blocks goes; the caret waits where they meet.
-    pub(crate) fn cut_across(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The selection across blocks goes; the caret waits where they meet. With `typed` what is typed there is the same step.
+    pub(crate) fn cut_across(&mut self, typed: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((a, z)) = self.across() else { return };
         if self.locked() {
             return;
         }
         self.lib.typed();
-        self.take_out(a, z);
+        let (ida, idz) = (self.blocks[a.b].id.clone(), self.blocks[z.b].id.clone());
+        self.edit_from(a, |d| {
+            d.stop_capturing();
+            if typed {
+                d.typing();
+            }
+            ops::take_out(d, (&ida, a.at), (&idz, z.at));
+        });
+        self.reload();
+        self.set_caret(a, false);
         self.after_edit(cx);
         self.reveal(window);
     }
@@ -104,7 +93,7 @@ impl NoteEditor {
             return self.let_go(false, window, cx);
         }
         if range.is_none() && self.marked.is_none() && self.across().is_some() {
-            self.cut_across(window, cx);
+            self.cut_across(!s.is_empty(), window, cx);
             if s.is_empty() {
                 return;
             }
@@ -123,9 +112,12 @@ impl NoteEditor {
         }
         let id = self.blocks[b].id.clone();
         self.lib.typed();
-        self.edit(|d| d.text_replace(&id, from, to, s));
+        self.edit(|d| {
+            d.typing();
+            d.text_replace(&id, from, to, s);
+        });
         self.reload_block(b);
-        let end = from + len16(s);
+        let end = if mark { from + len16(s) } else { self.drop_empty_links(b, from + len16(s)) };
         self.set_caret(Pos { b, at: end }, false);
         self.marked = (mark && !s.is_empty()).then_some(from..end);
         // Markdown's markers at a plain block's start, and the "/" menu.
@@ -137,9 +129,26 @@ impl NoteEditor {
             }
         }
         self.update_slash();
-        self.find_again();
         self.after_edit(cx);
         self.reveal(window);
+    }
+
+    /// Named links emptied of their words go whole; where the caret at `at` is after that.
+    fn drop_empty_links(&mut self, b: usize, mut at: usize) -> usize {
+        if self.blocks[b].kind == "code" {
+            return at;
+        }
+        let empty = orbiterm_notes::markdown::empty_links(&self.blocks[b].text);
+        if empty.is_empty() {
+            return at;
+        }
+        let id = self.blocks[b].id.clone();
+        for (s, e) in empty.into_iter().rev() {
+            self.edit(|d| d.text_delete(&id, s, e - s));
+            at = if at > e { at - (e - s) } else { at.min(s) };
+        }
+        self.reload_block(b);
+        at
     }
 
     /// The blocks that light up go; the caret waits where they were.

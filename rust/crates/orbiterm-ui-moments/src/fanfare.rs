@@ -118,7 +118,7 @@ impl Now {
         let mut all = div();
         for (i, line) in l.log.iter().take(typed).enumerate() {
             let (color, light) = if i == 0 { (c("red"), Shade::new(10.0 * self.unit, c("red").opacity(0.85))) } else { (self.rank, Shade::new(8.0 * self.unit, self.rank.opacity(0.7))) };
-            let look = || Look { size, weight: FontWeight::BOLD, apart: 0.06, tall: 1.65, shades: vec![light], blur: 0.0, fine: 1.0 };
+            let look = || Look { family: orbiterm_ui::mono(), size, weight: FontWeight::BOLD, apart: 0.06, tall: 1.65, shades: vec![light], blur: 0.0, fine: 1.0 };
             let words = r.shelf.words(("log", i), &[(line.clone(), color)], look, size, window);
             let pose = Pose { lean: if self.shown < 1.0 { self.pose.lean } else { 0.0 }, shift: if self.shown < 1.0 { self.pose.shift } else { Point::default() }, ..self.pose };
             let (left, top) = (px(self.w * 0.03) + pose.shift.x, px(self.h * 0.04 + i as f32 * size * 1.65));
@@ -144,7 +144,7 @@ impl Now {
 
         let shades = vec![Shade::new(size * 0.1, self.rank.opacity(0.95)), Shade::new(size * 0.45, self.rank.opacity(0.55))];
         let blur = if self.since >= 0.0 { 6.0 * self.unit } else { 0.0 };
-        let look = |shades: Vec<Shade>, blur: f32, fine: f32| Look { size, weight: FontWeight::EXTRA_BOLD, apart: 0.04, tall: 1.0, shades, blur, fine };
+        let look = |shades: Vec<Shade>, blur: f32, fine: f32| Look { family: orbiterm_ui::mono(), size, weight: FontWeight::EXTRA_BOLD, apart: 0.04, tall: 1.0, shades, blur, fine };
         let whole = r.shelf.words(("title", (blur > 0.0) as usize), &[(word.clone(), white())], || look(shades, blur, 1.0), size, window);
         // The slices blend "screen" with the light round the title.
         let lit = |color: Hsla| {
@@ -170,7 +170,8 @@ impl Now {
     }
 
     /// A new rank's headband: it drops onto the title and settles.
-    fn band(&self, image: Arc<RenderImage>, wide: f32, y: f32) -> Option<Div> {
+    fn band(&self, image: Arc<RenderImage>, wide: f32, y: f32, r: &mut Running) -> Option<Div> {
+        let light = r.shelf.halo(&image, wide, 10.0 * self.unit, self.rank.opacity(0.45));
         (self.since >= 0.0).then(|| {
             let e = bezier(0.2, 1.4, 0.45, 1.0, (self.since / 700.0).min(1.0));
             let left = 1.0 - e;
@@ -179,7 +180,12 @@ impl Now {
             let turn = -6.0 * left;
             let about = if turn.abs() > 0.01 { rest.center() + shift } else { self.pose.about };
             let pose = Pose { scale: 1.0 + 0.5 * left, turn: if turn.abs() > 0.01 { turn } else { 0.0 }, about, shift, ..self.pose };
-            let drawn = canvas(|_, _, _| {}, move |_, _, window, _| lay(window, &image, rest, rest.center(), &pose, None, false));
+            let drawn = canvas(|_, _, _| {}, move |_, _, window, _| {
+                if let Some((light, round)) = light {
+                    lay(window, &light, round + rest.origin, rest.center(), &pose, None, true);
+                }
+                lay(window, &image, rest, rest.center(), &pose, None, false);
+            });
             div().absolute().inset_0().opacity(e.clamp(0.0, 1.0)).child(drawn.size_full())
         })
     }
@@ -209,12 +215,15 @@ impl Now {
         // Farthest-corner: an ellipse as wide and high as its farthest sides, times the root of two.
         let far = |side: f32| px(side * std::f32::consts::SQRT_2 * 0.62);
         let light = shine(light, point(px(self.w / 2.0), px(self.h * 0.46)), size(far(self.w / 2.0), far(self.h * 0.54)), 1.0);
-        let step = (self.ms / 75.0) as u64;
+        // tk-noise: its picture is as large as the screen and 40 % more on each side.
+        const DRIFT: [(f32, [f32; 2]); 6] = [(0.0, [0.0, 0.0]), (0.2, [-6.0, 4.0]), (0.4, [5.0, -3.0]), (0.6, [-3.0, -6.0]), (0.8, [6.0, 5.0]), (1.0, [0.0, 0.0])];
+        let [dx, dy] = frames(&DRIFT, stairs(6.0), self.ms / 450.0 % 1.0);
         let grain = canvas(|_, _, _| {}, move |b, _, window, _| {
             // On whole points, where its pixels are the screen's.
-            let mut y = -(rnd(1, step, 2) * 220.0).round();
+            let first = |side: Pixels, by: f32| (side.as_f32() * (by / 100.0 * 1.8 - 0.4)).round().rem_euclid(220.0) - 220.0;
+            let mut y = first(b.size.height, dy);
             while y < b.size.height.as_f32() {
-                let mut x = -(rnd(1, step, 1) * 220.0).round();
+                let mut x = first(b.size.width, dx);
                 while x < b.size.width.as_f32() {
                     let tile = Bounds::new(b.origin + point(px(x), px(y)), size(px(220.0), px(220.0)));
                     let _ = window.paint_image(tile, tile, Corners::default(), noise.clone(), 0, false);
@@ -253,9 +262,9 @@ impl Now {
         let rows: Vec<Rc<Words>> = wrapped(&runs, s2, bold, 0.3, w * 0.92, window)
             .into_iter()
             .enumerate()
-            .map(|(i, row)| r.shelf.words(("sub", i), &row, || Look { size: s2, weight: bold, apart: 0.3, tall: 1.35, shades: shades(), blur: 0.0, fine: 1.0 }, s2, window))
+            .map(|(i, row)| r.shelf.words(("sub", i), &row, || Look { family: orbiterm_ui::mono(), size: s2, weight: bold, apart: 0.3, tall: 1.35, shades: shades(), blur: 0.0, fine: 1.0 }, s2, window))
             .collect();
-        let look = || Look { size: s3, weight: FontWeight::BOLD, apart: 0.5, tall: 1.35, shades: vec![Shade { down: self.unit, blur: 4.0 * self.unit, color: black() }], blur: 0.0, fine: 1.0 };
+        let look = || Look { family: orbiterm_ui::mono(), size: s3, weight: FontWeight::BOLD, apart: 0.5, tall: 1.35, shades: vec![Shade { down: self.unit, blur: 4.0 * self.unit, color: black() }], blur: 0.0, fine: 1.0 };
         let last = r.shelf.words(("last", 0), &[(l.last.clone(), self.rank.opacity(0.9))], look, s3, window);
 
         let big = (w * 0.15).min(h * 0.24).min(w * 1.2 / l.word.chars().count().max(1) as f32);
@@ -264,7 +273,7 @@ impl Now {
         let head = if band.is_some() { wide * 0.4 + h * 0.025 } else { 0.0 };
         let tall = head + big + h * 0.02 + rows.len() as f32 * s2 * 1.35 + h * 0.012 + s3 * 1.35;
         let top = (h - tall) / 2.0;
-        let mut all: Vec<Div> = band.and_then(|band| self.band(band, wide, top)).into_iter().chain(self.title(tk, l, big, top + head, r, window)).collect();
+        let mut all: Vec<Div> = band.and_then(|band| self.band(band, wide, top, r)).into_iter().chain(self.title(tk, l, big, top + head, r, window)).collect();
         let mut y = top + head + big + h * 0.02;
         for row in rows {
             all.extend(self.risen(row, y, 160.0));
@@ -278,10 +287,10 @@ impl Now {
 pub fn view(tk: &Takeover, to: i64, rank_up: bool, read_ms: u64, l: Lines, noise: Arc<RenderImage>, r: &mut Running, screen: Size<Pixels>, window: &Window) -> AnyElement {
     let now = Now::new(tk, to, read_ms, screen, crate::u(1.0).to_pixels(window.rem_size()).as_f32());
     let scan = canvas(|_, _, _| {}, |b, _, window, _| {
-        let mut y = b.top();
-        while y < b.bottom() {
+        let mut y = b.bottom() - px(1.0);
+        while y > b.top() - px(1.0) {
             window.paint_quad(fill(Bounds::new(point(b.left(), y), size(b.size.width, px(1.0))), black().opacity(0.3)));
-            y += px(3.0);
+            y -= px(3.0);
         }
     });
     let hint = tk.free.then(|| hint(t("messages.takeover.hint"), now.rank.opacity(0.85), now.ms - lock_ms(rank_up) as f32, screen, r, window));

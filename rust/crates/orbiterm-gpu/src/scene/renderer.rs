@@ -15,8 +15,9 @@ use super::{
     dfg::DFG_LUT,
     env::{FACE, HDR},
     frame::{FrameData, GlobalsU, LightsU, ObjectU, pad, tone_id},
+    geometry::GeometryData,
     material::{CustomShader, MaterialData, TextureSlot},
-    texture::{Filter, Wrap},
+    texture::{Filter, TextureData, TextureOptions, Wrap},
     util::{Blit, mip_levels},
 };
 use crate::{Gpu, camera::Camera};
@@ -379,22 +380,9 @@ impl Renderer {
         scene.update_world();
         let view = camera.view();
         let proj = camera.projection_matrix();
-        let view_proj = proj * view;
-        let cam_pos = camera.position;
         let (scene_env, env_intensity) = (scene.environment.clone(), scene.environment_intensity);
 
-        // Lights.
-        let mut lights: LightsU = Zeroable::zeroed();
-        let (mut nd, mut np, mut ns, mut nh) = (0usize, 0usize, 0usize, 0usize);
-        for (idx, n) in scene.nodes.iter().enumerate() {
-            let Some(n) = n else { continue };
-            let NodeKind::Light(l) = &n.kind else { continue };
-            if !n.visible || !self.node_visible(scene, NodeId(idx as u32)) {
-                continue;
-            }
-            self.collect_light(&mut lights, (&mut nd, &mut np, &mut ns, &mut nh), n.world.w_axis.truncate(), l);
-        }
-        lights.counts = [nd as u32, np as u32, ns as u32, nh as u32];
+        let lights = self.lights(scene);
 
         // Draw items.
         let mut objs: Vec<u8> = Vec::new();
@@ -412,38 +400,9 @@ impl Renderer {
                 NodeKind::Group | NodeKind::Light(_) => {}
                 NodeKind::Sprite(sp) => {
                     let m = sp.material.clone();
-                    let Some((bg, _)) = self.prepare_material(&m, scene_env.as_ref(), env_intensity) else { continue };
-                    let md = m.read();
-                    let key = PipeKey {
-                        shader: ShaderKind::Sprite,
-                        topology: Topology::Triangles,
-                        side: Side::Double,
-                        cw: false,
-                        blend: md.blending,
-                        depth_test: md.depth_test,
-                        depth_write: md.depth_write,
-                        color_write: md.color_write,
-                        format: dest.format,
-                        samples: dest.samples,
-                        vmask: 0,
-                    };
-                    let transparent = md.transparent;
-                    drop(md);
-                    let Some(pipeline) = self.pipeline(&key, None, 0) else {
-                        self.skipped += 1;
-                        continue;
-                    };
-                    let obj = self.push_object(&mut objs, &world, 0, 0, 0, 0, [1.0; 4]);
-                    let z = (view * world.w_axis).z;
-                    items.push(DrawItem {
-                        pipeline,
-                        mat_bg: bg,
-                        vbufs: vec![],
-                        index: None,
-                        kind: DrawKind::Sprite,
-                        obj,
-                        sort: (transparent, order, -z),
-                    });
+                    if let Some(item) = self.sprite_item(&m, &world, &view, order, &mut objs, dest, scene_env.as_ref(), env_intensity) {
+                        items.push(item);
+                    }
                 }
                 NodeKind::Mesh(dr) => {
                     let dr = dr.clone();
@@ -461,34 +420,7 @@ impl Renderer {
                 .then(a.sort.1.cmp(&b.sort.1))
                 .then(if a.sort.0 { b.sort.2.total_cmp(&a.sort.2) } else { a.sort.2.total_cmp(&b.sort.2) })
         });
-        let fog = scene.fog;
-        let enc_color = |c: Color| -> [f32; 4] {
-            if settings.srgb_output {
-                let s = c.to_srgb();
-                [s[0], s[1], s[2], 1.0]
-            } else {
-                [c.r, c.g, c.b, 1.0]
-            }
-        };
-        let globals = GlobalsU {
-            view: mat4_arr(&view),
-            proj: mat4_arr(&proj),
-            view_proj: mat4_arr(&view_proj),
-            inv_view: mat4_arr(&view.inverse()),
-            camera_pos: [cam_pos.x, cam_pos.y, cam_pos.z, 1.0],
-            viewport: [dest.size.0 as f32, dest.size.1 as f32],
-            time,
-            exposure: settings.exposure,
-            fog_color: fog.map(|f| enc_color(f.color)).map(|mut c| {
-                c[3] = 1.0;
-                c
-            }).unwrap_or([0.0; 4]),
-            fog_range: fog.map(|f| [f.near, f.far, 0.0, 0.0]).unwrap_or([0.0; 4]),
-            tone: tone_id(settings.tone_mapping),
-            srgb_out: settings.srgb_output as u32,
-            ortho: camera.is_orthographic() as u32,
-            pixel_ratio: settings.pixel_ratio,
-        };
+        let globals = globals(scene, camera, (&view, &proj), dest, settings, time);
         let (bg0, bg2) = self.data.put(encoder, &globals, &lights, &mats, &objs);
 
         // Clear colour: the background, converted like three does.
@@ -498,57 +430,12 @@ impl Renderer {
                     Some(bg) => (bg, 1.0f32),
                     None => (Color::linear(rgb[0], rgb[1], rgb[2]), a),
                 };
-                let c4 = enc_color(c);
+                let c4 = enc_color(c, settings);
                 wgpu::LoadOp::Clear(wgpu::Color { r: (c4[0] * a) as f64, g: (c4[1] * a) as f64, b: (c4[2] * a) as f64, a: a as f64 })
             }
             None => wgpu::LoadOp::Load,
         };
-        let (view_a, resolve) = match dest.msaa {
-            Some(m) if dest.samples > 1 => (m, Some(dest.view)),
-            _ => (dest.view, None),
-        };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("scene"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: view_a,
-                depth_slice: None,
-                resolve_target: resolve,
-                ops: wgpu::Operations {
-                    load,
-                    store: if resolve.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: dest.depth,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_bind_group(0, &bg0, &[]);
-        for it in &items {
-            pass.set_pipeline(&it.pipeline);
-            pass.set_bind_group(1, &it.mat_bg, &[]);
-            pass.set_bind_group(2, &bg2, &[it.obj]);
-            for (i, b) in it.vbufs.iter().enumerate() {
-                pass.set_vertex_buffer(i as u32, b.slice(..));
-            }
-            match &it.kind {
-                DrawKind::Sprite => pass.draw(0..6, 0..1),
-                DrawKind::Points { first, count } => pass.draw(0..6, *first..*first + *count),
-                DrawKind::Mesh { first, count, instances, indexed } => {
-                    if *indexed {
-                        pass.set_index_buffer(it.index.as_ref().unwrap().slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(*first..*first + *count, 0, 0..*instances);
-                    } else {
-                        pass.draw(*first..*first + *count, 0..*instances);
-                    }
-                }
-            }
-        }
-        drop(pass);
+        paint(encoder, dest, load, (&bg0, &bg2), &items);
         // Forget morph buffers of nodes that were not drawn.
         let frame = self.frame;
         self.morph.retain(|_, m| m.seen + 2 >= frame);

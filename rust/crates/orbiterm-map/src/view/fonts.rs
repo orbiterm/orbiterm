@@ -7,6 +7,9 @@ use std::sync::Arc;
 const FONT_REGULAR: &[u8] = include_bytes!("../../../orbiterm-ui/assets/fonts/GeistMono-Regular.ttf");
 const FONT_BOLD: &[u8] = include_bytes!("../../../orbiterm-ui/assets/fonts/GeistMono-SemiBold.ttf");
 
+/// The same font by its name, for what is written over the map's small pictures (`R.FONT`).
+pub(super) const FAMILY: &str = if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" };
+
 /// The map's pictures use the font the web page did: Menlo on a Mac, Consolas on Windows. Geist Mono when the system
 /// has neither.
 pub(super) fn fonts(text: Arc<TextSystem>) -> anyhow::Result<Fonts> {
@@ -33,8 +36,7 @@ fn writer(text: Arc<TextSystem>, weight: FontWeight) -> Writer {
 }
 
 fn write(text: &Arc<TextSystem>, words: &str, size: f32, color: [u8; 3], weight: FontWeight) -> Option<Written> {
-    let family = if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" };
-    let run = TextRun { len: words.len(), font: gpui::Font { weight, ..font(family) }, color: white(), background_color: None, underline: None, strikethrough: None };
+    let run = TextRun { len: words.len(), font: gpui::Font { weight, ..font(FAMILY) }, color: white(), background_color: None, underline: None, strikethrough: None };
     let line = WindowTextSystem::new(text.clone()).layout_line(words.to_owned(), px(size), &[run], None);
     let mut glyphs = Vec::new();
     for run in &line.runs {

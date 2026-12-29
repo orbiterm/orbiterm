@@ -2,9 +2,14 @@
 
 use crate::look;
 use gpui::*;
-use orbiterm_git::history::{GRAPH_CURVE as CURVE, GRAPH_H as H, GRAPH_R as R, GRAPH_W as W, GraphRow, Lane, RowKind};
+use orbiterm_git::history::{GraphRow, Lane, RowKind};
 use orbiterm_ui::c;
 
+/// Row height, lane width, curve radius and node radius.
+const H: f32 = 22.0;
+const W: f32 = 11.0;
+const CURVE: f32 = 5.0;
+const R: f32 = 4.0;
 const STROKE: f32 = 2.0;
 /// One lane's width in graph pixels.
 pub const W_LANES: f32 = W;

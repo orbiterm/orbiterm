@@ -52,7 +52,12 @@ impl Blit {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Blit { module, layout, pipe_layout, pipelines: HashMap::new(), sampler }
+        let mut blit = Blit { module, layout, pipe_layout, pipelines: HashMap::new(), sampler };
+        // The two formats pictures have, compiled here: a renderer is made on another thread, the first picture is uploaded on the window's.
+        for format in [wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureFormat::Rgba8Unorm] {
+            blit.pipeline(gpu, format);
+        }
+        blit
     }
 
     fn pipeline(&mut self, gpu: &Gpu, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {

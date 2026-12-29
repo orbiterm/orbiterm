@@ -4,7 +4,7 @@ use super::*;
 impl MapView {
     pub(super) fn local(&self, p: Point<Pixels>) -> Vec2 {
         let b = self.bounds.get();
-        Vec2::new(f32::from(p.x - b.origin.x), f32::from(p.y - b.origin.y))
+        Vec2::new(f32::from(p.x - b.origin.x), f32::from(p.y - b.origin.y)) / zoom()
     }
     fn viewport(&self) -> Vec2 {
         Vec2::new(self.size.0, self.size.1)
@@ -80,6 +80,7 @@ impl MapView {
         cx.notify();
     }
     pub(super) fn on_wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         // In the web's pixels: a step of a wheel is 40 a line on the Mac, 100 for its three lines on Windows.
         let dy = match e.delta {
             ScrollDelta::Pixels(p) => -f32::from(p.y),

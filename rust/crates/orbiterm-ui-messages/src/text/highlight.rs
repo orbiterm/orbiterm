@@ -1,7 +1,9 @@
-//! The colours of code, word by word, as highlight.js gives them.
-use super::*;
+//! highlight.js's reader: goes through some code by the rules of a language, colours it, and counts how much it looks like it.
+use super::rules::*;
+use std::collections::HashMap;
+use std::ops::Range;
 
-/// The kinds of word the code's colours tell apart (highlight.js's classes the CSS colours).
+/// The kinds of word the code's colours tell apart (the highlight.js classes messages.css colours).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tok {
     Keyword,
@@ -12,607 +14,473 @@ pub enum Tok {
     Type,
     Attr,
     Meta,
-    Add,
     Del,
 }
 
-pub(super) struct Lang {
-    pub(super) keywords: &'static [&'static str],
-    pub(super) types: &'static [&'static str],
-    pub(super) line_comment: &'static [&'static str],
-    pub(super) block_comment: bool,
-    pub(super) quotes: &'static str,
-    /// Functions and macros the language has ready (highlight.js's `built_in`).
-    pub(super) builtins: &'static [&'static str],
+fn tok_of(scope: &str) -> Option<Tok> {
+    let (class, more) = scope.split_once('.').unwrap_or((scope, ""));
+    Some(match class {
+        "keyword" | "selector-tag" | "built_in" | "name" => Tok::Keyword,
+        "string" | "regexp" | "addition" => Tok::Str,
+        "number" | "literal" | "symbol" => Tok::Number,
+        "comment" | "quote" => Tok::Comment,
+        "title" if more.split('.').next() == Some("class") => Tok::Type,
+        "title" | "section" | "selector-id" | "selector-class" => Tok::Title,
+        "type" => Tok::Type,
+        "attr" | "attribute" | "variable" | "template-variable" | "params" => Tok::Attr,
+        "meta" | "doctag" => Tok::Meta,
+        "deletion" => Tok::Del,
+        _ => return None,
+    })
 }
 
-/// Words that are values: highlight.js's `literal`, coloured as numbers.
-pub(super) const LITERALS: &[&str] = &["true", "false", "null", "nil", "None", "True", "False", "undefined", "nullptr", "NULL", "NaN", "Infinity", "iota"];
+/// The text as the rules' patterns expect it (packaging/highlight-rules.mjs): a byte for each letter, and where each one stands.
+struct Plain {
+    bytes: Vec<u8>,
+    at: Vec<usize>,
+}
 
-/// A name after one of these is a class.
-pub(super) const NAMES_A_TYPE: &[&str] = &["class", "struct", "interface", "enum", "trait", "impl", "extends", "implements", "protocol", "object", "union", "record"];
-
-/// The lines highlight.js sets apart as `meta`: Rust attributes, decorators and annotations, the C preprocessor. Where one
-/// starts at `i`: where it ends, and its pieces.
-pub(super) fn meta(code: &str, i: usize, lang: &str) -> Option<(usize, Vec<(Range<usize>, Tok)>)> {
-    let rest = &code[i..];
-    let line_start = code[..i].rsplit('\n').next().is_some_and(|l| l.trim().is_empty());
-    let line_end = rest.find('\n').map_or(code.len(), |n| i + n);
-    match lang {
-        "rust" if rest.starts_with("#[") || rest.starts_with("#![") => {
-            let end = rest.find(']').map_or(line_end, |n| i + n + 1);
-            Some((end, vec![(i..end, Tok::Meta)]))
+impl Plain {
+    fn new(code: &str) -> Plain {
+        let mut p = Plain { bytes: Vec::with_capacity(code.len()), at: Vec::with_capacity(code.len() + 1) };
+        for (i, c) in code.char_indices() {
+            p.at.push(i);
+            p.bytes.push(match c {
+                '\0' => 1,
+                '\r' => b'\n',
+                c if c.is_ascii() => c as u8,
+                c if c.is_whitespace() || c == '\u{feff}' => 0x0b,
+                c if c.is_alphanumeric() => 2,
+                _ => 1,
+            });
         }
-        "python" | "java" | "kotlin" | "swift" | "csharp" if rest.starts_with('@') && (lang != "python" || line_start) => {
-            let n = rest[1..].find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).map_or(rest.len(), |n| n + 1);
-            // Swift's attributes are keywords; Java's take their arguments in; Kotlin's own parenthesis is theirs.
-            if lang == "swift" {
-                let attr = matches!(&rest[1..n], "main" | "escaping" | "autoclosure" | "available" | "objc" | "discardableResult" | "inlinable" | "convention");
-                return Some((i + n, vec![(i..i + n, if attr { Tok::Keyword } else { Tok::Meta })]));
-            }
-            if lang == "java" && rest[n..].starts_with('(') && let Some(close) = matching(code, i + n) {
-                return Some((close + 1, vec![(i..close + 1, Tok::Meta)]));
-            }
-            let n = if lang == "kotlin" && rest[n..].starts_with('(') { n + 1 } else { n };
-            Some((i + n, vec![(i..i + n, Tok::Meta)]))
-        }
-        "csharp" if rest.starts_with('[') && line_start => {
-            let n = rest[1..].find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).map_or(rest.len(), |n| n + 1);
-            (n > 1 && rest[n..].starts_with(']')).then(|| (i + n, vec![(i + 1..i + n, Tok::Meta)]))
-        }
-        "c" | "cpp" if rest.starts_with('#') && line_start => {
-            let word = &rest[1..];
-            let n = word.find(|c: char| !c.is_alphabetic()).unwrap_or(word.len());
-            let mut toks = vec![(i..i + 1, Tok::Meta)];
-            if n > 0 {
-                toks.push((i + 1..i + 1 + n, Tok::Keyword));
-            }
-            let from = i + 1 + n;
-            let tail = &code[from..line_end];
-            if &word[..n] == "include" {
-                if let Some(a) = tail.find('<') {
-                    toks.push((from + a..from + tail.rfind('>').map_or(tail.len(), |b| b + 1), Tok::Str));
-                } else if let Some(a) = tail.find('"') {
-                    toks.push((from + a..from + tail.rfind('"').map_or(tail.len(), |b| b + 1).max(a + 1), Tok::Str));
-                }
-            } else if from < line_end {
-                let lead = tail.len() - tail.trim_start().len();
-                toks.push((from + lead..line_end, Tok::Meta));
-            }
-            Some((line_end, toks))
-        }
-        "rust" if rest.starts_with('\'') && rest[1..].chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') => {
-            let n = rest[1..].find(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(rest.len() - 1, |n| n);
-            (!rest[1 + n..].starts_with('\'')).then(|| (i + 1 + n, vec![(i..i + 1 + n, Tok::Number)]))
-        }
-        "bash" if i == 0 && rest.starts_with("#!") => Some((line_end, vec![(i..line_end, Tok::Meta)])),
-        "bash" if rest.starts_with('$') => {
-            let n = bash_var(rest);
-            (n > 1).then(|| (i + n, vec![(i..i + n, Tok::Attr)]))
-        }
-        "ruby" if rest.starts_with(':') && !rest.starts_with("::") && !code[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == ':') => {
-            let n = rest[1..].find(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(rest.len(), |n| n + 1);
-            (n > 1).then(|| (i + n, vec![(i..i + n, Tok::Number)]))
-        }
-        "ruby" if rest.starts_with('%') && rest[1..].starts_with(['w', 'W', 'i', 'I', 'q', 'Q']) && rest[2..].starts_with(['[', '(', '{', '<']) => {
-            let close = match rest.as_bytes()[2] {
-                b'[' => ']',
-                b'(' => ')',
-                b'{' => '}',
-                _ => '>',
-            };
-            let end = rest[3..].find(close).map_or(code.len(), |n| i + 3 + n + 1);
-            Some((end, vec![(i..end, Tok::Str)]))
-        }
-        "ruby" if rest.starts_with('@') => {
-            let n = rest.trim_start_matches('@').find(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(rest.len(), |n| n + rest.len() - rest.trim_start_matches('@').len());
-            Some((i + n, vec![(i..i + n, Tok::Attr)]))
-        }
-        "php" if rest.starts_with('$') && rest[1..].starts_with(|c: char| c.is_alphabetic() || c == '_') => {
-            let n = 1 + rest[1..].find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len() - 1);
-            Some((i + n, vec![(i..i + n, Tok::Attr)]))
-        }
-        "php" if rest.starts_with("<?php") => Some((i + 5, vec![(i..i + 5, Tok::Meta)])),
-        _ => None,
+        p.at.push(code.len());
+        p
     }
 }
 
-/// The length of the `$name` or `${…}` at the start of `rest`.
-pub(super) fn bash_var(rest: &str) -> usize {
-    let body = &rest[1..];
-    if body.starts_with('{') {
-        return body.find('}').map_or(1, |n| n + 2);
-    }
-    1 + body.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(body.len())
-}
-
-/// Strings that hold `$name`: the names are variables inside them.
-pub(super) fn split_variables(code: &str, marks: Vec<(Range<usize>, Tok)>, braces: bool) -> Vec<(Range<usize>, Tok)> {
-    let mut out = Vec::with_capacity(marks.len());
-    for (r, t) in marks {
-        if t != Tok::Str {
-            out.push((r, t));
-            continue;
-        }
-        let mut from = r.start;
-        let mut at = r.start;
-        while let Some(n) = code[at..r.end].find('$') {
-            let d = at + n;
-            let len = bash_var(&code[d..r.end]);
-            if len > 1 && (braces || !code[d + 1..].starts_with('{')) {
-                if d > from {
-                    out.push((from..d, Tok::Str));
-                }
-                out.push((d..d + len, Tok::Attr));
-                from = d + len;
-            }
-            at = d + len.max(1);
-        }
-        if from < r.end {
-            out.push((from..r.end, Tok::Str));
-        }
-    }
-    out
-}
-
-pub(super) const C_LIKE: &[&str] = &[
-    "if", "else", "for", "while", "do", "switch", "case", "break", "continue", "return", "new", "delete", "class", "struct", "enum", "union", "typedef", "static", "const", "void", "int", "long", "short", "char", "float", "double", "unsigned", "signed",
-    "sizeof", "namespace", "using", "template", "typename", "public", "private", "protected", "virtual", "override", "try", "catch", "throw", "this", "nullptr", "true", "false", "null", "auto", "default", "extern", "inline", "goto", "bool", "interface",
-    "async", "await", "string", "abstract", "final", "import", "package", "extends", "implements", "instanceof", "synchronized", "throws", "var", "val", "fun", "internal", "object", "when", "is", "in", "as",
-];
-
-pub(super) fn lang_of(l: &str) -> Lang {
-    match l {
-        "javascript" | "typescript" => Lang {
-            keywords: &[
-                "const", "let", "var", "function", "return", "if", "else", "for", "while", "do", "switch", "case", "break", "continue", "new", "delete", "typeof", "instanceof", "class", "extends", "import", "from", "export", "default", "async", "await", "try",
-                "catch", "finally", "throw", "this", "super", "in", "of", "yield", "static", "get", "set", "interface", "type", "enum", "implements", "public", "private", "protected", "readonly", "as", "declare", "namespace", "void", "null", "undefined", "string", "number", "boolean", "any", "unknown", "never",
-                "true", "false",
-            ],
-            types: &["Promise", "Array", "Map", "Set", "Record", "Partial"],
-            line_comment: &["//"],
-            block_comment: true,
-            quotes: "\"'`",
-            builtins: &["Math", "JSON", "Object", "parseInt", "setTimeout", "require"],
-        },
-        "python" => Lang {
-            keywords: &[
-                "def", "class", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or", "is", "import", "from", "as", "with", "try", "except", "finally", "raise", "lambda", "pass", "break", "continue", "yield", "global", "nonlocal", "async",
-                "await", "None", "True", "False", "del", "assert",
-            ],
-            types: &[],
-            line_comment: &["#"],
-            block_comment: false,
-            quotes: "\"'",
-            builtins: &["print", "len", "range", "str", "int", "float", "list", "dict", "set", "tuple", "open", "isinstance", "enumerate", "zip", "map", "sorted", "min", "max", "sum", "abs", "type"],
-        },
-        "rust" => Lang {
-            keywords: &[
-                "fn", "let", "mut", "pub", "use", "mod", "struct", "enum", "impl", "trait", "for", "while", "loop", "if", "else", "match", "return", "break", "continue", "as", "in", "ref", "move", "async", "await", "dyn", "const", "static", "type", "where",
-                "unsafe", "crate", "self", "Self", "super", "true", "false",
-            ],
-            types: &["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "bool", "char", "str", "String", "Vec", "Option", "Result", "Box", "Rc", "Arc"],
-            line_comment: &["//"],
-            block_comment: true,
-            quotes: "\"",
-            builtins: &[],
-        },
-        "go" => Lang {
-            keywords: &[
-                "package", "import", "func", "var", "const", "type", "struct", "interface", "map", "chan", "go", "defer", "return", "if", "else", "for", "range", "switch", "case", "default", "break", "continue", "select", "fallthrough", "nil", "true", "false",
-            ],
-            types: &["int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "string", "bool", "byte", "rune", "error", "any"],
-            line_comment: &["//"],
-            block_comment: true,
-            quotes: "\"'`",
-            builtins: &["make", "len", "cap", "append", "panic", "new", "copy", "delete", "recover", "print", "println"],
-        },
-        "swift" => Lang {
-            keywords: &[
-                "import", "func", "let", "var", "class", "struct", "enum", "protocol", "extension", "init", "deinit", "return", "if", "else", "guard", "switch", "case", "default", "for", "in", "while", "repeat", "break", "continue", "defer", "do", "try", "catch",
-                "throw", "throws", "async", "await", "self", "super", "nil", "true", "false", "static", "private", "public", "internal", "fileprivate", "open", "final", "override", "lazy", "weak", "some", "any", "where", "as", "is",
-            ],
-            types: &["Int", "String", "Double", "Float", "Bool", "Array", "Dictionary", "Set", "Optional", "Void", "Any", "View", "State"],
-            line_comment: &["//"],
-            block_comment: true,
-            quotes: "\"",
-            builtins: &[],
-        },
-        "bash" => Lang {
-            keywords: &["if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case", "esac", "in", "function", "return", "export", "local", "echo", "cd", "sudo", "exit", "source", "alias", "unset", "set"],
-            types: &[],
-            line_comment: &["#"],
-            block_comment: false,
-            quotes: "\"'",
-            builtins: &[],
-        },
-        "sql" => Lang {
-            keywords: &[
-                "select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create", "table", "alter", "drop", "index", "join", "left", "right", "inner", "outer", "on", "group", "by", "order", "having", "as", "and", "or",
-                "not", "null", "is", "in", "like", "between", "distinct", "union", "all", "primary", "key", "foreign", "references", "default", "unique", "count", "sum", "avg", "min", "max", "case", "when", "then", "else", "end", "asc", "desc",
-            ],
-            types: &["int", "integer", "text", "varchar", "boolean", "timestamp", "date", "serial", "bigint", "numeric", "uuid"],
-            line_comment: &["--"],
-            block_comment: true,
-            quotes: "\"'",
-            builtins: &[],
-        },
-        "css" => Lang { keywords: &["important"], types: &[], line_comment: &[], block_comment: true, quotes: "\"'", builtins: &[] },
-        "ruby" => Lang {
-            keywords: &["def", "end", "class", "module", "if", "elsif", "else", "unless", "while", "until", "for", "in", "do", "return", "yield", "begin", "rescue", "ensure", "raise", "require", "include", "nil", "true", "false", "self", "then", "case", "when"],
-            types: &[],
-            line_comment: &["#"],
-            block_comment: false,
-            quotes: "\"'",
-            builtins: &[],
-        },
-        "php" => Lang {
-            keywords: &["function", "return", "if", "else", "elseif", "foreach", "for", "while", "echo", "class", "public", "private", "protected", "static", "new", "use", "namespace", "try", "catch", "throw", "null", "true", "false", "as", "isset", "array"],
-            types: &[],
-            line_comment: &["//", "#"],
-            block_comment: true,
-            quotes: "\"'",
-            builtins: &[],
-        },
-        "yaml" => Lang { keywords: &["true", "false", "null", "yes", "no"], types: &[], line_comment: &["#"], block_comment: false, quotes: "\"'", builtins: &[] },
-        "json" => Lang { keywords: &["true", "false", "null"], types: &[], line_comment: &[], block_comment: false, quotes: "\"", builtins: &[] },
-        _ => Lang { keywords: C_LIKE, types: &[], line_comment: &["//"], block_comment: true, quotes: "\"'", builtins: &[] },
-    }
-}
-
-pub(super) fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-/// The coloured pieces of some code, as byte ranges in order. Without a language: none (the text, uncoloured).
+/// The coloured runs of some code. A language nobody knows leaves it plain.
 pub fn highlight(code: &str, lang: &str) -> Vec<(Range<usize>, Tok)> {
-    if lang.is_empty() || lang == "text" {
-        return Vec::new();
+    let Some((_, l)) = RULES.language(lang) else { return Vec::new() };
+    let plain = Plain::new(code);
+    let run = Reader::new(&plain.bytes, l, false, vec![l.top], None).read();
+    run.map(|r| r.runs.into_iter().map(|(r, t)| (plain.at[r.start]..plain.at[r.end], t)).collect()).unwrap_or_default()
+}
+
+/// Which of the languages it looks like most, and how much: a tie goes to the first. One it can't be, for a thing that can't stand
+/// in it, is out.
+pub(super) fn best(code: &str, langs: &[&'static str]) -> Option<(&'static str, f32)> {
+    let plain = Plain::new(code);
+    let mut best = None;
+    for name in langs {
+        let Some((_, l)) = RULES.language(name).filter(|(_, l)| l.guessed) else { continue };
+        let n = Reader::new(&plain.bytes, l, true, vec![l.top], None).read().map_or(0.0, |r| r.relevance);
+        if best.is_none_or(|(_, m)| n > m) {
+            best = Some((*name, n));
+        }
     }
-    if lang == "diff" {
-        let mut out = Vec::new();
-        let mut at = 0;
-        for line in code.split_inclusive('\n') {
-            let end = at + line.trim_end_matches('\n').len();
-            let tok = if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ") {
-                Some(Tok::Comment)
-            } else if line.starts_with("@@") {
-                Some(Tok::Meta)
-            } else if line.starts_with('+') {
-                Some(Tok::Add)
-            } else if line.starts_with('-') {
-                Some(Tok::Del)
-            } else {
-                None
-            };
-            if let Some(tok) = tok {
-                // A hunk's header is the two `@@`s and what is between them; the function's name after it stays plain.
-                let end = if tok == Tok::Meta { line[2..].find("@@").map_or(end, |n| at + 2 + n + 2) } else { end };
-                out.push((at..end, tok));
-            }
-            at += line.len();
+    best
+}
+
+/// What reading came to.
+struct Done {
+    runs: Vec<(Range<usize>, Tok)>,
+    relevance: f32,
+    /// The modes still open at the end: where a text of the same language goes on.
+    open: Vec<usize>,
+}
+
+/// Where a pattern is found next, looking from a place on. It holds as long as the reader hasn't passed it.
+struct Found {
+    from: usize,
+    next: Option<Range<usize>>,
+}
+
+struct Reader<'a> {
+    text: &'a [u8],
+    lang: &'static Language,
+    /// What can't stand in a mode ends the reading (for a guess); else it is passed over.
+    strict: bool,
+    modes: Vec<usize>,
+    /// The colour inside each open scope.
+    colours: Vec<Option<Tok>>,
+    /// Read, but not coloured yet.
+    held: Range<usize>,
+    found: HashMap<usize, Found>,
+    /// The first group of what began a mode, for the modes that end with the same.
+    begun: HashMap<usize, Option<&'a [u8]>>,
+    seen: HashMap<&'static str, u32>,
+    /// Where other languages inside this one had got to.
+    inside: HashMap<&'static str, Vec<usize>>,
+    runs: Vec<(Range<usize>, Tok)>,
+    relevance: f32,
+}
+
+/// A rule that was found: its pattern, its place, what it means.
+struct Hit {
+    pattern: usize,
+    range: Range<usize>,
+    next: &'static Next,
+    order: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(text: &'a [u8], lang: &'static Language, strict: bool, modes: Vec<usize>, colour: Option<Tok>) -> Self {
+        let mut r = Reader {
+            text,
+            lang,
+            strict,
+            modes: Vec::new(),
+            colours: vec![colour],
+            held: 0..0,
+            found: HashMap::new(),
+            begun: HashMap::new(),
+            seen: HashMap::new(),
+            inside: HashMap::new(),
+            runs: Vec::new(),
+            relevance: 0.0,
+        };
+        for m in modes {
+            r.open(&RULES.modes[m]);
+            r.modes.push(m);
         }
-        return out;
+        r
     }
-    if lang == "xml" {
-        return highlight_xml(code);
+
+    fn mode(&self) -> &'static Mode {
+        &RULES.modes[self.modes.last().copied().unwrap_or(self.lang.top)]
     }
-    match lang {
-        "yaml" => return highlight_yaml(code),
-        "css" => return highlight_css(code),
-        "markdown" => return highlight_markdown(code),
-        _ => {}
-    }
-    let mut l = lang_of(lang);
-    let mut lits = LITERALS;
-    let generated = super::words::of(lang);
-    if let Some((k, ty, n)) = generated {
-        l.keywords = k;
-        l.types = ty;
-        // The aggregate functions and `key` are keywords of SQL too.
-        l.builtins = if lang == "sql" { &["count", "sum", "avg", "min", "max", "key"] } else { &[] };
-        lits = n;
-    }
-    let sql = lang == "sql";
-    let bytes = code.as_bytes();
-    let mut out: Vec<(Range<usize>, Tok)> = Vec::new();
-    let mut i = 0;
-    // The last word read, and where it ended: a name after `class` is a type.
-    let mut prev: Option<(&str, usize)> = None;
-    // Where a string with a prefix (`f"…"`) began, and the parentheses of function parameters.
-    let mut string_from: Option<usize> = None;
-    let mut params: Vec<Range<usize>> = Vec::new();
-    // A PHP `namespace` or `use` path, to its semicolon; the names between the parentheses of a Python class.
-    let mut path_tok: Option<Tok> = None;
-    let mut bases: Vec<Range<usize>> = Vec::new();
-    while i < code.len() {
-        let rest = &code[i..];
-        let c = rest.chars().next().unwrap_or(' ');
-        if let Some((end, toks)) = meta(code, i, lang) {
-            out.extend(toks);
-            i = end;
-            prev = None;
-            continue;
-        }
-        // Comments.
-        if l.line_comment.iter().any(|lc| rest.starts_with(*lc)) {
-            let end = rest.find('\n').map_or(code.len(), |n| i + n);
-            out.push((i..end, Tok::Comment));
-            i = end;
-            continue;
-        }
-        if l.block_comment && rest.starts_with("/*") {
-            let end = rest[2..].find("*/").map_or(code.len(), |n| i + 2 + n + 2);
-            out.push((i..end, Tok::Comment));
-            i = end;
-            continue;
-        }
-        if c == '/' && matches!(lang, "javascript" | "typescript" | "ruby") && let Some(end) = super::rules::regex_end(code, i) {
-            out.push((i..end, Tok::Str));
-            i = end;
-            continue;
-        }
-        if lang == "bash" && rest.starts_with("<<") && !rest.starts_with("<<<") && let Some(end) = heredoc_end(code, i + 2) {
-            out.push((i + 2..end, Tok::Str));
-            i = end;
-            continue;
-        }
-        if rest.starts_with("\"\"\"") && matches!(lang, "python" | "kotlin" | "swift" | "java") {
-            let end = rest[3..].find("\"\"\"").map_or(code.len(), |n| i + 3 + n + 3);
-            out.push((string_from.take().unwrap_or(i)..end, Tok::Str));
-            i = end;
-            continue;
-        }
-        if l.quotes.contains(c) {
-            let begin = string_from.take().unwrap_or(i);
-            let mut j = i + c.len_utf8();
-            while j < code.len() {
-                let d = code[j..].chars().next().unwrap_or(' ');
-                if d == '\\' {
-                    j += 1 + code[j + 1..].chars().next().map_or(0, char::len_utf8);
-                    continue;
-                }
-                j += d.len_utf8();
-                // A quote ends a string; one that is not closed on its line ends there (except a backtick).
-                if d == c {
-                    break;
-                }
-                if d == '\n' && c != '`' {
-                    j -= 1;
-                    break;
-                }
+
+    /// Reads it all. None: it can't be this language (or the rules went round in circles).
+    fn read(mut self) -> Option<Done> {
+        let (mut at, mut turns) = (0, 0);
+        // How many of the mode's rules have been tried at this very place and turned down.
+        let mut tried = 0;
+        let mut again = false;
+        let mut last_begin = None;
+        loop {
+            turns += 1;
+            if turns > 100_000 && turns > 3 * at {
+                return None;
             }
-            // In JSON a key (a string followed by a colon) reads as an attribute.
-            let key = lang == "json" && code[j..].trim_start_matches([' ', '\t']).starts_with(':');
-            if c == '`' && matches!(lang, "javascript" | "typescript") {
-                out.extend(super::rules::template_pieces(code, begin, j, lang));
-            } else {
-                out.push((begin..j, if key { Tok::Attr } else { Tok::Str }));
+            if !std::mem::take(&mut again) {
+                tried = 0;
             }
-            i = j;
-            continue;
-        }
-        if (c.is_ascii_digit() || (lang == "json" && c == '-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))) && lang != "bash" {
-            let mut j = i + (c == '-') as usize;
-            let hex = code[i..].starts_with("0x") || code[i..].starts_with("0X");
-            while j < code.len()
-                && (bytes[j].is_ascii_alphanumeric()
-                    || bytes[j] == b'_'
-                    || (bytes[j] == b'.' && bytes.get(j + 1).is_some_and(u8::is_ascii_digit))
-                    || (!hex && matches!(bytes[j], b'-' | b'+') && j > i && matches!(bytes[j - 1], b'e' | b'E') && bytes.get(j + 1).is_some_and(u8::is_ascii_digit)))
-            {
-                j += 1;
-            }
-            out.push((i..j, Tok::Number));
-            i = j;
-            continue;
-        }
-        if word_char(c) {
-            let mut j = i;
-            while j < code.len() && code[j..].chars().next().is_some_and(word_char) {
-                j += code[j..].chars().next().map_or(1, char::len_utf8);
-            }
-            let w = &code[i..j];
-            if lang == "python" && w.len() <= 2 && w.chars().all(|c| "fFrRbBuU".contains(c)) && code[j..].starts_with(['"', '\'']) {
-                string_from = Some(i);
-                i = j;
+            let Some(hit) = self.next(at, &mut tried) else { break };
+            self.hold(at..hit.range.start);
+            at = hit.range.start;
+            let empty = hit.range.is_empty();
+            if empty && last_begin == Some(at) && matches!(hit.next, Next::Other(Other::End)) {
+                at = self.pass(at);
                 continue;
             }
-            let dot = code[..i].ends_with('.');
-            let def_close = if matches!(lang, "c" | "cpp" | "java" | "csharp") && !dot { super::rules::definition(code, i, j, lang) } else { None };
-            if lang == "kotlin" && after_fn_kt(prev, code, i) && code[j..].starts_with('(') && let Some(close) = matching(code, j) {
-                params.push(j..close + 1);
-            }
-            if let Some(close) = def_close && !(l.keywords.contains(&w) || l.types.contains(&w)) {
-                params.push(if lang == "csharp" { j + 1..close } else { j..close + 1 });
-            }
-            let after_fn = prev.is_some_and(|(p, end)| code[end..i].trim().is_empty() && matches!(p, "function" | "func" | "fun" | "def"));
-            if after_fn && code[j..].starts_with('(') && matches!(lang, "python" | "javascript" | "typescript" | "ruby") && let Some(close) = matching(code, j) {
-                params.push(j + 1..close);
-            }
-            let key = |list: &[&str]| if sql { list.iter().any(|k| k.eq_ignore_ascii_case(w)) } else { list.contains(&w) };
-            let named = prev.is_some_and(|(p, end)| code[end..i].trim().is_empty() && NAMES_A_TYPE.contains(&p) && !(matches!(lang, "javascript" | "typescript") && matches!(p, "interface" | "enum")) && lang != "ruby" && !(matches!(lang, "javascript" | "typescript") && matches!(p, "extends" | "implements")));
-            let var = lang == "rust" && w != "mut" && prev.is_some_and(|(p, end)| code[end..i].trim().is_empty() && matches!(p, "let" | "mut"));
-            let tok = if after_fn && lang != "bash" || (def_close.is_some() && !(l.keywords.contains(&w) || l.types.contains(&w))) {
-                Some(Tok::Title)
-            } else if let Some(t) = path_tok.filter(|_| lang == "php") {
-                Some(t)
-            } else if lang == "json" && LITERALS.contains(&w) {
-                Some(Tok::Keyword)
-            } else if lits.contains(&w) && (generated.is_some() || !matches!(lang, "bash" | "css" | "sql")) {
-                Some(Tok::Number)
-            } else if (matches!(lang, "javascript" | "typescript" | "python" | "ruby" | "php" | "swift" | "kotlin") && matches!(w, "this" | "self" | "super")) || (matches!(lang, "javascript" | "typescript") && matches!(w, "console" | "window" | "document")) {
-                Some(Tok::Attr)
-            } else if var {
-                Some(Tok::Attr)
-            } else if lang == "bash" && prev.is_some_and(|(p, end)| p == "function" && code[end..i].trim().is_empty()) {
-                Some(Tok::Title)
-            } else if key(l.keywords) {
-                Some(Tok::Keyword)
-            } else if key(l.builtins) || (lang == "rust" && code[j..].starts_with('!') && !code[j..].starts_with("!=")) {
-                if lang == "rust" {
-                    out.push((i..j + 1, Tok::Keyword));
-                    prev = Some((w, j + 1));
-                    i = j + 1;
-                    continue;
+            last_begin = matches!(hit.next, Next::Begin(_)).then_some(at);
+            match *hit.next {
+                Next::Begin(id) if self.refused(id, &hit) => {
+                    if tried == 0 {
+                        at = self.pass(at);
+                    } else {
+                        again = true;
+                    }
                 }
-                Some(Tok::Keyword)
-            } else if class_like(lang, w, code, i, j, prev) {
-                Some(Tok::Type)
-            } else if key(l.types) || named {
-                match lang {
-                    "csharp" | "c" | "php" if named => Some(Tok::Title),
-                    "cpp" if named => None,
-                    _ => Some(Tok::Type),
-                }
-            } else if lang == "cpp" && code[j..].starts_with('(') {
-                Some(Tok::Keyword)
-            } else if matches!(lang, "javascript" | "typescript") && code[j..].starts_with(':') && !code[j..].starts_with("::") {
-                Some(Tok::Attr)
-            } else if lang == "swift" && w == "_" {
-                Some(Tok::Keyword)
-            } else if code[j..].starts_with('(') && !(matches!(lang, "python" | "ruby") && dot) && !matches!(lang, "bash" | "yaml" | "css" | "go" | "java" | "kotlin" | "csharp" | "swift" | "c" | "sql") {
-                Some(Tok::Title)
-            } else if lang == "yaml" && code[j..].starts_with(':') {
-                Some(Tok::Attr)
-            } else {
-                None
-            };
-            if let Some(tok) = tok {
-                out.push((i..j, tok));
+                Next::Begin(id) => at += self.begin(id, &hit),
+                Next::Other(Other::Illegal) if self.strict => return None,
+                Next::Other(Other::Illegal) if empty => at = self.pass(at),
+                Next::Other(what) => match self.ends(&hit).filter(|_| what == Other::End) {
+                    Some(depth) => at += self.end(depth, &hit)?,
+                    None => {
+                        self.hold(hit.range.clone());
+                        at = hit.range.end;
+                    }
+                },
             }
-            if lang == "php" {
-                path_tok = match w {
-                    "namespace" => Some(Tok::Type),
-                    "use" => Some(Tok::Title),
-                    _ => path_tok,
-                };
-            }
-            if lang == "python" && named && code[j..].starts_with('(') && let Some(close) = matching(code, j) {
-                bases.push(j + 1..close);
-            }
-            prev = Some((w, j));
-            i = j;
-            continue;
         }
-        if c == ';' {
-            path_tok = None;
-        }
-        if c == '(' && matches!(lang, "javascript" | "typescript") && let Some(close) = matching(code, i) && code[close + 1..].trim_start().starts_with("=>") {
-            params.push(i + 1..close);
-        }
-        if c == '(' && lang == "go" && prev.is_some_and(|(p, end)| p == "func" && code[end..i].trim().is_empty()) && let Some(close) = matching(code, i) {
-            params.push(i..close + 1);
-        }
-        i += c.len_utf8();
+        self.hold(at..self.text.len());
+        self.flush();
+        Some(Done { runs: self.runs, relevance: self.relevance, open: self.modes })
     }
-    for r in &bases {
-        let mut at = r.start;
-        for word in code[r.clone()].split(|c: char| !(word_char(c) || c == '.')) {
-            let from = code[at..r.end].find(word).map_or(at, |n| at + n);
-            if !word.is_empty() && !word.contains('.') && word.starts_with(|c: char| c.is_uppercase()) {
-                out.push((from..from + word.len(), Tok::Type));
-            }
-            at = from + word.len();
-        }
-    }
-    out.sort_by_key(|(r, _)| r.start);
-    if matches!(lang, "bash" | "kotlin") {
-        out = split_variables(code, out, lang == "bash");
-    }
-    if !params.is_empty() {
-        out = fill(out, &params, Tok::Attr);
-    }
-    out
-}
 
-/// Where the parenthesis that opens at `open` closes.
-pub(super) fn matching(code: &str, open: usize) -> Option<usize> {
-    let mut depth = 0;
-    for (n, c) in code[open..].char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + n);
+    fn hold(&mut self, r: Range<usize>) {
+        let r = r.start.min(self.text.len())..r.end.min(self.text.len());
+        if self.held.is_empty() {
+            self.held = r;
+        } else if !r.is_empty() {
+            self.held.end = r.end;
+        }
+    }
+
+    /// Goes on by one letter.
+    fn pass(&mut self, at: usize) -> usize {
+        self.hold(at..at + 1);
+        at + 1
+    }
+
+    /// The first rule of the mode that is found from here on; of two at one place, the one that comes first.
+    fn next(&mut self, at: usize, tried: &mut usize) -> Option<Hit> {
+        let mode = self.mode();
+        let mut hit = self.first_of(mode, *tried, at);
+        if *tried != 0 && hit.as_ref().is_none_or(|h| h.range.start != at) {
+            hit = self.first_of(mode, 0, at + 1);
+        }
+        if let Some(h) = &hit {
+            *tried += h.order + 1;
+            if *tried == mode.rules.iter().filter(|(_, n)| matches!(n, Next::Begin(_))).count() {
+                *tried = 0;
+            }
+        }
+        hit
+    }
+
+    fn first_of(&mut self, mode: &'static Mode, skip: usize, at: usize) -> Option<Hit> {
+        if at > self.text.len() {
+            return None;
+        }
+        let mut hit: Option<Hit> = None;
+        for (order, (pattern, next)) in mode.rules.iter().skip(skip).enumerate() {
+            let Some(range) = self.find(*pattern, at) else { continue };
+            if hit.as_ref().is_none_or(|h| range.start < h.range.start) {
+                let here = range.start == at;
+                hit = Some(Hit { pattern: *pattern, range, next, order });
+                if here {
+                    break;
                 }
             }
+        }
+        hit
+    }
+
+    fn find(&mut self, pattern: usize, at: usize) -> Option<Range<usize>> {
+        if let Some(f) = self.found.get(&pattern).filter(|f| f.from <= at && f.next.as_ref().is_none_or(|r| r.start >= at)) {
+            return f.next.clone();
+        }
+        let next = RULES.pattern(pattern).find(self.text, at);
+        self.found.insert(pattern, Found { from: at, next: next.clone() });
+        next
+    }
+
+    /// A group of what was found.
+    fn group(&self, hit: &Hit, n: usize) -> Option<Range<usize>> {
+        RULES.pattern(hit.pattern).group(self.text, hit.range.start, n)
+    }
+
+    fn first_group(&self, hit: &Hit) -> Option<&'a [u8]> {
+        self.group(hit, 1).map(|r| &self.text[r])
+    }
+
+    /// Whether what looks like a mode's beginning isn't one after all.
+    fn refused(&self, id: usize, hit: &Hit) -> bool {
+        let mode = &RULES.modes[id];
+        if mode.not_after_dot && hit.range.start > 0 && self.text[hit.range.start - 1] == b'.' {
+            return true;
+        }
+        match mode.on_begin {
+            Some(OnBegin::First) => hit.range.start != 0,
+            Some(OnBegin::Tag) => !self.is_tag(&hit.range),
+            None => false,
+        }
+    }
+
+    /// `<Name` or `<Name>` is a tag unless it goes on as a type's parameters do, or nothing closes it.
+    fn is_tag(&self, name: &Range<usize>) -> bool {
+        let rest = &self.text[name.end..];
+        let has = |tag: &[u8]| rest.windows(tag.len()).any(|w| w == tag);
+        match rest.first() {
+            Some(b'<' | b',') => return false,
+            Some(b'>') if !has(&[b"</", &self.text[name.start + 1..name.end]].concat()) => return false,
             _ => {}
         }
+        let word = rest.trim_ascii_start();
+        !(word.starts_with(b"=") || word.len() < rest.len() && word.strip_prefix(b"extends").is_some_and(|w| w.first().is_some_and(u8::is_ascii_whitespace)))
     }
-    None
-}
 
-/// What of the `areas` no mark covers gets `tok` (highlight.js's `params`: its own words keep their own colours).
-pub(super) fn fill(marks: Vec<(Range<usize>, Tok)>, areas: &[Range<usize>], tok: Tok) -> Vec<(Range<usize>, Tok)> {
-    let mut out = Vec::with_capacity(marks.len() + areas.len() * 4);
-    let mut next = areas.iter().peekable();
-    let mut at = 0;
-    for (r, t) in marks {
-        while let Some(a) = next.next_if(|a| a.end <= r.start) {
-            out.push((a.start.max(at)..a.end, tok));
-            at = a.end;
+    fn colour(&self) -> Option<Tok> {
+        self.colours.last().copied().flatten()
+    }
+
+    fn colour_of(&self, scope: &str) -> Option<Tok> {
+        tok_of(self.lang.scope(scope)).or(self.colour())
+    }
+
+    fn paint(&mut self, r: Range<usize>, colour: Option<Tok>) {
+        let Some(t) = colour.filter(|_| !r.is_empty()) else { return };
+        match self.runs.last_mut() {
+            Some((last, had)) if *had == t && last.end == r.start => last.end = r.end,
+            _ => self.runs.push((r, t)),
         }
-        if let Some(a) = next.peek().filter(|a| a.start < r.end) {
-            let from = a.start.max(at);
-            if from < r.start {
-                out.push((from..r.start, tok));
+    }
+
+    fn open(&mut self, mode: &'static Mode) {
+        if let Some(s) = &mode.scope {
+            self.colours.push(self.colour_of(s));
+        }
+    }
+
+    /// Colours what was held: its words, or the language that is inside.
+    fn flush(&mut self) {
+        let held = std::mem::replace(&mut self.held, 0..0);
+        if held.is_empty() {
+            return;
+        }
+        let mode = self.mode();
+        match &mode.sub {
+            Some(name) => self.read_inside(name, held, mode),
+            None => self.words(held, mode),
+        }
+    }
+
+    fn read_inside(&mut self, name: &'static str, held: Range<usize>, mode: &Mode) {
+        let colour = self.colour();
+        let Some((_, l)) = RULES.language(name) else { return self.paint(held, colour) };
+        let open = self.inside.get(name).cloned().unwrap_or_else(|| vec![l.top]);
+        let Some(done) = Reader::new(&self.text[held.clone()], l, false, open, colour).read() else { return self.paint(held, colour) };
+        self.inside.insert(name, done.open);
+        if mode.relevance > 0.0 {
+            self.relevance += done.relevance;
+        }
+        for (r, t) in done.runs {
+            self.paint(held.start + r.start..held.start + r.end, Some(t));
+        }
+    }
+
+    fn words(&mut self, held: Range<usize>, mode: &'static Mode) {
+        let colour = self.colour();
+        let Some(word) = mode.word.map(|w| RULES.pattern(w)) else { return self.paint(held, colour) };
+        let known = mode.by_word();
+        let (text, mut done, mut at) = (&self.text[held.clone()], 0, 0);
+        while let Some(m) = word.find(text, at) {
+            at = m.end.max(m.start + 1);
+            let w = &text[m.clone()];
+            let lower;
+            let w = if self.lang.any_case {
+                lower = w.to_ascii_lowercase();
+                &lower[..]
+            } else {
+                w
+            };
+            let Some((w, (scope, relevance))) = std::str::from_utf8(w).ok().and_then(|w| known.get_key_value(w)) else { continue };
+            let n = self.seen.entry(w).or_default();
+            *n += 1;
+            // A word that comes again and again says no more after a while.
+            if *n <= 7 {
+                self.relevance += *relevance as f32;
             }
-            out.push((r.clone(), t));
-            at = r.end;
-            if a.end <= r.end {
-                next.next();
+            if !scope.starts_with('_') {
+                self.paint(held.start + done..held.start + m.start, colour);
+                self.paint(held.start + m.start..held.start + m.end, self.colour_of(scope));
+                done = m.end;
             }
-            continue;
         }
-        out.push((r.clone(), t));
-        at = at.max(r.end);
+        self.paint(held.start + done..held.end, colour);
     }
-    for a in next {
-        out.push((a.start.max(at)..a.end, tok));
-    }
-    out
-}
 
-/// Where a shell here-document that begins after `<<` at `from` ends: the line that is its delimiter alone.
-fn heredoc_end(code: &str, from: usize) -> Option<usize> {
-    let rest = code[from..].trim_start_matches('-');
-    let skipped = code.len() - from - rest.len();
-    let line_end = rest.find('\n')?;
-    let word: String = rest[..line_end].trim_start_matches(['\'', '"']).chars().take_while(|c| word_char(*c)).collect();
-    if word.is_empty() {
-        return None;
-    }
-    let mut at = from + skipped + line_end + 1;
-    while at <= code.len() {
-        let end = code[at..].find('\n').map_or(code.len(), |n| at + n);
-        if code[at..end].trim_end() == word {
-            return Some(end);
+    fn groups(&mut self, scopes: &'static [(usize, Option<String>)], hit: &Hit) {
+        for (n, scope) in scopes {
+            let Some(r) = self.group(hit, *n) else { continue };
+            match scope {
+                Some(s) => self.paint(r, self.colour_of(s)),
+                None => self.words(r, self.mode()),
+            }
         }
-        if end >= code.len() {
-            break;
+    }
+
+    /// Goes into a mode. How far the reader goes on.
+    fn begin(&mut self, id: usize, hit: &Hit) -> usize {
+        let mode = &RULES.modes[id];
+        // Every mode that needs it at its end begins with it.
+        if mode.on_end == Some(OnEnd::Same) {
+            let first = self.first_group(hit);
+            self.begun.insert(id, first);
         }
-        at = end + 1;
+        if mode.skip {
+            self.hold(hit.range.clone());
+        } else {
+            if mode.exclude_begin {
+                self.hold(hit.range.clone());
+            }
+            self.flush();
+            if !mode.return_begin && !mode.exclude_begin {
+                self.held = hit.range.clone();
+            }
+        }
+        self.enter(id, hit);
+        if mode.return_begin { 0 } else { hit.range.len() }
     }
-    None
-}
 
-/// A name highlight.js colours as a class (the type colour) by its looks or place.
-fn class_like(lang: &str, w: &str, code: &str, i: usize, j: usize, prev: Option<(&str, usize)>) -> bool {
-    let first_up = w.chars().next().is_some_and(|c| c.is_uppercase());
-    let after_dot = code[..i].ends_with('.');
-    let after_new = prev.is_some_and(|(p, end)| p == "new" && code[end..i].trim().is_empty());
-    match lang {
-        "javascript" | "typescript" => !after_dot && super::words::js_class(w),
-        "ruby" => first_up,
-        "swift" => first_up && !prev.is_some_and(|(p, end)| p == "import" && code[end..i].trim().is_empty()),
-        "java" => first_up && (after_new || code[j..].starts_with('<')) && !after_dot,
-        _ => false,
+    fn enter(&mut self, id: usize, hit: &Hit) {
+        let mode = &RULES.modes[id];
+        self.open(mode);
+        match &mode.begin_scope {
+            Some(Scopes::All(s)) => {
+                let held = std::mem::replace(&mut self.held, 0..0);
+                self.paint(held, self.colour_of(s));
+            }
+            Some(Scopes::Groups(g)) => {
+                self.groups(g, hit);
+                self.held = 0..0;
+            }
+            None => {}
+        }
+        self.modes.push(id);
     }
-}
 
-/// Whether a Kotlin name comes right after `fun`.
-fn after_fn_kt(prev: Option<(&str, usize)>, code: &str, i: usize) -> bool {
-    prev.is_some_and(|(p, end)| p == "fun" && code[end..i].trim().is_empty())
+    /// Which open mode ends here, by how deep it is.
+    fn ends(&self, hit: &Hit) -> Option<usize> {
+        let rest = &self.text[hit.range.start..];
+        for depth in (0..self.modes.len()).rev() {
+            let id = self.modes[depth];
+            let mode = &RULES.modes[id];
+            let here = mode.end.is_some_and(|e| RULES.pattern(e).begins(rest));
+            if here && (mode.on_end.is_none() || self.begun.get(&id).copied().flatten() == self.first_group(hit)) {
+                return (0..=depth).rev().find(|d| *d == 0 || !RULES.modes[self.modes[*d]].ends_parent);
+            }
+            if !mode.ends_with_parent {
+                break;
+            }
+        }
+        None
+    }
+
+    /// Leaves the modes down to that one. None: the language itself would end, which no rule means.
+    fn end(&mut self, depth: usize, hit: &Hit) -> Option<usize> {
+        let last = self.mode();
+        match &last.end_scope {
+            Some(Scopes::All(s)) => {
+                self.flush();
+                self.paint(hit.range.clone(), self.colour_of(s));
+            }
+            Some(Scopes::Groups(g)) => {
+                self.flush();
+                self.groups(g, hit);
+            }
+            None if last.skip => self.hold(hit.range.clone()),
+            None => {
+                if !last.return_end && !last.exclude_end {
+                    self.hold(hit.range.clone());
+                }
+                self.flush();
+                if last.exclude_end {
+                    self.held = hit.range.clone();
+                }
+            }
+        }
+        let mut starts = None;
+        while self.modes.len() > depth {
+            let mode = self.mode();
+            if mode.scope.is_some() {
+                self.colours.pop();
+            }
+            if !mode.skip && mode.sub.is_none() {
+                self.relevance += mode.relevance;
+            }
+            starts = mode.starts;
+            self.modes.pop();
+        }
+        if self.modes.is_empty() {
+            return None;
+        }
+        if let Some(id) = starts {
+            self.enter(id, hit);
+        }
+        Some(if last.return_end { 0 } else { hit.range.len() })
+    }
 }

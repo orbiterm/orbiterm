@@ -209,56 +209,8 @@ impl Brain {
             }
 
             if self.phys.vy > 0.0 && ny > py {
-                // (id, y, x, floor)
-                let mut best: Option<(Option<String>, f64, f64, bool)> = None;
-                for surf in self.all_surfaces() {
-                    if py > surf.y + 6.0 || ny < surf.y {
-                        continue; // the same 6 px as find_surface_below
-                    }
-                    let t = clamp((surf.y - py) / 1e-6_f64.max(ny - py), 0.0, 1.0);
-                    let xa = px + (nx - px) * t;
-                    if xa < surf.x + 8.0 || xa > surf.x + surf.w - 8.0 {
-                        continue;
-                    }
-                    if best.as_ref().is_none_or(|b| surf.y < b.1) {
-                        best = Some((Some(surf.id.clone()), surf.y, xa, false));
-                    }
-                }
-                if best.is_none() && ny >= floor {
-                    best = Some((None, floor, nx, true));
-                }
-                if let Some((id, by, bx, on_floor)) = best {
-                    let hard = self.phys.vy;
-                    let lvx = self.phys.vx;
-                    self.pos.x = bx;
-                    self.pos.y = by;
-                    self.pos.tx = self.pos.x;
-                    self.pos.ty = self.pos.y;
-                    self.phys.active = false;
-                    self.phys.thrown = false;
-                    self.phys.vx = 0.0;
-                    self.phys.vy = 0.0;
-                    self.current_plat_id = if on_floor { None } else { id };
-                    self.land_squash = 1.0;
-                    self.need_spring_reset = true;
-                    if lvx.abs() > 120.0 {
-                        self.slide = Some(lvx * 0.7);
-                    }
-                    if self.arrive_walk != 0.0 {
-                        // the normal landing's pending actions, so none of them fires later
-                        if self.slide.is_none() {
-                            let x = self.clamp_x(self.pos.x + self.arrive_walk * 190.0);
-                            self.move_to(x, self.pos.y);
-                        }
-                        self.arrive_walk = 0.0;
-                    }
-                    if self.pending_first_greeting {
-                        self.pending_first_greeting = false;
-                        self.show_first_greeting();
-                    } else if hard > 900.0 && self.random() < 0.7 {
-                        self.say("mascot.l.oof", 1600.0, false);
-                    }
-                    return;
+                if let Some(at) = self.lands_on((px, py), (nx, ny), floor) {
+                    return self.land_thrown(at);
                 }
             }
             self.pos.x = nx;
@@ -267,6 +219,61 @@ impl Brain {
         // In the air she goes nowhere on her own: no stale walking target while she flies.
         self.pos.tx = self.pos.x;
         self.pos.ty = self.pos.y;
+    }
+
+    /// What she comes down on between two points of her flight: (its id, y, x, whether it is the floor).
+    fn lands_on(&self, (px, py): (f64, f64), (nx, ny): (f64, f64), floor: f64) -> Option<(Option<String>, f64, f64, bool)> {
+        let mut best: Option<(Option<String>, f64, f64, bool)> = None;
+        for surf in self.all_surfaces() {
+            if py > surf.y + 6.0 || ny < surf.y {
+                continue; // the same 6 px as find_surface_below
+            }
+            let t = clamp((surf.y - py) / 1e-6_f64.max(ny - py), 0.0, 1.0);
+            let xa = px + (nx - px) * t;
+            if xa < surf.x + 8.0 || xa > surf.x + surf.w - 8.0 {
+                continue;
+            }
+            if best.as_ref().is_none_or(|b| surf.y < b.1) {
+                best = Some((Some(surf.id.clone()), surf.y, xa, false));
+            }
+        }
+        if best.is_none() && ny >= floor {
+            best = Some((None, floor, nx, true));
+        }
+        best
+    }
+
+    fn land_thrown(&mut self, (id, by, bx, on_floor): (Option<String>, f64, f64, bool)) {
+        let hard = self.phys.vy;
+        let lvx = self.phys.vx;
+        self.pos.x = bx;
+        self.pos.y = by;
+        self.pos.tx = self.pos.x;
+        self.pos.ty = self.pos.y;
+        self.phys.active = false;
+        self.phys.thrown = false;
+        self.phys.vx = 0.0;
+        self.phys.vy = 0.0;
+        self.current_plat_id = if on_floor { None } else { id };
+        self.land_squash = 1.0;
+        self.need_spring_reset = true;
+        if lvx.abs() > 120.0 {
+            self.slide = Some(lvx * 0.7);
+        }
+        if self.arrive_walk != 0.0 {
+            // the normal landing's pending actions, so none of them fires later
+            if self.slide.is_none() {
+                let x = self.clamp_x(self.pos.x + self.arrive_walk * 190.0);
+                self.move_to(x, self.pos.y);
+            }
+            self.arrive_walk = 0.0;
+        }
+        if self.pending_first_greeting {
+            self.pending_first_greeting = false;
+            self.show_first_greeting();
+        } else if hard > 900.0 && self.random() < 0.7 {
+            self.say("mascot.l.oof", 1600.0, false);
+        }
     }
 
     pub(super) fn start_fall(&mut self, is_drop: bool) {

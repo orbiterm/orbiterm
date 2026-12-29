@@ -1,12 +1,12 @@
 //! The emoji of the message box: the picker, and the `:name` suggestions. The list is the app's own (emoji-data.js).
 
 use crate::store::Messages;
-use crate::{sans, u};
+use crate::{parts, sans, u};
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{Input, InputEvent, InputState};
+use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use orbiterm_base::t;
-use orbiterm_ui::{self as ui, c, ca};
+use orbiterm_ui::{self as ui, c, ca, shape::{spaced, upper}};
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -95,14 +95,19 @@ enum Row {
     None,
 }
 
-const COLUMNS: usize = 10;
+/// A cell is at least this wide: as many stand in a row as have room.
+const CELL: f32 = 32.0;
+/// How tall a group's name is in the list.
+const HEAD: f32 = 27.0;
 
 pub struct Picker {
     search: Entity<InputState>,
     rows: Vec<Row>,
+    /// How many emoji stand in a row.
+    columns: usize,
     /// The tabs: an emoji, a name and the row its group starts at.
     tabs: Vec<(String, String, usize)>,
-    scroll: UniformListScrollHandle,
+    list: ListState,
     /// Whose words the list uses: the chat's (`messages.emoji`) or the profile comments' (`comments.emoji`).
     words: &'static str,
     _search: Subscription,
@@ -129,6 +134,7 @@ impl Picker {
 
     fn worded(words: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let find = cx.new(|cx| InputState::new(window, cx).placeholder(t(&format!("{words}.find"))));
+        find.update(cx, |s, _| s.set_editor_style(InputEditorStyle { foreground: c("hi"), muted_foreground: ui::plain_hint(), ..InputEditorStyle::default() }));
         let sub = cx.subscribe_in(&find, window, |this, input, ev: &InputEvent, _, cx| match ev {
             InputEvent::Change => {
                 let q = input.read(cx).value().trim().to_owned();
@@ -141,15 +147,15 @@ impl Picker {
             }
             _ => {}
         });
-        let mut picker = Picker { search: find, rows: Vec::new(), tabs: Vec::new(), scroll: UniformListScrollHandle::new(), words, _search: sub };
+        let mut picker = Picker { search: find, rows: Vec::new(), columns: 10, tabs: Vec::new(), list: ListState::new(0, ListAlignment::Top, px(200.0)), words, _search: sub };
         picker.show("", cx);
         picker
     }
 
     fn show(&mut self, q: &str, cx: &mut Context<Self>) {
         let all = &*ALL;
-        let mut rows = Vec::new();
-        let cells = |ids: Vec<usize>, rows: &mut Vec<Row>| rows.extend(ids.chunks(COLUMNS).map(|c| Row::Cells(c.to_vec())));
+        let (mut rows, columns) = (Vec::new(), self.columns);
+        let cells = |ids: Vec<usize>, rows: &mut Vec<Row>| rows.extend(ids.chunks(columns).map(|c| Row::Cells(c.to_vec())));
         if q.is_empty() {
             self.tabs.clear();
             let recent: Vec<usize> = Messages::recent_emoji().iter().filter_map(|r| all.list.iter().position(|e| e.ch == *r)).collect();
@@ -172,7 +178,7 @@ impl Picker {
             }
         }
         self.rows = rows;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.list.reset(self.rows.len());
         cx.notify();
     }
 
@@ -182,20 +188,40 @@ impl Picker {
         cx.emit(Picked(e.clone()));
     }
 
+    fn heading(name: &str) -> Div {
+        div().w_full().flex_none().h(u(HEAD)).pt(u(6.0)).px(u(2.0)).bg(c("bg")).text_size(u(10.0)).line_height(u(18.0)).text_color(c("dim")).child(spaced(&upper(name), 0.08, u(10.0)))
+    }
+
+    /// The name of the group in view stays at the top (`position: sticky`) until the next one pushes over it.
+    fn stuck(&self, window: &Window) -> Option<Div> {
+        let top = self.list.logical_scroll_top();
+        let at = self.rows.iter().take(top.item_ix + 1).rposition(|r| matches!(r, Row::Heading(_)))?;
+        let rem = window.rem_size();
+        if top.item_ix == at && top.offset_in_item <= if at == 0 { u(2.0).to_pixels(rem) } else { px(0.0) } {
+            return None;
+        }
+        let Some(Row::Heading(name)) = self.rows.get(at) else { return None };
+        let next = self.rows.iter().skip(at + 1).position(|r| matches!(r, Row::Heading(_))).and_then(|n| self.list.bounds_for_item(at + 1 + n));
+        let room = next.map_or(px(f32::MAX), |b| b.top() - self.list.viewport_bounds().top());
+        Some(div().absolute().top_0().left(u(6.0)).right(u(6.0)).h(u(HEAD).to_pixels(rem).min(room)).overflow_hidden().child(Self::heading(name)))
+    }
+
     fn row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
-        let line = div().w_full().h(u(32.0)).flex();
+        let line = div().w_full().when(i == 0, |d| d.pt(u(2.0)));
         match self.rows.get(i) {
-            Some(Row::Heading(h)) => line.items_end().pb(u(3.0)).px(u(2.0)).text_size(u(10.0)).line_height(relative(1.3)).text_color(c("dim")).child(orbiterm_ui::shape::upper(h)).into_any_element(),
+            Some(Row::Heading(h)) => line.child(Self::heading(h)).into_any_element(),
             Some(Row::Cells(ids)) => line
-                .children(ids.iter().map(|id| {
+                .flex()
+                .children(ids.iter().enumerate().map(|(n, id)| {
                     let (id, e) = (*id, &ALL.list[*id]);
                     div()
-                        .id(("emoji", id))
+                        // By its place: one used lately stands in two rows.
+                        .id(("emoji", i * self.columns + n))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .w(relative(1.0 / COLUMNS as f32))
-                        .h_full()
+                        .w(relative(1.0 / self.columns as f32))
+                        .h(u(32.0))
                         .rounded(u(4.0))
                         .map(|d| d.cursor(ui::shape::pointer()))
                         .hover(|s| s.bg(ca("accent", 0.18)))
@@ -207,13 +233,21 @@ impl Picker {
                         .on_click(cx.listener(move |_, _, _, cx| Self::pick(id, cx)))
                 }))
                 .into_any_element(),
-            _ => line.items_center().justify_center().text_color(c("dim")).child(t(&format!("{}.none", self.words))).into_any_element(),
+            _ => line.px(u(10.0)).pt(u(32.0)).pb(u(30.0)).text_center().text_color(c("dim")).child(t(&format!("{}.none", self.words))).into_any_element(),
         }
     }
 }
 
 impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // As wide as it was drawn last, without its 6 at both sides.
+        let room = self.list.viewport_bounds().size.width / u(1.0).to_pixels(window.rem_size()) - 12.0;
+        let columns = (room / CELL) as usize;
+        if columns > 0 && columns != self.columns {
+            self.columns = columns;
+            let q = self.search.read(cx).value().trim().to_owned();
+            self.show(&q, cx);
+        }
         let focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let tabs = self.tabs.iter().enumerate().map(|(i, (ch, name, at))| {
             let at = *at;
@@ -237,7 +271,7 @@ impl Render for Picker {
                         this.search.update(cx, |i, cx| i.set_value("", window, cx));
                         this.show("", cx);
                     }
-                    this.scroll.scroll_to_item_strict(at, ScrollStrategy::Top);
+                    this.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.0) });
                     cx.notify();
                 }))
         });
@@ -251,9 +285,10 @@ impl Render for Picker {
             .border_1()
             .border_color(ca("accent", 0.4))
             .bg(c("bg"))
-            .shadow_lg()
+            .shadow(vec![BoxShadow::new(px(0.0), px(10.0), ca("deep", 0.85)).blur_radius(px(32.0))])
             .overflow_hidden()
             .text_size(u(12.0))
+            .line_height(u(18.0))
             .child(
                 div()
                     .flex()
@@ -278,34 +313,9 @@ impl Render for Picker {
                             .text_color(c("hi"))
                             .child(div().flex_1().min_w_0().child(Input::new(&self.search))),
                     )
-                    .child(
-                        div()
-                            .id("emoji-close")
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(u(20.0))
-                            .rounded(u(4.0))
-                            .text_size(u(14.0))
-                            .line_height(u(14.0))
-                            .text_color(c("dim"))
-                            .map(|d| d.cursor(ui::shape::pointer()))
-                            .hover(|s| s.text_color(c("hi")).bg(ca("accent", 0.2)))
-                            .aria_label(t("messages.emoji.closeTitle"))
-                            .tooltip(ui::tip(t("messages.emoji.closeTitle")))
-                            .child("\u{d7}")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
-                    ),
+                    .child(parts::cross("emoji-close", t("messages.emoji.closeTitle")).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)))),
             )
             .child(div().flex().flex_none().gap(u(2.0)).px(u(6.0)).pb(u(4.0)).border_b_1().border_color(ca("accent", 0.16)).children(tabs))
-            .child(
-                uniform_list("emoji-rows", self.rows.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| range.map(|i| this.row(i, cx)).collect()))
-                    .track_scroll(&self.scroll)
-                    .flex_1()
-                    .min_h_0()
-                    .px(u(6.0))
-                    .pb(u(8.0)),
-            )
+            .child(div().relative().flex_1().min_h_0().child(list(self.list.clone(), cx.processor(|this, i, _, cx| this.row(i, cx))).scroll_bar(orbiterm_ui::scroll::thin()).size_full().px(u(6.0)).pb(u(8.0))).children(self.stuck(window)))
     }
 }

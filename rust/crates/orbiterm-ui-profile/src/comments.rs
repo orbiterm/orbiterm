@@ -14,11 +14,10 @@ use crate::common;
 use crate::mine::{Mine, mine};
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{InputEvent, TextareaState, Textarea};
+use gpui_base::input::{InputEditorStyle, InputEvent, TextareaState, Textarea};
 use orbiterm_base::{i18n, now_ms, t, tp};
 use orbiterm_cloud::client::{ApiError, ApiResult, Client};
 use orbiterm_cloud::comments::{self as api, Comment, HEAD, MAX, PAGE, Page};
-use orbiterm_ui::controls::{self, Look};
 use orbiterm_ui::{c, ca, em, icon, layer, menu, mono, online};
 use orbiterm_ui_messages::emoji::{Closed, Picked, Picker};
 use serde_json::Value;
@@ -109,7 +108,7 @@ impl Comments {
     /// `id` is an account's id, never "me".
     pub fn new(id: &str, is_self: bool, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let draft = cx.new(|cx| {
-            let mut s = TextareaState::new(window, cx).placeholder(t("comments.placeholder"));
+            let mut s = TextareaState::new(window, cx).placeholder_from(|| t("comments.placeholder"));
             s.set_auto_grow(2, 7, cx);
             s
         });
@@ -333,8 +332,31 @@ fn error_msg(e: &ApiError) -> String {
 }
 
 /// A line in place of the box, with the way to the setting when it is yours to change.
+/// A small button of the comments (`.cm-more`), `quiet` without its edge.
+fn small(id: &'static str, label: String, quiet: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(p(28.0))
+        .px(p(12.0))
+        .rounded(p(4.0))
+        .border_1()
+        .border_color(if quiet { transparent_black() } else { ca("accent", 0.35) })
+        .text_color(c(if quiet { "dim" } else { "accent-soft" }))
+        .text_size(p(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor(orbiterm_ui::shape::pointer())
+        .role(Role::Button)
+        .tab_index(0)
+        .aria_label(label.clone())
+        .hover(move |s| s.text_color(c("hi")).border_color(if quiet { transparent_black() } else { c("accent") }))
+        .child(label)
+}
+
 fn note(text: String, link: Option<&str>) -> Div {
-    let base = div().px(p(12.0)).py(p(10.0)).rounded(p(4.0)).border_1().border_dashed().border_color(ca("accent", 0.28)).text_color(c("dim")).text_size(p(13.0)).child(text);
+    let base = div().px(p(12.0)).py(p(10.0)).rounded(p(4.0)).border_1().border_dashed().border_color(ca("accent", 0.28)).text_color(c("dim")).text_size(p(13.0)).line_height(p(18.0)).child(text);
     base.children(link.map(|l| {
         div()
             .id("cm-setting")
@@ -362,8 +384,9 @@ impl Render for Comments {
         let title = div()
             .flex()
             .items_baseline()
-            .child(div().text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(p(11.0)).child(t("comments.title")))
-            .when(ok && total > 0, |d| d.child(div().ml(p(8.0)).text_color(c("txt3")).text_size(p(13.0)).child(i18n::grouped(total))));
+            .line_height(p(18.0))
+            .child(crate::stats::heading(t("comments.title"), None))
+            .when(ok && total > 0, |d| d.child(div().ml(p(8.0)).text_color(c("txt3")).text_size(p(13.0)).font_features(common::tabular()).child(i18n::grouped(total))));
         let view_all = (ok && total > 0).then(|| {
             div()
                 .id("cm-viewall")
@@ -373,6 +396,7 @@ impl Render for Comments {
                 .cursor_pointer()
                 .text_color(c("accent-soft"))
                 .text_size(p(12.0))
+                .line_height(p(18.0))
                 .hover(|s| s.text_color(c("hi")).underline())
                 .child(tp("comments.viewAll", &[("count", &total.to_string())]))
                 .on_click(cx.listener(|this, _, window, cx| this.open_all(window, cx)))
@@ -392,7 +416,7 @@ impl Render for Comments {
         let rows: Vec<AnyElement> = self.data.comments.iter().filter(|_| ok).enumerate().map(|(i, cm)| item(cm, "head", i == 0, filter, &self.revealed, &doing, self.color, cx)).collect();
         let empty = (ok && rows.is_empty()).then(|| {
             let more = if self.data.can_post { format!(" {}", t("comments.emptyCanPost")) } else { String::new() };
-            div().text_color(c("dim")).text_size(p(13.0)).child(t("comments.empty") + &more)
+            div().text_color(c("dim")).text_size(p(13.0)).line_height(p(18.0)).child(t("comments.empty") + &more)
         });
         let this = cx.weak_entity();
         let pager = pager(self.page, total, HEAD, "cmp", move |target, _, cx| {
@@ -402,9 +426,9 @@ impl Render for Comments {
             div()
                 .flex()
                 .items_center()
-                .gap(p(12.0))
-                .child(div().text_color(c("dim")).text_size(p(13.0)).child(t("comments.loadFailed")))
-                .child(controls::button("cm-retry", t("common.retry"), Look::Plain).on_click(cx.listener(|this, _, _, cx| this.fetch(None, cx))))
+                .gap(p(16.0))
+                .child(div().text_color(c("dim")).text_size(p(13.0)).line_height(p(18.0)).child(t("comments.loadFailed")))
+                .child(small("cm-retry", t("common.retry"), false).on_click(cx.listener(|this, _, _, cx| this.fetch(None, cx))))
         });
         div()
             .id("cm-box")
@@ -430,9 +454,4 @@ impl Render for Comments {
             .children(self.flag_in("head"))
             .into_any_element()
     }
-}
-
-// ---------- "View all": the sheet with fifty a page ----------
-
-impl AllSheet {
 }

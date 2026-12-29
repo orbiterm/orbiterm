@@ -98,16 +98,18 @@ impl ShareFacts {
         if self.conflicts > 0 {
             return Some(Status { kind: PillKind::Warn, msg: Msg::with("env.hub.status.conflicts", &[("count", self.conflicts.to_string())]) });
         }
-        if self.failed.is_some() {
+        // Windows says "offline" before anything else that is wrong.
+        let offline = !sync.online();
+        if self.failed.is_some() && !(cfg!(windows) && offline) {
             return st(PillKind::Warn, "env.hub.status.error");
         }
-        if !sync.online() {
+        if offline {
             return st(PillKind::Bad, "env.hub.status.offline");
         }
         if sync.syncing() {
             return st(PillKind::Syncing, "env.share.syncing");
         }
-        st(PillKind::Ok, if long { "env.share.synced" } else { "env.hub.status.ok" })
+        st(PillKind::Ok, if long && !cfg!(windows) { "env.share.synced" } else { "env.hub.status.ok" })
     }
 }
 
@@ -170,6 +172,8 @@ pub struct InvitePane {
     pub paths: Vec<String>,
     pub people: Vec<EnvPerson>,
     pub names: Vec<String>,
+    /// Windows asks before it declines: the question is open.
+    pub asking: bool,
     pub declining: bool,
     /// Why "Decline" did not work.
     pub error: Option<Msg>,
@@ -194,7 +198,7 @@ pub struct SharePane {
     /// The orbit's faces; true: invited, not in yet.
     pub seats: Vec<(EnvPerson, bool)>,
     pub tab: Tab,
-    /// People who are in, the owner included: the count of "People".
+    /// The count of "People": those who are in, the owner included (on Windows the invited too).
     pub inside: usize,
     /// The menu: "Show in Finder" (only with a folder), "History", and "Stop sharing" (the owner) or "Leave" (`ask_end`).
     pub show_in_finder: Msg,
@@ -234,6 +238,8 @@ struct Inner {
     /// Invites whose "Decline" is on its way, and why one did not work.
     answering: HashSet<String>,
     answer_error: HashMap<String, Msg>,
+    /// The invite whose "Decline?" is open (Windows).
+    asking: Option<String>,
     linking: Option<(String, Arc<LinkModel>)>,
     added: Option<(String, Outcome)>,
     people: HashMap<String, Arc<PeopleModel>>,
@@ -271,6 +277,7 @@ impl HubModel {
             s.selected = Some(id.to_owned());
             s.linking = s.linking.take().filter(|l| l.0 == id);
             s.added = s.added.take().filter(|a| a.0 == id);
+            s.asking = None;
         }
     }
 
@@ -324,6 +331,28 @@ impl HubModel {
         });
     }
 
+    /// The one above or below in the list.
+    pub fn step(self: &Arc<Self>, by: isize) {
+        let g = groups(&self.sync);
+        let now = self.current(&g).map(|s| s.id.clone());
+        let ids: Vec<&String> = g.all().map(|s| &s.id).collect();
+        let at = ids.iter().position(|id| Some(*id) == now.as_ref()).unwrap_or(0);
+        if let Some(id) = at.checked_add_signed(by).and_then(|i| ids.get(i)) {
+            self.select(id);
+        }
+    }
+
+    /// Opens the question before an invite is declined, or closes it.
+    pub fn ask_decline(&self, id: Option<&str>) {
+        self.change(|s| {
+            if let Some(id) = id {
+                Self::choose(s, id);
+                s.answer_error.remove(id);
+            }
+            s.asking = id.map(str::to_owned);
+        });
+    }
+
     /// An invite's "Decline".
     pub fn decline(self: &Arc<Self>, id: &str) {
         let first = self.change(|s| {
@@ -339,8 +368,9 @@ impl HubModel {
             let e = sync.decline_invite(&of);
             me.change(|s| {
                 s.answering.remove(&of);
-                if let Some(e) = e {
-                    s.answer_error.insert(of, e);
+                match e {
+                    Some(e) => _ = s.answer_error.insert(of, e),
+                    None => s.asking = s.asking.take().filter(|a| *a != of),
                 }
             });
         });
@@ -364,38 +394,38 @@ impl HubModel {
         self.st.lock().people.entry(id.to_owned()).or_insert_with(|| PeopleModel::new(&self.sync, id)).clone()
     }
 
-    /// The history of the chosen share, one at a time, and only while its tab is open.
+    /// The history of the chosen share, one at a time, from its tab's first opening on.
     fn history_follows(self: &Arc<Self>) {
         let current = self.current(&groups(&self.sync)).filter(|s| !s.is_pending()).map(|s| s.id.clone());
-        let (old, new) = {
+        let (old, now, open) = {
             let mut s = self.st.lock();
-            let want = current.filter(|_| s.tab == Tab::History);
-            if s.history.as_ref().map(|h| &h.id) == want.as_ref() {
-                return;
+            let mut old = None;
+            if s.history.as_ref().map(|h| &h.id) != current.as_ref() {
+                let new = current.filter(|_| s.tab == Tab::History).map(|id| HistoryModel::new(&self.sync, &id));
+                old = std::mem::replace(&mut s.history, new);
             }
-            let new = want.map(|id| HistoryModel::new(&self.sync, &id));
-            (std::mem::replace(&mut s.history, new.clone()), new)
+            (old, s.history.clone(), s.tab == Tab::History && !s.away)
         };
         if let Some(h) = old {
             h.set_open(false);
         }
-        if let Some(h) = new.filter(|_| !self.st.lock().away) {
-            h.set_open(true);
+        if let Some(h) = now {
+            h.show(open);
         }
     }
 
     /// The page came to the front, or another one did: the history asks for nothing then, and its shown values hide.
     pub fn set_in_front(&self, front: bool) {
-        let h = {
+        let (h, open) = {
             let mut s = self.st.lock();
             if s.away != front {
                 return;
             }
             s.away = !front;
-            s.history.clone()
+            (s.history.clone(), front && s.tab == Tab::History)
         };
         if let Some(h) = h {
-            h.set_open(front);
+            h.set_open(open);
         }
     }
 
@@ -508,7 +538,11 @@ impl HubModel {
 
     fn invite_pane(&self, s: &EnvShare) -> InvitePane {
         let (title, from) = (streamer::shown(&s.title), from(s));
-        let people = others(s, self.sync.account_id().as_deref());
+        let mut people = others(s, self.sync.account_id().as_deref());
+        if cfg!(windows) {
+            // Who invites stands first there.
+            people.sort_by_key(|p| p.id != from.id);
+        }
         let text = kit::os_key(if people.len() <= 1 { "env.invite.card.text.two" } else { "env.invite.card.text.many" });
         let st = self.st.lock();
         InvitePane {
@@ -518,8 +552,9 @@ impl HubModel {
             heading: Msg::with("env.invite.card.title", &[("name", from.name.clone()), ("title", title.clone())]),
             text: Msg::with(&text, &[("files", count("env.share.files", s.files.len() as i64).render()), ("vars", count("env.variables", s.vars).render())]),
             paths: s.files.iter().map(|f| streamer::alias_path(&f.path)).collect(),
-            names: people.iter().take(3).map(|p| p.name.clone()).collect(),
+            names: people.iter().take(if cfg!(windows) { 2 } else { 3 }).map(|p| p.name.clone()).collect(),
             people,
+            asking: st.asking.as_ref() == Some(&s.id),
             declining: st.answering.contains(&s.id),
             error: st.answer_error.get(&s.id).cloned(),
             title,
@@ -545,11 +580,11 @@ impl HubModel {
             status: facts.status(&self.sync, true),
             seats: std::iter::once((s.owner.clone(), false)).chain(seat(false)).chain(seat(true)).collect(),
             tab: st.tab,
-            inside: 1 + seat(false).count(),
+            inside: 1 + seat(false).count() + if cfg!(windows) { seat(true).count() } else { 0 },
             show_in_finder: Msg::new(&kit::os_key("env.hub.menu.finder")),
             end: Msg::new(if facts.role == Role::Owner { "env.share.manage.stop" } else { "env.share.manage.leave" }),
             people,
-            history: st.history.clone(),
+            history: st.history.clone().filter(|_| st.tab == Tab::History),
             added: st.added.clone().filter(|a| a.0 == s.id).map(|a| a.1),
             facts,
             share: s.clone(),

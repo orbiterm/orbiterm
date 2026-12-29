@@ -272,6 +272,6 @@ impl Leaderboard {
 
     /// Something on the page moves right now.
     pub(super) fn moving(&self) -> bool {
-        since(self.entered) < 0.8 || since(self.grown) < 0.8 || since(self.counting) < 0.7 || since(self.ticked) < 0.3 || since(self.slide.as_ref().map(|s| s.0)) < 0.32 || since(self.goal) < 1.4
+        since(self.entered) < 0.8 || since(self.grown) < 0.8 || since(self.counting) < 0.7 || since(self.ticked) < 0.3 || since(self.slide.as_ref().map(|s| s.0)) < 0.32 || since(self.goal) < 1.4 || since(self.slid.map(|s| s.1)) < 0.3
     }
 }

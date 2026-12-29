@@ -13,7 +13,7 @@ use orbiterm_model::shortcuts::Shortcuts;
 use orbiterm_model::termlook::TerminalFont;
 use orbiterm_term::settings as term;
 use orbiterm_ui::controls::{Picked, Select};
-use orbiterm_ui::{c, ca, fmt, layer, mono, shape};
+use orbiterm_ui::{c, ca, fmt, layer, mono, shape, sysmono};
 
 pub const UI_SCALES: [f64; 4] = [1.0, 1.1, 1.25, 1.4];
 pub const MASCOT_CREDIT: &str = "Model: Mei Sakuraniwa \u{a9} ProjectCorelinjp";
@@ -36,7 +36,7 @@ pub struct State {
 
 impl State {
     pub fn new(_: &mut Window, cx: &mut Context<SettingsPage>) -> Self {
-        let font = cx.new(|_| Select::new(font_options(), font_value(), t("settings.termFont.tip")));
+        let font = cx.new(|_| Select::new(font_options(), font_value(), t("settings.termFont.tip")).native());
         let sub = cx.subscribe(&font, |_, _, Picked(family): &Picked, cx| {
             if TerminalFont::set((!family.is_empty()).then_some(family.as_ref()), &term::has_font) {
                 terminal_changed(cx);
@@ -107,12 +107,16 @@ pub fn mascot_slot(cx: &App) -> Option<AnyElement> {
             host(cx).mascot_get(cx);
             crate::redraw(cx);
         })
+        .h(u(36.0))
+        .px(u(18.0))
+        .rounded(u(8.0))
+        .text_size(u(14.0))
     };
     Some(match host(cx).mascot_asset(cx)? {
         MascotAsset::Ready => return None,
         MascotAsset::Missing => get(tp("cloud.mascot.get", &[("mb", &MASCOT_MB.to_string())])).into_any_element(),
         MascotAsset::Failed => {
-            div().flex().items_center().gap(u(12.0)).child(div().text_size(u(12.0)).child(t("cloud.mascot.failed"))).child(get(t("common.retry"))).into_any_element()
+            div().flex().items_center().gap(u(12.0)).child(div().text_color(c("txt")).text_size(u(12.0)).line_height(relative(1.3)).child(t("cloud.mascot.failed"))).child(get(t("common.retry"))).into_any_element()
         }
         MascotAsset::Downloading { got, total } => {
             let share = if total > 0 { (got as f32 / total as f32).min(1.0) } else { 0.0 };
@@ -133,7 +137,7 @@ pub fn mascot_slot(cx: &App) -> Option<AnyElement> {
                         .bg(ca("accent", 0.18))
                         .child(div().h_full().w(relative(share)).bg(c("accent"))),
                 )
-                .child(div().min_w(u(72.0)).text_size(u(12.0)).font_weight(FontWeight::SEMIBOLD).child(format!("{} / {of} MB", got / 1_048_576)))
+                .child(div().min_w(u(72.0)).text_color(c("txt")).text_size(u(12.0)).line_height(relative(1.0)).font_weight(FontWeight::SEMIBOLD).font_features(shape::tabular()).child(format!("{} / {of} MB", got / 1_048_576)))
                 .child(
                     kit::button("mascot-cancel", "\u{2715}", Look::Plain, true, |_, _, cx| {
                         host(cx).mascot_cancel(cx);
@@ -141,6 +145,9 @@ pub fn mascot_slot(cx: &App) -> Option<AnyElement> {
                     })
                     .size(u(28.0))
                     .px_0()
+                    .rounded(u(6.0))
+                    .bg(transparent_black())
+                    .text_size(u(12.0))
                     .aria_label(t("cloud.mascot.cancel")),
                 )
                 .into_any_element()
@@ -152,13 +159,14 @@ pub fn mascot_slot(cx: &App) -> Option<AnyElement> {
 fn mascot(cx: &App) -> Div {
     let on = mascot_on() && mascot_ready(cx);
     let control = mascot_slot(cx).unwrap_or_else(|| kit::switch("mascot-on", on, true, t("settings.mascot.show"), |on, _, cx| set_mascot(on, cx)).into_any_element());
-    let mut rows = vec![kit::line("Viktoria", t("settings.mascot.hint"), control).into_any_element()];
+    // One row for the box: main has no hairline between these.
+    let mut rows = div().flex().flex_col().child(kit::line("Viktoria", t("settings.mascot.hint"), control));
     if on {
         let level = kit::segments("mischief", Some(&mischief()), &mischief_names(), true, set_mischief);
-        rows.push(kit::line(t("settings.mascot.mischief"), t("settings.mascot.mischiefHint"), level).into_any_element());
+        rows = rows.child(kit::line(t("settings.mascot.mischief"), t("settings.mascot.mischiefHint"), level));
     }
     if host(cx).mascot_asset(cx) == Some(MascotAsset::Ready) {
-        rows.push(
+        rows = rows.child(
             div()
                 .flex()
                 .pt(u(8.0))
@@ -170,21 +178,23 @@ fn mascot(cx: &App) -> Div {
                         .cursor(shape::pointer())
                         .tab_index(0)
                         .role(Role::Button)
+                        .aria_label(tp("settings.mascot.remove", &[("size", &format!("{MASCOT_MB} MB"))]))
                         .text_color(c("dim"))
                         .text_size(u(13.0))
+                        .line_height(relative(1.2))
+                        .font_weight(FontWeight::MEDIUM)
                         .underline()
-                        .hover(|s| s.text_color(c("hi")))
+                        .hover(|s| s.text_color(c("txt")))
                         .focus_visible(|s| s.text_color(c("hi")))
                         .on_click(|_, _, cx| {
                             host(cx).mascot_remove(cx);
                             set_mascot(false, cx);
                         })
                         .child(tp("settings.mascot.remove", &[("size", &format!("{MASCOT_MB} MB"))])),
-                )
-                .into_any_element(),
+                ),
         );
     }
-    let group = kit::group(t("settings.g.mascot"), rows);
+    let group = kit::group(t("settings.g.mascot"), vec![rows.into_any_element()]);
     if on { group.child(kit::note(div().flex().flex_col().child(MASCOT_CREDIT).children(MASCOT_CREDITS))) } else { group }
 }
 
@@ -248,7 +258,11 @@ impl SettingsPage {
         let faces: Vec<(&'static str, SharedString)> = ["mono", "system", "rounded"].map(|f| (f, f.into())).to_vec();
         let face = prefs::string("uiFont");
         let face = faces.iter().map(|f| f.0).find(|f| face.as_deref() == Some(*f)).unwrap_or("mono");
-        let face = kit::segments("ui-font", Some(&face), &faces, true, |f, _, cx| {
+        let own = |f: &&'static str| match *f {
+            "mono" => sysmono(),
+            other => shape::family_of(other),
+        };
+        let face = kit::segments_in(own, "ui-font", Some(&face), &faces, true, |f, _, cx| {
             prefs::set("uiFont", *f);
             crate::changed(Changed::InterfaceFont, cx);
         });
@@ -301,6 +315,7 @@ impl SettingsPage {
                 .tooltip(orbiterm_ui::tip(t(name)))
                 .text_color(c("accent-soft"))
                 .text_size(u(17.6))
+                .line_height(relative(1.0))
                 .map(|d| {
                     if !able {
                         return d.opacity(0.4);
@@ -323,7 +338,7 @@ impl SettingsPage {
             .border_color(ca("accent", 0.45))
             .font_family(mono())
             .child(step("size-less", "\u{2212}", -1.0, "fonts.smaller"))
-            .child(div().min_w(u(64.0)).flex().items_center().justify_center().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(13.0)).child(tp("fonts.size", &[("n", &size.to_string())])))
+            .child(div().min_w(u(64.0)).border_x_1().border_color(ca("accent", 0.25)).flex().items_center().justify_center().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(13.0)).child(tp("fonts.size", &[("n", &size.to_string())])))
             .child(step("size-more", "+", 1.0, "fonts.bigger"));
         // A line of a terminal, in the font and at the size the terminals draw it.
         let points = size as f32;
@@ -351,7 +366,7 @@ impl SettingsPage {
         kit::group(
             t("settings.g.termText"),
             vec![
-                kit::line(t("settings.font"), note, div().max_w(u(240.0)).child(self.look.font.clone())).into_any_element(),
+                kit::line(t("settings.font"), note, self.look.font.clone()).into_any_element(),
                 div().child(kit::line(t("settings.size"), hint, stepper)).child(demo).into_any_element(),
             ],
         )

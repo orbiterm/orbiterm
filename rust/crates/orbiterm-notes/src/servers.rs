@@ -57,7 +57,7 @@ pub fn set(file: &Path, name: &str, entry: Option<Value>) -> bool {
     // Nothing to take out.
     let Some(out) = out else { return true };
     let mode = std::fs::metadata(&file).ok().map(|m| m.permissions());
-    if let Err(e) = crate::store::atomic_write(&file, out.as_bytes()) {
+    if let Err(e) = orbiterm_base::paths::write_private(&file, out.as_bytes()) {
         tracing::warn!("{} not written: {e}", file.display());
         return false;
     }

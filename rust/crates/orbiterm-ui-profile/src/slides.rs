@@ -60,23 +60,25 @@ enum Chart {
 }
 
 fn cards(d: &Value) -> Vec<Slide> {
-    let hours = common::n(d, "hours");
+    let mut out = vec![intro(d), hours(d)];
+    out.extend([fire(d), model(d), tokens(d), ranking(d), attacks(d), persona(d)].into_iter().flatten());
+    out.push(rank(d));
+    out.retain(|s| !s.head.is_empty());
+    out
+}
+
+fn numbers(d: &Value, key: &str) -> Vec<f64> {
+    common::list(d, key).iter().map(|v| v.as_f64().unwrap_or(0.0)).collect()
+}
+
+fn intro(d: &Value) -> Slide {
     let name = common::s(d, "name");
     let active = common::int(d, "activeDays");
-    let tokens = common::n(d, "tokens");
-    let models = common::list(d, "models");
-    let top = d.get("topModel").filter(|m| m.is_object() && !common::s(m, "name").is_empty());
-    let weeks = common::list(d, "weeks");
-    let attacks = d.get("attacks").cloned().unwrap_or(Value::Null);
-    let fired = common::int(&attacks, "fired");
-    let received = common::int(&attacks, "received");
-    let mut out = Vec::new();
-
-    out.push(Slide {
+    Slide {
         bg: INK,
         fg: CREAM,
         accent: AMBER,
-        kicker: (!name.is_empty()).then(|| name.clone()),
+        kicker: (!name.is_empty()).then_some(name),
         head: say("intro.head", &[]),
         hero: None,
         lines: vec![
@@ -84,130 +86,156 @@ fn cards(d: &Value) -> Vec<Slide> {
             if active > 0 { say("intro.days", &[("n", &active.to_string())]) } else { String::new() },
         ],
         chart: Chart::None,
-    });
-    out.push(Slide {
+    }
+}
+
+fn hours(d: &Value) -> Slide {
+    let hours = common::n(d, "hours");
+    Slide {
         bg: AMBER,
         fg: INK,
         accent: INK,
         kicker: Some(say("hours.kicker", &[])),
         head: say("hours.head", &[]),
         hero: Some(whole(hours)),
+        lines: vec![say("hours.days", &[("n", &dec(hours / 24.0))]), say("hours.films", &[("n", &whole(hours / 2.0))])],
+        chart: Chart::Days(numbers(d, "daySeries")),
+    }
+}
+
+/// The days on fire and the longest streak.
+fn fire(d: &Value) -> Option<Slide> {
+    let (days, streak) = (common::int(d, "fireDays"), common::int(d, "streak"));
+    if days <= 0 && streak <= 0 {
+        return None;
+    }
+    let best = d.get("bestDay").cloned().unwrap_or(Value::Null);
+    Some(Slide {
+        bg: 0x170b07,
+        fg: CREAM,
+        accent: EMBER,
+        kicker: None,
+        head: say("fire.head", &[]),
+        hero: Some(days.to_string()),
         lines: vec![
-            say("hours.days", &[("n", &dec(hours / 24.0))]),
-            say("hours.films", &[("n", &whole(hours / 2.0))]),
+            common::opt(&best, "day").map(|day| say("fire.best", &[("date", &common::date_of(&day)), ("h", &dec(common::n(&best, "hours")))])).unwrap_or_default(),
+            say("fire.streak", &[("n", &streak.to_string())]),
         ],
-        chart: Chart::Days(common::list(d, "daySeries").iter().map(|v| v.as_f64().unwrap_or(0.0)).collect()),
-    });
-    let fire_days = common::int(d, "fireDays");
-    if fire_days > 0 || common::int(d, "streak") > 0 {
-        let best = d.get("bestDay").cloned().unwrap_or(Value::Null);
-        out.push(Slide {
-            bg: 0x170b07,
-            fg: CREAM,
-            accent: EMBER,
-            kicker: None,
-            head: say("fire.head", &[]),
-            hero: Some(fire_days.to_string()),
-            lines: vec![
-                common::opt(&best, "day").map(|day| say("fire.best", &[("date", &common::date_of(&day)), ("h", &dec(common::n(&best, "hours")))])).unwrap_or_default(),
-                say("fire.streak", &[("n", &common::int(d, "streak").to_string())]),
-            ],
-            chart: Chart::None,
-        });
+        chart: Chart::None,
+    })
+}
+
+/// The model used most, beside the next ones.
+fn model(d: &Value) -> Option<Slide> {
+    let top = d.get("topModel").filter(|m| m.is_object() && !common::s(m, "name").is_empty())?;
+    let share = common::n(top, "share");
+    let effort = common::s(d, "topEffort");
+    Some(Slide {
+        bg: VIOLET,
+        fg: CREAM,
+        accent: GOLD,
+        kicker: Some(say("model.kicker", &[])),
+        head: common::s(top, "name"),
+        hero: Some(format!("{}%", (share * if share <= 1.0 { 100.0 } else { 1.0 }).round() as i64)),
+        lines: vec![if effort.is_empty() { String::new() } else { say("model.effort", &[("e", &effort)]) }],
+        chart: Chart::Models(common::list(d, "models").iter().take(4).map(|m| (common::s(m, "name"), common::n(m, "share"))).collect()),
+    })
+}
+
+fn tokens(d: &Value) -> Option<Slide> {
+    let (tokens, reasoning) = (common::n(d, "tokens"), common::n(d, "reasoning"));
+    (tokens > 0.0).then(|| Slide {
+        bg: LIME,
+        fg: INK,
+        accent: INK,
+        kicker: Some(say("tokens.kicker", &[])),
+        head: say("tokens.head", &[]),
+        hero: Some(common::tokens(if reasoning > 0.0 { reasoning } else { tokens })),
+        lines: vec![say("tokens.total", &[("n", &common::tokens(tokens))]), say("tokens.novels", &[("n", &whole(tokens / 120_000.0))])],
+        chart: Chart::None,
+    })
+}
+
+fn ranking(d: &Value) -> Option<Slide> {
+    let weeks = common::list(d, "weeks");
+    if weeks.is_empty() || d.get("bestPlace").is_none_or(Value::is_null) {
+        return None;
     }
-    if let Some(m) = top {
-        let share = common::n(m, "share");
-        let effort = common::s(d, "topEffort");
-        out.push(Slide {
-            bg: VIOLET,
-            fg: CREAM,
-            accent: GOLD,
-            kicker: Some(say("model.kicker", &[])),
-            head: common::s(m, "name"),
-            hero: Some(format!("{}%", (share * if share <= 1.0 { 100.0 } else { 1.0 }).round() as i64)),
-            lines: vec![if effort.is_empty() { String::new() } else { say("model.effort", &[("e", &effort)]) }],
-            chart: Chart::Models(models.iter().take(4).map(|m| (common::s(m, "name"), common::n(m, "share"))).collect()),
-        });
+    let first = common::int(d, "weeksFirst");
+    Some(Slide {
+        bg: NIGHT,
+        fg: CREAM,
+        accent: GOLD,
+        kicker: None,
+        head: say("ranking.head", &[]),
+        hero: Some(format!("#{}", common::int(d, "bestPlace"))),
+        lines: vec![
+            if first > 0 { say("ranking.first", &[("n", &first.to_string())]) } else { say("ranking.best", &[]) },
+            say("ranking.top", &[("n", &common::int(d, "weeksTop10").to_string())]),
+        ],
+        chart: Chart::Places(weeks.iter().map(|w| w.get("place").and_then(Value::as_f64).or_else(|| w.as_f64()).unwrap_or(0.0)).collect()),
+    })
+}
+
+fn attacks(d: &Value) -> Option<Slide> {
+    let all = d.get("attacks")?;
+    let (fired, received) = (common::int(all, "fired"), common::int(all, "received"));
+    (fired + received > 0).then(|| Slide {
+        bg: ROSE,
+        fg: INK,
+        accent: INK,
+        kicker: None,
+        head: say("attacks.head", &[]),
+        hero: Some(fired.to_string()),
+        lines: vec![
+            say("attacks.fired", &[("n", &fired.to_string()), ("m", &received.to_string())]),
+            say("attacks.orb", &[("n", &whole(common::n(all, "orbSpent")))]),
+        ],
+        chart: Chart::None,
+    })
+}
+
+/// When in the day the work falls, and what that makes of you.
+fn persona(d: &Value) -> Option<Slide> {
+    let hours = numbers(d, "hod");
+    if hours.len() != 24 {
+        return None;
     }
-    if tokens > 0.0 {
-        out.push(Slide {
-            bg: LIME,
-            fg: INK,
-            accent: INK,
-            kicker: Some(say("tokens.kicker", &[])),
-            head: say("tokens.head", &[]),
-            hero: Some(common::tokens(if common::n(d, "reasoning") > 0.0 { common::n(d, "reasoning") } else { tokens })),
-            lines: vec![say("tokens.total", &[("n", &common::tokens(tokens))]), say("tokens.novels", &[("n", &whole(tokens / 120_000.0))])],
-            chart: Chart::None,
-        });
-    }
-    if !weeks.is_empty() && d.get("bestPlace").is_some_and(|p| !p.is_null()) {
-        let first = common::int(d, "weeksFirst");
-        out.push(Slide {
-            bg: NIGHT,
-            fg: CREAM,
-            accent: GOLD,
-            kicker: None,
-            head: say("ranking.head", &[]),
-            hero: Some(format!("#{}", common::int(d, "bestPlace"))),
-            lines: vec![
-                if first > 0 { say("ranking.first", &[("n", &first.to_string())]) } else { say("ranking.best", &[]) },
-                say("ranking.top", &[("n", &common::int(d, "weeksTop10").to_string())]),
-            ],
-            chart: Chart::Places(weeks.iter().map(|w| w.get("place").and_then(Value::as_f64).or_else(|| w.as_f64()).unwrap_or(0.0)).collect()),
-        });
-    }
-    if fired + received > 0 {
-        out.push(Slide {
-            bg: ROSE,
-            fg: INK,
-            accent: INK,
-            kicker: None,
-            head: say("attacks.head", &[]),
-            hero: Some(fired.to_string()),
-            lines: vec![
-                say("attacks.fired", &[("n", &fired.to_string()), ("m", &received.to_string())]),
-                say("attacks.orb", &[("n", &whole(common::n(&attacks, "orbSpent")))]),
-            ],
-            chart: Chart::None,
-        });
-    }
-    let hod: Vec<f64> = common::list(d, "hod").iter().map(|v| v.as_f64().unwrap_or(0.0)).collect();
-    if hod.len() == 24 {
-        let peak = common::int(d, "peakHour").clamp(0, 23) as usize;
-        let persona = d.get("persona").cloned().unwrap_or(Value::Null);
-        let pbg = match common::s(&persona, "id").as_str() {
-            "marathon" => 0xff5a3c,
-            "sunset" => 0xff7a59,
-            "night" => 0x3b35c9,
-            "morning" => GOLD,
-            _ => TEAL,
-        };
-        out.push(Slide {
-            bg: pbg,
-            fg: if pbg == GOLD || pbg == TEAL { INK } else { CREAM },
-            accent: if pbg == GOLD || pbg == TEAL { INK } else { CREAM },
-            kicker: Some(say("persona.kicker", &[])),
-            head: say("persona.peak", &[("h", &format!("{peak:02}"))]),
-            hero: common::opt(&persona, "name").or_else(|| common::opt(&persona, "title")),
-            lines: vec![common::opt(&persona, "line").or_else(|| common::opt(&persona, "text")).unwrap_or_default()],
-            chart: Chart::Hours(hod, peak),
-        });
-    }
-    let rank = common::s(d, "rank");
+    let peak = common::int(d, "peakHour").clamp(0, 23) as usize;
+    let persona = d.get("persona").cloned().unwrap_or(Value::Null);
+    let bg = match common::s(&persona, "id").as_str() {
+        "marathon" => 0xff5a3c,
+        "sunset" => 0xff7a59,
+        "night" => 0x3b35c9,
+        "morning" => GOLD,
+        _ => TEAL,
+    };
+    let on = if bg == GOLD || bg == TEAL { INK } else { CREAM };
+    Some(Slide {
+        bg,
+        fg: on,
+        accent: on,
+        kicker: Some(say("persona.kicker", &[])),
+        head: say("persona.peak", &[("h", &format!("{peak:02}"))]),
+        hero: common::opt(&persona, "name").or_else(|| common::opt(&persona, "title")),
+        lines: vec![common::opt(&persona, "line").or_else(|| common::opt(&persona, "text")).unwrap_or_default()],
+        chart: Chart::Hours(hours, peak),
+    })
+}
+
+fn rank(d: &Value) -> Slide {
+    let (rank, level) = (common::s(d, "rank"), common::int(d, "level").to_string());
     let badges = common::list(d, "badges").len();
-    out.push(Slide {
+    Slide {
         bg: GOLD,
         fg: INK,
         accent: INK,
         kicker: Some(say("rank.start", &[])),
-        head: if !rank.is_empty() && rank != "Academy Student" { say("rank.now", &[("rank", &rank)]) } else { say("rank.level", &[("n", &common::int(d, "level").to_string())]) },
-        hero: Some(common::int(d, "level").to_string()),
+        head: if !rank.is_empty() && rank != "Academy Student" { say("rank.now", &[("rank", &rank)]) } else { say("rank.level", &[("n", &level)]) },
+        hero: Some(level),
         lines: vec![if badges > 0 { say("rank.badges", &[("n", &badges.to_string())]) } else { say("rank.none", &[]) }],
         chart: Chart::None,
-    });
-    out.retain(|s| !s.head.is_empty());
-    out
+    }
 }
 
 pub struct Slides {
@@ -325,6 +353,7 @@ impl Render for Slides {
         // The story is modal: arrows, space and Enter step it, Esc closes it.
         div()
             .id("slides")
+            .text_selectable(false)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 match ev.keystroke.key.as_str() {

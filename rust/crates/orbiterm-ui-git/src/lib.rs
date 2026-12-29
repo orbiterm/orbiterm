@@ -1,7 +1,6 @@
 //! Orbiterm's Source Control, file editor and worktree screens.
 
 mod card;
-pub mod codicon;
 mod data;
 pub mod diffpane;
 pub mod fileedit;
@@ -28,11 +27,6 @@ pub use wt_ship::on_ship_event;
 
 use gpui::{App, AppContext as _, Window};
 use orbiterm_ui::pages;
-
-/// Loads the icon font; call once at start.
-pub fn init(cx: &mut App) {
-    codicon::load(cx);
-}
 
 /// The key the Source Control page is kept under.
 pub const KEY: &str = "git";

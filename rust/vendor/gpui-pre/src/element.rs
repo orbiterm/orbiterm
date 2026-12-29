@@ -465,6 +465,12 @@ impl<E: Element> Drawable<E> {
                                         source_location,
                                     },
                                 );
+                            } else if window.a11y.nodes.told_now {
+                                // ORBITERM: which element came second.
+                                log::error!(
+                                    "a11y: duplicate node id, second: {global_id:?} at {:?}",
+                                    self.element.source_location().map(|l| l.to_string())
+                                );
                             }
                         }
                     }

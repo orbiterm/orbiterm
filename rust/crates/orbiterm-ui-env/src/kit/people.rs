@@ -13,8 +13,13 @@ pub(super) fn letters(p: &EnvPerson, size: f32, color: Hsla) -> Div {
 
 /// A person's face: their picture when it is there, else initials on two of the theme's colours (Orbit Bot is a robot).
 pub fn face(p: &EnvPerson, size: f32, cx: &mut App) -> Div {
+    face_of(p, size, size, cx)
+}
+
+/// `face` with the picture of one `whole` rem wide: its size while it lands changes at every frame.
+pub(super) fn face_of(p: &EnvPerson, size: f32, whole: f32, cx: &mut App) -> Div {
     let (a, b) = if ek::is_bot(&p.id) { (14, 6) } else { PAIRS[(ek::hash(&p.id) % 12) as usize] };
-    let picture = p.avatar.as_deref().and_then(|url| orbiterm_ui::pictures::picture(url, (size * 48.0) as u32, cx));
+    let picture = p.avatar.as_deref().and_then(|url| orbiterm_ui::pictures::picture(url, (whole * 48.0) as u32, cx));
     div()
         .relative()
         .flex()
@@ -23,18 +28,32 @@ pub fn face(p: &EnvPerson, size: f32, cx: &mut App) -> Div {
         .justify_center()
         .size(r(size))
         .rounded_full()
-        .overflow_hidden()
         .bg(blend(ansi(a), ansi(b)))
         .map(|d| match picture {
             Some(pic) => d.child(img(pic).absolute().inset_0().size_full().rounded_full().object_fit(ObjectFit::Cover)),
-            None => d.child(letters(p, size, c("ink"))),
+            None => {
+                let light = [(0.0, mix(ansi(a), white(), 0.15)), (0.45, ansi(a)), (1.0, ansi(b))];
+                let reach = if cfg!(windows) { (1.2, 0.9) } else { (1.05, 1.05) };
+                d.child(round_light(size, reach, &light).rounded_full()).child(letters(p, size, c("ink")).relative())
+            }
         })
+        .child(div().absolute().inset_0().rounded_full().border_1().border_color(black().opacity(0.16)).shadow(edges(white().opacity(0.32), 0.0)))
+}
+
+/// Your own face in a list: a ring of the accent around it, with a gap.
+pub fn face_mine(p: &EnvPerson, size: f32, cx: &mut App) -> Div {
+    let out = px(-5.0);
+    face(p, size, cx).child(div().absolute().top(out).bottom(out).left(out).right(out).rounded_full().border(px(1.5)).border_color(c("accent")))
 }
 
 /// Somebody who has not answered yet: hollow, with a dashed ring.
 pub fn face_waiting(p: &EnvPerson, size: f32, cx: &mut App) -> Div {
+    face_waiting_of(p, size, size, cx)
+}
+
+pub(super) fn face_waiting_of(p: &EnvPerson, size: f32, whole: f32, cx: &mut App) -> Div {
     let (a, _) = if ek::is_bot(&p.id) { (14, 6) } else { PAIRS[(ek::hash(&p.id) % 12) as usize] };
-    let picture = p.avatar.as_deref().and_then(|url| orbiterm_ui::pictures::picture(url, (size * 48.0) as u32, cx));
+    let picture = p.avatar.as_deref().and_then(|url| orbiterm_ui::pictures::picture(url, (whole * 48.0) as u32, cx));
     div()
         .relative()
         .flex()
@@ -45,8 +64,8 @@ pub fn face_waiting(p: &EnvPerson, size: f32, cx: &mut App) -> Div {
         .p(px(2.0))
         .rounded_full()
         .border(px(1.5))
-        .border_dashed()
-        .border_color(ansi(a).opacity(0.9))
+        .border_color(transparent_black())
+        .child(dashes(1.5, None, mix(ansi(a), c("txt3"), 0.3).opacity(0.9), [3.5, 3.0]))
         .map(|d| match picture {
             Some(pic) => d.child(img(pic).size_full().rounded_full().object_fit(ObjectFit::Cover).opacity(0.7)),
             None => d.child(letters(p, size, c("txt2"))),
@@ -85,14 +104,13 @@ pub fn role_chip(role: Role) -> Div {
         .px(r(0.5625))
         .rounded_full()
         .border_1()
-        .when(role == Role::Invited, |d| d.border_dashed())
-        .border_color(edge)
+        .map(|d| if role == Role::Invited { d.relative().border_color(transparent_black()).child(dashes(1.0, None, edge, [3.0, 2.5])) } else { d.border_color(edge) })
         .bg(fill)
         .text_size(r(0.6875))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
         .whitespace_nowrap()
-        .child(ic(svg, 0.6875, fg))
+        .child(ic(svg, os(0.625, 0.6875), fg))
         .child(t(role.key()))
 }
 
@@ -118,6 +136,6 @@ pub fn tag(text: String, svg: Option<&'static str>, kind: PillKind) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
         .whitespace_nowrap()
-        .children(svg.map(|s| ic(s, 0.6875, fg)))
+        .children(svg.map(|s| ic(s, os(0.625, 0.6875), fg)))
         .child(text)
 }

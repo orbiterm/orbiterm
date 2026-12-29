@@ -25,7 +25,6 @@ impl World {
         self.update_stations(dt, now);
         self.update_ships(dt, now);
         self.update_boxes(dt, now);
-        self.update_nudge(now);
 
         self.fx.begin();
         self.draw_wires(now);

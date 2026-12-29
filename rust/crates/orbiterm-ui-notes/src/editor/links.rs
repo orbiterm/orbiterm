@@ -1,10 +1,10 @@
 //! The box under a link (its address, Edit, Open, Unlink) or under selected words (make them a link).
 
-use super::{NoteEditor, Pos};
-use crate::{c, ca, em};
+use super::{geom, NoteEditor, Pos};
+use crate::{c, ca, em, pt};
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{Input, InputEvent, InputState};
+use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use orbiterm_base::t;
 use orbiterm_notes::markdown::{self, Link};
 use orbiterm_notes::secrets;
@@ -78,6 +78,7 @@ impl NoteEditor {
             _ => {}
         });
         input.update(cx, |i, cx| {
+            i.set_editor_style(InputEditorStyle { foreground: c("hi"), muted_foreground: orbiterm_ui::plain_hint(), ..InputEditorStyle::default() });
             i.focus(window, cx);
             i.select_all(window, cx);
         });
@@ -141,6 +142,25 @@ impl NoteEditor {
         }
     }
 
+    /// Over each link in view: where it goes.
+    pub(crate) fn link_tips(&self) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        for (i, _, s) in self.vis.iter().filter(|_| self.drag.is_none()) {
+            let Some(b) = self.blocks.get(*i).filter(|b| self.cache.get(&b.id).is_some_and(|c| std::rc::Rc::ptr_eq(c, s))) else { continue };
+            let g = geom(b, self.unit, *i == 0);
+            let top = self.tops[*i] + g.top + g.pad_t;
+            for k in &s.links {
+                let (from, to) = if k.md { (k.ts, k.te) } else { (k.s, k.e) };
+                for (x, y, w) in s.span_rects(&b.text, from, to) {
+                    let at = self.on_window(g.x + x, top + y) - self.area.origin;
+                    let tip = orbiterm_ui::tip(secrets::veil(&k.href));
+                    out.push(div().id(("link-tip", out.len())).absolute().left(at.x).top(at.y).w(px(w)).h(px(s.line_h)).tooltip(tip).into_any_element());
+                }
+            }
+        }
+        out
+    }
+
     pub(crate) fn render_link(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if f32::from(self.area.size.height) <= 0.0 || self.menu.is_some() {
             return None;
@@ -155,7 +175,7 @@ impl NoteEditor {
         let (x, y, lh) = self.place_of(Pos { b: at.b, at: from }, window);
         let p = self.on_window(x, y);
         let btn = |id: &'static str, label: String| {
-            div().id(id).flex().items_center().gap(em(0.5)).px(em(0.6)).py(em(0.2)).rounded(em(0.35)).cursor_pointer().whitespace_nowrap().aria_label(label.clone()).text_color(c("txt")).hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi"))).child(label)
+            div().id(id).flex().items_center().flex_none().gap(pt(6.0)).px(pt(8.0)).py(pt(4.0)).rounded(pt(5.0)).cursor_pointer().whitespace_nowrap().aria_label(label.clone()).text_color(c("txt")).hover(|s| s.bg(ca("accent", 0.18)).text_color(c("hi"))).child(label)
         };
         let unlink = |cx: &mut Context<Self>, at: LinkAt| btn("link-off", t("notes.link.unlink")).on_click(cx.listener(move |this, _, window, cx| this.relink(&at, "", window, cx)));
         let row = div()
@@ -166,13 +186,15 @@ impl NoteEditor {
             .gap(px(2.0))
             .p(px(3.0))
             .max_w(px(420.0 * self.unit))
-            .rounded(em(0.65))
+            .rounded(pt(8.0))
             .border_1()
             .border_color(ca("accent", 0.45))
-            .bg(c("panel"))
-            .shadow_lg()
-            .font_family(self.mono.clone())
-            .text_size(em(0.92))
+            .bg(crate::pop::ground())
+            .shadow(vec![BoxShadow::new(px(0.0), pt(10.0), black().opacity(0.55)).blur_radius(pt(30.0))])
+            .font_family(orbiterm_ui::mono())
+            .text_size(pt(12.0))
+            .line_height(pt(15.6))
+            .text_color(c("txt"))
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -182,14 +204,19 @@ impl NoteEditor {
                 .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_link(window, cx)))
                 .child(
                     div()
-                        .min_w(px(180.0 * self.unit))
-                        .rounded(em(0.35))
+                        .flex_1()
+                        .min_w(pt(180.0))
+                        .px(pt(8.0))
+                        .py(pt(4.0))
+                        .rounded(pt(5.0))
                         .border_1()
-                        .border_color(if bad { c("red") } else { transparent_black() })
+                        .border_color(c(if bad { "red" } else { "accent" }))
+                        .bg(black().opacity(0.3))
+                        .text_color(c("hi"))
                         .id("link-field")
                         .role(Role::Group)
                         .aria_label(t("notes.link.aria"))
-                        .child(orbiterm_ui::field(Input::new(&input))),
+                        .child(Input::new(&input)),
                 )
                 .child(btn("link-add", t("notes.link.add")).on_click(cx.listener(|this, _, window, cx| this.set_link(window, cx))))
                 .when(link.is_some(), |d| d.child(unlink(cx, at.clone()))),
@@ -202,7 +229,8 @@ impl NoteEditor {
                 row.child(
                     orbiterm_ui::one_line(shown.clone())
                         .id("link-go")
-                        .px(em(0.6))
+                        .px(pt(8.0))
+                        .py(pt(4.0))
                         .cursor_pointer()
                         .text_color(c("accent"))
                         .aria_label(if hidden { t("notes.link.aria") } else { shown })
@@ -219,14 +247,17 @@ impl NoteEditor {
             }
             (None, None) => row.child(
                 btn("link-make", t("notes.link.link"))
-                    .child(orbiterm_ui::kbd(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }))
+                    .gap(pt(13.2))
+                    .child(div().text_color(c("dim")).child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }))
                     .on_click(cx.listener(|this, _, window, cx| this.open_link(window, cx))),
             ),
         };
         let h = px(38.0 * self.unit);
-        let below = p.y + px(lh + 6.0);
-        let room = below + h < window.viewport_size().height || p.y - h - px(6.0) < px(4.0);
-        let top = if room { below } else { p.y - h - px(6.0) };
+        // 6 px from the letters, not from their line.
+        let (middle, letters) = (p.y + px(lh / 2.0), px(geom(&self.blocks[at.b], self.unit, at.b == 0).font_px * 0.58));
+        let (below, above) = (middle + letters + px(6.0), middle - letters - px(6.0) - h);
+        let room = below + h < window.viewport_size().height || above < px(4.0);
+        let top = if room { below } else { above };
         Some(deferred(anchored().position(point(p.x, top)).snap_to_window_with_margin(px(4.0)).child(row)).with_priority(2).into_any_element())
     }
 }

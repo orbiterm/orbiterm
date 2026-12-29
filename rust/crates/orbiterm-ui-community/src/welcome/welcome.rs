@@ -4,9 +4,11 @@
 
 mod parts;
 mod signin;
+mod steps;
 
 use parts::*;
 use super::{err, machine, tag_text};
+use super::heading;
 use crate::chrome::{pk, pk_body, pk_button, pk_foot, pk_off, pk_title};
 use crate::common::{bold, marked, open_url};
 use gpui::prelude::*;
@@ -18,9 +20,12 @@ use orbiterm_cloud::cloud::{Outcome, State};
 use orbiterm_cloud::{ApiResult, Client};
 use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
+use orbiterm_ui::crt::{self, crt};
+use orbiterm_ui::glow::glow;
+use orbiterm_ui::scope::cpx;
 use orbiterm_ui::{self as ui, c, ca, em, layer, mono};
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX: usize = 16;
 const LEGAL: &str = "https://orbiterm.dev";
@@ -80,6 +85,8 @@ pub struct Welcome {
     code_in: Option<Entity<InputState>>,
     poll: Option<Task<()>>,
     focus: FocusHandle,
+    opened: Instant,
+    closed: Option<Instant>,
     subs: Vec<Subscription>,
 }
 
@@ -121,6 +128,8 @@ impl Welcome {
             code_in: None,
             poll: None,
             focus: cx.focus_handle(),
+            opened: Instant::now(),
+            closed: None,
             subs,
         };
         this.go(Step::Pick, window, cx);
@@ -169,7 +178,7 @@ impl Welcome {
                     String::new()
                 };
                 let login: String = from.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')).take(MAX).collect();
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("cloud.name.placeholder")).default_value(if login.chars().count() >= 2 { login } else { String::new() }));
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder_from(|| t("cloud.name.placeholder")).default_value(if login.chars().count() >= 2 { login } else { String::new() }));
                 self.subs.push(cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
                     InputEvent::Change => this.name_changed(input, window, cx),
                     InputEvent::PressEnter { .. } => this.submit_name(window, cx),
@@ -183,7 +192,7 @@ impl Welcome {
             }
             Step::Email => {
                 let email = self.email.clone();
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("cloud.welcome.emailPlaceholder")).default_value(email));
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder_from(|| t("cloud.welcome.emailPlaceholder")).default_value(email));
                 self.subs.push(cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
                     if matches!(ev, InputEvent::PressEnter { .. }) {
                         this.send_code(window, cx);
@@ -196,7 +205,7 @@ impl Welcome {
                 self.email_in = Some(input);
             }
             Step::Code => {
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("cloud.welcome.codePlaceholder")));
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder_from(|| t("cloud.welcome.codePlaceholder")));
                 self.subs.push(cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
                     // The sixth digit signs in (a pasted code too).
                     InputEvent::Change => {
@@ -298,165 +307,6 @@ impl Welcome {
         })
         .detach();
     }
-
-    // ---------- drawing ----------
-
-    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (Div, Div) {
-        let me = cx.weak_entity();
-        let m = machine();
-        match self.step {
-            Step::Pick => {
-                let a = self.way("w-github", ui::icon(GH, 1.4, c("accent")).into_any_element(), t("cloud.welcome.github"), t("cloud.welcome.githubSub"), cx, |t, w, c| t.github(w, c));
-                let e = self.way("w-email", div().font_weight(FontWeight::BOLD).text_size(px(17.0)).child("@").into_any_element(), t("cloud.welcome.email"), t("cloud.welcome.emailSub"), cx, |t, w, c| t.go(Step::Email, w, c));
-                let n = self.way("w-name", div().font_weight(FontWeight::BOLD).text_size(px(17.0)).child("$").into_any_element(), t("cloud.welcome.name"), tp("cloud.welcome.nameSub", &[("machine", m)]), cx, |t, w, c| t.go(Step::Name, w, c));
-                let terms = self.linked(
-                    "w-terms",
-                    "cloud.terms.line",
-                    vec![
-                        ("terms", t("cloud.terms.terms"), Box::new(|_, cx| open_url(&format!("{LEGAL}/terms/"), cx))),
-                        ("privacy", t("cloud.terms.privacy"), Box::new(|_, cx| open_url(&format!("{LEGAL}/privacy/"), cx))),
-                    ],
-                );
-                (
-                    pk_body()
-                        .child(typed("w-link", format!("> {}", t("cloud.welcome.link")), c("dim"), 250.0))
-                        .child(typed("w-identify", format!("> {}", t("cloud.welcome.identify")), c("accent-soft"), 950.0))
-                        .child(div().flex().flex_col().gap(px(8.0)).mt(px(11.0)).mb(px(6.0)).child(a).child(e).child(n))
-                        .child(self.say_line(cx))
-                        .child(self.hint(t("cloud.welcome.haveAccount"), false))
-                        .child(div().mt(px(10.0)).text_color(c("dim")).text_size(em(0.9)).child(terms)),
-                    pk_foot().child(div().flex_1().text_color(c("dim")).child(t("cloud.welcome.footPick"))),
-                )
-            }
-            Step::Name | Step::NewName => {
-                let input = self.name.clone();
-                let count = input.as_ref().map(|i| format!("{}/{MAX}", i.read(cx).value().chars().count()));
-                let ready = self.name_ready(cx);
-                let new = self.step == Step::NewName;
-                let a = self.account.clone();
-                let mut body = pk_body();
-                if new {
-                    let github = a.as_ref().and_then(|a| a.github.clone());
-                    let mark = if github.is_some() { ui::icon(GH, 1.1, c("txt2")).into_any_element() } else { div().child("@").into_any_element() };
-                    let who = github.or_else(|| a.as_ref().and_then(|a| a.email.clone())).unwrap_or_default();
-                    body = body
-                        .child(heading(t("cloud.welcome.newHead")))
-                        .child(div().mb(px(8.0)).flex().items_center().gap(px(6.0)).text_color(c("txt2")).child(t("cloud.welcome.signedIn")).child(mark).child(ui::one_line(who).text_color(c("hi")).font_weight(FontWeight::BOLD)))
-                        .child(div().mb(px(8.0)).text_color(c("txt2")).line_height(relative(1.5)).child(t("cloud.welcome.lastStep")));
-                } else {
-                    body = body.child(heading(t("cloud.welcome.nameHead")));
-                }
-                if let Some(i) = &input {
-                    // `.hk-h + .hk-field` has no top margin; after a paragraph the 12 px collapses with its 8 px bottom margin.
-                    let field = self.field("$", i, count, window, cx).mt(px(if new { 4.0 } else { 0.0 }));
-                    // It shakes once for every refusal (hk-shake: 5 px each way, 0.32 s).
-                    body = body.child(if self.shakes > 0 && !cx.reduce_motion() {
-                        field.relative().with_animation(("hk-shake", self.shakes), Animation::new(Duration::from_millis(320)), |d, k| d.left(px(shake_at(k)))).into_any_element()
-                    } else {
-                        field.into_any_element()
-                    });
-                }
-                body = body
-                    .child(self.say_line(cx))
-                    .child(self.hint(tp("cloud.name.hint1", &[("max", &MAX.to_string())]), self.flash))
-                    .child(self.hint(t("cloud.name.hint2"), false));
-                if new && let Some(hint) = a.as_ref().and_then(|a| a.email_hint.clone()) {
-                    let text = marked(&tp("cloud.welcome.hintOther", &[("email", &hint)]), bold(c("hi")));
-                    let go = pk_button("w-hint", t("cloud.welcome.hintGo"), true).on_click(cx.listener(|this, _, window, cx| {
-                        this.email = this.account.as_ref().and_then(|a| a.email_hint.clone()).unwrap_or_default();
-                        this.send_code(window, cx);
-                    }));
-                    body = body.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
-                            .mt(px(12.0))
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .border_1()
-                            .border_color(ca("accent", 0.3))
-                            .rounded(px(6.0))
-                            .bg(ca("accent", 0.06))
-                            .text_color(c("txt2"))
-                            .child(div().flex_1().min_w_0().child(text))
-                            .child(div().flex_none().child(go)),
-                    );
-                }
-                let enter = pk_button("w-enter", t("cloud.welcome.enter"), true);
-                let enter = if ready { enter.on_click(cx.listener(|this, _, window, cx| this.submit_name(window, cx))) } else { pk_off(enter) };
-                let note = if new { t("cloud.welcome.footNew") } else { tp("cloud.welcome.footName", &[("machine", m)]) };
-                (body, pk_foot().child(self.back_button(cx)).child(div().flex_1().min_w_0().text_color(c("dim")).child(note)).child(enter))
-            }
-            Step::Email => {
-                let input = self.email_in.clone();
-                let mut body = pk_body().child(heading(t("cloud.welcome.emailHead")));
-                if let Some(i) = &input {
-                    body = body.child(self.field("@", i, None, window, cx).mt(px(0.0)));
-                }
-                body = body.child(self.say_line(cx)).child(self.hint(t("cloud.welcome.emailHint"), false));
-                let send = pk_button("w-send", t("cloud.welcome.sendCode"), true).on_click(cx.listener(|this, _, window, cx| this.send_code(window, cx)));
-                (body, pk_foot().child(self.back_button(cx)).child(div().flex_1()).child(send))
-            }
-            Step::Code => {
-                let text = marked(&tp("cloud.welcome.codeSent", &[("email", &self.email)]), bold(c("hi")));
-                let again = me.clone();
-                let other = me.clone();
-                let links = self.linked(
-                    "w-nocode",
-                    "cloud.welcome.noCode",
-                    vec![
-                        (
-                            "again",
-                            t("cloud.welcome.newCode"),
-                            Box::new(move |window, cx| {
-                                let _ = again.update(cx, |this, cx| this.send_code(window, cx));
-                            }),
-                        ),
-                        (
-                            "other",
-                            t("cloud.welcome.otherAddress"),
-                            Box::new(move |window, cx| {
-                                let _ = other.update(cx, |this, cx| this.go(Step::Email, window, cx));
-                            }),
-                        ),
-                    ],
-                );
-                let mut body = pk_body()
-                    .child(heading(t("cloud.welcome.codeHead")))
-                    .child(div().mb(px(8.0)).text_color(c("txt2")).line_height(relative(1.5)).child(text));
-                if let Some(i) = self.code_in.clone() {
-                    body = body.child(self.field("#", &i, None, window, cx).mt(px(4.0)));
-                }
-                body = body.child(self.say_line(cx)).child(div().mt(px(6.0)).text_color(c("dim")).text_size(em(0.9)).child(links));
-                let verify = pk_button("w-verify", t("cloud.welcome.signIn"), true).on_click(cx.listener(|this, _, window, cx| this.verify(window, cx)));
-                (body, pk_foot().child(self.back_button(cx)).child(div().flex_1()).child(verify))
-            }
-            Step::Github => {
-                let again = me.clone();
-                let links = self.linked(
-                    "w-notab",
-                    "cloud.welcome.noTab",
-                    vec![(
-                        "again",
-                        t("cloud.welcome.openAgain"),
-                        Box::new(move |window, cx| {
-                            let _ = again.update(cx, |this, cx| this.github(window, cx));
-                        }),
-                    )],
-                );
-                (
-                    pk_body()
-                        .child(heading(t("cloud.welcome.githubHead")))
-                        .child(div().mb(px(8.0)).text_color(c("txt2")).line_height(relative(1.5)).child(t("cloud.welcome.githubWait")))
-                        .child(self.say_line(cx))
-                        .child(div().mt(px(6.0)).text_color(c("dim")).text_size(em(0.9)).child(links)),
-                    pk_foot().child(self.back_button(cx)).child(div().flex_1()),
-                )
-            }
-        }
-    }
 }
 
 impl Focusable for Welcome {
@@ -489,7 +339,7 @@ impl Render for Welcome {
                     }
                 }
             }))
-            .child(
+            .child(crt(
                 pk(38.4)
                     .id("welcome-box")
                     .role(Role::Dialog)
@@ -498,7 +348,9 @@ impl Render for Welcome {
                     .child(body)
                     .child(foot)
                     .backdrop(DIALOG.0, DIALOG.1, px(12.0)),
-            )
+                self.opened,
+                self.closed,
+            ))
             .backdrop(8.0, 1.0, px(0.0)))
     }
 }

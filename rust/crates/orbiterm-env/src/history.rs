@@ -59,6 +59,9 @@ pub enum Day {
     Unknown,
 }
 
+/// How many lines are asked for at a time.
+const PAGE: usize = if cfg!(windows) { 50 } else { 40 };
+
 /// What a row shows of its value.
 #[derive(Clone, PartialEq)]
 pub enum Value {
@@ -171,7 +174,7 @@ impl HistoryModel {
                 last_refresh: None,
                 want: false,
                 backoff: 0.0,
-                open: true,
+                open: false,
                 seen: None,
             }),
         })
@@ -192,6 +195,14 @@ impl HistoryModel {
             }
         });
         if open {
+            self.refresh();
+        }
+    }
+
+    /// Its tab was opened, or another one: only in between is the server asked. Its lines and shown values stay.
+    pub fn show(self: &Arc<Self>, on: bool) {
+        let was = std::mem::replace(&mut self.st.lock().open, on);
+        if on && !was {
             self.refresh();
         }
     }
@@ -283,7 +294,7 @@ impl HistoryModel {
 
     /// The first page, then older pages until the line that was on top is reached (one change can add many lines).
     fn load(&self) {
-        let mut r = self.sync.log(&self.id, None, 50);
+        let mut r = self.sync.log(&self.id, None, PAGE);
         if r.gone {
             return Self::mark_gone(&mut self.st.lock());
         }
@@ -315,7 +326,7 @@ impl HistoryModel {
                 s.more = true;
                 return;
             }
-            r = self.sync.log(&self.id, Some(&last), 50);
+            r = self.sync.log(&self.id, Some(&last), PAGE);
             if r.gone {
                 return Self::mark_gone(&mut self.st.lock());
             }
@@ -354,7 +365,7 @@ impl HistoryModel {
         };
         self.sync.notify();
         self.work(move |m| {
-            let r = m.sync.log(&m.id, Some(&last), 50);
+            let r = m.sync.log(&m.id, Some(&last), PAGE);
             m.change(|s| {
                 s.loading = false;
                 if r.gone {

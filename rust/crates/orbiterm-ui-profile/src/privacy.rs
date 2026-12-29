@@ -2,15 +2,16 @@
 //! Settings > Privacy's groups for the profile, its comments and the friends' board. The switches themselves are in `mine`.
 
 use crate::common::{self, int, round_button, s, sans, u};
-use crate::glow::{self, Far};
+use orbiterm_ui::gradient::{Far, radial};
 use crate::mine::{self, Mine, mine};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_base::{t, tp};
 use orbiterm_ui::online::Online;
-use orbiterm_ui::shape::{self, pointer};
+use orbiterm_ui::shape::pointer;
 use orbiterm_ui::{c, ca, icon, layer, mono, tip};
+use orbiterm_ui_settings::kit::{self, Look};
 use serde_json::{Value, json};
 use std::rc::Rc;
 
@@ -192,6 +193,7 @@ pub fn bar(cx: &mut App) -> Option<AnyElement> {
                     .text_color(c("accent-soft"))
                     .cursor(pointer())
                     .role(Role::Link)
+                    .aria_label(web.short_url())
                     .tab_index(0)
                     .hover(|s| s.underline())
                     .focus_visible(|s| s.underline().text_color(c("hi")))
@@ -262,7 +264,7 @@ pub fn notice(narrow: bool, cx: &mut App) -> Option<AnyElement> {
         .rounded_full()
         .relative()
         .shadow(vec![BoxShadow { color: ca("accent", 0.5), offset: point(px(0.0), px(0.0)), blur_radius: px(20.0), spread_radius: px(0.0), inset: false }])
-        .child(glow::radial((0.35, 0.3), Far::Corner, vec![(0.0, rgb(0xffd27a).into()), (0.6, c("accent")), (1.0, rgb(0x8a3d06).into())], 24.0))
+        .child(radial((0.35, 0.3), Far::Corner, vec![(0.0, rgb(0xffd27a).into()), (0.6, c("accent")), (1.0, rgb(0x8a3d06).into())], 24.0))
         .child(div().relative().child(icon(GLOBE, 1.92, c("ink"))));
     Some(
         div()
@@ -283,7 +285,7 @@ pub fn notice(narrow: bool, cx: &mut App) -> Option<AnyElement> {
             .bg(ca("panel", 0.9))
             .shadow(vec![BoxShadow { color: black().opacity(0.35), offset: point(px(0.0), px(12.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false }])
             .font_family(sans())
-            .child(glow::radial((0.0, 0.0), Far::Parts(0.7, 1.4), vec![(0.0, ca("accent", 0.2)), (0.7, ca("accent", 0.0))], 3.0))
+            .child(radial((0.0, 0.0), Far::Parts(0.7, 1.4), vec![(0.0, ca("accent", 0.2)), (0.7, ca("accent", 0.0))], 3.0))
             .child(globe)
             .child(words)
             .child(buttons)
@@ -293,56 +295,15 @@ pub fn notice(narrow: bool, cx: &mut App) -> Option<AnyElement> {
 
 // ---------- Settings > Privacy ----------
 
-/// A group of rows under a heading, as the other panes of Settings have them.
-pub fn group(title: &str, rows: Vec<AnyElement>) -> Div {
-    let size = u(11.0);
-    div()
-        .flex()
-        .flex_col()
-        .mt(u(20.0))
-        .child(shape::spaced(&shape::upper(&t(title)), 0.16, size).mb(u(8.0)).ml(u(2.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(size).line_height(relative(1.2)))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .px(u(16.0))
-                .rounded(u(10.0))
-                .border_1()
-                .border_color(ca("accent", 0.2))
-                .bg(black().opacity(0.24))
-                .children(rows.into_iter().enumerate().map(|(i, r)| div().when(i > 0, |d| d.border_t_1().border_color(ca("accent", 0.11))).child(r))),
-        )
-}
-
-/// A row; `sub`: one that belongs to the row over it.
-pub fn row(title: String, hint: Div, sub: bool, control: impl IntoElement) -> AnyElement {
-    let label = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .gap(u(3.0))
-        .when(sub, |d| d.pl(u(14.0)).border_l_2().border_color(ca("accent", 0.3)))
-        .child(div().text_color(c("txt")).text_size(u(14.0)).font_weight(FontWeight::MEDIUM).child(title))
-        .child(hint);
-    div().flex().items_center().gap(u(20.0)).min_h(u(52.0)).py(u(10.0)).font_family(sans()).child(label).child(div().flex_none().child(control)).into_any_element()
-}
-
-pub fn hint(text: String) -> Div {
-    div().text_color(c("txt3")).text_size(u(12.5)).line_height(relative(1.4)).child(text)
-}
-
-/// A row with a switch, its words under `settings.<key>`, `.hint` and `.tip`.
+/// A row with a switch, its words under `settings.<key>`, `.hint` and `.tip`; `sub`: one that belongs to the row over it.
 fn switched(key: &'static str, sub: bool, on: bool, able: bool, change: impl Fn(bool, &mut App) + 'static) -> AnyElement {
-    row(t(&format!("settings.{key}")), hint(t(&format!("settings.{key}.hint"))), sub, common::switch(key, on, able, t(&format!("settings.{key}.tip")), change))
+    let words = |of: &str| t(&format!("settings.{key}{of}"));
+    let switch = kit::switch(key, on, able, words(".tip"), move |on, _, cx| change(on, cx));
+    if sub { kit::sub(words(""), words(".hint"), switch) } else { kit::line(words(""), words(".hint"), switch) }.into_any_element()
 }
 
-pub fn note(text: String) -> Div {
-    div().mt(u(10.0)).mx(u(2.0)).font_family(sans()).text_color(c("txt3")).text_size(u(12.5)).line_height(relative(1.4)).child(text)
-}
-
-fn small_button(id: impl Into<ElementId>, label: String, act: impl Fn(&mut App) + 'static) -> Stateful<Div> {
-    common::act(id, label, orbiterm_ui::controls::Look::Plain).on_click(move |_, _, cx| act(cx))
+fn button(id: impl Into<ElementId>, label: String, act: impl Fn(&mut App) + 'static) -> Stateful<Div> {
+    kit::button(id, label, Look::Plain, true, move |_, _, cx| act(cx))
 }
 
 #[derive(Clone, Copy)]
@@ -398,20 +359,26 @@ impl Privacy {
         };
         let about = if !ok { "settings.wp.hint.signIn" } else if public { "settings.pub.hint" } else { "settings.wp.hint.private" };
         let web = m.web.clone().filter(|_| ok).unwrap_or_default();
-        let url = web.url();
-        let links = div().flex().gap(u(8.0)).when(ok, |d| {
-            d.child(small_button("wp-copy", t("settings.page.copy"), copy_link)).child(small_button("wp-open", t("settings.page.open"), move |cx| cx.open_url(&url)).role(Role::Link))
-        });
+        // Without a page of your own "open" stays and shows the site.
+        let url = if ok { web.url() } else { mine::SITE.to_owned() };
+        let links = div()
+            .flex()
+            .gap(u(8.0))
+            .when(ok, |d| d.child(button("wp-copy", t("settings.page.copy"), copy_link)))
+            .child(button("wp-open", t("settings.page.open"), move |cx| cx.open_url(&url)).role(Role::Link));
+        let set_public = to(|m, on, cx| m.set_public(on, false, cx));
+        let show = kit::switch("pub", public, ok, t("settings.pub.tip"), move |on, _, cx| set_public(on, cx));
+        let address = kit::hint(if ok { web.short_url() } else { t("settings.wp.noPage") }).font_family(mono()).font_weight(FontWeight::MEDIUM);
         let rows = vec![
-            row(t("settings.pub"), hint(t(about)).when(!public, |d| d.text_color(c("amber"))), false, common::switch("pub", ok && public, ok, t("settings.pub.tip"), to(|m, on, cx| m.set_public(on, false, cx)))),
-            row(t("settings.page"), hint(if ok { web.short_url() } else { t("settings.wp.noPage") }).when(ok, |d| d.font_family(mono()).text_color(c("accent-soft"))), false, links),
+            kit::line_of(kit::label(t("settings.pub"), "").child(kit::hint(t(about)).when(!public, |d| d.mt(u(2.0)))), show).into_any_element(),
+            kit::line_of(kit::label(t("settings.page"), "").child(address), links).into_any_element(),
             switched("act", true, hours, xp, mine::set_hours_shown),
             switched("whn", true, m.when_shown(), ok, to(|m, on, cx| m.set_when_shown(on, cx))),
             switched("tkd", true, m.tokens_detail(), xp, to(|m, on, cx| m.set_tokens_detail(on, false, cx))),
             switched("bdg", true, m.badges_shown(), ok, to(|m, on, cx| m.set_badges_shown(on, cx))),
         ];
         let more = t(if public { "settings.wp.settingsNotePub" } else { "settings.wp.settingsNotePriv" });
-        div().child(group("settings.g.yourProfile", rows)).child(note(format!("{} {more}", t("settings.wp.settingsNote"))))
+        kit::group(t("settings.g.yourProfile"), rows).child(kit::note(format!("{} {more}", t("settings.wp.settingsNote"))))
     }
 
     fn comments(&self, cx: &mut Context<Self>) -> Div {
@@ -427,18 +394,20 @@ impl Privacy {
             let me = self.mine.clone();
             let all: Vec<(&str, SharedString)> = ["everyone", "friends", "off"].map(|v| (v, t(&format!("settings.cmt.{v}")).into())).into();
             let now = all.iter().map(|(v, _)| *v).find(|v| *v == who).unwrap_or("everyone");
-            let pick = div().id("cmt").aria_label(t("settings.cmt.tip")).child(orbiterm_ui::controls::segments("cmt-who", &now, &all, move |v, _, cx| me.update(cx, |m, cx| m.set_comments("profile.comments", json!(v), cx))));
-            rows.push(row(t("settings.cmt"), hint(t("settings.cmt.hint")), true, pick));
+            let pick = kit::segments("cmt-who", Some(&now), &all, true, move |v, _, cx| me.update(cx, |m, cx| m.set_comments("profile.comments", json!(v), cx)));
+            rows.push(kit::sub(t("settings.cmt"), t("settings.cmt.hint"), div().id("cmt").aria_label(t("settings.cmt.tip")).child(pick)).into_any_element());
         }
         rows.push(switched("cmtn", false, m.comments_notify(), true, to("notify.profileComments")));
         rows.push(switched("cmf", false, m.filter(), true, to("content.filterProfanity")));
+        let say = |key: &str| vec![kit::note(t(key)).mt(u(4.0)).mx(u(14.0)).mb(u(10.0))];
         let list = match blocks {
-            None => vec![note(t(if failed { "comments.blocks.failed" } else { "comments.blocks.loading" })).m_0()],
-            Some(b) if b.is_empty() => vec![note(t("comments.blocks.empty")).m_0()],
+            None => say(if failed { "comments.blocks.failed" } else { "comments.blocks.loading" }),
+            Some(b) if b.is_empty() => say("comments.blocks.empty"),
             Some(b) => b.iter().map(|b| self.blocked(b, cx)).collect(),
         };
-        rows.push(div().child(row(t("settings.cmb"), hint(t("settings.cmb.hint")), false, div())).child(div().flex().flex_col().gap(u(8.0)).pb(u(12.0)).children(list)).into_any_element());
-        group("settings.g.comments", rows)
+        let head = div().flex().flex_none().items_center().min_h(u(51.0)).py(u(10.0)).child(kit::label(t("settings.cmb"), t("settings.cmb.hint")));
+        rows.push(div().flex().flex_col().child(head).child(div().flex().flex_col().pb(u(4.0)).children(list)).into_any_element());
+        kit::group(t("settings.g.comments"), rows)
     }
 
     fn blocked(&self, person: &Value, cx: &mut App) -> Div {
@@ -447,20 +416,22 @@ impl Privacy {
             .flex()
             .items_center()
             .gap(u(10.0))
+            .px(u(14.0))
+            .py(u(6.0))
             .font_family(sans())
-            .text_size(u(13.0))
-            .child(common::face(common::opt(person, "avatar").as_deref(), &name, 28.0, 6.0, c("accent"), cx))
+            .text_size(u(14.0))
+            .child(common::face(common::opt(person, "avatar").as_deref(), &name, 28.0, 2.0, c("accent"), cx))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
                     .items_baseline()
-                    .gap(u(6.0))
-                    .child(orbiterm_ui::one_line(name.clone()).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD))
-                    .child(div().flex_none().text_color(c("txt3")).text_size(u(12.0)).child(common::tag(int(person, "tag")))),
+                    .gap(u(4.0))
+                    .child(orbiterm_ui::one_line(name.clone()).text_color(c("hi")).font_weight(FontWeight::BOLD))
+                    .child(div().flex_none().text_color(c("txt3")).font_family(mono()).text_size(u(11.0)).line_height(relative(1.0)).child(common::tag(int(person, "tag")))),
             )
-            .child(small_button(SharedString::from(format!("unblock-{}", s(person, "id"))), t("comments.blocks.unblock"), move |cx| me.update(cx, |m, cx| m.set_blocked(&who, false, cx))))
+            .child(button(SharedString::from(format!("unblock-{}", s(person, "id"))), t("comments.blocks.unblock"), move |cx| me.update(cx, |m, cx| m.set_blocked(&who, false, cx))))
     }
 
     fn board(&self, cx: &mut Context<Self>) -> Div {
@@ -470,15 +441,16 @@ impl Privacy {
             let me = self.mine.clone();
             move |on: bool, cx: &mut App| me.update(cx, |m, cx| f(m, on, cx))
         };
-        let attacks = common::switch("atk", m.attacks(), true, t("attack.setting.aria"), to(|m, on, cx| m.set_attacks(on, cx)));
+        let set_attacks = to(|m, on, cx| m.set_attacks(on, cx));
+        let attacks = kit::switch("atk", m.attacks(), true, t("attack.setting.aria"), move |on, _, cx| set_attacks(on, cx));
         let rows = vec![
             switched("brd", false, listed, xp, mine::set_listed),
             orbiterm_ui_settings::share_tokens_row(cx),
             switched("tkn", false, m.tokens_name(), xp, to(|m, on, cx| m.set_tokens_name(on, cx))),
-            row(t("attack.setting.title"), hint(t("attack.setting.hint")), false, attacks),
+            kit::line(t("attack.setting.title"), t("attack.setting.hint"), attacks).into_any_element(),
             switched("ndg", false, m.nudges(), m.loaded, to(|m, on, cx| m.set_nudges(on, cx))),
         ];
-        div().child(group("settings.g.friendsBoard", rows)).child(note(t("settings.ndg.note")))
+        kit::group(t("settings.g.friendsBoard"), rows).child(kit::note(t("settings.ndg.note")))
     }
 }
 

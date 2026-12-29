@@ -59,8 +59,8 @@ impl Render for AllSheet {
                     .py(p(12.0))
                     .border_b_1()
                     .border_color(ca("accent", 0.2))
-                    .child(div().text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(p(11.0)).child(tp("comments.allTitle", &[("count", &self.total.to_string())])))
-                    .child(controls::button("cm-close", t("comments.close"), Look::Quiet).on_click(|_, window, cx| layer::close_sheet(window, cx))),
+                    .child(crate::stats::heading(tp("comments.allTitle", &[("count", &self.total.to_string())]), None))
+                    .child(small("cm-close", t("comments.close"), true).on_click(|_, window, cx| layer::close_sheet(window, cx))),
             )
             .child(
                 div()
@@ -73,10 +73,11 @@ impl Render for AllSheet {
                     .flex_col()
                     .gap(p(14.0))
                     .px(p(20.0))
-                    .py(p(14.0))
+                    .pt(p(14.0))
+                    .pb(p(16.0))
                     .when(self.fetching, |d| d.opacity(0.55))
                     .child(div().flex().flex_col().flex_none().children(rows))
-                    .children(note.map(|n| div().text_color(c("dim")).text_size(p(13.0)).child(n)))
+                    .children(note.map(|n| div().text_color(c("dim")).text_size(p(13.0)).line_height(p(18.0)).child(n)))
                     .children(pager.map(|d| d.flex_none())),
             )
             .children(flag)

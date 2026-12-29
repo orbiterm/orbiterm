@@ -12,7 +12,6 @@ orbiterm-cloud.workspace = true
 orbiterm-ui.workspace = true
 gpui.workspace = true
 gpui-base.workspace = true
-anyhow.workspace = true
 async-channel.workspace = true
 dirs.workspace = true
 parking_lot.workspace = true
@@ -26,8 +25,6 @@ libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
-raw-window-handle = "0.6"
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_WindowsAndMessaging"] }

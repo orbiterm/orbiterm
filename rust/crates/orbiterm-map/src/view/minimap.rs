@@ -84,10 +84,10 @@ impl MapView {
                 this.mini_jump(e.position, cx);
             }))
             .absolute()
-            .right(px(8.0))
-            .bottom(px(8.0))
-            .w(px(128.0))
-            .h(px(88.0))
+            .right(pt(8.0))
+            .bottom(pt(8.0))
+            .w(pt(128.0))
+            .h(pt(88.0))
             .border_1()
             .border_color(ca("accent", 0.32))
             .bg(ca("bg", 0.74))
@@ -97,7 +97,7 @@ impl MapView {
             canvas(
                 |_, _, _| {},
                 move |b, _, window, _| {
-                    let at = |x: f32, y: f32| point(b.left() + px(x), b.top() + px(y));
+                    let at = |x: f32, y: f32| point(b.left() + pt(x), b.top() + pt(y));
                     let ok = |pts: &[(f32, f32)]| pts.len() > 1 && pts.iter().all(|(x, y)| x.is_finite() && y.is_finite());
                     for p in prims.iter() {
                         match p {
@@ -105,7 +105,7 @@ impl MapView {
                                 if !ok(pts) {
                                     continue;
                                 }
-                                let mut pb = PathBuilder::stroke(px(1.0));
+                                let mut pb = PathBuilder::stroke(pt(1.0));
                                 for (i, (x, y)) in pts.iter().enumerate() {
                                     if i == 0 { pb.move_to(at(*x, *y)) } else { pb.line_to(at(*x, *y)) }
                                 }
@@ -116,7 +116,7 @@ impl MapView {
                                     window.paint_path(path, *c);
                                 }
                             }
-                            Prim::Quad(x, y, qw, qh, c) => window.paint_quad(fill(Bounds::new(at(*x, *y), size(px(*qw), px(*qh))), *c)),
+                            Prim::Quad(x, y, qw, qh, c) => window.paint_quad(fill(Bounds::new(at(*x, *y), size(pt(*qw), pt(*qh))), *c)),
                             Prim::Poly(pts, c) => {
                                 if !ok(pts) {
                                     continue;
@@ -140,7 +140,7 @@ impl MapView {
         let parked = w.sessions.iter().filter(|n| n.dying == 0.0 && n.home_kind == Some(HomeKind::Park)).count() + w.ships.iter().filter(|s| s.dying == 0.0 && s.home_kind == Some("park")).count();
         m.children((parked > 0).then(|| {
             let waiting = w.sessions.iter().any(|n| n.home_kind == Some(HomeKind::Park) && n.status == "waiting");
-            div().absolute().left(px(4.0)).bottom(px(2.0)).text_size(pt(8.0)).text_color(rgba(if waiting { 0xff2e63ff } else { 0x00e5ffff })).child(i18n::tp("orbit.parked", &[("n", &parked.to_string())]))
+            div().absolute().left(pt(4.0)).bottom(pt(2.0)).font_family(fonts::FAMILY).text_size(pt(8.0)).text_color(rgba(if waiting { 0xff2e63ff } else { 0x00e5ffff })).child(i18n::tp("orbit.parked", &[("n", &parked.to_string())]))
         }))
     }
 }

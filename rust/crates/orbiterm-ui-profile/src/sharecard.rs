@@ -2,6 +2,7 @@
 //! and the same card inside the inbox's "Your week is final". Ports share-card.js and share-card.css.
 
 use crate::common::{self, Load, r, u, upper};
+use orbiterm_ui::gradient::{Far, radial};
 use crate::leaderboard::{glass, part};
 use crate::{badge_art, card, mine};
 use gpui::prelude::*;
@@ -265,7 +266,7 @@ const SHOWN: u32 = 704;
 /// How long the card waits for your picture and your badges' before it is drawn without them.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// One week's card with its buttons, in the sheet or (`inbox`) in the inbox's page.
+/// One week's card with its buttons, in the sheet or (`inbox`: its picture alone, `Acts` has the buttons) in the inbox's page.
 struct ShareCard {
     inbox: bool,
     /// Last week, this week: set when the picture can switch.
@@ -440,11 +441,12 @@ impl ShareCard {
     // ---------- how it looks ----------
 
     fn picture(&self, width: f32, cx: &App) -> Stateful<Div> {
-        let mut lights = vec![BoxShadow { offset: point(px(0.0), px(16.0)), ..ui::notice::light(black().opacity(0.55), 40.0) }];
+        let ring = BoxShadow { spread_radius: px(1.0), ..ui::notice::light(if self.inbox { ca("amber", 0.35) } else { ca("accent", 0.24) }, 0.0) };
+        let mut lights = vec![BoxShadow { offset: point(px(0.0), px(16.0)), ..ui::notice::light(black().opacity(0.55), 40.0) }, ring];
         if self.inbox {
-            lights.push(ui::notice::light(ca("accent", 0.1), 48.0));
+            lights.push(ui::notice::light(ca("amber", 0.1), 48.0));
         }
-        let frame = div().id("card").relative().flex_none().w(r(width)).h(r(width * 1.25)).overflow_hidden().rounded(r(1.0)).bg(c("bg")).border_1().border_color(ca("accent", if self.inbox { 0.35 } else { 0.24 })).shadow(lights);
+        let frame = div().id("card").relative().flex_none().w(r(width)).h(r(width * 1.25)).overflow_hidden().rounded(r(1.0)).bg(c("bg")).shadow(lights);
         match &self.made {
             Load::Ready(m) => {
                 let light = svg().data(LIGHT.as_bytes()).absolute().top_0().w_full().h_full().text_color(rgb(0xfff4e6));
@@ -477,7 +479,7 @@ impl ShareCard {
     /// The line under the buttons: what was done, what went wrong.
     fn hint_line(&self, cx: &mut Context<Self>) -> Div {
         let line = div().flex().flex_wrap().items_center().text_size(u(13.0)).line_height(relative(1.45)).text_color(c("amber"));
-        let link = |id: &'static str, label: String| div().id(id).cursor(pointer()).role(Role::Button).tab_index(0).text_color(c("accent-soft")).font_weight(FontWeight::SEMIBOLD).underline().focus_visible(|s| s.text_color(c("hi"))).child(label);
+        let link = |id: &'static str, label: String| div().id(id).cursor(pointer()).role(Role::Button).aria_label(label.clone()).tab_index(0).text_color(c("accent-soft")).font_weight(FontWeight::SEMIBOLD).underline().focus_visible(|s| s.text_color(c("hi"))).child(label);
         if matches!(self.made, Load::Failed(_)) {
             let again = link("retry", t("common.retry")).on_click(cx.listener(|me, _, _, cx| me.paint(me.start.clone(), cx)));
             return line.gap(u(4.0)).text_color(c("red-soft")).child(t("profile.share.hint.makeFail")).child(again);
@@ -532,8 +534,10 @@ impl ShareCard {
             .child(self.acts(cx).mt(r(1.375)))
             .child(self.hint_line(cx).min_h(r(2.5)).mt(r(0.75)))
             .child(div().mt_auto().pt(r(1.0)).border_t_1().border_color(ca("accent", 0.14)).text_color(c("txt3")).text_size(u(12.0)).line_height(relative(1.5)).child(common::rich_in(&self.note(), FontWeight::SEMIBOLD, c("txt2"))));
+        let edge = |ring: f32| vec![common::inner(1.0, 0.0, ca("accent", ring)), common::inner(0.0, 1.0, Hsla::from(rgb(0xffecd6)).opacity(0.13))];
         let close = div()
             .id("close")
+            .group("close")
             .absolute()
             .top(r(0.875))
             .right(r(0.875))
@@ -542,17 +546,15 @@ impl ShareCard {
             .justify_center()
             .size(r(2.0))
             .rounded_full()
-            .border_1()
-            .border_color(ca("accent", 0.16))
+            .shadow(edge(0.16))
             .bg(ca("glass-top", 0.55))
             .cursor(pointer())
             .role(Role::Button)
             .tab_index(0)
             .aria_label(t("common.close"))
             .tooltip(tip(t("profile.share.closeEsc")))
-            .hover(|s| s.border_color(ca("accent", 0.4)))
-            .focus_visible(|s| s.border_color(c("accent-soft")))
-            .child(icon(ui::icons::CLOSE, 0.96, c("txt2")))
+            .focus_visible(move |s| s.shadow([edge(0.16), vec![common::around(c("accent-soft"))]].concat()))
+            .child(icon(ui::icons::CLOSE, 0.96, c("txt2")).group_hover("close", |s| s.text_color(c("hi"))))
             .on_click(|_, window, cx| layer::close_sheet(window, cx));
         div()
             .id("share-sheet")
@@ -567,10 +569,14 @@ impl ShareCard {
             .max_h_full()
             .overflow_y_scroll()
             .rounded(r(1.5))
-            .border_1()
-            .border_color(ca("accent", 0.2))
             .bg(c("panel"))
-            .shadow_lg()
+            .shadow(vec![
+                BoxShadow { offset: point(px(0.0), px(24.0)), ..ui::notice::light(black().opacity(0.6), 64.0) },
+                common::inner(1.0, 0.0, ca("accent", 0.2)),
+                common::inner(0.0, 1.0, Hsla::from(rgb(0xfff4e6)).opacity(0.07)),
+            ])
+            // A light in its upper right corner.
+            .child(radial((1.0, 0.0), Far::Parts(1.2, 0.6), vec![(0.0, ca("accent", 0.1)), (0.6, ca("accent", 0.0))], 24.0))
             .font_family(common::sans())
             .text_color(c("txt"))
             .on_key_down(cx.listener(|me, ev: &KeyDownEvent, window, cx| {
@@ -589,6 +595,7 @@ impl ShareCard {
             .child(self.picture(if narrow { 15.0 } else { 22.0 }, cx))
             .child(side)
             .child(close)
+            .with_animation("rise", Animation::new(Duration::from_millis(260)).with_easing(|k| ui::ease::bezier(0.22, 1.0, 0.36, 1.0, k)), |d, k| d.opacity(k).top(px(8.0 * (1.0 - k))))
     }
 }
 
@@ -607,6 +614,13 @@ fn with_key(line: Div, html: &str) -> Div {
 fn act(id: &'static str, label: String, mark: &'static str, main: bool, able: bool) -> Stateful<Div> {
     let ink = c(if main { "ink" } else { "txt" });
     let fill = |a: &str, b: &str| linear_gradient(180.0, linear_color_stop(c(a), 0.0), linear_color_stop(c(b), 1.0));
+    let lights = move |hot: bool| {
+        if main {
+            return vec![common::below(ca("accent", 0.35), 18.0), common::inner(0.0, 1.0, white().opacity(0.4))];
+        }
+        let (ring, top) = if hot { (0.45, 0.2) } else { (0.2, 0.13) };
+        vec![common::inner(1.0, 0.0, ca("accent", ring)), common::inner(0.0, 1.0, Hsla::from(rgb(0xffecd6)).opacity(top))]
+    };
     div()
         .id(id)
         .flex()
@@ -616,23 +630,25 @@ fn act(id: &'static str, label: String, mark: &'static str, main: bool, able: bo
         .h(r(2.75))
         .px(r(1.125))
         .rounded_full()
-        .border_1()
+        .group(id)
         .whitespace_nowrap()
         .role(Role::Button)
         .aria_label(label.clone())
         .font_family(common::sans())
         .text_size(u(14.0))
         .text_color(ink)
-        .map(|d| match (main, able) {
-            (true, _) => d.border_color(transparent_black()).font_weight(FontWeight::BOLD).bg(fill("accent-soft", "accent")),
-            _ => d.border_color(ca("accent", 0.2)).font_weight(FontWeight::SEMIBOLD).bg(ca("glass-top", 0.55)),
+        .shadow(lights(false))
+        .map(|d| match main {
+            true => d.font_weight(FontWeight::BOLD).bg(fill("accent-soft", "accent")),
+            false => d.font_weight(FontWeight::SEMIBOLD).bg(ca("glass-top", 0.55)),
         })
         .map(|d| match (able, main) {
             (false, _) => d.opacity(0.5),
-            (_, true) => d.cursor(pointer()).tab_index(0).hover(|s| s.bg(fill("accent-pale", "accent-soft"))).focus_visible(|s| s.border_color(c("hi"))),
-            _ => d.cursor(pointer()).tab_index(0).hover(|s| s.border_color(ca("accent", 0.45)).text_color(c("hi"))).focus_visible(|s| s.border_color(c("accent-soft"))),
+            (_, true) => d.cursor(pointer()).tab_index(0).hover(|s| s.bg(fill("accent-pale", "accent-soft"))),
+            _ => d.cursor(pointer()).tab_index(0).hover(move |s| s.shadow(lights(true)).text_color(c("hi"))),
         })
-        .child(icon(mark, 1.12, ink))
+        .when(able, |d| d.focus_visible(move |s| s.shadow([lights(false), vec![common::around(c("accent-soft"))]].concat())))
+        .child(icon(mark, 1.12, ink).when(able && !main, |i| i.group_hover(id, |s| s.text_color(c("hi")))))
         .child(label)
 }
 
@@ -646,7 +662,7 @@ impl Render for ShareCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.gather(false, cx);
         if self.inbox {
-            return div().flex().flex_col().w(r(15.0)).font_family(common::sans()).child(self.picture(15.0, cx)).child(self.acts(cx).mt(r(1.25))).child(self.hint_line(cx).min_h(r(1.25)).mt(r(0.75))).into_any_element();
+            return self.picture(15.0, cx).into_any_element();
         }
         self.sheet(window, cx).into_any_element()
     }
@@ -664,11 +680,25 @@ pub fn open_week(week: &str, window: &mut Window, cx: &mut App) {
     layer::sheet_deep(view, (0.6, 6.0), window, cx);
 }
 
-/// The card of the week from Monday `start` ("2026-12-21") with its three buttons under it, for the inbox's page
-/// (`inbox::Hooks.week_card`). Asked for on every draw: the card is made once, for as long as it stays in sight.
-pub fn week_card(start: &str, window: &mut Window, cx: &mut App) -> AnyElement {
-    let key = SharedString::from(format!("share-week-{start}"));
-    window.use_keyed_state(key, cx, |_, cx| ShareCard::new(Some(start.to_owned()), true, cx)).into_any_element()
+/// The three buttons of a card that stands in the inbox's page, and what they say.
+struct Acts(Entity<ShareCard>);
+
+impl Render for Acts {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0.update(cx, |card, cx| div().flex().flex_col().w_full().font_family(common::sans()).child(card.acts(cx)).child(card.hint_line(cx).min_h(r(1.25)).mt(r(0.75))))
+    }
+}
+
+/// The card of the week from Monday `start` ("2026-12-21") for the inbox's page (`inbox::Hooks.week_card`), and beside it its three
+/// buttons. Asked for on every draw: both are made once, for as long as they stay in sight.
+pub fn week_card(start: &str, window: &mut Window, cx: &mut App) -> [AnyElement; 2] {
+    let key = |part: &str| SharedString::from(format!("share-week-{part}-{start}"));
+    let card = window.use_keyed_state(key("card"), cx, |_, cx| ShareCard::new(Some(start.to_owned()), true, cx));
+    let acts = window.use_keyed_state(key("acts"), cx, |_, cx| {
+        cx.observe(&card, |_, _, cx| cx.notify()).detach();
+        Acts(card.clone())
+    });
+    [ui::scope::base(card).into_any_element(), ui::scope::base(acts).into_any_element()]
 }
 
 const LIGHT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 352 440" preserveAspectRatio="none"><defs><linearGradient id="l" gradientUnits="userSpaceOnUse" x1="-43.2" y1="161.3" x2="395.2" y2="278.7"><stop offset=".38" stop-opacity="0"/><stop offset=".5" stop-opacity=".16"/><stop offset=".62" stop-opacity="0"/></linearGradient></defs><rect width="352" height="440" fill="url(#l)"/></svg>"##;

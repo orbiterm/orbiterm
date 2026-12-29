@@ -4,12 +4,12 @@ use crate::attack::{BANNER_MS, Danger, HIT_PLATE_MS, LOST_MS, Plate, Run, STRIP_
 use crate::model::Moments;
 use crate::ease::{along, bezier};
 use crate::screen::bars;
+use crate::words::{Look, Pose, Shade, Shelf};
 use crate::{hex, rgb, sans};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_ui::pictures;
-use orbiterm_ui::glow;
 use orbiterm_ui::shape::spaced;
 use orbiterm_ui::person::{Mark, admin_mark};
 use orbiterm_ui::tagged::{Tone, pieces, plain};
@@ -22,15 +22,16 @@ const AMBER: u32 = 0xffb020;
 const CREAM: u32 = 0xfff1de;
 
 /// The strip there is now, in its place on a screen of this size.
-pub fn strip(moments: &Entity<Moments>, screen: Size<Pixels>, cx: &mut App) -> Option<Div> {
+pub fn strip(moments: &Entity<Moments>, shelf: &mut Shelf, window: &Window, cx: &mut App) -> Option<Div> {
     let (run, banner, plate) = {
         let a = &moments.read(cx).attacks;
         (a.run.clone(), a.danger.clone(), a.plate.clone())
     };
     let calm = cx.reduce_motion();
+    let screen = window.viewport_size();
     let (w, h) = (screen.width.as_f32(), screen.height.as_f32());
     if let Some(d) = banner {
-        return Some(danger(&d, w, h, calm));
+        return Some(danger(&d, w, h, calm, shelf, window));
     }
     if let Some(r) = run.filter(|r| !r.held && (r.stage == Stage::Lost || r.began.elapsed().as_millis() < STRIP_MS as u128)) {
         return Some(lock(&r, w, h, calm));
@@ -69,7 +70,7 @@ fn moves(ms: f32, long: f32, jolt: Option<f32>, calm: bool) -> (f32, f32, f32, f
 }
 
 /// "X fired at you", with the alarm's pulse.
-fn danger(d: &Danger, w: f32, h: f32, calm: bool) -> Div {
+fn danger(d: &Danger, w: f32, h: f32, calm: bool, shelf: &mut Shelf, window: &Window) -> Div {
     let ms = d.t0.elapsed().as_secs_f32() * 1000.0;
     let (shown, x, k, out) = moves(ms, BANNER_MS as f32, Some(340.0), calm);
     let k = k * (1.0 - 0.03 * out);
@@ -84,7 +85,14 @@ fn danger(d: &Danger, w: f32, h: f32, calm: bool) -> Div {
         spaced(&text, 0.02, px(17.0)).when(tone == Tone::Bold, |d| d.text_color(hex(0xffd9a8)).font_weight(FontWeight::EXTRA_BOLD))
     });
     // The big letters with their light, and the dark edge under them.
-    let big = |c: &str| div().relative().child(edge(c, 0.2, 2.0 * k)).child(glow::glow(c.to_owned(), 18.0 * k, hex(0xff8c14).opacity(0.75)).spaced(0.2));
+    let mut big = |place, text: String| {
+        let shades = || vec![Shade::new(18.0, rgb(255, 140, 20).opacity(0.75)), Shade { down: 2.0, blur: 0.0, color: black().opacity(0.6) }];
+        let look = || Look { family: sans(), size: 46.0, weight: FontWeight::BLACK, apart: 0.2, tall: 1.0, shades: shades(), blur: 0.0, fine: 1.0 };
+        let words = shelf.words(("danger", place), &[(text, hex(AMBER))], look, 46.0, window);
+        let (wide, tall) = (words.size.width, words.size.height);
+        let pose = Pose { scale: k, shift: point(wide, tall) * ((k - 1.0) / 2.0), ..Pose::default() };
+        div().relative().flex_none().w(wide * k).h(tall * k).child(words.lights(pose)).child(words.letters(pose))
+    };
     let ring = warm([150.0, 40.0], [190.0, 70.0], pulse).opacity(0.35 + 0.45 * pulse);
     let light = warm([96.0, 20.0], [120.0, 20.0], pulse).opacity(0.55 + 0.35 * pulse);
     let banner = plate(k, 2.0, line, ring, (light, 34.0 + 20.0 * pulse), [12.0, 40.0, 0.65], true)
@@ -108,14 +116,10 @@ fn danger(d: &Danger, w: f32, h: f32, calm: bool) -> Div {
                     div()
                         .flex()
                         .pl(z(11.2))
-                        .text_size(z(46.0))
-                        .line_height(z(46.0))
-                        .font_weight(FontWeight::BLACK)
-                        .text_color(hex(AMBER))
-                        .child(big("\u{26A0}").mr(z(10.9)).opacity(sign))
-                        .child(big(&t("attack.danger"))),
+                        .child(big(0, "\u{26A0}".into()).mr(z(10.9)).opacity(sign))
+                        .child(big(1, t("attack.danger"))),
                 )
-                .child(div().mt(z(8.0)).flex().items_center().max_w_full().overflow_hidden().whitespace_nowrap().text_size(z(17.0)).line_height(relative(1.25)).font_weight(FontWeight::SEMIBOLD).text_color(hex(CREAM)).children(d.admin.then(|| admin_mark(Mark::Danger))).children(who))
+                .child(div().mt(z(8.0)).flex().justify_center().w_full().overflow_hidden().whitespace_nowrap().text_size(z(17.0)).line_height(relative(1.25)).font_weight(FontWeight::SEMIBOLD).text_color(hex(CREAM)).children(d.admin.then(|| admin_mark(Mark::Danger).mt(z(6.6)))).children(who))
                 .child(div().mt(z(4.0)).text_size(z(15.0)).line_height(relative(1.25)).font_weight(FontWeight::BOLD).italic().text_color(hex(AMBER)).child(spaced(&format!("\u{201c}{taunt}\u{201d}"), 0.02, px(15.0)))),
         );
     put(banner, shown, x, h * 0.12 + 64.0 * (1.0 - k) - 14.0 * out)
@@ -173,7 +177,7 @@ fn hit(p: &Plate, w: f32, h: f32, calm: bool, cx: &mut App) -> Div {
         .pl(z(15.0))
         .aria_label(plain(&t("attack.hitToast"), &[("name", &name)]))
         .children(photo.map(|p| img(p).relative().size(z(24.0)).rounded(z(2.0)).object_fit(ObjectFit::Cover)))
-        .child(div().relative().text_size(z(16.0)).line_height(relative(1.0)).font_weight(FontWeight::EXTRA_BOLD).text_color(hex(AMBER)).child("\u{2715}"))
+        .child(svg().data(crate::strike::CROSS.as_bytes()).relative().top(z(0.5)).mx(z(1.0)).size(z(8.2)).flex_none().text_color(hex(AMBER)))
         .child(div().relative().text_size(z(16.0)).line_height(relative(1.0)).font_weight(FontWeight::EXTRA_BOLD).text_color(hex(AMBER)).child(spaced(&t("attack.hit"), 0.16, px(16.0))))
         .child(div().relative().min_w_0().truncate().text_size(z(15.0)).line_height(relative(1.2)).font_weight(FontWeight::SEMIBOLD).text_color(hex(CREAM)).child(name));
     put(strip, shown, x, h * 0.12 + 18.0 * (1.0 - k))
@@ -228,7 +232,7 @@ fn plate(k: f32, line: f32, line_color: Hsla, ring: Hsla, light: (Hsla, f32), sh
     };
     let drawn = canvas(|_, _, _| {}, move |b, _, window, _| {
         let [down, blur, dark] = shadow;
-        let soft = |color: Hsla, blur: f32, down: f32| BoxShadow { offset: point(px(0.0), px(down * k)), ..crate::screen::glow(color, px(blur * k)) };
+        let soft = |color: Hsla, blur: f32, down: f32| BoxShadow { offset: point(px(0.0), px(down * k)), ..orbiterm_ui::notice::light(color, blur * k) };
         around(window, b, &[soft(black().opacity(dark), blur, down), soft(light.0, light.1, 0.0)]);
         let (far, out, inn) = (slant(b, px(-k)), slant(b, px(0.0)), slant(b, px(line)));
         bars(window, rgb(18, 7, 2).opacity(0.95), [inn].into_iter());

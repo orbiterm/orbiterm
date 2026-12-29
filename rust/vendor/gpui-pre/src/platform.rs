@@ -1679,6 +1679,10 @@ pub trait PlatformTextSystem: Send + Sync {
     fn glyph_dilation_for_color(&self, _color: Hsla) -> u8 {
         0
     }
+    /// ORBITERM: how often the light round a glyph of this font is laid down (`Window::paint_glyph_light`).
+    fn light_layers(&self, _font_id: FontId) -> usize {
+        1
+    }
 }
 
 #[expect(missing_docs)]

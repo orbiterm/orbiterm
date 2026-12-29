@@ -6,21 +6,87 @@ use crate::home::panels::cat_color;
 impl ChatsView {
     // ---------- the live cards ----------
 
-    pub(super) fn card(&self, s: &SessionView, clash: Option<&Vec<String>>, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn card(&self, s: &SessionView, clash: Option<&Vec<String>>, cx: &Context<Self>) -> AnyElement {
         let hub = self.hub.read(cx);
         let folded = self.collapsed.contains(&s.id);
-        let stripe = match s.status.as_str() {
-            "busy" => c("accent"),
-            "idle" => c("cyan"),
-            "waiting" => c("warn"),
-            _ => c("dim2"),
-        };
+        let stripe = stripe(&s.status);
         let waiting = s.status == "waiting";
-        let front = hub.list.active.as_ref().is_some_and(|a| *a == s.id || s.conv_id.as_ref().is_some_and(|c| c.as_ref() == Some(a)));
-        let status = t(&format!("app.status.{}", s.status));
-        let pill = if s.status == "ended" { status } else { format!("{status} {}", fmt::clock(Hub::since(s))) };
         // Its terminal is open in a tab, not only running behind.
         let shown = s.tab.as_deref().and_then(|name| hub.shell(name)).is_some_and(|t| t.shown);
+        let open = s.id.clone();
+        let row = hub.list.rows.iter().find(|r| r.id == s.id || r.sid.as_ref() == Some(&s.id)).cloned();
+        let row_fav = row.as_ref().is_some_and(|r| r.fav);
+        let card_label = format!(
+            "{}, {}, {}{}",
+            if s.title.is_empty() { &s.name } else { &s.title },
+            view::ai_full(&s.tool),
+            view::status_word(&s.status).unwrap_or_else(|| t("chats.st.ended")),
+            if row_fav { format!(", {}", t("chats.card.fav")) } else { String::new() }
+        );
+        // An ended chat has a row below too: the field is there.
+        let below = |id: &str| self.saved_shown && self.list.favorites.iter().chain(self.list.folders.iter().flat_map(|f| &f.items)).any(|r| r.row.id == id);
+        let rename = row.as_ref().filter(|r| !below(&r.id)).and_then(|r| self.rename_field(&r.id, cx));
+        let id = SharedString::from(format!("card-{}", s.id));
+        let soft = ui::shape::current().soft_lines;
+        let card = div()
+            .id(id.clone())
+            .aria_label(card_label)
+            .relative()
+            .flex_none()
+            .pl(cpx(10.0))
+            .pr(cpx(8.0))
+            .pt(cpx(7.0))
+            .pb(cpx(6.0))
+            .border_1()
+            .bg(ui::glass())
+            .when(shown, |d| {
+                let ring = BoxShadow::new(cpx(0.0), cpx(0.0), ca("accent", 0.55)).spread_radius(cpx(1.0)).inset();
+                d.shadow(vec![ring, BoxShadow::new(cpx(0.0), cpx(0.0), ca("accent", 0.25)).blur_radius(cpx(16.0))])
+            })
+            .when(s.status == "ended", |d| d.opacity(0.55))
+            .cursor_pointer()
+            .text_selectable(true)
+            .on_hover(self.watch_over(id.clone(), cx))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatsEvent::Open { id: open.clone(), fork: false })))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                if let Some(row) = row.clone() {
+                    this.row_menu(row, true, ev.position, window, cx);
+                }
+            }))
+            // `.card.st-waiting`: `alarm 1s`, the frame's glow breathes.
+            .when(waiting, |d| d.child(crate::home::panels::alarm()))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(cpx(if soft { 2.0 } else { 3.0 }))
+                    .bg(stripe)
+                    .when(!soft, |d| d.shadow(vec![BoxShadow::new(px(0.0), px(0.0), stripe).blur_radius(cpx(10.0))])),
+            )
+            .child(self.card_head(s, shown, row_fav, cx))
+            .children(rename.map(|d| d.mt(cpx(4.0))))
+            .when(!folded, |d| d.children(self.card_body(s, hub, self.changes_chip(s, cx))).children(self.flags(s, clash, cx)))
+            .children(self.ring(&Stop::Card(s.id.clone())));
+        // `.card:hover`: the border lights and the card moves 2 px to the right.
+        let line = if waiting { c("warn") } else { ui::shape::frame() };
+        let over = if self.over(&id) { 1.0 } else { 0.0 };
+        let new = if waiting { 1.0 } else { self.arrived(&s.id) };
+        ui::motion::toward((ElementId::from(id), "over"), over, Duration::from_millis(200), move |k| {
+            let card = card.border_color(ui::mix(line, c("accent-soft"), k)).left(cpx(2.0 * k));
+            moves::card_in(card, new)
+        })
+        .into_any_element()
+    }
+
+    /// Its two lights, its name, whether it is a favourite, where it runs and how it stands. `shown`: its terminal is open in a tab.
+    fn card_head(&self, s: &SessionView, shown: bool, fav: bool, cx: &Context<Self>) -> Div {
+        let folded = self.collapsed.contains(&s.id);
+        let waiting = s.status == "waiting";
+        let ink = if s.status == "ended" { c("dim") } else { stripe(&s.status) };
+        let status = t(&format!("app.status.{}", s.status));
+        let pill = if s.status == "ended" { status } else { format!("{status} {}", fmt::clock(Hub::since(s))) };
         let kind = [
             (!s.kind.is_empty() && s.kind != "interactive").then(|| s.kind.clone()),
             match s.host.as_deref() {
@@ -31,35 +97,52 @@ impl ChatsView {
             },
         ];
         let kind = kind.into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        let light = |id: &'static str, color: u32, tip: String| {
-            div().id(id).size(cpx(11.0)).rounded_full().bg(rgb(color)).cursor_pointer().tooltip(ui::tip(tip))
+        // A light shows its sign while the pointer is over either.
+        let light = |id: &'static str, color: u32, sign: &'static str, tip: String| {
+            div()
+                .id(id)
+                .size(cpx(11.0))
+                .flex()
+                .justify_center()
+                .rounded_full()
+                .bg(rgb(color))
+                .shadow(vec![BoxShadow::new(px(0.0), px(0.0), black().opacity(0.35)).spread_radius(cpx(0.5)).inset()])
+                .cursor_pointer()
+                .tooltip(ui::tip(tip))
+                .child(
+                    div()
+                        .text_color(black().opacity(0.62))
+                        .text_size(cpx(9.0))
+                        .line_height(cpx(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .invisible()
+                        .group_hover("lights", |s| s.visible())
+                        .child(sign),
+                )
         };
-        let (close, fold, open) = (s.id.clone(), s.id.clone(), s.id.clone());
-        let row = hub.list.rows.iter().find(|r| r.id == s.id || r.sid.as_ref() == Some(&s.id)).cloned();
-        // An ended chat has a row below too: the field is there.
-        let below = |id: &str| self.saved_shown && self.list.favorites.iter().chain(self.list.folders.iter().flat_map(|f| &f.items)).any(|r| r.row.id == id);
-        let rename = row.as_ref().filter(|r| !below(&r.id)).and_then(|r| self.rename_field(&r.id, cx));
-        let head = div()
+        let (close, fold) = (s.id.clone(), s.id.clone());
+        div()
             .flex()
             .items_center()
             .gap(cpx(6.0))
             .child(
                 div()
+                    .group("lights")
                     .flex()
                     .flex_none()
                     .gap(cpx(6.0))
                     .mr(cpx(2.0))
-                    .child(light("end", 0xff5f57, t(if s.status == "ended" { "app.card.removeTitle" } else { "app.card.endTitle" })).on_click(cx.listener(move |_, _, _, cx| {
+                    .child(light("end", 0xff5f57, "×", t(if s.status == "ended" { "app.card.removeTitle" } else { "app.card.endTitle" })).on_click(cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
                         cx.emit(ChatsEvent::EndSession(close.clone()));
                     })))
-                    .child(light("fold", 0xfebc2e, t(if folded { "app.card.expand" } else { "app.card.collapse" })).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(light("fold", 0xfebc2e, if folded { "+" } else { "–" }, t(if folded { "app.card.expand" } else { "app.card.collapse" })).on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.toggle_card(&fold, cx);
                     }))),
             )
-            .child(one_line(s.name.clone()).min_w(em(3.6)).text_color(c("hi")).font_weight(FontWeight::BOLD))
-            .when(row.as_ref().is_some_and(|r| r.fav), |d| d.child(div().id("fav").flex_none().ml(em(0.35)).tooltip(ui::tip(t("chats.card.fav.title"))).child(icon(icons::STAR_FILL, 0.85, c("amber")))))
+            .child(one_line(s.name.clone()).min_w(em(6.0 * digit(cx))).text_color(c("hi")).font_weight(FontWeight::BOLD))
+            .when(fav, |d| d.child(div().id("fav").aria_label(t("chats.card.fav.title")).flex_none().ml(em(0.35)).tooltip(ui::tip(t("chats.card.fav.title"))).child(icon(icons::STAR_FILL, 0.85, c("amber")))))
             .when(!kind.is_empty(), |d| {
                 d.child(one_line(kind).ml(cpx(2.0)).px(cpx(4.0)).border_1().border_color(ca("violet", 0.45)).text_color(c("violet")).text_size(em(0.8)))
             })
@@ -70,45 +153,9 @@ impl ChatsView {
                     .px(cpx(5.0))
                     .border_1()
                     .text_size(em(0.84))
-                    .map(|d| if waiting { d.border_color(c("warn")).bg(c("warn")).text_color(c("ink")) } else { d.border_color(stripe).text_color(if s.status == "ended" { c("dim") } else { stripe }) })
+                    .map(|d| if waiting { d.border_color(c("warn")).bg(c("warn")).text_color(ui::shape::badge_ink()) } else { d.border_color(ink).text_color(ink) })
                     .child(ui::shape::spaced(&pill, 0.05, em(0.84))),
-            );
-        div()
-            .id(SharedString::from(format!("card-{}", s.id)))
-            .relative()
-            .flex_none()
-            .pl(cpx(10.0))
-            .pr(cpx(8.0))
-            .py(cpx(7.0))
-            .border_1()
-            .border_color(if waiting { c("warn") } else if front { ca("accent", 0.6) } else { ui::shape::frame() })
-            .bg(c("panel"))
-            .when(shown, |d| {
-                let ring = BoxShadow::new(cpx(0.0), cpx(0.0), ca("accent", 0.55)).spread_radius(cpx(1.0)).inset();
-                d.shadow(vec![ring, BoxShadow::new(cpx(0.0), cpx(0.0), ca("accent", 0.25)).blur_radius(cpx(16.0))])
-            })
-            .when(s.status == "ended", |d| d.opacity(0.55))
-            .cursor_pointer()
-            // `.card:hover`: the border lights and the card moves 2 px to the right.
-            .hover(|d| d.border_color(c("accent-soft")).left(cpx(2.0)))
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatsEvent::Open { id: open.clone(), fork: false })))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                if let Some(row) = row.clone() {
-                    this.row_menu(row, true, ev.position, window, cx);
-                }
-            }))
-            // `.card.st-waiting`: `alarm 1s`, the frame's glow breathes.
-            .when(waiting, |d| {
-                d.child(ui::motion::looping(Duration::from_secs(1), |k| {
-                    let peak = 1.0 - (2.0 * k - 1.0).abs();
-                    div().absolute().inset_0().shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), c("warn").opacity(peak)).spread_radius(cpx(1.0)), BoxShadow::new(cpx(0.0), cpx(0.0), c("warn").opacity(0.45 * peak)).blur_radius(cpx(20.0))]).into_any_element()
-                }))
-            })
-            .child(div().absolute().left_0().top_0().bottom_0().w(px(if ui::shape::current().soft_lines { 2.0 } else { 3.0 })).bg(stripe).shadow(vec![BoxShadow::new(px(0.0), px(0.0), stripe).blur_radius(cpx(10.0))]))
-            .child(head)
-            .children(rename.map(|d| d.mt(cpx(4.0))))
-            .when(!folded, |d| d.children(self.card_body(s, clash, hub, self.changes_chip(s, cx))))
-            .children(self.ring(&Stop::Card(s.id.clone())))
+            )
     }
 
     /// The changes this chat's repo has, as Source Control counts them: the files it wrote (else all of them), their lines; a press
@@ -155,7 +202,7 @@ impl ChatsView {
         )
     }
 
-    pub(super) fn card_body(&self, s: &SessionView, clash: Option<&Vec<String>>, hub: &Hub, chip: Option<AnyElement>) -> Vec<AnyElement> {
+    pub(super) fn card_body(&self, s: &SessionView, hub: &Hub, chip: Option<AnyElement>) -> Vec<AnyElement> {
         let small = |text: String| one_line(text).text_color(c("dim")).text_size(em(0.88));
         let title = [&s.title, &s.last_prompt].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_else(|| "—".into());
         let branch = if s.branch.is_empty() { s.wt.as_ref().map_or("", |w| w.branch.as_str()) } else { &s.branch };
@@ -183,7 +230,12 @@ impl ChatsView {
                 .text_color(c("dim"))
                 .text_size(em(0.88))
                 .child(t("app.card.ctx"))
-                .child(div().flex_1().h(cpx(5.0)).bg(white().opacity(0.07)).child(div().h_full().w(relative(full as f32)).bg(context)))
+                .child(div().flex_1().h(cpx(5.0)).bg(white().opacity(0.07)).child(ui::motion::toward(
+                    SharedString::from(format!("ctx-{}", s.id)),
+                    full as f32,
+                    Duration::from_millis(800),
+                    move |full| div().h_full().w(relative(full)).bg(context).into_any_element(),
+                )))
                 .child(ctx)
                 .into_any_element(),
             div()
@@ -213,20 +265,38 @@ impl ChatsView {
             let text = tp("app.card.agents", &[("running", &s.agents_running.to_string()), ("count", &s.agents.len().to_string())]);
             body.push(small(text).text_color(c("violet")).into_any_element());
         }
-        if !s.flags.is_empty() || clash.is_some() {
-            let same = clash.map(|files| {
-                let tip = tp("app.card.sameFile.tip", &[("list", &files.join(" · "))]);
-                div().id("same-file").px(cpx(5.0)).bg(c("red")).text_color(white()).font_weight(FontWeight::BOLD).text_size(em(0.82)).tooltip(ui::tip(tip)).child(t("app.card.sameFile"))
-            });
-            let flag = |f: &String| div().px(cpx(5.0)).bg(c("amber")).text_color(c("ink")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(match f.as_str() {
+        body
+    }
+
+    /// Its warnings (`.flags`), when it has any.
+    fn flags(&self, s: &SessionView, clash: Option<&Vec<String>>, cx: &App) -> Option<AnyElement> {
+        if s.flags.is_empty() && clash.is_none() {
+            return None;
+        }
+        let same = clash.map(|files| {
+            let tip = tp("app.card.sameFile.tip", &[("list", &files.join(" · "))]);
+            div().id("same-file").px(cpx(5.0)).bg(c("red")).text_color(white()).font_weight(FontWeight::BOLD).text_size(em(0.82)).tooltip(ui::tip(tip)).child(t("app.card.sameFile"))
+        });
+        let flag = |f: &String| {
+            let text = match f.as_str() {
                 "loop?" => t("app.flag.loop"),
                 "slow tool" => t("app.flag.slow"),
                 "ctx 80%+" => t("app.flag.ctx"),
                 other => other.to_owned(),
-            });
-            body.push(div().flex().flex_wrap().gap(cpx(4.0)).mt(cpx(4.0)).children(s.flags.iter().map(flag)).children(same).into_any_element());
-        }
-        body
+            };
+            ui::motion::blinking(Duration::from_millis(1200), 1.0, move |k| {
+                ui::faded(div(), c("amber"), c("ink"), c("panel"), k).px(cpx(5.0)).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(text).into_any_element()
+            })
+        };
+        // The browsers set the flags into a line of the card's own letters, which can hang lower than the smaller ones.
+        let texts = cx.text_system();
+        let font = texts.resolve_font(&gpui::font(ui::mono()));
+        let below = |size: Pixels| {
+            let (up, down, line) = (texts.ascent(font, size).round(), (-texts.descent(font, size)).round(), (size * 1.35).floor());
+            line - up - ((line - up - down) / 2.0).floor()
+        };
+        let lower = (below(self.fs) - below(self.fs * 0.82)).max(px(0.0));
+        Some(div().flex().flex_wrap().gap(cpx(4.0)).mt(cpx(4.0)).mb(lower).children(s.flags.iter().map(flag)).children(same).into_any_element())
     }
 
     /// What it does now, in one line.
@@ -260,15 +330,32 @@ impl ChatsView {
             _ => ui::runs(vec![(tp("app.act.ended", &[("ago", &fmt::ago(s.last_ts))]), dim)]).mt(mt),
         }
     }
-
 }
+
 /// A worktree's "+12 −3" in its two colours; other words as they are.
 pub(super) fn changes(text: &str) -> Div {
     let two = text.split_once(' ').and_then(|(a, r)| Some((a.strip_prefix('+')?, r.strip_prefix(['−', '-'])?)));
     match two.filter(|(a, r)| [a, r].iter().all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))) {
-        Some((a, r)) => div().flex().gap(em(0.4)).child(div().text_color(c("green")).child(format!("+{a}"))).child(div().text_color(c("red")).child(format!("−{r}"))),
+        Some((a, r)) => div().flex().gap(em(0.6)).child(div().text_color(c("accent-soft")).child(format!("+{a}"))).child(div().text_color(c("red-soft")).child(format!("−{r}"))),
         None => one_line(text.to_owned()),
     }
+}
+
+/// The colour of a card's edge.
+fn stripe(status: &str) -> Hsla {
+    c(match status {
+        "busy" => "accent",
+        "idle" => "cyan",
+        "waiting" => "warn",
+        _ => "dim2",
+    })
+}
+
+/// css's `ch` in the interface's bold font: how wide a "0" is, in em.
+fn digit(cx: &App) -> f32 {
+    let system = cx.text_system();
+    let bold = Font { weight: FontWeight::BOLD, ..font(ui::mono()) };
+    system.ch_advance(system.resolve_font(&bold), px(100.0)).map_or(0.6, |w| f32::from(w) / 100.0)
 }
 
 /// A row of bars, one for each value, the tallest as high as the room.

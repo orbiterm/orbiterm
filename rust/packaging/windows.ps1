@@ -167,13 +167,10 @@ WizardStyle=modern
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl"
 
-[InstallDelete]
-; Pages and programs an older version had and this one has not.
-Type: filesandordirs; Name: "{app}\web"
-Type: filesandordirs; Name: "{app}\resources"
-
 [Files]
-Source: "$Stage\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+; The program first: when it is in use nothing is installed, and the app that is there stays whole.
+Source: "$Stage\orbiterm.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "$Stage\*"; Excludes: "\orbiterm.exe"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; BeforeInstall: ClearOld
 
 [Icons]
 Name: "{autoprograms}\$Name"; Filename: "{app}\orbiterm.exe"; AppUserModelID: "$Aumid"
@@ -195,7 +192,7 @@ const
   Uninstalls = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\';
 
 var
-  Existed: Boolean;
+  Existed, Cleared: Boolean;
 
 function Given(Switch: String): Boolean;
 var
@@ -218,6 +215,20 @@ begin
     'Where-Object { $_.Path -and $_.Path.StartsWith(''' + Dir + '\'', ''OrdinalIgnoreCase'') }); ' +
     'if ($p) { $p | Stop-Process -Force -ErrorAction SilentlyContinue; $p | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue }"',
     '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+{ Pages and programs an older version had and this one has not. Called before each file: once is enough. }
+procedure ClearOld;
+begin
+  if not Cleared then
+  begin
+    Cleared := True;
+    DelTree(ExpandConstant('{app}\web'), True, True, True);
+    DelTree(ExpandConstant('{app}\resources'), True, True, True);
+    { The installers the Electron app had downloaded. The one that runs from there stays, until the next update. }
+    if OldApp <> '' then
+      DelTree(ExpandConstant('{localappdata}\atalay-terminal-updater'), True, True, True);
+  end;
 end;
 
 { Inno's own Exec and ShellExec refuse to start the setup itself. }
@@ -309,8 +320,6 @@ begin
   RegDeleteKeyIncludingSubkeys(HKCU, 'Software\' + OldApp);
   { Its session host stays, with the terminals in it, as after an update of the Electron app: this app takes them over at its first
     start and ends it then (crates/orbiterm/src/legacy/windows.rs). }
-  { The installers it had downloaded (this one may run from there and stay). }
-  DelTree(ExpandConstant('{localappdata}\atalay-terminal-updater'), True, True, True);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -319,9 +328,10 @@ begin
   begin
     EndPrograms('orbiterm', ExpandConstant('{app}'));
     EndPrograms('orbiterm', ExpandConstant('{localappdata}\%HOST%'));
-    { The Electron app's host, when this one was never started after it. }
+    { The Electron app's host, when this one was never started after it, and the last installer it had downloaded. }
     if OldApp <> '' then
     begin
+      DelTree(ExpandConstant('{localappdata}\atalay-terminal-updater'), True, True, True);
       EndPrograms('atalay-terminal-host-*', ExpandConstant('{localappdata}\atalay-terminal-host'));
       DelTree(ExpandConstant('{localappdata}\atalay-terminal-host'), True, True, True);
     end;

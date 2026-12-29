@@ -1,9 +1,10 @@
 //! The dialog frame today's pages draw for their small windows (`.pk`): a rounded glass panel with a lit edge, a title bar with
-//! the logo, a body and a foot of buttons. The edge's colours turn round on the page; here it stays still (nothing moves that
-//! tells nothing).
+//! the logo, a body and a foot of buttons.
 
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_ui::notice::light;
+use orbiterm_ui::scope::cpx;
 use orbiterm_ui::{self as ui, c, ca, em, layer};
 
 /// The frame: `width` in em. Put `pk_title`, a body and `pk_foot` in it.
@@ -32,9 +33,9 @@ pub fn pk_title(name: impl Into<SharedString>, for_text: impl Into<SharedString>
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(9.0))
-        .h(px(34.0))
-        .px(px(14.0))
+        .gap(cpx(9.0))
+        .h(cpx(34.0))
+        .px(cpx(14.0))
         .relative()
         .child(
             div()
@@ -43,69 +44,47 @@ pub fn pk_title(name: impl Into<SharedString>, for_text: impl Into<SharedString>
                 .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.0), 1.0)))
                 .child(ui::chrome::title_grid()),
         )
-        .children(ui::pictures::title_logo(16.0, px))
+        .children(ui::pictures::title_logo(16.0, cpx))
         .child(ui::shape::spaced(&crate::common::upper(&name.into()), 0.14, em(1.0)).text_color(c("hi")).font_weight(FontWeight::BOLD))
         .when(!for_text.is_empty(), |d| d.child(ui::one_line(for_text).text_color(tint.unwrap_or_else(|| c("accent-soft")))))
 }
 
 /// The body's padding.
 pub fn pk_body() -> Div {
-    div().flex().flex_col().px(px(18.0)).pt(px(16.0)).pb(px(14.0))
+    div().flex().flex_col().px(cpx(18.0)).pt(cpx(16.0)).pb(cpx(14.0))
 }
 
 /// The foot: a note at the left (give it `flex_1`), buttons at the right.
 pub fn pk_foot() -> Div {
-    div().flex().flex_none().items_center().gap(px(8.0)).h(px(44.0)).px(px(14.0)).border_t_1().border_color(ca("accent", 0.3)).bg(black().opacity(0.3))
+    div().flex().flex_none().items_center().gap(cpx(8.0)).h(cpx(44.0)).px(cpx(14.0)).border_t_1().border_color(ca("accent", 0.3)).bg(black().opacity(0.3))
 }
 
-/// A foot button: a frame; `main` is the one thing to do.
-pub fn pk_button(id: impl Into<ElementId>, label: impl Into<SharedString>, main: bool) -> Stateful<Div> {
+fn face(id: impl Into<ElementId>, label: impl Into<SharedString>, main: bool) -> Stateful<Div> {
     let label = label.into();
     div()
         .id(id)
         .flex()
         .flex_none()
         .items_center()
-        .h(px(24.0))
-        .px(px(9.0))
+        .h(cpx(24.0))
+        .px(cpx(9.0))
         .border_1()
-        .cursor_pointer()
         .whitespace_nowrap()
+        .role(Role::Button)
         .aria_label(label.clone())
-        .map(|d| {
-            if main {
-                d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD).hover(|s| s.bg(c("accent-soft")))
-            } else {
-                d.border_color(ca("accent", 0.35)).text_color(c("txt")).hover(|s| s.border_color(c("accent")).text_color(c("hi")))
-            }
-        })
+        .map(|d| if main { d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD) } else { d.border_color(ca("accent", 0.35)).text_color(c("txt")) })
         .child(label)
 }
 
-/// A foot button that can't be pressed now (leave out its `on_click`).
-pub fn pk_off(button: Stateful<Div>) -> Stateful<Div> {
-    button.opacity(0.35).cursor_default()
+/// A foot button: a frame; `main` is the one thing to do.
+pub fn pk_button(id: impl Into<ElementId>, label: impl Into<SharedString>, main: bool) -> Stateful<Div> {
+    face(id, label, main).cursor(ui::shape::pointer()).hover(move |s| {
+        let s = s.border_color(c("accent")).shadow(vec![light(ca("accent", 0.45), 10.0)]);
+        if main { s.bg(c("accent-soft")) } else { s.text_color(c("hi")) }
+    })
 }
 
-/// A dialog that can't be closed while it is `busy`: the window dimmed behind it, a click beside it or Esc closes it otherwise.
-/// Its view goes up with `layer::sheet_bare`.
-pub fn held(busy: bool, dialog: impl IntoElement) -> Stateful<Div> {
-    div()
-        .id("held")
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(em(2.0))
-        .bg(black().opacity(0.5))
-        .when(!busy, |d| d.on_click(|_, window, cx| layer::close_sheet(window, cx)))
-        .on_key_down(move |ev, window, cx| {
-            if ev.keystroke.key == "escape" {
-                cx.stop_propagation();
-                if !busy {
-                    layer::close_sheet(window, cx);
-                }
-            }
-        })
-        .child(div().id("held-body").max_h_full().max_w_full().flex().flex_col().on_click(|_, _, cx| cx.stop_propagation()).child(dialog))
+/// The foot's main button while it can't be pressed.
+pub fn pk_off(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    ui::faded(face(id, label, true), c("accent"), c("ink"), c("panel"), 0.35).border_color(ca("accent", 0.35)).cursor_default()
 }

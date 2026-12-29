@@ -4841,7 +4841,6 @@ dependencies = [
  "orbiterm-ui-settings",
  "orbiterm-usage",
  "parking_lot",
- "raw-window-handle",
  "serde",
  "serde_json",
  "tracing",
@@ -4941,14 +4940,12 @@ dependencies = [
 name = "orbiterm-flame"
 version = "0.40.0"
 dependencies = [
- "anyhow",
  "bytemuck",
  "gpui-pre",
  "image",
  "orbiterm-gpu",
  "parking_lot",
  "smallvec",
- "tracing",
  "wgpu",
 ]
 
@@ -4970,7 +4967,6 @@ dependencies = [
  "tracing",
  "windows 0.62.2",
  "windows-core 0.62.2",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5041,7 +5037,6 @@ dependencies = [
  "orbiterm-engine",
  "orbiterm-gpu",
  "orbiterm-ui",
- "raw-window-handle",
  "serde_json",
  "sha2 0.10.9",
  "tracing",
@@ -5137,6 +5132,7 @@ dependencies = [
  "orbiterm-term",
  "parking_lot",
  "raw-window-handle",
+ "regex",
  "rodio",
  "serde_json",
  "sha2 0.10.9",
@@ -5150,7 +5146,6 @@ dependencies = [
 name = "orbiterm-ui-community"
 version = "0.40.0"
 dependencies = [
- "anyhow",
  "async-channel",
  "chrono",
  "gpui-base",
@@ -5162,12 +5157,8 @@ dependencies = [
  "orbiterm-flame",
  "orbiterm-notes",
  "orbiterm-ui",
- "parking_lot",
  "serde",
  "serde_json",
- "smallvec",
- "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -5204,7 +5195,6 @@ dependencies = [
  "orbiterm-model",
  "orbiterm-term",
  "orbiterm-ui",
- "parking_lot",
  "regex",
  "serde_json",
  "tracing",
@@ -5215,14 +5205,15 @@ name = "orbiterm-ui-messages"
 version = "0.40.0"
 dependencies = [
  "chrono",
+ "fancy-regex",
  "gpui-base",
  "gpui-pre",
  "objc2 0.6.5",
  "orbiterm-base",
  "orbiterm-cloud",
  "orbiterm-ui",
- "raw-window-handle",
  "regex",
+ "serde",
  "serde_json",
  "tracing",
  "unicode-normalization",
@@ -5239,7 +5230,6 @@ dependencies = [
  "bytemuck",
  "chrono",
  "glam",
- "gpui-base",
  "gpui-pre",
  "image",
  "orbiterm-base",
@@ -5259,7 +5249,6 @@ dependencies = [
 name = "orbiterm-ui-notes"
 version = "0.40.0"
 dependencies = [
- "anyhow",
  "async-channel",
  "dirs 6.0.0",
  "gpui-base",
@@ -5271,7 +5260,6 @@ dependencies = [
  "orbiterm-notes",
  "orbiterm-ui",
  "parking_lot",
- "raw-window-handle",
  "serde_json",
  "smallvec",
  "tracing",
@@ -5295,7 +5283,6 @@ dependencies = [
  "orbiterm-model",
  "orbiterm-ui",
  "parking_lot",
- "raw-window-handle",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -5304,7 +5291,6 @@ dependencies = [
 name = "orbiterm-ui-profile"
 version = "0.40.0"
 dependencies = [
- "anyhow",
  "async-channel",
  "chrono",
  "gpui-base",
@@ -5321,7 +5307,6 @@ dependencies = [
  "parking_lot",
  "regex",
  "resvg",
- "serde",
  "serde_json",
  "smallvec",
  "tracing",
@@ -5336,7 +5321,6 @@ name = "orbiterm-ui-settings"
 version = "0.40.0"
 dependencies = [
  "async-channel",
- "chrono",
  "core-text",
  "gpui-base",
  "gpui-pre",

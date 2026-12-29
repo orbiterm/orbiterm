@@ -31,9 +31,9 @@ impl FileView {
 
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sug = None;
-        self.goto = None;
+        self.tools.update(cx, |t, cx| t.shut_goto(cx));
         let all = self.commands();
-        let palette = cx.new(|cx| Palette::new(all, t("editor.palette.placeholder"), window, cx));
+        let palette = cx.new(|cx| Palette::new(all, self.state.clone(), window, cx));
         let sub = cx.subscribe_in(&palette, window, |this, palette, event: &PaletteEvent, window, cx| {
             this.palette = None;
             // Shut because the user went elsewhere (another tab, another field): the keyboard stays there.
@@ -50,17 +50,19 @@ impl FileView {
     }
 
     pub(super) fn command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let tools = self.tools.clone();
+        let lines = |op: LineOp, window: &mut Window, cx: &mut Context<Self>| tools.update(cx, |t, cx| t.lines(op, window, cx));
         match id {
-            "find" => self.open_find(false, window, cx),
-            "replace" => self.open_find(true, window, cx),
-            "goto" => self.open_goto(window, cx),
+            "find" => tools.update(cx, |t, cx| t.open_find(false, window, cx)),
+            "replace" => tools.update(cx, |t, cx| t.open_find(true, window, cx)),
+            "goto" => tools.update(cx, |t, cx| t.open_goto(window, cx)),
             "problem-next" => self.next_problem(false, window, cx),
             "problem-back" => self.next_problem(true, window, cx),
-            "comment" => self.lines(LineOp::Comment, window, cx),
-            "line-up" => self.lines(LineOp::Up, window, cx),
-            "line-down" => self.lines(LineOp::Down, window, cx),
-            "line-delete" => self.lines(LineOp::Delete, window, cx),
-            "line-below" => self.lines(LineOp::Below, window, cx),
+            "comment" => lines(LineOp::Comment, window, cx),
+            "line-up" => lines(LineOp::Up, window, cx),
+            "line-down" => lines(LineOp::Down, window, cx),
+            "line-delete" => lines(LineOp::Delete, window, cx),
+            "line-below" => lines(LineOp::Below, window, cx),
             "select-all" => self.state.update(cx, |s, cx| s.select_all(window, cx)),
             "undo" => window.dispatch_action(Undo.boxed_clone(), cx),
             "redo" => window.dispatch_action(Redo.boxed_clone(), cx),

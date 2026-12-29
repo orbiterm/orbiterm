@@ -13,7 +13,7 @@ use std::rc::Rc;
 use wrap_width::{MeasuredWrap, WidthRange};
 
 use gpui::{
-    App, Bounds, ContentMask, Font, LineFragment, Pixels, Point, ShapedLine, Size, TextAlign,
+    App, Bounds, ContentMask, Font, Hsla, LineFragment, Pixels, Point, ShapedLine, Size, TextAlign,
     Window, point, px, size,
 };
 use ropey::Rope;
@@ -1380,8 +1380,8 @@ pub(crate) struct LineLayout {
     /// Whether any run of this line carries a background color, so [`Self::paint_background`]
     /// can skip the glyph walk for the common case of a line without highlights.
     has_background: bool,
-    /// ORBITERM: the first row again, faint, and the blur of the glow it is laid out as.
-    glow: Option<(ShapedLine, f32)>,
+    /// ORBITERM: the first row, the colour of the light behind it and its blur.
+    glow: Option<(ShapedLine, Hsla, Pixels)>,
 }
 
 impl LineLayout {
@@ -1399,7 +1399,7 @@ impl LineLayout {
         }
     }
 
-    pub(crate) fn glow(mut self, glow: Option<(ShapedLine, f32)>) -> Self {
+    pub(crate) fn glow(mut self, glow: Option<(ShapedLine, Hsla, Pixels)>) -> Self {
         self.glow = glow;
         self
     }
@@ -1488,17 +1488,19 @@ impl LineLayout {
         self
     }
 
-    pub(crate) fn with_whitespaces(mut self, indicators: Option<WhitespaceIndicators>) -> Self {
+    /// `shown`: whether the one at this place of the line is marked.
+    pub(crate) fn with_whitespaces(mut self, indicators: Option<WhitespaceIndicators>, shown: impl Fn(usize) -> bool) -> Self {
         self.whitespace_indicators = indicators;
         let Some(indicators) = self.whitespace_indicators.as_ref() else {
             return self;
         };
 
         let space_indicator_offset = indicators.space.width.half();
+        let mut row_start = 0;
 
         for (line_index, wrapped_line) in self.wrapped_lines.iter().enumerate() {
             for (relative_offset, c) in wrapped_line.text.char_indices() {
-                if matches!(c, ' ' | '\t') {
+                if matches!(c, ' ' | '\t') && shown(row_start + relative_offset) {
                     let is_tab = c == '\t';
                     let start_x = wrapped_line.x_for_index(relative_offset);
                     let end_x = wrapped_line.x_for_index(relative_offset + c.len_utf8());
@@ -1516,6 +1518,7 @@ impl LineLayout {
                     ));
                 }
             }
+            row_start += wrapped_line.len;
         }
         self
     }
@@ -1732,8 +1735,8 @@ impl LineLayout {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some((line, blur)) = &self.glow {
-            crate::input::paint_glow(line, pos + point(self.row_x(0, content_width), px(0.)), *blur, line_height, window, cx);
+        if let Some((line, color, blur)) = &self.glow {
+            crate::input::paint_glow(line, pos + point(self.row_x(0, content_width), px(0.)), *blur, *color, line_height, window);
         }
         for (ix, line) in self.wrapped_lines.iter().enumerate() {
             _ = line.paint(

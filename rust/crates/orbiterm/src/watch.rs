@@ -41,11 +41,6 @@ struct Global_(Entity<Watch>);
 impl Global for Global_ {}
 impl EventEmitter<WatchEvent> for Watch {}
 
-/// The installed app runs beside this one and says all of it already.
-fn beside(cx: &App) -> bool {
-    Online::global(cx).is_some_and(|o| o.read(cx).state.beside)
-}
-
 pub fn init(cx: &mut App) {
     let hub = Hub::global(cx);
     let watch = cx.new(|cx| {
@@ -119,11 +114,11 @@ impl Watch {
             now.insert(s.id.clone(), (s.status.clone(), s.prompts));
         }
         let turned = |s: &&SessionView| s.status == "waiting" && self.seen.get(&s.id).is_some_and(|(before, _)| before != "waiting");
-        for s in state.sessions.iter().filter(turned).filter(|_| !beside(cx)) {
+        for s in state.sessions.iter().filter(turned).filter(|_| !Online::beside(cx)) {
             announce(needs_you(s), Weight::Soon, cx);
         }
         self.seen = now;
-        if let Some(kind) = ping.filter(|_| !beside(cx)) {
+        if let Some(kind) = ping.filter(|_| !Online::beside(cx)) {
             sound::ping(kind);
         }
     }
@@ -156,7 +151,7 @@ impl Watch {
             }
             still
         });
-        if self.primed && !self.here && !beside(cx) {
+        if self.primed && !self.here && !Online::beside(cx) {
             for b in &briefs {
                 let what = &now[&b.id];
                 // The same wait is told once; another question in the same chat is a new one.

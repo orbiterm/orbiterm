@@ -24,3 +24,14 @@ pub fn feature(c: &Client, id: Option<&str>) -> ApiResult<Value> {
 pub fn prestige(c: &Client) -> ApiResult<Value> {
     c.post("v1/badges/prestige", &json!({}))
 }
+
+/// The key of a badge's texts (badge-art.js `keyOf`): the seasons' and the Service Medals' ids carry their period and share one each.
+pub fn key_of(id: &str) -> &str {
+    if id.starts_with("season-") {
+        "season"
+    } else if id.starts_with("service-") {
+        "service"
+    } else {
+        id
+    }
+}

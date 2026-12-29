@@ -7,7 +7,7 @@ use gpui::*;
 use orbiterm_base::{now_ms, t, tp};
 use orbiterm_cloud::{social, xp};
 use orbiterm_ui::person::rank_color;
-use orbiterm_ui::{self as ui, c, em, online};
+use orbiterm_ui::{self as ui, c, ca, em, online};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -100,7 +100,7 @@ fn avatar(p: &Person, name: &str, rc: Hsla, cx: &mut App) -> Div {
         .overflow_hidden()
         .bg(linear_gradient(135.0, linear_color_stop(rc.opacity(0.7), 0.0), linear_color_stop(rc.opacity(0.25), 1.0)))
         .child(div().absolute().inset_0().flex().items_center().justify_center().text_color(c("hi")).text_size(em(1.28)).font_weight(FontWeight::BOLD).child(letter(name)))
-        .when_some(picture, |d, pic| d.child(img(pic).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)))
+        .when_some(picture, |d, pic| d.child(img(pic).absolute().inset_0().size_full().rounded(em(0.64)).object_fit(ObjectFit::Cover)))
 }
 
 impl Render for Rivalry {
@@ -123,7 +123,10 @@ impl Render for Rivalry {
                 .child(ui::one_line(name).text_color(c("hi")).text_size(em(1.2)).font_weight(FontWeight::SEMIBOLD))
                 .child(div().text_color(c("txt2")).text_size(em(1.04)).child(tp("community.h2h.xp", &[("xp", &xp::num(xp))])))
         };
-        let number = |value: i64, lead: bool| div().text_color(if lead { c("amber") } else { c("txt2") }).child(value.to_string());
+        let number = |value: i64, lead: bool| match lead {
+            true => div().text_color(c("amber")).child(ui::glow::glow(value.to_string(), 16.0, ca("amber", 0.4))),
+            false => div().text_color(c("txt2")).child(value.to_string()),
+        };
         div()
             .id("h2h")
             .role(Role::Group)
@@ -142,10 +145,9 @@ impl Render for Rivalry {
                 div()
                     .flex()
                     .flex_wrap()
-                    .items_baseline()
                     .gap_x(em(0.64))
-                    .child(div().text_color(c("accent")).text_size(px(11.0)).font_family(ui::mono()).font_weight(FontWeight::BOLD).child(tp("community.h2h.title", &[("name", &upper(&their))])))
-                    .child(div().min_w_0().text_color(c("txt3")).text_size(px(13.0)).child(t("community.h2h.sub"))),
+                    .child(ui::shape::spaced(&tp("community.h2h.title", &[("name", &upper(&their))]), 0.16, px(11.0)).mt(px(3.0)).text_color(c("accent")).text_size(px(11.0)).line_height(px(14.0)).font_family(ui::mono()).font_weight(FontWeight::BOLD))
+                    .child(div().min_w_0().text_color(c("txt3")).text_size(px(13.0)).line_height(px(18.0)).child(t("community.h2h.sub"))),
             )
             .child(
                 div()
@@ -165,17 +167,17 @@ impl Render for Rivalry {
                             .child(
                                 div()
                                     .flex()
-                                    .items_baseline()
                                     .gap(em(0.8))
-                                    .font_family(ui::mono())
+                                    .font_family(ui::sysmono())
                                     .text_size(em(2.24))
+                                    .line_height(em(2.24))
                                     .font_weight(FontWeight::EXTRA_BOLD)
                                     .text_color(c("txt3"))
                                     .child(number(you, you > them))
                                     .child(":")
                                     .child(number(them, them > you)),
                             )
-                            .child(div().text_color(c("txt3")).text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).child(upper(&t("community.h2h.weeksWon")))),
+                            .child(ui::shape::spaced(&upper(&t("community.h2h.weeksWon")), 0.1, em(0.8)).text_color(c("txt3")).text_size(em(0.8)).line_height(em(0.96)).font_weight(FontWeight::SEMIBOLD)),
                     )
                     .child(div().flex().map(|d| if narrow { d } else { d.flex_row_reverse().flex_1().text_right() }).min_w_0().items_center().gap(em(0.96)).child(their_av).child(side(their.clone(), xp_them))),
             )

@@ -61,7 +61,7 @@ pub(super) fn pager(page: i64, total: i64, size: usize, scope: &'static str, go:
     set.dedup();
     fn cell(label: String, target: i64, disabled: bool, aria: String, id: String, go: &(impl Fn(i64, &mut Window, &mut App) + Clone + 'static)) -> Stateful<Div> {
         let go = go.clone();
-        let base = div().id(SharedString::from(id)).flex().items_center().justify_center().min_w(p(28.0)).h(p(28.0)).px(p(6.0)).rounded(p(4.0)).border_1().border_color(transparent_black()).text_color(c("accent-soft")).font_weight(FontWeight::SEMIBOLD).text_size(p(12.0)).aria_label(aria).child(label);
+        let base = div().id(SharedString::from(id)).flex().items_center().justify_center().min_w(p(28.0)).h(p(28.0)).px(p(6.0)).rounded(p(4.0)).border_1().border_color(transparent_black()).text_color(c("accent-soft")).font_weight(FontWeight::SEMIBOLD).text_size(p(12.0)).font_features(common::tabular()).aria_label(aria).child(label);
         if disabled { base.opacity(0.35) } else { base.cursor_pointer().hover(|s| s.border_color(ca("accent", 0.45)).text_color(c("hi"))).on_click(move |_, window, cx| go(target, window, cx)) }
     }
     let mut row = div().flex().flex_wrap().items_center().gap(p(4.0));
@@ -69,10 +69,10 @@ pub(super) fn pager(page: i64, total: i64, size: usize, scope: &'static str, go:
     let mut last = 0;
     for x in set {
         if last != 0 && x - last > 1 {
-            row = row.child(div().px(p(2.0)).text_color(c("txt3")).child("…"));
+            row = row.child(div().px(p(2.0)).text_color(c("txt3")).text_size(p(12.0)).child("…"));
         }
         row = if x == page {
-            row.child(div().flex().items_center().justify_center().min_w(p(28.0)).h(p(28.0)).px(p(6.0)).rounded(p(4.0)).border_1().border_color(ca("accent", 0.55)).bg(ca("accent", 0.16)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(p(12.0)).child(i18n::grouped(x)))
+            row.child(div().flex().items_center().justify_center().min_w(p(28.0)).h(p(28.0)).px(p(6.0)).rounded(p(4.0)).border_1().border_color(ca("accent", 0.55)).bg(ca("accent", 0.16)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(p(12.0)).font_features(common::tabular()).child(i18n::grouped(x)))
         } else {
             row.child(cell(i18n::grouped(x), x, false, tp("comments.page.to", &[("n", &i18n::grouped(x))]), format!("{scope}-{x}"), &go))
         };
@@ -160,8 +160,10 @@ pub(super) fn leave(url: String, window: &mut Window, cx: &mut App) {
 
 /// One of a comment's two small buttons at the right.
 pub(super) fn act(id: String, svg: &'static str, label: &str, tip: &str, danger: bool) -> Stateful<Div> {
+    let hot = if danger { "red" } else { "hi" };
     div()
-        .id(SharedString::from(id))
+        .id(SharedString::from(id.clone()))
+        .group(SharedString::from(id.clone()))
         .flex()
         .items_center()
         .gap(p(4.0))
@@ -171,10 +173,10 @@ pub(super) fn act(id: String, svg: &'static str, label: &str, tip: &str, danger:
         .cursor_pointer()
         .text_color(c("dim"))
         .text_size(p(12.0))
-        .hover(move |s| s.bg(ca("accent", 0.16)).text_color(c(if danger { "red" } else { "hi" })))
+        .hover(move |s| s.bg(ca("accent", 0.16)).text_color(c(hot)))
         .aria_label(t(tip))
         .tooltip(orbiterm_ui::tip(t(tip)))
-        .child(icon(svg, 1.12, c("dim")))
+        .child(icon(svg, 1.12, c("dim")).group_hover(SharedString::from(id), move |s| s.text_color(c(hot))))
         .child(t(label))
 }
 
@@ -206,15 +208,20 @@ pub(super) fn item(cm: &Comment, scope: &'static str, first: bool, filter: bool,
                 let _ = d2.owner.update(cx, |me, cx| me.flag_menu(c2.clone(), scope, ev.position(), window, cx));
             }))
         });
+    // Its letters stand on the line of the buttons at its end, seen or not.
     let head = div()
         .flex()
         .flex_wrap()
         .items_baseline()
         .gap_x(p(8.0))
         .min_h(p(18.0))
+        .text_size(p(13.0))
+        .line_height(p(18.0))
         .child(
             div()
                 .id(SharedString::from(key("who")))
+                .relative()
+                .top(p(4.5))
                 .flex()
                 .items_baseline()
                 .gap(p(4.0))
@@ -227,12 +234,14 @@ pub(super) fn item(cm: &Comment, scope: &'static str, first: bool, filter: bool,
                 .child(div().flex_none().text_color(c("txt3")).font_family(mono()).text_size(p(11.0)).child(common::tag(by.tag.unwrap_or(0))))
                 .on_click(open()),
         )
-        .when(by.admin, |d| d.child(orbiterm_ui::person::admin_mark(orbiterm_ui::person::Mark::Row).top(crate::common::u(-2.5))))
-        .child(div().id(SharedString::from(key("time"))).text_color(c("txt3")).text_size(p(12.0)).tooltip(orbiterm_ui::tip(full_date(&cm.at))).child(ago(&cm.at)))
+        .when(by.admin, |d| d.child(orbiterm_ui::person::admin_mark(orbiterm_ui::person::Mark::Row).top(crate::common::u(2.0))))
+        .child(div().id(SharedString::from(key("time"))).relative().top(p(4.5)).text_color(c("txt3")).text_size(p(12.0)).tooltip(orbiterm_ui::tip(full_date(&cm.at))).child(ago(&cm.at)))
         .when(cm.pending, |d| {
             d.child(
                 div()
                     .id(SharedString::from(key("pend")))
+                    .relative()
+                    .top(p(4.5))
                     .px(p(6.0))
                     .border_1()
                     .border_color(ca("accent", 0.4))
@@ -240,9 +249,10 @@ pub(super) fn item(cm: &Comment, scope: &'static str, first: bool, filter: bool,
                     .text_color(c("accent-soft"))
                     .font_family(mono())
                     .text_size(p(10.0))
+                    .line_height(p(16.0))
                     .font_weight(FontWeight::BOLD)
                     .tooltip(orbiterm_ui::tip(t("comments.pendingTip")))
-                    .child(common::upper(&t("comments.pending"))),
+                    .child(orbiterm_ui::shape::spaced(&common::upper(&t("comments.pending")), 0.08, p(10.0))),
             )
         })
         .child(acts);

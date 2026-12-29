@@ -1,10 +1,12 @@
 //! The main window: the top bar, the chats on the left, the terminals in the middle.
 
 mod boot;
+mod frame;
+pub(crate) use frame::measured;
 mod place;
 mod sessions;
 
-pub use place::{last_place};
+pub use place::{LEAST, last_place};
 use place::*;
 use sessions::*;
 use crate::activity::Activity;
@@ -19,7 +21,7 @@ use crate::pages::{Frame, Handle};
 use crate::restore::{self, Keeper};
 use crate::top::{self, TopBar};
 use crate::ui::scope::cpx;
-use crate::ui::{self, ask, ask::{Kind, Look}, c, ca, em, fmt, mono};
+use crate::ui::{self, ask, ask::{Kind, Look}, c, em, fmt, mono};
 use crate::workspace::{Workspace, shell_in};
 use gpui::prelude::*;
 use gpui::*;
@@ -77,7 +79,7 @@ pub fn show_main(cx: &mut App) {
 
 /// To the front with the keys (and the app with it), also from where `close_main` put it.
 pub fn come_up(window: &Window, app: bool, cx: &App) {
-    if cfg!(windows) && !window.is_visible() && std::env::var_os("ORBITERM_HIDDEN").is_none() {
+    if cfg!(windows) && !window.is_visible() && !orbiterm_base::paths::hidden() {
         native::away(window, false);
     }
     native::to_front(window, app, cx);
@@ -196,7 +198,7 @@ pub fn shown(cx: &mut App) -> bool {
 /// Windows: whether the main window was closed (`close_main`). Minimised it isn't, though GPUI doesn't call it visible then; nor
 /// is the one of a hidden run.
 fn put_away(cx: &mut App) -> bool {
-    std::env::var_os("ORBITERM_HIDDEN").is_none()
+    !orbiterm_base::paths::hidden()
         && main_window(cx).is_some_and(|h| h.update(cx, |_, window, _| !window.is_visible() && !native::minimized(window)).unwrap_or(false))
 }
 
@@ -221,12 +223,12 @@ pub fn close_main(window: &mut Window, cx: &mut App) {
 
 /// Where a window's header starts, to leave the Mac's traffic lights their place (main puts them 78 points in).
 pub fn title_left(window: &Window) -> Pixels {
-    if cfg!(target_os = "macos") && !window.is_fullscreen() { px(78.0) } else { px(10.0) }
+    if cfg!(target_os = "macos") && !window.is_fullscreen() { px(80.0) } else { px(12.0) }
 }
 
 /// What the Windows buttons take at the right end.
 pub fn title_right() -> Pixels {
-    if cfg!(windows) { px(3.0 * ui::caption::WIDTH + 6.0) } else { px(10.0) }
+    if cfg!(windows) { px(3.0 * ui::caption::WIDTH + 6.0) } else { px(12.0) }
 }
 
 /// The same from where no window is at hand.
@@ -331,8 +333,8 @@ pub struct MainWindow {
     desk: Entity<Desk>,
     handle: AnyWindowHandle,
     keeper: Keeper,
-    /// The window was moved or sized: its place is written down once it rests.
-    moved: Option<Task<()>>,
+    /// The window was moved or sized: its place is written down once it rests, or as it goes.
+    moved: Option<(WindowBounds, Task<()>)>,
     /// A sheet or a question is over it: the windows above it stepped aside.
     covered: bool,
     /// The first picture of the sessions has come: the start screen is gone.
@@ -347,6 +349,9 @@ pub struct MainWindow {
     edge: Option<(usize, Task<()>)>,
     /// Where the workspace was drawn last.
     room: std::rc::Rc<Cell<Bounds<Pixels>>>,
+    /// In one column (`frame.rs`): how far the page is scrolled, and how tall the top bar is there.
+    page: ScrollHandle,
+    top_high: std::rc::Rc<Cell<Pixels>>,
     _subs: Vec<Subscription>,
 }
 
@@ -433,14 +438,18 @@ impl MainWindow {
                     cx.defer(crate::ride::rejoin);
                 }
                 let place = native::kept_place(window);
-                this.moved = Some(cx.background_spawn({
-                    let rest = cx.background_executor().timer(Duration::from_secs(1));
-                    async move {
-                        rest.await;
-                        write_place(place);
-                    }
-                }));
+                let rest = cx.background_executor().timer(Duration::from_secs(1));
+                let written = cx.background_spawn(async move {
+                    rest.await;
+                    write_place(place);
+                });
+                this.moved = Some((place, written));
             }),
+            cx.on_app_quit(|this, _| {
+                this.write_place_now();
+                async {}
+            }),
+            cx.on_release(|this, _| this.write_place_now()),
         ];
         let this = cx.weak_entity();
         let handle = window.window_handle();
@@ -456,7 +465,13 @@ impl MainWindow {
             });
         });
         let booted = hub.read(cx).state.is_some();
-        MainWindow { workspace, chats, top, activity, ticker, layout, hub, desk, handle, keeper: Keeper::default(), title: String::new(), edge: None, moved: None, covered: false, booted, boot_since: None, boot_going: None, request, room: Default::default(), _subs: subs }
+        MainWindow { workspace, chats, top, activity, ticker, layout, hub, desk, handle, keeper: Keeper::default(), title: String::new(), edge: None, moved: None, covered: false, booted, boot_since: None, boot_going: None, request, room: Default::default(), page: ScrollHandle::new(), top_high: Default::default(), _subs: subs }
+    }
+
+    fn write_place_now(&mut self) {
+        if let Some((place, _)) = self.moved.take() {
+            write_place(place);
+        }
     }
 
     fn flash_edge(&mut self, cx: &mut Context<Self>) {
@@ -569,31 +584,6 @@ impl MainWindow {
             cx.defer(move |cx| _ = handle.update(cx, |_, window, _| window.set_window_title(&title)));
         }
     }
-
-    fn chats_line(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("chats-line")
-            .group("chats-line")
-            .flex_none()
-            .w(cpx(8.0))
-            .h_full()
-            .px(cpx(3.0))
-            .cursor_col_resize()
-            .tooltip(ui::tip(format!("{} · {}", t("layout.grid.sess"), t("layout.grid.reset"))))
-            .on_drag(ChatsLine, |_, _, _, cx| cx.new(|_| ChatsLine))
-            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                if ev.click_count() == 2 {
-                    let screen = window.viewport_size();
-                    this.layout.update(cx, |l, cx| l.set_chats_width(None, screen, cx));
-                }
-            }))
-            .child(div().size_full().bg(ca("accent", 0.75)).invisible().group_hover("chats-line", |s| s.visible()))
-    }
-}
-
-/// A part of the window that is drawn again only when something in it changed.
-fn still<V: Render>(view: &Entity<V>, size: impl FnOnce(StyleRefinement) -> StyleRefinement) -> impl IntoElement {
-    AnyView::from(view.clone()).cached(size(StyleRefinement::default()))
 }
 
 impl Render for MainWindow {
@@ -604,18 +594,15 @@ impl Render for MainWindow {
         if std::mem::replace(&mut self.covered, covered) != covered {
             cx.defer(move |cx| crate::joins::step_aside(covered, cx));
         }
-        let chats_w = self.layout.read(cx).chats_width(window.viewport_size());
         // A terminal in front is not under the scan lines.
         let hole = self.workspace.read(cx).front_page().is_none().then(|| self.room.get());
-        // The dashboard's panels stand on the window's ground with their own frames; the other screens sit in a frame of this one.
-        let dash = matches!(self.workspace.read(cx).front_page().as_deref(), Some(crate::workspace::HOME | "themes" | "cleanup"));
-        // `#app.cloud-mode #chats`, `#app.git-mode #chats`: a page in front takes the chats list's room too.
-        let chats_on = self.workspace.read(cx).front_page().as_deref().is_none_or(|p| p == crate::workspace::HOME);
+        let column = ui::scope::one_column(window.viewport_size().width) && self.workspace.read(cx).front_page().as_deref() == Some(crate::workspace::HOME);
         // The start screen: until the first sessions are there, then its fade; a window opened later has none.
         let boot = (!self.booted || self.boot_going.is_some())
             .then(|| boot::screen(*self.boot_since.get_or_insert_with(std::time::Instant::now), self.boot_going, window, cx))
             .flatten();
-        let root = div()
+        // The text of all pages can be selected, but where they say no.
+        let root = ui::select::area(div(), window, cx)
             .key_context("Main")
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<ChatsLine>, window, cx| {
                 let screen = window.viewport_size();
@@ -638,33 +625,9 @@ impl Render for MainWindow {
             .on_action(|_: &BiggerText, window, cx| look::text_size(Some(1.0), window, cx))
             .on_action(|_: &SmallerText, window, cx| look::text_size(Some(-1.0), window, cx))
             .on_action(|_: &DefaultText, window, cx| look::text_size(None, window, cx))
-            .child(div().flex_none().px(cpx(8.0)).pt(cpx(8.0)).child(ui::scope::fs(still(&self.top, |s| s.h(top::height(window, orbiterm_ui::online::Online::global(cx).is_some_and(|o| o.read(cx).state.hacker_name.is_some()))).w_full().flex_none()))))
-            .child(self.request.clone())
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .px(cpx(8.0))
-                    .pt(cpx(8.0))
-                    .child(ui::scope::fs(still(&self.activity, |s| s.w(cpx(48.0)).h_full().flex_none())))
-                    .child(div().w(cpx(8.0)).flex_none())
-                    .children(chats_on.then(|| ui::scope::fs(still(&self.chats, |s| s.w(chats_w).h_full().flex_none()))))
-                    .children(chats_on.then(|| self.chats_line(cx)))
-                    .child({
-                        let room = self.room.clone();
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .when(!dash, |d| d.border_1().border_color(ui::line()))
-                            .child(still(&self.workspace, |s| s.size_full()))
-                            .child(canvas(move |b, _, _| room.set(b), |_, _, _, _| {}).absolute().size_full())
-                    }),
-            )
-            // `#ticker` stays under every page of the dashboard's frame, not under a terminal.
-            .children(self.workspace.read(cx).front_page().is_some().then(|| div().flex_none().px(cpx(8.0)).py(cpx(8.0)).child(ui::scope::fs(still(&self.ticker, |s| s.w_full().h(cpx(22.0)).flex_none())))))
+            .map(|d| if column { d.child(self.column(window, cx)) } else { self.wide(d, window, cx) })
+            // `z-index: 48`: under the vignette and the scan lines, and a terminal covers it.
+            .children(hole.is_none().then(|| ui::shape::watermark(window)).flatten())
             .child(ui::screen::lines(hole))
             .children(self.edge.as_ref().map(|(time, _)| {
                 let light = |k: f32| {
@@ -678,7 +641,6 @@ impl Render for MainWindow {
             }))
             .children(cleanup::alarm(cx))
             .children(crate::start::tip(cx))
-            .children(ui::shape::watermark(window))
             .children(crate::start::welcome(cx))
             .children(ui::layer::layers(window, cx))
             .children(ask::layer(window, cx))

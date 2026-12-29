@@ -75,6 +75,7 @@ impl Edit {
         self.crop = Some(cx.subscribe_in(&crop, window, |this, _, ev: &CropEvent, window, cx| {
             this.crop = None;
             layer::close_sheet(window, cx);
+            window.focus(&this.first, cx);
             if let CropEvent::Apply { jpeg, small, preview } = ev {
                 this.d.pic = Pic::New { jpeg: jpeg.clone(), preview: preview.clone() };
                 this.d.small = *small;
@@ -82,7 +83,7 @@ impl Edit {
                 this.changed(cx);
             }
         }));
-        layer::sheet_veiled(crop, (0.6, 6.0), window, cx);
+        layer::sheet_bare(crop, window, cx);
     }
 
     pub(super) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {

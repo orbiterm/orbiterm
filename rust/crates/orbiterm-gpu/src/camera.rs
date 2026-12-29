@@ -287,18 +287,7 @@ impl OrbitControls {
         let k = if self.enable_damping { self.damping_factor } else { 1.0 };
         theta += st.theta_delta * k;
         phi += st.phi_delta * k;
-        let (mut min, mut max) = (self.min_azimuth, self.max_azimuth);
-        if min.is_finite() && max.is_finite() {
-            if min < -PI { min += TAU } else if min > PI { min -= TAU }
-            if max < -PI { max += TAU } else if max > PI { max -= TAU }
-            if min <= max {
-                theta = theta.clamp(min, max);
-            } else if theta > (min + max) / 2.0 {
-                theta = theta.max(min);
-            } else {
-                theta = theta.min(max);
-            }
-        }
+        theta = within(theta, self.min_azimuth, self.max_azimuth);
         phi = phi.max(self.min_polar).min(self.max_polar);
         phi = phi.clamp(EPS, PI - EPS);
         self.target += st.pan_offset * k;
@@ -326,37 +315,7 @@ impl OrbitControls {
             st.pan_offset = Vec3::ZERO;
         }
         if cursor_zoom {
-            let new_radius;
-            match camera.projection {
-                Projection::Perspective { .. } => {
-                    let prev = off.length();
-                    let nr = (prev * st.scale).max(self.min_distance).min(self.max_distance);
-                    camera.position += st.dolly_dir * (prev - nr);
-                    zoom_changed = prev != nr;
-                    new_radius = nr;
-                }
-                Projection::Orthographic { .. } => {
-                    let mouse = st.mouse.extend(0.0);
-                    let before = camera.unproject(mouse);
-                    let prev_zoom = camera.zoom;
-                    camera.zoom = (camera.zoom / st.scale).max(self.min_zoom).min(self.max_zoom);
-                    zoom_changed = prev_zoom != camera.zoom;
-                    let after = camera.unproject(mouse);
-                    camera.position += before - after;
-                    new_radius = off.length();
-                }
-            }
-            {
-                let nr = new_radius;
-                let fwd = camera.rotation * Vec3::NEG_Z;
-                if self.screen_space_panning {
-                    self.target = camera.position + fwd * nr;
-                } else if Vec3::Y.dot(fwd).abs() < (70.0f32).to_radians().cos() {
-                    camera.look_at(camera.position, self.target, Vec3::Y);
-                } else if let Some(t) = (Ray { origin: camera.position, dir: fwd }).plane(self.target, Vec3::Y) {
-                    self.target = camera.position + fwd * t;
-                }
-            }
+            zoom_changed = self.zoom_at_cursor(camera, off.length());
         } else if ortho {
             let prev = camera.zoom;
             camera.zoom = (camera.zoom / st.scale).max(self.min_zoom).min(self.max_zoom);
@@ -364,6 +323,7 @@ impl OrbitControls {
                 zoom_changed = true;
             }
         }
+        let st = &mut self.state;
         st.scale = 1.0;
         st.cursor_zoom = false;
         let moved = zoom_changed
@@ -376,6 +336,52 @@ impl OrbitControls {
             st.last_target = self.target;
         }
         moved
+    }
+
+    /// Zooms so that what is under the cursor stays there; `prev` is the distance to the target. True if the zoom changed.
+    fn zoom_at_cursor(&mut self, camera: &mut Camera, prev: f32) -> bool {
+        let st = &self.state;
+        let (changed, radius) = match camera.projection {
+            Projection::Perspective { .. } => {
+                let radius = (prev * st.scale).max(self.min_distance).min(self.max_distance);
+                camera.position += st.dolly_dir * (prev - radius);
+                (prev != radius, radius)
+            }
+            Projection::Orthographic { .. } => {
+                let mouse = st.mouse.extend(0.0);
+                let before = camera.unproject(mouse);
+                let prev_zoom = camera.zoom;
+                camera.zoom = (camera.zoom / st.scale).max(self.min_zoom).min(self.max_zoom);
+                camera.position += before - camera.unproject(mouse);
+                (prev_zoom != camera.zoom, prev)
+            }
+        };
+        let fwd = camera.rotation * Vec3::NEG_Z;
+        if self.screen_space_panning {
+            self.target = camera.position + fwd * radius;
+        } else if Vec3::Y.dot(fwd).abs() < (70.0f32).to_radians().cos() {
+            camera.look_at(camera.position, self.target, Vec3::Y);
+        } else if let Some(t) = (Ray { origin: camera.position, dir: fwd }).plane(self.target, Vec3::Y) {
+            self.target = camera.position + fwd * t;
+        }
+        changed
+    }
+}
+
+/// `theta` kept between two azimuths, the way round that goes through them.
+fn within(theta: f32, min: f32, max: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    if !min.is_finite() || !max.is_finite() {
+        return theta;
+    }
+    let turn = |a: f32| if a < -PI { a + TAU } else if a > PI { a - TAU } else { a };
+    let (min, max) = (turn(min), turn(max));
+    if min <= max {
+        theta.clamp(min, max)
+    } else if theta > (min + max) / 2.0 {
+        theta.max(min)
+    } else {
+        theta.min(max)
     }
 }
 

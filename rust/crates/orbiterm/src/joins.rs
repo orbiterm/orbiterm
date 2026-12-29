@@ -171,12 +171,21 @@ pub fn step_aside(aside: bool, cx: &mut App) {
     crate::ride::step_aside(aside, cx);
 }
 
-/// Unread messages and friend requests.
-pub fn unread(cx: &mut App) -> usize {
-    Messages::global(cx).map_or(0, |m| {
+/// The friends' requests that wait for an answer, and the messages not read yet.
+pub fn waiting(cx: &App) -> (usize, usize) {
+    Messages::global(cx).map_or((0, 0), |m| {
         let m = m.read(cx);
-        m.unread().max(0) as usize + m.incoming.len()
+        (m.incoming.len(), m.unread().max(0) as usize)
     })
+}
+
+/// The number on the friends' icon: the requests, and while none waits the unread messages. Never both added up: a request isn't
+/// a message.
+pub fn unread(cx: &mut App) -> usize {
+    match waiting(cx) {
+        (0, unread) => unread,
+        (requests, _) => requests,
+    }
 }
 
 pub fn feedback(window: &mut Window, cx: &mut App) {
@@ -186,7 +195,6 @@ pub fn feedback(window: &mut Window, cx: &mut App) {
 pub fn init(cx: &mut App) {
     orbiterm_ui_settings::init(cx);
     orbiterm_ui_profile::init(cx);
-    orbiterm_ui_git::init(cx);
     if notes::init(cx).is_some()
         && let Some(library) = notes::state::library(cx)
     {
@@ -197,7 +205,18 @@ pub fn init(cx: &mut App) {
     cx.subscribe(&bus, |_, what: &Changed, cx| match what {
         // The terminals' look was applied by `ForSettings` already.
         Changed::Theme | Changed::InterfaceFont => look::apply(),
-        Changed::Shortcuts | Changed::Language => keys::bind(cx),
+        Changed::Shortcuts => keys::bind(cx),
+        Changed::Language => {
+            keys::bind(cx);
+            // The words of the menu bar's sign.
+            mcp::refresh(cx);
+            // Source Control makes its group names and graph rows once: again in the new language.
+            if let Some(scm) = orbiterm_ui_git::scm::open_page(cx) {
+                scm.update(cx, |s, cx| s.language_changed(cx));
+            }
+            // Clean Up's rows are named by the engine's round.
+            orbiterm_ui_overlay::watch::look_now();
+        }
         Changed::Pref("mcpMode") => mcp::refresh(cx),
         Changed::Pref("powerSaveAuto") => orbiterm_map::map::power_changed(cx),
         Changed::Pref("endSessionsOnQuit") => orbiterm_term::host::set_end_on_drop(crate::quit::end_on_quit()),
@@ -217,7 +236,7 @@ pub fn init(cx: &mut App) {
     );
     inbox::set_hooks(
         inbox::Hooks {
-            badge_art: Some(Rc::new(|id, tier, side, cx| badge_art::view(id, tier, side, cx).into_any_element())),
+            badge_art: Some(Rc::new(badge_art::lit)),
             badge_name: Some(Rc::new(badge_art::name)),
             tier_name: Some(Rc::new(badge_art::tier_name)),
             metal: Some(Rc::new(badge_art::glow)),
@@ -239,6 +258,8 @@ pub fn init(cx: &mut App) {
             sign_in_card: Some(Rc::new(notes::sign_in_card)),
             note_sign_in: Some(Rc::new(|_, window, cx| settings::open_settings(Some("account"), window, cx))),
             env_sign_in: Some(Rc::new(|_, window, cx| settings::open_settings(Some("account"), window, cx))),
+            env_tile: Some(Rc::new(|id, title, side, waiting, _| env::invite_tile(id, title, side, waiting))),
+            env_face: Some(Rc::new(|id, name, avatar, side, cx| env::invite_face(env::EnvPerson { id: id.into(), name: name.into(), tag: None, avatar: avatar.map(str::to_owned) }, side, cx))),
             guest: Some({
                 let mine = orbiterm_ui_profile::mine::mine(cx);
                 Rc::new(move |cx| mine.read(cx).account.as_ref().is_some_and(|a| !a.signed_in))
@@ -282,7 +303,6 @@ pub fn online(window: &mut Window, cx: &mut App) {
     let handle = window.window_handle();
     cx.subscribe(&messages, move |messages, event: &MessagesEvent, cx| match event {
         MessagesEvent::Friends => sound::set_quiet(messages.read(cx).dnd()),
-        MessagesEvent::NudgeCard => crate::nudge::outside(cx),
         MessagesEvent::Profile(id) => {
             let id = id.clone();
             cx.defer(move |cx| {

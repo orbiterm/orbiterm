@@ -17,7 +17,7 @@ use orbiterm_git::{model_source, nudge, repos, run, ship, ship_ops, worktrees as
 use orbiterm_model::streamer;
 use orbiterm_term::session;
 use orbiterm_ui_overlay::watch::{Found, Watch};
-use orbiterm_ui_overlay::{self as overlay, Alarm};
+use orbiterm_ui_overlay::{self as overlay, Alarm, MemoryLine};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -278,9 +278,14 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// The strip and the runaways' card, over the main window.
+/// The runaways' card, over the main window.
 pub fn alarm(cx: &App) -> Option<Entity<Alarm>> {
     cx.try_global::<Running>().map(|r| r.watch.view())
+}
+
+/// The line on the map that says memory is short.
+pub fn memory_line(cx: &App) -> Option<Entity<MemoryLine>> {
+    cx.try_global::<Running>().map(|r| r.watch.line())
 }
 
 /// Tells of the runaway programs whenever the watch may have found others.

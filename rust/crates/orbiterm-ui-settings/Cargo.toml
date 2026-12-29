@@ -15,7 +15,6 @@ orbiterm-term.workspace = true
 orbiterm-usage.workspace = true
 orbiterm-ui.workspace = true
 async-channel.workspace = true
-chrono.workspace = true
 gpui.workspace = true
 gpui-base.workspace = true
 serde_json.workspace = true

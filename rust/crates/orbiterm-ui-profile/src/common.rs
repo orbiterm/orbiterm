@@ -65,26 +65,7 @@ pub fn tag(tag: i64) -> String {
     xp::tag_text(Some(tag))
 }
 
-/// Tokens as "1.2M", "850K" (profile.js `tok`).
-pub fn tokens(n: f64) -> String {
-    let n = n.max(0.0).floor();
-    let (d, unit) = if n >= 1e9 {
-        (1e9, "B")
-    } else if n >= 1e6 {
-        (1e6, "M")
-    } else if n >= 1e3 {
-        (1e3, "K")
-    } else {
-        (1.0, "")
-    };
-    if unit.is_empty() {
-        return format!("{n:.0}");
-    }
-    let v = n / d;
-    let text = if v >= 100.0 { format!("{v:.0}") } else { format!("{:.*}", if v >= 10.0 { 1 } else { 2 }, v) };
-    let text = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_owned() } else { text };
-    format!("{text}{unit}")
-}
+pub use orbiterm_ui::fmt::tokens_fine as tokens;
 
 /// An ISO date or time as the language writes it ("Nov 5, 2026").
 pub fn date_of(iso: &str) -> String {
@@ -112,6 +93,8 @@ pub use orbiterm_ui::shape::upper;
 pub fn rich(html: &str, weight: FontWeight) -> StyledText {
     rich_in(html, weight, orbiterm_ui::c("hi"))
 }
+
+pub use orbiterm_ui::shape::tabular;
 
 /// The same with the `<b>` parts in a colour of their own.
 pub fn rich_in(html: &str, weight: FontWeight, color: Hsla) -> StyledText {
@@ -156,7 +139,9 @@ fn rasterize(svg: &str, side: u32) -> Option<RenderImage> {
     let (w, h) = ((size.width() * scale).ceil().max(1.0) as u32, (size.height() * scale).ceil().max(1.0) as u32);
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
     resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
-    image::RgbaImage::from_raw(w, h, pixmap.take()).map(drawable)
+    // It paints with the colours already dimmed by their alpha; a picture has them plain, or what is soft would come out too dark.
+    let pixels = pixmap.pixels().iter().flat_map(|p| { let c = p.demultiply(); [c.red(), c.green(), c.blue(), c.alpha()] }).collect();
+    image::RgbaImage::from_raw(w, h, pixels).map(drawable)
 }
 
 /// Pixels as something to draw: the windows draw blue first.
@@ -211,11 +196,13 @@ pub fn r(rem: f32) -> Rems {
 
 /// Lettering in the pages' molten gold (`--molten`): pale at the top, orange at the foot. `size` in CSS pixels. A text has one
 /// colour here, so it is drawn in slices, each in its own.
-pub fn molten(text: impl Into<SharedString>, size: f32) -> Div {
-    const SLICES: usize = 12;
+/// `tall`: its line's height, `apart`: the space between its letters, both in its own size. `light`: how far down its own light
+/// lies and how soft that is (css `filter: drop-shadow`, whose number is the sigma), and how strong.
+pub fn molten(text: impl Into<SharedString>, size: f32, (tall, apart): (f32, f32), light: (f32, f32, f32)) -> Div {
+    const SLICES: usize = 24;
     const STOPS: [(f32, u32); 4] = [(0.0, 0xfff3cf), (0.3, 0xffd23f), (0.62, 0xff9a1f), (1.0, 0xe2520a)];
     let text = text.into();
-    let line = size * 1.1;
+    let line = size * tall;
     let color = |at: f32| -> Hsla {
         let i = STOPS.iter().rposition(|s| s.0 <= at).unwrap_or(0).min(STOPS.len() - 2);
         let ((a, from), (b, to)) = (STOPS[i], STOPS[i + 1]);
@@ -224,6 +211,11 @@ pub fn molten(text: impl Into<SharedString>, size: f32) -> Div {
         Rgba { r: mix(from.r, to.r), g: mix(from.g, to.g), b: mix(from.b, to.b), a: 1.0 }.into()
     };
     let slice = line / SLICES as f32;
+    // A light that much softer than the letters are high has nothing of their shape any more: a round one with as much light in it.
+    let (down, soft, strength) = light;
+    let gold = |part: f32| Hsla::from(rgb(0xf88008)).opacity(strength * 0.19 * part);
+    let halo = orbiterm_ui::gradient::radial((0.5, 0.5), orbiterm_ui::gradient::Far::Parts(0.5, 0.5), vec![(0.0, gold(1.0)), (0.25, gold(0.86)), (0.5, gold(0.5)), (0.75, gold(0.16)), (1.0, gold(0.0))], 0.0);
+    let around = div().absolute().left(u(-2.0 * soft)).right(u(-2.0 * soft)).top(u(down - 2.0 * soft + 0.15 * size)).bottom(u(-down - 2.0 * soft + 0.15 * size));
     div()
         .relative()
         .flex_none()
@@ -231,11 +223,12 @@ pub fn molten(text: impl Into<SharedString>, size: f32) -> Div {
         .whitespace_nowrap()
         .text_size(u(size))
         .line_height(u(line))
+        .child(around.child(halo))
         // Gives the box its width.
-        .child(div().text_color(transparent_black()).child(text.clone()))
+        .child(div().text_color(transparent_black()).child(orbiterm_ui::shape::spaced(&text, apart, u(size))))
         .children((0..SLICES).map(|i| {
             let top = slice * i as f32;
-            let inner = div().absolute().left_0().top(u(-top)).h(u(line)).text_color(color((i as f32 + 0.5) / SLICES as f32)).child(text.clone());
+            let inner = div().absolute().left_0().top(u(-top)).h(u(line)).text_color(color((i as f32 + 0.5) / SLICES as f32)).child(orbiterm_ui::shape::spaced(&text, apart, u(size)));
             // A little over its share: neither side of an edge that falls inside a pixel would draw it.
             div().absolute().left_0().w_full().top(u(top)).h(u(slice + 0.5)).overflow_hidden().child(inner)
         }))
@@ -247,6 +240,8 @@ pub fn ease(t: f32) -> f32 {
 }
 
 pub use orbiterm_ui::shape::sans;
+
+pub use orbiterm_ui::pictures::shining;
 
 /// A person's picture `size` CSS pixels wide with corners of `radius`; the first letter of the name on `color` until it is there.
 pub fn face(url: Option<&str>, name: &str, size: f32, radius: f32, color: Hsla, cx: &mut App) -> Div {
@@ -272,32 +267,28 @@ pub fn act(id: impl Into<ElementId>, label: impl Into<SharedString>, look: orbit
     orbiterm_ui::controls::button(id, label, look).font_family(sans()).role(Role::Button).tab_index(0).focus_visible(|s| s.border_color(orbiterm_ui::c("accent-pale")))
 }
 
-/// The settings' switch (settings.css `.hk-sw`): green while on.
-pub fn switch(id: impl Into<ElementId>, on: bool, able: bool, label: impl Into<SharedString>, change: impl Fn(bool, &mut App) + 'static) -> Stateful<Div> {
-    use orbiterm_ui::{c, ca, shape::pointer, tip};
-    let label = label.into();
-    let knob = div().absolute().top(u(2.0)).left(u(if on { 18.0 } else { 2.0 })).size(u(16.4)).rounded_full().map(|d| if on { d.bg(c("green")).shadow(vec![BoxShadow { color: ca("green", 0.7), offset: Point::default(), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]) } else { d.bg(c("dim")) });
-    div()
-        .id(id)
-        .relative()
-        .flex_none()
-        .w(u(38.4))
-        .h(u(22.4))
-        .rounded_full()
-        .border_1()
-        .role(Role::Switch)
-        .aria_label(label.clone())
-        .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .tooltip(tip(label))
-        .map(|d| if on { d.border_color(c("green")).bg(ca("green", 0.18)) } else { d.border_color(ca("accent", 0.45)).bg(black().opacity(0.45)) })
-        .child(knob)
-        .map(|d| if able { d.cursor(pointer()).tab_index(0).hover(|s| s.border_color(c("accent"))).focus_visible(|s| s.border_color(c("accent-pale"))).on_click(move |_, _, cx| change(!on, cx)) } else { d.opacity(0.45) })
+/// css `inset 0 <down> 0 <ring> <colour>`: a line round the inside of a box, or a light on its upper edge.
+pub fn inner(ring: f32, down: f32, color: Hsla) -> BoxShadow {
+    BoxShadow { color, offset: point(px(0.0), px(down)), blur_radius: px(0.0), spread_radius: px(ring), inset: true }
 }
 
-/// The pages' round button (`.bd-glassbtn`), and with `main` the orange one (`.bd-primary`).
-pub fn round_button(id: impl Into<ElementId>, icon: Option<&'static str>, label: impl Into<SharedString>, main: bool) -> Stateful<Div> {
-    let label = label.into();
-    let ink = orbiterm_ui::c(if main { "ink" } else { "txt" });
+/// The shadow under a round button.
+pub(crate) fn below(color: Hsla, soft: f32) -> BoxShadow {
+    BoxShadow { offset: point(px(0.0), px(6.0)), ..orbiterm_ui::notice::light(color, soft) }
+}
+
+/// The line round a button that has the keyboard.
+pub(crate) fn around(color: Hsla) -> BoxShadow {
+    BoxShadow { spread_radius: px(2.0), ..orbiterm_ui::notice::light(color, 0.0) }
+}
+
+/// css `outline: 2px solid <colour>; outline-offset: <off>px`, over the `ground` it lies on.
+pub(crate) fn outline(off: f32, color: Hsla, ground: Hsla) -> [BoxShadow; 2] {
+    [BoxShadow { spread_radius: px(off + 2.0), ..around(color) }, BoxShadow { spread_radius: px(off), ..around(ground) }]
+}
+
+/// What every round button has: its size, its letters.
+fn round(id: impl Into<ElementId>, label: SharedString, ink: Hsla) -> Stateful<Div> {
     div()
         .id(id)
         .group("round")
@@ -309,7 +300,6 @@ pub fn round_button(id: impl Into<ElementId>, icon: Option<&'static str>, label:
         .h(u(36.0))
         .px(u(14.0))
         .rounded_full()
-        .border_1()
         .cursor(orbiterm_ui::shape::pointer())
         .role(Role::Button)
         .tab_index(0)
@@ -319,20 +309,45 @@ pub fn round_button(id: impl Into<ElementId>, icon: Option<&'static str>, label:
         .line_height(u(18.0))
         .whitespace_nowrap()
         .text_color(ink)
+}
+
+/// The orange one while it can't be pressed. css fades the finished button to `opacity: 0.4`, the dark letters with it; here each
+/// layer would show the one under it, and the letters would be lost in the orange.
+pub fn round_button_off(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label = label.into();
+    let ink = orbiterm_ui::c("panel").blend(black().opacity(0.5)).blend(orbiterm_ui::ca("ink", 0.4));
+    round(id, label.clone(), ink)
+        .px(u(18.0))
+        .shadow(vec![below(orbiterm_ui::ca("accent", 0.14), 18.0), inner(0.0, 1.0, white().opacity(0.16))])
+        .font_weight(FontWeight::BOLD)
+        .bg(orbiterm_ui::down(Hsla::from(rgb(0xff9a2a)).opacity(0.4), orbiterm_ui::ca("accent", 0.4)))
+        .cursor_default()
+        .child(label)
+}
+
+/// The pages' round button (`.bd-glassbtn`), and with `main` the orange one (`.bd-primary`).
+pub fn round_button(id: impl Into<ElementId>, icon: Option<&'static str>, label: impl Into<SharedString>, main: bool) -> Stateful<Div> {
+    let label = label.into();
+    let ink = orbiterm_ui::c(if main { "ink" } else { "txt" });
+    round(id, label.clone(), ink)
         .map(|d| {
             if main {
                 let fill = |a: Hsla, b: Hsla| linear_gradient(180.0, linear_color_stop(a, 0.0), linear_color_stop(b, 1.0));
-                d.border_color(transparent_black())
+                let light = || vec![below(orbiterm_ui::ca("accent", 0.35), 18.0), inner(0.0, 1.0, white().opacity(0.4))];
+                d.gap(u(8.0))
+                    .px(u(18.0))
+                    .shadow(light())
                     .font_weight(FontWeight::BOLD)
                     .bg(fill(rgb(0xff9a2a).into(), orbiterm_ui::c("accent")))
                     .hover(move |s| s.bg(fill(rgb(0xffad4d).into(), rgb(0xff8a14).into())))
-                    .focus_visible(|s| s.border_color(orbiterm_ui::c("hi")))
+                    .focus_visible(move |s| s.shadow([light(), vec![around(orbiterm_ui::c("hi"))]].concat()))
             } else {
-                d.border_color(orbiterm_ui::ca("accent", 0.16))
+                let light = |ring: f32, top: f32| vec![below(black().opacity(0.35), 20.0), inner(1.0, 0.0, orbiterm_ui::ca("accent", ring)), inner(0.0, 1.0, Hsla::from(rgb(0xffecd6)).opacity(top))];
+                d.shadow(light(0.16, 0.13))
                     .font_weight(FontWeight::SEMIBOLD)
                     .bg(orbiterm_ui::ca("glass-top", 0.55))
-                    .hover(|s| s.border_color(orbiterm_ui::ca("accent", 0.4)).text_color(orbiterm_ui::c("hi")))
-                    .focus_visible(|s| s.border_color(orbiterm_ui::c("accent-soft")).text_color(orbiterm_ui::c("hi")))
+                    .hover(move |s| s.shadow(light(0.4, 0.2)).text_color(orbiterm_ui::c("hi")))
+                    .focus_visible(move |s| s.shadow([light(0.16, 0.13), vec![around(orbiterm_ui::c("accent-soft"))]].concat()).text_color(orbiterm_ui::c("hi")))
             }
         })
         .children(icon.map(|i| orbiterm_ui::icon(i, if main { 1.2 } else { 1.12 }, ink).flex_none()))

@@ -5,10 +5,18 @@ pub(super) fn place_file() -> PathBuf {
     paths::data().join("window.json")
 }
 
+/// The least the main window can be made, and what it is at the very first start, where the screen has room for it.
+pub const LEAST: Size<Pixels> = size(px(980.0), px(600.0));
+const FIRST: Size<Pixels> = size(px(1480.0), px(900.0));
+
 /// Where the main window was when the app was last used.
 pub fn last_place(cx: &App) -> WindowBounds {
     let saved: Value = std::fs::read(place_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).or_else(|| older_place(cx)).unwrap_or_default();
-    let bounds = desk::placed(&saved["bounds"], cx).unwrap_or_else(|| Bounds::centered(None, size(px(1240.0), px(780.0)), cx));
+    let kept = desk::placed(&saved["bounds"], cx).map(|b| if b.size == b.size.max(&LEAST) { b } else { desk::whole_near(Bounds::new(b.origin, b.size.max(&LEAST)), b.center(), cx) });
+    let bounds = kept.unwrap_or_else(|| {
+        let b = Bounds::centered(None, FIRST, cx);
+        desk::whole_near(b, b.center(), cx)
+    });
     match saved["state"].as_str() {
         Some("full") => WindowBounds::Fullscreen(bounds),
         Some("max") => WindowBounds::Maximized(bounds),
@@ -32,7 +40,7 @@ pub(super) fn older_place(cx: &App) -> Option<Value> {
         }
     };
     let b = desk::placed(&json!([x, y, w, h]), cx)?;
-    Some(json!({ "bounds": desk::numbers(desk::whole_near(b, b.center(), cx)), "state": if kept["maximized"] == true { "max" } else { "" } }))
+    Some(json!({ "bounds": orbiterm_ui::system::numbers(desk::whole_near(b, b.center(), cx)), "state": if kept["maximized"] == true { "max" } else { "" } }))
 }
 
 pub(super) fn write_place(place: WindowBounds) {
@@ -41,7 +49,7 @@ pub(super) fn write_place(place: WindowBounds) {
         WindowBounds::Maximized(_) => "max",
         WindowBounds::Windowed(_) => "",
     };
-    let text = json!({ "bounds": desk::numbers(place.get_bounds()), "state": state }).to_string();
+    let text = json!({ "bounds": orbiterm_ui::system::numbers(place.get_bounds()), "state": state }).to_string();
     if let Err(e) = paths::write_private(&place_file(), text.as_bytes()) {
         tracing::warn!("cannot keep the window's place: {e}");
     }

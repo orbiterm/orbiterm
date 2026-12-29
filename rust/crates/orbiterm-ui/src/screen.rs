@@ -5,11 +5,12 @@ use gpui::prelude::*;
 use gpui::*;
 use image::Frame;
 use orbiterm_base::themes;
+use parking_lot::Mutex;
 use smallvec::SmallVec;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 
 const W: usize = 256;
 const H: usize = 160;
@@ -49,7 +50,7 @@ fn build() -> Pair {
 
 fn pictures() -> Pair {
     let id = themes::current().spec.id.clone();
-    CACHE.lock().unwrap().entry(id).or_insert_with(build).clone()
+    CACHE.lock().entry(id).or_insert_with(build).clone()
 }
 
 /// The bloom behind the page: the first child of the window.
@@ -83,6 +84,38 @@ fn without(whole: Bounds<Pixels>, hole: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
     ]
 }
 
+fn paint(whole: Bounds<Pixels>, part: Bounds<Pixels>, vignette: &Arc<RenderImage>, window: &mut Window) {
+    if part.size.width <= px(0.0) || part.size.height <= px(0.0) {
+        return;
+    }
+    let ink = hsla(0.0, 0.0, 1.0, 0.022);
+    window.with_content_mask(Some(ContentMask { bounds: part }), |window| {
+        let _ = window.paint_image(whole, whole, Corners::default(), vignette.clone(), 0, false);
+        let mut y = whole.top();
+        while y < whole.bottom() {
+            if y + px(1.0) > part.top() && y < part.bottom() {
+                window.paint_quad(fill(Bounds::new(point(whole.left(), y), size(whole.size.width, px(1.0))), ink));
+            }
+            y += px(3.0);
+        }
+    });
+}
+
+/// The same over the ground of the identity corner, whose words and picture alone sit above it: the corner's first child.
+pub fn under_corner() -> impl IntoElement {
+    let vignette = pictures().1;
+    canvas(
+        |_, _, _| {},
+        move |part, _, window, _| {
+            if !super::shape::current().flat {
+                paint(Bounds::new(Point::default(), window.viewport_size()), part, &vignette, window);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// The scan lines and the vignette over the window, left out where `hole` lies (a terminal is not under them) and where the
 /// identity corner stands. Nothing for a theme that turns them off.
 pub fn lines(hole: Option<Bounds<Pixels>>) -> impl IntoElement {
@@ -99,18 +132,8 @@ pub fn lines(hole: Option<Bounds<Pixels>>) -> impl IntoElement {
             for h in hole.into_iter().chain((above.get().size.width > px(0.0)).then(|| above.get())) {
                 parts = parts.into_iter().flat_map(|p| without(p, h)).collect();
             }
-            let ink = hsla(0.0, 0.0, 1.0, 0.022);
-            for part in parts.into_iter().filter(|p| p.size.width > px(0.0) && p.size.height > px(0.0)) {
-                window.with_content_mask(Some(ContentMask { bounds: part }), |window| {
-                    let _ = window.paint_image(whole, whole, Corners::default(), vignette.clone(), 0, false);
-                    let mut y = whole.top();
-                    while y < whole.bottom() {
-                        if y + px(1.0) > part.top() && y < part.bottom() {
-                            window.paint_quad(fill(Bounds::new(point(whole.left(), y), size(whole.size.width, px(1.0))), ink));
-                        }
-                        y += px(3.0);
-                    }
-                });
+            for part in parts {
+                paint(whole, part, &vignette, window);
             }
         },
     )

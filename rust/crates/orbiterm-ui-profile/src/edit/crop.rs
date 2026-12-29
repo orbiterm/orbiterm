@@ -12,6 +12,8 @@ pub(super) const STAGE: f32 = 288.0;
 
 pub(super) const FRAME: f32 = 224.0;
 
+const KNOB: f32 = 16.0;
+
 pub struct Crop {
     pub(super) img: Arc<DynamicImage>,
     pub(super) preview: Arc<RenderImage>,
@@ -30,6 +32,11 @@ pub struct Crop {
     pub(super) err: String,
     pub(super) track: Bounds<Pixels>,
     pub(super) focus: FocusHandle,
+}
+
+/// − or + beside the slider.
+fn sign(id: &'static str, text: &'static str, name: String) -> Stateful<Div> {
+    button(id, text, Kind::Plain, true).aria_label(name.clone()).tooltip(tip(name)).w(u(28.0)).px_0().text_size(u(16.0))
 }
 
 /// The square around (x, y) as the JPEG that is sent, and its picture.
@@ -58,12 +65,27 @@ impl Focusable for Crop {
 
 impl Render for Crop {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Only Cancel, Apply and Esc close it: a click beside it doesn't, and what was cut stays.
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(black().opacity(0.6))
+            .child(self.sheet(cx))
+            .with_animation("crop-in", Animation::new(Duration::from_millis(140)).with_easing(orbiterm_ui::ease::ease_out), |d, k| d.opacity(k))
+            .backdrop(6.0, 1.0, px(0.0))
+    }
+}
+
+impl Crop {
+    /// The picture under its frame: dragged, or turned with the wheel.
+    fn stage(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let k = self.base() * self.z;
-        let side = self.side();
         let (left, top) = (STAGE / 2.0 - self.cx * k, STAGE / 2.0 - self.cy * k);
         let margin = (STAGE - FRAME) / 2.0;
         let dim = black().opacity(0.62);
-        let stage = div()
+        div()
             .id("pe-stage")
             .relative()
             .size(u(STAGE))
@@ -79,6 +101,7 @@ impl Render for Crop {
                 cx.notify();
             }))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
                 let dy = f32::from(ev.delta.pixel_delta(px(16.0)).y);
                 this.zoom_to(this.z * (dy * 0.0025).exp(), false, cx);
             }))
@@ -87,10 +110,14 @@ impl Render for Crop {
             .child(div().absolute().bottom_0().left_0().right_0().h(u(margin)).bg(dim))
             .child(div().absolute().top(u(margin)).left_0().w(u(margin)).h(u(FRAME)).bg(dim))
             .child(div().absolute().top(u(margin)).right_0().w(u(margin)).h(u(FRAME)).bg(dim))
-            .child(div().absolute().top(u(margin)).left(u(margin)).size(u(FRAME)).rounded(u(2.0)).border_1().border_color(white().opacity(0.85)));
+            .child(div().absolute().top(u(margin)).left(u(margin)).size(u(FRAME)).rounded(u(2.0)).shadow(vec![BoxShadow { spread_radius: px(1.0), ..light(white().opacity(0.85), 0.0) }]))
+    }
+
+    /// How near: 1 to 4.
+    fn slider(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let frac = (self.z - 1.0) / 3.0;
         let me = cx.weak_entity();
-        let track = div()
+        div()
             .id("pe-range")
             .relative()
             .flex_1()
@@ -104,20 +131,29 @@ impl Render for Crop {
             }))
             .child(div().absolute().top(u(12.0)).left_0().right_0().h(u(4.0)).rounded(u(2.0)).bg(ca("accent", 0.25)))
             .child(div().absolute().top(u(12.0)).left_0().w(relative(frac)).h(u(4.0)).rounded(u(2.0)).bg(c("accent")))
-            .child(div().absolute().top(u(6.0)).left(relative(frac)).ml(u(-8.0)).size(u(16.0)).rounded_full().border_2().border_color(c("ink")).bg(c("accent-soft")))
-            .child(canvas(move |b, _, cx| { let _ = me.update(cx, |s, _| s.track = b); }, |_, _, _, _| {}).absolute().size_full());
+            // Its knob stays inside the track's ends.
+            .child(div().absolute().top(u(6.0)).left(relative(frac)).ml(u(-KNOB * frac)).size(u(KNOB)).rounded_full().border_2().border_color(c("ink")).bg(c("accent-pale")).shadow(vec![BoxShadow { spread_radius: px(1.0), ..light(c("accent"), 0.0) }]))
+            .child(canvas(move |b, _, cx| { let _ = me.update(cx, |s, _| s.track = b); }, |_, _, _, _| {}).absolute().size_full())
+    }
+
+    /// The sizes it shows at: a card, a list, the top bar.
+    fn sizes(&self) -> Div {
+        let side = self.side();
         let thumb = |css: f32, label: String| {
             let (bx, by) = (self.cx - side / 2.0, self.cy - side / 2.0);
             let f = css / side;
-                        div()
+            div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(u(6.0))
-                .child(div().relative().size(u(css)).overflow_hidden().rounded(u(2.0)).bg(black()).shadow(vec![BoxShadow { color: self.rc.opacity(0.7), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: false }]).child(img(self.preview.clone()).absolute().left(u(-bx * f)).top(u(-by * f)).w(u(self.w * f)).h(u(self.h * f))))
-                .child(div().text_color(c("txt3")).text_size(u(11.0)).whitespace_nowrap().child(label))
+                .child(div().relative().size(u(css)).overflow_hidden().rounded(u(2.0)).bg(black()).shadow(vec![BoxShadow { spread_radius: px(1.0), ..light(self.rc.opacity(0.7), 0.0) }]).child(img(self.preview.clone()).absolute().left(u(-bx * f)).top(u(-by * f)).w(u(self.w * f)).h(u(self.h * f))))
+                .child(div().text_color(c("txt3")).text_size(u(11.0)).line_height(u(14.0)).whitespace_nowrap().child(label))
         };
-        let sizes = div().flex().items_end().gap(u(24.0)).mt(u(16.0)).child(thumb(96.0, t("profile.crop.sizeCard"))).child(thumb(40.0, t("profile.crop.sizeList"))).child(thumb(24.0, t("profile.crop.sizeBar")));
+        div().flex().items_end().gap(u(24.0)).mt(u(16.0)).child(thumb(96.0, t("profile.crop.sizeCard"))).child(thumb(40.0, t("profile.crop.sizeList"))).child(thumb(24.0, t("profile.crop.sizeBar")))
+    }
+
+    fn sheet(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // While held, the pointer counts wherever it goes.
         let held = (self.drag.is_some() || self.sliding).then(|| {
             let me = cx.weak_entity();
@@ -148,8 +184,12 @@ impl Render for Crop {
             .children(held)
             .track_focus(&self.focus)
             .key_context("ProfileCrop")
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let n = if ev.keystroke.modifiers.shift { 16.0 } else { 4.0 };
+                // A button that has the keys answers Return itself.
+                if ev.keystroke.key != "escape" && !this.focus.is_focused(window) {
+                    return;
+                }
                 match ev.keystroke.key.as_str() {
                     "left" => this.move_by(n, 0.0, cx),
                     "right" => this.move_by(-n, 0.0, cx),
@@ -172,14 +212,15 @@ impl Render for Crop {
             .border_1()
             .border_color(line())
             .bg(c("panel"))
-            .shadow_lg()
+            .shadow(vec![BoxShadow { offset: point(px(0.0), px(24.0)), ..light(black().opacity(0.7), 60.0) }, light(ca("accent", 0.18), 24.0)])
             .font_family(sans())
             .text_size(u(13.0))
+            .line_height(u(18.0))
             .text_color(c("txt"))
             .role(Role::Dialog)
             .aria_label(t("profile.crop.title"))
-            .child(div().mb(u(16.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(15.0)).child(t("profile.crop.title")))
-            .child(stage)
+            .child(div().mb(u(16.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(15.0)).line_height(u(20.0)).child(t("profile.crop.title")))
+            .child(self.stage(cx))
             .child(hint(t("profile.crop.hint")))
             .child(
                 div()
@@ -187,15 +228,15 @@ impl Render for Crop {
                     .items_center()
                     .gap(u(8.0))
                     .mt(u(12.0))
-                    .child(act("z-out", "−", Look::Plain).aria_label(t("profile.crop.zoomOut")).tooltip(tip(t("profile.crop.zoomOut"))).w(u(28.0)).px_0().on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.z - 0.25, false, cx))))
-                    .child(track)
-                    .child(act("z-in", "+", Look::Plain).aria_label(t("profile.crop.zoomIn")).tooltip(tip(t("profile.crop.zoomIn"))).w(u(28.0)).px_0().on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.z + 0.25, false, cx))))
-                    .child(act("z-reset", t("profile.crop.reset"), Look::Plain).on_click(cx.listener(|this, _, _, cx| this.zoom_to(1.0, true, cx)))),
+                    .child(sign("z-out", "−", t("profile.crop.zoomOut")).on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.z - 0.25, false, cx))))
+                    .child(self.slider(cx))
+                    .child(sign("z-in", "+", t("profile.crop.zoomIn")).on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.z + 0.25, false, cx))))
+                    .child(button("z-reset", t("profile.crop.reset"), Kind::Plain, true).on_click(cx.listener(|this, _, _, cx| this.zoom_to(1.0, true, cx)))),
             )
-            .child(sizes)
-            .when(side < 256.0, |d| d.child(warn_line(t("profile.edit.small"), c("amber"))))
+            .child(self.sizes())
+            .when(self.side() < 256.0, |d| d.child(warn_line(t("profile.edit.small"), c("amber"))))
             .when(!self.err.is_empty(), |d| d.child(warn_line(self.err.clone(), rgb(ERR).into())))
-            .child(div().flex().justify_end().gap(u(8.0)).mt(u(20.0)).child(act("c-cancel", t("common.cancel"), Look::Plain).on_click(cx.listener(|_, _, _, cx| cx.emit(CropEvent::Cancel)))).child(act("c-apply", t("profile.crop.apply"), Look::Main).on_click(cx.listener(|this, _, _, cx| this.apply(cx)))))
+            .child(div().flex().justify_end().gap(u(8.0)).mt(u(20.0)).child(tall(button("c-cancel", t("common.cancel"), Kind::Plain, true)).on_click(cx.listener(|_, _, _, cx| cx.emit(CropEvent::Cancel)))).child(tall(button("c-apply", t("profile.crop.apply"), Kind::Main, true)).on_click(cx.listener(|this, _, _, cx| this.apply(cx)))))
     }
 }
 
@@ -239,7 +280,8 @@ impl Crop {
     /// The pointer while something is held: the picture follows it, or the zoom.
     pub(super) fn dragged(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         if self.sliding {
-            let k = f32::from(at.x - self.track.left()) / f32::from(self.track.size.width).max(1.0);
+            let knob = u(KNOB).to_pixels(window.rem_size());
+            let k = (at.x - self.track.left() - knob / 2.0) / (self.track.size.width - knob).max(px(1.0));
             return self.zoom_to(1.0 + k.clamp(0.0, 1.0) * 3.0, false, cx);
         }
         let Some((from, cx0, cy0)) = self.drag else { return };

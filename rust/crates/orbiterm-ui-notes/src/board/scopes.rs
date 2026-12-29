@@ -1,13 +1,16 @@
 //! The folder strip above the board: which folder is shown.
 use super::*;
 
+/// A folder and what in it answers to the pointer over it.
+const CHIP: &str = "note-scope";
+
 impl NotesBoard {
     /// A project's folder, and whether it is gone.
     pub(super) fn folder(&self, dir: &str) -> String {
         if self.lost.contains(dir) { format!("{dir} · {}", t("notes.project.gone")) } else { dir.to_owned() }
     }
 
-    pub(super) fn scopes(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn scopes(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.projects.is_empty() {
             return None;
         }
@@ -16,6 +19,10 @@ impl NotesBoard {
         if let Some(i) = order.iter().position(|p| Some(&p.dir) == self.scope.as_ref()).filter(|i| *i >= CHIPS) {
             order.swap(CHIPS - 1, i);
         }
+        // css's 18ch: as many zeros of the page's font.
+        let size = orbiterm_ui::scope::em_size(window.viewport_size().width);
+        let font = window.text_system().resolve_font(&font(orbiterm_ui::mono()));
+        let widest = window.text_system().ch_advance(font, size).unwrap_or(size * 0.6) * 18.0 + px(0.5);
         let chip = |id: SharedString, label: String, on: bool| {
             div()
                 .id(id)
@@ -35,11 +42,11 @@ impl NotesBoard {
                     if on {
                         d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD)
                     } else {
-                        d.border_color(crate::line()).text_color(c("txt3")).hover(|s| s.border_color(c("accent")).text_color(c("hi")))
+                        d.border_color(crate::line()).text_color(c("txt3")).hover(|s| s.border_color(c("accent")).text_color(c("hi")).shadow(crate::glow(0.35)))
                     }
                 })
         };
-        let number = |n: usize| div().text_size(pt(11.25)).opacity(0.8).child(n.to_string());
+        let number = |n: usize| div().text_size(crate::em(0.9)).opacity(0.8).child(n.to_string());
         let all = chip("scope-all".into(), t("notes.scope.all"), self.scope.is_none()).on_click(cx.listener(|b, _, _, cx| b.pick(None, cx))).child(t("notes.scope.all")).child(number(self.notes.len()));
         let shown = order.iter().take(CHIPS).map(|p| {
             let on = self.scope.as_ref() == Some(&p.dir);
@@ -47,8 +54,9 @@ impl NotesBoard {
             chip(format!("scope-{dir}").into(), p.label.clone(), on)
                 .tooltip(orbiterm_ui::tip(self.folder(&dir)))
                 .on_click(cx.listener(move |b, _, _, cx| b.pick(Some(dir.clone()), cx)))
-                .child(crate::panel::svg_icon(glyph::FOLDER, 12.0, c(if on { "ink" } else { "txt3" })))
-                .child(orbiterm_ui::one_line(p.label.clone()).max_w(pt(135.0)).when(gone, |d| d.line_through()))
+                .group(CHIP)
+                .child(crate::panel::svg_icon(glyph::FOLDER, 12.0, c(if on { "ink" } else { "txt3" })).when(!on, |s| s.group_hover(CHIP, |s| s.text_color(c("hi")))))
+                .child(orbiterm_ui::one_line(p.label.clone()).max_w(widest).when(gone, |d| d.text_color(c("dim")).line_through()))
                 .child(number(p.count))
         });
         let shown: Vec<_> = shown.collect();
@@ -60,14 +68,14 @@ impl NotesBoard {
                     let this = cx.weak_entity();
                     let items = rest.iter().map(|(dir, label, count)| {
                         let (this, dir) = (this.clone(), dir.clone());
-                        Item::new(format!("{label}  {count}"), move |_, cx| drop(this.update(cx, |b, cx| b.pick(Some(dir.clone()), cx))))
+                        Item::new(label.clone(), move |_, cx| drop(this.update(cx, |b, cx| b.pick(Some(dir.clone()), cx)))).icon(glyph::FOLDER).keys(count.to_string())
                     });
                     b.show_menu(items.collect(), ev.position() + point(px(-8.0), px(12.0)), window, cx);
                 }))
                 .child(t("notes.scope.more"))
-                .child(crate::panel::svg_icon(icons::CHEVRON_DOWN, 9.0, c("txt3")))
+                .child(glyph::sign(glyph::DOWN, 12.0))
         });
-        Some(div().id("scopes").role(Role::Group).aria_label(t("notes.board.project")).flex().flex_none().flex_wrap().items_center().gap(pt(6.0)).child(all).children(shown).children(more).into_any_element())
+        Some(div().id("scopes").role(Role::Group).aria_label(t("notes.board.project")).flex().flex_none().flex_wrap().items_center().gap(pt(6.0)).mt(pt(10.0)).child(all).children(shown).children(more).into_any_element())
     }
 
     pub(super) fn pick(&mut self, scope: Option<String>, cx: &mut Context<Self>) {

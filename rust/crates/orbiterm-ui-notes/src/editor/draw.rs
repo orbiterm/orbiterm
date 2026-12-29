@@ -1,32 +1,29 @@
 //! Drawing the page: only the blocks on the screen are shaped and painted. The cards of files are elements laid over it.
 
-use super::{geom, Drag, NoteEditor, Pos, FONT, STEP};
+use super::{geom, Drag, Geom, NoteEditor, Pos, FONT, STEP};
 use crate::{c, ca, glyph};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::t;
 use orbiterm_notes::document::is_known;
 use orbiterm_notes::util::len16;
-use std::time::Duration;
 
 const BULLETS: [&str; 3] = ["•", "◦", "▪"];
-/// What an AI changed lights up this long as it lands.
-const LANDS: Duration = Duration::from_millis(1300);
 
-fn bx(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+pub(super) fn bx(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
 }
 
-/// The cards in view, and the places of the page with a pointer of their own.
-type Ready = (Hitbox, Vec<AnyElement>, Vec<(Hitbox, CursorStyle)>);
+/// The page and how it scrolls, the cards in view, and the places of the page with a pointer of their own.
+type Ready = (Hitbox, OwnScroll, Vec<AnyElement>, Vec<(Hitbox, CursorStyle)>);
 
 impl NoteEditor {
     pub(crate) fn canvas(view: Entity<Self>) -> impl IntoElement {
         let v = view.clone();
         canvas(
             move |bounds, window, cx| -> Ready {
-                let cards = v.update(cx, |ed, cx| ed.prepare(bounds, window, cx));
                 let page = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                let (own, cards) = v.update(cx, |ed, cx| ed.prepare(&page, window, cx));
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     let hands = v.read(cx).hands().into_iter().map(|(b, s)| (window.insert_hitbox(b, HitboxBehavior::Normal), s)).collect();
                     let cards = cards
@@ -36,10 +33,11 @@ impl NoteEditor {
                             card
                         })
                         .collect();
-                    (page, cards, hands)
+                    (page, own, cards, hands)
                 })
             },
-            move |bounds, (page, mut cards, hands): Ready, window, cx| {
+            move |bounds, (page, own, mut cards, hands): Ready, window, cx| {
+                own.listen(&page, window, cx);
                 window.set_cursor_style(CursorStyle::IBeam, &page);
                 for (hitbox, style) in &hands {
                     window.set_cursor_style(*style, hitbox);
@@ -53,6 +51,7 @@ impl NoteEditor {
                     }
                     view.update(cx, |ed, cx| ed.paint_over(window, cx));
                 });
+                own.paint(window, cx);
                 if view.read(cx).focus.is_focused(window) {
                     let focus = view.read(cx).focus.clone();
                     window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
@@ -64,36 +63,35 @@ impl NoteEditor {
     }
 
     /// Works out which blocks are in view, shapes them and lays out the cards among them.
-    fn prepare(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Vec<(AnyElement, Point<Pixels>)> {
+    fn prepare(&mut self, page: &Hitbox, window: &mut Window, cx: &mut Context<Self>) -> (OwnScroll, Vec<(AnyElement, Point<Pixels>)>) {
         let u = self.unit;
-        if self.area.size != bounds.size {
-            // What floats over the page was placed for another size: once more, now that this one is known.
-            cx.on_next_frame(window, |_, _, cx| cx.notify());
-        }
-        self.area = bounds;
-        let width = f32::from(bounds.size.width) - (self.pad.1 + self.pad.3) * u;
+        // What floats over the page was placed for another size: once more, now that this one is known.
+        let mut again = self.area.size != page.bounds.size;
+        self.area = page.bounds;
+        let width = f32::from(self.area.size.width) - (self.pad.1 + self.pad.3) * u - self.bar_room;
         if (width - self.width).abs() > 0.5 {
             // The line at the top stays there when the page gets another width.
             self.rebuild_tops();
-            let first = self.block_at_y(self.scroll - self.pad.0 * u);
-            let into = self.scroll - self.tops[first];
+            let first = self.block_at_y(self.scroll_y() - self.pad.0 * u);
+            let into = self.scroll_y() - self.tops[first];
             let had = self.width > 0.0;
             self.width = width;
             self.guess_all();
             self.rebuild_tops();
-            if had && self.scroll > 0.0 {
-                self.scroll = self.tops[first] + into.min(self.height_of(first));
+            if had && self.scroll_y() > 0.0 {
+                self.scroll_to(self.tops[first] + into.min(self.height_of(first)));
             }
         }
         self.rebuild_tops();
         if std::mem::take(&mut self.show_caret) {
             self.reveal(window);
         }
-        let view_h = self.view_h();
+        let (view_h, tall) = (self.view_h(), self.page_h());
+        let own = self.scroll.prepaint_own(page, px(tall), Some(orbiterm_ui::scroll::slim()), window, cx);
+        (self.stretch, self.bar_room) = (f32::from(own.stretched(window)), f32::from(own.room()));
         let mut cards = Vec::new();
         for _ in 0..4 {
-            self.scroll = self.scroll.clamp(0.0, self.max_scroll());
-            let top = self.scroll - self.pad.0 * u;
+            let top = self.view_top() - self.pad.0 * u;
             let mut i = self.block_at_y(top);
             let mut y = self.tops[i];
             let mut shifted = 0.0;
@@ -121,12 +119,24 @@ impl NoteEditor {
                 break;
             }
             self.rebuild_tops();
-            self.scroll += shifted;
+            let end = (self.page_h() - view_h).max(0.0);
+            if shifted != 0.0 {
+                self.scroll.shift(px(shifted));
+                self.seen_at += shifted;
+            }
+            if !(0.0..=end).contains(&self.scroll_y()) {
+                self.scroll_to(self.scroll_y());
+            }
+        }
+        // The scroll bar was made for the height guessed before.
+        again |= (self.page_h() - tall).abs() > 0.5;
+        if again {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         for v in &mut self.vis {
             v.1 = self.tops[v.0];
         }
-        cards.into_iter().map(|(i, card)| (card, self.on_window(0.0, self.tops[i]))).collect()
+        (own, cards.into_iter().map(|(i, card)| (card, self.on_window(0.0, self.tops[i]))).collect())
     }
 
     /// The links, boxes and the grip: where the pointer is a hand.
@@ -165,7 +175,7 @@ impl NoteEditor {
         self.paint_others(window, cx);
     }
 
-    /// What lies over the cards too: the grip, where a moved block lands, the scroll bar.
+    /// What lies over the cards too: the grip, where a moved block lands.
     fn paint_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let u = self.unit;
         if let Some(Drag::Grip { slot: Some(slot), unit, .. }) = self.drag {
@@ -173,22 +183,17 @@ impl NoteEditor {
             if slot < unit.0 || slot > unit.1 {
                 let at = self.on_window(0.0, self.tops.get(slot).copied().unwrap_or(self.total()));
                 let line = Bounds::new(at - point(px(0.0), px(1.0)), size(px(self.width), px(2.0)));
-                window.paint_quad(fill(line.dilate(px(2.0)), ca("accent", 0.18)).corner_radii(px(3.0)));
+                window.paint_drop_shadows(line, Corners::all(px(1.0)), &[BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.6)).blur_radius(px(6.0))]);
                 window.paint_quad(fill(line, c("accent")).corner_radii(px(1.0)));
             }
         }
         if let Some(r) = self.grip_at() {
-            let held = matches!(self.drag, Some(Drag::Grip { .. }));
-            if held || r.contains(&self.pointer) {
+            let held = matches!(self.drag, Some(Drag::Grip { .. })) || r.contains(&self.pointer);
+            if held {
                 window.paint_quad(fill(r, ca("accent", 0.16)).corner_radii(px(5.0 * u)));
             }
             let dots = Bounds::centered_at(r.center(), size(px(10.0 * u), px(16.0 * u)));
             paint_icon(glyph::GRIP, dots, c(if held { "accent" } else { "dim" }), window, cx);
-        }
-        if let Some((y, h)) = self.thumb() {
-            let right = f32::from(self.area.origin.x + self.area.size.width);
-            let held = matches!(self.drag, Some(Drag::Bar { .. }));
-            window.paint_quad(fill(bx(right - 6.0, y + 2.0, 4.0, h - 4.0), ca("accent", if held { 0.55 } else { 0.3 })).corner_radii(px(2.0)));
         }
     }
 
@@ -203,70 +208,13 @@ impl NoteEditor {
             None => self.hover?,
         };
         let u = self.unit;
-        let g = geom(self.blocks.get(i)?, u, i == 0);
-        let (top, h) = (*self.tops.get(i)?, self.height_of(i));
-        let line = if g.fixed.is_some() { h } else { g.line_h };
-        let y = (g.top + g.pad_t + (line - 22.0 * u) / 2.0).min(h - 22.0 * u).max(0.0);
-        Some(Bounds::new(self.on_window(-22.0 * u, top + y), size(px(18.0 * u), px(22.0 * u))))
-    }
-
-    /// The blocks an AI changed: a warm wash on each and a molten bar beside it; `soon`, only the bar.
-    fn paint_marks(&mut self, window: &mut Window, cx: &App) {
-        let Some(m) = &self.marks else { return };
-        let u = self.unit;
-        let since = m.landed.elapsed();
-        let k = 1.0 - (since.as_secs_f32() / LANDS.as_secs_f32()).min(1.0);
-        let (from, to): (Hsla, Hsla) = (rgb(0xffd23f).into(), rgb(0xf88008).into());
-        let mut any = false;
-        for (i, top, _) in &self.vis {
-            if !m.ids.contains(&self.blocks[*i].id) {
-                continue;
-            }
-            let first = !any;
-            any = true;
-            let at = self.on_window(0.0, *top);
-            let h = px(self.height_of(*i));
-            // A sparkle over the first bar.
-            if first {
-                let spot = Bounds::new(point(self.area.origin.x + px(3.0 - 4.5 * u), at.y - px(12.0 * u)), size(px(9.0 * u), px(9.0 * u)));
-                paint_icon(glyph::SPARK, spot, if m.soon { c("accent-soft") } else { c("amber") }, window, cx);
-            }
-            if !m.soon {
-                let wash = Bounds::new(at - point(px(8.0 * u), px(0.0)), size(px(self.width + 16.0 * u), h));
-                let near = ca("accent-soft", 0.11 + 0.2 * k * k);
-                window.paint_quad(fill(wash, linear_gradient(90.0, linear_color_stop(near, 0.0), linear_color_stop(near.opacity(0.0), 1.0))).corner_radii(px(5.0 * u)));
-            }
-            if m.soon {
-                // A dashed bar, and the words it will change outlined: a wash and a dashed line under each row.
-                let dash = c("accent-soft").opacity(0.85);
-                let mut y = 0.0;
-                while y < f32::from(h) {
-                    let len = (4.0 * u).min(f32::from(h) - y);
-                    window.paint_quad(fill(Bounds::new(point(self.area.origin.x + px(2.0), at.y + px(y)), size(px(2.0), px(len))), dash));
-                    y += 8.0 * u;
-                }
-                if let Some((_, _, s)) = self.vis.iter().find(|(j, _, _)| j == i) {
-                    let b = &self.blocks[*i];
-                    let g = geom(b, u, *i == 0);
-                    for (x, y, w) in s.span_rects(&b.text, 0, len16(&b.text)) {
-                        let p = self.on_window(g.x + x, *top + g.top + g.pad_t + y);
-                        window.paint_quad(fill(Bounds::new(p, size(px(w), px(s.line_h))), c("accent-soft").opacity(0.08)).corner_radii(px(2.0 * u)));
-                        let mut dx = 0.0;
-                        let under = p.y + px((s.line_h + g.font_px) / 2.0 + 2.0 * u);
-                        while dx < w {
-                            window.paint_quad(fill(Bounds::new(point(p.x + px(dx), under), size(px((3.0 * u).min(w - dx)), px(1.0))), dash));
-                            dx += 6.0 * u;
-                        }
-                    }
-                }
-                continue;
-            }
-            let bar = Bounds::new(point(self.area.origin.x + px(3.0), at.y), size(px(2.0), h));
-            window.paint_quad(fill(bar, linear_gradient(180.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0))).corner_radii(px(1.0)));
-        }
-        if any && since < LANDS && !m.soon {
-            window.request_animation_frame();
-        }
+        let b = self.blocks.get(i)?;
+        // Beside the first line of the page's own text size (a heading's is taller); a divider's line is all there is of it.
+        let (from, line) = if b.kind == "divider" { (9.0 * u, 1.0) } else { (geom(b, u, i == 0).top, FONT * 1.5 * u) };
+        let (left, tall) = (self.area.left() + px(6.0 * u), px(22.0 * u));
+        let top = self.on_window(0.0, *self.tops.get(i)? + from).y + (px(line) - tall) / 2.0;
+        let top = top.min(self.area.bottom() - tall).max(self.area.top()).round();
+        Some(Bounds::new(point(left, top), size(px(18.0 * u), tall)))
     }
 
     fn hint_for(&self, i: usize, focused: bool, blank: bool) -> Option<String> {
@@ -290,12 +238,13 @@ impl NoteEditor {
         let u = self.unit;
         let g = geom(b, u, i == 0);
         let (h, w) = (self.height_of(i), self.width);
-        let at = self.on_window(0.0, self.vis[k].1);
+        let risen = self.risen(i);
+        let at = self.on_window(0.0, self.vis[k].1 + 4.0 * u * (1.0 - risen));
         let (left, y) = (f32::from(at.x), f32::from(at.y));
         let moving = matches!(self.drag, Some(Drag::Grip { unit, slot: Some(_), .. }) if i >= unit.0 && i < unit.1);
-        let dim = |color: Hsla| if moving { color.opacity(0.4) } else { color };
+        let dim = |color: Hsla| color.opacity(if moving { 0.4 } else { risen });
         if self.bsel.is_some_and(|(a, z)| i >= a && i <= z) {
-            window.paint_quad(fill(bx(left, y, w, h), ca("accent", 0.16)).corner_radii(px(4.0 * u)));
+            window.paint_quad(fill(bx(left, y + g.top, w, h - g.top - g.bottom), ca("accent", 0.16)));
         }
         let (text_x, text_y) = (left + g.x, y + g.top + g.pad_t);
         let mark_x = left + b.indent as f32 * STEP * u;
@@ -306,31 +255,38 @@ impl NoteEditor {
             "quote" => window.paint_quad(fill(bx(left, y, 3.0 * u, h), dim(c("accent")))),
             "todo" => {
                 let side = 12.0 * u;
-                let r = bx(mark_x + 1.0, y + g.top + (g.line_h - side) / 2.0, side, side);
-                window.paint_quad(quad(r, 2.0 * u, if b.checked { dim(c("accent")) } else { transparent_black() }, 1.0, dim(c("accent")), BorderStyle::Solid));
+                let r = bx(mark_x + u, y + g.top + ((g.mark - side) / 2.0).round(), side, side);
+                let (px_, py) = self.local(self.pointer);
+                if self.hover == Some(i) && !self.locked() && self.on_box(i, px_, py) {
+                    window.paint_drop_shadows(r, Corners::default(), &[BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.5)).blur_radius(px(6.0))]);
+                }
+                window.paint_quad(quad(r, 0.0, if b.checked { dim(c("accent")) } else { transparent_black() }, 1.0, dim(c("accent")), BorderStyle::Solid));
                 if b.checked {
-                    paint_icon(glyph::CHECK, r.dilate(px(-u)), dim(c("ink")), window, cx);
+                    paint_icon(glyph::TICKED, r, dim(c("ink")), window, cx);
                 }
             }
             "bullet" => {
-                self.words(BULLETS[b.indent as usize % 3], mark_x + 3.0 * u, y + g.top, g.font_px, dim(c("accent")), g.line_h, window, cx);
+                let dot = shape_words(BULLETS[b.indent as usize % 3], font(self.family.clone()), g.font_px, dim(c("accent")), window);
+                let x = mark_x + (14.0 * u - f32::from(dot.width())) / 2.0;
+                let _ = dot.paint(point(px(x), px(y + g.top)), px(g.mark), TextAlign::Left, None, window, cx);
             }
             "num" => {
                 // Right against the text, so the dots stand in a line.
                 let n = format!("{}.", self.numbers.get(i).copied().unwrap_or(1));
-                let line = shape_words(&n, &self.family, g.font_px, dim(c("accent")), window);
+                let even = Font { features: FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])), ..font(self.family.clone()) };
+                let line = shape_words(&n, even, g.font_px, dim(c("accent")), window);
                 let x = (mark_x + 18.0 * u - f32::from(line.width())).max(mark_x - 4.0 * u);
-                let _ = line.paint(point(px(x), px(y + g.top)), px(g.line_h), TextAlign::Left, None, window, cx);
+                let _ = line.paint(point(px(x), px(y + g.top)), px(g.mark), TextAlign::Left, None, window, cx);
             }
             kind if !is_known(kind) => {
-                window.paint_quad(quad(bx(left, y + 3.0 * u, w, h - 6.0 * u), 4.0 * u, transparent_black(), 1.0, dim(crate::line()), BorderStyle::Dashed));
-                self.words(&t("notes.block.newer"), left + 8.0 * u, y + 3.0 * u, FONT * 0.9 * u, dim(c("dim")), h - 6.0 * u, window, cx);
+                window.paint_quad(quad(bx(left, y + 3.0 * u, w, h - 6.0 * u), 4.0, transparent_black(), 1.0, dim(crate::line()), BorderStyle::Dashed));
+                self.words(&t("notes.block.newer"), left + 8.0 * u + 1.0, y + 3.0 * u, FONT * 0.9 * u, dim(c("dim")), h - 6.0 * u, window, cx);
                 return;
             }
             _ => {}
         }
         // The selection under the letters.
-        if let Some((a, z)) = self.part_in(i).filter(|_| self.selection().is_some()) {
+        if let Some((a, z)) = self.part_in(i).filter(|_| self.link.is_none() && self.selection().is_some()) {
             let goes_on = self.selection().is_some_and(|(_, end)| i < end.b);
             let rects = s.span_rects(&b.text, a, z);
             let last = rects.len().saturating_sub(1);
@@ -379,13 +335,14 @@ impl NoteEditor {
 
     #[allow(clippy::too_many_arguments)]
     fn words(&self, text: &str, x: f32, y: f32, font_px: f32, color: Hsla, line_h: f32, window: &mut Window, cx: &mut App) {
-        let line = shape_words(text, &self.family, font_px, color, window);
+        let line = shape_words(text, font(self.family.clone()), font_px, color, window);
         let _ = line.paint(point(px(x), px(y)), px(line_h), TextAlign::Left, None, window, cx);
     }
 
     /// The others' carets, selections and names.
     fn paint_others(&mut self, window: &mut Window, cx: &mut App) {
         self.others_at.clear();
+        self.other_tag = None;
         let u = self.unit;
         let remote = self.remote.clone();
         for r in &remote {
@@ -394,7 +351,8 @@ impl NoteEditor {
             let mut lines: Option<(f32, f32)> = None;
             let mut anchor: Option<Point<Pixels>> = None;
             let mut caret: Option<Point<Pixels>> = None;
-            let mut tall = 0.0;
+            // The letters' own box: a selection and a caret are as tall as that, the bar and the name go by the line.
+            let (mut tall, mut line) = (0.0, 0.0);
             for (i, top, s) in &self.vis {
                 if *i < s0.b || *i > z0.b || !self.blocks[*i].has_text() {
                     continue;
@@ -402,6 +360,9 @@ impl NoteEditor {
                 let b = &self.blocks[*i];
                 let g = geom(b, u, *i == 0);
                 let at = |x: f32, y: f32| self.on_window(g.x + x, top + g.top + g.pad_t + y);
+                let letters = self.letters_h(&g, window).min(s.line_h);
+                let drop = ((s.line_h - letters) / 2.0).floor();
+                (tall, line) = (letters, s.line_h);
                 let mut saw = |p: Point<Pixels>| {
                     let (y0, y1) = (f32::from(p.y), f32::from(p.y) + s.line_h);
                     lines = Some(lines.map_or((y0, y1), |(a, z)| (a.min(y0), z.max(y1))));
@@ -412,24 +373,23 @@ impl NoteEditor {
                     let to = if *i == z0.b { z0.at } else { len16(&b.text) };
                     for (x, y, w) in s.span_rects(&b.text, from, to) {
                         saw(at(x, y));
-                        window.paint_quad(fill(Bounds::new(at(x, y), size(px(w), px(s.line_h))), r.color.opacity(0.22)));
+                        window.paint_quad(fill(Bounds::new(at(x, y + drop), size(px(w), px(tall))), r.color.opacity(0.22)).corner_radii(px(2.0 * u)));
                     }
                 }
                 if *i == h.b {
                     let (x, y) = s.point_for(&b.text, h.at);
                     saw(at(x, y));
-                    caret = Some(at(x, y));
-                    tall = s.line_h;
+                    caret = Some(at(x, y + drop));
                 }
             }
             let (Some((y0, y1)), Some(anchor)) = (lines, anchor) else { continue };
             if let Some(p) = caret {
-                window.paint_quad(fill(Bounds::new(p - point(px(1.0), px(0.0)), size(px(2.0), px(tall))), r.color));
-                window.paint_quad(fill(Bounds::new(p - point(px(3.0), px(3.0)), size(px(6.0), px(6.0))), r.color).corner_radii(px(3.0)));
+                window.paint_quad(fill(Bounds::new(p - point(px(u), px(0.0)), size(px(2.0 * u), px(tall))), r.color).corner_radii(px(u)));
+                window.paint_quad(fill(Bounds::new(p - point(px(3.0 * u), px(3.0 * u)), size(px(6.0 * u), px(6.0 * u))), r.color).corner_radii(px(3.0 * u)));
             }
             // Of a selection over several lines, a bar in the margin.
-            if y1 - y0 > tall + 1.0 || caret.is_none() {
-                window.paint_quad(fill(Bounds::new(point(self.area.origin.x + px(2.0), px(y0)), size(px(3.0), px(y1 - y0))), r.color.opacity(0.9)).corner_radii(px(1.5)));
+            if y1 - y0 > line + 1.0 || caret.is_none() {
+                window.paint_quad(fill(Bounds::new(point(self.area.origin.x + px(2.0 * u), px(y0)), size(px(3.0 * u), px(y1 - y0))), r.color.opacity(0.9)).corner_radii(px(1.5 * u)));
                 let (_, top) = self.local(point(px(0.0), px(y0)));
                 self.others_at.push((r.client, (0.0, top, top + y1 - y0, true)));
             }
@@ -443,36 +403,32 @@ impl NoteEditor {
                 let w = px((f32::from(name.width()) + 8.0 * u).min(96.0 * u));
                 let h = px(12.0 * u);
                 let right = self.area.origin.x + self.area.size.width;
-                let x = if anchor.x > right - px(100.0 * u) { anchor.x - w + px(1.0) } else { anchor.x - px(1.0) };
-                let y = if px(y0) - h - px(1.0) < self.area.origin.y { px(y1 + 1.0) } else { px(y0) - h - px(1.0) };
+                let to_left = anchor.x > right - px(100.0 * u);
+                let below = px(y0) - h - px(u) < self.area.origin.y;
+                let x = if to_left { anchor.x - w + px(u) } else { anchor.x - px(u) };
+                let y = if below { px(y1 + u) } else { px(y0) - h - px(u) };
                 let tag = Bounds::new(point(x, y), size(w, h));
-                window.paint_quad(fill(tag, r.color).corner_radii(px(3.0 * u)));
+                if self.other_on == Some(r.client) {
+                    self.other_tag = Some(tag);
+                }
+                // Square where it stands on the caret.
+                let round = |square: bool| if square { px(0.0) } else { px(3.0 * u) };
+                let corners = Corners { top_left: round(below && !to_left), top_right: round(below && to_left), bottom_right: round(!below && to_left), bottom_left: round(!below && !to_left) };
+                window.paint_quad(fill(tag, r.color).corner_radii(corners));
                 window.with_content_mask(Some(ContentMask { bounds: tag }), |window| {
                     let _ = name.paint(point(x + px(4.0 * u), y), h, TextAlign::Left, None, window, cx);
                 });
             }
         }
-        // An AI's bar says whose it is while the pointer is on it.
-        if let Some(m) = &self.marks
-            && self.pointer.x < self.area.origin.x + px(14.0) && self.area.contains(&self.pointer) {
-                let (_, y) = self.local(self.pointer);
-                let on = self.vis.iter().find(|(i, top, _)| y >= *top && y < top + self.height_of(*i) && m.ids.contains(&self.blocks[*i].id));
-                if let Some((_, top, _)) = on {
-                    let label = shape_tag(if crate::state::streamer(cx) { "" } else { &m.label }, 650.0, 10.0 * u, if m.soon { c("accent-soft") } else { c("ink") }, window);
-                    let at = self.on_window(0.0, *top);
-                    let up = if at.y - px(13.0 * u) < self.area.origin.y { at.y + px(self.height_of(self.block_at_y(y)) + 1.0) } else { at.y - px(13.0 * u) };
-                    // The sparkle, 3 px, the name; the molten ground (two stops of the page's four).
-                    let tag = Bounds::new(point(self.area.origin.x + px(1.0), up), size(label.width() + px(20.0 * u), px(12.0 * u)));
-                    if m.soon {
-                        window.paint_quad(fill(tag, ca("glass-top", 0.9)).corner_radii(px(3.0 * u)).border_widths(px(1.0)).border_color(c("accent-soft").opacity(0.8)));
-                    } else {
-                        let (from, to): (Hsla, Hsla) = (rgb(0xffc060).into(), rgb(0xe86a00).into());
-                        window.paint_quad(fill(tag, linear_gradient(155.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0))).corner_radii(px(3.0 * u)));
-                    }
-                    paint_icon(glyph::SPARK, Bounds::new(tag.origin + point(px(3.0 * u), px(1.5 * u)), size(px(9.0 * u), px(9.0 * u))), if m.soon { c("accent-soft") } else { c("ink") }, window, cx);
-                    let _ = label.paint(tag.origin + point(px(15.0 * u), px(0.0)), px(12.0 * u), TextAlign::Left, None, window, cx);
-                }
-            }
+        self.paint_whose(window, cx);
+    }
+
+    /// How tall the letters of a block are, as the browser measures a run of text: whole points over and under the base line.
+    fn letters_h(&self, g: &Geom, window: &Window) -> f32 {
+        let f = if g.mono { font(self.mono.clone()) } else { font(self.family.clone()) };
+        let (text, size) = (window.text_system(), px(g.font_px));
+        let id = text.resolve_font(&f);
+        f32::from(text.ascent(id, size)).round() + f32::from(text.descent(id, size)).abs().round()
     }
 
     /// Where a place of the text is on the window (its line's top left), and the line's height.
@@ -502,28 +458,22 @@ fn listen(view: &Entity<NoteEditor>, page: Hitbox, window: &mut Window) {
             v.update(cx, |ed, cx| ed.mouse_up(ev, window, cx));
         }
     });
-    let v = view.clone();
-    window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
-        if phase == DispatchPhase::Bubble && page.should_handle_scroll(window) {
-            v.update(cx, |ed, cx| ed.wheel(ev, cx));
-        }
-    });
 }
 
-fn shape_words(text: &str, family: &SharedString, font_px: f32, color: Hsla, window: &Window) -> ShapedLine {
-    let run = TextRun { len: text.len(), font: font(family.clone()), color, background_color: None, underline: None, strikethrough: None };
+fn shape_words(text: &str, font: Font, font_px: f32, color: Hsla, window: &Window) -> ShapedLine {
+    let run = TextRun { len: text.len(), font, color, background_color: None, underline: None, strikethrough: None };
     window.text_system().shape_line(text.to_owned().into(), px(font_px), &[run], None)
 }
 
 /// The small name tags: the interface font (css `--font-sans`), a weight, ink on a colour.
-fn shape_tag(text: &str, weight: f32, font_px: f32, color: Hsla, window: &Window) -> ShapedLine {
+pub(super) fn shape_tag(text: &str, weight: f32, font_px: f32, color: Hsla, window: &Window) -> ShapedLine {
     let mut f = font(orbiterm_ui::shape::sans());
     f.weight = FontWeight(weight);
     let run = TextRun { len: text.len(), font: f, color, background_color: None, underline: None, strikethrough: None };
     window.text_system().shape_line(text.to_owned().into(), px(font_px), &[run], None)
 }
 
-fn paint_icon(svg: &'static str, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window, cx: &App) {
+pub(super) fn paint_icon(svg: &'static str, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window, cx: &App) {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
     svg.hash(&mut h);

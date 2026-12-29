@@ -153,10 +153,7 @@ pub(crate) fn badges() -> Arc<dyn Badges> {
     BADGES.read().clone()
 }
 
-/// The font of the cards: the system's, as messages.css has it.
-pub fn sans() -> SharedString {
-    if cfg!(target_os = "macos") { ".SystemUIFont".into() } else { "Segoe UI".into() }
-}
+pub use orbiterm_ui::shape::sans;
 
 pub(crate) fn now_ms() -> i64 {
     orbiterm_base::now_ms() as i64

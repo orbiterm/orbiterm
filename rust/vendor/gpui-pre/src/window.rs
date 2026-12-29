@@ -10,8 +10,8 @@ use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
     AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
     Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
-    DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
-    EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
+    DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, EdgeFade, Edges, Effect,
+    Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
     Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
     Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent,
     MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, PaintedPath, Path,
@@ -820,6 +820,10 @@ impl HitboxId {
     }
 
     fn hit_test(self, window: &Window) -> bool {
+        // ORBITERM
+        if window.scroll_chain.bar_is_held {
+            return false;
+        }
         let hit_test = &window.mouse_hit_test;
         for id in hit_test.ids.iter().take(hit_test.hover_hitbox_count) {
             if self == *id {
@@ -957,6 +961,10 @@ pub enum HitboxBehavior {
     /// inconsistent UI where clicks and moves interact with elements that are not considered to
     /// be hovered.
     BlockMouseExceptScroll,
+
+    /// ORBITERM: a scroll bar over the box with this hitbox: what lies in the box under the bar gets no mouse events and no
+    /// wheel, the box itself does.
+    BlockMouseWithin(HitboxId),
 }
 
 /// An identifier for a tooltip.
@@ -1067,6 +1075,8 @@ pub(crate) struct Frame {
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
+    // ORBITERM: the texts that can be selected.
+    pub(crate) noted: crate::NotedTexts,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -1086,6 +1096,9 @@ pub(crate) struct PrepaintStateIndex {
     dispatch_tree_index: usize,
     accessed_element_states_index: usize,
     line_layout_index: LineLayoutIndex,
+    a11y_nodes_index: usize,
+    // ORBITERM: a cached view keeps its texts.
+    noted_index: crate::text_select::NotedIndex,
 }
 
 #[derive(Clone, Default)]
@@ -1127,6 +1140,7 @@ impl Frame {
             input_handlers: Vec::new(),
             tooltip_requests: Vec::new(),
             cursor_styles: Vec::new(),
+            noted: Default::default(),
 
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds: FxHashMap::default(),
@@ -1152,6 +1166,7 @@ impl Frame {
         self.input_handlers.clear();
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
+        self.noted.clear();
         self.hitboxes.clear();
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
@@ -1189,10 +1204,19 @@ impl Frame {
     pub(crate) fn hit_test(&self, position: Point<Pixels>) -> HitTest {
         let mut set_hover_hitbox_count = false;
         let mut hit_test = HitTest::default();
+        let mut skip_to = None;
         for hitbox in self.hitboxes.iter().rev() {
+            // ORBITERM: under a scroll bar, up to the box it belongs to.
+            if skip_to.is_some_and(|id| id != hitbox.id) {
+                continue;
+            }
+            skip_to = None;
             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
             if bounds.contains(&position) {
                 hit_test.ids.push(hitbox.id);
+                if let HitboxBehavior::BlockMouseWithin(id) = hitbox.behavior {
+                    skip_to = Some(id);
+                }
                 if !set_hover_hitbox_count
                     && hitbox.behavior == HitboxBehavior::BlockMouseExceptScroll
                 {
@@ -1297,7 +1321,13 @@ pub struct Window {
     yielded_focus: Option<FocusId>,
     default_prevented: bool,
     mouse_position: Point<Pixels>,
-    mouse_hit_test: HitTest,
+    pub(crate) mouse_hit_test: HitTest,
+    pub(crate) scroll_chain: crate::ScrollChain,
+    /// ORBITERM: views whose scroll bars came or went in this frame, with the room they take.
+    pub(crate) scroll_rooms_changed: Vec<EntityId>,
+    pub(crate) scroll_keys: crate::ScrollKeys,
+    /// ORBITERM: selecting the text of the window (text_select.rs).
+    pub(crate) text_select: crate::text_select::TextSelectState,
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
@@ -2509,6 +2539,10 @@ impl Window {
             default_prevented: true,
             mouse_position,
             mouse_hit_test: HitTest::default(),
+            scroll_chain: Default::default(),
+            scroll_rooms_changed: Vec::new(),
+            scroll_keys: Default::default(),
+            text_select: Default::default(),
             modifiers,
             capslock,
             scale_factor,
@@ -3874,6 +3908,14 @@ impl Window {
         self.captured_hitbox = Some(hitbox_id);
     }
 
+    /// ORBITERM: whether the pointer is on a scroll bar.
+    pub(crate) fn is_on_scroll_bar(&self) -> bool {
+        let top = self.mouse_hit_test.ids.first();
+        let mut hitboxes = self.rendered_frame.hitboxes.iter().rev();
+        let hitbox = top.and_then(|top| hitboxes.find(|hitbox| hitbox.id == *top));
+        hitbox.is_some_and(|hitbox| matches!(hitbox.behavior, HitboxBehavior::BlockMouseWithin(_)))
+    }
+
     /// Releases any active pointer capture.
     pub fn release_pointer(&mut self) {
         self.captured_hitbox = None;
@@ -3923,6 +3965,23 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        let mut drawn = self.draw_once(cx);
+        // ORBITERM: a box has got or lost a scroll bar that takes room: once more with the room as it is now (a second time where
+        // that brings a bar into another box), before anybody sees the frame.
+        for _ in 0..2 {
+            if self.scroll_rooms_changed.is_empty() {
+                break;
+            }
+            for view in mem::take(&mut self.scroll_rooms_changed) {
+                self.mark_view_dirty(view);
+            }
+            drawn.clear(cx);
+            drawn = self.draw_once(cx);
+        }
+        drawn
+    }
+
+    fn draw_once(&mut self, cx: &mut App) -> ArenaClearNeeded {
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]
@@ -4241,6 +4300,7 @@ impl Window {
     fn draw_roots(&mut self, cx: &mut App) {
         self.invalidator.set_phase(DrawPhase::Prepaint);
         self.tooltip_bounds.take();
+        self.begin_noting_text();
 
         self.a11y.sync_active_flag();
         if self.a11y.is_active() {
@@ -4285,6 +4345,7 @@ impl Window {
         let inspector_element = self.prepaint_inspector(_inspector_width, cx);
 
         self.prepaint_deferred_draws(cx);
+        self.end_noting_text(cx);
 
         let mut prompt_element = None;
         let mut active_drag_element = None;
@@ -4485,6 +4546,7 @@ impl Window {
                 self.next_frame.dispatch_tree.set_active_node(parent_node);
 
                 let prepaint_start = self.prepaint_index();
+                self.enter_deferred_text(deferred_draw_ix);
                 if let Some(mut element) = element {
                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                         self.with_rendered_view(current_view, |window| {
@@ -4575,10 +4637,19 @@ impl Window {
             dispatch_tree_index: self.next_frame.dispatch_tree.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
             line_layout_index: self.text_system.layout_index(),
+            a11y_nodes_index: self.a11y.node_index(),
+            noted_index: self.next_frame.noted.index(),
         }
     }
 
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
+        self.a11y
+            .reuse(range.start.a11y_nodes_index..range.end.a11y_nodes_index);
+        self.next_frame.noted.reuse(
+            &self.rendered_frame.noted,
+            range.start.noted_index,
+            range.end.noted_index,
+        );
         self.next_frame.hitboxes.extend(
             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
                 .iter()
@@ -4777,6 +4848,25 @@ impl Window {
         }
     }
 
+    /// ORBITERM: everything `f` paints lies under these fades, as under css's `mask-image`. What is painted later in the frame
+    /// (deferred elements) doesn't.
+    pub fn with_edge_fades<R>(
+        &mut self,
+        fades: &[EdgeFade],
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        let factor = self.scale_factor();
+        let before = self.next_frame.scene.fades.len();
+        self.next_frame
+            .scene
+            .fades
+            .extend(fades.iter().map(|fade| fade.scale(factor)));
+        let result = f(self);
+        self.next_frame.scene.fades.truncate(before);
+        result
+    }
+
     /// Updates the global element offset relative to the current offset. This is used to implement
     /// scrolling. This method should only be called during the prepaint phase of element drawing.
     pub fn with_element_offset<R>(
@@ -4835,8 +4925,11 @@ impl Window {
     pub fn transact<T, U>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, U>) -> Result<T, U> {
         self.invalidator.debug_assert_prepaint();
         let index = self.prepaint_index();
+        let text_scope = self.text_scope();
         let result = f(self);
         if result.is_err() {
+            self.next_frame.noted.truncate(index.noted_index);
+            self.set_text_scope(text_scope);
             self.next_frame.hitboxes.truncate(index.hitboxes_index);
             self.next_frame
                 .tooltip_requests
@@ -4851,6 +4944,7 @@ impl Window {
                 .accessed_element_states
                 .truncate(index.accessed_element_states_index);
             self.text_system.truncate_layouts(index.line_layout_index);
+            self.a11y.nodes.truncate(index.a11y_nodes_index);
         }
         result
     }
@@ -5600,6 +5694,109 @@ impl Window {
         Ok(())
     }
 
+    /// ORBITERM: the light round a glyph, css's `text-shadow: 0 0 <blur> <color>`. Its mask is blurred once and kept in the atlas:
+    /// faint copies of the letter, laid over one another, are lost in the 8 bits of the target.
+    pub fn paint_glyph_light(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        blur: Pixels,
+        color: Hsla,
+    ) -> Result<()> {
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        let letter = RenderGlyphParams {
+            font_id,
+            glyph_id,
+            font_size,
+            subpixel_variant: Point::new(0, 0),
+            scale_factor,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: 0,
+            foreground: [0, 0, 0, 255],
+        };
+        let place = self.text_system().raster_bounds(&letter)?;
+        if place.is_zero() {
+            return Ok(());
+        }
+        // css: the deviation is half the blur. In steps of half a pixel: a blur that is animated leaves few masks in the atlas.
+        let sigma = ((blur.0 * scale_factor).round() * 0.5).max(0.5);
+        let reach = DevicePixels((sigma * 3.).ceil() as i32);
+        let params = RenderSvgParams {
+            path: format!("light:{}:{}:{}:{sigma}", font_id.0, glyph_id.0, font_size.0).into(),
+            size: place.size.map(|side| side + reach + reach),
+        };
+        let tile = self
+            .sprite_atlas
+            .get_or_insert_with(params.clone().into(), &mut || {
+                let (size, mask) = self.text_system().rasterize_glyph(&letter, place)?;
+                let mask = Self::blurred_mask(&mask, size, params.size, reach.0 as usize, sigma);
+                Ok(Some((params.size, Cow::Owned(mask))))
+            })?
+            .expect("Callback above only errors or returns Some");
+        let corner = origin.scale(scale_factor).map(|v| ScaledPixels(v.0.round()));
+        let bounds = Bounds {
+            origin: corner + place.origin.map(|v| (v - reach).into()),
+            size: params.size.map(Into::into),
+        };
+        let content_mask = self.snapped_content_mask();
+        let color = color.opacity(self.element_opacity());
+        for _ in 0..self.text_system().light_layers(font_id) {
+            self.next_frame.scene.insert_primitive(MonochromeSprite {
+                order: 0,
+                animation: SpriteAnimationId::NONE,
+                bounds,
+                content_mask: content_mask.clone(),
+                color,
+                tile: tile.clone(),
+                transformation: TransformationMatrix::unit(),
+            });
+        }
+        Ok(())
+    }
+
+    /// ORBITERM: `mask`, `reach` pixels wider on each side, with a Gaussian blur of `sigma`: along the rows, then down the columns.
+    fn blurred_mask(
+        mask: &[u8],
+        from: Size<DevicePixels>,
+        to: Size<DevicePixels>,
+        reach: usize,
+        sigma: f32,
+    ) -> Vec<u8> {
+        let (from_w, from_h) = (from.width.0 as usize, from.height.0 as usize);
+        let (w, h) = (to.width.0 as usize, to.height.0 as usize);
+        let weights: Vec<f32> = (0..=2 * reach)
+            .map(|i| (-(i as f32 - reach as f32).powi(2) / (2. * sigma * sigma)).exp())
+            .collect();
+        let sum: f32 = weights.iter().sum();
+        let mut rows = vec![0f32; w * from_h];
+        for y in 0..from_h {
+            for x in 0..from_w {
+                let ink = mask[y * from_w + x] as f32 / sum;
+                if ink > 0. {
+                    for (i, weight) in weights.iter().enumerate() {
+                        rows[y * w + x + i] += ink * weight;
+                    }
+                }
+            }
+        }
+        let mut out = vec![0f32; w * h];
+        for y in 0..from_h {
+            for (i, weight) in weights.iter().enumerate() {
+                let weight = weight / sum;
+                let row = &rows[y * w..][..w];
+                for (out, ink) in out[(y + i) * w..][..w].iter_mut().zip(row) {
+                    *out += ink * weight;
+                }
+            }
+        }
+        out.into_iter().map(|v| v.round().min(255.) as u8).collect()
+    }
+
     fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {
         // Checked first because it's cheap, while some platforms lock the window to read its
         // background appearance, and this runs for every glyph.
@@ -6235,7 +6432,9 @@ impl Window {
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         self.rendered_entity_stack.push(id);
+        let texts = self.enter_text_view();
         let result = f(self);
+        self.leave_text_view(texts);
         self.rendered_entity_stack.pop();
         result
     }
@@ -6456,6 +6655,7 @@ impl Window {
             let style = cx
                 .active_drag_cursor_style()
                 .or_else(|| self.rendered_frame.cursor_style(self))
+                .or_else(|| self.text_cursor())
                 .unwrap_or(CursorStyle::Arrow);
             cx.platform.set_cursor_style(style);
         }
@@ -6865,6 +7065,17 @@ impl Window {
             return;
         }
 
+        // ORBITERM: of the scrolling boxes under the pointer one moves (elements/scroll_chain.rs).
+        let scroll = event.downcast_ref::<crate::ScrollEvent>();
+        if let Some(scroll) = scroll {
+            self.scroll_chain.begin(scroll);
+        }
+        // ORBITERM: and which of them the keys scroll (elements/scroll_keys.rs).
+        let is_press = event.is::<crate::MouseDownEvent>();
+        if is_press {
+            self.before_press();
+        }
+
         let mut mouse_listeners = mem::take(&mut self.rendered_frame.mouse_listeners);
 
         // Capture phase, events bubble from back to front. Handlers for this phase are used for
@@ -6898,6 +7109,13 @@ impl Window {
 
         self.rendered_frame.mouse_listeners = mouse_listeners;
 
+        if is_press {
+            self.after_press();
+        }
+        if scroll.is_some() && self.scroll_chain.finish(!cx.propagate_event) {
+            self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
+        }
+
         if cx.has_active_drag() {
             if event.is::<MouseMoveEvent>() {
                 // If this was a mouse move event, redraw the window so that the
@@ -6914,6 +7132,10 @@ impl Window {
         // Auto-release pointer capture on mouse up
         if event.is::<MouseUpEvent>() && self.captured_hitbox.is_some() {
             self.captured_hitbox = None;
+            self.scroll_chain.bar_is_held = false;
+        }
+        if event.is::<MouseUpEvent>() {
+            self.text_select.dragged = false;
         }
 
         // Runs after the listeners so that a drag they start takes effect in this event. Resolving
@@ -6949,6 +7171,7 @@ impl Window {
 
         let node_id = self.focus_node_id_in_rendered_frame(self.focus);
         let dispatch_path = self.rendered_frame.dispatch_tree.dispatch_path(node_id);
+        self.before_key(cx);
 
         let mut keystroke: Option<Keystroke> = None;
 
@@ -7175,6 +7398,9 @@ impl Window {
         self.dispatch_key_down_up_event(event, &dispatch_path, cx);
         if !cx.propagate_event {
             return;
+        }
+        if let Some(event) = event.downcast_ref::<KeyDownEvent>() {
+            self.scroll_by_key(event, cx);
         }
 
         self.dispatch_modifiers_changed_event(event, &dispatch_path, cx);

@@ -29,7 +29,7 @@ use super::{
     GutterColumn, InputBaseState, PrepaintCaretGeometry, RangeDecorationStyle, TextDecoration,
     layout::{LastLayout, WhitespaceIndicators},
     mode::LayoutMode,
-    letters::{glow_copies, space_letters},
+    letters::space_letters,
     tab_stops::{expand_tabs, expanded_width, tab_stop_width},
 };
 
@@ -351,7 +351,8 @@ impl<M: InputModeKind> EditorScrollbar<M> {
 
 impl<M: InputModeKind> Element for EditorScrollbar<M> {
     type RequestLayoutState = ();
-    type PrepaintState = (Vec<PaintQuad>, Option<AnyElement>);
+    // ORBITERM: the third is a text area's bar.
+    type PrepaintState = (Vec<PaintQuad>, Option<AnyElement>, Option<gpui::OwnScroll>);
 
     fn id(&self) -> Option<ElementId> {
         Some("editor-scrollbar".into())
@@ -387,7 +388,7 @@ impl<M: InputModeKind> Element for EditorScrollbar<M> {
     ) -> Self::PrepaintState {
         let state = self.state.read(cx);
         let Some(snapshot) = state.editor_scrollbar_snapshot.get() else {
-            return (Vec::new(), None);
+            return (Vec::new(), None, None);
         };
         // Marks follow the track the theme gives the scrollbar.
         let ruler = layout_overview_ruler(state, &snapshot, Scrollbar::themed_track_width(cx));
@@ -398,6 +399,15 @@ impl<M: InputModeKind> Element for EditorScrollbar<M> {
         }
 
         let renderer = state.scrollbar_renderer.clone();
+        // ORBITERM: a text area has the same bar as everything else that scrolls (gpui's `ScrollBars`).
+        if renderer.is_none() && snapshot.soft_wrap {
+            let layout = snapshot.layout;
+            let hitbox = window.insert_hitbox(layout.bounds, HitboxBehavior::Normal);
+            let padding = layout.bounds.size.height - layout.scroll_viewport_size.height;
+            let content = layout.scroll_size.height + padding;
+            let own = scroll_handle.prepaint_own(&hitbox, content, None, window, cx);
+            return (ruler, None, Some(own));
+        }
         let mut scrollbar = if let Some(renderer) = renderer {
             let padding_y_f64 = f64::from(f32::from(
                 snapshot.layout.bounds.size.height - snapshot.layout.scroll_viewport_size.height,
@@ -439,7 +449,7 @@ impl<M: InputModeKind> Element for EditorScrollbar<M> {
             window,
             cx,
         );
-        (ruler, Some(scrollbar))
+        (ruler, Some(scrollbar), None)
     }
 
     fn paint(
@@ -459,6 +469,9 @@ impl<M: InputModeKind> Element for EditorScrollbar<M> {
         }
         if let Some(scrollbar) = prepaint.1.as_mut() {
             scrollbar.paint(window, cx);
+        }
+        if let Some(own) = prepaint.2.take() {
+            own.paint(window, cx);
         }
     }
 }
@@ -1213,6 +1226,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             bounds_size.height,
             line_height,
         );
+        let empty_bottom = state.beyond_bottom(bounds_size.height, line_height).unwrap_or(empty_bottom);
         let scroll_height_f64 = fit_content_height_f64(
             total_wrapped_lines as f64 * line_height_f64 + f64::from(f32::from(empty_bottom)),
             f64::from(f32::from(bounds_size.height)),
@@ -1270,13 +1284,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 line_height,
             );
             let cursor_y_f64 = line_height_f64 * (display_row_for(cursor) as f64);
-            scroll_y = reveal_row_f64(
+            let beyond = state.beyond_reveal(scroll_y, cursor_y_f64, line_height_f64, input_height_f64);
+            scroll_y = beyond.unwrap_or_else(|| reveal_row_f64(
                 scroll_y,
                 cursor_y_f64,
                 line_height_f64,
                 input_height_f64,
                 f64::from(f32::from(top_bottom_margin)),
-            );
+            ));
             resize_reveal_owned = reveal_on_resize;
 
             if selection.reversed {
@@ -1397,12 +1412,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                             TextAlign::Right => px(0.),
                             TextAlign::Center => CURSOR_WIDTH,
                         };
+                        // ORBITERM: see `Beyond::before`.
+                        let before = state.beyond.filter(|_| !state.pressed).map_or(px(0.), |b| b.before);
                         scroll_offset.x = if scroll_offset.x + cursor_pos.x
                             > (last_layout.text_width - safety_margin)
                         {
                             last_layout.text_width - safety_margin - cursor_pos.x
-                        } else if scroll_offset.x + cursor_pos.x < px(0.) {
-                            -cursor_pos.x
+                        } else if scroll_offset.x + cursor_pos.x < before {
+                            before - cursor_pos.x
                         } else {
                             scroll_offset.x
                         };
@@ -1476,16 +1493,20 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         last_layout: &LastLayout,
         bounds: &Bounds<Pixels>,
     ) -> Option<Path> {
-        let corners = Self::layout_range_corners(&range, last_layout)?;
-        let points = frame_outline_points(&corners);
-        let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
+        let points = Self::layout_range_outline(&range, last_layout, bounds)?;
         let mut builder = gpui::PathBuilder::fill();
-        builder.move_to(origin + *points.first()?);
+        builder.move_to(*points.first()?);
         for point in points.iter().skip(1) {
-            builder.line_to(origin + *point);
+            builder.line_to(*point);
         }
         builder.close();
         builder.build().ok()
+    }
+
+    fn layout_range_outline(range: &Range<usize>, last_layout: &LastLayout, bounds: &Bounds<Pixels>) -> Option<Vec<Point<Pixels>>> {
+        let corners = Self::layout_range_corners(range, last_layout)?;
+        let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
+        Some(frame_outline_points(&corners).into_iter().map(|at| origin + at).collect())
     }
 
     /// Project a buffer range through the visible (non-folded) shaped lines.
@@ -1686,7 +1707,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         cx: &mut App,
     ) -> Vec<Path> {
         let state = self.state.read(cx);
-        if !state.has_selection_focus(window, cx) {
+        // ORBITERM: under a minimap it stays to be seen, fainter (the page's `selection`).
+        if state.beyond.is_none() && !state.has_selection_focus(window, cx) {
             return vec![];
         }
 
@@ -1749,11 +1771,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 }
             }
             if start < range.end {
-                paths.extend(Self::layout_match_range(
-                    start..range.end,
-                    last_layout,
-                    bounds,
-                ));
+                paths.extend(match state.beyond {
+                    Some(beyond) => Self::layout_range_outline(&(start..range.end), last_layout, bounds).and_then(|p| super::beyond::rounded(p, beyond.round)),
+                    None => Self::layout_match_range(start..range.end, last_layout, bounds),
+                });
             }
         }
 
@@ -1791,6 +1812,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         // directly to a display-row range in `f64` without losing precision past 2^24 px.
         let viewport_top = (-scroll_top_f64).max(0.0);
         let viewport_bottom = viewport_top + f64::from(f32::from(input_height));
+        let viewport_top = (viewport_top - state.beyond_top()).max(0.0);
         let line_height_f64 = f64::from(f32::from(line_height));
         let first_display =
             ((viewport_top / line_height_f64).floor() as usize).min(display_count - 1);
@@ -1866,9 +1888,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             line_number_width += FOLD_ICON_HITBOX_WIDTH
         }
 
+        // ORBITERM: see `Beyond::gutter`.
+        let folds = fold_column_width(state.mode.is_folding());
+        let wide = state.beyond.map_or(gap, |b| b.gutter - folds);
+        line_number_width += wide - gap;
+
         (
             line_number_width + Self::gutter_decorations_width(state),
-            gap,
+            wide,
         )
     }
 
@@ -2174,9 +2201,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         // Second pass: create and prepaint icons
         let line_height = last_layout.line_height;
         let (fold_icon_x, _) = gutter_column(last_layout, true, GutterColumn::FoldIcons);
+        // ORBITERM: see `Beyond::gutter`.
+        let room = self.state.read(cx).beyond.map(|b| size(b.gutter, line_height));
+        let icon_size = room.unwrap_or(size(FOLD_ICON_WIDTH, FOLD_ICON_WIDTH));
         let icon_relative_pos = point(
-            (FOLD_ICON_HITBOX_WIDTH - FOLD_ICON_WIDTH).half(),
-            (line_height - FOLD_ICON_WIDTH).half(),
+            (room.map_or(FOLD_ICON_HITBOX_WIDTH, |r| r.width) - icon_size.width).half(),
+            (line_height - icon_size.height).half(),
         );
 
         for (ix, info) in fold_infos.iter().enumerate() {
@@ -2187,7 +2217,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     origin_x + icon_relative_pos.x + fold_icon_x,
                     bounds.origin.y + icon_relative_pos.y + info.offset_y,
                 ),
-                size(FOLD_ICON_HITBOX_WIDTH, line_height),
+                size(icon_size.width.max(FOLD_ICON_HITBOX_WIDTH), line_height),
             );
 
             // Create and prepaint icon
@@ -2223,7 +2253,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 });
             let mut icon = gpui::div()
                 .id(("fold", ix))
-                .size(FOLD_ICON_WIDTH)
+                .w(icon_size.width)
+                .h(icon_size.height)
                 .child(child)
                 .on_mouse_down(MouseButton::Left, {
                     let state = self.state.clone();
@@ -3088,7 +3119,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             window.text_system(),
             &window.text_style().font(),
             font_size,
-            state.mode.tab_size().tab_size,
+            state.tab_columns(),
         );
 
         if is_single_line {
@@ -3104,19 +3135,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             let holder = state.text.len() == 0;
             let by = font_size * if holder { look.placeholder_spacing } else { look.letter_spacing };
             space_letters(&mut shaped_line, by);
-            let glow = look.glow.filter(|_| !holder && shaped_line.len() > 0).map(|(color, blur)| {
-                let color = color.opacity(1. / glow_copies(blur) as f32);
-                let faint: Vec<TextRun> = line_runs.iter().map(|run| TextRun { color, underline: None, ..run.clone() }).collect();
-                let mut line = window.text_system().shape_line(shaped_line.text.clone(), font_size, &faint, None);
-                space_letters(&mut line, by);
-                (line, blur)
-            });
+            let glow = look.glow.filter(|_| !holder && shaped_line.len() > 0).map(|(color, blur)| (shaped_line.clone(), color, px(blur)));
 
             let line_layout = LineLayout::new()
                 .lines(smallvec::smallvec![shaped_line])
                 .glow(glow)
                 .with_background(has_background(line_runs))
-                .with_whitespaces(whitespace_indicators);
+                .with_whitespaces(whitespace_indicators, |at| state.whitespace_shown(at));
             return vec![line_layout];
         }
 
@@ -3141,7 +3166,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             let line_layout = LineLayout::new()
                 .lines(placeholder_lines)
                 .with_background(line_has_background)
-                .with_whitespaces(whitespace_indicators);
+                .with_whitespaces(whitespace_indicators, |_| true);
             return vec![line_layout];
         }
 
@@ -3220,7 +3245,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 .inline_lines(wrapped_lines)
                 .wrap_indent(wrap_indent)
                 .with_background(line_has_background)
-                .with_whitespaces(whitespace_indicators.clone());
+                .with_whitespaces(whitespace_indicators.clone(), |at| state.whitespace_shown(last_layout.visible_line_byte_offsets[vi] + at));
             lines.push(line_layout);
 
             // +1 for the `\n`
@@ -3651,7 +3676,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         // frames. Scrolling and everything measured from it stay exact.
         let mut stretch = self.state.update(cx, |state, cx| {
             state.display_map.set_font(font, text_size, cx);
-            let tab_size = state.mode.tab_size().tab_size;
+            let tab_size = state.tab_columns();
             state.display_map.set_tab_size(tab_size, cx);
             state.display_map.ensure_text_prepared(&state.text, cx);
             if cx.reduce_motion() {
@@ -3733,6 +3758,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             }
             _ => display_text,
         };
+        // ORBITERM: the rows the shown placeholder has, for a page that makes the empty field as tall as a browser does.
+        let hint_rows = if wrap_width.is_some() && is_empty { display_text.to_string().split('\n').count() } else { 0 };
+        let hint_changed = state.hint_rows != hint_rows;
         let wrap_width_changed = state
             .last_layout
             .as_ref()
@@ -3749,6 +3777,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             self.state.update(cx, |state, cx| {
                 state.display_map.on_layout_changed(wrap_width, cx);
                 state.display_map.set_wrapping_indent(wrapping_indent, cx);
+            });
+        }
+        if hint_changed {
+            self.state.update(cx, |state, cx| {
+                state.hint_rows = hint_rows;
+                cx.notify();
             });
         }
 
@@ -3980,7 +4014,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 font: style.font(),
                 text_size,
                 wrap_width,
-                tab_size: state.mode.tab_size().tab_size,
+                tab_size: state.tab_columns(),
             };
             let cached = state
                 .longest_line_width
@@ -4042,6 +4076,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             bounds.size.height,
             line_height,
         );
+        let empty_bottom_height = state.beyond_bottom(bounds.size.height, line_height).unwrap_or(empty_bottom_height);
 
         // Empty bottom and ghost lines both describe extra height past the
         // last content row, so take the max rather than summing — summing
@@ -4071,6 +4106,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             },
             px(scroll_height_f64 as f32),
         );
+
+        if let Some(width) = state.beyond_width(longest_line_width + reserved_width) {
+            scroll_size.width = width;
+        }
 
         // TODO: should be add some gap to right, to convenient to focus on boundary position
         if last_layout.text_align == TextAlign::Right || last_layout.text_align == TextAlign::Center
@@ -4342,6 +4381,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             state.last_cursor = Some(state.cursor());
             state.set_input_bounds(input_bounds, cx);
             state.last_selected_range = Some(selected_range);
+            state.pressed &= state.selecting;
             state.scroll_size = scroll_size;
             state.scroll_height_f64 = scroll_height_f64;
             state.update_scroll_offset_parts(cursor_scroll_offset.x, final_scroll_y_f64, cx);
@@ -4396,6 +4436,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         window: &mut Window,
         cx: &mut App,
     ) {
+        let state_beyond = self.state.read(cx).beyond;
         let (focus_handle, show_cursor, disabled, editor_style, editor_paddings) = {
             let state = self.state.read(cx);
             (
@@ -4518,6 +4559,15 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             ),
         });
 
+        let text_mask = match (text_mask, state_beyond) {
+            (Some(mut mask), Some(beyond)) => {
+                let right = input_bounds.right() + editor_paddings.right - beyond.right;
+                mask.bounds.size.width = (mask.bounds.right().min(right) - mask.bounds.left()).max(px(0.));
+                Some(mask)
+            }
+            (mask, _) => mask,
+        };
+
         let cursor_row_y = window.with_content_mask(text_mask, |window| {
             // Paint glyph backgrounds
             //
@@ -4561,7 +4611,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             }
 
             // Paint selections
-            if window.is_window_active() {
+            if window.is_window_active() || state_beyond.is_some() {
                 let secondary_selection = Hsla {
                     s: 0.1,
                     ..editor_style.selection

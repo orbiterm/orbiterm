@@ -8,7 +8,7 @@ use crate::model::Moments;
 use crate::ease::{along, ease_in};
 use crate::screen::Dice;
 use crate::words::{Pose, lay, radial};
-use crate::{hex, sans, u};
+use crate::{hex, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_ui::notice;
@@ -17,6 +17,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
 const SHAKE: f32 = 280.0;
+/// The mark of a hit, as WebKit's font draws it: small and bold with straight ends.
+pub(crate) const CROSS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 7.2 7.2" fill="none" stroke="#000" stroke-width="1.4"><path d="M.6.6l6 6M6.6.6l-6 6"/></svg>"##;
 /// The glass's amber tint, out from the impact.
 static TINT: LazyLock<Option<Arc<RenderImage>>> = LazyLock::new(|| radial(&[(0.0, hex(0xffbe6e).opacity(0.14)), (0.6, hex(0xff963c).opacity(0.04)), (0.8, hex(0xff963c).opacity(0.0))]));
 /// The cracks seal at the end.
@@ -31,9 +33,9 @@ pub struct Strike {
     pub burn: f32,
 }
 
-/// Their button is locking on: what it stands in stays in sight without the pointer, so it can be taken back.
+/// Their button is locking on or counts to the blast: what it stands in stays in sight without the pointer, to be taken back or read.
 pub fn locking(id: &str, cx: &App) -> bool {
-    Moments::global(cx).is_some_and(|m| m.read(cx).button(id) == Button::Locking)
+    Moments::global(cx).is_some_and(|m| matches!(m.read(cx).button(id), Button::Locking | Button::Flight(_)))
 }
 
 /// Their page (a profile) is on the screen: a hit on them is a toast then, not the plate on the screen (attack.js `spots`). Put it
@@ -90,28 +92,15 @@ pub fn strike(id: &str, picture: (f32, f32, f32), cx: &App) -> Option<Strike> {
     let places = [(0.36, 0.30), (0.62, 0.58)];
     let marks = places.into_iter().take(marks).flat_map(|(x, y)| {
         let cross = move |down: f32, color: Hsla| {
-            div()
-                .absolute()
-                .left(u(left + side * x - 8.0))
-                .top(u(top + side * y - 8.0 + down))
-                .size(u(16.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(sans())
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .text_size(u(14.0))
-                .line_height(relative(1.0))
-                .text_color(color)
-                .child("\u{2715}")
+            div().absolute().left(u(left + side * x - 3.6)).top(u(top + side * y - 2.9 + down)).child(orbiterm_ui::icon(CROSS, 7.2 / orbiterm_ui::TEXT, color))
         };
         let dark = div()
             .absolute()
             .left(u(left + side * x))
-            .top(u(top + side * y))
+            .top(u(top + side * y + 0.7))
             .size(u(0.2))
             .rounded_full()
-            .shadow(vec![BoxShadow { spread_radius: px(4.0), ..notice::light(black().opacity(0.55), 5.0) }]);
+            .shadow(vec![BoxShadow { spread_radius: px(2.5), ..notice::light(black().opacity(0.55), 4.0) }]);
         [dark, cross(1.0, black().opacity(0.8)), cross(0.0, hex(if hit >= 0.0 { 0xffb020 } else { 0xfff1de }))]
     });
     let flash = if hit < 0.0 || calm { 0.0 } else { 0.75 * (1.0 - (hit - hit_ms::FLASH as f32) / 180.0).clamp(0.0, 1.0) };

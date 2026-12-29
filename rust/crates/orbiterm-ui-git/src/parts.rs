@@ -1,6 +1,6 @@
 //! The small pieces the screens share: action labels, file icons, the card with its lit corners.
 
-use crate::codicon::ci;
+use orbiterm_ui::codicon::ci;
 use crate::look::{self, u};
 use gpui::prelude::*;
 use gpui::*;
@@ -79,15 +79,9 @@ pub fn file_icon(path: &str) -> impl IntoElement {
     div().flex_none().w(u(16.0)).h(u(22.0)).mr(u(6.0)).flex().items_center().child(img(image).size(u(16.0)))
 }
 
-/// One of the page's two panels: its frame. `corners` go in last, over everything.
+/// One of the page's two panels: its frame. `shape::brackets` go in last, over everything.
 pub fn frame() -> Div {
     div().relative().flex().min_w_0().min_h_0().border_1().border_color(line())
-}
-
-/// The lit corners of a panel, as the dashboard's have them.
-pub fn corners() -> [Div; 2] {
-    let corner = || div().absolute().size(px(8.0)).border_color(c("accent"));
-    [corner().top(px(-1.0)).left(px(-1.0)).border_t_2().border_l_2(), corner().bottom(px(-1.0)).right(px(-1.0)).border_b_2().border_r_2()]
 }
 
 /// A count in a round badge (Changes: 12).

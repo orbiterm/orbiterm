@@ -82,6 +82,21 @@ pub fn long_date(iso: &str) -> String {
     format!("{} · {:02}:{:02}", ui::fmt::day_year(d.date_naive()), d.hour(), d.minute())
 }
 
+/// The restrictions window's date (cloud.js `longDate`): "January 2, 2027 at 2:10 AM", in Turkish "2 Ocak 2027 2:10" (Intl writes the hour without a zero).
+pub fn sx_date(iso: &str) -> String {
+    use chrono::{Datelike, Local, TimeZone, Timelike};
+    const TR: [&str; 12] = ["Ocak", "\u{15e}ubat", "Mart", "Nisan", "May\u{131}s", "Haziran", "Temmuz", "A\u{11f}ustos", "Eyl\u{fc}l", "Ekim", "Kas\u{131}m", "Aral\u{131}k"];
+    const EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let Some(ms) = crate::common::iso_ms(iso) else { return String::new() };
+    let Some(d) = Local.timestamp_millis_opt(ms as i64).single() else { return String::new() };
+    let m = d.month0() as usize;
+    if orbiterm_base::i18n::lang() == "tr" {
+        return format!("{} {} {} {}:{:02}", d.day(), TR[m], d.year(), d.hour(), d.minute());
+    }
+    let (pm, h) = d.hour12();
+    format!("{} {}, {} at {}:{:02} {}", EN[m], d.day(), d.year(), h, d.minute(), if pm { "PM" } else { "AM" })
+}
+
 /// A text with one `{name}` that is drawn in an element of its own (a bold file name, a key): the text before, the element,
 /// the text after. The cut is made where the value stood.
 pub fn with_piece(key: &str, name: &str, params: &[(&str, &str)], piece: impl IntoElement) -> Div {

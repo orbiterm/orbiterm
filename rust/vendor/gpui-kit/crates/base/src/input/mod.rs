@@ -78,6 +78,8 @@ mod spacers;
 mod state;
 #[path = "base/letters.rs"]
 mod letters;
+#[path = "base/beyond.rs"]
+mod beyond;
 #[path = "base/tab_stops.rs"]
 mod tab_stops;
 mod textarea;
@@ -131,7 +133,8 @@ pub use lsp::{
     highlight_prefix,
 };
 pub use lsp_types::Position;
-pub use letters::{glow_copies, paint_glow};
+pub use beyond::Beyond;
+pub use letters::paint_glow;
 pub use mask_pattern::MaskPattern;
 #[cfg(target_os = "macos")]
 #[doc(hidden)]

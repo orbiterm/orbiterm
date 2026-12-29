@@ -6,12 +6,66 @@ use gpui::*;
 /// `text` with `by` em between its letters, in the size, font and colour of the place it stands in. A box of its own
 /// that shrinks; wider than the room it ends in "…".
 pub fn tight(text: impl Into<SharedString>, by: f32) -> Div {
-    div().flex().min_w_0().overflow_hidden().whitespace_nowrap().child(Tight { text: text.into(), by })
+    boxed(Tight { parts: vec![(text.into(), None)], by, middle: false })
 }
 
+/// Parts of one line, each in a colour and weight of its own; wider than the room it loses its middle.
+pub fn tight_parts(parts: Vec<(String, Hsla, FontWeight)>, by: f32) -> Div {
+    let parts = parts.into_iter().map(|(text, color, weight)| (text.into(), Some((color, weight)))).collect();
+    boxed(Tight { parts, by, middle: true })
+}
+
+/// Parts of a text that goes on in a new line where there is no more room, each in a colour of its own.
+pub fn tight_lines(parts: Vec<(String, Hsla)>, by: f32, weight: FontWeight) -> Div {
+    let mut words: Vec<Vec<Part>> = vec![Vec::new()];
+    let mut left = parts.iter().map(|(text, _)| text.matches(' ').count()).sum::<usize>();
+    for (text, color) in &parts {
+        for piece in pieces(text) {
+            words.last_mut().expect("never empty").push((piece.to_owned().into(), Some((*color, weight))));
+            if piece.ends_with('-') {
+                words.push(Vec::new());
+                continue;
+            }
+            if !piece.ends_with(' ') {
+                continue;
+            }
+            left -= 1;
+            // The Mac leaves no word alone in the last line.
+            if left > 0 || cfg!(windows) {
+                words.push(Vec::new());
+            }
+        }
+    }
+    div().flex().flex_wrap().children(words.into_iter().filter(|w| !w.is_empty()).map(|parts| boxed(Tight { parts, by, middle: false })))
+}
+
+/// Where a line may end: after a space, and after a hyphen between two letters.
+fn pieces(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (i, ch) in text.char_indices() {
+        let inside = || text[..i].ends_with(char::is_alphanumeric) && text[i + 1..].starts_with(char::is_alphanumeric);
+        if ch == ' ' || ch == '-' && inside() {
+            out.push(&text[from..=i]);
+            from = i + 1;
+        }
+    }
+    if from < text.len() {
+        out.push(&text[from..]);
+    }
+    out
+}
+
+fn boxed(line: Tight) -> Div {
+    div().flex().min_w_0().overflow_hidden().whitespace_nowrap().child(line)
+}
+
+type Part = (SharedString, Option<(Hsla, FontWeight)>);
+
 struct Tight {
-    text: SharedString,
+    parts: Vec<Part>,
     by: f32,
+    middle: bool,
 }
 
 #[derive(Clone)]
@@ -36,8 +90,37 @@ impl Look {
     }
 }
 
-fn letters(text: &str, look: &Look, window: &Window) -> Vec<ShapedLine> {
-    text.chars().map(|ch| look.shape(&if ch == ' ' { "\u{a0}".to_owned() } else { ch.to_string() }, window)).collect()
+fn letters(parts: &[Part], look: &Look, window: &Window) -> Vec<ShapedLine> {
+    let mut out = Vec::new();
+    for (text, own) in parts {
+        let mut look = look.clone();
+        if let Some((color, weight)) = own {
+            look.color = *color;
+            look.font.weight = *weight;
+        }
+        out.extend(text.chars().map(|ch| look.shape(&if ch == ' ' { "\u{a0}".to_owned() } else { ch.to_string() }, window)));
+    }
+    out
+}
+
+/// How many letters stay before and after the ellipsis in `room`.
+fn kept(widths: &[Pixels], room: Pixels, middle: bool) -> (usize, usize) {
+    let fits = |all: &mut dyn Iterator<Item = &Pixels>, room: Pixels| {
+        let mut used = px(0.0);
+        let n = all
+            .take_while(|w| {
+                used += **w;
+                used <= room
+            })
+            .count();
+        n
+    };
+    let front = fits(&mut widths.iter(), if middle { room / 2.0 } else { room });
+    if !middle {
+        return (front, 0);
+    }
+    let used = widths[..front].iter().fold(px(0.0), |a, b| a + *b);
+    (front, fits(&mut widths[front..].iter().rev(), room - used))
 }
 
 impl Element for Tight {
@@ -54,12 +137,12 @@ impl Element for Tight {
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, Look) {
         let look = Look::of(window);
-        let (text, by, l) = (self.text.clone(), self.by, look.clone());
+        let (parts, by, l) = (self.parts.clone(), self.by, look.clone());
         let mut style = Style::default();
         style.min_size.width = px(0.0).into();
         style.flex_shrink = 1.0;
         let id = window.request_measured_layout(style, move |known, available, window, _| {
-            let natural = letters(&text, &l, window).iter().map(|s| s.width + l.size * by).fold(px(0.0), |a, b| a + b);
+            let natural = letters(&parts, &l, window).iter().map(|s| s.width + l.size * by).fold(px(0.0), |a, b| a + b);
             let width = known.width.unwrap_or(match available.width {
                 AvailableSpace::Definite(w) => natural.min(w),
                 _ => natural,
@@ -74,25 +157,19 @@ impl Element for Tight {
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut Look, _: &mut (), window: &mut Window, cx: &mut App) {
         let look = &Look::of(window);
-        let lines = letters(&self.text, look, window);
+        let mut lines = letters(&self.parts, look, window);
         let step = look.size * self.by;
-        let natural = lines.iter().map(|s| s.width + step).fold(px(0.0), |a, b| a + b);
-        let (right, mut x) = (bounds.right(), bounds.left());
-        if natural <= bounds.size.width + px(0.5) {
-            for line in lines {
-                let _ = line.paint(point(x, bounds.top()), look.line, TextAlign::Left, None, window, cx);
-                x += line.width + step;
-            }
-            return;
+        let widths: Vec<Pixels> = lines.iter().map(|s| s.width + step).collect();
+        let natural = widths.iter().fold(px(0.0), |a, b| a + *b);
+        if natural > bounds.size.width + px(0.5) {
+            let dots = look.shape("\u{2026}", window);
+            let (front, back) = kept(&widths, bounds.size.width - dots.width, self.middle);
+            lines.splice(front..lines.len() - back, [dots]);
         }
-        let dots = look.shape("\u{2026}", window);
+        let mut x = bounds.left();
         for line in lines {
-            if x + line.width + step + dots.width > right {
-                break;
-            }
             let _ = line.paint(point(x, bounds.top()), look.line, TextAlign::Left, None, window, cx);
             x += line.width + step;
         }
-        let _ = dots.paint(point(x, bounds.top()), look.line, TextAlign::Left, None, window, cx);
     }
 }

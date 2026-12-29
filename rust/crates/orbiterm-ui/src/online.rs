@@ -50,6 +50,11 @@ impl Online {
         Some(cx.try_global::<Current>()?.0.clone())
     }
 
+    /// The app this one replaces runs beside it, and says and sounds all of it already.
+    pub fn beside(cx: &App) -> bool {
+        Online::global(cx).is_some_and(|o| o.read(cx).state.beside)
+    }
+
     fn take(&mut self, event: CloudEvent, cx: &mut Context<Self>) {
         let event = match event {
             CloudEvent::State => {

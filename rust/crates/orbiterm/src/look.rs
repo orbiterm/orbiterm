@@ -34,7 +34,7 @@ pub fn apply() {
 
 fn size(iterm: Option<&ITermLook>) -> f32 {
     let usual = iterm.and_then(|l| l.font_size).unwrap_or(13.0);
-    prefs::number(SIZE_KEY).filter(|s| *s >= 9.0).unwrap_or(usual) as f32
+    prefs::number(SIZE_KEY).filter(|s| *s >= 9.0).map_or(usual, |s| s.min(24.0)) as f32
 }
 
 /// ⌘+ and ⌘-: every terminal's text, a point at a time. None: back to the usual size.

@@ -1,7 +1,7 @@
 //! The friends snapshot and a chat's pieces as plain values: what social.js and messages.js read off the API's JSON, and how
 //! they write times and names.
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
+use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike};
 use orbiterm_base::{dates, i18n, t, tp};
 pub use orbiterm_base::json::{flag, int as count, millis, text};
 use serde_json::Value;
@@ -262,7 +262,7 @@ impl Me {
 // ----- times -----
 
 fn local(ms: i64) -> DateTime<Local> {
-    Local.timestamp_millis_opt(ms).single().unwrap_or_else(Local::now)
+    orbiterm_ui::fmt::local(ms as f64)
 }
 
 pub fn now() -> i64 {
@@ -273,13 +273,23 @@ pub fn now() -> i64 {
 pub fn gutter(ms: i64) -> String {
     let d = local(ms);
     if i18n::lang() == "tr" {
-        return format!("{:02}:{:02}", d.hour(), d.minute());
+        return tr_clock(&d);
     }
     let h = match d.hour() % 12 {
         0 => 12,
         h => h,
     };
     format!("{h}:{:02}", d.minute())
+}
+
+/// Turkish 24-hour clock as the page writes it with `hour: 'numeric'`: WebKit (Mac) drops the leading zero ("1:49"), Chromium keeps it.
+fn tr_clock(d: &DateTime<Local>) -> String {
+    if cfg!(target_os = "macos") { format!("{}:{:02}", d.hour(), d.minute()) } else { format!("{:02}:{:02}", d.hour(), d.minute()) }
+}
+
+/// The clock of a block's stamp and of a time's tooltip (messages.js `clock`).
+pub(crate) fn clock(ms: i64) -> String {
+    if i18n::lang() == "tr" { tr_clock(&local(ms)) } else { orbiterm_ui::fmt::time_of_day(ms as f64) }
 }
 
 fn weekday_long(d: &DateTime<Local>) -> &'static str {
@@ -308,7 +318,7 @@ fn medium_date(ms: i64) -> String {
 /// A block's stamp: "3:45 PM" today, "Yesterday 3:45 PM", the weekday within five days, else the date.
 pub fn stamp(ms: i64) -> String {
     let n = days_ago(ms);
-    let time = orbiterm_ui::fmt::time_of_day(ms as f64);
+    let time = clock(ms);
     if n <= 0 {
         time
     } else if n == 1 {
@@ -322,7 +332,7 @@ pub fn stamp(ms: i64) -> String {
 
 /// A time's tooltip: the date and the clock.
 pub fn full(ms: i64) -> String {
-    format!("{}, {}", medium_date(ms), orbiterm_ui::fmt::time_of_day(ms as f64))
+    format!("{}, {}", medium_date(ms), clock(ms))
 }
 
 /// The day a time falls on, to tell where a new day starts.

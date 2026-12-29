@@ -64,7 +64,7 @@ pub(super) fn moderation_tag() -> Div {
         .flex_none()
         .items_center()
         .gap(u(5.0))
-        .h(u(26.0))
+        .h_full()
         .ml(u(-4.0))
         .pl(u(10.0))
         .pr(u(12.0))
@@ -89,8 +89,8 @@ pub(super) fn moderation_tag() -> Div {
             .absolute()
             .inset_0(),
         )
-        .child(div().relative().flex().items_center().justify_center().w(u(10.0)).h(u(13.0)).bg(rgb(0xff8a1a)).text_color(rgb(0x1a0d00)).text_size(u(10.0)).font_weight(FontWeight::EXTRA_BOLD).line_height(relative(1.0)).child("#"))
-        .child(div().relative().child(t("profile.admin.tag")))
+        .child(div().relative().flex().items_center().justify_center().w(u(10.0)).h(u(13.0)).bg(rgb(0xff8a1a)).text_color(rgb(0x1a0d00)).font_weight(FontWeight::EXTRA_BOLD).line_height(relative(1.0)).child("#"))
+        .child(orbiterm_ui::shape::spaced(&t("profile.admin.tag"), 0.04, orbiterm_ui::em(1.0)).relative())
 }
 
 impl NickPop {

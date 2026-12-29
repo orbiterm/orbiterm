@@ -117,13 +117,41 @@ impl Comments {
         }
     }
 
+    /// The button of the emoji box (`.cm-emoji-btn`), lit while that is open.
+    fn smile(&self) -> Stateful<Div> {
+        let open = self.emoji.is_some();
+        let lit = |d: StyleRefinement| d.bg(ca("accent", 0.16)).text_color(c("hi"));
+        div()
+            .id("cm-emoji")
+            .group("cm-emoji")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(p(28.0))
+            .rounded(p(4.0))
+            .text_color(c("dim"))
+            .cursor(orbiterm_ui::shape::pointer())
+            .role(Role::Button)
+            .tab_index(0)
+            .aria_label(t("comments.emoji"))
+            .aria_expanded(open)
+            .tooltip(orbiterm_ui::tip(t("comments.emoji")))
+            .when(open, |d| d.bg(ca("accent", 0.16)).text_color(c("hi")))
+            .hover(lit)
+            .child(icon(SMILE, 18.0 / 12.5, c(if open { "hi" } else { "dim" })).group_hover("cm-emoji", |s| s.text_color(c("hi"))))
+    }
+
     /// The box to write in.
     pub(super) fn compose(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let text = self.draft.read(cx).value();
         let n = text.chars().count();
         let over = n > MAX;
-        let post = controls::button("cm-post", t(if self.busy { "comments.posting" } else { "comments.post" }), Look::Main).h(p(28.0)).text_size(p(12.0));
-        let post = if self.busy || over || text.trim().is_empty() { controls::off(post) } else { post.on_click(cx.listener(|me, _, window, cx| me.submit(window, cx))) };
+        let word = t(if self.busy { "comments.posting" } else { "comments.post" });
+        let post = if self.busy || over || text.trim().is_empty() { common::round_button_off("cm-post", word) } else { common::round_button("cm-post", None, word, true).on_click(cx.listener(|me, _, window, cx| me.submit(window, cx))) };
+        let post = post.h(p(28.0)).px(p(14.0)).text_size(p(12.0));
+        // The theme's colours, which may have changed.
+        self.draft.update(cx, |s, _| s.set_editor_style(InputEditorStyle { foreground: c("hi"), muted_foreground: c("txt3"), background: black().opacity(0.004), border: black().opacity(0.004), caret: c("accent"), ..InputEditorStyle::default() }));
         // Beside its button, on its left, whole in the window.
         let emoji = self.emoji.as_ref().map(|(picker, _)| {
             let small = window.viewport_size();
@@ -140,9 +168,9 @@ impl Comments {
                     .flex_col()
                     .rounded(p(4.0))
                     .border_1()
-                    .border_color(ca("accent", 0.3))
+                    .border_color(if self.draft.focus_handle(cx).is_focused(window) { c("accent") } else { ca("accent", 0.3) })
                     .bg(black().opacity(0.3))
-                    .child(div().px(p(12.0)).pt(p(10.0)).pb(p(4.0)).min_h(p(52.0)).text_color(c("hi")).text_size(p(13.0)).child(Textarea::new(&self.draft)))
+                    .child(div().px(p(12.0)).pt(p(10.0)).pb(p(4.0)).min_h(p(52.0)).text_color(c("hi")).text_size(p(13.0)).line_height(p(18.0)).child(Textarea::new(&self.draft)))
                     .child(
                         div()
                             .flex()
@@ -151,9 +179,9 @@ impl Comments {
                             .px(p(8.0))
                             .pb(p(8.0))
                             .pt(p(4.0))
-                            .child(div().flex_1().min_w_0().text_color(c("red")).text_size(p(12.0)).child(self.err.clone()))
-                            .child(div().flex_none().text_color(c(if over { "red" } else { "txt3" })).font_family(mono()).text_size(p(11.0)).child(tp("comments.counter", &[("n", &i18n::grouped(n as i64)), ("max", &i18n::grouped(MAX as i64))])))
-                            .child(div().relative().children(emoji).child(orbiterm_ui::icon_button("cm-emoji", SMILE, t("comments.emoji")).on_click(cx.listener(|me, _, window, cx| me.toggle_emoji(window, cx)))))
+                            .child(div().flex_1().min_w_0().text_color(c("red")).text_size(p(12.0)).line_height(p(16.0)).child(self.err.clone()))
+                            .child(div().flex_none().text_color(c(if over { "red" } else { "txt3" })).font_family(mono()).text_size(p(11.0)).font_features(common::tabular()).child(tp("comments.counter", &[("n", &i18n::grouped(n as i64)), ("max", &i18n::grouped(MAX as i64))])))
+                            .child(div().relative().children(emoji).child(self.smile().on_click(cx.listener(|me, _, window, cx| me.toggle_emoji(window, cx)))))
                             .child(post),
                     ),
             )

@@ -86,7 +86,7 @@ impl Messages {
         let Some(f) = self.friend(id) else { return };
         let state = self.nudge_state(f);
         if state != Nudge::Ready {
-            return layer::toast(state.text(&self.name_of(id), self), cx);
+            return self.say(state.text(&self.name_of(id), self), cx);
         }
         // One at a time: a double click sends one and sounds once.
         if std::mem::replace(&mut self.nudging, true) {
@@ -154,7 +154,7 @@ impl Messages {
                 _ => Nudge::Ready,
             });
             let said = now.text(&self.name_of(who), self);
-            layer::toast(if said.is_empty() { t("messages.ndg.fail") } else { said }, cx);
+            self.say(if said.is_empty() { t("messages.ndg.fail") } else { said }, cx);
         }
         self.changed(cx);
     }

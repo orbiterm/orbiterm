@@ -263,7 +263,7 @@ pub fn open_menu(name: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Ap
             })),
             SwitchEntry::SwitchEnd { title, to } => items.push(later(title, to)),
             SwitchEntry::SwitchWhen { title, options } => {
-                items.push(menu::Item::Under { label: title.into(), items: options.into_iter().map(|(label, to)| later(label, to)).collect() });
+                items.push(menu::Item::under(title, options.into_iter().map(|(label, to)| later(label, to)).collect()));
             }
         }
     }

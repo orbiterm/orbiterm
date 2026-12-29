@@ -341,9 +341,15 @@ impl Element for UniformList {
             .interactivity
             .compute_style(global_id, None, window, cx);
         let border = style.border_widths.to_pixels(window.rem_size());
-        let padding = style
+        let mut padding = style
             .padding
             .to_pixels(bounds.size.into(), window.rem_size());
+        // ORBITERM: the rows end before a scroll bar that takes room.
+        if let Some(state) = &self.interactivity.scroll_state {
+            let room = state.borrow().room();
+            padding.right += room.x;
+            padding.bottom += room.y;
+        }
 
         let padded_bounds = Bounds::from_corners(
             bounds.origin + point(border.left + padding.left, border.top + padding.top),
@@ -369,6 +375,7 @@ impl Element for UniformList {
 
         let shared_scroll_offset = self.interactivity.scroll_offset.clone().unwrap();
         let item_height = longest_item_size.height;
+        let scroll_state = self.interactivity.scroll_state.clone();
         let shared_scroll_to_item = self.scroll_handle.as_mut().and_then(|handle| {
             let mut handle = handle.0.borrow_mut();
             handle.last_item_size = Some(ItemSize {
@@ -386,6 +393,7 @@ impl Element for UniformList {
             window,
             cx,
             |_style, mut scroll_offset, hitbox, window, cx| {
+                let stretched = scroll_state.map(|state| state.borrow_mut().stretched(window)).unwrap_or_default();
                 let y_flipped = if let Some(scroll_handle) = &self.scroll_handle {
                     let scroll_state = scroll_handle.0.borrow();
                     scroll_state.y_flipped
@@ -493,11 +501,14 @@ impl Element for UniformList {
                     };
 
                     let content_mask = ContentMask { bounds };
+                    // ORBITERM: its texts are counted by row (text_select.rs).
+                    let texts = window.next_text_list();
                     window.with_content_mask(Some(content_mask), |window| {
                         for (mut item, ix) in items.into_iter().zip(visible_range.clone()) {
                             let item_top = item_height_f64 * ix as f64 - scroll_top;
                             let item_origin = padded_bounds.origin
-                                + point(scroll_offset.x, Pixels::from(item_top));
+                                + point(scroll_offset.x, Pixels::from(item_top))
+                                + stretched;
 
                             let available_width = if can_scroll_horizontally {
                                 padded_bounds.size.width + scroll_offset.x.abs()
@@ -509,7 +520,9 @@ impl Element for UniformList {
                                 AvailableSpace::Definite(item_height),
                             );
                             item.layout_as_root(available_space, window, cx);
-                            item.prepaint_at(item_origin, window, cx);
+                            window.with_text_row(texts, ix, |window| {
+                                item.prepaint_at(item_origin, window, cx);
+                            });
                             frame_state.items.push(item);
                         }
 

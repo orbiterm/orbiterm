@@ -61,8 +61,6 @@ struct Inner {
     /// The draft's lines, until it changes.
     parsed: Option<Arc<Vec<Line>>>,
     show_deleted: bool,
-    /// To open again once the folder is looked through.
-    last: Option<String>,
     /// The newest ask wins.
     scan_run: u64,
     load_run: u64,
@@ -77,9 +75,8 @@ pub struct EditorModel {
 }
 
 impl EditorModel {
-    /// The env view of a folder. The folder is looked through at once, on another thread. `last`: the file that was open when the
-    /// view was left; it opens again.
-    pub fn new(sync: &Arc<EnvSync>, folder: &str, last: Option<String>) -> Arc<EditorModel> {
+    /// The env view of a folder. The folder is looked through at once, on another thread.
+    pub fn new(sync: &Arc<EnvSync>, folder: &str) -> Arc<EditorModel> {
         let m = Arc::new(EditorModel {
             sync: sync.clone(),
             me: clock::owner(),
@@ -110,7 +107,6 @@ impl EditorModel {
                 keys: Vec::new(),
                 parsed: None,
                 show_deleted: false,
-                last,
                 scan_run: 0,
                 load_run: 0,
             }),
@@ -217,7 +213,6 @@ impl EditorModel {
                             s.open = None;
                             s.phase = Phase::Picker;
                             m.tell_tiny(&s);
-                            only = s.last.take().filter(|l| s.files.iter().any(|f| f.rel == *l));
                         }
                     }
                 }
@@ -235,6 +230,10 @@ impl EditorModel {
         if !started {
             self.st.lock().phase = Phase::Empty;
         }
+    }
+
+    pub fn file_count(&self) -> usize {
+        self.st.lock().files.len()
     }
 
     pub fn set_query(&self, q: &str) {

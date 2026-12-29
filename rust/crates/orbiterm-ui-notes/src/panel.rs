@@ -24,7 +24,8 @@ pub(crate) struct Line {
     pub joined: Joined,
     /// "connecting", "live", "offline", "busy" or "big".
     pub status: String,
-    pub was_live: bool,
+    /// A try is over: it was live, or could not be.
+    pub tried: bool,
     /// Since when it isn't live.
     pub down: Option<Instant>,
     /// Who was here when it was last live.
@@ -51,14 +52,14 @@ pub struct NotePanel {
     pub(crate) brief: Option<Brief>,
     /// Something the strip says may be another now.
     stale: bool,
-    saved: bool,
+    pub(crate) saved: bool,
     pub(crate) line: Option<Line>,
     /// Since when a shared note has no line at all.
     pub(crate) opened: Instant,
     /// Draws the strip again when a chip's or a mark's time comes.
     pub(crate) later: Option<Task<()>>,
     /// Draws the strip again once "5 min ago" is over.
-    ago: Option<Task<()>>,
+    pub(crate) ago: Option<Task<()>>,
     pub(crate) trust: Trust,
     pub(crate) bar: Bar,
     pub(crate) sheet: Option<(Entity<ShareSheet>, Subscription)>,
@@ -201,7 +202,7 @@ impl NotePanel {
         self.look(cx);
         self.join(window, cx);
         self.look_ai(cx);
-        self.first_word(cx);
+        self.trust.due = true;
     }
 
     /// What the strip says, asked again.
@@ -264,7 +265,7 @@ impl NotePanel {
         self.line = None;
         self.opened = Instant::now();
         self.join(window, cx);
-        self.first_word(cx);
+        self.trust.due = true;
     }
 
     fn join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -286,7 +287,7 @@ impl NotePanel {
                 }
             }
         });
-        self.line = Some(Line { joined, status: "connecting".into(), was_live: false, down: Some(Instant::now()), here: Vec::new(), slow: false, _heard: heard });
+        self.line = Some(Line { joined, status: "connecting".into(), tried: false, down: Some(Instant::now()), here: Vec::new(), slow: false, _heard: heard });
         self.wait_chip(cx);
         self.tell_ai(cx);
     }
@@ -296,11 +297,9 @@ impl NotePanel {
         match ev {
             ProviderEvent::Status(s) => {
                 line.status = s.clone();
+                line.tried |= s != "connecting";
                 if s == "live" {
                     line.down = None;
-                    if !std::mem::replace(&mut line.was_live, true) {
-                        tracing::debug!("a shared note's line is live");
-                    }
                     ed.update(cx, |e, cx| e.line_live(cx));
                     self.tell_place(&ed, window, cx);
                 } else {
@@ -371,117 +370,6 @@ impl NotePanel {
         }
     }
 
-    // ---------- the strip ----------
-
-    fn strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let own = self.window_note;
-        let streamer = state::streamer(cx);
-        // On a stream nobody reads the note's first line in its window.
-        let name = if own && streamer { t("notes.windowTitle") } else { self.name(cx) };
-        let unsaved = (!self.saved).then(|| state::library(cx).map(|l| l.unsaved()).unwrap_or_default());
-        let mut meta: Vec<String> = unsaved.iter().map(|_| t("notes.unsaved.short")).collect();
-        let written = self.editor.as_ref().is_none_or(|e| e.read(cx).blocks().iter().any(|b| b.kind != "p" || !b.text.is_empty()));
-        if let Some(b) = &self.brief {
-            if !own {
-                meta.push(name.clone());
-                meta.extend(b.project.clone());
-            }
-            if b.changed > 0.0 && written {
-                meta.push(tp("notes.edited", &[("when", &state::ago(b.changed))]));
-                self.ago = state::ago_holds(b.changed).map(|left| {
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(left).await;
-                        let _ = this.update(cx, |_, cx| cx.notify());
-                    })
-                });
-            }
-        }
-        let chip = self.chip(cx);
-        let quiet = self.trust.speaks() || (own && (chip.is_some() || self.wide() < 336.0));
-        let meta = (!quiet && (own || !streamer)).then(|| {
-            div()
-                .id("note-meta")
-                .min_w_0()
-                .child(orbiterm_ui::one_line(meta.join(" · ")).text_color(shape::meta_color().unwrap_or_else(|| c("dim"))))
-                .when_some(unsaved, |d, why| d.tooltip(orbiterm_ui::tip(tp("notes.unsaved.title", &[("error", &why)]))))
-        });
-        let away = self.editor.is_none();
-        let items = if away { self.back_item(cx).into_iter().collect() } else { self.strip_items(chip, window, cx) };
-        let given = self.brief.as_ref().is_some_and(|b| b.given == name);
-        let hint = if given { t("notes.nameHint") } else { name.clone() };
-        let tag = if own { shape::tag_window(name) } else { shape::tag(t("app.panel.notes"), None) }.max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis();
-        // In the dashboard the strip's word stays whole; the grey line beside it gives way.
-        let label = div().id("note-name").child(tag).map(|d| if own { d.min_w_0().tooltip(orbiterm_ui::tip(hint)) } else { d.flex_none() });
-        if own {
-            let high = pt(28.0).max(px(if cfg!(windows) { orbiterm_ui::caption::HEIGHT } else { 0.0 }));
-            let bar = div()
-                .id("note-bar")
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap(pt(6.0))
-                .h(high)
-                .pl(pt(12.0))
-                .pr(pt(6.0))
-                .border_b_1()
-                .border_color(ca("accent", 0.25))
-                .window_control_area(WindowControlArea::Drag)
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-                .child(label.max_w(relative(0.55)).mr(pt(4.0)))
-                .child(div().flex_1().min_w_0().text_size(pt(10.5)).children(meta))
-                .children(items);
-            return orbiterm_ui::caption::with_buttons(bar, orbiterm_ui::caption::Controls::ALL, window, cx).h(high).flex_none().into_any_element();
-        }
-        div()
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(19.0))
-            .border_b_1()
-            .border_color(shape::header_rule())
-            .children(shape::header_ground())
-            .child(label)
-            .child(div().flex_1())
-            .child(div().min_w_0().px(px(7.0)).text_size(crate::em(0.9)).children(meta))
-            .children(items)
-            .children(crate::motion::sweep(window, cx))
-            .into_any_element()
-    }
-
-    /// A button of the strip: only an icon.
-    pub(crate) fn mini(&self, id: &'static str, svg: &'static str, label: String, on: bool) -> Stateful<Div> {
-        self.mini_with(id, label, on, |color| svg_icon(svg, 14.0, color).into_any_element())
-    }
-
-    /// The same with a glyph of the icon font, as the page draws these.
-    pub(crate) fn mini_code(&self, id: &'static str, code: char, label: String, on: bool) -> Stateful<Div> {
-        self.mini_with(id, label, on, move |color| div().font_family("codicon").text_size(pt(14.0)).line_height(relative(1.0)).text_color(color).child(code.to_string()).into_any_element())
-    }
-
-    fn mini_with(&self, id: &'static str, label: String, on: bool, icon: impl FnOnce(Hsla) -> AnyElement) -> Stateful<Div> {
-        let side = if self.window_note { 24.0 } else { 19.0 };
-        let label = SharedString::from(label);
-        div()
-            .id(id)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(pt(side))
-            .rounded(pt(4.0))
-            .cursor(shape::pointer())
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .tooltip(orbiterm_ui::tip(label))
-            .when(on, |d| d.bg(ca("accent", 0.22)))
-            .hover(move |s| s.bg(ca(if id == "note-delete" { "red" } else { "accent" }, 0.18)))
-            // The strip under it drags the window.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(icon(c(if on { "accent" } else { "dim" })))
-    }
-
     /// Asks, then deletes the note. A shared one of mine is taken from everybody first.
     pub(crate) fn ask_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = &self.id {
@@ -543,13 +431,15 @@ impl Render for NotePanel {
         if std::mem::take(&mut self.stale) {
             self.look(cx);
         }
-        let strip = self.strip(window, cx);
+        let strip = self.strip(cx);
         let bar = self.ai_bar(cx);
         let body = match (&self.editor, &self.brief) {
             (Some(e), _) if !self.window_note && state::streamer(cx) => {
                 let _ = e;
                 todo_list().into_any_element()
             }
+            // `#notes.has-bar .np-ed`: the last line is full until 4.25 rem above the end, then fades to 0.18 at 1.75 rem.
+            (Some(e), _) if bar.is_some() => orbiterm_ui::fade::faded(e.clone()).down_to(orbiterm_ui::fade::Edge::Bottom, 0.18, |_| (pt(28.0), pt(68.0))).into_any_element(),
             (Some(e), _) => e.clone().into_any_element(),
             (None, Some(_)) => self.away(cx).into_any_element(),
             _ => div().into_any_element(),
@@ -577,6 +467,7 @@ impl Render for NotePanel {
         let sheet = self.sheet.as_ref().map(|(s, _)| s.clone());
         div()
             .id("note-panel")
+            .text_selectable(false)
             .relative()
             .flex()
             .flex_col()
@@ -653,12 +544,40 @@ fn todo_list() -> Div {
 
 /// The ground of a note's window: as see-through as a terminal's.
 fn glass() -> Div {
-    let soft = |token: &str| ca(token, 0.9);
     div()
         .absolute()
         .inset_0()
         .rounded(px(10.0))
         .overflow_hidden()
-        .bg(linear_gradient(170.0, linear_color_stop(soft("glass-top"), 0.0), linear_color_stop(soft("bg"), 1.0)))
+        .child(canvas(|_, _, _| {}, |area, _, window, _| ground(area, window)).absolute().size_full())
         .child(div().absolute().inset_0().bg(linear_gradient(135.0, linear_color_stop(white().opacity(0.06), 0.0), linear_color_stop(white().opacity(0.0), 0.3))))
+}
+
+/// Three colours down the window at 170 degrees. One gradient laid over another would be less see-through than either, so the upper
+/// and the lower part lie side by side, in columns: the edge between them is a stair, but both have the same colour there.
+fn ground(area: Bounds<Pixels>, window: &mut Window) {
+    const ANGLE: f32 = 170.0;
+    const MIDDLE: f32 = 0.45;
+    let (sin, cos) = ANGLE.to_radians().sin_cos();
+    let (w, h, scale) = (f32::from(area.size.width), f32::from(area.size.height), window.scale_factor());
+    let long = |w: f32, h: f32| w * sin.abs() + h * cos.abs();
+    let snap = |v: f32| (v * scale).round() / scale;
+    let columns = (w / 16.0).floor().max(1.0) as usize;
+    for n in 0..columns {
+        let (left, right) = (snap(w * n as f32 / columns as f32), snap(w * (n + 1) as f32 / columns as f32));
+        let x = (left + right - w) / 2.0;
+        let middle = snap((h / 2.0 + ((MIDDLE - 0.5) * long(w, h) - x * sin) / -cos).clamp(0.0, h));
+        for (top, foot, from, to) in [(0.0, middle, ("glass-top", 0.0), ("surface", MIDDLE)), (middle, h, ("surface", MIDDLE), ("bg", 1.0))] {
+            if foot <= top {
+                continue;
+            }
+            // Where the whole ground's stops are on this piece's own line.
+            let here = 0.5 + (x * sin - ((top + foot - h) / 2.0) * cos) / long(w, h);
+            let stop = |(token, at): (&str, f32)| linear_color_stop(ca(token, 0.9), 0.5 + (at - here) * long(w, h) / long(right - left, foot - top));
+            let round = |x: bool, y: bool| if x && y { px(10.0) } else { px(0.0) };
+            let corners = Corners { top_left: round(n == 0, top == 0.0), top_right: round(n + 1 == columns, top == 0.0), bottom_right: round(n + 1 == columns, foot == h), bottom_left: round(n == 0, foot == h) };
+            let piece = Bounds::new(area.origin + point(px(left), px(top)), size(px(right - left), px(foot - top)));
+            window.paint_quad(fill(piece, linear_gradient(ANGLE, stop(from), stop(to))).corner_radii(corners));
+        }
+    }
 }

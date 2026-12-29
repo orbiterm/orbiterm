@@ -4,11 +4,12 @@
 
 pub use crate::badge_reveal::hook;
 pub(crate) use crate::badge_shade::Shade;
-use crate::badge_shade::behind;
+pub(crate) use crate::badge_shade::{behind, brighter};
 use crate::common::{self, text_if};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, t, tp};
+use orbiterm_cloud::badges::key_of;
 use orbiterm_ui::{em, pictures};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -340,7 +341,13 @@ pub fn view(id: &str, tier: i64, side: f32, cx: &mut App) -> Div {
     art_view(id, tier, side, false, cx)
 }
 
-/// The same; with `veil` a tier nobody holds yet is a dark silhouette.
+/// The badge `side` rem wide with the light of its metal round it (css `drop-shadow(0 0 <pixels> <strength>)`), wherever it stands.
+pub fn lit(id: &str, tier: i64, side: f32, light: Option<(f32, f32)>, cx: &mut App) -> AnyElement {
+    let shade = light.map(|(soft, alpha)| Shade { down: 0.0, soft, color: glow(id, tier).opacity(alpha) });
+    orbiterm_ui::scope::base(shaded(id, tier, side * 16.0 / orbiterm_ui::TEXT, false, shade.as_slice(), cx)).into_any_element()
+}
+
+/// The same as `view`; with `veil` a tier nobody holds yet is a dark silhouette.
 pub fn art_view(id: &str, tier: i64, side: f32, veil: bool, cx: &mut App) -> Div {
     shaded(id, tier, side, veil, &[], cx)
 }
@@ -364,16 +371,6 @@ pub(crate) fn medal_words(id: &str, tier: i64, side: f32) -> Option<Div> {
 }
 
 // ---------- names and texts ----------
-
-fn key_of(id: &str) -> &str {
-    if id.starts_with("season-") {
-        "season"
-    } else if id.starts_with("service-") {
-        "service"
-    } else {
-        id
-    }
-}
 
 /// A badge's name in the app's language; the API's English one when there is no translation.
 pub fn name(id: &str, fallback: &str, _: &mut App) -> String {

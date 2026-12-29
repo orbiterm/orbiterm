@@ -312,63 +312,21 @@ pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focus
     }
     let painted = keep_rows(last, &frame.rows, cursor, |row, column| row_ops(row, cell, column, window));
 
-    let mut selection = Vec::new();
-    for (y, row) in painted.iter().enumerate() {
-        for op in row.ops.iter() {
-            if let RowOp::Bg { from, to, color, selected } = op {
-                let b = Bounds::new(place.at(*from, y), size(cell.width * (to - from) as f32, cell.height));
-                let quad = fill(place.snap_box(b), *color);
-                if *selected {
-                    selection.push(quad);
-                } else {
-                    window.paint_quad(quad);
-                }
-            }
-        }
-    }
+    let selection = paint_backgrounds(&painted, place, window);
     paint_images(ImageLayer::BelowText, window);
 
     // Keep selection and search highlights visible over negative-z images.
     for quad in selection {
         window.paint_quad(quad);
     }
-    for selected in [false, true] {
-        for span in frame.search_spans.iter().filter(|span| span.selected == selected) {
-            let y = span.row as usize;
-            let Some(row) = frame.rows.get(y) else { continue };
-            let start = span.start as usize;
-            let end = (span.end as usize + 1).min(row.len());
-            if start >= end {
-                continue;
-            }
-            let opacity = if selected { 0.55 } else { 0.28 };
-            let highlight = crate::settings::color("accent").opacity(opacity);
-            let runs = visual_row(&frame, y).map(|visual| bidi_visual_runs(&visual.map, start, end - 1));
-            for &(from, to) in runs.as_deref().unwrap_or(&[(start, end - 1)]) {
-                let b = Bounds::new(place.at(from, y), size(cell.width * (to + 1 - from) as f32, cell.height));
-                window.paint_quad(fill(place.snap_box(b), highlight));
-            }
-        }
-    }
+    paint_found(&frame, place, window);
     paint_rows(&painted, place, metrics, window, cx);
     {
         let mut g = grid.borrow_mut();
         (g.painted, g.painted_with) = (painted, with);
     }
 
-    for &(y, x0, x1) in &link_spans {
-        let Some(row) = frame.rows.get(y as usize) else { continue };
-        let color = row.get(x0 as usize).map_or(hsla(vt::theme().fg), |c| hsla(c.fg));
-        let (x0, x1) = (x0 as usize, (x1 as usize + 1).min(row.len()));
-        if x0 >= x1 {
-            continue;
-        }
-        let runs = visual_row(&frame, y as usize).map(|visual| bidi_visual_runs(&visual.map, x0, x1 - 1));
-        for &(from, to) in runs.as_deref().unwrap_or(&[(x0, x1 - 1)]) {
-            let line = Bounds::new(place.at(from, y as usize) + point(px(0.0), metrics.underline), size(cell.width * (to + 1 - from) as f32, metrics.underline_thickness));
-            window.paint_quad(fill(place.snap_box(line), color));
-        }
-    }
+    paint_links(&link_spans, &frame, place, metrics, window);
 
     paint_images(ImageLayer::AboveText, window);
 
@@ -388,6 +346,64 @@ pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focus
         let mut g = grid.borrow_mut();
         g.cursor_at = frame.cursor_cell.map(|(x, y)| Bounds::new(place.at(visual_column(&frame, x, y), y as usize), cell));
         paint_scrollbar(&mut g, bounds, place, window);
+    }
+}
+
+/// The rows' backgrounds. What is selected is handed back: it goes over the pictures behind the text.
+fn paint_backgrounds(painted: &[PaintedRow], place: Place, window: &mut Window) -> Vec<PaintQuad> {
+    let mut selection = Vec::new();
+    for (y, row) in painted.iter().enumerate() {
+        for op in row.ops.iter() {
+            if let RowOp::Bg { from, to, color, selected } = op {
+                let b = Bounds::new(place.at(*from, y), size(place.cell.width * (to - from) as f32, place.cell.height));
+                let quad = fill(place.snap_box(b), *color);
+                if *selected {
+                    selection.push(quad);
+                } else {
+                    window.paint_quad(quad);
+                }
+            }
+        }
+    }
+    selection
+}
+
+/// What the search found, the one it stands on stronger.
+fn paint_found(frame: &vt::Frame, place: Place, window: &mut Window) {
+    for selected in [false, true] {
+        for span in frame.search_spans.iter().filter(|span| span.selected == selected) {
+            let y = span.row as usize;
+            let Some(row) = frame.rows.get(y) else { continue };
+            let start = span.start as usize;
+            let end = (span.end as usize + 1).min(row.len());
+            if start >= end {
+                continue;
+            }
+            let opacity = if selected { 0.55 } else { 0.28 };
+            let highlight = crate::settings::color("accent").opacity(opacity);
+            let runs = visual_row(frame, y).map(|visual| bidi_visual_runs(&visual.map, start, end - 1));
+            for &(from, to) in runs.as_deref().unwrap_or(&[(start, end - 1)]) {
+                let b = Bounds::new(place.at(from, y), size(place.cell.width * (to + 1 - from) as f32, place.cell.height));
+                window.paint_quad(fill(place.snap_box(b), highlight));
+            }
+        }
+    }
+}
+
+/// The lines under the link the pointer is on.
+fn paint_links(spans: &[(u16, u16, u16)], frame: &vt::Frame, place: Place, metrics: CellMetrics, window: &mut Window) {
+    for &(y, x0, x1) in spans {
+        let Some(row) = frame.rows.get(y as usize) else { continue };
+        let color = row.get(x0 as usize).map_or(hsla(vt::theme().fg), |c| hsla(c.fg));
+        let (x0, x1) = (x0 as usize, (x1 as usize + 1).min(row.len()));
+        if x0 >= x1 {
+            continue;
+        }
+        let runs = visual_row(frame, y as usize).map(|visual| bidi_visual_runs(&visual.map, x0, x1 - 1));
+        for &(from, to) in runs.as_deref().unwrap_or(&[(x0, x1 - 1)]) {
+            let line = Bounds::new(place.at(from, y as usize) + point(px(0.0), metrics.underline), size(place.cell.width * (to + 1 - from) as f32, metrics.underline_thickness));
+            window.paint_quad(fill(place.snap_box(line), color));
+        }
     }
 }
 

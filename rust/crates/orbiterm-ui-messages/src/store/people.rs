@@ -77,22 +77,30 @@ impl Messages {
                         return;
                     }
                     sfx("decline");
-                    layer::toast(if place == Place::Chat { tp("messages.remove.done", &[("name", &name)]) } else { tp("cloud.remove.done", &[("handle", &name)]) }, cx);
+                    if place == Place::Chat {
+                        m.say(tp("messages.remove.done", &[("name", &name)]), cx);
+                    } else {
+                        layer::toast(tp("cloud.remove.done", &[("handle", &name)]), cx);
+                    }
                 }
-                Err(e) => Self::refused(&e, place, "messages.remove.fail", cx),
+                Err(e) => m.refused(&e, place, "messages.remove.fail", cx),
             });
         })
         .detach();
     }
 
-    pub(super) fn refused(e: &ApiError, place: Place, chat: &str, cx: &mut App) {
-        let text = match place {
-            Place::Chat if e.is_offline() => t("messages.remove.offline"),
-            Place::Chat => t(chat),
-            Place::Profile => t("profile.toast.removeFailed"),
-            _ => e.message(),
-        };
-        layer::toast_error(text, cx);
+    pub(super) fn refused(&mut self, e: &ApiError, place: Place, chat: &str, cx: &mut Context<Self>) {
+        match place {
+            Place::Chat if e.is_offline() => self.say(t("messages.remove.offline"), cx),
+            Place::Chat => self.say(t(chat), cx),
+            Place::Profile => layer::toast_error(t("profile.toast.removeFailed"), cx),
+            _ => layer::toast_error(e.message(), cx),
+        }
+    }
+
+    /// A word in the chat window, as `flash` shows it there.
+    pub fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.emit(MessagesEvent::Say(text));
     }
 
     /// What you call a friend, on your screens only; empty takes it off.
@@ -110,12 +118,14 @@ impl Messages {
                 Ok(n) => {
                     m.live(&json!({ "type": "nickname", "id": id, "nick": n }), cx);
                     let (group, who) = if place == Place::Chat { ("messages", "name") } else { ("cloud", "handle") };
-                    layer::toast(
-                        if nick.is_empty() { tp(&format!("{group}.nick.removed"), &[(who, &name)]) } else { tp(&format!("{group}.nick.set"), &[(who, &name), ("nick", &nick)]) },
-                        cx,
-                    );
+                    let text = if nick.is_empty() { tp(&format!("{group}.nick.removed"), &[(who, &name)]) } else { tp(&format!("{group}.nick.set"), &[(who, &name), ("nick", &nick)]) };
+                    if place == Place::Chat {
+                        m.say(text, cx);
+                    } else {
+                        layer::toast(text, cx);
+                    }
                 }
-                Err(e) => Self::refused(&e, place, if nick.is_empty() { "messages.nick.removeFail" } else { "messages.nick.fail" }, cx),
+                Err(e) => m.refused(&e, place, if nick.is_empty() { "messages.nick.removeFail" } else { "messages.nick.fail" }, cx),
             });
         })
         .detach();

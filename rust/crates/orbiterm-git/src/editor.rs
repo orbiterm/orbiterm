@@ -68,7 +68,7 @@ pub struct Tab {
     /// Changed on the disk while it had unsaved changes: the user picks (`use_disk`, `keep_mine`).
     pub conflict: bool,
     /// Why the last save failed.
-    pub error: Option<String>,
+    pub error: Option<Refused>,
     text: Arc<str>,
     saved: Arc<str>,
     mtime: f64,
@@ -405,7 +405,7 @@ impl Editor {
                 Next::event(Event::Confirm { id, path, from })
             }
             Err(e) => {
-                t.error = Some(e.message());
+                t.error = Some(e);
                 t.closing = false;
                 Next::default()
             }
@@ -423,7 +423,7 @@ impl Editor {
             return self.write(id, over);
         }
         t.closing = false;
-        t.error = self.gate.may_write(&path).err().map(|e| e.message());
+        t.error = self.gate.may_write(&path).err();
         Next::default()
     }
 
@@ -610,7 +610,7 @@ impl Editor {
                 (t.gone, t.conflict, t.error) = (false, false, None);
             }
             Err(Refused::Conflict) => t.conflict = true,
-            Err(e) => t.error = Some(e.message()),
+            Err(e) => t.error = Some(e),
         }
         if !t.dirty() {
             return if t.closing { self.remove(id) } else { Next::default() };

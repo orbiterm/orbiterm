@@ -1,13 +1,13 @@
 //! Signing in where a shared note needs an account: with GitHub in the browser, or a code by e-mail.
 
-use crate::{c, ca, pt};
+use crate::share::{PAGE_BUTTON, page_button};
+use crate::{c, ca, line_px, pt};
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{Input, InputEvent, InputState};
+use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::account;
 use orbiterm_ui::online::ask;
-use orbiterm_ui::shape;
 use std::time::Instant;
 
 pub struct SignedIn;
@@ -59,7 +59,10 @@ impl SignIn {
                 let s = InputState::new(window, cx).placeholder(if code { t("notes.si.code") } else { "you@example.com".into() });
                 if code { s } else { s.default_value(email) }
             });
-            input.update(cx, |i, cx| i.focus(window, cx));
+            input.update(cx, |i, cx| {
+                i.set_editor_style(InputEditorStyle { foreground: c("txt"), muted_foreground: orbiterm_ui::plain_hint(), ..InputEditorStyle::default() });
+                i.focus(window, cx);
+            });
             let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     this.next(window, cx);
@@ -151,47 +154,51 @@ impl SignIn {
     }
 }
 
-fn button(id: &'static str, label: String, main: bool, off: bool) -> Stateful<Div> {
+fn main_button(id: &'static str, label: String, off: bool) -> Stateful<Div> {
+    page_button(id, label.clone(), off).justify_center().gap(pt(7.0)).min_h(pt(36.0)).when(id == "si-github", |d| d.child(crate::panel::svg_icon(crate::glyph::GITHUB, 14.0, c("hi")))).child(label)
+}
+
+fn other_button(id: &'static str, label: String) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
         .items_center()
-        .justify_center()
-        .gap(pt(7.0))
         .min_h(pt(36.0))
         .px(pt(6.0))
-        .text_size(pt(12.0))
-        // As main's page draws them: square, the main one in the system button's 2 px frame.
-        .map(|d| if main { d.border_2().border_color(c("accent")).bg(ca("accent", 0.22)).text_color(c("hi")) } else { d.border_1().border_color(crate::line()).text_color(c("txt")) })
-        .when(id == "si-github", |d| d.child(crate::panel::svg_icon(crate::glyph::GITHUB, 14.0, c("hi"))))
-        .map(|d| if off { d.opacity(0.45) } else { d.cursor(shape::pointer()).hover(|s| s.border_color(c("accent")).text_color(c("hi"))) })
+        .text_size(pt(PAGE_BUTTON))
+        .border_1()
+        .border_color(crate::line())
+        .text_color(c("txt"))
+        .hover(|s| s.border_color(ca("accent", 0.6)).text_color(c("hi")))
         .role(Role::Button)
         .aria_label(label.clone())
         .child(label)
 }
 
 impl Render for SignIn {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let off = self.busy;
         let body = match &self.input {
             None => div()
                 .flex()
                 .flex_wrap()
                 .gap(pt(8.0))
-                .child(button("si-github", t("notes.si.github"), true, off).when(!off, |d| d.on_click(cx.listener(|this, _, _, cx| this.github(cx)))))
-                .child(button("si-email", t("notes.si.email"), false, false).on_click(cx.listener(|this, _, window, cx| {
+                .child(main_button("si-github", t("notes.si.github"), off).when(!off, |d| d.on_click(cx.listener(|this, _, _, cx| this.github(cx)))))
+                .child(other_button("si-email", t("notes.si.email")).on_click(cx.listener(|this, _, window, cx| {
                     this.said = None;
                     this.go(Step::Address, window, cx);
                 }))),
             Some((input, _)) => {
                 let code = self.step == Step::Code;
+                let rim = if input.read(cx).focus_handle(cx).is_focused(window) { ca("accent", 0.7) } else { crate::line() };
+                let field = div().flex().items_center().h(pt(36.0)).px(pt(10.0)).border_1().border_color(rim).rounded(pt(8.0)).bg(ca("accent", 0.05)).text_color(c("txt")).child(div().flex_1().min_w_0().child(Input::new(input)));
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap(pt(8.0))
-                    .child(div().id("si-field").role(Role::Group).aria_label(t(if code { "notes.si.code" } else { "notes.si.emailAria" })).flex_1().min_w(pt(180.0)).child(orbiterm_ui::field(Input::new(input))))
-                    .child(button("si-next", t(if code { "notes.si.signIn" } else { "notes.si.sendCode" }), true, off).on_click(cx.listener(|this, _, window, cx| this.next(window, cx))))
+                    .child(div().id("si-field").role(Role::Group).aria_label(t(if code { "notes.si.code" } else { "notes.si.emailAria" })).flex_grow(1.0).flex_shrink(1.0).flex_basis(pt(180.0)).min_w_0().child(field))
+                    .child(main_button("si-next", t(if code { "notes.si.signIn" } else { "notes.si.sendCode" }), off).on_click(cx.listener(|this, _, window, cx| this.next(window, cx))))
                     .child(crate::share::link("si-back", t("common.back")).on_click(cx.listener(|this, _, window, cx| {
                         this.said = None;
                         this.go(Step::Choose, window, cx);
@@ -204,6 +211,6 @@ impl Render for SignIn {
             .gap(pt(10.0))
             .child(div().text_color(c("txt2")).child(t(self.why)))
             .child(body)
-            .children(self.said.clone().map(|(text, bad)| div().id("si-said").role(if bad { Role::Alert } else { Role::Status }).text_size(pt(11.0)).text_color(c(if bad { "red" } else { "dim" })).child(text)))
+            .children(self.said.clone().map(|(text, bad)| div().id("si-said").role(if bad { Role::Alert } else { Role::Status }).map(|d| if bad { d.my(pt(6.0)).text_size(pt(11.5)).line_height(line_px(11.5, 1.45)).text_color(c("red")) } else { d.text_size(pt(10.8)).line_height(line_px(10.8, 1.45)).text_color(c("dim")) }).child(text)))
     }
 }

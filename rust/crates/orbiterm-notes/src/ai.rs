@@ -146,11 +146,12 @@ impl Tool {
 /// `command = "…"` under `[mcp_servers.<name>]` in Codex's config.toml.
 pub fn codex_command(name: &str) -> Option<String> {
     let text = std::fs::read_to_string(paths::codex().join("config.toml")).ok()?;
+    let heads = [format!("[mcp_servers.{name}]"), format!("[mcp_servers.\"{name}\"]"), format!("[mcp_servers.'{name}']")];
     let mut inside = false;
     for raw in text.split('\n') {
         let line = raw.trim();
         if line.starts_with('[') {
-            inside = line == format!("[mcp_servers.{name}]") || line == format!("[mcp_servers.\"{name}\"]");
+            inside = heads.iter().any(|h| h == line);
             continue;
         }
         if inside && let Some(value) = line.strip_prefix("command").and_then(|l| l.trim_start().strip_prefix('=')) {
@@ -164,7 +165,7 @@ pub fn codex_command(name: &str) -> Option<String> {
             }
         }
     }
-    if inside || text.contains(&format!("[mcp_servers.{name}]")) { Some(String::new()) } else { None }
+    if inside || heads.iter().any(|h| text.contains(h)) { Some(String::new()) } else { None }
 }
 
 /// Our server in Cursor's mcp.json, or out of it (`launcher` None).

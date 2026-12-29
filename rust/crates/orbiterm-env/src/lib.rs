@@ -6,7 +6,6 @@ pub mod api;
 mod clock;
 pub mod editor;
 pub mod files;
-pub mod git;
 pub mod history;
 pub mod hub;
 mod installed;

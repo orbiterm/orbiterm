@@ -149,70 +149,11 @@ impl EnvSync {
         let api_reset = r.json.get("reset").and_then(Value::as_bool).unwrap_or(false);
         let absent_is_gone = api_reset || (since == 0 && st0.cursor > 0);
         let vars = Self::parse_vars(&r.json);
-        let (share, st_now, remote) = {
-            let mut st = self.st.lock();
-            // It ended, or the account changed, while the answer was on its way: nothing of it is kept.
-            if st.epoch != epoch || st.share(id).is_none() || !st.store.shares.contains_key(id) {
-                return;
-            }
-            // The memory copy of the server's variables.
-            if since == 0 {
-                st.remote.insert(id.to_owned(), Snapshot::new());
-                st.complete.insert(id.to_owned());
-                st.last_full.insert(id.to_owned(), Instant::now());
-            }
-            let copy = st.remote.entry(id.to_owned()).or_default();
-            for (p, n, v) in &vars {
-                copy.entry(p.clone()).or_default().insert(n.clone(), v.clone());
-            }
-            copy.retain(|p, _| paths.contains(p));
-            let remote = copy.clone();
-            if let Some(mut s) = st.share(id).cloned()
-                && (s.files != new_files || s.seq < seq) {
-                    s.files = new_files;
-                    s.seq = s.seq.max(seq);
-                    st.upsert(s);
-                }
-            // A file that left the share: its state is dropped and it is no longer watched; the local file stays.
-            if let Some(ss) = st.store.shares.get_mut(id) {
-                for l in &mut ss.links {
-                    l.files.retain(|p, _| paths.contains(p));
-                    if let Some(m) = &mut l.missing {
-                        m.retain(|p| paths.contains(p));
-                    }
-                    if let Some(ig) = &mut l.ignored {
-                        ig.retain(|p| paths.contains(p));
-                        if ig.is_empty() {
-                            l.ignored = None;
-                        }
-                    }
-                }
-            }
-            let (Some(share), Some(now)) = (st.share(id).cloned(), st.store.shares.get(id).cloned()) else { return };
-            (share, now, remote)
-        };
+        let Some((share, st_now, remote)) = self.keep_answer(id, epoch, since, seq, &vars, new_files, &paths) else { return };
         let cursor = st_now.cursor;
         let mut held_any = false;
         for link in &st_now.links {
-            let mut batch: BTreeMap<String, Vec<(String, EnvRemote)>> = BTreeMap::new();
-            // What changed since this computer last dealt with the share (the whole share after a reset).
-            for (p, n, v) in &vars {
-                if api_reset || v.seq > cursor {
-                    batch.entry(p.clone()).or_default().push((n.clone(), v.clone()));
-                }
-            }
-            // A name the whole answer lacks was deleted for good while this computer was away (one only this computer has stays).
-            if absent_is_gone {
-                for (p, names) in &link.files {
-                    for (n, s) in names {
-                        let there = remote.get(p).is_some_and(|m| m.contains_key(n)) || batch.get(p).is_some_and(|b| b.iter().any(|x| &x.0 == n));
-                        if !s.local && s.v > 0 && !there {
-                            let gone = EnvRemote { value: None, enabled: true, version: s.v + 1, seq, deleted: true, by: None, at: None, undo: false };
-                            batch.entry(p.clone()).or_default().push((n.clone(), gone));
-                        }
-                    }
-                }
-            }
+            let mut batch = batch_of(link, &vars, &remote, if api_reset { None } else { Some(cursor) }, absent_is_gone.then_some(seq));
             let fresh = self.st.lock().fresh_paths(id, link, &paths);
             let whole = |p: &str| -> Vec<(String, EnvRemote)> {
                 remote.get(p).map(|m| m.iter().filter(|(_, r)| !r.deleted).map(|(k, r)| (k.clone(), r.clone())).collect()).unwrap_or_default()
@@ -258,6 +199,51 @@ impl EnvSync {
             st.bump();
         }
         self.notify();
+    }
+
+    /// The server's answer into what is kept here. None: the share ended, or the account changed, while it was on its way.
+    #[allow(clippy::too_many_arguments)]
+    fn keep_answer(&self, id: &str, epoch: u64, since: i64, seq: i64, vars: &[(String, String, EnvRemote)], new_files: Vec<EnvFile>, paths: &[String]) -> Option<(EnvShare, EnvShareState, Snapshot)> {
+        let mut st = self.st.lock();
+        // It ended, or the account changed, while the answer was on its way: nothing of it is kept.
+        if st.epoch != epoch || st.share(id).is_none() || !st.store.shares.contains_key(id) {
+            return None;
+        }
+        // The memory copy of the server's variables.
+        if since == 0 {
+            st.remote.insert(id.to_owned(), Snapshot::new());
+            st.complete.insert(id.to_owned());
+            st.last_full.insert(id.to_owned(), Instant::now());
+        }
+        let copy = st.remote.entry(id.to_owned()).or_default();
+        for (p, n, v) in vars {
+            copy.entry(p.clone()).or_default().insert(n.clone(), v.clone());
+        }
+        copy.retain(|p, _| paths.contains(p));
+        let remote = copy.clone();
+        if let Some(mut s) = st.share(id).cloned()
+            && (s.files != new_files || s.seq < seq) {
+                s.files = new_files;
+                s.seq = s.seq.max(seq);
+                st.upsert(s);
+            }
+        // A file that left the share: its state is dropped and it is no longer watched; the local file stays.
+        if let Some(ss) = st.store.shares.get_mut(id) {
+            for l in &mut ss.links {
+                l.files.retain(|p, _| paths.contains(p));
+                if let Some(m) = &mut l.missing {
+                    m.retain(|p| paths.contains(p));
+                }
+                if let Some(ig) = &mut l.ignored {
+                    ig.retain(|p| paths.contains(p));
+                    if ig.is_empty() {
+                        l.ignored = None;
+                    }
+                }
+            }
+        }
+        let (Some(share), Some(now)) = (st.share(id).cloned(), st.store.shares.get(id).cloned()) else { return None };
+        Some((share, now, remote))
     }
 
     /// Remote changes into the link's files, then local changes out. Returns true when something was held back (an editor with
@@ -522,4 +508,29 @@ impl EnvSync {
         }
         self.notify();
     }
+}
+
+/// What a link's files get: the changes after `since` (all of them without one). `whole`: the answer was the whole share as it is
+/// at that number, so what it lacks is gone.
+fn batch_of(link: &EnvLink, vars: &[(String, String, EnvRemote)], remote: &Snapshot, since: Option<i64>, whole: Option<i64>) -> BTreeMap<String, Vec<(String, EnvRemote)>> {
+    let mut batch: BTreeMap<String, Vec<(String, EnvRemote)>> = BTreeMap::new();
+    // What changed since this computer last dealt with the share (the whole share after a reset).
+    for (p, n, v) in vars {
+        if since.is_none_or(|cursor| v.seq > cursor) {
+            batch.entry(p.clone()).or_default().push((n.clone(), v.clone()));
+        }
+    }
+    // A name the whole answer lacks was deleted for good while this computer was away (one only this computer has stays).
+    if let Some(seq) = whole {
+        for (p, names) in &link.files {
+            for (n, s) in names {
+                let there = remote.get(p).is_some_and(|m| m.contains_key(n)) || batch.get(p).is_some_and(|b| b.iter().any(|x| &x.0 == n));
+                if !s.local && s.v > 0 && !there {
+                    let gone = EnvRemote { value: None, enabled: true, version: s.v + 1, seq, deleted: true, by: None, at: None, undo: false };
+                    batch.entry(p.clone()).or_default().push((n.clone(), gone));
+                }
+            }
+        }
+    }
+    batch
 }

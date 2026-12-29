@@ -105,8 +105,7 @@ fn seg(cx: &mut Context<Leaderboard>, key: Label, items: &[(Label, Label, bool)]
     }))
 }
 
-fn row(title: Label, dotted: bool, groups: Vec<(Label, Div)>) -> Div {
-    let _ = dotted;
+fn row(title: Label, groups: Vec<(Label, Div)>) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -133,11 +132,11 @@ pub fn strips(cx: &mut Context<Leaderboard>) -> Option<Div> {
     }
     let cards = saved("fire-test", "cards", "real");
     let h2h = saved("social-test", "h2h", "real");
-    let fire = row("FIRE TEST · staging", false, vec![
+    let fire = row("FIRE TEST · staging", vec![
         ("cards", seg(cx, "cards", &[("real", "REAL", cards == "real"), ("mix", "MIX", cards == "mix"), ("all1", "ALL 1", cards == "all1"), ("all2", "ALL 2", cards == "all2")])),
         ("edges", seg(cx, "edges", &[("1", "▶ 1", false), ("2", "▶ 2", false)])),
     ]);
-    let social = row("SOCIAL TEST · staging", true, vec![
+    let social = row("SOCIAL TEST · staging", vec![
         ("feed", seg(cx, "feed", &[("badge", "BADGE", false), ("top", "#1", false), ("goal", "GOAL", false), ("fire", "FIRE", false), ("fire2", "HOTTEST", false), ("fires", "7 ON FIRE", false), ("all", "×6", false)])),
         ("goal", seg(cx, "goal", &[("play", "▶ PLAY", false)])),
         ("head to head", seg(cx, "h2h", &[("real", "REAL", h2h == "real"), ("demo", "DEMO", h2h == "demo")])),

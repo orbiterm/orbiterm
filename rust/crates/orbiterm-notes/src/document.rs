@@ -120,6 +120,8 @@ pub struct NoteDoc {
     /// Goes up with every change, whoever made it.
     changes: Arc<AtomicU64>,
     um: UndoManager<FocusMeta>,
+    /// The last change was typing: what is typed on is the same step.
+    typing: bool,
     ai_um: UndoManager<FocusMeta>,
     /// Where the cursor was just before the change being made: undo brings it back there.
     pending_focus: Arc<parking_lot::Mutex<FocusMeta>>,
@@ -164,7 +166,7 @@ impl NoteDoc {
                 }
             }
         }));
-        let mut me = Self { _subs: subs, doc, map, edits, origin: origin::LOCAL, ai_by: String::new(), account: String::new(), shared: false, changes, um, ai_um, pending_focus, popped, kept };
+        let mut me = Self { _subs: subs, doc, map, edits, origin: origin::LOCAL, ai_by: String::new(), account: String::new(), shared: false, changes, um, typing: false, ai_um, pending_focus, popped, kept };
         if !blocks.is_empty() {
             me.load(blocks);
         }
@@ -554,6 +556,15 @@ impl NoteDoc {
     /// A step of its own from here on (the next change isn't joined to the last).
     pub fn stop_capturing(&mut self) {
         self.um.reset();
+        self.typing = false;
+    }
+
+    /// Before a letter typed or deleted: a step with the typing before it, never with another kind of change.
+    pub fn typing(&mut self) {
+        if !self.typing {
+            self.um.reset();
+        }
+        self.typing = true;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -575,6 +586,7 @@ impl NoteDoc {
     }
 
     fn step(&mut self, back: bool) -> Option<Option<Focus>> {
+        self.typing = false;
         let was: Vec<Value> = self.to_plain();
         let mut last = None;
         for _ in 0..20 {

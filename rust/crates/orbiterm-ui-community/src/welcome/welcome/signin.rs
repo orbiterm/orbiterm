@@ -34,7 +34,7 @@ impl Welcome {
 
     /// The browser comes back to the API, not here: the account is asked every 2 s, for 10 minutes, only while this step shows.
     pub(super) fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let until = std::time::Instant::now() + account::POLL_FOR;
+        let until = Instant::now() + account::POLL_FOR;
         self.poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(account::POLL_EVERY).await;
@@ -42,7 +42,7 @@ impl Welcome {
                     if this.step != Step::Github || this.finished {
                         return None;
                     }
-                    if std::time::Instant::now() > until {
+                    if Instant::now() > until {
                         this.set_say(Tone::Bad, t("cloud.welcome.tooLong"), cx);
                         return None;
                     }
@@ -218,6 +218,14 @@ impl Welcome {
             let _ = ask.await;
         })
         .detach();
-        cx.emit(Done);
+        // It goes off as the other dialogs do; then the app takes it away.
+        self.closed = Some(Instant::now());
+        let wait = if cx.reduce_motion() { Duration::ZERO } else { crt::OFF };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |_, cx| cx.emit(Done));
+        })
+        .detach();
+        cx.notify();
     }
 }

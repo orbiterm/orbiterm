@@ -97,6 +97,11 @@ pub fn set_frame(frame: Rc<dyn Frame>, cx: &mut App) {
     cx.set_global(Main(frame));
 }
 
+/// Whether the page with this key is the one in front. True where no frame is known (a picture).
+pub fn in_front(key: &str, cx: &App) -> bool {
+    frame(cx).is_none_or(|f| f.front_page(cx).is_some_and(|k| k == key))
+}
+
 /// The main window. None only before its first one is made.
 pub fn frame(cx: &App) -> Option<Rc<dyn Frame>> {
     Some(cx.try_global::<Main>()?.0.clone())

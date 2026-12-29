@@ -4,6 +4,7 @@
 use crate::desk::Desk;
 use crate::{native, pin, window};
 use gpui::*;
+use orbiterm_base::paths::hidden;
 
 #[derive(Default)]
 struct Riders {
@@ -97,11 +98,6 @@ impl Loop {
     pub fn held(&self, now: std::time::Instant) -> bool {
         self.until.is_some_and(|u| now < u)
     }
-}
-
-/// Runs that are watched from outside show and move no window.
-fn hidden() -> bool {
-    std::env::var_os("ORBITERM_HIDDEN").is_some()
 }
 
 /// The windows with terminals, not the dashboard.
@@ -300,11 +296,6 @@ pub fn rejoin(cx: &mut App) {
             attach_now(handle, cx);
         }
     }
-}
-
-/// Whether this window stepped aside for a menu of the dashboard and is not on the screen now.
-pub fn is_away(handle: AnyWindowHandle, cx: &App) -> bool {
-    cx.try_global::<Riders>().is_some_and(|r| r.away.contains(&handle))
 }
 
 fn put_away(handle: AnyWindowHandle, cx: &mut App) {

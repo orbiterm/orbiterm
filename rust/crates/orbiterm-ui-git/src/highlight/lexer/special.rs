@@ -111,8 +111,16 @@ impl<'a> Lexer<'a> {
             return self.to(end, Some(Kind::Constant));
         }
         if ch == '\'' && id == "rust" {
-            let len = if next == '\\' { after[1..].find('\'').map(|e| e + 2) } else { Some(next.len_utf8()).filter(|n| after[*n..].starts_with('\'')) };
-            return match len {
+            // A letter, or a backslash and what it escapes, and the quote that closes it. A quote may be the line's last sign.
+            let mut chars = after.chars();
+            let first = chars.next().map_or(0, char::len_utf8);
+            let end = if next == '\\' {
+                let from = first + chars.next().map_or(0, char::len_utf8);
+                after[from..].find('\'').map(|e| from + e)
+            } else {
+                Some(first).filter(|n| *n > 0 && after[*n..].starts_with('\''))
+            };
+            return match end {
                 Some(n) => self.to(self.at + n + 2, Some(Kind::String)),
                 None => self.to(self.at + 1, None),
             };

@@ -1,12 +1,17 @@
 //! The profile's numbers (profile-stats.js, profile.css): the hours box (the strip of four, the weeks in bars, the records),
 //! MOST USED AI, the tokens box and "How XP and ranks work". All are plain functions: the page holds the data.
 
+mod ranks;
+mod weeks;
+
+pub use ranks::how_xp;
+
 use crate::common::{self, b, int, list, n, s, sans, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{dates, t, tp};
 use orbiterm_cloud::xp;
-use orbiterm_ui::{c, ca, fmt, mono, tip};
+use orbiterm_ui::{c, ca, fmt, mono, sysmono, tip};
 use serde_json::Value;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -15,7 +20,6 @@ const H: i64 = 3600;
 const WEEKS: usize = 5;
 const GOOD_DAY: i64 = 30 * 60;
 const FIRE: i64 = 5 * H;
-const FLAME_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 12"><path fill="#000" d="M5 0c.4 2.2 3.8 3.6 3.8 7.2A3.8 3.8 0 0 1 1.2 7.2c0-1.6.8-2.6 1.6-3.2-.1 1.2.4 2 1.1 2.4C3.6 4.2 4.2 2 5 0z"/></svg>"##;
 
 /// A small capital label of a part ("TODAY", "THIS WEEK").
 pub fn label(text: impl Into<SharedString>) -> Div {
@@ -33,7 +37,8 @@ pub fn heading(text: impl Into<SharedString>, note: Option<String>) -> Div {
             let text: SharedString = text.into();
             orbiterm_ui::shape::spaced(&text, 0.16, u(11.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0))
         })
-        .children(note.map(|n| div().min_w_0().text_color(c("txt3")).text_size(u(12.0)).font_family(sans()).child(n)))
+        .children(note.map(|n| div().min_w_0().text_color(c("txt3")).text_size(u(12.0)).line_height(u(14.0)).font_family(sans()).child(n)))
+        .h(u(15.0))
 }
 
 /// A dark box edged in the rank's colour.
@@ -94,11 +99,12 @@ fn week_text(sec: i64) -> String {
 
 /// Parts joined by a dot, each kept whole. Every line's first dot hangs out on the left, where it is cut off.
 pub(crate) fn dots<E: IntoElement>(parts: Vec<E>, wide: f32) -> Div {
-    dots_apart(parts, wide, 0.0)
+    dots_apart(parts, wide, 0.0, c("dim"))
 }
 
-pub(crate) fn dots_apart<E: IntoElement>(parts: Vec<E>, wide: f32, rows: f32) -> Div {
-    div().overflow_hidden().child(div().flex().flex_wrap().gap_y(u(rows)).ml(u(-wide)).children(parts.into_iter().map(|p| div().flex().child(div().w(u(wide)).flex().justify_center().text_color(c("dim")).child("·")).child(div().whitespace_nowrap().child(p)))))
+/// The same with `rows` between its lines and dots in this colour.
+pub(crate) fn dots_apart<E: IntoElement>(parts: Vec<E>, wide: f32, rows: f32, dot: Hsla) -> Div {
+    div().overflow_hidden().child(div().flex().flex_wrap().gap_y(u(rows)).ml(u(-wide)).children(parts.into_iter().map(|p| div().flex().child(div().w(u(wide)).flex().justify_center().text_color(dot).child("·")).child(div().whitespace_nowrap().child(p)))))
 }
 
 /// Where the hours box stands: its width decides which numbers and lines have room.
@@ -121,7 +127,6 @@ fn skeleton(w: f32, h: f32) -> Div {
     div().w(u(w)).h(u(h)).bg(ca("accent", 0.1)).rounded(u(3.0))
 }
 
-/// Four boxes side by side, two by two in a narrow box.
 /// A 1 px dashed line (CSS's `border-top: 1px dashed`: dashes 2.5 px long with gaps as long), as wide as its box.
 fn dashes(color: Hsla) -> impl IntoElement {
     canvas(
@@ -139,6 +144,7 @@ fn dashes(color: Hsla) -> impl IntoElement {
     .size_full()
 }
 
+/// Four boxes side by side, two by two in a narrow box.
 fn four(cells: [Div; 4], rc: Hsla, wide: f32) -> Div {
     let narrow = wide <= 520.0;
     let edge = rc.opacity(0.2);
@@ -192,7 +198,7 @@ impl Hours<'_> {
         let cell = |name: String, value: String, note: Div| {
             div()
                 .child(orbiterm_ui::shape::spaced(&name, 0.16, u(11.0)).text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0)))
-                .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(22.0)).line_height(u(26.0)).whitespace_nowrap().child(value))
+                .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(22.0)).line_height(u(26.0)).font_features(common::tabular()).whitespace_nowrap().child(value))
                 .child(note.text_size(u(13.0)).line_height(u(18.0)))
         };
         let quiet = |d: Div| div().text_color(c("txt3")).child(d);
@@ -219,7 +225,7 @@ impl Hours<'_> {
             None => Some(four(std::array::from_fn(|_| div().child(skeleton(56.0, 10.0).my(u(2.0))).child(skeleton(80.0, 22.0).my(u(2.0))).child(skeleton(104.0, 10.0).my(u(4.0)))), self.rc, self.wide())),
         };
         let (title, body) = match data {
-            Some(data) => self.weeks(data),
+            Some(data) => weeks::drawn(&self, data),
             None => {
                 let body = if self.failed {
                     div().flex().items_center().justify_center().min_h(u(196.0)).text_center().text_color(c("txt3")).child(t(if self.is_self { "profile.stats.waitYour" } else { "profile.stats.waitTheir" }))
@@ -239,131 +245,15 @@ impl Hours<'_> {
             .children(strip.map(dim))
             .child(div().px(u(20.0)).py(u(14.0)).child(div().flex().items_center().gap(u(8.0)).mb(u(8.0)).child(heading(title, Some(t("profile.stats.hoursADay"))).flex_1()).children(who)).child(dim(body)))
     }
+}
 
-    /// The heading and the chart: each week's days as bars, with the records under them.
-    fn weeks(&self, data: &Value) -> (String, Div) {
-        let (rc, wide) = (self.rc, self.wide());
-        let d = &data["days"];
-        let (start, end) = (s(d, "start"), s(d, "end"));
-        let mut secs: Vec<Option<i64>> = list(d, "seconds").iter().map(|v| v.as_f64().map(|f| f as i64)).collect();
-        let today_at = match (day_ms(&start), day_ms(&end)) {
-            (Some(a), Some(b)) => (b - a).num_days(),
-            _ => 0,
-        };
-        // Your own today follows your XP between two loads.
-        if self.is_self && end == chrono::Local::now().format("%Y-%m-%d").to_string() && let Some(day) = usize::try_from(today_at).ok().and_then(|i| secs.get_mut(i)) {
-            *day = Some(day.unwrap_or(0).max(self.x.map_or(0, |x| int(x, "today"))));
-        }
-        let joined = s(data, "joined");
-        let joined_in = |monday: &str| !joined.is_empty() && joined.as_str() >= monday && joined <= add_days(monday, 6);
-        // The first week drawn: one without work that is before they joined, or the one they joined in, isn't.
-        let mut first = 0;
-        while first < WEEKS - 1 {
-            let week = secs.iter().skip(first * 7).take(7);
-            let worked = week.clone().any(|v| v.unwrap_or(0) > 0);
-            let before = week.enumerate().any(|(i, v)| v.is_none() && (first * 7 + i) as i64 <= today_at) || joined_in(&add_days(&start, first as i64 * 7));
-            if worked || !before {
-                break;
-            }
-            first += 1;
-        }
-        let shown_weeks = WEEKS - first;
-        let goal = self.x.map(|x| int(x, "goal")).filter(|g| *g > 0).unwrap_or(3);
-        let shown = secs.get(first * 7..).unwrap_or_default();
-        let max = shown.iter().flatten().copied().max().unwrap_or(0).max(4 * H);
-        let high = |sec: i64| (sec as f32 / max as f32 * 96.0).round();
-        let lines: Vec<i64> = [4 * H, 8 * H].into_iter().filter(|s| *s <= max).collect();
-        // The numbers over today and each week's top day only, once the days are too narrow for one on every bar.
-        let room = wide > match shown_weeks {
-            5 => 1050.0,
-            4 => 850.0,
-            3 => 650.0,
-            2 => 455.0,
-            _ => 0.0,
-        };
-        let flames = wide > 455.0 || shown_weeks < 4;
-        let axis = div().relative().w(u(24.0)).flex_none().h(u(124.0)).children(lines.iter().map(|s| div().absolute().right_0().bottom(u(high(*s) - 7.0)).text_color(c("txt3")).text_size(u(11.0)).line_height(u(14.0)).child(tp("xp.dur.h", &[("h", &(s / H).to_string())]))));
-        let mut plot = div().flex().flex_1().min_w_0().gap(u(if wide <= 650.0 { 8.0 } else { 16.0 }));
-        for w in first..WEEKS {
-            let monday = add_days(&start, w as i64 * 7);
-            let at = |i: usize| (w * 7 + i) as i64;
-            let week: Vec<Option<i64>> = (0..7).map(|i| secs.get(w * 7 + i).copied().flatten()).collect();
-            let top = week.iter().flatten().copied().max().unwrap_or(0);
-            // Days before they joined have nothing, not even the baseline.
-            let pre = (0..7).find(|i| week[*i].is_some() || at(*i) >= today_at).unwrap_or(7);
-            let slots = week.iter().enumerate().map(|(i, v)| {
-                let (today, name) = (at(i) == today_at, dated(&add_days(&monday, i as i64)));
-                let slot = div().id(at(i) as usize).relative().flex().flex_col().items_center().justify_end().flex_1().min_w_0().h_full();
-                if at(i) > today_at {
-                    return slot.child(div().size(u(3.0)).rounded_full().bg(c("txt3")).mb(u(-1.0))).tooltip(tip(format!("{name} · {}", t("profile.stats.future"))));
-                }
-                let Some(sec) = *v else {
-                    return slot.tooltip(tip(if i < pre { format!("{name} · {}", t("profile.stats.beforeJoining")) } else { name }));
-                };
-                let said = format!("{} · {}", if today { t("profile.stats.todayCap") } else { name }, if sec > 0 { dur(sec) } else { t("profile.stats.noTime") });
-                let slot = slot.tooltip(tip(said));
-                if sec <= 0 {
-                    return slot;
-                }
-                let numbered = room || today || sec == top;
-                slot.when(sec >= FIRE && (flames || numbered), |d| d.child(div().id("five").flex_none().h(u(12.0)).aria_label(t("profile.stats.fiveHours")).child(orbiterm_ui::icon(FLAME_ICON, 0.8, c("accent-soft")))))
-                    .child(div().flex_none().mb(u(2.0)).text_size(u(11.0)).line_height(u(14.0)).whitespace_nowrap().font_weight(if today { FontWeight::BOLD } else { FontWeight::MEDIUM }).text_color(c(if today { "hi" } else { "txt2" })).when(!numbered, |d| d.opacity(0.0)).child(bar_text(sec)))
-                    .child({
-                        let (a, b) = if today { (1.0, 0.55) } else { (0.85, 0.35) };
-                        div()
-                            .flex_none()
-                            .w_full()
-                            .max_w(u(22.0))
-                            .h(u(high(sec).max(3.0)))
-                            .rounded_t(u(3.0))
-                            .bg(linear_gradient(180.0, linear_color_stop(rc.opacity(a), 0.0), linear_color_stop(rc.opacity(b), 1.0)))
-                            .when(today, |d| d.shadow(vec![BoxShadow { color: rc.opacity(0.5), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]))
-                    })
-            });
-            let rules = (pre < 7).then(|| {
-                let left = relative(pre as f32 / 7.0);
-                let rule = move |bottom: f32| div().absolute().right_0().left(left).bottom(u(bottom));
-                div()
-                    .absolute()
-                    .inset_0()
-                    .children(lines.iter().map(|s| rule(high(*s)).h(px(1.0)).child(dashes(ca("accent", 0.24)))))
-                    .child(rule(0.0).h(px(1.0)).bg(rc.opacity(0.35)))
-            });
-            let letters = div().flex().gap(u(4.0)).mt(u(4.0)).text_size(u(11.0)).line_height(u(14.0)).children((0..7).map(|i| {
-                let today = at(i) == today_at;
-                div().flex_1().min_w_0().flex().justify_center().text_color(c(if today { "hi" } else { "txt3" })).when(today, |d| d.font_weight(FontWeight::BOLD)).child(letter(i))
-            }));
-            let now = div().flex().gap(u(4.0)).h(u(14.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(10.0)).line_height(u(14.0)).children((0..7).map(|i| div().flex_1().min_w_0().flex().justify_center().whitespace_nowrap().when(at(i) == today_at, |d| d.child(t("xp.today")))));
-            let joined_here = joined_in(&monday) && joined != monday;
-            let name = if w == WEEKS - 1 { t("profile.stats.thisWeekLower") } else if joined_here { tp("profile.stats.joinedOn", &[("date", &short(&joined))]) } else { short(&monday) };
-            let total: i64 = week.iter().flatten().sum();
-            let good = week.iter().flatten().filter(|s| **s >= GOOD_DAY).count() as i64;
-            let sum = if week.iter().all(Option::is_none) {
-                String::new()
-            } else if good >= goal {
-                format!("{} · <b>{}</b>", week_text(total), t("profile.stats.goalMark"))
-            } else if joined_here {
-                week_text(total)
-            } else {
-                format!("{} · {}", week_text(total), tp("profile.stats.ofDays", &[("n", &good.to_string()), ("goal", &goal.to_string())]))
-            };
-            plot = plot.child(
-                div().id(("ps-wk", w)).flex().flex_col().flex_1().min_w_0().child(div().relative().flex().gap(u(4.0)).h(u(124.0)).children(rules).children(slots)).child(letters).child(now).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .mt(u(2.0))
-                        .pl(u(4.0))
-                        .text_size(u(12.0))
-                        .line_height(u(16.0))
-                        .child(orbiterm_ui::one_line(name).text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD))
-                        .child(div().h(u(16.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("txt3")).child(common::rich(&sum, FontWeight::SEMIBOLD))),
-                ),
-            );
-        }
-        let title = if shown_weeks == 1 { t("profile.thisWeek") } else { tp("profile.stats.lastWeeks", &[("n", &shown_weeks.to_string())]) };
-        (title, div().child(div().flex().gap(u(8.0)).child(axis).child(plot)).child(records(shown, data, self.is_self)))
-    }
+/// A line whose `<b>` parts stand out, their digits all as wide as each other.
+fn figures(html: &str) -> Div {
+    div().flex().whitespace_nowrap().children(html.split("<b>").enumerate().flat_map(|(i, part)| {
+        let (strong, rest) = part.split_once("</b>").filter(|_| i > 0).unwrap_or(("", part));
+        let bold = (!strong.is_empty()).then(|| div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).font_features(common::tabular()).child(strong.to_owned()));
+        [bold, (!rest.is_empty()).then(|| div().child(rest.to_owned()))].into_iter().flatten()
+    }))
 }
 
 /// One line under the chart: the active days, the daily average, the best week, the busiest day.
@@ -372,7 +262,7 @@ fn records(seconds: &[Option<i64>], data: &Value, is_self: bool) -> Div {
     let mut parts: Vec<Stateful<Div>> = Vec::new();
     let mut part = |html: String| {
         let id = parts.len();
-        parts.push(div().id(("ps-rec", id)).child(common::rich(&html, FontWeight::SEMIBOLD)));
+        parts.push(div().id(("ps-rec", id)).child(figures(&html)));
     };
     if !active.is_empty() {
         part(plural("profile.stats.activeDays", active.len() as i64));
@@ -393,7 +283,7 @@ fn records(seconds: &[Option<i64>], data: &Value, is_self: bool) -> Div {
             parts.push(last.tooltip(tip(said)));
         }
     }
-    let body = if parts.is_empty() { div().child(t(if is_self { "profile.stats.recordsSelf" } else { "profile.stats.recordsNone" })) } else { dots_apart(parts, 21.0, 4.0) };
+    let body = if parts.is_empty() { div().child(t(if is_self { "profile.stats.recordsSelf" } else { "profile.stats.recordsNone" })) } else { dots_apart(parts, 21.0, 4.0, c("dim")) };
     div().mt(u(10.0)).pt(u(10.0)).border_t_1().border_color(orbiterm_ui::hair()).text_color(c("txt2")).child(body)
 }
 
@@ -447,7 +337,7 @@ pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool, who: Option<A
     let pct = percents(&items.iter().map(|(a, s)| (*s, *a)).collect::<Vec<_>>());
     let pct_text = |p: i64| if p > 0 { fmt::percent(p as f64 / 100.0, 0) } else { "<1%".to_owned() };
     let sum: f64 = items.iter().map(|(_, s)| s).sum();
-    let stack = div().flex().gap(px(2.0)).h(u(10.0)).mb(u(10.0)).children(items.iter().map(|(a, s)| {
+    let stack = div().flex().gap(px(2.0)).h(u(10.0)).mb(u(12.0)).children(items.iter().map(|(a, s)| {
         div().id(AIS[*a].0).h_full().min_w(px(3.0)).rounded(u(3.0)).bg(c(AIS[*a].2)).w(relative((*s / sum) as f32)).tooltip(tip(format!("{} · {}", AIS[*a].1, xp::hours(*s as i64))))
     }));
     let rows = div().flex().flex_col().gap(u(6.0)).children(items.iter().enumerate().map(|(i, (a, s))| {
@@ -459,8 +349,9 @@ pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool, who: Option<A
             .line_height(u(18.0))
             .child(div().size(u(10.0)).rounded(u(2.0)).bg(c(AIS[*a].2)).flex_none())
             .child(orbiterm_ui::one_line(AIS[*a].1).flex_1().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD))
+            .font_features(common::tabular())
             .child(div().w(u(44.0)).text_right().text_color(c("hi")).child(pct_text(pct[i])))
-            .child(div().min_w(u(56.0)).whitespace_nowrap().text_right().text_color(c("txt3")).child(xp::hours(*s as i64)))
+            .child(div().flex_none().w(u(56.0)).text_right().text_color(c("txt3")).child(xp::hours(*s as i64)))
     }));
     let model = common::opt(data, "model").map(|m| div().mt(u(10.0)).text_size(u(12.0)).line_height(u(16.0)).text_color(c("txt3")).child(model_line(&tp("profile.stats.mostUsedModel", &[("model", &m)]))));
     wrap(div().flex().flex_col().child(stack).child(rows).children(model))
@@ -533,61 +424,6 @@ pub fn tokens_box(tok: Option<&Value>, loading: bool, rc: Hsla, narrow: bool, wh
     Some(frame(two(stats, rows)))
 }
 
-// ---------- How XP and ranks work ----------
-
-/// Folded; `open` is its state.
-pub fn how_xp(level: i64, goal: i64, open: bool, narrow: bool, toggle: impl Fn(&mut Window, &mut App) + 'static) -> Div {
-    let head = div()
-        .id("how-xp")
-        .flex()
-        .items_center()
-        .gap(u(8.0))
-        .min_h(u(28.0))
-        .cursor_pointer()
-        .text_color(c("txt2"))
-        .font_weight(FontWeight::SEMIBOLD)
-        .hover(|s| s.text_color(c("hi")))
-        .role(Role::Button)
-        .tab_index(0)
-        .focus_visible(|s| s.text_color(c("hi")))
-        .aria_label(t("profile.how.title"))
-        .on_click(move |_, window, cx| toggle(window, cx))
-        .child(div().text_color(c("accent")).child(if open { "▾" } else { "▸" }))
-        .child(t("profile.how.title"));
-    let mut col = div().flex().flex_col().pt(u(4.0)).font_family(sans()).text_size(u(13.0)).child(head);
-    if open {
-        let ranks = div().flex().flex_col().gap(u(2.0)).children(xp::RANKS.iter().map(|k| {
-            let state = if level > k.to { 0 } else if level >= k.from { 1 } else { 2 };
-            let color: Hsla = rgb(((k.color.0 as u32) << 16) | ((k.color.1 as u32) << 8) | k.color.2 as u32).into();
-            div()
-                .flex()
-                .items_center()
-                .gap(u(10.0))
-                .h(u(28.0))
-                .px(u(8.0))
-                .rounded(u(3.0))
-                .when(state == 1, |d| d.bg(color.opacity(0.14)))
-                .child(div().size(u(8.0)).rounded_full().bg(if state == 2 { color.opacity(0.35) } else { color }))
-                .child(div().w(u(120.0)).text_color(if state == 2 { c("txt3") } else { color }).font_weight(FontWeight::SEMIBOLD).child(k.name()))
-                .child(div().flex_1().text_color(c("txt3")).child(tp("profile.how.levels", &[("from", &k.from.to_string()), ("to", &k.to.to_string())])))
-                .child(div().text_color(c("hi")).child(match state { 0 => "✓".to_owned(), 1 => t("profile.how.you"), _ => String::new() }))
-        }));
-        let rule = |text: String| div().flex().gap(u(8.0)).line_height(u(20.0)).child(div().text_color(c("accent")).child("•")).child(div().flex_1().text_color(c("txt2")).child(text));
-        let rules = div()
-            .flex()
-            .flex_col()
-            .gap(u(6.0))
-            .child(rule(t("profile.how.r1")))
-            .child(rule(t("profile.how.r2")))
-            .child(rule(t("profile.how.r3")))
-            .child(rule(tp("profile.how.r4", &[("goal", &goal.to_string())])))
-            .child(rule(t("profile.how.r5")));
-        let part = |head: Div, body: Div| div().flex().flex_col().min_w_0().when(!narrow, |d| d.flex_1()).gap(u(12.0)).child(head).child(body);
-        col = col.child(div().flex().mt(u(16.0)).map(|d| if narrow { d.flex_col().gap(u(24.0)) } else { d.gap(u(32.0)) }).child(part(heading(t("profile.how.ranks"), None), ranks)).child(part(heading("XP", None), rules)));
-    }
-    col
-}
-
 /// UP NEXT (profile-stats.js `next`): the badges nearest their first tier, as three small rows with a bar. `mine` is your
 /// badges answer; nothing while it is unknown or you are signed out. On Fire, Week of Work, Veteran and Founder are left out.
 /// `wide`: the width of the box it stands in.
@@ -613,10 +449,10 @@ pub fn up_next(mine: Option<&Value>, wide: f32, cx: &mut App) -> Option<Div> {
         .collect();
     list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then((n(&a.0["progress"], "next") - n(&a.0["progress"], "value")).partial_cmp(&(n(&b.0["progress"], "next") - n(&b.0["progress"], "value"))).unwrap_or(std::cmp::Ordering::Equal)));
     list.truncate(3);
-    let head = label(t("profile.stats.upNext"));
+    let head = label(t("profile.stats.upNext")).text_color(c("txt2"));
     // Beside the three when there is room, over them when not.
     let (beside, stacked) = (wide > 820.0, wide <= 520.0);
-    let root = div().flex().mb(u(18.0)).map(|d| if beside { d.items_center().gap(u(20.0)) } else { d.flex_col().gap(u(10.0)) });
+    let root = div().flex().mb(u(18.0)).map(|d| if beside { d.items_center().gap(u(28.0)) } else { d.flex_col().gap(u(12.0)) });
     let head = head.flex_none().when(beside, |d| d.w(u(88.0)));
     if list.is_empty() {
         return Some(root.child(head).child(div().text_color(c("txt3")).text_size(u(13.0)).child(t("profile.stats.noNext"))));
@@ -650,23 +486,26 @@ pub fn up_next(mine: Option<&Value>, wide: f32, cx: &mut App) -> Option<Div> {
                         .gap(u(6.0))
                         .child(
                             div()
+                                // The name and its tier stay whole: without room beside them the amount goes under them.
                                 .flex()
+                                .flex_wrap()
                                 .items_baseline()
-                                .gap(u(8.0))
+                                .gap_x(u(8.0))
                                 .text_size(u(13.0))
-                                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("txt2")).child(StyledText::new(text).with_highlights([(bold, HighlightStyle { color: Some(c("hi")), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })])))
-                                .child(div().flex_none().text_color(c("txt2")).text_size(u(12.0)).child(crate::badges::amount(&bd["progress"]))),
+                                .line_height(u(18.0))
+                                .child(div().min_w_0().whitespace_nowrap().text_color(c("txt2")).child(StyledText::new(text).with_highlights([(bold, HighlightStyle { color: Some(c("hi")), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })])))
+                                .child(div().ml_auto().flex_none().whitespace_nowrap().text_color(c("txt2")).text_size(u(12.0)).font_features(common::tabular()).child(crate::badges::amount(&bd["progress"]))),
                         )
                         .child(div().h(u(6.0)).w_full().rounded(u(3.0)).bg(q.opacity(0.16)).child(div().h_full().w(relative(pct as f32)).rounded(u(3.0)).bg(q))),
                 )
         })
         .collect();
-    Some(root.child(head).child(div().flex_1().min_w_0().grid().grid_cols(if stacked { 1 } else { 3 }).gap_x(u(28.0)).gap_y(u(12.0)).children(rows)))
+    Some(root.child(head).child(div().flex_1().min_w_0().grid().grid_cols(if stacked { 1 } else { 3 }).gap_x(u(if beside { 28.0 } else { 20.0 })).gap_y(u(12.0)).children(rows)))
 }
 
 /// "most used model: <b>name</b>": the name in the monospace, a step lighter than the words.
 fn model_line(text: &str) -> Div {
     let (head, rest) = text.split_once("<b>").unwrap_or((text, ""));
     let (name, tail) = rest.split_once("</b>").unwrap_or((rest, ""));
-    div().flex().flex_wrap().child(head.to_owned()).child(div().text_color(c("txt2")).font_family(mono()).font_weight(FontWeight::MEDIUM).child(name.to_owned())).child(tail.to_owned())
+    div().flex().flex_wrap().child(head.to_owned()).child(div().text_color(c("txt2")).font_family(sysmono()).font_weight(FontWeight::MEDIUM).child(name.to_owned())).child(tail.to_owned())
 }

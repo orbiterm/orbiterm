@@ -1,8 +1,19 @@
 //! The box at the foot: the field, its tools, the nudge button and its wait.
 use super::*;
+use crate::parts::UP_DOWN;
 
-/// One of the three buttons beside the box.
-pub(super) fn well_tool(id: &'static str, label: String, title: String, on: bool) -> Stateful<Div> {
+#[derive(Clone, Copy, PartialEq)]
+enum Tool {
+    Plain,
+    /// Its mode is on, or its list open.
+    On,
+    /// It can't be used now.
+    Still,
+}
+
+/// One of the three buttons beside the box; what is in it takes its colour.
+fn well_tool(id: &'static str, label: String, title: String, tool: Tool) -> Stateful<Div> {
+    let on = tool == Tool::On;
     div()
         .id(id)
         .flex()
@@ -12,7 +23,9 @@ pub(super) fn well_tool(id: &'static str, label: String, title: String, on: bool
         .size(u(42.0))
         .rounded(u(2.0))
         .bg(if on { ca("accent", 0.22) } else { ca("glass-top", 0.55) })
-        .when(!on, |d| d.hover(|s| s.bg(ca("glass-top", 0.95))))
+        .text_color(c(if on { "accent-soft" } else { "txt3" }))
+        .cursor(if tool == Tool::Still { CursorStyle::Arrow } else { pointer() })
+        .when(tool == Tool::Plain, |d| d.hover(|s| s.bg(ca("glass-top", 0.95)).text_color(c("hi"))))
         .aria_label(label)
         .tooltip(ui::tip(title))
 }
@@ -94,27 +107,26 @@ impl ChatPage {
             _ => (tp("messages.ndg.aria.other", &[("name", name), ("why", why.trim_end_matches('.'))]), why),
         };
         let id = id.to_owned();
-        let col = c("txt3");
-        well_tool("nudge", label, title, false)
+        let mark = parts::drawing(NUDGE, 22.0).when(!ready, |d| d.opacity(0.32));
+        well_tool("nudge", label, title, if ready { Tool::Plain } else { Tool::Still })
             .relative()
             .ml(u(4.0))
             .gap(u(5.0))
             .when(price.is_some(), |d| d.w_auto().pl(u(8.0)).pr(u(10.0)))
-            .map(|d| if ready { d.cursor(pointer()) } else { d.cursor(CursorStyle::Arrow) })
-            .when(wait.is_none(), |d| d.child(svg().data(NUDGE.as_bytes()).size(u(22.0)).flex_none().text_color(if ready { col } else { col.opacity(0.32) })))
-            .when_some(price, |d, p| d.child(div().font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(u(11.0)).line_height(relative(1.0)).text_color(if ready { c("accent-pale") } else { col.opacity(0.8) }).child(p)))
+            .when(wait.is_none(), |d| d.child(mark))
+            .when_some(price, |d, p| d.child(div().font_family(ui::sysmono()).font_weight(FontWeight::SEMIBOLD).text_size(u(11.0)).line_height(relative(1.0)).text_color(if ready { c("accent-pale") } else { ca("txt3", 0.8) }).child(p)))
             .when_some(wait, |d, (left, share)| d.child(ring(share)).child(div().font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(relative(1.0)).text_color(c("txt2")).child(left)))
             .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |m, cx| m.nudge(&id, cx))))
     }
 
     pub(super) fn composer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let (name, state) = {
+        let (name, state, waiting) = {
             let s = self.store.read(cx);
-            (s.name_of(id), s.friend(id).map(|f| s.nudge_state(f)))
+            (s.name_of(id), s.friend(id).map(|f| s.nudge_state(f)), s.waits_for(id))
         };
-        let gone = state.is_none();
+        let gone = state.is_none() && !waiting;
         self.arm_clock(matches!(state, Some(Nudge::Wait(_) | Nudge::Streak(_))), cx);
-        let holder = if gone { t("messages.holder.gone") } else if self.code { t("messages.holder.code") } else { tp("messages.holder.message", &[("name", &name)]) };
+        let holder = if waiting { String::new() } else if gone { t("messages.holder.gone") } else if self.code { t("messages.holder.code") } else { tp("messages.holder.message", &[("name", &name)]) };
         if self.holder.as_ref().is_none_or(|h| h.0 != holder || h.1 != gone) {
             self.input.update(cx, |i, cx| {
                 i.set_placeholder(holder.clone(), window, cx);
@@ -135,9 +147,37 @@ impl ChatPage {
         });
         let can_send = !gone && !self.input.read(cx).value().trim().is_empty();
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
-        let nudge = state.map(|s| self.nudge_button(id, &name, s, cx));
-        let reply = self.reply.clone().map(|q| {
-            let who = if q.who == "me" { t("messages.reply.self") } else { tp("messages.reply.to", &[("name", &name)]) };
+        let nudge = match state {
+            Some(s) => Some(self.nudge_button(id, &name, s, cx)),
+            None => waiting.then(|| well_tool("nudge", t("messages.chat.nudge"), t("messages.chat.nudgeTitle"), Tool::Plain).ml(u(4.0)).child(parts::drawing(NUDGE, 22.0))),
+        };
+        let reply = self.reply_strip(&name, cx);
+        let code_bar = self.code_bar(window, cx);
+        let suggest = self.suggestions(cx);
+        let send = self.send_button(can_send, cx);
+        let field = self.field(gone, focused, send, cx);
+        let well = self.well(nudge, cx);
+        let tall = (window.viewport_size().height / rem(cx) * ui::TEXT - 150.0).min(300.0);
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .shadow(vec![BoxShadow { color: ca("accent", 0.08), offset: point(px(0.0), px(-1.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: false }])
+            // The window's own round corners.
+            .rounded_b(px(10.0))
+            .bg(ca("panel", 0.92))
+            .children(reply)
+            .children(code_bar)
+            .children(suggest)
+            .child(div().flex().items_end().gap(u(8.0)).pt(u(6.0)).px(u(6.0)).pb(u(8.0)).child(field).child(well))
+            .children(self.picker.as_ref().map(|(p, _)| div().absolute().left(u(6.0)).right(u(6.0)).bottom(relative(1.0)).mb(u(4.0)).h(u(tall)).flex().justify_end().child(div().w(u(360.0)).h_full().child(p.clone()))))
+    }
+
+    /// The strip above the box that says what is being answered.
+    fn reply_strip(&self, name: &str, cx: &mut Context<Self>) -> Option<Div> {
+        self.reply.clone().map(|q| {
+            let who = if q.who == "me" { t("messages.reply.self") } else { tp("messages.reply.to", &[("name", name)]) };
             div()
                 .flex()
                 .flex_none()
@@ -163,13 +203,23 @@ impl ChatPage {
                         .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(who))
                         .child(one_line(if q.text.is_empty() { "…".to_owned() } else { q.text }).text_color(c("dim"))),
                 )
-                .child(ui::icon_button("unreply", icons::CLOSE, t("messages.chat.unreplyTitle")).on_click(cx.listener(|this, _, _, cx| {
+                .child(parts::cross("unreply", t("messages.chat.unreplyTitle")).on_click(cx.listener(|this, _, _, cx| {
                     this.reply = None;
                     cx.notify();
                 })))
-        });
-        let code_bar = self.code.then(|| {
-            let small = |id: &'static str, title: &str, label: String| {
+        })
+    }
+
+    /// The bar of code mode: its language and "send as text".
+    fn code_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        self.code.then(|| {
+            // Too narrow for it all, the words of both texts go under each other, each word whole.
+            let words = |text: String, weight: FontWeight| {
+                let font = Font { weight, ..gpui::font(mono()) };
+                let least = parts::longest_word(&text, font, u(11.0), window);
+                div().min_w(least).font_weight(weight).child(text)
+            };
+            let small = |id: &'static str, title: &str| {
                 div()
                     .id(id)
                     .flex()
@@ -187,9 +237,14 @@ impl ChatPage {
                     .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
                     .aria_label(t(title))
                     .tooltip(ui::tip(t(title)))
-                    .child(label)
             };
+            // As wide as its longest language, as a browser's list is; WebKit on the Mac draws it its own way.
+            let names: Vec<String> = std::iter::once(t("messages.lang.guess")).chain(text::LANGS.iter().map(|l| text::lang_name(l))).collect();
+            let longest = names.into_iter().max_by_key(|n| n.chars().count()).unwrap_or_default();
             let lang = if self.lang.is_empty() { t("messages.lang.guess") } else { text::lang_name(&self.lang) };
+            let lang = div().relative().whitespace_nowrap().child(div().invisible().child(longest)).child(div().absolute().left_0().top_0().child(lang));
+            let list = small("lang", "messages.chat.langTitle").bg(ca("deep", 0.55)).child(lang);
+            let list = if cfg!(target_os = "macos") { list.h(u(18.0)).rounded(u(5.0)).gap(u(7.0)).pr(u(4.0)).child(parts::drawing(UP_DOWN, 9.0)) } else { list.child(ui::icon(icons::CHEVRON_DOWN, 0.6, c("dim"))) };
             div()
                 .flex()
                 .flex_none()
@@ -199,9 +254,10 @@ impl ChatPage {
                 .mx(u(6.0))
                 .font_family(mono())
                 .text_size(u(11.0))
+                .line_height(relative(1.4))
                 .text_color(c("dim"))
-                .child(div().font_weight(FontWeight::BOLD).text_color(c("accent")).child(ui::tagged::plain(&t("messages.chat.codeLabel"), &[])))
-                .child(small("lang", "messages.chat.langTitle", lang).child(ui::icon(icons::CHEVRON_DOWN, 0.6, c("dim"))).on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                .child(words(ui::tagged::plain(&t("messages.chat.codeLabel"), &[]), FontWeight::BOLD).text_color(c("accent")))
+                .child(list.on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                     let page = cx.entity();
                     let pick = move |l: &'static str| {
                         let page = page.clone();
@@ -218,10 +274,14 @@ impl ChatPage {
                     let menu = Menu::open(items, ev.position(), window, cx);
                     this.show_menu(menu, cx);
                 })))
-                .child(one_line(t("messages.chat.codeKeys")).flex_1().text_color(c("faint")))
-                .child(small("as-text", "messages.chat.asTextTitle", t("messages.chat.asText")).on_click(cx.listener(|this, _, window, cx| this.switch_mode(false, window, cx))))
-        });
-        let suggest = (!self.suggest.is_empty()).then(|| {
+                .child(words(t("messages.chat.codeKeys"), FontWeight::NORMAL).flex_1().text_color(c("faint")))
+                .child(small("as-text", "messages.chat.asTextTitle").child(t("messages.chat.asText")).on_click(cx.listener(|this, _, window, cx| this.switch_mode(false, window, cx))))
+        })
+    }
+
+    /// The emoji that fit the `:word` being typed.
+    fn suggestions(&self, cx: &mut Context<Self>) -> Option<Div> {
+        (!self.suggest.is_empty()).then(|| {
             let each = self.suggest.iter().enumerate().map(|(i, e)| {
                 div()
                     .id(("suggest", i))
@@ -237,7 +297,7 @@ impl ChatPage {
                     .cursor(pointer())
                     .aria_label(e.name.clone())
                     .child(div().text_size(u(17.0)).child(e.ch.clone()))
-                    .child(format!(":{}", e.codes.first().unwrap_or(&e.name)))
+                    .child(e.codes.first().unwrap_or(&e.name).clone())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.take_suggestion(i, window, cx);
                         this.focus_box(window, cx);
@@ -257,10 +317,14 @@ impl ChatPage {
                 .border_color(ca("accent", 0.3))
                 .bg(ca("bg", 0.92))
                 .text_size(u(12.0))
+                .line_height(u(18.0))
                 .children(each)
                 .child(div().ml_auto().pr(u(4.0)).text_size(u(10.0)).text_color(c("faint")).child(t("messages.emoji.pick")))
-        });
-        let send = div()
+        })
+    }
+
+    fn send_button(&self, can_send: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
             .id("send")
             .flex()
             .flex_none()
@@ -278,13 +342,24 @@ impl ChatPage {
                 }
                 d.bg(linear_gradient(135.0, linear_color_stop(c("accent-soft"), 0.0), linear_color_stop(c("accent"), 1.0)))
                     .cursor(pointer())
-                    .hover(|s| s.bg(c("accent-soft")))
+                    .hover(|s| s.bg(linear_gradient(135.0, linear_color_stop(ui::lit(c("accent-soft"), 1.12), 0.0), linear_color_stop(ui::lit(c("accent"), 1.12), 1.0))))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.send(window, cx);
                         this.focus_box(window, cx);
                     }))
-            });
-        let field = div()
+            })
+    }
+
+    /// The text field with its send button.
+    fn field(&mut self, gone: bool, focused: bool, send: Stateful<Div>, cx: &mut Context<Self>) -> Div {
+        // An empty box is as tall as its wrapped hint, as a browser's text area is (messages.js growChat takes its scrollHeight): WebKit
+        // counts the hint's rows from the top padding down, Chromium adds the bottom padding too.
+        self.hint = if gone { 0 } else { self.input.read(cx).hint_rows() };
+        let (rows, pad_bottom) = (self.hint.max(1) as f32, if cfg!(target_os = "macos") && self.hint >= 2 { 0.0 } else { 12.0 });
+        let most = if self.code { 220.0 } else { 120.0 } - pad_bottom;
+        let empty = self.input.read(cx).value().is_empty();
+        let hint_h = (self.hint >= 2).then(|| (18.0 * rows).min(most - 12.0));
+        div()
             .flex()
             .flex_1()
             .min_w_0()
@@ -300,47 +375,41 @@ impl ChatPage {
                     .flex_1()
                     .min_w_0()
                     .my(u(2.0))
-                    .py(u(12.0))
+                    .pb(u(pad_bottom))
                     .pl(u(8.0))
-                    .pr(u(4.0))
+                    // A line of code runs on to the edge, a text wraps before it.
+                    .pr(u(if self.code { 0.0 } else { 4.0 }))
                     .text_color(c("hi"))
                     .line_height(u(18.0))
                     .map(|d| if self.code { d.font_family(mono()).text_size(u(12.0)) } else { d.text_size(u(14.0)) })
-                    .child(Textarea::new(&self.input)),
+                    // At its limit the space above the text scrolls away with it.
+                    .child(div().flex().flex_col().max_h(u(most)).child(div().h(u(12.0)).min_h_0()).child(div().flex().flex_col().flex_none().when_some(hint_h, |d, h| d.h(u(h))).map(|d| if gone && empty { d.text_color(c("faint")).child(t("messages.holder.gone")) } else { d.child(Textarea::new(&self.input)) }))),
             )
-            .child(send);
+            .child(send)
+    }
+
+    /// The three tools beside the field.
+    fn well(&self, nudge: Option<Stateful<Div>>, cx: &mut Context<Self>) -> Div {
         let picking = self.picker.is_some();
-        let well = div()
+        let mode = |on: bool| if on { Tool::On } else { Tool::Plain };
+        div()
             .flex()
             .flex_none()
             .gap(u(2.0))
             .p(u(2.0))
             .rounded(u(3.0))
             .bg(ca("deep", 0.55))
-            .child(well_tool("emoji", t("messages.chat.emoji"), t("messages.chat.emojiTitle"), picking).cursor(pointer()).child(ui::icon(EMOJI, 22.0 / ui::TEXT, c(if picking { "accent-soft" } else { "txt3" }))).on_click(cx.listener(|this, _, window, cx| {
+            .shadow(vec![BoxShadow::new(px(0.0), px(0.0), c("deep")).blur_radius(px(4.0)).inset()])
+            .child(well_tool("emoji", t("messages.chat.emoji"), t("messages.chat.emojiTitle"), mode(picking)).child(parts::drawing(EMOJI, 22.0)).on_click(cx.listener(|this, _, window, cx| {
                 if !this.close_picker(true, window, cx) {
                     this.open_picker(window, cx);
                 }
             })))
             .child(
-                well_tool("code", t("messages.chat.code"), t("messages.chat.codeTitle"), self.code)
-                    .cursor(pointer())
-                    .child(ui::icon(CODE, 22.0 / ui::TEXT, c(if self.code { "accent-soft" } else { "txt3" })))
+                well_tool("code", t("messages.chat.code"), t("messages.chat.codeTitle"), mode(self.code))
+                    .child(parts::drawing(CODE, 22.0))
                     .on_click(cx.listener(|this, _, window, cx| this.switch_mode(!this.code, window, cx))),
             )
-            .children(nudge);
-        let tall = (window.viewport_size().height / rem(cx) * ui::TEXT - 150.0).clamp(120.0, 300.0);
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .shadow(vec![BoxShadow { color: ca("accent", 0.08), offset: point(px(0.0), px(-1.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: false }])
-            .bg(ca("panel", 0.92))
-            .children(reply)
-            .children(code_bar)
-            .children(suggest)
-            .child(div().flex().items_end().gap(u(8.0)).pt(u(6.0)).px(u(6.0)).pb(u(8.0)).child(field).child(well))
-            .children(self.picker.as_ref().map(|(p, _)| div().absolute().right(u(6.0)).bottom(relative(1.0)).mb(u(4.0)).w(u(360.0)).max_w(relative(0.97)).h(u(tall)).child(p.clone())))
+            .children(nudge)
     }
 }

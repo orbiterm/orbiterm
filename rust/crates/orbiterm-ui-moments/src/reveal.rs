@@ -184,7 +184,7 @@ impl Now {
             top += tall;
             let come = ((after - if fast { 0.0 } else { l.at }) / 450.0).clamp(0.0, 1.0);
             // Made ahead, so that the frame it comes in is as quick as the others.
-            let look = || Look { size: l.size, weight: l.weight, apart: l.apart, tall: l.tall, shades: l.shades, blur: 0.0, fine: 1.0 };
+            let look = || Look { family: orbiterm_ui::mono(), size: l.size, weight: l.weight, apart: l.apart, tall: l.tall, shades: l.shades, blur: 0.0, fine: 1.0 };
             let words = r.shelf.words(("reveal", i), &[(l.text, l.color)], look, l.size, window);
             if come <= 0.0 {
                 continue;

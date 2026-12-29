@@ -273,10 +273,10 @@ impl Element for &'static str {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        text_layout.prepaint(bounds, self)
+        text_layout.prepaint(bounds, &SharedString::new_static(self), window)
     }
 
     fn paint(
@@ -339,10 +339,10 @@ impl Element for SharedString {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        text_layout.prepaint(bounds, self.as_ref())
+        text_layout.prepaint(bounds, self, window)
     }
 
     fn paint(
@@ -557,10 +557,10 @@ impl Element for StyledText {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        self.layout.prepaint(bounds, &self.text)
+        self.layout.prepaint(bounds, &self.text, window)
     }
 
     fn paint(
@@ -579,7 +579,7 @@ impl Element for StyledText {
 
 /// The Layout for TextElement. This can be used to map indices to pixels and vice versa.
 #[derive(Default, Clone)]
-pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>);
+pub struct TextLayout(pub(crate) Rc<RefCell<Option<TextLayoutInner>>>);
 
 #[derive(Clone, Copy)]
 enum TextPaintPass {
@@ -588,17 +588,33 @@ enum TextPaintPass {
     Foreground,
 }
 
-struct TextLayoutInner {
+pub(crate) struct TextLayoutInner {
     len: usize,
-    lines: SmallVec<[WrappedLine; 1]>,
-    line_height: Pixels,
+    pub(crate) lines: SmallVec<[WrappedLine; 1]>,
+    pub(crate) line_height: Pixels,
     wrap_width: Option<Pixels>,
     truncate_width: Option<Pixels>,
     size: Option<Size<Pixels>>,
-    bounds: Option<Bounds<Pixels>>,
+    pub(crate) bounds: Option<Bounds<Pixels>>,
+    /// ORBITERM: which text of the window it is, if it can be selected.
+    pub(crate) key: Option<crate::TextKey>,
 }
 
 impl TextLayout {
+    /// ORBITERM: of one line that stands at its place already (text_select.rs).
+    pub(crate) fn placed(line: WrappedLine, line_height: Pixels, bounds: Bounds<Pixels>) -> Self {
+        Self(Rc::new(RefCell::new(Some(TextLayoutInner {
+            len: line.len(),
+            lines: smallvec::smallvec![line],
+            line_height,
+            wrap_width: None,
+            truncate_width: None,
+            size: Some(bounds.size),
+            bounds: Some(bounds),
+            key: None,
+        }))))
+    }
+
     fn layout(
         &self,
         text: SharedString,
@@ -774,6 +790,7 @@ impl TextLayout {
                         truncate_width,
                         size: Some(Size::default()),
                         bounds: None,
+                        key: None,
                     });
                     return Size::default();
                 };
@@ -782,7 +799,8 @@ impl TextLayout {
                 for line in &lines {
                     let line_size = line.size(line_height);
                     size.height += line_size.height;
-                    size.width = size.width.max(line_size.width).ceil();
+                    // ORBITERM: not a whole pixel; the layout goes up to 1/64 (taffy.rs).
+                    size.width = size.width.max(line_size.width);
                 }
 
                 element_state.0.borrow_mut().replace(TextLayoutInner {
@@ -793,6 +811,7 @@ impl TextLayout {
                     truncate_width,
                     size: Some(size),
                     bounds: None,
+                    key: None,
                 });
 
                 size
@@ -800,17 +819,29 @@ impl TextLayout {
         })
     }
 
-    fn prepaint(&self, bounds: Bounds<Pixels>, text: &str) {
-        let mut element_state = self.0.borrow_mut();
-        let element_state = element_state
+    fn prepaint(&self, bounds: Bounds<Pixels>, text: &SharedString, window: &mut Window) {
+        self.0
+            .borrow_mut()
             .as_mut()
             .with_context(|| format!("measurement has not been performed on {text}"))
-            .unwrap();
-        element_state.bounds = Some(bounds);
+            .unwrap()
+            .bounds = Some(bounds);
+        self.note(text, window);
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
-        self.paint_lines(TextPaintPass::All, window, cx)
+        // ORBITERM: a selected part (text_select.rs) lies between the backgrounds and the letters.
+        let painted = if let Some((part, selection)) = self.selected(window) {
+            self.paint_lines(TextPaintPass::Background, None, window, cx)
+                .and_then(|_| {
+                    self.paint_selection(&part, selection.color, window);
+                    let recolor = selection.text.map(|color| (part, color));
+                    self.paint_lines(TextPaintPass::Foreground, recolor, window, cx)
+                })
+        } else {
+            self.paint_lines(TextPaintPass::All, None, window, cx)
+        };
+        painted
             .with_context(|| format!("failed to paint {text}"))
             .unwrap();
     }
@@ -819,17 +850,19 @@ impl TextLayout {
     /// content, such as highlights, between the backgrounds and the text. Follow it with
     /// [`Self::paint_foreground`] to paint the glyphs.
     pub fn paint_background(&self, window: &mut Window, cx: &mut App) -> anyhow::Result<()> {
-        self.paint_lines(TextPaintPass::Background, window, cx)
+        self.paint_lines(TextPaintPass::Background, None, window, cx)
     }
 
     /// Paints the glyphs and decorations of the text without the run backgrounds.
     pub fn paint_foreground(&self, window: &mut Window, cx: &mut App) -> anyhow::Result<()> {
-        self.paint_lines(TextPaintPass::Foreground, window, cx)
+        self.paint_lines(TextPaintPass::Foreground, None, window, cx)
     }
 
     fn paint_lines(
         &self,
         pass: TextPaintPass,
+        // ORBITERM: these bytes in another colour.
+        recolor: Option<(Range<usize>, crate::Hsla)>,
         window: &mut Window,
         cx: &mut App,
     ) -> anyhow::Result<()> {
@@ -843,8 +876,15 @@ impl TextLayout {
 
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
+        let mut line_start = 0;
         let text_style = window.text_style();
         for line in &element_state.lines {
+            let recolored = recolor.as_ref().map(|(part, color)| {
+                let part = part.start.saturating_sub(line_start)..part.end.saturating_sub(line_start);
+                crate::text_select::recolored(line, part, *color)
+            });
+            let line = recolored.as_ref().unwrap_or(line);
+            line_start += line.len() + 1;
             if matches!(pass, TextPaintPass::All | TextPaintPass::Background) {
                 line.paint_background(
                     line_origin,
@@ -1202,8 +1242,10 @@ impl Element for InteractiveText {
                         window.on_mouse_event(
                             move |event: &MouseUpEvent, phase, window: &mut Window, cx| {
                                 if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
-                                    if let Ok(mouse_up_index) =
-                                        text_layout.index_for_position(event.position)
+                                    // ORBITERM: letting go of selected text is no click.
+                                    if !window.text_was_dragged()
+                                        && let Ok(mouse_up_index) =
+                                            text_layout.index_for_position(event.position)
                                     {
                                         click_listener(
                                             &clickable_ranges,

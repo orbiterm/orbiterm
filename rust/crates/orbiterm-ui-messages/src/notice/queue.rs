@@ -19,7 +19,7 @@ impl NoticeStack {
     /// A reply is being written: the notice stays, and what else comes waits behind it.
     pub(super) fn replying(&self, window: &Window, cx: &App) -> bool {
         let r = self.reply.read(cx);
-        matches!(self.showing(), Some(Card::Message { .. } | Card::Nudge { .. })) && (!r.value().trim().is_empty() || (window.is_window_active() && r.focus_handle(cx).is_focused(window)))
+        matches!(self.showing(), Some(Card::Message { .. })) && (!r.value().trim().is_empty() || (window.is_window_active() && r.focus_handle(cx).is_focused(window)))
     }
 
     pub fn push(&mut self, n: Notice, window: &mut Window, cx: &mut Context<Self>) {
@@ -37,7 +37,6 @@ impl NoticeStack {
             }
             NoticeKind::Request(r) => Card::Request(r),
             NoticeKind::Friend { friend, who } => Card::Friend { friend, who },
-            NoticeKind::Nudge { friend, who, quiet } => Card::Nudge { friend, who, at: n.at, quiet },
             // Not over a message or a request; several at once share the strip.
             NoticeKind::Online { friend } => {
                 let mut all = match self.showing() {

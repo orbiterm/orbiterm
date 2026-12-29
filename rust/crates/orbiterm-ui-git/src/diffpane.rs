@@ -8,7 +8,7 @@ mod selection;
 
 use rows::*;
 use crate::highlight::{self, Kind, Run};
-use crate::look::{self, u};
+use crate::look::{self, cpx, u};
 use crate::parts::Heights;
 use gpui::prelude::*;
 use gpui::*;
@@ -252,7 +252,8 @@ impl Focusable for DiffPane {
 impl Render for DiffPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.size = look::code_size();
-        self.line_h = (self.size * 1.3).max(20.0);
+        // main's lines are 20 px with a font of any size: a larger one was cut off.
+        self.line_h = (self.size * 1.3).max(20.0 * look::zoom());
         let font = window.text_system().resolve_font(&gpui::font(look::code_font()));
         self.ch = f32::from(window.text_system().layout_width(font, px(self.size), '0'));
         if let Some(first) = self.first.take() {
@@ -275,11 +276,11 @@ impl Render for DiffPane {
                     .right_0()
                     .flex()
                     .items_start()
-                    .when(split, |d| d.child(div().flex_1().min_w_0().pr(px(13.0)).children(self.sticky('a', cx))).child(div().flex_none().w(px(35.0))))
-                    .child(div().flex_1().min_w_0().pr(px(13.0)).children(self.sticky(right, cx)));
+                    .when(split, |d| d.child(div().flex_1().min_w_0().pr(cpx(14.0)).children(self.sticky('a', cx))).child(div().flex_none().w(cpx(35.0))))
+                    .child(div().flex_1().min_w_0().pr(cpx(14.0)).children(self.sticky(right, cx)));
                 // The left editor's own strip lies over its right end, before the space between the two.
                 let left_strip = split.then(|| {
-                    div().absolute().top_0().bottom_0().left_0().right_0().flex().child(div().flex_1()).child(self.ruler("ruler-a", false, mark('a'), cx)).child(div().flex_none().w(px(35.0))).child(div().flex_1())
+                    div().absolute().top_0().bottom_0().left_0().right_0().flex().child(div().flex_1()).child(self.ruler("ruler-a", false, mark('a'), cx)).child(div().flex_none().w(cpx(35.0))).child(div().flex_1())
                 });
                 div()
                     .size_full()
@@ -302,6 +303,7 @@ impl Render for DiffPane {
         };
         div()
             .id("diff-pane")
+            .text_selectable(false)
             .track_focus(&self.focus)
             .key_context("DiffPane")
             .relative()

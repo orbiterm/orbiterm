@@ -6,21 +6,11 @@
 use super::{c, ca};
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_base::t;
 use std::sync::OnceLock;
 
 pub const WIDTH: f32 = 46.0;
 pub const HEIGHT: f32 = 32.0;
-
-/// Which of the three the window has.
-#[derive(Clone, Copy)]
-pub struct Controls {
-    pub minimize: bool,
-    pub maximize: bool,
-}
-
-impl Controls {
-    pub const ALL: Controls = Controls { minimize: true, maximize: true };
-}
 
 // The glyphs of the system's icon fonts.
 const MINIMIZE: &str = "\u{e921}";
@@ -61,7 +51,7 @@ struct Look<'a> {
     window: &'a Window,
 }
 
-fn button(id: &'static str, area: WindowControlArea, glyph: &'static str, drawn: &'static str, look: &Look) -> Stateful<Div> {
+fn button(id: &'static str, name: &str, area: WindowControlArea, glyph: &'static str, drawn: &'static str, look: &Look) -> Stateful<Div> {
     let close = area == WindowControlArea::Close;
     let red: Hsla = rgb(0xc42b1c).into();
     let hover = if close { red } else { ca("hi", 0.1) };
@@ -69,6 +59,8 @@ fn button(id: &'static str, area: WindowControlArea, glyph: &'static str, drawn:
     let ink = look.ink;
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(t(name))
         .window_control_area(area)
         .flex()
         .flex_none()
@@ -88,30 +80,29 @@ fn button(id: &'static str, area: WindowControlArea, glyph: &'static str, drawn:
 }
 
 /// The three buttons in a row, or nothing where the system draws them (or the window is full screen).
-pub fn buttons(controls: Controls, window: &mut Window, cx: &mut App) -> Option<Div> {
+pub fn buttons(window: &mut Window, cx: &mut App) -> Option<Div> {
     if !cfg!(windows) || window.is_fullscreen() {
         return None;
     }
     window.use_keyed_state("caption-watch", cx, |window, cx| Watch::new(window, cx));
     let look = Look { font: font(cx), ink: c("hi"), window };
-    let maximized = window.is_maximized();
-    let (maximize, restore) = (button("caption-max", WindowControlArea::Max, MAXIMIZE, BOX, &look), button("caption-max", WindowControlArea::Max, RESTORE, BOXES, &look));
+    let (name, glyph, drawn) = if window.is_maximized() { ("menu.restoreSize", RESTORE, BOXES) } else { ("menu.maximize", MAXIMIZE, BOX) };
     Some(
         div()
             .flex()
             .flex_none()
             .h(px(HEIGHT))
-            .when(controls.minimize, |d| d.child(button("caption-min", WindowControlArea::Min, MINIMIZE, LINE, &look)))
-            .when(controls.maximize, |d| d.child(if maximized { restore } else { maximize }))
-            .child(button("caption-close", WindowControlArea::Close, CLOSE, CROSS, &look)),
+            .child(button("caption-min", "menu.minimize", WindowControlArea::Min, MINIMIZE, LINE, &look))
+            .child(button("caption-max", name, WindowControlArea::Max, glyph, drawn, &look))
+            .child(button("caption-close", "common.close", WindowControlArea::Close, CLOSE, CROSS, &look)),
     )
 }
 
 /// A window's top: its `bar`, which moves the window and holds what the window has to show, and the buttons at the right end, under
 /// them the bar's own colour. The bar keeps its own place in the row: the system must not take the buttons for a part of it.
-pub fn with_buttons(bar: impl IntoElement, controls: Controls, window: &mut Window, cx: &mut App) -> Div {
+pub fn with_buttons(bar: impl IntoElement, window: &mut Window, cx: &mut App) -> Div {
     let row = div().flex().w_full().child(bar);
-    let Some(buttons) = buttons(controls, window, cx) else { return row };
+    let Some(buttons) = buttons(window, cx) else { return row };
     row.child(
         div()
             .flex()

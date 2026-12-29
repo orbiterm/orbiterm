@@ -82,7 +82,7 @@ impl Corner {
                         .child(div().mt(u(2.0)).truncate().text_size(u(12.0)).text_color(c("txt3")).child(meta)),
                 ),
             )
-            .child(foot(shield, Some(fire_back(&h.fid, false))));
+            .child(foot(shield, Some(fire_back(&h.fid, &name, false))));
         let aria = tp("messages.fired.aria", &[("name", &name), ("ago", &passed(h.at as f64)), ("shield", shield_say)]);
         (Some((t("messages.openChat"), Box::new(open(h.fid.clone())))), div().child(div().id("fired-card").aria_label(aria).child(body)))
     }
@@ -118,7 +118,7 @@ impl Corner {
                     .child(pictured(avatar.as_deref(), &name, level, true, cx))
                     .child(div().flex_1().min_w_0().truncate().child(line(tp("messages.fired.row", &[("name", &name)]), 13.0)))
                     .child(div().flex_none().text_size(u(11.0)).text_color(c("txt3")).child(passed(h.at as f64)))
-                    .child(fire_back(&h.fid, true)),
+                    .child(fire_back(&h.fid, &name, true)),
             );
         }
         let tag = tag(tp("messages.fired.manyTag", &[("count", &hits.len().to_string())]), light);

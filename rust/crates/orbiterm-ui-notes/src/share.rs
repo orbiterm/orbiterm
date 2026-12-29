@@ -4,11 +4,11 @@ use crate::panel::{NotePanel, face_color};
 use crate::signin::{SignIn, SignedIn};
 use crate::state;
 use crate::transfer;
-use crate::trust::{Tone, face};
+use crate::strip::{Tone, face};
 use crate::{c, ca, glyph, pt};
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{Input, InputEvent, InputState};
+use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use orbiterm_base::json::{is_true, text};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::{account, social};
@@ -28,6 +28,8 @@ struct Friend {
     name: String,
     tag: i64,
     avatar: Option<String>,
+    /// What the search looks in: the name with its number and the name I gave them.
+    known: String,
     /// False: they need an account before they can open a shared note.
     signed_in: bool,
 }
@@ -114,20 +116,41 @@ fn button(id: &'static str, label: String, kind: Kind) -> Stateful<Div> {
         .child(label)
 }
 
-/// A tick box as WebKit draws the page's own checkbox on the dark ground: a white box, the mark in dark.
-fn tick(on: bool) -> Div {
+/// The page's own button (one without a look of its own): square, in the system's raised frame.
+pub(crate) fn page_button(id: &'static str, label: String, off: bool) -> Stateful<Div> {
+    let shade = || div().absolute().bg(black().opacity(0.36));
     div()
+        .id(id)
+        .relative()
         .flex()
         .flex_none()
         .items_center()
-        .justify_center()
-        .size(pt(12.0))
-        .mx(pt(2.0))
+        .px(pt(8.0))
+        .py(pt(4.0))
+        .bg(ca("accent", 0.22))
+        .text_color(c("hi"))
+        .text_size(pt(PAGE_BUTTON))
+        .line_height(pt((PAGE_BUTTON * 1.3).floor()))
+        .child(div().absolute().inset_0().border(pt(2.0)).border_color(c("accent")))
+        .child(shade().right_0().top_0().bottom_0().w(pt(2.0)))
+        .child(shade().left_0().right(pt(2.0)).bottom_0().h(pt(2.0)))
+        .when(off, |d| d.opacity(0.45))
+        .role(Role::Button)
+        .aria_label(label)
+}
+
+/// The text size of a button that has none from the page: WebKit's small controls, Chromium's own.
+pub(crate) const PAGE_BUTTON: f32 = if cfg!(windows) { 13.333 } else { 11.0 };
+
+/// A tick box as the page's own checkbox: white, and when ticked the accent with the mark in white.
+fn tick(on: bool) -> Div {
+    let side = if on { 12.0 } else { 11.0 };
+    div()
+        .flex_none()
+        .size(pt(side))
+        .mx(pt((16.0 - side) / 2.0))
         .rounded(pt(3.0))
-        .border_1()
-        .border_color(hsla(0.0, 0.0, 0.6, 1.0))
-        .bg(white())
-        .when(on, |d| d.child(crate::panel::svg_icon(glyph::CHECK, 10.0, black())))
+        .map(|d| if on { d.bg(c("accent")).child(crate::panel::svg_icon(glyph::CHECK, side, white())) } else { d.border_1().border_color(hsla(0.0, 0.0, 0.6, 1.0)).bg(white()) })
 }
 
 impl NotePanel {
@@ -152,6 +175,7 @@ impl NotePanel {
 impl ShareSheet {
     fn new(note: String, panel: WeakEntity<NotePanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let find = cx.new(|cx| InputState::new(window, cx).placeholder(t("notes.sheet.find")));
+        find.update(cx, |f, _| f.set_editor_style(InputEditorStyle { foreground: c("txt"), muted_foreground: orbiterm_ui::plain_hint(), ..InputEditorStyle::default() }));
         let mut subs = vec![cx.subscribe(&find, |_, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 cx.notify();
@@ -225,6 +249,11 @@ impl ShareSheet {
         self.busy = false;
         self.asks = None;
         self.error = Some(error_text(code));
+        // Those invited before the one that failed are in the note.
+        if let Some(sh) = state::library(cx).and_then(|l| l.shared_of(&self.note)) {
+            let there = sh.get("members").and_then(Value::as_array).cloned().unwrap_or_default();
+            self.chosen.retain(|id| !there.iter().any(|m| text(m, "id") == id));
+        }
         if code == "sign_in" {
             self.ask_sign_in(window, cx);
         }
@@ -315,12 +344,13 @@ impl ShareSheet {
 
     // ---------- drawing ----------
 
-    fn picker(&self, taken: &[String], cx: &mut Context<Self>) -> Div {
+    fn picker(&self, taken: &[String], window: &Window, cx: &mut Context<Self>) -> Div {
+        let rim = if self.find.read(cx).focus_handle(cx).is_focused(window) { c("accent") } else { crate::line() };
         let q = self.find.read(cx).value().trim().to_lowercase();
         let pool: Vec<Friend> = self
             .friends
             .iter()
-            .filter(|f| !taken.contains(&f.id) && (q.is_empty() || format!("{}#{}", f.name, f.tag).to_lowercase().contains(&q)))
+            .filter(|f| !taken.contains(&f.id) && f.known.contains(&q))
             .cloned()
             .collect();
         let none = pool.is_empty().then(|| div().mx(pt(4.0)).my(pt(6.0)).text_color(c("dim")).child(t(if self.friends.is_empty() { "notes.sheet.noFriends" } else { "notes.sheet.noMatch" })));
@@ -344,23 +374,29 @@ impl ShareSheet {
                         cx.notify();
                     }))
                     .child(tick(on))
-                    .child(face(&f.name, color, f.avatar.as_deref(), 22.0, cx))
+                    .child(face(&f.name, color, f.avatar.as_deref(), 22.0, 11.0, cx))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().flex().gap(pt(4.0)).child(orbiterm_ui::one_line(f.name.clone())).child(small(format!("#{:04}", f.tag))))
-                            .when(!f.signed_in, |d| d.child(small(t("notes.sheet.needsSignIn")).text_color(c("dim")))),
+                            .child(div().flex().items_center().gap(pt(4.0)).child(orbiterm_ui::one_line(f.name.clone())).child(small(format!("#{:04}", f.tag))))
+                            .when(!f.signed_in, |d| d.child(small(t("notes.sheet.needsSignIn")).mt(px(1.0)).ml(pt(4.0)))),
                     )
                     .into_any_element()
             })
             .collect();
+        let clear = crate::clear_find(&self.find, cx).map(|x| {
+            x.on_click(cx.listener(|this, _, window, cx| {
+                this.find.update(cx, |f, cx| f.set_value("", window, cx));
+                cx.notify();
+            }))
+        });
         div()
-            .child(div().mb(pt(4.0)).flex().items_center().h(pt(28.0)).px(pt(8.0)).rounded(pt(6.0)).border_1().border_color(crate::line()).bg(ca("bg", 0.5)).text_color(c("txt")).child(div().flex_1().min_w_0().child(Input::new(&self.find))))
-            .child(div().id("friends").max_h(pt(150.0)).overflow_y_scroll().mb(pt(8.0)).children(none).children(rows))
+            .child(div().mb(pt(4.0)).flex().items_center().h(pt(28.0)).px(pt(8.0)).rounded(pt(6.0)).border_1().border_color(rim).bg(ca("bg", 0.5)).text_color(c("txt")).child(div().flex_1().min_w_0().child(Input::new(&self.find))).children(clear))
+            .child(div().id("friends").max_h(pt(150.0)).overflow_y_scroll().scroll_bar(orbiterm_ui::scroll::slim()).mb(pt(8.0)).children(none).children(rows))
     }
 
-    fn new_share(&self, d: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn new_share(&self, d: Stateful<Div>, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let d = d.child(heading(t("notes.sheet.title")));
         if let Some((card, _)) = &self.sign_in {
             return d.child(card.clone());
@@ -373,36 +409,35 @@ impl ShareSheet {
         };
         let can = n > 0 && !self.busy;
         d.child(div().mb(pt(10.0)).text_color(c("txt2")).child(t("notes.sheet.explain")))
-            .when(self.risky, |d| d.child(div().mb(pt(10.0)).px(pt(9.0)).py(pt(7.0)).rounded(pt(6.0)).bg(ca("accent", 0.14)).text_color(c("hi")).text_size(pt(11.5)).child(t("notes.sheet.risky"))))
-            .child(self.picker(&[], cx))
+            .when(self.risky, |d| d.child(div().mb(pt(10.0)).px(pt(9.0)).py(pt(7.0)).rounded(pt(6.0)).bg(ca("accent", 0.14)).text_color(c("hi")).text_size(pt(11.5)).line_height(crate::line_px(11.5, 1.45)).child(t("notes.sheet.risky"))))
+            .child(self.picker(&[], window, cx))
             .children(self.error_line())
             .child(acts().child(button("share-go", label, if can { Kind::Plain } else { Kind::Off }).when(can, |d| d.on_click(cx.listener(|this, _, window, cx| this.share(window, cx))))))
     }
 
     fn error_line(&self) -> Option<AnyElement> {
-        self.error.clone().map(|e| div().id("share-error").role(Role::Alert).my(pt(6.0)).text_color(c("red")).text_size(pt(11.5)).child(e).into_any_element())
+        self.error.clone().map(|e| div().id("share-error").role(Role::Alert).my(pt(6.0)).text_color(c("red")).text_size(pt(11.5)).line_height(crate::line_px(11.5, 1.45)).child(e).into_any_element())
     }
 
-    fn shared(&self, d: Stateful<Div>, sh: &Value, panel: &Entity<NotePanel>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn shared(&self, d: Stateful<Div>, sh: &Value, panel: &Entity<NotePanel>, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let me = state::me(cx).or_else(|| Some(text(sh, "me").to_owned()));
         let mine = is_true(sh, "mine");
         let members: Vec<Value> = sh.get("members").and_then(Value::as_array).cloned().unwrap_or_default();
         let chip = panel.read(cx).chip(cx);
         let note = panel.read(cx).brief.clone();
 
-        let here: Vec<AnyElement> = panel
-            .read(cx)
-            .here()
-            .to_vec()
+        // Who is here is known only while the line is up.
+        let here = if panel.read(cx).down().is_none() { panel.read(cx).here().to_vec() } else { Vec::new() };
+        let here: Vec<AnyElement> = here
             .into_iter()
             .enumerate()
             .map(|(i, p)| {
                 let words = panel.read(cx).editor().and_then(|e| e.read(cx).words_at(&p.id));
-                let place = words.as_ref().map_or_else(|| t("notes.sheet.inNote"), |w| tp("notes.sheet.onText", &[("text", w)]));
+                let place = words.as_ref().filter(|w| !w.is_empty()).map_or_else(|| t("notes.sheet.inNote"), |w| tp("notes.sheet.onText", &[("text", w)]));
                 let avatar = members.iter().find(|m| text(m, "id") == p.id).and_then(|m| m.get("avatar")?.as_str().map(str::to_owned));
                 let id = p.id.clone();
                 row(("here", i))
-                    .child(face(&p.name, p.color, avatar.as_deref(), 22.0, cx))
+                    .child(face(&p.name, p.color, avatar.as_deref(), 22.0, 11.0, cx))
                     .child(div().flex_1().min_w_0().flex().gap(pt(4.0)).child(div().flex_none().child(p.name.clone())).child(div().min_w_0().child(orbiterm_ui::one_line(place).text_size(pt(11.0)).text_color(c("txt2")))))
                     .when(words.is_some(), |d| {
                         d.cursor(shape::pointer()).hover(|s| s.bg(ca("accent", 0.12))).role(Role::Button).aria_label(p.name.clone()).on_click(cx.listener(move |this, _, window, cx| {
@@ -444,13 +479,13 @@ impl ShareSheet {
                 )
                 .child(self.yes_no("share-leave-yes", t("notes.sheet.leave"), cx, |this, window, cx| this.end(false, window, cx))),
             _ => acts().child(button("share-end", t(if mine { "notes.sheet.stop" } else { "notes.sheet.leave" }), Kind::Plain).on_click(cx.listener(move |this, _, _, cx| {
-                this.asks = Some(if mine { Asks::Stop } else { Asks::Leave });
+                (this.asks, this.error) = (Some(if mine { Asks::Stop } else { Asks::Leave }), None);
                 cx.notify();
             }))),
         };
 
         d.child(heading(t("notes.sheet.sharedTitle")))
-            .children(chip.map(|k| div().mb(pt(8.0)).text_color(c("txt3")).child(if k.tone == Tone::Big { t("notes.sheet.bigLine") } else { k.tip })))
+            .children(chip.map(|k| div().mb(pt(10.0)).text_color(c("txt2")).child(if k.tone == Tone::Big { t("notes.sheet.bigLine") } else { k.tip })))
             .when(!here.is_empty(), |d| {
                 d.child(
                     div()
@@ -458,7 +493,7 @@ impl ShareSheet {
                         .pb(pt(6.0))
                         .border_b_1()
                         .border_color(crate::hair())
-                        .child(div().mb(pt(2.0)).text_size(pt(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("txt3")).child(shape::upper(&t("notes.sheet.hereNow"))))
+                        .child(div().mb(pt(2.0)).text_size(pt(10.0)).line_height(pt(16.0)).font_weight(FontWeight(650.0)).text_color(c("txt3")).child(shape::spaced(&shape::upper(&t("notes.sheet.hereNow")), 0.06, pt(10.0))))
                         .children(here),
                 )
             })
@@ -469,28 +504,25 @@ impl ShareSheet {
                         .id("share-add")
                         .flex()
                         .items_center()
-                        .h(pt(17.4))
+                        .h(crate::line_px(12.0, 1.45))
                         .when(!self.adding, |d| d.mb(pt(10.0)))
                         .text_color(c("accent"))
                         .cursor(shape::pointer())
                         .role(Role::Button)
                         .aria_expanded(self.adding)
                         .aria_label(t("notes.sheet.add"))
-                        .child(div().flex().flex_none().items_center().w(pt(13.0)).child(crate::panel::svg_icon(if self.adding { glyph::TRI_DOWN } else { glyph::TRI_RIGHT }, if self.adding { 8.0 } else { 7.0 }, c("accent"))))
+                        .child(div().flex().flex_none().items_center().w(pt(12.6)).child(crate::panel::svg_icon(if self.adding { glyph::TRI_DOWN } else { glyph::TRI_RIGHT }, 8.0, c("accent")).ml(pt(0.8))))
                         .child(t("notes.sheet.add"))
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.adding = !this.adding;
-                            if this.adding {
-                                this.find.update(cx, |f, cx| f.focus(window, cx));
-                            }
                             cx.notify();
                         })),
                 )
                 .when(self.adding, |d| {
-                    d.child(self.picker(&taken, cx)).when(n > 0, |d| {
-                        d.child(div().flex().mb(pt(10.0)).child(
-                            button("share-invite", tp("notes.sheet.invite", &[("count", &n.to_string())]), if self.busy { Kind::Off } else { Kind::Plain }).on_click(cx.listener(|this, _, window, cx| this.invite(window, cx))),
-                        ))
+                    d.child(self.picker(&taken, window, cx)).when(n > 0, |d| {
+                        // `.sh-go` outside `.sh-acts`: only its own rule applies to the page's default button.
+                        let label = tp("notes.sheet.invite", &[("count", &n.to_string())]);
+                        d.child(div().flex().mb(pt(10.0)).child(page_button("share-invite", label.clone(), self.busy).child(label).when(!self.busy, |d| d.on_click(cx.listener(|this, _, window, cx| this.invite(window, cx))))))
                     })
                 })
             })
@@ -513,8 +545,8 @@ impl ShareSheet {
         let role = if owner { t("notes.sheet.owner") } else if invited { t("notes.sheet.invited") } else { String::new() };
         let avatar = m.get("avatar").and_then(Value::as_str);
         row(("member", i))
-            .child(face(&name, color, avatar, 22.0, cx))
-            .child(div().flex_1().min_w_0().flex().items_baseline().gap(pt(4.0)).child(orbiterm_ui::one_line(name.clone())).child(small(tag).flex_none()))
+            .child(face(&name, color, avatar, 22.0, 11.0, cx))
+            .child(div().flex_1().min_w_0().flex().items_center().gap(pt(4.0)).child(orbiterm_ui::one_line(name.clone())).child(small(tag).flex_none()))
             .child(small(role))
             .when(mine && !owner, |d| {
                 d.child(link(("remove", i), t("common.remove")).aria_label(tp("notes.sheet.removeAria", &[("name", &name)])).on_click(cx.listener(move |this, _, _, cx| {
@@ -533,7 +565,7 @@ impl ShareSheet {
                 }
             })))
             .child(button("share-cancel", t("common.cancel"), Kind::Plain).on_click(cx.listener(|this, _, _, cx| {
-                this.asks = None;
+                (this.asks, this.error) = (None, None);
                 cx.notify();
             })))
     }
@@ -541,10 +573,12 @@ impl ShareSheet {
 
 fn friend(v: &Value) -> Friend {
     let nick = text(v, "nick");
+    let tag = v.get("tag").and_then(Value::as_i64).unwrap_or(0);
     Friend {
+        known: format!("{}#{tag} {nick}", text(v, "name")).to_lowercase(),
         id: text(v, "id").to_owned(),
         name: if nick.is_empty() { text(v, "name") } else { nick }.to_owned(),
-        tag: v.get("tag").and_then(Value::as_i64).unwrap_or(0),
+        tag,
         avatar: v.get("avatar").and_then(Value::as_str).map(str::to_owned),
         signed_in: v.get("signedIn") != Some(&Value::Bool(false)),
     }
@@ -555,7 +589,7 @@ fn heading(s: String) -> Div {
 }
 
 fn small(s: String) -> Div {
-    div().text_size(pt(11.0)).text_color(c("txt2")).child(s)
+    div().text_size(pt(11.0)).line_height(crate::line_px(11.0, 1.45)).text_color(c("txt2")).child(s)
 }
 
 fn row(id: impl Into<ElementId>) -> Stateful<Div> {
@@ -567,12 +601,14 @@ fn acts() -> Div {
 }
 
 fn question(title: String, body: String) -> Div {
+    let bold = 0..title.len();
+    let words = if body.is_empty() { title } else { format!("{title} {body}") };
     div()
         .mt(pt(6.0))
         .pt(pt(8.0))
         .border_t_1()
         .border_color(crate::hair())
-        .child(div().mb(pt(8.0)).child(div().font_weight(FontWeight::BOLD).child(title)).when(!body.is_empty(), |d| d.child(body)))
+        .child(div().mb(pt(8.0)).child(StyledText::new(words).with_highlights([(bold, FontWeight::BOLD.into())])))
 }
 
 impl Render for ShareSheet {
@@ -586,6 +622,7 @@ impl Render for ShareSheet {
             .max_w(room.width - px(16.0))
             .max_h((room.height - px(44.0)).max(px(120.0)))
             .overflow_y_scroll()
+            .scroll_bar(orbiterm_ui::scroll::slim())
             .px(pt(14.0))
             .py(pt(12.0))
             .rounded(pt(10.0))
@@ -596,7 +633,7 @@ impl Render for ShareSheet {
             ])
             .font_family(orbiterm_ui::shape::sans())
             .text_size(pt(12.0))
-            .line_height(pt(17.4))
+            .line_height(crate::line_px(12.0, 1.45))
             .text_color(c("txt"))
             .role(Role::Dialog)
             .aria_label(t("notes.sheet.title"))
@@ -610,8 +647,8 @@ impl Render for ShareSheet {
         let Some(panel) = self.panel.upgrade() else { return sheet };
         let shared = panel.read(cx).shared().cloned();
         match shared {
-            Some(sh) => self.shared(sheet, &sh, &panel, cx),
-            None => self.new_share(sheet, cx),
+            Some(sh) => self.shared(sheet, &sh, &panel, window, cx),
+            None => self.new_share(sheet, window, cx),
         }
     }
 }

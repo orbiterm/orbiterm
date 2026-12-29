@@ -10,10 +10,31 @@ pub(super) fn up_line(u: &LastUpdate) -> Div {
         .items_center()
         .gap(p(5.0))
         .text_color(if warn { c("accent-soft") } else { c("txt3") })
-        .font_family(orbiterm_ui::mono())
-        .text_size(p(11.5))
+        .css_font(orbiterm_ui::mono(), 11.5)
         .when(warn, |d| d.child(health_icon(k, 12.0, c("accent-soft"))))
         .child(if warn { format!("{} · {}", t(&format!("build.hp.{k}")), ago(&u.at)) } else { format!("{} {}", t("build.card.updated"), ago(&u.at)) })
+}
+
+/// A column with nothing in it.
+pub(super) fn empty(title: String, sub: Option<String>) -> Div {
+    div()
+        .px(p(12.0))
+        .py(p(20.0))
+        .rounded(p(11.0))
+        .border(px(1.5))
+        .border_dashed()
+        .border_color(ca("accent", 0.13))
+        .text_color(c("txt2"))
+        .text_size(p(13.0))
+        .line_height(relative(1.5))
+        .text_center()
+        .child(title)
+        .children(sub.map(|s| div().text_color(c("txt3")).text_size(p(12.0)).child(s)))
+}
+
+/// "Atalay picked you", as it comes up (`bld-pop`).
+fn arrive_yours(id: i64, line: Div) -> impl IntoElement {
+    line.with_animation(("yours", id as usize), Animation::new(Duration::from_millis(400)).with_easing(|t| orbiterm_ui::ease::bezier(0.22, 1.0, 0.36, 1.0, t)), |d, at| d.opacity(at).relative().top(px(4.0 * (1.0 - at))))
 }
 
 impl Roadmap {
@@ -32,11 +53,11 @@ impl Roadmap {
         let wide = width > WIDE;
         let vote = self.vote_col(poll, failed, if wide { Row::Column } else { Row::Across }, width, cx);
         let open = self.column("open", open_line, &b.open, b.open.len() as i64, Some(self.open_empty(cx).into_any_element()), None, cx);
-        let build = self.column("build", div().child(t("build.col.build")).into_any_element(), &building, b.building.len() as i64, Some(self.empty_box(div().p(p(20.0)).child(t("build.build.empty")).into_any_element())), None, cx);
+        let build = self.column("build", div().child(t("build.col.build")).into_any_element(), &building, b.building.len() as i64, Some(empty(t("build.build.empty"), None).into_any_element()), None, cx);
         let review = self.column("review", div().child(t("build.col.review")).into_any_element(), &b.review, b.review.len() as i64, None, None, cx);
         let total = b.shipped_count();
         let more = (total > b.shipped.len() as i64).then(|| {
-            bld_btn("shipped-all", count("build.showAll", total), false, true).w_full().mt(p(4.0)).on_click(|_, _, cx| crate::common::open_url(&format!("{REPO}/pulls?q=is%3Apr+is%3Amerged"), cx)).into_any_element()
+            bld_btn("shipped-all", count("build.showAll", total), Btn::Plain).w_full().mt(p(4.0)).on_click(|_, _, cx| crate::common::open_url(&format!("{REPO}/pulls?q=is%3Apr+is%3Amerged"), cx)).into_any_element()
         });
         let shipped = self.column("shipped", div().child(t("build.col.shipped")).into_any_element(), &b.shipped, total, None, more, cx);
         let board = if wide {
@@ -63,41 +84,38 @@ impl Roadmap {
             .children(made.map(|m| div().max_w(p(820.0)).mt(p(28.0)).child(m.mt(px(0.0)))))
     }
 
-    pub(super) fn empty_box(&self, inner: AnyElement) -> AnyElement {
-        div().rounded(p(11.0)).border_1().border_dashed().border_color(ca("accent", 0.13)).text_color(c("txt2")).text_size(p(13.0)).text_center().child(inner).into_any_element()
-    }
-
     pub(super) fn open_empty(&self, cx: &mut Context<Self>) -> Div {
-        div().p(p(20.0)).px(p(12.0)).rounded(p(11.0)).border_1().border_dashed().border_color(ca("accent", 0.13)).text_color(c("txt2")).text_size(p(13.0)).line_height(relative(1.5)).flex().flex_col().items_center().text_center().child(t("build.open.empty.title")).child(div().text_color(c("txt3")).text_size(p(12.0)).child(t("build.open.empty.sub"))).child(
-            div().mt(p(12.0)).child(bld_btn("open-empty", t("build.open.empty.btn"), false, false).on_click(cx.listener(|this, _, _, cx| this.jump("vote", cx)))),
+        empty(t("build.open.empty.title"), Some(t("build.open.empty.sub"))).child(
+            div().mt(p(12.0)).flex().justify_center().child(bld_btn("open-empty", t("build.open.empty.btn"), Btn::Framed).on_click(cx.listener(|this, _, _, cx| this.jump("vote", cx)))),
         )
     }
 
     /// The page's head: what this place is, and the people on it right now.
     pub(super) fn head(&mut self, b: &Board, width: f32, cx: &mut Context<Self>) -> Div {
-        let people = self.people_box(b, cx);
+        let people = self.people_box(b, cx).map(|b| if width <= 900.0 { b.ml(p(-2.0)) } else { b });
         let side = div().flex().flex_none().flex_col().items_start().gap(p(8.0)).children(people).child(
             div()
                 .id("code-on-github")
                 .flex()
                 .items_center()
                 .gap(p(6.0))
+                .group("code")
                 .when(width > 900.0, |d| d.ml(p(12.0)))
                 .text_color(c("txt3"))
                 .text_size(p(12.0))
                 .cursor_pointer()
                 .aria_label(t("build.codeOnGithub"))
-                .hover(|s| s.text_color(c("hi")))
-                .child(icon(GITHUB, 14.0 / orbiterm_ui::TEXT, c("txt3")))
+                .hover(|s| s.text_color(c("hi")).text_decoration_1().text_decoration_color(c("txt3")))
+                .child(icon(GITHUB, 14.0 / orbiterm_ui::TEXT, c("txt3")).group_hover("code", |s| s.text_color(c("hi"))))
                 .child(t("build.codeOnGithub"))
                 .on_click(|_, _, cx| crate::common::open_url(REPO, cx)),
         );
-        let left = div().min_w_0().flex_shrink(1.0).child(div().text_color(c("hi")).text_size(p(26.0)).font_weight(FontWeight::BOLD).child(t("build.head.title"))).child(div().mt(p(6.0)).text_color(c("txt2")).text_size(p(15.0)).line_height(relative(1.5)).child(t("build.head.sub")));
-        div().mt(p(if width <= 900.0 { 16.0 } else { 20.0 })).mb(p(16.0)).w_full().min_w_0().flex().gap(p(16.0)).map(|d| if width <= 900.0 { d.flex_col().items_start() } else { d.items_center().justify_between() }).child(left).child(side)
+        let left = div().min_w_0().flex_shrink(1.0).child(headline(t("build.head.title"))).child(div().mt(p(6.0)).text_color(c("txt2")).text_size(p(15.0)).line_height(relative(1.5)).child(t("build.head.sub")));
+        div().mt(p(if width <= 900.0 { 16.0 } else { 20.0 })).mb(p(16.0)).w_full().min_w_0().flex().map(|d| if width <= 900.0 { d.flex_col().items_start().gap(p(16.0)) } else { d.items_center().justify_between().gap(p(32.0)) }).child(left).child(side)
     }
 
     /// The people on it: who builds now, or who shipped.
-    pub(super) fn people_box(&mut self, b: &Board, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn people_box(&mut self, b: &Board, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         struct P {
             name: String,
             me: bool,
@@ -145,8 +163,8 @@ impl Roadmap {
         };
         let line = if few { count("build.people.few", b.shipped_count()) } else { count("build.people.many", a.len() as i64) };
         let sub = if few { tp("build.people.latest", &[("names", &names(&done))]) } else { names(&a) };
-        let stack = div().flex().flex_none().children(who.iter().take(5).enumerate().map(|(i, x)| div().relative().flex_none().ml(p(if i == 0 { 0.0 } else { -7.0 })).size(p(34.0)).rounded_full().bg(if x.me { c("accent") } else { c("panel").blend(ca("accent", 0.18)) }).child(person_av(&x.name, 34.0, x.pic.as_deref(), x.me, cx)).child(div().absolute().top(px(-2.0)).left(px(-2.0)).size(p(38.0)).rounded_full().border(px(2.0)).border_color(c("panel"))))).when(who.len() > 5, |d| {
-            d.child(div().ml(p(-7.0)).size(p(34.0)).flex().items_center().justify_center().rounded_full().text_color(c("txt2")).font_family(orbiterm_ui::mono()).text_size(p(11.0)).font_weight(FontWeight::BOLD).child(format!("+{}", who.len() - 5)))
+        let stack = div().flex().flex_none().children(who.iter().take(5).enumerate().map(|(i, x)| div().relative().flex_none().ml(p(if i == 0 { 0.0 } else { -7.0 })).size(p(34.0)).child(person_av(&x.name, 34.0, x.pic.as_deref(), x.me, cx).bg(if x.me { c("accent") } else { c("panel").blend(ca("accent", 0.18)) })).child(div().absolute().top(px(-2.0)).left(px(-2.0)).size(p(38.0)).rounded_full().border(px(2.0)).border_color(c("panel"))))).when(who.len() > 5, |d| {
+            d.child(div().ml(p(-7.0)).size(p(34.0)).flex().items_center().justify_center().rounded_full().bg(c("panel").blend(ca("accent", 0.18))).text_color(c("txt2")).css_font(orbiterm_ui::mono(), 11.0).font_weight(FontWeight::BOLD).child(format!("+{}", who.len() - 5)))
         });
         let go = if few { "shipped" } else { "build" };
         Some(
@@ -161,17 +179,15 @@ impl Roadmap {
                 .py(p(9.0))
                 .rounded(p(14.0))
                 .bg(ca("accent", 0.035))
-                .border_1()
-                .border_color(ca("accent", 0.2))
+                .shadow(edge(ca("accent", 0.2)))
                 .cursor_pointer()
                 .aria_label(t(if few { "build.people.seeBuilt" } else { "build.people.seeBuilding" }))
                 .tooltip(orbiterm_ui::tip(t(if few { "build.people.seeBuilt" } else { "build.people.seeBuilding" })))
-                .hover(|s| s.bg(ca("accent", 0.07)).border_color(ca("accent", 0.45)))
+                .hover(|s| s.bg(ca("accent", 0.07)).shadow(edge(ca("accent", 0.45))))
                 .child(stack)
-                .child(div().flex().flex_col().child(div().text_color(c("hi")).text_size(p(15.0)).font_weight(FontWeight::SEMIBOLD).child(line)).child(div().mt(px(2.0)).text_color(c("txt2")).text_size(p(13.0)).child(sub)))
+                .child(div().flex().flex_col().child(div().text_color(c("hi")).text_size(p(15.0)).font_weight(FontWeight::SEMIBOLD).child(line)).child(div().mt(p(2.0)).text_color(c("txt2")).text_size(p(13.0)).child(sub)))
                 .child(div().ml(p(4.0)).child(icon(GO, 12.0 / orbiterm_ui::TEXT, c("txt3")).w(p(7.0)).h(p(12.0))))
-                .on_click(cx.listener(move |this, _, _, cx| this.jump(go, cx)))
-                .into_any_element(),
+                .on_click(cx.listener(move |this, _, _, cx| this.jump(go, cx))),
         )
     }
 
@@ -182,17 +198,19 @@ impl Roadmap {
         let late = left <= 2;
         let id = it.id;
         let date = t_.due_at.as_deref().map(day).unwrap_or_default();
-        let when = rich(&tp(if left == 1 { "build.mine.when_one" } else { "build.mine.when_other" }, &[("date", &date), ("count", &left.to_string())]), p(13.0), c("txt2"));
+        let days = left.to_string();
+        let when = rich(&t(if left == 1 { "build.mine.when_one" } else { "build.mine.when_other" }), &[("date", &date), ("count", &days)], &WHEN);
         let acts = div()
             .flex()
             .when(width <= 900.0, |d| d.flex_wrap().w_full())
             .gap(p(8.0))
-            .child(bld_btn("mine-post", t("build.mine.post"), false, false).on_click(cx.listener(move |this, _, window, cx| {
+            .child(bld_btn("mine-post", t("build.mine.post"), Btn::Framed).on_click(cx.listener(move |this, _, window, cx| {
                 this.focus_compose = true;
                 this.pick(id, window, cx);
             })))
             .child(
-                bld_icon("mine-copy", COPY, format!("{} TASK-{id}", t("common.copy")), false)
+                bld_icon("mine-copy", COPY, t("common.copy"), false)
+                    .child(div().css_font(orbiterm_ui::mono(), 12.0).font_weight(FontWeight::SEMIBOLD).child(format!("TASK-{id}")))
                     .tooltip(orbiterm_ui::tip(t("build.mine.copyTitle")))
                     .on_click(cx.listener(move |this, _, _, cx| this.copy(format!("TASK-{id}"), cx))),
             )
@@ -204,19 +222,20 @@ impl Roadmap {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(p(8.0))
+                .gap_x(p(16.0))
+                .gap_y(p(8.0))
                 .pl(p(16.0))
                 .pr(p(12.0))
                 .py(p(10.0))
                 .rounded(p(10.0))
                 .bg(ca("accent", 0.08))
-                .child(div().flex_1().min_w(p(224.0)).child(rich(&format!("{}{more}", tp(if left == 1 { "build.nudge.left_one" } else { "build.nudge.left_other" }, &[("count", &left.to_string())])), p(13.0), c("txt2"))))
+                .child(rich(&format!("{}{more}", t(if left == 1 { "build.nudge.left_one" } else { "build.nudge.left_other" })), &[("count", &days)], &NUDGE).flex_1().min_w(p(224.0)))
                 .child(
                     div()
                         .flex()
                         .gap(p(6.0))
-                        .when(!t_.extended, |d| d.child(bld_btn("mine-extend", t("build.nudge.extend"), true, false).on_click(cx.listener(|this, _, _, cx| this.extend_task(cx)))))
-                        .child(bld_btn("mine-back", t(if self.sure_back { "build.sureBack" } else { "build.giveBack" }), false, true).on_click(cx.listener(|this, ev, _, cx| this.give_back(ev, cx)))),
+                        .when(!t_.extended, |d| d.child(bld_btn("mine-extend", t("build.nudge.extend"), Btn::Filled).on_click(cx.listener(|this, _, _, cx| this.extend_task(cx)))))
+                        .child(bld_btn("mine-back", t(if self.sure_back { "build.sureBack" } else { "build.giveBack" }), Btn::Plain).on_click(cx.listener(|this, ev, _, cx| this.give_back(ev, cx)))),
                 )
         });
         div()
@@ -227,18 +246,18 @@ impl Roadmap {
             .py(p(16.0))
             .rounded(p(12.0))
             .bg(ca("accent", 0.1))
-            .border_1()
-            .border_color(c("accent"))
+            .shadow(edge(c("accent")))
             .flex()
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(p(16.0))
-            .when(t_.day <= 1, |d| d.child(div().w_full().flex().items_center().gap(p(6.0)).text_color(c("hi")).text_size(p(14.0)).font_weight(FontWeight::SEMIBOLD).child(icon(CHECK_SMALL, 16.0 / orbiterm_ui::TEXT, c("accent"))).child(t("build.mine.yes"))))
+            .gap_x(p(24.0))
+            .gap_y(p(16.0))
+            .when(t_.day <= 1, |d| d.child(arrive_yours(id, div().w_full().mb(p(-4.0)).flex().items_center().gap(p(6.0)).text_color(c("hi")).text_size(p(14.0)).font_weight(FontWeight::SEMIBOLD).child(icon(CHECK_SMALL, 16.0 / orbiterm_ui::TEXT, c("accent"))).child(t("build.mine.yes")))))
             .child(
                 div()
-                    .child(div().text_color(c("accent")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).font_weight(FontWeight::BOLD).child(upper(&tp("build.mine.label", &[("id", &id.to_string())]))))
-                    .child(div().id("mine-title").mt(p(2.0)).text_color(c("hi")).text_size(p(17.0)).font_weight(FontWeight::BOLD).cursor_pointer().aria_label(it.title.clone()).hover(|s| s.underline()).child(it.title.clone()).on_click(cx.listener(move |this, _, window, cx| this.pick(id, window, cx))))
+                    .child(label(&tp("build.mine.label", &[("id", &id.to_string())])))
+                    .child(div().id("mine-title").mt(p(2.0)).text_color(c("hi")).text_size(p(17.0)).font_weight(FontWeight::BOLD).cursor_pointer().aria_label(it.title.clone()).hover(|s| s.text_decoration_1().text_decoration_color(c("txt3"))).child(it.title.clone()).on_click(cx.listener(move |this, _, window, cx| this.pick(id, window, cx))))
                     .when(!late, |d| d.child(div().mt(p(4.0)).child(when))),
             )
             .child(acts)
@@ -255,16 +274,15 @@ impl Roadmap {
             .pt(p(11.0))
             .pb(p(8.0))
             .rounded(p(14.0))
-            .border_1()
-            .border_color(ca("accent", 0.13))
+            .shadow(edge(ca("accent", 0.13)))
             .bg(ca("accent", 0.02))
             .child(self.spot(kind))
-            .when(matches!(kind, "build" | "review" | "shipped"), |d| d.child(div().absolute().top(px(-1.0)).left(p(8.0)).right(p(8.0)).h(px(2.0)).bg(color.opacity(0.55))))
+            .when(matches!(kind, "build" | "review" | "shipped"), |d| d.child(div().absolute().top(p(-1.0)).left(p(16.0)).right(p(16.0)).h(p(2.0)).rounded_b(p(2.0)).bg(color.opacity(0.55))))
             .child(
                 div()
                     .px(p(4.0))
                     .pb(p(9.0))
-                    .child(div().flex().items_center().gap(p(7.0)).text_color(c("hi")).text_size(p(15.0)).font_weight(FontWeight::BOLD).child(status_icon(kind, 15.0, color)).child(title).children(count_.map(|n| div().text_color(c("txt3")).font_family(orbiterm_ui::mono()).text_size(p(13.0)).font_weight(FontWeight::SEMIBOLD).child(n.to_string()))))
+                    .child(div().flex().items_center().gap(p(7.0)).text_color(c("hi")).text_size(p(15.0)).font_weight(FontWeight::BOLD).child(status_icon(kind, 15.0, color)).child(title).children(count_.map(|n| div().text_color(c("txt3")).css_font(orbiterm_ui::mono(), 13.0).font_weight(FontWeight::SEMIBOLD).child(n.to_string()))))
                     .child(div().mt(p(3.0)).text_color(c("txt3")).text_size(p(12.0)).line_height(relative(1.4)).child(line)),
             )
             .child(body)
@@ -291,7 +309,7 @@ impl Roadmap {
     pub(super) fn card(&mut self, it: &Job, kind: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let id = it.id;
         let you = it.mine;
-        let sub = |s: String| div().text_color(c("txt3")).text_size(p(11.5)).font_family(orbiterm_ui::mono()).child(s);
+        let sub = |s: String| div().text_color(c("txt3")).css_font(orbiterm_ui::mono(), 11.5).child(s);
         let (m, who): (String, Div) = match kind {
             "open" => {
                 let m = tp(if it.votes == 1 { "build.card.open_one" } else { "build.card.open_other" }, &[("size", &size(it.size)), ("count", &it.votes.to_string())]);
@@ -300,16 +318,17 @@ impl Roadmap {
                     div().flex().items_center().gap(p(7.0)).child(icon(LOCK, 14.0 / orbiterm_ui::TEXT, c("txt3"))).child(t("build.card.locked"))
                 } else if it.asked {
                     let tail = format!("{}{}", if others > 0 { format!("· {} · ", count("build.card.others", others)) } else { "· ".into() }, t("build.card.waiting"));
-                    div().flex().items_center().gap(p(7.0)).child(person_av("", 22.0, None, true, cx)).child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(t("build.card.asked"))).child(tail)
+                    div().flex().flex_wrap().items_center().gap_x(p(7.0)).gap_y(p(4.0)).child(person_av("", 22.0, None, true, cx)).child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(t("build.card.asked"))).child(tail)
                 } else {
                     div()
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap(p(7.0))
+                        .gap_x(p(7.0))
+                        .gap_y(p(4.0))
                         .child(nobody(22.0))
                         .child(format!("{}{}", t("build.card.nobody"), if it.asks > 0 { format!(" · {}", count("build.card.askedN", it.asks)) } else { String::new() }))
-                        .when(it.first, |d| d.child(div().px(p(7.0)).py(px(2.0)).rounded(p(6.0)).bg(ca("accent", 0.08)).text_color(c("txt2")).text_size(p(11.0)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(t("build.card.firstTask"))))
+                        .when(it.first, |d| d.child(div().px(p(7.0)).py(p(2.0)).rounded(p(6.0)).bg(ca("accent", 0.08)).text_color(c("txt2")).text_size(p(11.0)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(t("build.card.firstTask"))))
                 };
                 (m, who)
             }
@@ -343,12 +362,11 @@ impl Roadmap {
             .pt(p(10.0))
             .pb(p(9.0))
             .rounded(p(12.0))
-            .border_1()
-            .border_color(if you { c("accent") } else { ca("accent", 0.2) })
+            .shadow(edge(if you { c("accent") } else { ca("accent", 0.2) }))
             .bg(ca("accent", 0.035))
             .cursor_pointer()
             .aria_label(it.title.clone())
-            .hover(move |s| if you { s.bg(ca("accent", 0.07)) } else { s.bg(ca("accent", 0.07)).border_color(ca("accent", 0.45)) })
+            .hover(move |s| if you { s.bg(ca("accent", 0.07)) } else { s.bg(ca("accent", 0.07)).shadow(edge(ca("accent", 0.45))) })
             .child(div().text_color(if kind == "open" && it.locked { c("txt2") } else { c("hi") }).text_size(p(13.5)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.35)).child(it.title.clone()))
             .child(sub(m))
             .children(up)

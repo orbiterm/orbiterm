@@ -15,8 +15,24 @@ pub fn tokens(n: f64) -> String {
     } else if n >= 1e3 {
         format!("{:.1}k", n / 1e3)
     } else {
-        format!("{n:.0}")
+        // An empty sum is -0.0, which would keep its sign.
+        format!("{:.0}", n + 0.0)
     }
+}
+
+/// The same where a page has room for more of the number: "1.24M", "850K" (profile.js and cloud.js `tok`).
+pub fn tokens_fine(n: f64) -> String {
+    let n = n.max(0.0).floor();
+    let (d, unit) = match n {
+        1e9.. => (1e9, "B"),
+        1e6.. => (1e6, "M"),
+        1e3.. => (1e3, "K"),
+        _ => return format!("{n:.0}"),
+    };
+    let v = n / d;
+    let text = if v >= 100.0 { format!("{v:.0}") } else { format!("{:.*}", if v >= 10.0 { 1 } else { 2 }, v) };
+    let text = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
+    format!("{text}{unit}")
 }
 
 pub fn usd(n: f64) -> String {
@@ -61,7 +77,7 @@ pub fn ago(at: f64) -> String {
 /// How long ago a time was, as the pages' `I18N.fmtRelative` says it: "3 min ago", "Yesterday", "Nov 5, 2026" after a month.
 pub fn since(ms: f64) -> String {
     let count = |k: &str, n: i64| tp(k, &[("count", &n.to_string())]);
-    let min = ((now_ms() - ms).max(0.0) / 60000.0) as i64;
+    let min = ((now_ms() - ms).max(0.0) / 1000.0).round() as i64 / 60;
     if min < 60 {
         return if min < 1 { t("common.time.now") } else { count("common.time.min", min) };
     }
@@ -78,7 +94,7 @@ pub fn since(ms: f64) -> String {
 
 /// One decimal, as the user's language writes a percentage ("93.4%", "%93,4").
 pub fn percent(ratio: f64, digits: usize) -> String {
-    let n = format!("{:.*}", digits, ratio * 100.0);
+    let n = format!("{:.*}", digits, ratio * 100.0 + 0.0);
     if i18n::lang() == "tr" { format!("%{}", n.replace('.', ",")) } else { format!("{n}%") }
 }
 
@@ -97,7 +113,8 @@ pub fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_owned() } else { s.chars().take(n.saturating_sub(1)).chain(['…']).collect() }
 }
 
-fn local(ms: f64) -> DateTime<Local> {
+/// A time on this computer's clock.
+pub fn local(ms: f64) -> DateTime<Local> {
     Local.timestamp_millis_opt(ms as i64).single().unwrap_or_else(Local::now)
 }
 

@@ -79,11 +79,6 @@ pub fn set_idle(seconds: f64, cx: &mut App) {
     tell(cx, |v, _| v.set_idle(seconds));
 }
 
-/// A friend's nudge: the core shakes.
-pub fn nudge_core(cx: &mut App) {
-    tell(cx, |v, cx| v.nudge_core(cx));
-}
-
 /// The runaway of this pid was ended: its box blows up.
 pub fn blow_up(pid: i32, cx: &mut App) {
     tell(cx, |v, _| v.blow_up(pid as i64));

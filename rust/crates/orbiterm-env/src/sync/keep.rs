@@ -134,16 +134,7 @@ impl EnvSync {
             if let Some(dir) = path.parent() {
                 orbiterm_base::paths::make_private(dir);
             }
-            let mut result = orbiterm_base::paths::write_private(&path, &data);
-            // Another program (an antivirus, the indexer) holding the file a moment: tried again.
-            for _ in 0..4 {
-                if result.is_ok() || !cfg!(windows) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(30));
-                result = orbiterm_base::paths::write_private(&path, &data);
-            }
-            match result {
+            match orbiterm_base::paths::write_private(&path, &data) {
                 Ok(()) => {
                     saved.insert(path, digest);
                 }

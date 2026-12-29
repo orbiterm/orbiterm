@@ -2,6 +2,7 @@
 
 use crate::common::{b, int, n, opt, s};
 use orbiterm_base::{t, tp};
+use orbiterm_cloud::badges::key_of;
 use orbiterm_cloud::xp;
 use serde_json::Value;
 
@@ -139,17 +140,6 @@ fn trim_num(x: f64) -> String {
 fn known(key: &str) -> Option<String> {
     let text = t(key);
     (text != key).then_some(text)
-}
-
-/// The seasons' and the Service Medals' ids carry their period and share one key each (badge-art.js `keyOf`).
-fn key_of(id: &str) -> &str {
-    if id.starts_with("season-") {
-        "season"
-    } else if id.starts_with("service-") {
-        "service"
-    } else {
-        id
-    }
 }
 
 fn badge_name(b: &BadgeInfo) -> String {

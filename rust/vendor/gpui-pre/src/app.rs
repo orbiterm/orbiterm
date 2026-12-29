@@ -885,6 +885,18 @@ enum PlatformOwnedDragState {
     RestoredInSourceWindow,
 }
 
+/// ORBITERM: a run for trying things out, with nothing on the screen: it opens no page, no folder and no file panel.
+fn unseen() -> bool {
+    std::env::var_os("ORBITERM_HIDDEN").is_some()
+}
+
+/// ORBITERM: what a file panel answers that was closed without a choice.
+fn cancelled<T>() -> oneshot::Receiver<Result<Option<T>>> {
+    let (tx, rx) = oneshot::channel();
+    tx.send(Ok(None)).ok();
+    rx
+}
+
 /// Contains the state of the full application, and passed as a reference to a variety of callbacks.
 /// Other [Context] derefs to this type.
 /// You need a reference to an `App` to access the state of a [Entity].
@@ -2084,7 +2096,9 @@ impl App {
 
     /// Directs the platform's default browser to open the given URL.
     pub fn open_url(&self, url: &str) {
-        self.platform.open_url(url);
+        if !unseen() {
+            self.platform.open_url(url);
+        }
     }
 
     /// Registers the given URL scheme (e.g. `zed` for `zed://` urls) to be
@@ -2177,6 +2191,9 @@ impl App {
         &self,
         options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
+        if unseen() {
+            return cancelled();
+        }
         self.platform.prompt_for_paths(options)
     }
 
@@ -2191,17 +2208,24 @@ impl App {
         directory: &Path,
         suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
+        if unseen() {
+            return cancelled();
+        }
         self.platform.prompt_for_new_path(directory, suggested_name)
     }
 
     /// Reveals the specified path at the platform level, such as in Finder on macOS.
     pub fn reveal_path(&self, path: &Path) {
-        self.platform.reveal_path(path)
+        if !unseen() {
+            self.platform.reveal_path(path)
+        }
     }
 
     /// Opens the specified path with the system's default application.
     pub fn open_with_system(&self, path: &Path) {
-        self.platform.open_with_system(path)
+        if !unseen() {
+            self.platform.open_with_system(path)
+        }
     }
 
     /// Returns whether the user has configured scrollbars to auto-hide at the platform level.

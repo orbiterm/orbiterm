@@ -54,53 +54,6 @@ pub(super) fn read_settled(path: &str, root: &str) -> Result<Option<files::Conte
     Ok(None)
 }
 
-/// Sets a line to the server's value, then looks at the file again: it must be that line that stands for the name now (a
-/// switched-off line with another enabled one before it would hand the name that other value). A line that is commented out is
-/// never rewritten into a live one: the comment stays and a new line follows.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn apply(lines: &mut Vec<Line>, eff: &mut Eff, edited: &mut bool, unwritable: &mut bool, idx: usize, value: &str, enabled: bool, name: &str, memo: &Memo) -> bool {
-    *unwritable = false;
-    let mut target = idx;
-    let mut added = false;
-    let backup = lines[idx].clone();
-    if enabled && !lines[idx].enabled {
-        let mut l = Line::pair(name);
-        if !files::set_value(&mut l, value, true) {
-            *unwritable = true;
-            return false;
-        }
-        lines.push(l);
-        target = lines.len() - 1;
-        added = true;
-    } else if !files::set_value(&mut lines[idx], value, enabled) {
-        *unwritable = true;
-        return false;
-    }
-    let h = memo.h(value);
-    if let Some(x) = effective_one(lines, name, Some(&h), memo)
-        && x.index == target && !x.ambiguous && same(Some(&x.value), Some(value)) && x.enabled == enabled {
-            eff.insert(name.to_owned(), x);
-            *edited = true;
-            return true;
-        }
-    if added {
-        lines.pop();
-    } else {
-        lines[idx] = backup;
-    }
-    false
-}
-
-pub(super) fn flush_removed(lines: &mut Vec<Line>, removed: &mut HashSet<String>, eff: &mut Eff, state: &BTreeMap<String, EnvVarState>, memo: &Memo) {
-    if removed.is_empty() {
-        return;
-    }
-    lines.retain(|l| !(l.kind == LineKind::Pair && removed.contains(&l.key)));
-    removed.clear();
-    let synced: HashMap<String, String> = state.iter().filter(|(_, v)| !v.h.is_empty()).map(|(k, v)| (k.clone(), v.h.clone())).collect();
-    *eff = effective(lines, Some(&synced), Some(memo));
-}
-
 impl EnvSync {
     /// One file: the remote changes first (rules 1 to 4 of the contract), then what changed here. Written once.
     /// A file that is not there is created only when it is new to this link; one this link synced before is paused (never
@@ -153,186 +106,48 @@ impl EnvSync {
                 Err(_) => return FilePass { locked: true, ..skipped(state) },
             };
             let mut pass = FilePass { ino: read.ino, sig: Some(read.sig.clone()), ..Default::default() };
-            let mut lines = files::parse(&read.text);
+            let lines = files::parse(&read.text);
             // Another file under the same name (rm and made again, a copy, but also an editor's or an AI tool's safe save, which
             // writes a new file and renames it over): on its own that is an ordinary save, so it only makes the check below stricter.
             let ino_changed = !is_new && !created && job.known_ino.is_some_and(|k| read.ino != 0 && read.ino != k) && !read.ours;
             let crlf = lines.first().is_some_and(|l| l.eol == "\r\n");
             let final_newline = read.text.is_empty() || read.text.ends_with('\n');
             let memo = Memo::new(hasher);
-            let synced_of = |state: &BTreeMap<String, EnvVarState>| -> HashMap<String, String> {
-                state.iter().filter(|(_, v)| !v.h.is_empty()).map(|(k, v)| (k.clone(), v.h.clone())).collect()
-            };
-            let mut eff: Eff = effective(&lines, Some(&synced_of(state)), Some(&memo));
+            let mut merge = Merge { path, initial, allow_danger, memo: &memo, state: &mut *state, eff: Eff::default(), lines, removed: HashSet::new(), edited: false, unwritable: false };
+            merge.look();
             // Most of the synced names changed or gone at once (`cp .env.example .env` while the app was closed): the file was replaced.
             // With another inode a third is enough.
             if !reappeared && !is_new && !created && !initial_link {
-                reappeared = replaced(&original, &eff, ino_changed, &memo);
+                reappeared = replaced(&original, &merge.eff, ino_changed, &memo);
             }
-            let mut edited = false;
-            let mut unwritable = false;
-            // Names whose lines go when the pass ends (taking them out at once would move the index of every line after them).
-            let mut removed: HashSet<String> = HashSet::new();
             let mut remote_changes: &[(String, EnvRemote)] = &job.changes;
             if !remote_changes.is_empty() && !initial_link && is_held() {
                 pass.held = remote_changes.len();
                 remote_changes = &[];
             }
             if reappeared {
-                // The file is back (made again, maybe from a template): names of the last sync it lacks come back as the server has them.
-                for (name, s) in &original {
-                    if !(s.v > 0 && !s.local && !eff.contains_key(name)) {
-                        continue;
-                    }
-                    match server_file.get(name).filter(|r| !r.deleted).and_then(|r| r.value.as_ref().map(|v| (r, v))) {
-                        Some((r, value)) => {
-                            let mut l = Line::pair(name);
-                            if files::set_value(&mut l, value, r.enabled) {
-                                lines.push(l);
-                                edited = true;
-                                state.insert(name.clone(), EnvVarState::new(r.version, memo.h(value), r.enabled, false));
-                            } else {
-                                let mut v = EnvVarState::new(r.version, String::new(), r.enabled, false);
-                                v.conflict = Some(Conflict { v: r.version });
-                                v.bad = Some(true);
-                                state.insert(name.clone(), v);
-                            }
-                        }
-                        None => {
-                            state.remove(name);
-                        }
-                    }
-                }
-                eff = effective(&lines, Some(&synced_of(state)), Some(&memo));
+                merge.bring_back(&original, server_file);
             }
-            for (name, c) in remote_changes {
-                if !files::valid_key(name) {
-                    continue;
-                }
-                let key = format!("{path}{SEP}{name}");
-                let cur = eff.get(name).cloned();
-                let s = state.get(name).cloned();
+            for (name, c) in remote_changes.iter().filter(|c| files::valid_key(&c.0)) {
                 pass.who = self.st.lock().member_name(Some(share), c.by.as_deref());
-                let conflict = |state: &mut BTreeMap<String, EnvVarState>, bad: bool| {
-                    let mut v = s.clone().unwrap_or_else(EnvVarState::blank);
-                    v.conflict = Some(Conflict { v: c.version });
-                    v.bad = if bad { Some(true) } else { None };
-                    state.insert(name.clone(), v);
-                };
-                if s.as_ref().is_some_and(|s| s.local) {
-                    if let Some(x) = state.get_mut(name) {
-                        x.v = c.version;
-                    }
-                    continue;
-                }
-                let same_as_cur = cur.as_ref().is_some_and(|cur| same(Some(&cur.value), c.value.as_deref()) && cur.enabled == c.enabled);
-                let dangerous = !c.deleted && is_dangerous(name) && !same_as_cur;
-                match initial.filter(|i| !i.auto) {
-                    Some(initial) => {
-                        // The link window: the user's own choices. A name it never showed (it differs only since) is asked about.
-                        let differs = cur.is_some() && !c.deleted && !same_as_cur;
-                        if (dangerous || differs) && !initial.seen.contains(&key) {
-                            conflict(state, false);
-                            continue;
-                        }
-                        if dangerous && !initial.danger.contains(&key) {
-                            state.insert(name.clone(), EnvVarState::new(c.version, String::new(), true, true));
-                            continue;
-                        }
-                        if differs && initial.mine.contains(&key) {
-                            state.insert(name.clone(), EnvVarState::new(c.version, String::new(), true, true));
-                            continue;
-                        }
-                    }
-                    None => {
-                        if dangerous && !allow_danger.contains(&key) {
-                            conflict(state, false);
-                            continue;
-                        }
-                    }
-                }
-                // Switched off here with no line holding the synced value: nothing of the server's is written over some other commented line.
-                if cur.as_ref().is_some_and(|c| c.ambiguous) {
-                    conflict(state, false);
-                    continue;
-                }
-                if c.deleted {
-                    let Some(cur) = cur else {
-                        state.remove(name);
-                        continue;
-                    };
-                    if s.as_ref().is_some_and(|s| s.h == memo.h(&cur.value) && s.e == cur.enabled) {
-                        removed.insert(name.clone());
-                        eff.remove(name);
-                        edited = true;
-                        state.remove(name);
-                        pass.items.push(AppliedItem { name: name.clone(), kind: AppliedKind::Removed, version: c.version });
-                    } else {
-                        conflict(state, false);
-                    }
-                    continue;
-                }
-                let Some(value) = c.value.clone() else { continue };
-                if s.as_ref().is_some_and(|s| s.conflict.is_none() && c.version <= s.v && s.v > 0) && !initial_link {
-                    continue;
-                }
-                let Some(cur) = cur else {
-                    if removed.contains(name) {
-                        flush_removed(&mut lines, &mut removed, &mut eff, state, &memo);
-                    }
-                    let mut l = Line::pair(name);
-                    if !files::set_value(&mut l, &value, c.enabled) {
-                        conflict(state, true);
-                        continue;
-                    }
-                    let canon = files::canonical(&l);
-                    lines.push(l);
-                    eff.insert(name.clone(), EffItem { value: canon, enabled: c.enabled, index: lines.len() - 1, ambiguous: false });
-                    edited = true;
-                    state.insert(name.clone(), EnvVarState::new(c.version, memo.h(&value), c.enabled, false));
-                    pass.items.push(AppliedItem { name: name.clone(), kind: AppliedKind::Added, version: c.version });
-                    continue;
-                };
-                if same(Some(&cur.value), Some(&value)) && cur.enabled == c.enabled {
-                    state.insert(name.clone(), EnvVarState::new(c.version, memo.h(&value), c.enabled, false));
-                } else if initial.is_some_and(|i| !i.auto) {
-                    // "Use theirs" in the link window.
-                    if apply(&mut lines, &mut eff, &mut edited, &mut unwritable, cur.index, &value, c.enabled, name, &memo) {
-                        state.insert(name.clone(), EnvVarState::new(c.version, memo.h(&value), c.enabled, false));
-                    } else {
-                        conflict(state, unwritable);
-                    }
-                } else if s.as_ref().is_some_and(|s| s.conflict.is_none() && s.h == memo.h(&cur.value) && s.e == cur.enabled) {
-                    if apply(&mut lines, &mut eff, &mut edited, &mut unwritable, cur.index, &value, c.enabled, name, &memo) {
-                        state.insert(name.clone(), EnvVarState::new(c.version, memo.h(&value), c.enabled, false));
-                        pass.items.push(AppliedItem { name: name.clone(), kind: AppliedKind::Changed, version: c.version });
-                    } else {
-                        conflict(state, unwritable);
-                    }
-                } else {
-                    conflict(state, false);
-                }
+                merge.remote(name, c, &mut pass.items);
             }
             // A first link: names only this computer has stay here.
             if initial_link {
-                for name in eff.keys() {
-                    if !state.contains_key(name) {
-                        state.insert(name.clone(), EnvVarState::new(0, String::new(), true, true));
+                for name in merge.eff.keys() {
+                    if !merge.state.contains_key(name) {
+                        merge.state.insert(name.clone(), EnvVarState::new(0, String::new(), true, true));
                     }
                 }
             }
-            outgoing(path, server_file, &eff, state, reappeared, created || initial_link, &memo, &mut pass);
-            if !edited {
+            outgoing(path, server_file, &merge.eff, merge.state, reappeared, created || initial_link, &memo, &mut pass);
+            if !merge.edited {
                 return pass;
             }
-            flush_removed(&mut lines, &mut removed, &mut eff, state, &memo);
+            merge.flush_removed();
+            let lines = merge.lines;
             let out = files::text_of(&lines, crlf, final_newline);
-            // A received value never makes a second entry (or loses one): what was written is read again and must hold the very names and values.
-            let want: Vec<&Line> = lines.iter().filter(|l| l.kind == LineKind::Pair).collect();
-            let got_lines = files::parse(&out);
-            let got: Vec<&Line> = got_lines.iter().filter(|l| l.kind == LineKind::Pair).collect();
-            let ok = want.len() == got.len() && want.iter().zip(&got).all(|(a, b)| a.key == b.key && a.enabled == b.enabled && files::canonical(a).as_bytes() == files::canonical(b).as_bytes());
-            if !ok {
+            if !reads_back(&lines, &out) {
                 return FilePass { odd: true, ..skipped(state) };
             }
             // Typed in since this pass began: the editor's text comes first.
@@ -354,6 +169,14 @@ impl EnvSync {
         }
         skipped(state)
     }
+}
+
+/// A received value never makes a second entry (or loses one): what is to be written is read again and must hold the very names and values.
+fn reads_back(lines: &[Line], out: &str) -> bool {
+    let want: Vec<&Line> = lines.iter().filter(|l| l.kind == LineKind::Pair).collect();
+    let got_lines = files::parse(out);
+    let got: Vec<&Line> = got_lines.iter().filter(|l| l.kind == LineKind::Pair).collect();
+    want.len() == got.len() && want.iter().zip(&got).all(|(a, b)| a.key == b.key && a.enabled == b.enabled && files::canonical(a).as_bytes() == files::canonical(b).as_bytes())
 }
 
 /// Most of the synced names changed or gone at once: the file was replaced. With another inode a third is enough.

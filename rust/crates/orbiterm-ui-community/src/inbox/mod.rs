@@ -2,11 +2,14 @@
 //! under its day, with a filter on top (All, News, Badges, Friends); right, the one picked in full, each kind its own sheet.
 //! Opening it reads everything; the dots stay while it is open.
 
+mod acts;
+mod heroes;
 pub mod hooks;
 pub mod items;
 pub mod model;
 mod page;
 mod parts;
+mod rows;
 mod sheets;
 
 pub use hooks::{Hooks, set as set_hooks};

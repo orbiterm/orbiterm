@@ -8,10 +8,8 @@ publish.workspace = true
 [dependencies]
 orbiterm-gpu.workspace = true
 gpui.workspace = true
-anyhow.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 image.workspace = true
 parking_lot.workspace = true
 smallvec.workspace = true
-tracing.workspace = true
 wgpu = "30"

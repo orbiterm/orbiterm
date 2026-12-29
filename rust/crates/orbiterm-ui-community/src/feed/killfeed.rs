@@ -430,6 +430,7 @@ impl Render for KillFeed {
         // Only the lines: no frame, nothing that takes a click.
         div()
             .id("kill-feed")
+            .text_selectable(false)
             .flex()
             .flex_col()
             .items_start()

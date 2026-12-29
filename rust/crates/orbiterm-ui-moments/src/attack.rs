@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
-
 /// The lock-on, and how long the warning stays past it for a cancel sent at the last instant.
 pub const LOCK_MS: u64 = 1200;
 pub const HOLD_MS: u64 = 400;

@@ -152,101 +152,10 @@ impl Renderer {
             bind_group_layouts: &[Some(&self.g0), Some(&g1), Some(&self.g2)],
             immediate_size: 0,
         });
-        // Vertex layouts.
-        let mut attrs: Vec<[wgpu::VertexAttribute; 1]> = Vec::new();
-        let mut spec: Vec<(u64, wgpu::VertexStepMode)> = Vec::new();
-        let fmt = |c: u32| match c {
-            1 => wgpu::VertexFormat::Float32,
-            2 => wgpu::VertexFormat::Float32x2,
-            3 => wgpu::VertexFormat::Float32x3,
-            _ => wgpu::VertexFormat::Float32x4,
-        };
-        match &key.shader {
-            ShaderKind::Mesh => {
-                for (i, c) in [3u32, 3, 2, 4, 4, 4].into_iter().enumerate() {
-                    attrs.push([wgpu::VertexAttribute { format: fmt(c), offset: 0, shader_location: i as u32 }]);
-                    let real = key.vmask & (1 << i) != 0;
-                    spec.push((if real { c as u64 * 4 } else { 0 }, wgpu::VertexStepMode::Vertex));
-                }
-            }
-            ShaderKind::Points => {
-                for (i, c) in [3u32, 4].into_iter().enumerate() {
-                    attrs.push([wgpu::VertexAttribute { format: fmt(c), offset: 0, shader_location: i as u32 }]);
-                    let real = key.vmask & (1 << i) != 0;
-                    spec.push((if real { c as u64 * 4 } else { 0 }, wgpu::VertexStepMode::Instance));
-                }
-            }
-            ShaderKind::Custom(..) => {
-                let cs = custom.unwrap();
-                let step = if cs.topology == Topology::Points { wgpu::VertexStepMode::Instance } else { wgpu::VertexStepMode::Vertex };
-                for (i, (_, c)) in cs.attributes.iter().enumerate() {
-                    attrs.push([wgpu::VertexAttribute { format: fmt(*c), offset: 0, shader_location: i as u32 }]);
-                    let real = key.vmask & (1 << i) != 0;
-                    spec.push((if real { *c as u64 * 4 } else { 0 }, step));
-                }
-            }
-            ShaderKind::Sprite => {}
-        }
+        let (attrs, spec) = vertices(key, custom);
         let device = self.gpu.device.clone();
         let key2 = key.clone();
-        let build = move || {
-            let key = &key2;
-        let layouts: Vec<Option<wgpu::VertexBufferLayout>> = attrs
-            .iter()
-            .zip(&spec)
-            .map(|(a, (stride, step))| {
-                Some(wgpu::VertexBufferLayout { array_stride: *stride, step_mode: *step, attributes: a })
-            })
-            .collect();
-        let topology = match key.topology {
-            Topology::Lines => wgpu::PrimitiveTopology::LineList,
-            _ => wgpu::PrimitiveTopology::TriangleList,
-        };
-        let cull = match key.side {
-            Side::Front => Some(wgpu::Face::Back),
-            Side::Back => Some(wgpu::Face::Front),
-            Side::Double => None,
-        };
-        let is_quads = matches!(key.shader, ShaderKind::Sprite | ShaderKind::Points) || key.topology == Topology::Points;
-        let write = key.depth_write && key.depth_test;
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("scene"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &layouts,
-            },
-            primitive: wgpu::PrimitiveState {
-                topology,
-                cull_mode: if is_quads { None } else { cull },
-                front_face: if key.cw { wgpu::FrontFace::Cw } else { wgpu::FrontFace::Ccw },
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(write),
-                depth_compare: Some(if key.depth_test { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Always }),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState { count: key.samples, mask: !0, alpha_to_coverage_enabled: false },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: key.format,
-                    blend: blend_state(key.blend),
-                    write_mask: if key.color_write { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() },
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-            pipeline
-        };
+        let build = move || make(&device, &layout, &module, &key2, &attrs, &spec);
         if self.block {
             let p = build();
             self.pipelines.insert(key.clone(), p.clone());
@@ -267,4 +176,102 @@ impl Renderer {
             self.pipelines.insert(k, p);
         }
     }
+}
+
+/// Where each of the shader's inputs comes from: a buffer of its own each, and how far to go for the next one (0: a value it hasn't).
+type Vertices = (Vec<[wgpu::VertexAttribute; 1]>, Vec<(u64, wgpu::VertexStepMode)>);
+
+fn vertices(key: &PipeKey, custom: Option<&CustomShader>) -> Vertices {
+    let mut attrs: Vec<[wgpu::VertexAttribute; 1]> = Vec::new();
+    let mut spec: Vec<(u64, wgpu::VertexStepMode)> = Vec::new();
+    let fmt = |c: u32| match c {
+        1 => wgpu::VertexFormat::Float32,
+        2 => wgpu::VertexFormat::Float32x2,
+        3 => wgpu::VertexFormat::Float32x3,
+        _ => wgpu::VertexFormat::Float32x4,
+    };
+    match &key.shader {
+        ShaderKind::Mesh => {
+            for (i, c) in [3u32, 3, 2, 4, 4, 4].into_iter().enumerate() {
+                attrs.push([wgpu::VertexAttribute { format: fmt(c), offset: 0, shader_location: i as u32 }]);
+                let real = key.vmask & (1 << i) != 0;
+                spec.push((if real { c as u64 * 4 } else { 0 }, wgpu::VertexStepMode::Vertex));
+            }
+        }
+        ShaderKind::Points => {
+            for (i, c) in [3u32, 4].into_iter().enumerate() {
+                attrs.push([wgpu::VertexAttribute { format: fmt(c), offset: 0, shader_location: i as u32 }]);
+                let real = key.vmask & (1 << i) != 0;
+                spec.push((if real { c as u64 * 4 } else { 0 }, wgpu::VertexStepMode::Instance));
+            }
+        }
+        ShaderKind::Custom(..) => {
+            let cs = custom.unwrap();
+            let step = if cs.topology == Topology::Points { wgpu::VertexStepMode::Instance } else { wgpu::VertexStepMode::Vertex };
+            for (i, (_, c)) in cs.attributes.iter().enumerate() {
+                attrs.push([wgpu::VertexAttribute { format: fmt(*c), offset: 0, shader_location: i as u32 }]);
+                let real = key.vmask & (1 << i) != 0;
+                spec.push((if real { *c as u64 * 4 } else { 0 }, step));
+            }
+        }
+        ShaderKind::Sprite => {}
+    }
+    (attrs, spec)
+}
+
+fn make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, key: &PipeKey, attrs: &[[wgpu::VertexAttribute; 1]], spec: &[(u64, wgpu::VertexStepMode)]) -> wgpu::RenderPipeline {
+    let layouts: Vec<Option<wgpu::VertexBufferLayout>> = attrs
+        .iter()
+        .zip(spec)
+        .map(|(a, (stride, step))| {
+            Some(wgpu::VertexBufferLayout { array_stride: *stride, step_mode: *step, attributes: a })
+        })
+        .collect();
+    let topology = match key.topology {
+        Topology::Lines => wgpu::PrimitiveTopology::LineList,
+        _ => wgpu::PrimitiveTopology::TriangleList,
+    };
+    let cull = match key.side {
+        Side::Front => Some(wgpu::Face::Back),
+        Side::Back => Some(wgpu::Face::Front),
+        Side::Double => None,
+    };
+    let is_quads = matches!(key.shader, ShaderKind::Sprite | ShaderKind::Points) || key.topology == Topology::Points;
+    let write = key.depth_write && key.depth_test;
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("scene"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &layouts,
+        },
+        primitive: wgpu::PrimitiveState {
+            topology,
+            cull_mode: if is_quads { None } else { cull },
+            front_face: if key.cw { wgpu::FrontFace::Cw } else { wgpu::FrontFace::Ccw },
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(write),
+            depth_compare: Some(if key.depth_test { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Always }),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: key.samples, mask: !0, alpha_to_coverage_enabled: false },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: key.format,
+                blend: blend_state(key.blend),
+                write_mask: if key.color_write { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() },
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }

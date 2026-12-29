@@ -2,20 +2,20 @@
 
 use crate::home::layout::{Area, Layout};
 use crate::hub::{Hub, HubEvent};
-use crate::ui::{self, c, ca, controls, em, fmt, icons, layer};
+use crate::ui::{self, c, ca, em, fmt, icons, layer};
 use crate::ui::scope::cpx;
 use crate::{me, sync};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{now_ms, t, tp};
 use orbiterm_engine::view::{Event, EventC};
-use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::streamer;
+use orbiterm_ui::fade::{Edge, Faded, faded};
 use orbiterm_ui::online::Online;
 use orbiterm_ui::sound;
 use orbiterm_ui_community::feedback::restrictions::{self, Tone};
 use orbiterm_ui_community::welcome::tips;
-use orbiterm_ui_community::welcome::update::{OpenUpdate, UpdateButton, open_update};
+use orbiterm_ui_community::welcome::update::{OpenUpdate, UpdateButton};
 use orbiterm_ui_messages::store::Messages;
 use orbiterm_ui_profile::account::{AccountMenu, MenuEvent, MenuOptions, account_menu, err_text};
 use orbiterm_ui_profile::level::{Clicked, LevelChip};
@@ -26,13 +26,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// How a top button looks: the main one, the sound switch while on, the usual, and the sound switch while off (dimmer).
+mod limits;
+
+/// How a top button looks: the main one, the sound switch while on, the usual, the sound switch while off (dimmer), and one whose
+/// menu is open.
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
     Primary,
     Lit,
     Plain,
     Dim,
+    Open,
 }
 
 /// Room for the window's own buttons at the left.
@@ -54,6 +58,8 @@ pub struct TopBar {
     update: Entity<UpdateButton>,
     panels: bool,
     accounts: Option<(Entity<AccountsPopover>, Subscription)>,
+    /// Where Claude's limits are.
+    columns: ui::menu::ButtonPlace,
     /// The account menu, under your chip.
     menu: Option<(Entity<AccountMenu>, [Subscription; 2])>,
     /// How often a theme was kept in this run.
@@ -69,7 +75,7 @@ impl TopBar {
         let mut subs = vec![
             cx.subscribe(&hub, |_, _, _: &HubEvent, cx| cx.notify()),
             cx.observe(&layout, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&update, window, |_, _, _: &OpenUpdate, window, cx| open_update(window, cx)),
+            cx.subscribe_in(&update, window, |_, _, _: &OpenUpdate, window, cx| orbiterm_ui_settings::open_update(window, cx)),
         ];
         if let Some(online) = Online::global(cx) {
             subs.push(cx.observe(&online, |_, _, cx| cx.notify()));
@@ -85,7 +91,8 @@ impl TopBar {
                 // On the second, so the clock never skips one.
                 cx.background_executor().timer(Duration::from_millis(1000 - (now_ms() as u64) % 1000)).await;
                 let gone = this.update_in(cx, |_: &mut Self, window, cx| {
-                    if window.is_window_active() {
+                    // Behind another window it is still seen, and goes on.
+                    if !window.is_covered() {
                         cx.notify();
                     }
                 });
@@ -102,19 +109,19 @@ impl TopBar {
                 cx.notify();
             }
         }));
-        TopBar { hub, layout, me: chip, orb: cx.new(OrbChip::new), update, panels: false, accounts: None, menu: None, kept: 0, clip: Default::default(), _subs: subs }
+        TopBar { hub, layout, me: chip, orb: cx.new(OrbChip::new), update, panels: false, accounts: None, columns: Default::default(), menu: None, kept: 0, clip: Default::default(), _subs: subs }
     }
 
     /// The day's numbers in one row that never wraps: what does not fit is cut off, with a fade at the cut edge.
-    fn counters(&self, narrow: bool, cx: &App) -> Div {
+    fn counters(&self, narrow: bool, cx: &App) -> Faded {
         let state = self.hub.read(cx).state.clone();
         let row = div().relative().flex().flex_initial().min_w_0().overflow_hidden();
-        let Some(s) = state else { return row };
+        let Some(s) = state else { return faded(row) };
         let k = &s.totals;
         let today = |n: i64| tp("app.kpi.today", &[("n", &n.to_string())]);
         // The track theme (Emir): small capitals and a hairline in the gap before each number but the first.
         let tracks = ui::shape::current().ruler;
-        let one = |label: &str, value: String, note: String, hot: bool| {
+        let one = |label: &'static str, value: f64, say: fn(f64) -> String, note: String, hot: bool| {
             div()
                 .relative()
                 .when(tracks && label != "app.kpi.sessions", |d| d.child(div().absolute().left(cpx(-8.0)).top(cpx(2.0)).bottom(cpx(2.0)).w(cpx(1.0)).bg(ui::hair())))
@@ -130,22 +137,20 @@ impl TopBar {
                     // `letter-spacing: 0.04em`, which the end of the text keeps too.
                     ui::shape::spaced(&t(label), 0.04, em(0.78)).text_size(em(0.78)).text_color(c("dim"))
                 })
-                .child({
-                    let value_box = div().text_color(c(if hot && tracks { "accent" } else if hot { "amber" } else { "hi" })).text_size(em(1.28)).font_weight(FontWeight::BOLD);
-                    // `.kpi.hot b`: a 12 px amber glow (not in the track theme).
-                    if hot && !tracks { value_box.child(ui::glow::glow(value, 12.0, ca("amber", 0.35))) } else { value_box.child(value) }
-                })
+                .child(ui::motion::rolling(label, value, move |value, flash| number(say(value), hot, flash).into_any_element()))
                 .child(div().text_color(c("dim")).text_size(em(0.74)).child(note))
         };
+        let whole = |v: f64| format!("{v:.0}");
+        let share = |v: f64| fmt::percent(v, 1);
         let cells = [
-            one("app.kpi.sessions", k.live.to_string(), today(k.sessions_today), false),
-            one("app.kpi.agents", k.running_agents.to_string(), today(k.agents_today), false),
-            one("app.kpi.tools", format!("{:.1}", k.tools_per_min), t("app.kpi.last5"), false),
-            one("app.kpi.tokens", fmt::tokens(k.tok_per_min), t("app.kpi.inclCache"), false),
-            one("app.kpi.cost", fmt::usd(k.cost), tp("app.kpi.burn", &[("usd", &fmt::usd(k.cost_per_hour))]), true),
-            one("app.kpi.cache", fmt::percent(k.cache_hit, 1), tp("app.kpi.saved", &[("usd", &fmt::usd(k.saved))]), false),
-            one("app.kpi.web", k.web.to_string(), t("app.kpi.todaySub"), false),
-            one("app.kpi.ok", fmt::percent(k.ok_rate, 1), tp("app.kpi.failed", &[("n", &k.errors.to_string())]), false),
+            one("app.kpi.sessions", k.live as f64, whole, today(k.sessions_today), false),
+            one("app.kpi.agents", k.running_agents as f64, whole, today(k.agents_today), false),
+            one("app.kpi.tools", k.tools_per_min, |v| format!("{v:.1}"), t("app.kpi.last5"), false),
+            one("app.kpi.tokens", k.tok_per_min, |v| fmt::tokens(v), t("app.kpi.inclCache"), false),
+            one("app.kpi.cost", k.cost, |v| fmt::usd(v), tp("app.kpi.burn", &[("usd", &fmt::usd(k.cost_per_hour))]), true),
+            one("app.kpi.cache", k.cache_hit, share, tp("app.kpi.saved", &[("usd", &fmt::usd(k.saved))]), false),
+            one("app.kpi.web", k.web as f64, whole, t("app.kpi.todaySub"), false),
+            one("app.kpi.ok", k.ok_rate, share, tp("app.kpi.failed", &[("n", &k.errors.to_string())]), false),
         ];
         // style.css, `max-width: 1250px`: the last two numbers and what goes by give way.
         let cells = cells.into_iter().take(if narrow { 6 } else { 8 });
@@ -166,130 +171,8 @@ impl TopBar {
             .absolute()
             .size_full()
         };
-        let fade = self.clip.cut.get().then(|| {
-            div().absolute().top_0().bottom_0().right_0().w(cpx(32.0)).bg(linear_gradient(90.0, linear_color_stop(c("panel").opacity(0.0), 0.0), linear_color_stop(c("panel"), 1.0)))
-        });
-        row.child(watch(outer, true)).child(div().relative().flex().flex_none().gap(cpx(16.0)).children(cells).child(watch(inner, false))).children(fade)
-    }
-
-    /// What is left of every AI's limits, all at once: a column for each, its 5 hours over its week.
-    fn limits(&self, cx: &App) -> Option<Div> {
-        const ROWS: [(&str, &str, &str); 2] = [("fiveHour", "app.limit.5h.short", "app.limit.5h.long"), ("week", "app.limit.week.short", "app.limit.week.long")];
-        let state = self.hub.read(cx).state.clone()?;
-        if state.limits_by_ai.is_empty() {
-            return None;
-        }
-        let head = |text: String, color: &str| {
-            let size = em(0.78);
-            let spaced = ui::shape::spaced(&text, 0.04, size).flex().items_center().h(em(0.78 * 1.12)).text_color(c(color)).text_size(size);
-            spaced
-        };
-        let columns = state.limits_by_ai.iter().enumerate().map(|(i, a)| {
-            let monthly = a["monthly"] == true;
-            let text = |k: &str| a[k].as_str().unwrap_or_default().to_owned();
-            let reset = |at: f64, full: bool| {
-                if monthly {
-                    fmt::date(at).to_lowercase()
-                } else if at - now_ms() < 20.0 * 3_600_000.0 {
-                    fmt::hour(at)
-                } else if full {
-                    format!("{} {}", fmt::weekday(at).to_lowercase(), fmt::hour(at))
-                } else {
-                    fmt::weekday(at).to_lowercase()
-                }
-            };
-            let group = text("group");
-            let mut tip = vec![if group.is_empty() { text("tool") } else { format!("{} · {group}", text("tool")) }];
-            let mut cells = Vec::new();
-            for (key, _, long) in ROWS {
-                let long = a["labels"][key].as_str().map_or_else(|| t(long), str::to_owned);
-                let left = left(&a[key]);
-                let at = a[key]["resetsAt"].as_f64().filter(|at| *at > 0.0);
-                let none = a["windows"].as_array().is_some_and(|w| !w.iter().any(|k| k == key));
-                tip.push(if none {
-                    tp("app.limit.none", &[("long", &long)])
-                } else if a[key].is_null() {
-                    tp("app.limit.nodata", &[("long", &long)])
-                } else if let Some(left) = left {
-                    tp("app.limit.left", &[("long", &long), ("pct", &format!("{left:.0}")), ("when", &at.map(|at| reset(at, true)).unwrap_or_default())])
-                } else {
-                    tp("app.limit.waiting", &[("long", &long), ("tool", &text("tool"))])
-                });
-                let color = c(match left {
-                    None => "dim",
-                    Some(l) if l >= 50.0 => "green",
-                    Some(l) if l >= 20.0 => "amber",
-                    _ => "red",
-                });
-                cells.push(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(cpx(5.0))
-                        .h(em(0.94 * 1.12))
-                        .text_size(em(0.94))
-                        .text_color(color)
-                        .whitespace_nowrap()
-                        .child(div().flex_none().w(cpx(24.0)).h(cpx(4.0)).when_some(left, |d, l| d.bg(ca("dim2", 0.9)).child(div().h_full().w(relative(l as f32 / 100.0)).bg(color))))
-                        .child(div().flex_none().w(em(2.3 * 0.94)).text_right().font_weight(FontWeight::BOLD).child(match left {
-                            // `.limits .hot b`: a 10 px red glow.
-                            Some(l) if l < 20.0 => div().flex().justify_end().child(ui::glow::glow(fmt::percent(l / 100.0, 0), 10.0, ca("red", 0.5))).into_any_element(),
-                            _ => left.map_or_else(|| "—".into(), |l| fmt::percent(l / 100.0, 0)).into_any_element(),
-                        }))
-                        .when_some(at.filter(|_| left.is_some_and(|l| l < 50.0)), |d, at| d.child(div().text_size(em(0.84 * 0.94)).opacity(0.85).child(format!("↻{}", reset(at, false))))),
-                );
-            }
-            if let Some(at) = a["at"].as_f64().filter(|at| *at > 0.0) {
-                tip.push(tp("app.limit.asOf", &[("time", &fmt::hour(at))]));
-            }
-            let accounts = a["accounts"].as_array().filter(|l| !l.is_empty());
-            let head_cell = match accounts.filter(|_| text("tool") == "Claude Code") {
-                // Several accounts or one named: its initials in the account's colour, and its label.
-                Some(list) => {
-                    let (size, label) = (0.78, list.iter().filter_map(|x| x["label"].as_str()).map(str::to_lowercase).collect::<Vec<_>>().join(" · "));
-                    let chip = |x: &Value| {
-                        let rgb: Vec<f32> = x["hue"].as_str().unwrap_or("255, 176, 87").split(',').filter_map(|v| v.trim().parse().ok()).collect();
-                        let hue = Rgba { r: rgb.first().copied().unwrap_or(255.0) / 255.0, g: rgb.get(1).copied().unwrap_or(176.0) / 255.0, b: rgb.get(2).copied().unwrap_or(87.0) / 255.0, a: 1.0 };
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(em(size * 0.86 * 1.34))
-                            .rounded_full()
-                            .bg(hue)
-                            .text_color(c("ink"))
-                            .text_size(em(size * 0.86))
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .line_height(relative(1.0))
-                            .shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), black().opacity(0.35)).spread_radius(cpx(1.0))])
-                            .child(x["initial"].as_str().unwrap_or_default().to_owned())
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(em(size * 0.35))
-                        .h(em(size * 1.12))
-                        .text_size(em(size))
-                        .child(ui::shape::spaced("claude", 0.04, em(size)).text_color(c("dim")))
-                        .children(list.iter().map(chip))
-                        .child(ui::shape::spaced(&label, 0.04, em(size)).max_w(em(size * 7.5)).overflow_hidden().text_color(c("txt2")))
-                        .into_any_element()
-                }
-                None => head(format!("{}{}", text("name"), if monthly { t("app.limit.monthly") } else { String::new() }), "txt2").into_any_element(),
-            };
-            // The accessible name says whose column it is (the initials alone read as letters).
-            let whose = a["accounts"].as_array().filter(|l| !l.is_empty()).map(|l| tp("accounts.limits.ariaNamed", &[("names", &l.iter().filter_map(|x| x["label"].as_str()).collect::<Vec<_>>().join(", "))]));
-            div().id(("limit", i)).flex().flex_col().flex_none().gap(cpx(2.0)).tooltip(ui::tip(tip.join("\n"))).when_some(whose, |d, name| d.aria_label(name)).child(head_cell).children(cells)
-        });
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .gap(cpx(10.0))
-                .child(div().flex().flex_col().gap(cpx(2.0)).child(head(String::new(), "dim")).children(ROWS.map(|(_, short, _)| head(t(short), "dim").h(em(0.94 * 1.12)).flex().items_center())))
-                .children(columns),
-        )
+        let row = faded(row.child(watch(outer, true)).child(div().relative().flex().flex_none().gap(cpx(16.0)).children(cells).child(watch(inner, false))));
+        if self.clip.cut.get() { row.edge(Edge::Right, |_| cpx(32.0)) } else { row }
     }
 
     fn account_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -343,34 +226,8 @@ impl TopBar {
         )
     }
 
-    /// With several Claude accounts, a click on the limits opens them.
-    fn with_accounts(&self, limits: Div, cx: &mut Context<Self>) -> Stateful<Div> {
-        let limits = limits.id("limits");
-        if !ClaudeAccounts::multiple() {
-            return limits;
-        }
-        limits
-            .relative()
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, window, cx| {
-                if this.accounts.take().is_none() {
-                    let view = orbiterm_ui_settings::accounts_popover(window, cx);
-                    let closed = cx.subscribe(&view, |this, _, _: &DismissEvent, cx| {
-                        this.accounts = None;
-                        cx.notify();
-                    });
-                    this.accounts = Some((view, closed));
-                }
-                cx.notify();
-            }))
-            .when_some(self.accounts.as_ref(), |d, (view, _)| {
-                d.child(deferred(div().absolute().top_full().right_0().mt(cpx(6.0)).occlude().child(view.clone())).with_priority(2))
-            })
-    }
-
     /// The last prompts, searches, edits and subagents, the oldest first, going by from the right edge to the left in 55 s.
-    fn goes_by(&self, window: &Window, cx: &App) -> Div {
+    fn goes_by(&self, window: &Window, cx: &App) -> Faded {
         let hub = self.hub.read(cx);
         let mut texts: Vec<String> = hub.log.iter().filter_map(|e| going(hub, e)).collect();
         let from = texts.len().saturating_sub(16);
@@ -383,12 +240,7 @@ impl TopBar {
         let size = ui::scope::em_size(window.viewport_size().width);
         let run = TextRun { len: text.len(), font: style.font(), color: c("dim"), background_color: None, underline: None, strikethrough: None };
         let long = window.text_system().shape_line(text.clone(), size, &[run], None).width;
-        let fade = |left: bool| {
-            let (from, to) = if left { (c("panel"), c("panel").opacity(0.0)) } else { (c("panel").opacity(0.0), c("panel")) };
-            let d = div().absolute().top_0().bottom_0().w(relative(0.06)).bg(linear_gradient(90.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0)));
-            if left { d.left_0() } else { d.right_0() }
-        };
-        div()
+        let strip = div()
             .relative()
             .flex_1()
             .min_w_0()
@@ -398,9 +250,8 @@ impl TopBar {
             .text_color(c("dim"))
             .child(ui::motion::looping(Duration::from_secs(55), move |k| {
                 div().absolute().top_0().bottom_0().w_full().flex().items_center().left(relative(1.0 - k)).child(div().flex_none().ml(-long * k).child(text.clone())).into_any_element()
-            }))
-            .child(fade(true))
-            .child(fade(false))
+            }));
+        faded(strip).edge(Edge::Left, |long| long * 0.06).edge(Edge::Right, |long| long * 0.06)
     }
 
     fn panels_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -408,9 +259,8 @@ impl TopBar {
         let name = |id: &str| t(&format!("app.panel.{}", id.trim_start_matches("p-")));
         let part = |head: &str, area: Area| {
             let rows: Vec<_> = l.all(area).iter().map(|id| (*id, !l.hidden(id))).collect();
-            div().child(div().px(cpx(12.0)).pt(cpx(6.0)).pb(cpx(3.0)).text_color(c("dim")).text_size(em(0.82)).child(t(head))).children(rows.into_iter().map(|(id, on)| {
+            div().child(div().px(cpx(12.0)).pt(cpx(6.0)).pb(cpx(3.0)).text_color(c("dim")).text_size(em(0.82)).child(ui::shape::spaced(&t(head), 0.12, em(0.82)))).children(rows.into_iter().map(|(id, on)| {
                 let layout = self.layout.clone();
-                let toggle = self.layout.clone();
                 div()
                     .id(id)
                     .flex()
@@ -421,12 +271,10 @@ impl TopBar {
                     .cursor_pointer()
                     .text_color(c(if on { "txt" } else { "txt3" }))
                     .hover(|s| s.bg(ca("accent", 0.08)).text_color(c("hi")))
-                    .child(controls::switch("on", on, name(id), move |on, _, cx| {
-                        cx.stop_propagation();
-                        layout.update(cx, |l, cx| l.hide(id, !on, cx));
-                    }))
+                    .aria_label(name(id))
+                    .child(small_switch(id, on))
                     .child(name(id))
-                    .on_click(move |_, _, cx| toggle.update(cx, |l, cx| l.hide(id, on, cx)))
+                    .on_click(move |_, _, cx| layout.update(cx, |l, cx| l.hide(id, on, cx)))
             }))
         };
         let layout = self.layout.clone();
@@ -434,15 +282,17 @@ impl TopBar {
             div()
                 .id("panels-menu")
                 .absolute()
-                .top(em(2.6))
+                .top_full()
+                .mt(cpx(6.0))
                 .right_0()
-                .w(cpx(240.0))
-                .py(cpx(6.0))
-                .occlude()
                 .border_1()
-                .border_color(ui::line())
-                .bg(c("panel"))
-                .shadow_lg()
+                .border_color(ui::shape::frame())
+                .w(cpx(230.0))
+                .pt(cpx(6.0))
+                .pb(cpx(10.0))
+                .occlude()
+                .bg(c("panel").opacity(1.0))
+                .shadow(vec![BoxShadow::new(px(0.0), cpx(10.0), black().opacity(0.55)).blur_radius(cpx(40.0))])
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.panels = false;
                     cx.notify();
@@ -451,20 +301,45 @@ impl TopBar {
                 .child(part("layout.menu.bottom", Area::Bottom))
                 .child(
                     div().mx(cpx(12.0)).mt(cpx(8.0)).pt(cpx(8.0)).border_t_1().border_color(ui::hair()).child(
-                        controls::button("reset", t("layout.menu.reset"), controls::Look::Plain).w_full().on_click(move |_, _, cx| layout.update(cx, |l, cx| l.reset(cx))),
+                        div()
+                            .id("reset")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(cpx(22.0))
+                            .border_1()
+                            .border_color(ca("accent", 0.45))
+                            .rounded(cpx(4.0))
+                            .text_color(c("accent-soft"))
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
+                            .child(t("layout.menu.reset"))
+                            .on_click(move |_, _, cx| layout.update(cx, |l, cx| l.reset(cx))),
                     ),
                 )
-                .child(div().px(cpx(12.0)).pt(cpx(6.0)).text_color(c("dim2")).text_size(em(0.82)).child(t("layout.menu.tip"))),
+                .child(div().px(cpx(12.0)).pt(cpx(6.0)).text_color(c("dim2")).text_size(em(0.82)).child(t("layout.menu.tip")))
+                .children(ui::shape::corner_marks())
+                .with_animation("panels-in", Animation::new(Duration::from_millis(120)).with_easing(ui::ease::ease_out), |d, k| d.opacity(k).mt(cpx(2.0 + 4.0 * k))),
         )
         .with_priority(2)
     }
 }
 
-/// What is left of a limit, in %. A passed reset voids the number: nothing until the AI reports again.
-fn left(w: &Value) -> Option<f64> {
-    let pct = w["pct"].as_f64()?;
-    let passed = w["resetsAt"].as_f64().is_some_and(|at| at > 0.0 && at <= now_ms());
-    (!passed).then(|| 100.0 - pct.clamp(0.0, 100.0))
+/// `.pl-sw`: a panel's small switch; its knob slides over in 0.15 s.
+fn small_switch(id: &'static str, on: bool) -> impl IntoElement {
+    ui::motion::toward(id, if on { 1.0 } else { 0.0 }, Duration::from_millis(150), |k| {
+        div()
+            .relative()
+            .flex_none()
+            .w(cpx(24.0))
+            .h(cpx(12.0))
+            .border_1()
+            .border_color(ui::mix(c("dim2"), c("accent"), k))
+            .rounded(cpx(7.0))
+            .bg(ca("accent", 0.18 * k))
+            .child(div().absolute().top(cpx(1.0)).left(cpx(1.0 + 12.0 * k)).size(cpx(8.0)).rounded_full().bg(ui::mix(c("dim"), c("accent"), k)))
+            .into_any_element()
+    })
 }
 
 fn going(hub: &Hub, e: &Event) -> Option<String> {
@@ -485,150 +360,198 @@ fn going(hub: &Hub, e: &Event) -> Option<String> {
     }
 }
 
-impl Render for TopBar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let on = sound::pings();
-        let waiting = self.hub.read(cx).sessions().iter().any(|s| s.status == "waiting");
-        let named = Online::global(cx).is_some_and(|o| o.read(cx).state.hacker_name.is_some());
-        let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { cpx(LIGHTS) } else { cpx(10.0) };
-        // `.topbtn`: a 13 px icon in 3 / 6 px of room and a hairline, square-cornered.
-        let side = ui::scope::css_em(window, 13.0);
-        let narrow = window.viewport_size().width <= px(1250.0 * ui::scope::zoom());
-        let button = |id: &'static str, svg: &'static str, tip: String, look: Look| {
-            let (tint, hover) = match look {
-                Look::Primary => (c("ink"), c("ink")),
-                Look::Lit => (c("accent"), c("accent")),
-                Look::Plain => (c("dim"), c("hi")),
-                Look::Dim => (c("dim").opacity(0.55), c("hi")),
-            };
-            let label = SharedString::from(tip);
+/// `.kpi b`: a counter's number, lit for a moment when it changes (`bump`); amber with a glow for the cost, plain in the track theme.
+fn number(text: String, hot: bool, flash: f32) -> Div {
+    let tracks = ui::shape::current().ruler;
+    let own = c(if hot && tracks { "accent" } else if hot { "amber" } else { "hi" });
+    let line = div().text_size(em(1.28)).font_weight(if tracks { FontWeight::SEMIBOLD } else { FontWeight::BOLD });
+    if tracks {
+        return line.text_color(ui::mix(own, c("hi"), flash)).child(text);
+    }
+    let (blur, light) = if hot { (12.0, ca("amber", 0.35)) } else { (0.0, ca("accent-soft", 0.0)) };
+    let line = line.text_color(ui::mix(own, white(), flash));
+    if !hot && flash <= 0.0 {
+        return line.child(text);
+    }
+    line.child(ui::glow::glow(text, blur + (14.0 - blur) * flash, ui::mix(light, c("accent-soft"), flash)))
+}
+
+/// `.topbtn`: a 13 px icon in 3 / 6 px of room and a hairline, square-cornered.
+fn button(side: f32, id: &'static str, svg: &'static str, tip: String, look: Look) -> Stateful<Div> {
+    let (tint, hover) = match look {
+        Look::Primary => (c("ink"), c("ink")),
+        Look::Lit => (c("accent"), c("accent")),
+        Look::Plain => (c("dim"), c("hi")),
+        Look::Dim => (c("dim").opacity(0.55), c("hi")),
+        Look::Open => (c("hi"), c("hi")),
+    };
+    let label = SharedString::from(tip);
+    let soft = ui::shape::current().soft_lines;
+    div()
+        .id(id)
+        .group(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .px(cpx(6.0))
+        .py(cpx(3.0))
+        .border_1()
+        .border_color(if matches!(look, Look::Primary | Look::Open) { c("accent") } else { ui::shape::frame() })
+        .when(look == Look::Primary, |d| d.bg(c("accent")))
+        .cursor_pointer()
+        .aria_label(label.clone())
+        .tooltip(ui::tip(label))
+        .hover(move |s| {
+            let s = s.border_color(c("accent"));
+            // The track theme lights the ground instead of the air around.
+            let s = if soft { s.bg(ca("accent", 0.08)) } else { s.shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), ca("accent", 0.35)).blur_radius(cpx(10.0))]) };
+            if look == Look::Primary { s.bg(c("accent-soft")) } else { s }
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(ui::icon(svg, side, tint).group_hover(id, move |s| s.text_color(hover)))
+}
+
+impl TopBar {
+    /// The picture, the name's ORBs and what is restricted. Above the scan lines and the vignette (`#top .brand.id { z-index: 51 }`):
+    /// the window leaves them out here, the corner draws them on its ground.
+    fn corner(&self, named: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let seen = ui::screen::above();
+        let hair = |h: f32| div().w_full().h(cpx(h));
+        let line = ca("accent", 0.3);
+        ui::scope::base(
             div()
-                .id(id)
-                .group(id)
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
-                .px(cpx(6.0))
-                .py(cpx(3.0))
-                .border_1()
-                .border_color(if look == Look::Primary { c("accent") } else { ui::line() })
-                .when(look == Look::Primary, |d| d.bg(c("accent")))
-                .cursor_pointer()
-                .aria_label(label.clone())
-                .tooltip(ui::tip(label))
-                .hover(move |s| {
-                    let s = s.border_color(c("accent")).shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), ca("accent", 0.35)).blur_radius(cpx(10.0))]);
-                    if look == Look::Primary { s.bg(c("accent-soft")) } else { s }
-                })
+                .gap(cpx(12.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(ui::icon(svg, side, tint).group_hover(id, move |s| s.text_color(hover)))
-        };
+                .child(ui::screen::under_corner())
+                .child(self.me.clone())
+                .when(named, |d| d.child(self.orb.clone()).children(self.restricted(cx)))
+                // `.brand.id::after`: a hairline that closes the corner off from the clock.
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .ml(cpx(4.0))
+                        .w(cpx(1.0))
+                        .child(hair(6.16).bg(linear_gradient(180.0, linear_color_stop(line.opacity(0.0), 0.0), linear_color_stop(line, 1.0))))
+                        .child(hair(15.68).bg(line))
+                        .child(hair(6.16).bg(linear_gradient(180.0, linear_color_stop(line, 0.0), linear_color_stop(line.opacity(0.0), 1.0)))),
+                )
+                .child(canvas(|_, _, _| {}, move |b, _, _, _| seen.set(b)).absolute().size_full())
+                .children(self.menu.as_ref().map(|(m, _)| m.clone())),
+        )
+    }
+
+    /// The update, a new terminal, the sound, the panels and the settings.
+    fn buttons(&self, side: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let on = sound::pings();
+        let mut all = Vec::new();
+        if self.update.read(cx).wanted(cx) {
+            all.push(div().flex_none().child(self.update.clone()).into_any_element());
+        }
+        all.push(
+            button(side, "new", icons::TOP_PLUS, t("app.newTerminal"), Look::Primary)
+                .relative()
+                .child(tips::anchor("newchat"))
+                .on_click(|_, window, cx| orbiterm_ui_overlay::open_picker(Default::default(), window, cx))
+                .into_any_element(),
+        );
+        all.push(
+            button(side, "sound", if on { icons::TOP_SOUND_ON } else { icons::TOP_SOUND_OFF }, t(if on { "app.sound.on" } else { "app.sound.off" }), if on { Look::Lit } else { Look::Dim }).on_click(cx.listener(|_, _, _, cx| {
+                sound::set_pings(!sound::pings());
+                orbiterm_ui_settings::changed(orbiterm_ui_settings::Changed::Pref("soundOn"), cx);
+                cx.notify();
+            })).into_any_element(),
+        );
+        all.push(
+            div()
+                .relative()
+                .flex_none()
+                .child(button(side, "panels", icons::TOP_PANELS, t("layout.menu.title"), if self.panels { Look::Open } else { Look::Plain }).on_click(cx.listener(|this, _, _, cx| {
+                    this.panels = !this.panels;
+                    cx.notify();
+                })))
+                .when(self.panels, |d| d.child(self.panels_menu(cx)))
+                .into_any_element(),
+        );
+        all.push(
+            button(side, "settings", icons::TOP_GEAR, t("app.settings"), Look::Plain).relative().children(crate::companion::mark("settings:open")).on_click(|_, window, cx| {
+                orbiterm_ui_settings::open_settings(None, window, cx);
+                // Settings opens on the category used last: her switch lives in Appearance.
+                if orbiterm_base::prefs::string("settings.pane").is_none_or(|p| p == "appearance") {
+                    orbiterm_mascot::theme_chooser_opened(cx);
+                }
+            })
+            .into_any_element(),
+        );
+        all
+    }
+}
+
+impl Render for TopBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let waiting = self.hub.read(cx).sessions().iter().any(|s| s.status == "waiting");
+        let named = Online::global(cx).is_some_and(|o| o.read(cx).state.hacker_name.is_some());
+        let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { cpx(LIGHTS) } else { cpx(10.0) };
+        let side = ui::scope::css_em(window, 13.0);
+        let narrow = ui::scope::narrow(window.viewport_size().width);
+        let column = ui::scope::one_column(window.viewport_size().width);
         // Windows draws the window's own buttons at the right end, outside the bar: the bar is what moves the window.
         let bar = div()
             .id("top")
-            .h_full()
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
+            // In one column it has as many lines as it needs, and their height.
+            .map(|d| if column { d.flex_wrap().py(cpx(6.0)) } else { d.h_full() })
             .gap(cpx(16.0))
             .pl(left)
             .pr(cpx(10.0))
             .when(!cfg!(windows), |d| d.border_1())
             .when(cfg!(windows), |d| d.border_b_1())
-            .border_color(ui::line())
+            .border_color(ui::shape::frame())
             .relative()
-            .bg(c("panel"))
+            .bg(ui::glass())
             .children(ui::shape::top_ground(waiting))
             // A theme with a time ruler was kept: the playhead crosses the bar once.
             .when(self.kept > 0 && ui::shape::current().ruler && !cx.reduce_motion(), |d| {
-                let cross = Animation::new(Duration::from_millis(900)).with_easing(ease_in_out);
-                d.child(div().absolute().top_0().bottom_0().w(cpx(1.0)).bg(c("accent")).with_animation(("playhead", self.kept), cross, |d, k| {
-                    d.left(relative(k)).opacity(if k < 1.0 { 1.0 - 0.6 * k } else { 0.0 })
+                let cross = Animation::new(Duration::from_millis(900)).with_easing(|k| ui::ease::bezier(0.3, 0.0, 0.2, 1.0, k));
+                let far = window.viewport_size().width;
+                d.child(div().absolute().top_0().bottom_0().w(cpx(1.0)).bg(c("accent")).with_animation(("playhead", self.kept), cross, move |d, k| {
+                    d.left(far * k).opacity(if k < 1.0 { 1.0 - 0.6 * k } else { 0.0 })
                 }))
             })
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |ev, window, _| {
                 if ev.click_count == 2 { window.titlebar_double_click() } else { window.start_window_move() }
             })
-            .child({
-                // Above the scan lines and the vignette (`#top .brand.id { z-index: 51 }`): the window leaves them out here.
-                let seen = ui::screen::above();
-                let hair = |h: f32| div().w_full().h(cpx(h));
-                let line = ca("accent", 0.3);
-                ui::scope::base(
-                    div()
-                        .relative()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(cpx(12.0))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(self.me.clone())
-                        .when(named, |d| d.child(self.orb.clone()).children(self.restricted(cx)))
-                        // `.brand.id::after`: a hairline that closes the corner off from the clock.
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_none()
-                                .ml(cpx(4.0))
-                                .w(cpx(1.0))
-                                .child(hair(6.16).bg(linear_gradient(180.0, linear_color_stop(line.opacity(0.0), 0.0), linear_color_stop(line, 1.0))))
-                                .child(hair(15.68).bg(line))
-                                .child(hair(6.16).bg(linear_gradient(180.0, linear_color_stop(line, 0.0), linear_color_stop(line.opacity(0.0), 1.0)))),
-                        )
-                        .child(canvas(|_, _, _| {}, move |b, _, _, _| seen.set(b)).absolute().size_full())
-                        .children(self.menu.as_ref().map(|(m, _)| m.clone())),
-                )
-            })
-            .child(ui::shape::spaced(&fmt::time(now_ms()), 0.08, em(1.15)).flex_none().text_color(c("accent-soft")).text_size(em(1.15)))
+            .child(self.corner(named, cx))
+            .child(ui::shape::spaced(&fmt::time(now_ms()), 0.08, em(1.15)).flex_none().text_color(c(if ui::shape::current().ruler { "txt2" } else { "accent-soft" })).text_size(em(1.15)))
             .child(self.counters(narrow, cx))
-            .children(self.limits(cx).map(|l| self.with_accounts(l, cx)))
+            .children(self.limits(window.viewport_size().width, cx))
             // A few letters of what goes by say nothing.
             .children((!narrow).then(|| self.goes_by(window, cx)))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .ml_auto()
-                    .gap(cpx(16.0))
-                    .child(self.update.clone())
-                    .child(
-                        button("new", icons::TOP_PLUS, t("app.newTerminal"), Look::Primary)
-                            .relative()
-                            .child(tips::anchor("newchat"))
-                            .on_click(|_, window, cx| orbiterm_ui_overlay::open_picker(Default::default(), window, cx)),
-                    )
-                    .child(button("sound", if on { icons::TOP_SOUND_ON } else { icons::TOP_SOUND_OFF }, t(if on { "app.sound.on" } else { "app.sound.off" }), if on { Look::Lit } else { Look::Dim }).on_click(cx.listener(|_, _, _, cx| {
-                        sound::set_pings(!sound::pings());
-                        orbiterm_ui_settings::changed(orbiterm_ui_settings::Changed::Pref("soundOn"), cx);
-                        cx.notify();
-                    })))
-                    .child(
-                        div().relative().child(button("panels", icons::TOP_PANELS, t("layout.menu.title"), Look::Plain).on_click(cx.listener(|this, _, _, cx| {
-                            this.panels = !this.panels;
-                            cx.notify();
-                        })))
-                        .when(self.panels, |d| d.child(self.panels_menu(cx))),
-                    )
-                    .child(button("settings", icons::TOP_GEAR, t("app.settings"), Look::Plain).relative().children(crate::companion::mark("settings:open")).on_click(|_, window, cx| {
-                        orbiterm_ui_settings::open_settings(None, window, cx);
-                        // Settings opens on the category used last: her switch lives in Appearance.
-                        if orbiterm_base::prefs::string("settings.pane").is_none_or(|p| p == "appearance") {
-                            orbiterm_mascot::theme_chooser_opened(cx);
-                        }
-                    })),
-            );
-        ui::caption::with_buttons(bar, ui::caption::Controls::ALL, window, cx).size_full()
+            .children(self.buttons(side, cx));
+        ui::caption::with_buttons(bar, window, cx).map(|d| if column { d.w_full() } else { d.size_full() })
     }
 }
 
-/// How tall the bar is: as tall as what is in it (main's bar has no height of its own). The limits' three rows take 3.136 em
-/// (0.78 + 1.28 + 0.74 em of text at 1.12 lines); with a name the picture's block is 32.5 px, which is taller below 1.3 x the
-/// text size. Between a 6 px padding and a 1 px line on both sides.
-pub fn height(window: &Window, named: bool) -> Pixels {
-    let rows = ui::scope::em_size(window.viewport_size().width) * 3.136;
-    let inside = if named { rows.max(px(32.5 * ui::scope::zoom())) } else { rows };
-    inside + px(14.0 * ui::scope::zoom())
+/// How tall the bar is: as tall as what is in it (main's bar has no height of its own), between a 6 px padding and a 1 px line on
+/// both sides. The counters' three rows, the limits' three with 2 px between, or your picture.
+pub fn height(window: &Window, cx: &App) -> Pixels {
+    let width = window.viewport_size().width;
+    let mut inside = limits::line(0.78, width) + limits::line(1.28, width) + limits::line(0.74, width);
+    if let Some(s) = Hub::global(cx).read(cx).state.as_ref().filter(|s| !s.limits_by_ai.is_empty()) {
+        inside = inside.max(limits::height(&s.limits_by_ai, width));
+    }
+    if Online::global(cx).is_some_and(|o| o.read(cx).state.hacker_name.is_some()) {
+        inside = inside.max(cpx(if cfg!(target_os = "macos") { 32.0 } else { 32.5 }));
+    }
+    // The lines round it are a point at every text size.
+    inside + cpx(12.0) + px(2.0)
 }

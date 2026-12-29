@@ -4,12 +4,13 @@ use crate::kit::{self, Look, u};
 use crate::{general, host};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_ui::backdrop::BackdropExt;
+use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::cloud::State;
 use orbiterm_ui::online::Online;
-use orbiterm_ui::{c, ca, layer};
+use orbiterm_ui::{c, ca, layer, motion, shape};
 use std::ops::Range;
+use std::time::Duration;
 
 pub struct UpdateSheet {
     focus: FocusHandle,
@@ -21,7 +22,7 @@ impl Global for Open {}
 
 pub fn open(window: &mut Window, cx: &mut App) {
     let Some(online) = Online::global(cx).filter(|o| o.read(cx).state.update.is_some()) else { return };
-    if cx.try_global::<Open>().is_some_and(|o| o.0.upgrade().is_some()) {
+    if cx.try_global::<Open>().is_some_and(|o| layer::is_sheet(o.0.entity_id(), cx)) {
         return;
     }
     let sheet = cx.new(|cx| {
@@ -111,6 +112,11 @@ fn links(text: &str) -> Vec<(Range<usize>, String)> {
     out
 }
 
+/// `.hk-h`
+fn heading(title: &str) -> Div {
+    shape::spaced(title, 0.18, u(9.84)).mb(u(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(u(9.84)).line_height(relative(1.4))
+}
+
 impl Focusable for UpdateSheet {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -129,15 +135,13 @@ impl Render for UpdateSheet {
         let rows = notes.into_iter().enumerate().map(|(i, line)| {
             let (ranges, urls): (Vec<_>, Vec<_>) = links(&line).into_iter().unzip();
             div()
-                .flex()
-                .gap(u(8.0))
+                .relative()
                 .mb(u(7.0))
-                .pl(u(2.0))
+                .pl(u(16.0))
                 .line_height(relative(1.45))
-                .child(div().flex_none().text_color(c("green")).font_weight(FontWeight::BOLD).child("\u{203a}"))
-                .child(div().flex_1().min_w_0().text_color(c("hi")).child(kit::linked(("note", i), line, ranges, move |i, _, cx| host(cx).open_url(&urls[i], cx))))
+                .child(div().absolute().top_0().left(u(2.0)).text_color(c("green")).font_weight(FontWeight::BOLD).child("\u{203a}"))
+                .child(div().text_color(c("hi")).child(kit::linked(("note", i), line, ranges, move |i, _, cx| host(cx).open_url(&urls[i], cx))))
         });
-        let error = state.update_error.as_ref().filter(|_| !busy).map(|e| t(if e == "not_writable" { "cloud.update.notWritable" } else { "cloud.update.failed" }));
         let now = kit::foot_button("update-now", t(if busy { "cloud.update.updatingDots" } else { "cloud.update.now" }), Look::Main, !busy, |_, _, cx| {
             if let Some(o) = Online::global(cx) {
                 o.read(cx).cloud.install_update();
@@ -145,43 +149,42 @@ impl Render for UpdateSheet {
         });
         // While it downloads and installs there is no way out: the app restarts at the end.
         // `#cloudui`: rgba(0,0,0,.4) and a 4 px blur.
-        kit::over_dimmed(!busy, &self.focus, 0.4).child(
-            kit::sheet(u(460.0))
-                .aria_label(t("cloud.update.title"))
-                .child(
-                    kit::sheet_title(t("cloud.update.title"), false)
-                        .child(div().text_color(c("green")).child(format!("{} \u{2192}", host(cx).app_version())))
-                        .child(div().text_color(c("green")).child(version.clone())),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_h_0()
-                        .pt(u(16.0))
-                        .px(u(18.0))
-                        .pb(u(14.0))
-                        .child(kit::caps(&tp("cloud.update.whatsNew", &[("version", &version)])).mb(u(7.0)))
-                        .child(div().id("update-notes").max_h(window.viewport_size().height * 0.42).overflow_y_scroll().children(rows))
-                        .children(state.update_progress.filter(|_| busy).map(|p| {
-                            div().mt(u(12.0)).mb(u(4.0)).h(u(6.0)).rounded(u(3.0)).overflow_hidden().bg(ca("accent", 0.15)).child(
-                                div().h_full().w(relative(p as f32)).rounded(u(3.0)).bg(linear_gradient(90.0, linear_color_stop(c("accent"), 0.0), linear_color_stop(c("amber"), 1.0))),
-                            )
-                        }))
-                        // `.hk-status`: a line of its own (1.4em) even when empty.
-                        .child(
-                            div()
-                                .min_h(u(17.0))
-                                .children(general::updating(&state).map(|now| div().text_color(c("green")).child(format!("\u{2713} {now}"))))
-                                .children(error.map(|e| div().text_color(c("red")).child(e))),
-                        ),
-                )
-                .child(
-                    kit::sheet_foot(t("cloud.update.restartNote"))
-                        .child(kit::foot_button("update-later", t("cloud.update.later"), Look::Plain, !busy, |_, window, cx| layer::close_sheet(window, cx)))
-                        .child(now),
-                ),
-        )
-        .backdrop(4.0, 1.0, px(0.0))
+        let panel = kit::sheet_on(kit::glass(div()), u(460.0))
+            .aria_label(t("cloud.update.title"))
+            .child(
+                kit::sheet_title(t("cloud.update.title"), false)
+                    .child(div().text_color(c("green")).child(format!("{} \u{2192} {version}", host(cx).app_version()))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .pt(u(16.0))
+                    .px(u(18.0))
+                    .pb(u(14.0))
+                    .child(heading(&tp("cloud.update.whatsNew", &[("version", &version)])))
+                    .child(div().id("update-notes").max_h(window.viewport_size().height * 0.42).overflow_y_scroll().children(rows))
+                    .children(state.update_progress.filter(|_| busy).map(|p| {
+                        let far = motion::toward("update-bar", p as f32, Duration::from_millis(300), |k| {
+                            div().h_full().w(relative(k)).rounded(u(3.0)).bg(linear_gradient(90.0, linear_color_stop(c("accent"), 0.0), linear_color_stop(c("amber"), 1.0))).into_any_element()
+                        });
+                        div().mt(u(12.0)).mb(u(4.0)).h(u(6.0)).rounded(u(3.0)).overflow_hidden().bg(ca("accent", 0.15)).child(far)
+                    }))
+                    // `.hk-status`: a line of its own (1.4em) even when empty.
+                    .child(
+                        div()
+                            .min_h(u(17.0))
+                            .children(general::updating(&state).map(|now| shape::status_line(&now, false))),
+                    ),
+            )
+            .child(
+                kit::sheet_foot(t("cloud.update.restartNote"))
+                    .child(kit::foot_button("update-later", t("cloud.update.later"), Look::Plain, !busy, |_, window, cx| layer::close_sheet(window, cx)))
+                    .child(now),
+            )
+            .child(kit::sheet_edge())
+            .backdrop(DIALOG.0, DIALOG.1, px(12.0));
+        kit::over_dimmed(!busy, &self.focus, 0.4).child(layer::screen(panel, cx)).backdrop(4.0, 1.0, px(0.0))
     }
 }

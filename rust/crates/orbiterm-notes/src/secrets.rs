@@ -43,30 +43,33 @@ static NAMED: LazyLock<Regex> = LazyLock::new(|| {
     rx(r#"(?iu)(^|[^\p{L}\p{N}])((?:[\p{L}\p{N}]{1,32}[_.-]){0,3}(?:password|passwd|pass|pwd|[sş][iİ]fre|parola|secret|token|api[ _-]?key)(?:s[iıİ]?|m)?(?:[_.-][\p{L}\p{N}]{1,32}){0,3}["'`]?[ \t]*[:=][ \t]*)(?:"((?:[^"\\\n]|\\[^\n]?)+)(?:"|(?=\n|$))|'((?:[^'\\\n]|\\[^\n]?)+)(?:'|(?=\n|$))|`((?:[^`\\\n]|\\[^\n]?)+)(?:`|(?=\n|$))|([^\s"'`]\S*))"#)
 });
 
-static KEYS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    [
-        r"-----BEGIN [A-Z ]{0,64}(?:PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]*?(?:-----END [A-Z ]{0,64}-----|$)",
-        r"((?-u:\b)[a-zA-Z][a-zA-Z0-9+.-]{0,30}://[^\s:/@?#]{1,256}:)([^\s@/?#]{1,4096})@",
-        r"sk-ant-[A-Za-z0-9_-]{10,}",
-        r"(?-u:\b)sk-[A-Za-z0-9_-]{20,}",
-        r"(?-u:\b)(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}",
-        r"(?-u:\b)github_pat_[A-Za-z0-9_]{20,}",
-        r"(?-u:\b)lin_(?:api|oauth)_[A-Za-z0-9]{20,}",
-        r"(?-u:\b)xox[abprs]-[A-Za-z0-9-]{10,}",
-        r"(?-u:\b)AKIA[0-9A-Z]{16}(?-u:\b)",
-        r"(^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{8,512}\.[A-Za-z0-9_-]{8,8192}\.[A-Za-z0-9_-]{4,1024})",
-        r"(?-u:\b)(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}",
-        r"(?-u:\b)whsec_[A-Za-z0-9]{16,}",
-        r"(?-u:\b)rpa_[A-Za-z0-9]{16,}",
-        r"(?-u:\b)AIza[0-9A-Za-z_-]{30,}",
-        r"(?-u:\b)GOCSPX-[A-Za-z0-9_-]{16,}",
-        r"(?-u:\b)(?:npm|pypi)_[A-Za-z0-9]{30,}",
-        r"(?-u:\b)glpat-[A-Za-z0-9_-]{16,}",
-        r"(?-u:\b)vercel_[A-Za-z0-9_]{20,}",
-        r"(?-u:\b)sbp_[a-f0-9]{30,}",
-    ]
-    .map(rx)
-    .into()
+/// The names `NAMED` looks for, alone: found many times faster than by `NAMED` itself, which looks back at every letter.
+static NAMES: LazyLock<Regex> = LazyLock::new(|| rx(r"(?iu)pass|pwd|[sş][iİ]fre|parola|secret|token|api[ _-]?key"));
+
+/// Each with what every key of the kind has in it: a text without that isn't searched for it.
+static KEYS: LazyLock<Vec<(&[&str], Regex)>> = LazyLock::new(|| {
+    let all: [(&[&str], &str); 19] = [
+        (&["-----BEGIN "], r"-----BEGIN [A-Z ]{0,64}(?:PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]*?(?:-----END [A-Z ]{0,64}-----|$)"),
+        (&["://"], r"((?-u:\b)[a-zA-Z][a-zA-Z0-9+.-]{0,30}://[^\s:/@?#]{1,256}:)([^\s@/?#]{1,4096})@"),
+        (&["sk-ant-"], r"sk-ant-[A-Za-z0-9_-]{10,}"),
+        (&["sk-"], r"(?-u:\b)sk-[A-Za-z0-9_-]{20,}"),
+        (&["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], r"(?-u:\b)(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
+        (&["github_pat_"], r"(?-u:\b)github_pat_[A-Za-z0-9_]{20,}"),
+        (&["lin_"], r"(?-u:\b)lin_(?:api|oauth)_[A-Za-z0-9]{20,}"),
+        (&["xox"], r"(?-u:\b)xox[abprs]-[A-Za-z0-9-]{10,}"),
+        (&["AKIA"], r"(?-u:\b)AKIA[0-9A-Z]{16}(?-u:\b)"),
+        (&["eyJ"], r"(^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{8,512}\.[A-Za-z0-9_-]{8,8192}\.[A-Za-z0-9_-]{4,1024})"),
+        (&["k_live_", "k_test_"], r"(?-u:\b)(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}"),
+        (&["whsec_"], r"(?-u:\b)whsec_[A-Za-z0-9]{16,}"),
+        (&["rpa_"], r"(?-u:\b)rpa_[A-Za-z0-9]{16,}"),
+        (&["AIza"], r"(?-u:\b)AIza[0-9A-Za-z_-]{30,}"),
+        (&["GOCSPX-"], r"(?-u:\b)GOCSPX-[A-Za-z0-9_-]{16,}"),
+        (&["npm_", "pypi_"], r"(?-u:\b)(?:npm|pypi)_[A-Za-z0-9]{30,}"),
+        (&["glpat-"], r"(?-u:\b)glpat-[A-Za-z0-9_-]{16,}"),
+        (&["vercel_"], r"(?-u:\b)vercel_[A-Za-z0-9_]{20,}"),
+        (&["sbp_"], r"(?-u:\b)sbp_[a-f0-9]{30,}"),
+    ];
+    all.map(|(has, p)| (has, rx(p))).into()
 });
 
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
@@ -103,15 +106,15 @@ pub fn secrets_in(text: &str) -> Found {
 
 fn look(text: &str) -> Vec<(usize, usize)> {
     let mut all: Vec<(usize, usize)> = Vec::new();
-    // (The two patterns that look ahead are slow: only for a text that can have what they need.)
-    if text.contains([':', '=']) {
+    // (The patterns are slow, some milliseconds each for a long text: only for a text that can have what they need.)
+    if text.contains([':', '=']) && NAMES.is_match(text).unwrap_or(true) {
         for c in NAMED.captures_iter(text).map_while(Result::ok) {
             let Some(v) = c.get(3).or_else(|| c.get(4)).or_else(|| c.get(5)).or_else(|| c.get(6)) else { continue };
             all.push((u16_of(text, v.start()), u16_of(text, v.end())));
         }
     }
     let bearer = text.as_bytes().windows(6).any(|w| w.eq_ignore_ascii_case(b"bearer"));
-    for re in KEYS.iter().chain(bearer.then_some(&*BEARER)) {
+    for re in KEYS.iter().filter(|(has, _)| has.iter().any(|h| text.contains(h))).map(|(_, re)| re).chain(bearer.then_some(&*BEARER)) {
         for c in re.captures_iter(text).map_while(Result::ok) {
             let Some(whole) = c.get(0) else { continue };
             let (start, end) = match c.get(2) {

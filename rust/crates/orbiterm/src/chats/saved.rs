@@ -1,67 +1,140 @@
-//! The saved chats of the chats panel: favourites, folders, rows, the find field and the bulk bar.
+//! The saved chats of the chats panel: favourites, folders and rows.
 
 use super::cards::changes;
 use super::*;
 
+/// A sign of the list: `.sl-root svg.ic` draws them all with a line of 1.5.
+pub(super) fn sign(svg_text: &str, size: f32, color: Hsla) -> Svg {
+    let (head, rest) = svg_text.split_once("stroke-width=\"").unwrap_or((svg_text, ""));
+    let drawing = rest.split_once('"').map_or_else(|| svg_text.to_owned(), |(_, tail)| format!("{head}stroke-width=\"1.5\"{tail}"));
+    svg().data(drawing.as_bytes()).size(em(size)).flex_none().text_color(color)
+}
+
+/// A button of the list with only a sign in it, `side` em wide.
+pub(super) fn act(id: &'static str, svg_text: &str, side: f32, label: String, tint: Hsla) -> Stateful<Div> {
+    bare(id, svg_text, side, label, tint).hover(|s| s.bg(ca("accent", 0.16)))
+}
+
+/// The same without a ground under the pointer.
+pub(super) fn bare(id: &'static str, svg_text: &str, side: f32, label: String, tint: Hsla) -> Stateful<Div> {
+    // A star that is on stays amber.
+    let lit = if tint == c("amber") { tint } else { c("hi") };
+    div()
+        .id(id)
+        .group(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(em(side))
+        .rounded(em(0.3))
+        .cursor(ui::shape::pointer())
+        .aria_label(label.clone())
+        .tooltip(ui::tip(label))
+        .child(sign(svg_text, 1.1, tint).group_hover(id, move |s| s.text_color(lit)))
+}
+
+/// `.sl-hx`: the map's shape of a session, filled and lit while it is live (it breathes while it needs you), an outline once ended.
+fn hexagon(state: &str) -> Div {
+    const SHAPE: &str = r##"d="M5 .7 9.3 3.2v4.6L5 10.3.7 7.8V3.2z""##;
+    // The light's spread is .25 em (.3 em), at .086 em for each unit of the drawing.
+    let (token, light, wide) = match state {
+        "busy" => ("accent", 0.75, 2.9),
+        "idle" => ("cyan", 0.7, 2.9),
+        "waiting" => ("warn", 0.85, 3.5),
+        _ => ("txt3", 0.0, 0.0),
+    };
+    let inside = if light == 0.0 {
+        format!(r##"<path fill="none" {SHAPE}/>"##)
+    } else {
+        format!(r##"<defs><filter id="b" x="-2" y="-2" width="5" height="5"><feGaussianBlur stdDeviation="{wide}"/></filter></defs><g opacity="{light}"><path filter="url(#b)" {SHAPE}/></g><path {SHAPE}/>"##)
+    };
+    let drawing = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-11 -11 32 33"><g stroke="#000" stroke-width="1.1">{inside}</g></svg>"##);
+    let shape = svg().data(drawing.as_bytes()).absolute().left(em(-0.989)).top(em(-0.939)).size(em(2.838)).text_color(if light == 0.0 { ca(token, 0.7) } else { c(token) });
+    let breath = || TimedTransformation::new(Duration::from_secs(1)).from(Transformation::alpha(0.45)).to(Transformation::alpha(1.0)).with_alpha_easing(Easing::EaseInOut).alternate().always();
+    div().relative().flex_none().w(em(0.86)).h(em(0.96)).child(if state == "waiting" { shape.with_timed_transformation(breath()) } else { shape })
+}
+
 impl ChatsView {
     // ---------- the saved chats ----------
 
-    pub(super) fn section(&self, label: String, count: Option<usize>, svg_text: Option<&'static str>) -> Div {
+    pub(super) fn section(&self, label: String, count: Option<usize>, svg_text: Option<&'static str>, need: Option<String>) -> Div {
+        const SMALL: f32 = 0.78;
+        let spaced = |text: &str, by: f32| ui::shape::spaced(text, by, em(SMALL));
         div()
             .flex()
             .items_center()
-            .gap(em(0.6 * 0.78))
-            .pt(em(0.78))
-            .pb(em(0.45 * 0.78))
-            .px(em(0.5 * 0.78))
-            .text_size(em(0.78))
-            .line_height(relative(1.35))
+            .gap(em(0.6 * SMALL))
+            .pt(em(SMALL))
+            .pb(em(0.45 * SMALL))
+            .px(em(0.5 * SMALL))
+            .text_size(em(SMALL))
             .text_color(c("txt3"))
-            .when_some(svg_text, |d, s| d.child(icon(s, 0.9, c("amber"))))
-            .child(div().flex_none().font_weight(FontWeight::BOLD).child(ui::shape::spaced(&ui::shape::upper(&label), 0.14, em(0.78))))
-            .when_some(count, |d, n| d.child(div().flex_none().text_color(c("dim")).child(n.to_string())))
+            .when_some(svg_text, |d, s| d.child(icon(s, 1.1 * SMALL, c("amber"))))
+            .child(div().flex_none().font_weight(FontWeight::BOLD).child(spaced(&ui::shape::upper(&label), 0.14)))
+            .when_some(count, |d, n| d.child(div().flex_none().text_color(c("dim")).child(spaced(&n.to_string(), 0.04))))
             .child(div().flex_1().h(cpx(1.0)).bg(ui::hair()))
+            .when_some(need, |d, text| d.child(div().flex_none().text_color(c("warn")).font_weight(FontWeight::BOLD).child(spaced(&ui::shape::upper(&text), 0.06))))
+    }
+
+    /// The pointer over a row or a folder's strip: what it shows changes there.
+    pub(super) fn over(&self, id: &SharedString) -> bool {
+        self.over.as_ref() == Some(id)
+    }
+
+    pub(super) fn watch_over(&self, id: SharedString, cx: &Context<Self>) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, over: &bool, _, cx| {
+            if *over {
+                this.over = Some(id.clone());
+            } else if this.over.as_ref() == Some(&id) {
+                this.over = None;
+            }
+            cx.notify();
+        })
     }
 
     pub(super) fn row(&self, r: &RowItem, cx: &Context<Self>) -> AnyElement {
-        if let Some(field) = self.rename_field(&r.row.id, cx) {
-            return div().px(em(0.5)).h(em(2.4)).flex().items_center().child(field).into_any_element();
-        }
-        let group = SharedString::from(format!("row-{}", r.row.id));
-        let mark = match r.state.as_str() {
-            _ if r.selected => icon(icons::TICK, 0.96, c("accent")),
-            "busy" => icon(icons::HEX, 0.9, c("accent")),
-            "idle" => icon(icons::HEX, 0.9, c("cyan")),
-            "waiting" => icon(icons::HEX, 0.9, c("warn")),
-            _ => icon(icons::HEX_OUTLINE, 0.9, ca("txt3", 0.7)),
+        let id = SharedString::from(format!("row-{}", r.row.id));
+        let (row, clicked) = (r.row.clone(), r.row.id.clone());
+        let title = match self.rename_field(&r.row.id, cx) {
+            Some(field) => field.flex_1().bg(ca("accent", 0.08)).into_any_element(),
+            None => one_line(r.title.clone())
+                .flex_1()
+                .text_color(if r.front || r.state != "ended" { c("hi") } else { c("txt") })
+                .when(r.front, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .into_any_element(),
         };
-        let (row, clicked, star, archive) = (r.row.clone(), r.row.id.clone(), r.row.clone(), r.row.clone());
-        div()
-            .id(group.clone())
-            .group(group.clone())
+        let line = div()
+            .id(id.clone())
             .relative()
             .children(self.ring(&Stop::Row(r.row.id.clone())))
             .flex()
             .items_center()
             .gap(em(0.6))
-            .h(em(2.4))
+            .min_h(em(2.4))
             .pl(em(1.3))
             .pr(em(0.55))
             .rounded(em(0.35))
             .cursor_pointer()
+            .text_selectable(true)
             .aria_label(r.label.clone())
             .tooltip(ui::tip(r.tip.clone()))
             .map(|d| {
-                if r.front {
-                    d.bg(linear_gradient(90.0, linear_color_stop(ca("accent", 0.30), 0.0), linear_color_stop(ca("accent", 0.09), 1.0)))
-                } else if r.selected {
+                if r.selected {
                     d.bg(ca("accent", 0.26))
+                } else if r.front {
+                    d.bg(linear_gradient(90.0, linear_color_stop(ca("accent", 0.30), 0.0), linear_color_stop(ca("accent", 0.09), 1.0)))
                 } else if r.in_window {
                     d.bg(ca("accent", 0.09))
                 } else {
                     d.hover(|s| s.bg(ca("accent", 0.07)))
                 }
             })
+            .when(r.front, |d| {
+                let light = BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.12)).blur_radius(self.fs * 1.2);
+                d.shadow(vec![BoxShadow::new(cpx(2.0), px(0.0), c("accent")).inset(), light])
+            })
+            .on_hover(self.watch_over(id.clone(), cx))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let id = clicked.clone();
                 let keys = ev.modifiers();
@@ -75,58 +148,48 @@ impl ChatsView {
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.row_menu(row.clone(), false, ev.position, window, cx)))
-            .child(mark)
-            .child(one_line(r.title.clone()).flex_1().text_color(if r.front || r.state != "ended" { c("hi") } else { c("txt") }))
+            .child(if r.selected { icon(icons::TICK, 0.96, c("accent")).into_any_element() } else { hexagon(&r.state).into_any_element() })
+            .child(title)
             .when(!r.ai.is_empty(), |d| {
-                d.child(div().flex_none().px(em(0.35)).border_1().border_color(ca("accent-soft", 0.4)).text_color(c("accent-soft")).text_size(em(0.78)).child(r.ai.clone()))
+                d.child(div().flex_none().px(em(0.35 * 0.78)).border_1().border_color(ca("accent-soft", 0.4)).text_color(c("accent-soft")).text_size(em(0.78)).line_height(relative(1.45)).child(r.ai.clone()))
             })
-            .when_some(r.state_word.clone(), |d, word| {
-                let color = c(match r.state.as_str() {
-                    "busy" => "accent",
-                    "idle" => "cyan",
-                    _ => "warn",
-                });
-                d.child(div().flex_none().px(em(0.4)).border_1().border_color(color).text_color(color).text_size(em(0.8)).child(ui::shape::upper(&word)))
-            })
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .justify_end()
-                    .min_w(em(3.8))
-                    .child(if r.row.fav {
-                        div().flex().items_center().group_hover(group.clone(), |s| s.invisible()).child(ui::icon(icons::STAR_FILL, 1.1, c("amber"))).into_any_element()
-                    } else {
-                        div().text_color(c("txt3")).text_size(em(0.88)).group_hover(group.clone(), |s| s.invisible()).child(r.age.clone()).into_any_element()
-                    })
-                    .child(
-                        div()
-                            .absolute()
-                            .right_0()
-                            .top(em(-0.3))
-                            .flex()
-                            .invisible()
-                            .group_hover(group, |s| s.visible())
-                            .child(
-                                if r.row.fav { ui::icon_button_on("star", icons::STAR_FILL, t("chats.star.remove")) } else { ui::icon_button("star", icons::STAR, t("chats.star.add.title")) }
-                                    .size(em(1.8))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.row_action(&star, "favorite", window, cx);
-                                    })),
-                            )
-                            .child(ui::icon_button("archive", icons::ARCHIVE, t("chats.archive.title")).size(em(1.8)).on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.row_action(&archive, "archive", window, cx);
-                            }))),
-                    ),
-            )
+            .children(r.state_word.as_deref().map(|word| state_word(word, r)))
+            .child(self.row_end(r, self.over(&id), cx));
+        self.leaving(&r.row.id, 2.4, div().child(self.arriving(r, line)))
+    }
+
+    /// A row's right end: its star or its age, and its two actions in their place under the pointer.
+    fn row_end(&self, r: &RowItem, over: bool, cx: &Context<Self>) -> AnyElement {
+        if !over {
+            if r.row.fav {
+                return sign(icons::STAR_FILL, 1.1, c("amber")).into_any_element();
+            }
+            let ink = c(if r.front || r.in_window { "txt2" } else { "txt3" });
+            return div().flex_none().text_color(ink).text_size(em(0.88)).child(r.age.clone()).into_any_element();
+        }
+        let (star, archive) = (r.row.clone(), r.row.clone());
+        let (picture, label, spoken, tint) = if r.row.fav {
+            (icons::STAR_FILL, "chats.star.remove", "chats.star.remove", "amber")
+        } else {
+            (icons::STAR, "chats.star.add.title", "chats.star.add", "txt3")
+        };
+        div()
+            .flex()
+            .flex_none()
+            .gap(em(0.2))
+            .child(act("star", picture, 1.8, t(label), c(tint)).aria_label(t(spoken)).on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.row_action(&star, "favorite", window, cx);
+            })))
+            .child(act("archive", icons::ARCHIVE, 1.8, t("chats.archive.title"), c("txt3")).aria_label(t("chats.archive.aria")).on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.row_action(&archive, "archive", window, cx);
+            })))
             .into_any_element()
     }
 
     pub(super) fn term_row(&self, item: &TermItem, cx: &Context<Self>) -> impl IntoElement {
-        let (show, term) = (item.term.id.clone(), item.term.clone());
+        let (show, term, shown) = (item.term.id.clone(), item.term.clone(), item.term.shown);
         div()
             .id(SharedString::from(format!("term-row-{}", item.term.id)))
             .relative()
@@ -134,89 +197,113 @@ impl ChatsView {
             .flex()
             .items_center()
             .gap(em(0.6))
-            .h(em(2.4))
+            .min_h(em(2.4))
             .pl(em(1.3))
             .pr(em(0.55))
             .rounded(em(0.35))
             .cursor_pointer()
-            .hover(|s| s.bg(ca("accent", 0.07)))
-            .when(item.term.shown, |d| d.bg(ca("accent", 0.09)))
+            .text_selectable(true)
+            .map(|d| if shown { d.bg(ca("accent", 0.09)).shadow(vec![BoxShadow::new(cpx(2.0), px(0.0), c("cyan")).inset()]) } else { d.hover(|s| s.bg(ca("accent", 0.07))) })
             .aria_label(item.label.clone())
             .tooltip(ui::tip(item.term.tip.clone()))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatsEvent::ShowTerminal(show.clone()))))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.term_menu(term.clone(), ev.position, window, cx)))
-            .child(icon(icons::TERMINAL, 1.0, c("cyan")))
+            .child(sign(icons::TERMINAL, 1.0, c("cyan")))
             .child(one_line(item.text.clone()).flex_1().text_color(c("txt2")))
+            .child(div().flex_none().text_color(c(if shown { "txt2" } else { "txt3" })).text_size(em(0.88)).child(t("chats.term.label")))
     }
 
-    pub(super) fn folder(&self, f: &FolderSection, cx: &Context<Self>) -> impl IntoElement {
-        let group = SharedString::from(format!("fold-{}", f.key));
+    /// A folder's strip: its name, how many, and its two actions, dim until the pointer is there.
+    fn strip(&self, f: &FolderSection, cx: &Context<Self>) -> Stateful<Div> {
+        let id = SharedString::from(format!("fold-{}", f.key));
+        let over = self.over(&id);
         let (key, cwd, pinned) = (f.key.clone(), f.cwd.clone(), f.pinned);
-        let (fold, archive, new) = (f.cwd.clone(), f.cwd.clone(), f.cwd.clone());
-        let strip = div()
-            .id(group.clone())
-            .group(group.clone())
+        let (turn, archive, new) = ((f.key.clone(), f.cwd.clone()), (f.key.clone(), f.cwd.clone()), f.cwd.clone());
+        div()
+            .id(id.clone())
             .flex()
             .items_center()
             .gap(em(0.5))
-            .h(em(2.4))
+            .min_h(em(2.4))
             .pl(em(0.3))
             .pr(em(0.4))
             .rounded(em(0.35))
             .cursor_pointer()
+            .text_selectable(true)
             .text_color(if f.gone { c("dim") } else { c("accent-soft") })
             .map(|d| if f.selected { d.bg(ca("accent", 0.22)) } else { d.hover(|s| s.bg(ca("accent", 0.07))) })
             .tooltip(ui::tip(f.tip.clone()))
+            .on_hover(self.watch_over(id, cx))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                let pick = ev.modifiers().secondary(cx) || ev.modifiers().shift;
-                this.edit(cx, |m| if pick { m.select_folder(&fold) } else { m.toggle_fold(&fold) });
+                if ev.modifiers().secondary(cx) || ev.modifiers().shift {
+                    this.edit(cx, |m| m.select_folder(&turn.1));
+                } else {
+                    this.turn_folder(&turn.0, &turn.1, cx);
+                }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                 this.folder_menu(key.clone(), cwd.clone(), pinned, ev.position, window, cx)
             }))
-            .child(icon(if f.shut { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }, 0.8, c("txt3")))
+            .child(self.chevron(&f.key, f.shut))
             .relative()
             .children(self.ring(&Stop::Folder(f.key.clone())))
             .children(crate::companion::mark(format!("side:{}", f.key)))
-            .when(f.worktree.is_some(), |d| d.child(icon(icons::BRANCH, 0.95, c("accent-soft"))))
+            .map(|d| match (f.pinned, f.worktree.is_some()) {
+                (true, _) => d.child(div().id("pinned").aria_label(t("chats.pin.aria")).child(icon(icons::PIN, 0.95, ca("accent", 0.8)))),
+                (_, true) => d.child(sign(icons::BRANCH, 1.1, c("accent-soft"))),
+                _ => d,
+            })
             .child(one_line(f.name.clone()).font_weight(FontWeight::BOLD))
-            .when(f.total > 0, |d| d.child(div().flex_none().text_color(c("txt3")).text_size(em(0.9)).child(f.total.to_string())))
-            .when(f.pinned, |d| d.child(div().id("pinned").aria_label(t("chats.pin.aria")).child(icon(icons::PIN, 0.95, ca("accent", 0.8)))))
+            .child(div().flex_none().text_color(c("txt3")).text_size(em(0.9)).child(f.total.to_string()))
             .when(f.term_count > 0, |d| {
-                d.child(div().flex().flex_none().items_center().gap(em(0.2)).text_color(c("txt3")).text_size(em(0.9)).child(icon(icons::TERMINAL, 0.95, c("txt3"))).child(f.term_count.to_string()))
+                let tip = tp("chats.terms.title", &[("count", &f.term_count.to_string())]);
+                d.child(
+                    div()
+                        .id("terms")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(em(0.2 * 0.9))
+                        .text_color(c("txt3"))
+                        .text_size(em(0.9))
+                        .tooltip(ui::tip(tip))
+                        .child(sign(icons::TERMINAL, 0.95 * 0.9, c("txt3")))
+                        .child(f.term_count.to_string()),
+                )
             })
             .child(div().flex_1())
-            .when_some(f.worktree.as_ref().filter(|w| !w.state.text.is_empty()), |d, w| {
-                d.child(changes(&w.state.text).flex_none().text_color(c("txt3")).text_size(em(0.9)))
-            })
+            .when_some(f.worktree.as_ref().filter(|w| !w.state.text.is_empty() && !over), |d, w| d.child(changes(&w.state.text).flex_none().text_color(c("txt3")).text_size(em(0.9))))
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .gap(em(0.15))
-                    .opacity(0.45)
-                    .group_hover(group.clone(), |s| s.opacity(1.0))
-                    .child(ui::icon_button("folder-archive", icons::ARCHIVE, t("chats.folder.archive.title")).size(em(1.9)).invisible().group_hover(group, |s| s.visible()).on_click(cx.listener(
+                    .opacity(if over { 1.0 } else { 0.45 })
+                    .child(act("folder-archive", icons::ARCHIVE, 1.9, t("chats.folder.archive.title"), c("txt3")).aria_label(t("chats.folder.archive.aria")).when(!over, |d| d.invisible()).on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.edit(cx, |m| m.set_folder(&archive, true));
+                            let (key, cwd) = archive.clone();
+                            this.leave([key], cx, move |this, cx| this.edit(cx, |m| m.set_folder(&cwd, true)));
                         },
                     )))
                     .when(!f.gone, |d| {
-                        d.child(ui::icon_button_in("folder-new", icons::PLUS, t("chats.folder.new"), c("accent")).size(em(1.9)).on_click(cx.listener(move |_, _, _, cx| {
+                        d.child(act("folder-new", icons::PLUS, 1.9, t("chats.folder.new"), c("accent")).on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
                             cx.emit(ChatsEvent::NewTerminal(new.clone()));
                         })))
                     }),
-            );
+            )
+    }
+
+    pub(super) fn folder(&self, f: &FolderSection, cx: &Context<Self>) -> AnyElement {
         let more = (f.more > 0).then(|| {
             let key = f.key.clone();
             div()
                 .id(SharedString::from(format!("more-{key}")))
                 .relative()
                 .children(self.ring(&Stop::More(key.clone())))
-                .pl(em(2.6))
-                .py(em(0.35))
+                .pl(em(2.6 * 0.9))
+                .py(em(0.35 * 0.9))
                 .text_color(c("txt3"))
                 .text_size(em(0.9))
                 .cursor_pointer()
@@ -231,12 +318,14 @@ impl ChatsView {
             let cwd = f.cwd.clone();
             div()
                 .flex()
-                .gap(em(0.4))
-                .pl(em(1.3))
-                .py(em(0.35))
-                .text_color(c("dim"))
+                .items_center()
+                .gap(em(0.4 * 0.95))
+                .pl(em(1.3 * 0.95))
+                .pr(em(0.5 * 0.95))
+                .py(em(0.35 * 0.95))
+                .text_color(c("dim2"))
                 .text_size(em(0.95))
-                .child(t("chats.empty.text"))
+                .child(format!("{} \u{b7}", t("chats.empty.text")))
                 .child(
                     div()
                         .id(SharedString::from(format!("empty-{cwd}")))
@@ -247,197 +336,34 @@ impl ChatsView {
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatsEvent::NewTerminal(cwd.clone())))),
                 )
         });
-        div()
+        // The rows touch (only the strip is a pixel apart) and the block keeps .3em under it, also with nothing in it.
+        let rows = div()
             .flex()
             .flex_col()
-            .gap(cpx(1.0))
-            .child(strip)
+            .pb(em(0.3))
             .children(f.terms.iter().map(|t| self.term_row(t, cx)))
             .children(f.items.iter().map(|r| self.row(r, cx)))
             .children(more)
-            .children(empty)
+            .children(empty);
+        let high = 2.4 * (1 + f.terms.len() + f.items.len()) as f32 + 0.3 + if f.more > 0 { 1.9 } else { 0.0 };
+        self.leaving(&f.key, high, div().flex().flex_col().gap(cpx(1.0)).child(self.strip(f, cx)).child(self.folding(&f.key, rows)))
     }
+}
 
-    /// Where the saved chats begin: a label with "Hide ⌘B", or one wide button while they are folded.
-    pub(super) fn fold_bar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let key = self.hub.read(cx).list.chats_key.clone();
-        let shut = !self.saved_shown;
-        let label = if shut { tp("chats.fold.show", &[("count", &self.list.saved.to_string())]) } else { t("chats.fold.hideAria") };
-        let hint = format!("{}{}", t(if shut { "chats.fold.title.show" } else { "chats.fold.title.hide" }), if key.is_empty() { String::new() } else { format!(" ({key})") });
-        let bar = div().id("fold-bar").relative().children(self.ring(&Stop::Fold)).cursor_pointer().aria_label(label).tooltip(ui::tip(hint)).on_click(cx.listener(|this, _, _, cx| this.toggle_saved(cx)));
-        if self.saved_shown {
-            return bar
-                .flex()
-                .items_center()
-                .gap(em(0.6))
-                .pt(em(0.9))
-                .pb(em(0.35))
-                .pl(em(0.5))
-                .child(div().flex_none().text_color(c("txt3")).text_size(em(0.78)).font_weight(FontWeight::BOLD).child(ui::shape::upper(&t("chats.fold.saved"))))
-                .child(div().flex_none().text_color(c("dim")).text_size(em(0.78)).child(self.list.saved.to_string()))
-                .child(div().flex_1().h(cpx(1.0)).bg(ui::hair()))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        // `.pill`: text at .84 of the list's, a 2.1 em height and .4 / .55 / .45 em of that.
-                        .gap(em(0.4 * 0.84))
-                        .h(em(2.1 * 0.84))
-                        .pl(em(0.55 * 0.84))
-                        .pr(em(0.45 * 0.84))
-                        .border_1()
-                        .border_color(ca("accent", 0.5))
-                        .rounded(em(0.4 * 0.84))
-                        .bg(ca("accent", 0.1))
-                        .text_color(c("accent-soft"))
-                        .text_size(em(0.84))
-                        .font_weight(FontWeight::BOLD)
-                        .hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.22)).text_color(c("hi")))
-                        .child(icon(icons::CHEVRON_UP, 0.9, c("accent-soft")))
-                        .child(t("chats.fold.hide"))
-                        .when(!key.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .justify_center()
-                                    .h(em(1.55 * 0.84 * 0.88))
-                                    .px(em(0.4 * 0.84 * 0.88))
-                                    .border_1()
-                                    .border_b_2()
-                                    .border_color(ca("accent-soft", 0.45))
-                                    .rounded(em(0.3 * 0.84 * 0.88))
-                                    .bg(black().opacity(0.25))
-                                    .text_color(c("txt2"))
-                                    .text_size(em(0.84 * 0.88))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(key),
-                            )
-                        }),
-                );
-        }
-        bar.flex()
-            .items_center()
-            .gap(em(0.75))
-            .min_h(em(3.6))
-            .mt(em(0.8))
-            .px(em(0.65))
-            .border_1()
-            .border_color(ca("accent", 0.55))
-            .rounded(em(0.5))
-            .bg(linear_gradient(90.0, linear_color_stop(ca("accent", 0.22), 0.0), linear_color_stop(ca("accent", 0.06), 1.0)))
-            .hover(|s| s.border_color(c("accent")))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(em(2.2))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(ca("accent", 0.75))
-                    .bg(ca("accent", 0.18))
-                    .child(icon(icons::CHEVRON_DOWN, 1.0, c("accent-pale"))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(one_line(tp("chats.fold.show", &[("count", &self.list.saved.to_string())])).font_weight(FontWeight::BOLD).text_color(c("accent-pale")))
-                    .child(one_line(t("chats.fold.sub")).text_color(c("txt3")).text_size(em(0.9))),
-            )
-            .when(!key.is_empty(), |d| d.child(kbd(key)))
-    }
-
-    pub(super) fn bulk_bar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let button = |id: &'static str, text: String| div().id(id).flex().items_center().h(em(1.9)).px(em(0.7)).rounded(em(0.3)).border_1().cursor_pointer().font_weight(FontWeight::SEMIBOLD).child(text);
-        div()
-            .flex()
-            .items_center()
-            .gap(em(0.6))
-            .mt(em(0.5))
-            .pl(em(0.4))
-            .text_color(c("accent-soft"))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(self.list.picked_text.clone())
-            .child(div().flex_1())
-            .child(button("bulk-archive", t("chats.bulk.archive")).border_color(c("accent")).bg(c("accent")).text_color(c("ink")).on_click(cx.listener(|this, _, _, cx| {
-                this.edit(cx, |m| if m.selected_folders.is_empty() { m.archive_picked() } else { m.set_selected_folders(true) });
-            })))
-            .child(button("bulk-delete", t("chats.bulk.delete")).tooltip(ui::tip(t("chats.bulk.delete.title"))).border_color(c("red")).text_color(c("red")).on_click(cx.listener(|this, _, _, cx| {
-                let model = &this.hub.read(cx).chats;
-                let ids = if model.selected_folders.is_empty() { model.selected_chats.iter().cloned().collect() } else { model.chats_in_folders(&model.selected_folders) };
-                cx.emit(ChatsEvent::Delete(ids));
-            })))
-            .child(ui::icon_button("bulk-clear", icons::CLOSE, t("chats.bulk.clear")).size(em(1.9)).on_click(cx.listener(|this, _, _, cx| {
-                this.edit(cx, |m| m.clear_picked());
-            })))
-    }
-
-    pub(super) fn search_field(&self, cx: &Context<Self>) -> impl IntoElement {
-        let typed = !self.page.query.is_empty();
-        div()
-            // Down goes on into the list; Esc clears the words and leaves.
-            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                this.at = None;
-                this.walk(1, window, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                this.clear_search(cx);
-                this.focus.focus(window, cx);
-                cx.stop_propagation();
-            }))
-            .child(ui::field_around(
-                Some(icon(icons::FIND, 1.1, c("txt3")).into_any_element()),
-                Input::new(&self.search),
-                Some(if typed {
-                    // `.x`: 1.6 em, shown while something is typed.
-                    ui::icon_button("chats-clear", icons::CLOSE, t("chats.search.clear"))
-                        .size(em(1.6))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.clear_search(cx);
-                            this.search.update(cx, |s, cx| s.focus(window, cx));
-                        }))
-                        .into_any_element()
-                } else {
-                    div().flex_none().text_color(c("dim")).text_size(em(0.85)).child(if cfg!(target_os = "macos") { "\u{2318}F" } else { "Ctrl+F" }).into_any_element()
-                }),
-            ))
-    }
-
-    pub(super) fn blank(&self, cx: &Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(em(0.5))
-            .pt(em(2.2))
-            .px(em(1.0))
-            .text_center()
-            .child(icon(icons::HEX_OUTLINE, 3.0, c("accent")))
-            .child(div().mt(em(0.6)).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(em(1.35)).child(t("chats.blank.title")))
-            .child(div().text_color(c("txt2")).child(t("chats.blank.text")))
-            .child(
-                div()
-                    .id("blank-open")
-                    .mt(em(0.6))
-                    .px(em(1.1))
-                    .py(em(0.55))
-                    .border_1()
-                    .border_color(ca("accent", 0.45))
-                    .rounded(em(0.35))
-                    .bg(ca("accent", 0.1))
-                    .text_color(c("accent-soft"))
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
-                    .child(t("chats.blank.btn"))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_folder(cx))),
-            )
-    }
+/// `.sl-st`: the state in words; lit for the one that needs you and for the chat in front.
+fn state_word(word: &str, r: &RowItem) -> Div {
+    let color = c(match r.state.as_str() {
+        "busy" => "accent",
+        "idle" => "cyan",
+        _ => "warn",
+    });
+    div()
+        .flex_none()
+        .px(em(0.4 * 0.8))
+        .border_1()
+        .border_color(color)
+        .text_size(em(0.8))
+        .line_height(relative(1.5))
+        .map(|d| if r.front || r.state == "waiting" { d.bg(color).text_color(c("ink")) } else { d.text_color(color) })
+        .child(ui::shape::spaced(&ui::shape::upper(word), 0.06, em(0.8)))
 }

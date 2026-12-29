@@ -1,8 +1,9 @@
 //! The one question of the settings that follow the account: this computer and the account differ the first time.
 
 use super::{ESC, KEYS, MAC, RING};
-use crate::ui::controls::{self, Look};
-use crate::ui::{c, ca, em, fmt, layer, one_line};
+use crate::ui::askbox::{self, Tone};
+use crate::ui::scope::cpx;
+use crate::ui::{c, ca, fmt, layer, one_line, shape};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, t, themes, tp};
@@ -48,12 +49,14 @@ pub(super) struct Question {
     /// The groups that keep this computer's.
     device: HashSet<&'static str>,
     open: HashSet<&'static str>,
+    /// The text's size, in CSS pixels.
+    size: f32,
     focus: FocusHandle,
 }
 
 impl Question {
     pub(super) fn new(all: Vec<Conflict>, cx: &mut Context<Self>) -> Self {
-        Question { all, device: HashSet::new(), open: HashSet::new(), focus: cx.focus_handle() }
+        Question { all, device: HashSet::new(), open: HashSet::new(), size: 0.0, focus: cx.focus_handle() }
     }
 
     fn group(&self, cat: &'static str, cx: &mut Context<Self>) -> Option<Div> {
@@ -61,58 +64,84 @@ impl Question {
         if list.is_empty() {
             return None;
         }
+        let size = self.size;
         let names = list.iter().map(|x| label(&x.key)).collect::<Vec<_>>().join(" · ");
-        let me = cx.weak_entity();
-        let sides = [(false, t("sync.ask.account").into()), (true, t("sync.ask.device").into())];
-        let pick = controls::segments(cat, &self.device.contains(cat), &sides, move |device: &bool, _, cx| {
-            let _ = me.update(cx, |q, cx| {
-                if *device { q.device.insert(cat) } else { q.device.remove(cat) };
-                cx.notify();
-            });
-        });
         let open = self.open.contains(cat);
-        let cell = |text: String| one_line(text).flex_1();
-        let small = |text: String| cell(text).text_color(c("dim")).text_size(em(0.82));
-        let rows = open.then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(em(0.3))
-                .pt(em(0.4))
-                .child(div().flex().gap(em(0.8)).child(div().flex_1()).child(small(t("sync.ask.account"))).child(small(t("sync.ask.device"))))
-                .children(list.iter().map(|x| {
-                    let value = |v: &Value| cell(said(&x.key, v)).text_color(c("hi"));
-                    div().flex().gap(em(0.8)).child(cell(label(&x.key))).child(value(&x.account)).child(value(&x.here))
-                }))
-        });
-        Some(
-            div()
-                .py(em(0.7))
-                .border_t_1()
-                .border_color(ca("accent", 0.18))
-                .child(controls::row(t(&format!("sync.cat.{cat}")), names, pick))
-                .child(
-                    div()
-                        .id(cat)
-                        .flex()
-                        .gap(em(0.4))
-                        .cursor_pointer()
-                        .text_color(c("dim"))
-                        .text_size(em(0.86))
-                        .hover(|s| s.text_color(c("txt")))
-                        .role(Role::Button)
-                        .child(if open { "▾" } else { "▸" })
-                        .child(t("sync.ask.details"))
-                        .on_click(cx.listener(move |q, _, _, cx| {
-                            if !q.open.remove(cat) {
-                                q.open.insert(cat);
-                            }
-                            cx.notify();
-                        })),
-                )
-                .children(rows),
-        )
+        let row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(cpx(12.0))
+            .min_h(cpx(28.0))
+            .border_b_1()
+            .border_color(ca("accent", 0.1))
+            .child(div().min_w_0().text_color(c("dim")).child(t(&format!("sync.cat.{cat}"))).child(div().text_color(c("dim2")).text_size(cpx(size * 0.86)).child(names)))
+            .child(self.sides(cat, cx));
+        let summary = div()
+            .id(cat)
+            .flex()
+            .gap(cpx(size * 0.4))
+            .role(Role::Button)
+            .aria_label(t("sync.ask.details"))
+            .aria_expanded(open)
+            .tab_index(0)
+            .child(if open { "\u{25bc}\u{fe0e}" } else { "\u{25b6}\u{fe0e}" })
+            .child(t("sync.ask.details"))
+            .on_click(cx.listener(move |q, _, _, cx| {
+                if !q.open.remove(cat) {
+                    q.open.insert(cat);
+                }
+                cx.notify();
+            }));
+        Some(div().child(row).child(summary).children(open.then(|| differs(&list, size))))
     }
+
+    /// The account's or this computer's (`.ui-seg`).
+    fn sides(&self, cat: &'static str, cx: &mut Context<Self>) -> Div {
+        let now = self.device.contains(cat);
+        div().flex().flex_none().rounded(cpx(6.0)).border_1().border_color(ca("accent", 0.45)).children([(false, "sync.ask.account"), (true, "sync.ask.device")].map(|(device, key)| {
+            let (on, text) = (now == device, t(key));
+            div()
+                .id((cat, usize::from(device)))
+                .flex()
+                .items_center()
+                .h(cpx(24.0))
+                .px(cpx(10.0))
+                .map(|d| if device { d.rounded_r(cpx(5.0)) } else { d.rounded_l(cpx(5.0)) })
+                .font_weight(FontWeight::BOLD)
+                .cursor(shape::pointer())
+                .role(Role::RadioButton)
+                .aria_label(text.clone())
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .tab_index(0)
+                .map(|d| if on { d.bg(c("accent")).text_color(c("ink")) } else { d.text_color(c("dim")).hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi"))) })
+                .child(shape::spaced(&text, 0.06, cpx(self.size)))
+                .on_click(cx.listener(move |q, _, _, cx| {
+                    if device { q.device.insert(cat) } else { q.device.remove(cat) };
+                    cx.notify();
+                }))
+        }))
+    }
+}
+
+/// Each setting with the account's value and this computer's (`.acct-diff`).
+fn differs(list: &[&Conflict], size: f32) -> Div {
+    let line = |text: String| one_line(text).line_height(relative(1.35));
+    let head = |text: String| {
+        let small = cpx(size * 0.8);
+        // As high as the lines beside it, on their baseline.
+        div().h(cpx(size * 1.35)).flex().items_end().child(shape::spaced(&shape::upper(&text), 0.08, small).text_color(c("dim")).text_size(small))
+    };
+    let column = |grows: bool, first: Div, rows: Vec<Div>| div().flex().flex_col().gap(cpx(6.0)).map(|d| if grows { d.flex_1().min_w_0() } else { d.flex_none() }).child(first).children(rows);
+    let values = |of: fn(&Conflict) -> &Value| list.iter().map(|x| line(said(&x.key, of(x))).text_color(c("hi")).font_weight(FontWeight::BOLD)).collect();
+    div()
+        .flex()
+        .gap(cpx(14.0))
+        .mt(cpx(12.0))
+        .mb(cpx(16.0))
+        .child(column(false, head(String::new()), list.iter().map(|x| line(label(&x.key)).text_color(c("txt2"))).collect()))
+        .child(column(true, head(t("sync.ask.account")), values(|x| &x.account)))
+        .child(column(true, head(t("sync.ask.device")), values(|x| &x.here)))
 }
 
 impl Focusable for Question {
@@ -122,18 +151,21 @@ impl Focusable for Question {
 }
 
 impl Render for Question {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.size = askbox::size(window);
         let groups: Vec<Div> = CATS.into_iter().filter_map(|cat| self.group(cat, cx)).collect();
-        div().size_full().flex().items_center().justify_center().p(em(2.0)).bg(black().opacity(0.5)).child(
-            layer::frame(t("sync.ask.title"), 42.0)
+        let ok = askbox::button("ok", t("sync.ask.ok"), Tone::Go).on_click(cx.listener(|q, _, window, cx| {
+            let account = CATS.into_iter().filter(|cat| !q.device.contains(cat)).map(str::to_owned).collect();
+            super::settle(account, cx);
+            layer::close_sheet(window, cx);
+        }));
+        askbox::veiled(
+            askbox::over(t("sync.ask.title"), 480.0, window)
+                .max_h_full()
                 .track_focus(&self.focus)
-                .child(div().pb(em(0.8)).text_color(c("txt3")).child(t("sync.ask.body")))
+                .child(askbox::text(t("sync.ask.body")))
                 .child(div().id("differs").flex_1().min_h_0().overflow_y_scroll().children(groups))
-                .child(div().flex().justify_end().pt(em(0.8)).child(controls::button("ok", t("sync.ask.ok"), Look::Main).on_click(cx.listener(|q, _, window, cx| {
-                    let account = CATS.into_iter().filter(|cat| !q.device.contains(cat)).map(str::to_owned).collect();
-                    super::settle(account, cx);
-                    layer::close_sheet(window, cx);
-                })))),
+                .child(askbox::buttons().child(ok)),
         )
     }
 }

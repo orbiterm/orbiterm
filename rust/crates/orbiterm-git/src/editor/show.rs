@@ -91,7 +91,7 @@ impl Editor {
         if tab.conflict {
             return Some(Banner::Conflict(tp("editor.conflict", &[("name", &tab.name)])));
         }
-        tab.error.as_ref().map(|e| Banner::Failed(tp("editor.saveFailed", &[("name", &tab.name), ("error", e)])))
+        tab.error.as_ref().map(|e| Banner::Failed(tp("editor.saveFailed", &[("name", &tab.name), ("error", &e.message())])))
     }
 
     /// The path over the text: inside the folder it was opened from, else from "~".

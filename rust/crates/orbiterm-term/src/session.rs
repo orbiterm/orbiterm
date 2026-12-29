@@ -288,7 +288,7 @@ impl Session {
 
     /// `cell` in device pixels.
     pub fn resize(&self, cols: u16, rows: u16, cell: (u32, u32)) {
-        let px = |n: u16, c: u32| u16::try_from(u32::from(n) * c).unwrap_or(u16::MAX);
+        let px = |n: u16, c: u32| u16::try_from(u32::from(n).saturating_mul(c)).unwrap_or(u16::MAX);
         let mut s = self.state.lock();
         s.size = PtySize { rows, cols, pixel_width: px(cols, cell.0), pixel_height: px(rows, cell.1) };
         if let Some(master) = &s.master

@@ -47,6 +47,9 @@ macro_rules! rx {
     }};
 }
 
+mod words;
+use words::segments;
+
 // ---------- paths, as the platform writes them ----------
 
 fn sep(c: char) -> bool {
@@ -179,249 +182,6 @@ fn resolve(raw: &str, dir: &str) -> Option<String> {
     (!t.is_empty()).then_some(t)
 }
 
-// ---------- the command line as words ----------
-
-struct Heredoc {
-    end: String,
-    tabs: bool,
-}
-
-/// A command line as words, one list per simple command (split at ; && || | & and line ends), quotes, escapes, comments and
-/// PowerShell's here-strings honoured. A heredoc's body is skipped: it's text, not commands.
-fn segments(s: &str) -> Vec<Vec<String>> {
-    let s: Vec<char> = s.chars().collect();
-    let at = |i: usize| s.get(i).copied();
-    let mut out: Vec<Vec<String>> = vec![];
-    let mut words: Vec<String> = vec![];
-    let mut word = String::new();
-    let mut quote: Option<char> = None;
-    let mut in_word = false;
-    let mut heredocs: Vec<Heredoc> = vec![];
-    let mut i = 0;
-    macro_rules! end_word {
-        () => {
-            if in_word {
-                words.push(std::mem::take(&mut word));
-                #[allow(unused_assignments)]
-                {
-                    in_word = false;
-                }
-            }
-        };
-    }
-    macro_rules! end_segment {
-        () => {
-            end_word!();
-            if !words.is_empty() {
-                out.push(std::mem::take(&mut words));
-            }
-        };
-    }
-    let index_of = |c: char, from: usize| (from..s.len()).find(|&k| s[k] == c);
-    while i < s.len() {
-        let ch = s[i];
-        i += 1;
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            } else if ch == '\\' && q == '"' && !WIN && i < s.len() {
-                word.push(s[i]);
-                i += 1;
-            } else if ch == '\\' && q == '"' && WIN && matches!(at(i), Some('"' | '\\' | '$')) && (at(i) != Some('"') || index_of('"', i + 1).is_some()) {
-                // `\"` is a quote in the string, unless it's the end of a Windows path ("C:\dir\") with no quote after it.
-                word.push(s[i]);
-                i += 1;
-            } else {
-                word.push(ch);
-            }
-            continue;
-        }
-        match ch {
-            '\\' => {
-                if at(i) == Some('\n') {
-                    i += 1;
-                } else if !WIN {
-                    // Before anything else, that character as it is.
-                    if i < s.len() {
-                        word.push(s[i]);
-                        in_word = true;
-                        i += 1;
-                    }
-                } else if at(i) == Some('\r') && at(i + 1) == Some('\n') {
-                    i += 2;
-                } else if matches!(at(i), Some(' ' | '\t')) && rx!(r"(?i)^[a-z]:").is_match(&word) {
-                    word.push(ch);
-                    in_word = true;
-                } else if i < s.len() && " \"'$;&|<>()#".contains(s[i]) {
-                    word.push(s[i]);
-                    i += 1;
-                    in_word = true;
-                } else {
-                    word.push(ch);
-                    in_word = true;
-                }
-            }
-            '`' if WIN => {
-                if at(i) == Some('\n') {
-                    i += 1;
-                } else if at(i) == Some('\r') && at(i + 1) == Some('\n') {
-                    i += 2;
-                } else {
-                    word.push(ch);
-                    in_word = true;
-                }
-            }
-            '\'' | '"' => {
-                quote = Some(ch);
-                in_word = true;
-            }
-            ' ' | '\t' | '\r' => {
-                end_word!();
-            }
-            '#' => {
-                if !in_word {
-                    while i < s.len() && s[i] != '\n' {
-                        i += 1;
-                    }
-                } else {
-                    word.push(ch);
-                }
-            }
-            '@' if WIN => {
-                // A PowerShell here-string (@' ... '@ or @" ... "@): its body is text, up to the line that starts with its end.
-                let rest: String = s[(i + 1).min(s.len())..(i + 40).min(s.len())].iter().collect();
-                if !in_word && matches!(at(i), Some('\'' | '"')) && rx!(r"^[ \t]*\r?\n").is_match(&rest) {
-                    let end = format!("{}@", s[i]);
-                    match index_of('\n', i) {
-                        None => i = s.len(),
-                        Some(mut p) => {
-                            while p < s.len() {
-                                let nl = index_of('\n', p + 1);
-                                let line: String = s[(p + 1).min(s.len())..nl.unwrap_or(s.len())].iter().collect();
-                                p = nl.unwrap_or(s.len());
-                                if line.trim_start().starts_with(&end) {
-                                    break;
-                                }
-                            }
-                            i = p;
-                        }
-                    }
-                    word.push_str("@here");
-                    in_word = true;
-                } else {
-                    word.push(ch);
-                    in_word = true;
-                }
-            }
-            '(' => {
-                if word.ends_with('$') {
-                    // `$(...)` is part of its word (one that can't be told, so no file).
-                    let mut depth = 1;
-                    word.push(ch);
-                    while i < s.len() && depth > 0 {
-                        if s[i] == '(' {
-                            depth += 1;
-                        } else if s[i] == ')' {
-                            depth -= 1;
-                        }
-                        word.push(s[i]);
-                        i += 1;
-                    }
-                } else {
-                    end_segment!();
-                    out.push(vec![open()]);
-                }
-            }
-            ')' => {
-                end_segment!();
-                out.push(vec![close()]);
-            }
-            ';' | '|' => {
-                end_segment!();
-            }
-            '\n' => {
-                end_segment!();
-                // The heredocs named on the line just ended: their bodies, up to each one's end word.
-                for h in heredocs.drain(..) {
-                    while i < s.len() {
-                        let j = index_of('\n', i).unwrap_or(s.len());
-                        let mut line: String = s[i..j].iter().collect();
-                        i = (j + 1).min(s.len());
-                        if line.ends_with('\r') {
-                            line.pop();
-                        }
-                        let cmp = if h.tabs { line.trim_start_matches('\t').to_string() } else { line };
-                        if cmp == h.end {
-                            break;
-                        }
-                    }
-                }
-            }
-            '&' => {
-                // `&>file` sends both streams to the file; `&&` and a lone `&` end the command.
-                if at(i) == Some('>') {
-                    end_word!();
-                    word = "&".into();
-                    in_word = true;
-                } else {
-                    end_segment!();
-                }
-            }
-            '>' => {
-                // An operator of its own, with its stream (`2>`, `&>`, `*>`) and what follows it (`>>`, `>|`, `>&`).
-                let mut op = String::new();
-                if in_word && (word == "&" || (word.chars().count() == 1 && word.chars().all(|c| c.is_ascii_digit() || c == '*'))) {
-                    op = std::mem::take(&mut word);
-                    in_word = false;
-                } else {
-                    end_word!();
-                }
-                op.push('>');
-                while i < s.len() && ">|&".contains(s[i]) && op.chars().count() < 4 {
-                    op.push(s[i]);
-                    i += 1;
-                }
-                words.push(format!("{MARK}{op}"));
-            }
-            '<' => {
-                end_word!();
-                if at(i) == Some('<') && at(i + 1) == Some('<') {
-                    i += 2;
-                    words.push(read_mark());
-                } else if at(i) == Some('<') {
-                    // A heredoc: its end word (quotes and `-` aside); the rest of the line goes on as commands.
-                    i += 1;
-                    let tabs = at(i) == Some('-');
-                    if tabs {
-                        i += 1;
-                    }
-                    while matches!(at(i), Some(' ' | '\t')) {
-                        i += 1;
-                    }
-                    let mut end = String::new();
-                    while i < s.len() && !" \t\r\n;|&<>()".contains(s[i]) {
-                        if !matches!(s[i], '\'' | '"' | '\\') {
-                            end.push(s[i]);
-                        }
-                        i += 1;
-                    }
-                    if !end.is_empty() {
-                        heredocs.push(Heredoc { end, tabs });
-                    }
-                } else {
-                    words.push(read_mark());
-                }
-            }
-            _ => {
-                word.push(ch);
-                in_word = true;
-            }
-        }
-    }
-    end_segment!();
-    out
-}
-
 fn is_assignment(w: &str) -> bool {
     rx!(r"^[A-Za-z0-9_]+=").is_match(w)
 }
@@ -456,13 +216,6 @@ fn files_at(command: &str, base: &str, depth: u32) -> Vec<String> {
     let mut outer: Vec<String> = vec![];
     let cut: String = command.chars().take(6000).collect();
     let (open, close, read) = (open(), close(), read_mark());
-    fn add(out: &mut Vec<String>, raw: &str, dir: &str) {
-        let Some(p) = resolve(raw, dir) else { return };
-        if p == SCRATCH || p.chars().count() == root_of(&p) || is_scratch(&p) {
-            return;
-        }
-        out.push(p);
-    }
     for segment in segments(&cut) {
         // A subshell's `cd` ends with it: `(cd sub && make); rm x` removes x where the command began.
         if segment.len() == 1 && segment[0] == open {
@@ -500,117 +253,8 @@ fn files_at(command: &str, base: &str, depth: u32) -> Vec<String> {
         }
         if !WIN {
             unix_command(&words, &mut cwd, |f, dir| add(&mut out, f, dir));
-            if out.len() > 40 {
-                break;
-            }
-            continue;
-        }
-        let first = words[0].clone();
-        let head = {
-            let b = basename(&first.replace('\\', "/")).to_lowercase();
-            rx!(r"\.(exe|cmd|bat|com)$").replace(&b, "").into_owned()
-        };
-        let args: Vec<String> = words[1..].to_vec();
-        // `bash -c "rm x"`, `cmd /c del x`, `powershell -Command "Remove-Item x"`: the script is a command line of its own.
-        if depth < 2 && matches!(head.as_str(), "bash" | "sh" | "zsh" | "dash" | "cmd" | "powershell" | "pwsh") {
-            let re = match head.as_str() {
-                "cmd" => rx!(r"(?i)^//?[ck]$"),
-                "powershell" | "pwsh" => rx!(r"(?i)^-c(o(m(m(a(n(d)?)?)?)?)?)?$"),
-                _ => rx!(r"^-[a-z]*c$"),
-            };
-            if let Some(k) = args.iter().position(|a| re.is_match(a)).filter(|k| k + 1 < args.len()) {
-                let inner = if head == "cmd" { args[k + 1..].join(" ") } else { args[k + 1].clone() };
-                out.extend(files_at(&inner, &cwd, depth + 1));
-                continue;
-            }
-        }
-        // PowerShell's named parameters: `-Path x`, `-Destination y`; a switch has no value (`-Force`, `-Recurse`).
-        let mut positional: Vec<String> = vec![];
-        let mut named: HashMap<String, String> = HashMap::new();
-        let flag_re = rx!(r"(?i)^-([a-z]+)(?::(.*))?$");
-        let mut k = 0;
-        while k < args.len() {
-            let a = &args[k];
-            k += 1;
-            if let Some(f) = flag_re.captures(a).filter(|_| !is_cmd_flag(a)) {
-                let key = f[1].to_lowercase();
-                if has(NAMED_FILE, &key) || has(NAMED_DEST, &key) || has(NAMED_VALUE, &key) {
-                    let value = f.get(2).map(|m| m.as_str().to_string()).or_else(|| {
-                        k += 1;
-                        args.get(k - 1).cloned()
-                    });
-                    if let Some(v) = value {
-                        named.insert(key, v);
-                    }
-                }
-                continue;
-            }
-            if is_cmd_flag(a) || a == "}" || a == "--" {
-                continue;
-            }
-            positional.push(a.clone());
-        }
-        let ps = head.contains('-') || has(PS_ONLY, &head);
-        let split = |list: Vec<String>| -> Vec<String> { list.into_iter().flat_map(|f| if ps { f.split(',').map(String::from).collect::<Vec<_>>() } else { vec![f] }).filter(|f| !f.is_empty()).collect() };
-        let mut all: Vec<String> = vec![];
-        for key in ["path", "literalpath", "filepath"] {
-            if let Some(v) = named.get(key) {
-                all.push(v.clone());
-            }
-        }
-        all.extend(positional);
-        let files = split(all);
-        let h = head.as_str();
-        if has(CD, h) {
-            // Somewhere it can't tell (`cd "$DIR"`, `cd -`): what comes after is relative to an unknown folder, not the old one.
-            cwd = if files.is_empty() { home() } else { resolve(&files[0], &cwd).unwrap_or_default() };
-        } else if has(PUSH, h) {
-            cwd = files.first().and_then(|f| resolve(f, &cwd)).unwrap_or_default();
-        } else if has(POP, h) {
-            cwd = String::new();
-        } else if rx!(r"(?i)^[a-z]:$").is_match(&first) {
-            // cmd's drive switch (`D:`): its folder there isn't known.
-            cwd = String::new();
-        } else if has(DELETE, h) {
-            for f in &files {
-                add(&mut out, f, &cwd);
-            }
-        } else if has(FIRST, h) {
-            let kind = named.get("itemtype").or(named.get("type")).map(|s| s.to_lowercase()).unwrap_or_default();
-            let is_dir = kind == "dir" || kind == "directory";
-            if !files.is_empty() && !is_dir {
-                // New-Item -Path dir -Name n makes dir\n.
-                if h.starts_with('n') && named.contains_key("name") && named.contains_key("path") {
-                    add(&mut out, &join(&files[0], &named["name"]), &cwd);
-                } else {
-                    add(&mut out, &files[0], &cwd);
-                }
-            }
-        } else if has(BOTH, h) {
-            for f in files.iter().chain(named.get("destination")) {
-                add(&mut out, f, &cwd);
-            }
-        } else if has(TARGET, h) {
-            // robocopy's target is its second word (file names may follow it); the others' is the last.
-            let target = named.get("destination").cloned().or_else(|| (files.len() >= 2).then(|| files[if h == "robocopy" { 1 } else { files.len() - 1 }].clone()));
-            if let Some(t) = target {
-                add(&mut out, &t, &cwd);
-            }
-        } else if has(RENAME, h) {
-            if let Some(f) = files.first() {
-                add(&mut out, f, &cwd);
-            }
-            // The new name is one in the same folder: `ren a.txt b.txt`, `Rename-Item a.txt -NewName b.txt`.
-            let to = named.get("newname").cloned().or_else(|| files.get(1).cloned());
-            let from = resolve(files.first().map_or("", |s| s.as_str()), &cwd);
-            if let Some(to) = to {
-                match from {
-                    Some(from) if !to.contains(['/', '\\']) => add(&mut out, &join(&dirname(&from), &to), &cwd),
-                    _ => add(&mut out, &to, &cwd),
-                }
-            }
-        } else if h == "git" {
-            git_command(&args, &cwd, |f, dir| add(&mut out, f, dir));
+        } else {
+            win_command(&words, &mut cwd, depth, &mut out);
         }
         if out.len() > 40 {
             break;
@@ -618,6 +262,131 @@ fn files_at(command: &str, base: &str, depth: u32) -> Vec<String> {
     }
     out.truncate(40);
     out
+}
+
+/// A file a command changes, but for scratch files and whole drives.
+fn add(out: &mut Vec<String>, raw: &str, dir: &str) {
+    let Some(p) = resolve(raw, dir) else { return };
+    if p == SCRATCH || p.chars().count() == root_of(&p) || is_scratch(&p) {
+        return;
+    }
+    out.push(p);
+}
+
+/// One simple command of cmd or PowerShell: what it changes goes to `out`, a `cd` to `cwd`.
+fn win_command(words: &[String], cwd: &mut String, depth: u32, out: &mut Vec<String>) {
+    let first = words[0].clone();
+    let head = {
+        let b = basename(&first.replace('\\', "/")).to_lowercase();
+        rx!(r"\.(exe|cmd|bat|com)$").replace(&b, "").into_owned()
+    };
+    let args: Vec<String> = words[1..].to_vec();
+    // `bash -c "rm x"`, `cmd /c del x`, `powershell -Command "Remove-Item x"`: the script is a command line of its own.
+    if depth < 2 && matches!(head.as_str(), "bash" | "sh" | "zsh" | "dash" | "cmd" | "powershell" | "pwsh") {
+        let re = match head.as_str() {
+            "cmd" => rx!(r"(?i)^//?[ck]$"),
+            "powershell" | "pwsh" => rx!(r"(?i)^-c(o(m(m(a(n(d)?)?)?)?)?)?$"),
+            _ => rx!(r"^-[a-z]*c$"),
+        };
+        if let Some(k) = args.iter().position(|a| re.is_match(a)).filter(|k| k + 1 < args.len()) {
+            let inner = if head == "cmd" { args[k + 1..].join(" ") } else { args[k + 1].clone() };
+            out.extend(files_at(&inner, cwd, depth + 1));
+            return;
+        }
+    }
+    let (positional, named) = parameters(&args);
+    let ps = head.contains('-') || has(PS_ONLY, &head);
+    let split = |list: Vec<String>| -> Vec<String> { list.into_iter().flat_map(|f| if ps { f.split(',').map(String::from).collect::<Vec<_>>() } else { vec![f] }).filter(|f| !f.is_empty()).collect() };
+    let mut all: Vec<String> = vec![];
+    for key in ["path", "literalpath", "filepath"] {
+        if let Some(v) = named.get(key) {
+            all.push(v.clone());
+        }
+    }
+    all.extend(positional);
+    let files = split(all);
+    let h = head.as_str();
+    if has(CD, h) {
+        // Somewhere it can't tell (`cd "$DIR"`, `cd -`): what comes after is relative to an unknown folder, not the old one.
+        *cwd = if files.is_empty() { home() } else { resolve(&files[0], cwd).unwrap_or_default() };
+    } else if has(PUSH, h) {
+        *cwd = files.first().and_then(|f| resolve(f, cwd)).unwrap_or_default();
+    } else if has(POP, h) {
+        *cwd = String::new();
+    } else if rx!(r"(?i)^[a-z]:$").is_match(&first) {
+        // cmd's drive switch (`D:`): its folder there isn't known.
+        *cwd = String::new();
+    } else if has(DELETE, h) {
+        for f in &files {
+            add(out, f, cwd);
+        }
+    } else if has(FIRST, h) {
+        let kind = named.get("itemtype").or(named.get("type")).map(|s| s.to_lowercase()).unwrap_or_default();
+        let is_dir = kind == "dir" || kind == "directory";
+        if !files.is_empty() && !is_dir {
+            // New-Item -Path dir -Name n makes dir\n.
+            if h.starts_with('n') && named.contains_key("name") && named.contains_key("path") {
+                add(out, &join(&files[0], &named["name"]), cwd);
+            } else {
+                add(out, &files[0], cwd);
+            }
+        }
+    } else if has(BOTH, h) {
+        for f in files.iter().chain(named.get("destination")) {
+            add(out, f, cwd);
+        }
+    } else if has(TARGET, h) {
+        // robocopy's target is its second word (file names may follow it); the others' is the last.
+        let target = named.get("destination").cloned().or_else(|| (files.len() >= 2).then(|| files[if h == "robocopy" { 1 } else { files.len() - 1 }].clone()));
+        if let Some(t) = target {
+            add(out, &t, cwd);
+        }
+    } else if has(RENAME, h) {
+        if let Some(f) = files.first() {
+            add(out, f, cwd);
+        }
+        // The new name is one in the same folder: `ren a.txt b.txt`, `Rename-Item a.txt -NewName b.txt`.
+        let to = named.get("newname").cloned().or_else(|| files.get(1).cloned());
+        let from = resolve(files.first().map_or("", |s| s.as_str()), cwd);
+        if let Some(to) = to {
+            match from {
+                Some(from) if !to.contains(['/', '\\']) => add(out, &join(&dirname(&from), &to), cwd),
+                _ => add(out, &to, cwd),
+            }
+        }
+    } else if h == "git" {
+        git_command(&args, cwd, |f, dir| add(out, f, dir));
+    }
+}
+
+/// PowerShell's named parameters: `-Path x`, `-Destination y`; a switch has no value (`-Force`, `-Recurse`). And the words without a name.
+fn parameters(args: &[String]) -> (Vec<String>, HashMap<String, String>) {
+    let mut positional: Vec<String> = vec![];
+    let mut named: HashMap<String, String> = HashMap::new();
+    let flag_re = rx!(r"(?i)^-([a-z]+)(?::(.*))?$");
+    let mut k = 0;
+    while k < args.len() {
+        let a = &args[k];
+        k += 1;
+        if let Some(f) = flag_re.captures(a).filter(|_| !is_cmd_flag(a)) {
+            let key = f[1].to_lowercase();
+            if has(NAMED_FILE, &key) || has(NAMED_DEST, &key) || has(NAMED_VALUE, &key) {
+                let value = f.get(2).map(|m| m.as_str().to_string()).or_else(|| {
+                    k += 1;
+                    args.get(k - 1).cloned()
+                });
+                if let Some(v) = value {
+                    named.insert(key, v);
+                }
+            }
+            continue;
+        }
+        if is_cmd_flag(a) || a == "}" || a == "--" {
+            continue;
+        }
+        positional.push(a.clone());
+    }
+    (positional, named)
 }
 
 /// `git rm` and `git mv`: `git -C dir ...` and `git -c k=v ...` come before the subcommand.

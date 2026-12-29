@@ -166,11 +166,6 @@ pub struct Act {
     pub until: f64,
 }
 
-pub struct Nudge {
-    t0: f64,
-}
-const NUDGE_MS: f64 = 1400.0;
-
 pub struct World {
     pub cam: Cam,
     pub view0: View0,
@@ -192,7 +187,6 @@ pub struct World {
     pub state: Option<StateIn>,
     pub core_num: f32,
     pub heat: f32,
-    pub core_offset: Vec3,
     pub view_ready: bool,
     pub booted: bool,
     pub last_input: f64,
@@ -211,7 +205,6 @@ pub struct World {
     sparks: Vec<Spark>,
     ripples: Vec<Ripple>,
     ship_seq: usize,
-    nudge: Nudge,
 }
 
 impl World {
@@ -264,7 +257,6 @@ impl World {
             state: None,
             core_num: 0.0,
             heat: 0.2,
-            core_offset: Vec3::ZERO,
             view_ready: false,
             booted: false,
             last_input: 0.0,
@@ -282,7 +274,6 @@ impl World {
             sparks: Vec::new(),
             ripples: Vec::new(),
             ship_seq: 0,
-            nudge: Nudge { t0: 0.0 },
         }
     }
 

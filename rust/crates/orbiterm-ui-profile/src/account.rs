@@ -1,7 +1,7 @@
 //! The account (account.js): signing in (GitHub in the browser, or a code by e-mail), the account's computers, signing out,
 //! deleting it with its reasons, and the questions it asks: the Terms, and which name stays when two accounts merge.
 //!
-//! - `AccountPane`: Settings > Account; `open_sheet`: its middle part as a sheet over the window.
+//! - `AccountPane`: Settings > Account.
 //! - `account_menu`: the menu under you in the top bar.
 //! - `sign_out`, `delete_data`, `ask_terms_once`: the questions, for the pane, the menu and the app.
 //!
@@ -20,10 +20,8 @@ pub(crate) use menu::{menu_open, menu_just_shut, on_menu};
 pub use terms::{ask_terms_once};
 use flow::*;
 use leave::*;
-use terms::*;
 use crate::common::{self, b, int, opt, rich, s, sans, text_if, u};
 use crate::mine::{self, Mine, mine};
-use crate::privacy::{group, hint as small, note, row};
 use crate::profile;
 use gpui::prelude::*;
 use gpui::*;
@@ -31,13 +29,17 @@ use gpui_base::input::{Escape, Input, InputEvent, InputState, Textarea, Textarea
 use orbiterm_base::{prefs, t, tp};
 use orbiterm_cloud::account::{self, AccountInfo, Device, Pending};
 use orbiterm_cloud::xp;
-use orbiterm_ui::controls::{self, Look};
+use orbiterm_ui::askbox::{self, Tone};
+use orbiterm_ui::controls;
+use orbiterm_ui::glow::glow;
+use orbiterm_ui::notice::light;
 use orbiterm_ui::online::{self, Online};
 use orbiterm_ui::backdrop::{BackdropExt, MENU};
-use orbiterm_ui::shape::pointer;
+use orbiterm_ui::shape::{pointer, status_line};
 use orbiterm_ui::{self as ui, c, ca, icon, layer, mono, one_line, tip};
 use orbiterm_ui::person;
 use orbiterm_ui_messages::store::Messages;
+use orbiterm_ui_settings::kit;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,9 +52,8 @@ const USER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 1
 const ACCOUNT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.4"/><circle cx="8" cy="6.4" r="2.2"/><path d="M3.8 12.7c.6-1.8 2.2-2.8 4.2-2.8s3.6 1 4.2 2.8"/></svg>"##;
 const SYNC: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 6.2A5.4 5.4 0 0 0 3 5.4M2.8 2.6v3h3M2.8 9.8A5.4 5.4 0 0 0 13 10.6M13.2 13.4v-3h-3"/></svg>"##;
 const SIGNOUT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 2.6H3.8a1 1 0 0 0-1 1v8.8a1 1 0 0 0 1 1h2.6M10 5l3 3-3 3M13 8H6.4"/></svg>"##;
-const WINDOWS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2"><path d="M2 2h12v12H2zM8 2v12M2 8h12"/></svg>"##;
-const LAPTOP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="10" height="7" rx="1"/><path d="M1.5 12.8h13"/></svg>"##;
-
+/// The page writes the envelope of the e-mail address as a letter.
+const ENVELOPE: &str = "\u{2709}\u{fe0e}";
 
 /// The API's error code in words: the shared `errors.<code>`, else this page's own line, else "something went wrong".
 pub fn err_text(code: &str) -> String {
@@ -95,15 +96,6 @@ fn with_account(window: &mut Window, cx: &mut App, then: impl FnOnce(AccountInfo
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The settings sync's switch (the sync itself is the app's)
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Signing in: it goes on while Settings is closed
-
-impl Flow {
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
 // Settings > Account
 
 pub struct AccountPane {
@@ -111,8 +103,6 @@ pub struct AccountPane {
     flow: Entity<Flow>,
     email: Entity<InputState>,
     code: Entity<InputState>,
-    /// Only how you sign in, for the sheet: no profile row, no danger zone.
-    short: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -133,8 +123,9 @@ impl AccountPane {
                 cx.notify();
             }),
             cx.observe_in(&flow, window, move |this, flow, window, cx| {
-                let now = flow.read(cx).mode;
-                if std::mem::replace(&mut mode, now) != now {
+                let (now, bad) = (flow.read(cx).mode, flow.read(cx).bad);
+                // A code that wasn't right goes, for the next one.
+                if std::mem::replace(&mut mode, now) != now || bad && now == Mode::Code {
                     this.show_field(window, cx);
                 }
                 cx.notify();
@@ -150,7 +141,7 @@ impl AccountPane {
                 }
             }),
         ];
-        let mut this = AccountPane { mine, flow, email, code, short: false, focus: cx.focus_handle(), _subs: subs };
+        let mut this = AccountPane { mine, flow, email, code, focus: cx.focus_handle(), _subs: subs };
         this.show_field(window, cx);
         this
     }
@@ -205,15 +196,27 @@ impl AccountPane {
 
     // ----- drawing -----
 
-    /// "Sign in with …", or the smaller "add …" once signed in.
-    fn way(&self, id: &'static str, label: String, mark: &'static str, big: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let b = outline(id, "").when(big, |d| d.h(u(38.4)).text_size(u(14.0))).gap(u(if big { 9.0 } else { 6.0 })).child(icon(mark, 1.2, c("accent-pale"))).child(label.clone()).aria_label(label);
-        b.on_click(cx.listener(move |this, _, _, cx| {
-            this.flow.update(cx, |f, cx| if id == "github" { f.github(cx) } else { f.set_mode(if f.mode == Mode::Email { Mode::None } else { Mode::Email }, cx) });
-        }))
+    /// "Sign in with …", or the smaller "add …" once signed in: with GitHub or by e-mail.
+    fn way(&self, github: bool, label: String, big: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let press = cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.flow.update(cx, |f, cx| if github { f.github(cx) } else { f.set_mode(if f.mode == Mode::Email { Mode::None } else { Mode::Email }, cx) });
+        });
+        let id = if github { "github" } else { "email" };
+        let (size, gap) = if big { (15.0, 9.0) } else { (13.0, 5.0) };
+        kit::button_bare(id, label.clone().into(), kit::Look::Plain, true, press)
+            .group(id)
+            .gap(u(gap))
+            .when(big, |d| d.h(u(38.4)).text_size(u(14.0)))
+            .map(|d| {
+                if github {
+                    d.child(icon(GITHUB, size / ui::TEXT, c("accent-pale")).group_hover(id, |s| s.text_color(c("hi")))).child(label)
+                } else {
+                    d.child(format!("{ENVELOPE} {label}"))
+                }
+            })
     }
 
-    fn form(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn form(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let f = self.flow.read(cx);
         let (busy, code) = (f.busy, f.mode == Mode::Code);
         let (prompt, field, label) = match f.mode {
@@ -221,22 +224,24 @@ impl AccountPane {
             Mode::Email => ("@", &self.email, t("account.sendCode")),
             Mode::Code => ("#", &self.code, t("account.signIn")),
         };
+        let typing = field.focus_handle(cx).is_focused(window);
+        // Today's page leaves the field itself as the system draws one, white; here it is as dark as its frame.
         let field = div()
             .flex()
             .flex_1()
             .min_w_0()
             .items_center()
             .gap(u(9.0))
-            .h(u(38.4))
+            .h(u(44.0))
             .px(u(12.0))
             .border_1()
-            .border_color(ca("accent", 0.4))
+            .border_color(if typing { c("accent") } else { ca("accent", 0.4) })
             .bg(black().opacity(0.42))
-            .font_family(mono())
-            .child(div().text_color(c("accent")).font_weight(FontWeight::BOLD).child(prompt))
-            .child(div().flex_1().min_w_0().child(Input::new(field)));
-        let go = outline(if code { "verify" } else { "send" }, label);
-        let go = if busy { controls::off(go) } else { go.on_click(cx.listener(move |this, _, _, cx| if code { this.verify(cx) } else { this.send_code(cx) })) };
+            .when(typing, |d| d.shadow(vec![light(ca("accent", 0.35), 16.0), BoxShadow { inset: true, ..light(ca("accent", 0.1), 14.0) }]))
+            .child(div().text_color(c("accent")).font_weight(FontWeight::BOLD).child(glow(prompt, 8.0, ca("accent", 0.8))))
+            .child(div().flex_1().min_w_0().text_color(c("hi")).child(Input::new(field)));
+        let press = cx.listener(move |this, _: &ClickEvent, _, cx| if code { this.verify(cx) } else { this.send_code(cx) });
+        let go = kit::button(if code { "verify" } else { "send" }, label, kit::Look::Plain, !busy, press);
         Some(div().flex().items_center().gap(u(8.0)).child(field).child(go))
     }
 
@@ -259,34 +264,36 @@ impl AccountPane {
             .rounded(u(8.0))
             .border_1()
             .border_color(ca("accent", if d.current { 0.4 } else { 0.14 }))
-            .child(icon(if windows { WINDOWS } else { LAPTOP }, 1.12, c("accent-soft")))
-            .child(div().flex_1().min_w_0().child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(name)).child(one_line(about).text_color(c("dim")).text_size(u(12.0))))
-            .child(div().flex_none().text_color(c("dim")).text_size(u(12.0)).child(seen))
+            // The page has a sign for Windows only.
+            .child(div().flex_none().w(u(14.0)).text_center().text_color(c("accent-soft")).children(windows.then_some("\u{229e}")))
+            .child(div().flex_1().min_w_0().child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(name)).child(one_line(about).text_color(c("dim")).text_size(u(SMALLER))))
+            .child(div().flex_none().text_color(c("dim")).text_size(u(SMALLER)).child(seen))
             .when(!d.current, |r| {
-                r.child(outline(SharedString::from(format!("rm-{id}")), t("common.remove")).tooltip(tip(t("account.dev.removeTitle"))).on_click(cx.listener(move |this, _, _, cx| {
+                let remove = cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let id = id.clone();
                     this.change(move |c| account::remove_device(c, &id), Some(tp("account.dev.removed", &[("device", &kind)])), cx);
-                })))
+                });
+                r.child(kit::button(SharedString::from(format!("rm-{}", d.id)), t("common.remove"), kit::Look::Plain, true, remove).tooltip(tip(t("account.dev.removeTitle"))))
             })
     }
 
-    fn signed_out(&self, a: &AccountInfo, cx: &mut Context<Self>) -> Div {
-        let github = a.methods.github.then(|| self.way("github", t("account.signInGithub"), GITHUB, true, cx));
-        let email = a.methods.email.then(|| self.way("email", t("account.signInEmail"), MAIL, true, cx));
-        body().child(div().text_color(c("txt2")).line_height(relative(1.5)).child(t("account.why"))).child(div().flex().flex_wrap().gap(u(8.0)).children(github).children(email)).children(self.form(cx))
+    fn signed_out(&self, a: &AccountInfo, window: &Window, cx: &mut Context<Self>) -> Div {
+        let github = a.methods.github.then(|| self.way(true, t("account.signInGithub"), true, cx));
+        let email = a.methods.email.then(|| self.way(false, t("account.signInEmail"), true, cx));
+        body().child(why("account.why")).child(div().flex().flex_wrap().gap(u(8.0)).children(github).children(email)).children(self.form(window, cx))
     }
 
-    fn signed_in(&self, a: &AccountInfo, cx: &mut Context<Self>) -> Div {
-        let name = |mark, text: &String| div().flex().items_center().gap(u(6.0)).min_w_0().child(icon(mark, 1.2, c("txt"))).child(one_line(text.clone()).text_color(c("hi")).font_weight(FontWeight::BOLD));
+    fn signed_in(&self, a: &AccountInfo, window: &Window, cx: &mut Context<Self>) -> Div {
+        let name = |mark: AnyElement, text: &String| div().flex().items_center().gap(u(8.0)).min_w_0().child(mark).child(one_line(text.clone()).text_color(c("hi")).font_weight(FontWeight::BOLD));
         let who = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(u(8.0))
-            .child(div().px(u(8.0)).py(u(1.0)).rounded_full().bg(ca("green", 0.14)).text_color(c("green")).font_weight(FontWeight::BOLD).child(format!("✓ {}", t("account.signedIn"))))
-            .children(a.github.as_ref().map(|g| name(GITHUB, g)))
+            .child(div().px(u(8.0)).py(u(1.0)).rounded(u(9.0)).bg(ca("green", 0.14)).text_color(c("green")).font_weight(FontWeight::BOLD).child(format!("✓ {}", t("account.signedIn"))))
+            .children(a.github.as_ref().map(|g| name(icon(GITHUB, 15.0 / ui::TEXT, c("txt")).into_any_element(), g)))
             .when(a.github.is_some() && a.email.is_some(), |d| d.child(div().text_color(c("dim")).child("·")))
-            .children(a.email.as_ref().map(|e| name(MAIL, e)));
+            .children(a.email.as_ref().map(|e| name(div().child(ENVELOPE).into_any_element(), e)));
         let mode = self.flow.read(cx).mode;
         // GitHub says an address of theirs is another account's: joined once a code to that address proves it.
         let hint = a.email_hint.clone().filter(|_| mode == Mode::None).map(|email| {
@@ -295,94 +302,76 @@ impl AccountPane {
                 .flex_wrap()
                 .items_center()
                 .gap(u(8.0))
-                .p(u(10.0))
+                .px(u(12.0))
+                .py(u(10.0))
                 .rounded(u(8.0))
                 .border_1()
-                .border_color(ca("accent", 0.4))
-                .child(div().flex_1().min_w(u(200.0)).text_color(c("txt2")).child(rich(&tp("account.hint", &[("email", &email)]), FontWeight::BOLD)))
-                .child(outline("hintsend", t("account.sendCode")).on_click(cx.listener(move |this, _, _, cx| this.flow.update(cx, |f, cx| f.send_code(&email, cx)))))
-                .child(outline("hintno", t("account.hint.no")).on_click(cx.listener(|this, _, _, cx| this.change(account::clear_hint, None, cx))))
+                .border_color(ca("amber", 0.55))
+                .bg(ca("amber", 0.07))
+                .child(div().flex_1().min_w(u(220.0)).text_color(c("txt2")).child(rich(&tp("account.hint", &[("email", &email)]), FontWeight::BOLD)))
+                .child(kit::button("hintsend", t("account.sendCode"), kit::Look::Plain, true, cx.listener(move |this, _: &ClickEvent, _, cx| this.flow.update(cx, |f, cx| f.send_code(&email, cx)))))
+                .child(kit::button("hintno", t("account.hint.no"), kit::Look::Plain, true, cx.listener(|this, _: &ClickEvent, _, cx| this.change(account::clear_hint, None, cx))))
         });
-        let email = (a.email.is_none() && a.email_hint.is_none()).then(|| self.way("email", t("account.addEmail"), MAIL, false, cx));
-        let github = (a.github.is_none() && a.methods.github).then(|| self.way("github", t("account.addGithub"), GITHUB, false, cx));
+        let email = (a.email.is_none() && a.email_hint.is_none()).then(|| self.way(false, t("account.addEmail"), false, cx));
+        let github = (a.github.is_none() && a.methods.github).then(|| self.way(true, t("account.addGithub"), false, cx));
         let add = (email.is_some() || github.is_some()).then(|| div().flex().flex_wrap().gap(u(8.0)).children(email).children(github));
         let devices: Vec<Div> = a.devices.iter().filter(|d| d.current).chain(a.devices.iter().filter(|d| !d.current)).map(|d| self.device(d, cx)).collect();
         let this = cx.weak_entity();
         let sync = cx.try_global::<SyncSwitch>().map(|s| s.0.clone()).map(|change| {
-            let switch = common::switch("sync", sync_on(), true, t("account.sync.switchTitle"), move |on, cx| {
+            let switch = kit::switch("sync", sync_on(), true, t("account.sync.switchTitle"), move |on, _, cx| {
                 change(on, cx);
                 let _ = this.update(cx, |_, cx| cx.notify());
             });
-            row(t("account.sync.title"), small(t("account.sync.hint")), false, switch)
+            quiet_line("account.sync.title", t("account.sync.hint"), switch)
         });
-        body().child(who).children(hint).children(add).children(self.form(cx)).child(div().flex().flex_col().gap(u(4.0)).children(devices)).children(sync)
+        body().child(who).children(hint).children(add).children(self.form(window, cx)).child(div().flex().flex_col().gap(u(4.0)).children(devices)).children(sync)
     }
 
     /// The box of how you sign in, whoever you are now.
-    fn account(&self, cx: &mut Context<Self>) -> Div {
+    fn account(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let m = self.mine.read(cx);
         let a = match (&m.account, &m.account_failed) {
             (Some(a), _) => a.clone(),
             (None, Some(code)) => return body().child(div().text_color(c("red")).child(err_text(code))),
-            (None, None) => return body().child(div().text_color(c("txt2")).child(t("account.loading"))),
+            (None, None) => return body().child(why("account.loading")),
         };
         let f = self.flow.read(cx);
-        let status = (!f.msg.is_empty()).then(|| div().text_color(c(if f.bad { "red" } else { "accent-soft" })).child(f.msg.clone()));
-        let main = if a.signed_in { self.signed_in(&a, cx) } else { self.signed_out(&a, cx) };
+        let status = (!f.msg.is_empty()).then(|| status_line(&f.msg, f.bad));
+        let main = if a.signed_in { self.signed_in(&a, window, cx) } else { self.signed_out(&a, window, cx) };
         main.children(status)
-            .child(div().text_color(c("txt3")).text_size(u(12.5)).line_height(relative(1.5)).child(t("account.msgs")))
-            .when(a.signed_in, |d| d.child(div().flex().child(outline("signout", t("account.signOutHere")).on_click(|_, window, cx| sign_out(window, cx)))))
+            .child(why("account.msgs").text_color(c("txt3")).text_size(u(12.48)))
+            .when(a.signed_in, |d| d.child(div().mt(u(2.0)).flex().child(kit::button("signout", t("account.signOutHere"), kit::Look::Plain, true, |_, window, cx| sign_out(window, cx)))))
     }
 
     /// Deleting has its own place at the very end, apart from what is used every day.
     fn danger(&self, cx: &mut Context<Self>) -> Option<Div> {
         let all = self.mine.read(cx).account.as_ref()?.signed_in;
         let about = format!("{} · {}", t(if all { "account.danger.whatAccount" } else { "account.danger.whatData" }), t("account.danger.chatsStay"));
-        let size = u(11.0);
-        let go = outline_in("red", "delete", t(if all { "account.danger.deleteAccountBtn" } else { "account.danger.deleteDataBtn" })).on_click(|_, window, cx| delete_data(window, cx));
+        let go = kit::button("delete", t(if all { "account.danger.deleteAccountBtn" } else { "account.danger.deleteDataBtn" }), kit::Look::Danger, true, |_, window, cx| delete_data(window, cx));
         Some(
             div()
                 .mt(u(30.0))
-                .child(ui::shape::spaced(&common::upper(&t("account.danger.title")), 0.16, size).mb(u(8.0)).ml(u(2.0)).text_color(c("red")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(size).line_height(relative(1.2)))
-                .child(div().px(u(16.0)).rounded(u(10.0)).border_1().border_color(ca("red", 0.4)).bg(ca("red", 0.05)).child(row(t(if all { "account.danger.deleteAccount" } else { "account.danger.deleteData" }), small(about), false, go)))
-                .child(note(String::new()).flex().gap(u(5.0)).child(web("privacy")).child("·").child(web("terms"))),
+                .child(kit::heading(t("account.danger.title")).text_color(c("red")))
+                .child(kit::bx(vec![quiet_line(if all { "account.danger.deleteAccount" } else { "account.danger.deleteData" }, about, go).into_any_element()]).border_color(ca("red", 0.4)).bg(ca("red", 0.05)))
+                .child(kit::note(div().flex().child(web("privacy")).child(" · ").child(web("terms")))),
         )
     }
 }
 
+/// css `font-size: smaller` of the account's text.
+const SMALLER: f32 = 14.0 / 1.2;
+
 fn body() -> Div {
-    div().flex().flex_col().gap(u(12.0)).font_family(sans()).text_size(u(14.0)).text_color(c("txt"))
+    div().flex().flex_col().gap(u(12.0)).font_family(sans()).text_size(u(14.0)).line_height(relative(1.45)).text_color(c("txt"))
 }
 
-/// Settings' button: one quiet outline.
-fn outline(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    outline_in("accent", id, label)
+fn why(key: &str) -> Div {
+    div().text_color(c("txt2")).line_height(relative(1.5)).child(t(key))
 }
 
-fn outline_in(color: &'static str, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    let label = label.into();
-    let (ink, lit) = if color == "red" { (c("red"), c("red")) } else { (c("accent-pale"), c("hi")) };
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(u(32.0))
-        .px(u(14.0))
-        .rounded(u(7.0))
-        .border_1()
-        .border_color(ca(color, 0.5))
-        .bg(ca(color, 0.06))
-        .text_color(ink)
-        .text_size(u(13.0))
-        .font_weight(FontWeight::MEDIUM)
-        .whitespace_nowrap()
-        .cursor(pointer())
-        .role(Role::Button)
-        .tab_index(0)
-        .hover(move |s| s.border_color(c(color)).bg(ca(color, 0.18)).text_color(lit))
-        .focus_visible(move |s| s.border_color(ink).text_color(lit))
-        .when(!label.is_empty(), |d| d.aria_label(label.clone()).child(label))
+/// A line of settings with its name in the text's own weight, as the account's are.
+fn quiet_line(title: &str, hint: String, control: impl IntoElement) -> Div {
+    kit::line_of(kit::label(t(title), hint).font_weight(FontWeight::NORMAL), control)
 }
 
 /// The Privacy Notice or the Terms of Use, on the web.
@@ -390,6 +379,7 @@ fn web(page: &'static str) -> Stateful<Div> {
     div()
         .id(page)
         .role(Role::Link)
+        .aria_label(t(&format!("account.{page}")))
         .tab_index(0)
         .cursor(pointer())
         .text_color(c("accent-soft"))
@@ -406,78 +396,14 @@ impl Focusable for AccountPane {
 }
 
 impl Render for AccountPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let account = self.account(cx);
-        if self.short {
-            return div().track_focus(&self.focus).w_full().child(account);
-        }
-        let edit = outline("edit", t("settings.profile.edit")).on_click(|_, window, cx| profile::open_with("me", profile::Opts { edit: true, ..Default::default() }, window, cx));
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let account = self.account(window, cx);
+        let edit = kit::button("edit", t("settings.profile.edit"), kit::Look::Plain, true, |_, window, cx| profile::open_with("me", profile::Opts { edit: true, ..Default::default() }, window, cx));
         div()
             .track_focus(&self.focus)
             .w_full()
-            .child(group("settings.g.profile", vec![row(t("settings.profile.name"), small(t("settings.profile.hint")), false, edit)]))
-            .child(group("settings.g.account", vec![div().py(u(14.0)).child(account).into_any_element()]))
+            .child(kit::group(t("settings.g.profile"), vec![kit::line(t("settings.profile.name"), t("settings.profile.hint"), edit).into_any_element()]))
+            .child(kit::group(t("settings.g.account"), vec![div().py(u(14.0)).child(account).into_any_element()]))
             .children(self.danger(cx))
     }
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Signing in over the window
-
-struct Sheet {
-    pane: Entity<AccountPane>,
-}
-
-/// How you sign in, in a sheet over the window.
-pub fn open_sheet(window: &mut Window, cx: &mut App) {
-    let pane = cx.new(|cx| AccountPane { short: true, ..AccountPane::new(window, cx) });
-    let view = cx.new(|_| Sheet { pane });
-    layer::sheet(view, window, cx);
-}
-
-impl Focusable for Sheet {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.pane.focus_handle(cx)
-    }
-}
-
-impl Render for Sheet {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        layer::frame(t("settings.pane.account"), 41.0)
-            .on_action(|_: &Escape, window, cx| layer::close_sheet(window, cx))
-            .child(self.pane.clone())
-            .child(div().flex().justify_end().child(answer("close", t("common.close"), Look::Plain).on_click(|_, window, cx| layer::close_sheet(window, cx))))
-    }
-}
-
-/// A button of a question.
-fn answer(id: &'static str, label: String, look: Look) -> Stateful<Div> {
-    common::act(id, label, look).font_family(mono())
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Signing out
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Deleting the account (or a guest's data)
-
-impl Leave {
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Merging: which name stays
-
-impl Merge {
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// The Terms of Use
-
-impl Terms {
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// The menu under you in the top bar
-
-impl AccountMenu {
 }

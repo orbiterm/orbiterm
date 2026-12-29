@@ -28,6 +28,8 @@ enum Look {
 struct Fire {
     id: SharedString,
     look: Look,
+    /// Their name from the rocket itself, for who isn't a friend any more.
+    called: String,
 }
 
 /// Lives as long as the element that shows a countdown: the one-second clock runs for it, and what it stands in is drawn again.
@@ -60,13 +62,57 @@ impl RenderOnce for Fire {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
         let Some(moments) = counting(SharedString::from(format!("counting-{id}")), window, cx) else { return div().into_any_element() };
-        let m = moments.read(cx);
-        let state = m.button(&id);
-        let friend = m.world.friend(&id);
-        let name = friend.map(|f| f.short()).unwrap_or_default();
-        let block = m.block_of(&id);
-        let price = price(&m.world.orb);
         let row = self.look == Look::Row;
+        let state = moments.read(cx).button(&id);
+        let words = Words::of(moments.read(cx), &id, &self.called, state, row);
+        let press = moments.clone();
+        let base = div()
+            .id(SharedString::from(format!("fire-{id}")))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .whitespace_nowrap()
+            .rounded(u(4.0))
+            .border_1()
+            .cursor(match words.dim {
+                true if row => CursorStyle::OperationNotAllowed,
+                true => CursorStyle::Arrow,
+                false => pointer(),
+            })
+            .aria_label(words.aria.clone())
+            .tooltip(tip(words.tips.clone()))
+            .on_click({
+                let id = id.clone();
+                move |_, _, cx| {
+                    cx.stop_propagation();
+                    press.update(cx, |m, cx| if row { m.press(&id, cx) } else { m.fire_back(&id, cx) })
+                }
+            });
+        if row { on_row(base, words, moments, id).into_any_element() } else { on_card(base, words, self.look == Look::Mini).into_any_element() }
+    }
+}
+
+/// What a fire button says.
+struct Words {
+    /// While it locks on or flies: that, with its clock.
+    busy: Option<String>,
+    tips: String,
+    aria: String,
+    /// The price, or why it can't fire.
+    small: Option<String>,
+    dim: bool,
+    /// Who fired isn't your friend any more.
+    stranger: bool,
+}
+
+impl Words {
+    fn of(m: &Moments, id: &str, called: &str, state: Button, row: bool) -> Words {
+        let friend = m.world.friend(id);
+        let name = friend.map(|f| f.short()).unwrap_or(called.to_owned());
+        let block = m.block_of(id);
+        let price = price(&m.world.orb);
         let text = busy(state);
 
         let mut tips = match (&text, &block) {
@@ -97,81 +143,66 @@ impl RenderOnce for Fire {
             small = None;
         }
         let dim = state == Button::Dim || stranger;
-
-        let (press, seen, for_seen) = (moments.clone(), moments.clone(), id.clone());
-        let base = div()
-            .id(SharedString::from(format!("fire-{id}")))
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .whitespace_nowrap()
-            .rounded(u(4.0))
-            .border_1()
-            .cursor(if dim { CursorStyle::OperationNotAllowed } else { pointer() })
-            .aria_label(aria)
-            .tooltip(tip(tips))
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                press.update(cx, |m, cx| if row { m.press(&id, cx) } else { m.fire_back(&id, cx) })
-            });
-        if row {
-            return base
-                .h(u(26.0))
-                .map(|d| if text.is_some() { d.px(u(10.0)).gap(u(6.0)) } else { d.w(u(26.0)) })
-                .border_color(ca("accent", 0.35))
-                .bg(c("bg"))
-                .text_size(u(12.0))
-                .text_color(c(if text.is_some() { "hi" } else { "txt" }))
-                .map(|d| if dim { d.opacity(0.45) } else { d.hover(|s| s.border_color(c("accent")).bg(c("panel"))) })
-                .child(ROCKET)
-                .children(text)
-                .child(
-                    canvas(
-                        move |b, window, cx| {
-                            if window.content_mask().bounds.intersects(&b) {
-                                seen.update(cx, |m, _| m.in_sight(&for_seen));
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-                .into_any_element();
-        }
-        let (hot, amber) = (crate::hex(0xff6a1a), crate::hex(0xffb020));
-        let mini = self.look == Look::Mini;
-        base.h(u(28.0))
-            .map(|d| if mini { d.w(u(28.0)) } else { d.px(u(12.0)) })
-            .gap(u(6.0))
-            .font_family(sans())
-            .font_weight(FontWeight::BOLD)
-            .text_size(u(12.0))
-            .map(|d| {
-                if dim {
-                    d.border_color(crate::hex(0xffb057).opacity(0.35)).text_color(c("txt3")).when(mini, |d| d.opacity(0.6))
-                } else {
-                    d.border_color(hot)
-                        .bg(linear_gradient(180.0, linear_color_stop(crate::hex(0xff8c28).opacity(0.3), 0.0), linear_color_stop(crate::hex(0xff5a14).opacity(0.14), 1.0)))
-                        .text_color(crate::hex(0xfff1de))
-                        .hover(|s| s.border_color(amber).shadow(vec![BoxShadow { color: hot.opacity(0.55), offset: point(px(0.0), px(0.0)), blur_radius: px(12.0), spread_radius: px(0.0), inset: false }]))
-                }
-            })
-            .map(|d| {
-                if mini {
-                    return d.child(ROCKET);
-                }
-                let said = match text {
-                    Some(text) => text,
-                    None if stranger => orbiterm_ui::tagged::plain(&t("messages.fired.fireBack"), &[]).trim().to_owned(),
-                    None => t("attack.fireBack"),
-                };
-                d.child(format!("{ROCKET} {said}")).children(small.map(|s| div().text_size(u(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(if dim { c("txt3") } else { amber }).child(format!("\u{b7} {s}"))))
-            })
-            .into_any_element()
+        Words { busy: text, tips, aria, small, dim, stranger }
     }
+}
+
+/// The square on a friend's row.
+fn on_row(base: Stateful<Div>, words: Words, moments: Entity<Moments>, id: SharedString) -> Stateful<Div> {
+    let Words { busy: text, dim, .. } = words;
+    base.h(u(28.0))
+        .map(|d| if text.is_some() { d.px(u(10.0)).text_size(u(12.0)) } else { d.w(u(35.0)).text_size(u(13.0)) })
+        .border_color(ca("accent", 0.35))
+        .bg(black().opacity(0.4))
+        .text_color(c("hi"))
+        .when(dim, |d| d.opacity(0.45))
+        .hover(|s| s.border_color(c("accent")).shadow(vec![orbiterm_ui::notice::light(ca("accent", 0.35), 10.0)]))
+        .child(text.map_or_else(|| ROCKET.to_owned(), |text| format!("{ROCKET} {text}")))
+        .child(
+            canvas(
+                move |b, window, cx| {
+                    if window.content_mask().bounds.intersects(&b) {
+                        moments.update(cx, |m, _| m.in_sight(&id));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+}
+
+/// Fire back, with its words and price or only the rocket.
+fn on_card(base: Stateful<Div>, words: Words, mini: bool) -> Stateful<Div> {
+    let Words { busy: text, small, dim, stranger, .. } = words;
+    let (hot, amber) = (crate::hex(0xff6a1a), crate::hex(0xffb020));
+    base.h(u(28.0))
+        .map(|d| if mini { d.w(u(28.0)) } else { d.px(u(12.0)) })
+        .gap(u(6.0))
+        .font_family(sans())
+        .font_weight(FontWeight::BOLD)
+        .text_size(u(12.0))
+        .map(|d| {
+            if dim {
+                d.border_color(crate::hex(0xffb057).opacity(0.35)).text_color(c("txt3")).when(mini, |d| d.opacity(0.6))
+            } else {
+                d.border_color(hot)
+                    .bg(linear_gradient(180.0, linear_color_stop(crate::hex(0xff8c28).opacity(0.3), 0.0), linear_color_stop(crate::hex(0xff5a14).opacity(0.14), 1.0)))
+                    .text_color(crate::hex(0xfff1de))
+                    .hover(|s| s.border_color(amber).shadow(vec![orbiterm_ui::notice::light(hot.opacity(0.55), 12.0)]))
+            }
+        })
+        .map(|d| {
+            if mini {
+                return d.child(ROCKET);
+            }
+            let said = match text {
+                Some(text) => text,
+                None if stranger => orbiterm_ui::tagged::plain(&t("messages.fired.fireBack"), &[]).trim().to_owned(),
+                None => t("attack.fireBack"),
+            };
+            d.child(format!("{ROCKET} {said}")).children(small.map(|s| div().text_size(u(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(if dim { c("txt3") } else { amber }).child(format!("\u{b7} {s}"))))
+        })
 }
 
 /// "Fire a little spaceship at kerem · 0.5 ORB · once every 2 minutes".
@@ -222,12 +253,12 @@ impl RenderOnce for Shield {
 
 /// The 🚀 on a friend's row in all its states; a press is `press`.
 pub fn button(id: &str, _: &mut App) -> AnyElement {
-    Fire { id: id.to_owned().into(), look: Look::Row }.into_any_element()
+    Fire { id: id.to_owned().into(), look: Look::Row, called: String::new() }.into_any_element()
 }
 
 /// Fire back at whoever fired at you, on a card.
-pub(crate) fn fire_back(id: &str, mini: bool) -> AnyElement {
-    Fire { id: id.to_owned().into(), look: if mini { Look::Mini } else { Look::Back } }.into_any_element()
+pub(crate) fn fire_back(id: &str, called: &str, mini: bool) -> AnyElement {
+    Fire { id: id.to_owned().into(), look: if mini { Look::Mini } else { Look::Back }, called: called.to_owned() }.into_any_element()
 }
 
 /// The clock of your own shield, None when you have none now.
@@ -241,7 +272,7 @@ pub fn fire_back_row(id: &str, cx: &mut App) -> Option<AnyElement> {
     let m = Moments::global(cx)?;
     let m = m.read(cx);
     (m.shield_left() > 0 && m.world.friend(id).is_some())
-        .then(|| div().flex().flex_wrap().items_center().gap_x(u(14.0)).gap_y(u(8.0)).child(Shield).child(fire_back(id, false)).into_any_element())
+        .then(|| div().flex().flex_wrap().items_center().gap_x(u(14.0)).gap_y(u(8.0)).child(Shield).child(fire_back(id, "", false)).into_any_element())
 }
 
 /// The line in a friend's menu; one that can't be fired at still says why when it is chosen.

@@ -2,10 +2,8 @@
 //! and flash, the menus the Mac names for its own use, the About box. Hidden runs (`ORBITERM_HIDDEN`) show and bounce nothing.
 
 use gpui::*;
+use orbiterm_base::paths::hidden;
 
-fn hidden() -> bool {
-    std::env::var_os("ORBITERM_HIDDEN").is_some()
-}
 
 #[cfg(target_os = "macos")]
 mod mac;

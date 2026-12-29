@@ -6,6 +6,9 @@
 //! means one default account and nothing visible anywhere. `projects` is what earlier builds kept (the account last used per repo);
 //! it is carried through as it is, and read once into the picks.
 
+mod folder;
+mod servers;
+
 use crate::util::{exists, folder_key, keep_aside, read_object};
 use crate::worktree;
 use orbiterm_base::shell::{self, quote};
@@ -16,6 +19,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use folder::{delete_folder, in_old_app, link_item, make_private_dir, own_folder};
 
 pub const HUES: [&str; 4] = ["255, 176, 87", "224, 132, 156", "255, 122, 69", "233, 196, 106"];
 pub const DEFAULT_ID: &str = "default";
@@ -498,61 +502,6 @@ impl ClaudeAccounts {
 
     // ---------- Claude Code's user-level MCP servers (each account's own .claude.json) ----------
 
-    /// Where Claude Code keeps an account's user-level MCP servers: `<CLAUDE_CONFIG_DIR>/.claude.json`; the default account's is
-    /// `~/.claude.json` (or inside CLAUDE_CONFIG_DIR when the app itself was started with it set).
-    pub fn config_file(a: &ClaudeAccount) -> PathBuf {
-        if let Some(dir) = &a.dir {
-            return Path::new(dir).join(".claude.json");
-        }
-        if std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|v| !v.is_empty()) { paths::claude().join(".claude.json") } else { paths::home().join(".claude.json") }
-    }
-
-    /// Orbiterm's two MCP servers (the Claude access and the notes) follow the default account's config into every other account's:
-    /// registered there, they are registered everywhere; taken out there, taken out everywhere (the default's own entries are only
-    /// read). At launch, when an account is added, and when the app (un)registers them.
-    pub fn sync_mcp(names: &[&str]) {
-        let list = Self::all();
-        let Some(def) = list.iter().find(|a| a.is_default()) else { return };
-        if list.len() < 2 {
-            return;
-        }
-        let _io = IO.lock();
-        // Not readable just now (Claude writes it often): "none registered" would take them out of every account.
-        let Some(mine) = servers_in(&Self::config_file(def)) else { return };
-        for a in list.iter().filter(|a| !a.is_default()) {
-            if !a.dir.as_deref().is_some_and(|d| Path::new(d).exists()) {
-                continue;
-            }
-            edit_servers(&Self::config_file(a), |s| {
-                for n in names {
-                    if let Some(v) = mine.get(*n) {
-                        s.insert((*n).to_owned(), v.clone());
-                    } else if s.get(*n).is_some_and(|v| v.get("command").is_some()) {
-                        s.remove(*n);
-                    }
-                }
-            });
-        }
-    }
-
-    /// After a new account's first sign-in: the user's own servers of the default account are added to it (those it doesn't have
-    /// yet), as `claude mcp add --scope user` would. Their settings are copied as they are and never shown.
-    pub fn copy_user_servers(a: &ClaudeAccount) {
-        let Some(def) = Self::all().into_iter().find(ClaudeAccount::is_default) else { return };
-        if a.is_default() {
-            return;
-        }
-        let _io = IO.lock();
-        let Some(mine) = servers_in(&Self::config_file(&def)).filter(|m| !m.is_empty()) else { return };
-        edit_servers(&Self::config_file(a), |s| {
-            for (k, v) in &mine {
-                if !s.contains_key(k) {
-                    s.insert(k.clone(), v.clone());
-                }
-            }
-        });
-    }
-
     // ---------- for the pages ----------
 
     /// The accounts with what they have left, for Settings and the popover: `{accounts: [...], multiple}`.
@@ -584,14 +533,6 @@ impl ClaudeAccounts {
 /// An account's name as it is kept: at most 24 characters.
 fn clean_label(label: &str) -> String {
     label.trim().chars().take(24).collect::<String>().trim_end().to_owned()
-}
-
-/// Whether the installed app has an account in this folder (true too when its list is there and can't be read).
-fn in_old_app(dir: &str) -> bool {
-    let Some(file) = paths::legacy_data().map(|d| d.join("claude-accounts.json")) else { return false };
-    let Some(j) = read_object(&file) else { return true };
-    let real = |p: &str| folder_key(&Path::new(p).canonicalize().unwrap_or_else(|_| PathBuf::from(p)).to_string_lossy());
-    j.get("accounts").and_then(Value::as_array).into_iter().flatten().filter_map(|a| a.get("dir")?.as_str()).any(|d| !d.is_empty() && real(d) == real(dir))
 }
 
 fn strings(m: &[(String, String)]) -> Value {
@@ -677,134 +618,4 @@ pub fn run_claude(args: &str, dir: Option<&str>, timeout: u64) -> Option<String>
 fn claude_line(args: &str, dir: Option<&str>) -> String {
     let prefix = dir.map(|d| format!("env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN CLAUDE_CONFIG_DIR={} ", quote(d))).unwrap_or_default();
     format!("{prefix}claude {args}")
-}
-
-fn make_private_dir(p: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(p)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
-/// A link from `dest` to `src`. Windows: a junction for a folder (no right needed); a file link needs Developer Mode there, else
-/// the file is copied.
-fn link_item(src: &Path, dest: &Path) {
-    #[cfg(unix)]
-    {
-        if let Err(e) = std::os::unix::fs::symlink(src, dest) {
-            tracing::warn!("cannot link {}: {e}", dest.display());
-        }
-    }
-    #[cfg(windows)]
-    {
-        if src.is_dir() {
-            use std::os::windows::process::CommandExt;
-            // Both paths always in quotes: cmd takes an & in a user's name for the end of the command. (A quote can't be in a path.)
-            let mut mklink = std::process::Command::new("cmd");
-            mklink.raw_arg(format!("/D /S /C \"mklink /J \"{}\" \"{}\"\"", dest.display(), src.display()));
-            mklink.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-            program::no_window(&mut mklink);
-            if !mklink.status().is_ok_and(|s| s.success()) {
-                tracing::warn!("cannot link {}", dest.display());
-            }
-        } else if std::os::windows::fs::symlink_file(src, dest).is_err() && std::fs::copy(src, dest).is_err() {
-            tracing::warn!("cannot link or copy {}", dest.display());
-        }
-    }
-}
-
-/// An account folder Orbiterm made: `~/.claude-accounts/<one name>`, a real folder (not a link), and not the default's folder, the
-/// home folder or anything in them by another way.
-fn own_folder(dir: &str) -> bool {
-    let p = Path::new(dir);
-    let Ok(rest) = p.strip_prefix(root()) else { return false };
-    let mut parts = rest.components();
-    let (Some(name), None) = (parts.next(), parts.next()) else { return false };
-    if matches!(name.as_os_str().to_str(), None | Some("" | "." | "..")) {
-        return false;
-    }
-    // symlink_metadata doesn't follow a link at the end of the path.
-    let Ok(meta) = std::fs::symlink_metadata(p) else { return false };
-    if !meta.is_dir() || meta.file_type().is_symlink() {
-        return false;
-    }
-    let real = |x: &Path| x.canonicalize().unwrap_or_else(|_| x.to_path_buf());
-    let (r, claude, home) = (real(p), real(paths::claude()), real(paths::home()));
-    r != home && r != claude && !r.starts_with(&claude) && !claude.starts_with(&r)
-}
-
-/// Deletes an account folder: each entry in it is removed without following a link (the shared history, settings, skills... are
-/// unlinked, never emptied); then the folder. Checked again right before.
-fn delete_folder(dir: &str) {
-    let _io = IO.lock();
-    // An account added again under the same name while the sign-out ran owns the folder now.
-    if !own_folder(dir) || ClaudeAccounts::all().iter().any(|a| a.dir.as_deref() == Some(dir)) {
-        return;
-    }
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for e in entries.flatten() {
-            let _ = crate::util::remove_item(&e.path());
-        }
-    }
-    let _ = std::fs::remove_dir(dir);
-}
-
-/// The servers in a config: none when there is no file, None when it can't be read.
-fn servers_in(file: &Path) -> Option<Map<String, Value>> {
-    let mut j = read_object(file)?;
-    Some(match j.shift_remove("mcpServers") {
-        Some(Value::Object(m)) => m,
-        _ => Map::new(),
-    })
-}
-
-/// Changes `mcpServers` in an account's config, every other key as it is (a link is written through). A file that can't be read or
-/// is not JSON is left alone. Contents are never logged. Claude Code (running under that account) writes the same file often: the change is made
-/// on a fresh read, the file is read once more right before it is replaced and, if Claude changed it meanwhile, the change is made
-/// again on that; the new file is written beside it (0600 from the start) and renamed over it, so nothing ever sees half a file.
-fn edit_servers(file: &Path, change: impl Fn(&mut Map<String, Value>)) {
-    let real = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
-    // A link to the default account's own config: that one is only ever read.
-    if let Some(def) = ClaudeAccounts::all().iter().find(|a| a.is_default()) {
-        let d = ClaudeAccounts::config_file(def);
-        if real == d.canonicalize().unwrap_or(d) {
-            return;
-        }
-    }
-    for _ in 0..3 {
-        let data = match std::fs::read(&real) {
-            Ok(b) => Some(b),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            // It is there: written as an empty one, the account's own settings would be lost.
-            Err(_) => return,
-        };
-        let mut root: Map<String, Value> = Map::new();
-        if let Some(bytes) = &data {
-            let Ok(Value::Object(j)) = serde_json::from_slice::<Value>(bytes) else { return };
-            root = j;
-        }
-        let mut s = match root.get("mcpServers") {
-            None | Some(Value::Null) => Map::new(),
-            Some(Value::Object(m)) => m.clone(),
-            Some(_) => return,
-        };
-        let before = s.clone();
-        change(&mut s);
-        if s == before {
-            return;
-        }
-        root.insert("mcpServers".into(), Value::Object(s));
-        let Ok(out) = serde_json::to_vec_pretty(&Value::Object(root)) else { return };
-        // Changed while this was made: once more, on what is there now.
-        if std::fs::read(&real).ok() != data {
-            continue;
-        }
-        if let Err(e) = paths::write_private(&real, &out) {
-            tracing::warn!("cannot change {}: {e}", real.display());
-        }
-        return;
-    }
 }

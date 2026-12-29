@@ -79,10 +79,14 @@ pub fn font_size() -> f32 {
 
 /// Font families on this computer, in small letters (the bundled ones included).
 static FONTS: RwLock<Option<HashSet<String>>> = RwLock::new(None);
+/// The same without the bundled ones: what the user has installed.
+static OWN_FONTS: RwLock<Option<HashSet<String>>> = RwLock::new(None);
 static FONTS_ADDED: AtomicU64 = AtomicU64::new(0);
 
 /// Loads the fonts that come with the app and notes which ones this computer has.
 pub fn load_fonts(cx: &mut gpui::App) {
+    let families = |cx: &gpui::App| Some(cx.text_system().all_font_names().into_iter().map(|n| n.to_lowercase()).collect());
+    *OWN_FONTS.write() = families(cx);
     let bundled = [
         // One file for each face: the Mac takes only the regular weight out of a variable font.
         include_bytes!("../assets/JetBrainsMono-Regular.ttf").as_slice(),
@@ -94,7 +98,7 @@ pub fn load_fonts(cx: &mut gpui::App) {
     if let Err(e) = cx.text_system().add_fonts(bundled.into_iter().map(std::borrow::Cow::Borrowed).collect()) {
         tracing::warn!("bundled fonts not loaded: {e:#}");
     }
-    *FONTS.write() = Some(cx.text_system().all_font_names().into_iter().map(|n| n.to_lowercase()).collect());
+    *FONTS.write() = families(cx);
     FONTS_ADDED.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -141,9 +145,12 @@ pub fn has_font(family: &str) -> bool {
     FONTS.read().as_ref().is_some_and(|h| h.contains(&family.to_lowercase()))
 }
 
-/// The first of these font families this computer has, else the first bundled one.
+/// Whether this computer has a font family of its own, the bundled files not counted.
+pub fn computer_has(family: &str) -> bool {
+    OWN_FONTS.read().as_ref().is_some_and(|f| f.contains(&family.to_lowercase()))
+}
+
+/// The first of these font families this computer has itself, else the first bundled one.
 pub fn installed(families: &[&'static str]) -> &'static str {
-    let fonts = FONTS.read();
-    let have = |f: &&&'static str| fonts.as_ref().is_some_and(|h| h.contains(&f.to_lowercase()));
-    families.iter().find(have).copied().unwrap_or(DEFAULT_FONT)
+    families.iter().find(|f| computer_has(f)).copied().unwrap_or(DEFAULT_FONT)
 }

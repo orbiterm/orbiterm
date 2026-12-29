@@ -4,12 +4,13 @@ use super::hooks;
 use super::model::{DAY, KEEP, Model, at_ms_key};
 use crate::common::{people, since as age};
 use crate::notes;
-use chrono::{Datelike, Local, TimeZone};
+use chrono::Datelike;
 use gpui::*;
-use orbiterm_base::{i18n::grouped, now_ms, prefs, t, tp};
+use orbiterm_base::{dates, i18n::grouped, now_ms, prefs, t, tp};
 use orbiterm_cloud::cloud::State;
 use orbiterm_cloud::xp;
-use orbiterm_ui::{c, fmt};
+use orbiterm_ui::fmt::{self, local};
+use orbiterm_ui::c;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -96,10 +97,6 @@ pub fn find<'a>(list: &'a [Item], id: &str) -> Option<&'a Item> {
 
 // ---------- time ----------
 
-fn local(ms: f64) -> chrono::DateTime<Local> {
-    Local.timestamp_millis_opt(ms as i64).single().unwrap_or_else(Local::now)
-}
-
 fn day_number(ms: f64) -> i64 {
     local(ms).date_naive().num_days_from_ce() as i64
 }
@@ -147,13 +144,17 @@ pub fn row_time(ms: f64) -> String {
     }
 }
 
-/// A sheet's: Today, 12:08 · Wed 11 Nov, 14:02.
+/// A sheet's: "Today, 12:08 PM", "Wednesday, November 11, 02:02 PM", "11 Kasım Çarşamba, 14:02".
 pub fn full_time(ms: f64) -> String {
     let n = days_ago(ms);
     let day = match n {
         n if n <= 0 => t("common.time.today"),
         1 => t("common.time.yesterday"),
-        _ => format!("{} {}", fmt::weekday(ms), fmt::date(ms)),
+        _ => {
+            let d = local(ms).date_naive();
+            let (weekday, day) = (dates::weekday(d.weekday().num_days_from_monday() as usize), dates::day_text(d.day(), d.month(), None));
+            if crate::common::lang() == "tr" { format!("{day} {weekday}") } else { format!("{weekday}, {day}") }
+        }
     };
     format!("{day}, {}", hm(ms))
 }
@@ -227,6 +228,16 @@ pub fn who(m: &Model, w: &Value) -> Who {
         level,
         id,
     }
+}
+
+/// Who hands a shared env over: whoever invited you, else its owner, with their picture as the invite carries it.
+pub fn env_from(m: &Model, env: &Value) -> Who {
+    let from = if env["invitedBy"].is_object() { &env["invitedBy"] } else { &env["owner"] };
+    let mut w = who(m, from);
+    if w.avatar.is_none() {
+        w.avatar = from["avatar"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    }
+    w
 }
 
 // ---------- badges ----------
@@ -594,7 +605,7 @@ pub fn prev_of(m: &Model, it: &Item, cx: &mut App) -> String {
             top.iter().take(3).map(word).collect::<Vec<_>>().join(" · ")
         }
         Kind::Update => t("inbox.release.restart"),
-        Kind::Dev => it.v["body"].as_str().unwrap_or_default().split("\n\n").next().unwrap_or_default().replace('\n', " "),
+        Kind::Dev => it.v["body"].as_str().unwrap_or_default().lines().take_while(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" "),
         Kind::Comment => {
             let said = comment_plain(&it.v);
             if said.is_empty() { String::new() } else { format!("\u{201c}{said}\u{201d}") }

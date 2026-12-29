@@ -15,16 +15,6 @@ pub fn domain(name: &str) -> Result<Map<String, Value>> {
     parse_dict(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// The same from a property list file (XML ones; a binary one is converted with `plutil` first).
-#[cfg(target_os = "macos")]
-pub fn file(path: &std::path::Path) -> Result<Map<String, Value>> {
-    let out = std::process::Command::new("/usr/bin/plutil").args(["-convert", "xml1", "-o", "-"]).arg(path).output()?;
-    if !out.status.success() {
-        bail!("plutil could not read {}", path.display());
-    }
-    parse_dict(&String::from_utf8_lossy(&out.stdout))
-}
-
 /// The top-level dictionary of an XML property list.
 pub fn parse_dict(xml: &str) -> Result<Map<String, Value>> {
     let mut p = Parser { s: xml.as_bytes(), text: xml, i: 0 };

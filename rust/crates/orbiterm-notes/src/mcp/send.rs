@@ -217,6 +217,16 @@ pub fn input_state(text: Option<&str>) -> Input {
     Input::Unknown
 }
 
+/// Whether `pid` is the session's own AI.
+fn is_ai(pid: i32, t: &Target) -> bool {
+    match t.kind.as_str() {
+        "claude" => is_claude(pid),
+        "codex" => other_ai(pid) == Some("Codex"),
+        "cursor" => other_ai(pid) == Some("Cursor"),
+        _ => other_ai(pid) == Some("Antigravity"),
+    }
+}
+
 /// Why a prompt can't go into this session right now (None when it can), and the process in front. The text must never reach a
 /// shell, answer a menu, or go to a session that runs with its permission checks off. When unsure: no.
 pub fn check(ctx: &Context, t: &Target, text: Option<&str>) -> (Option<String>, i32) {
@@ -231,13 +241,7 @@ pub fn check(ctx: &Context, t: &Target, text: Option<&str>) -> (Option<String>, 
     // The AI itself must be what's in front on its terminal: when it quit, the session's shell stays.
     let front = ctx.host.shell_pid(&t.screen).and_then(|sh| ctx.host.foreground_group(sh).filter(|f| *f != sh));
     let Some(front) = front else { return (Some("The AI isn't running in front of this session (only a shell is). Nothing was typed.".into()), 0) };
-    let is_ai = match t.kind.as_str() {
-        "claude" => is_claude(front),
-        "codex" => other_ai(front) == Some("Codex"),
-        "cursor" => other_ai(front) == Some("Cursor"),
-        _ => other_ai(front) == Some("Antigravity"),
-    };
-    if !is_ai {
+    if !is_ai(front, t) {
         return (Some("The AI isn't running in front of this session (something else is). Nothing was typed.".into()), 0);
     }
     let Some(screen) = ctx.host.terminal_text(&t.screen) else { return (Some("This session's terminal can't be read, so it can't be checked. Nothing was typed.".into()), 0) };
@@ -245,6 +249,8 @@ pub fn check(ctx: &Context, t: &Target, text: Option<&str>) -> (Option<String>, 
         return (Some(format!("This session may run with permissions bypassed ({why}). Typing into it from here is off.")), 0);
     }
     match input_state(Some(&screen)) {
+        // After our own typing an empty box means the text never showed (Windows' app asks for more here than the Mac's).
+        Input::Empty if cfg!(windows) && text.is_some() => return (Some(NOT_SHOWN.into()), 0),
         Input::Empty => {}
         Input::Typed(now) => {
             // After our own typing: the input must hold what we typed.
@@ -282,7 +288,12 @@ fn bypassing(pid: i32, t: &Target, screen: &str) -> Option<String> {
     // Cursor's: `-f`/`--force` (Run Everything), `--auto-review` (a classifier runs the calls it finds safe), `--approve-mcps`.
     const CURSOR_FLAGS: [&str; 4] = ["-f", "--force", "--auto-review", "--approve-mcps"];
     for p in descendants(pid) {
-        let Some(args) = orbiterm_base::proc::arguments(p) else { continue };
+        let Some(args) = orbiterm_base::proc::arguments(p) else {
+            if p == pid {
+                return Some("its command line can't be read".into());
+            }
+            continue;
+        };
         for (i, a) in args.iter().enumerate() {
             let low = a.to_lowercase();
             if FLAGS.contains(&low.as_str()) || (t.kind == "cursor" && CURSOR_FLAGS.contains(&low.as_str())) {
@@ -344,14 +355,27 @@ fn bypassing(pid: i32, t: &Target, screen: &str) -> Option<String> {
             return Some("the screen says so".into());
         }
     }
-    None
+    // (Windows' app counts Claude's auto mode, switched to while it runs, as well.)
+    (cfg!(windows) && footer.contains("auto mode on")).then(|| "the screen says so".into())
 }
 
+/// (Windows' editors may begin a file with a mark of its encoding.)
 fn read_json(path: &std::path::Path) -> Option<Value> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).ok()
+}
+
+/// Claude Code's managed settings: on Windows in Program Files, and in ProgramData, where older versions read them.
+fn managed_settings() -> Vec<std::path::PathBuf> {
+    let below = |root: std::path::PathBuf| root.join("ClaudeCode").join("managed-settings.json");
+    if !cfg!(windows) {
+        return vec![below("/Library/Application Support".into())];
+    }
+    [("ProgramFiles", r"C:\Program Files"), ("ProgramData", r"C:\ProgramData")].map(|(name, or)| below(std::env::var_os(name).map_or_else(|| or.into(), Into::into))).into()
 }
 
 const UNREAD: &str = "a settings file can't be read";
+const NOT_SHOWN: &str = "The typed prompt didn't show in the AI's input box.";
 
 /// The settings files that make a session bypass by default. A file that exists and can't be read as it should counts as a yes.
 fn settings_bypass(t: &Target) -> Option<String> {
@@ -370,8 +394,8 @@ fn settings_bypass(t: &Target) -> Option<String> {
     match t.kind.as_str() {
         "claude" => {
             let claude = orbiterm_base::paths::claude();
-            let managed = if cfg!(windows) { std::path::PathBuf::from(r"C:\Program Files\ClaudeCode\managed-settings.json") } else { std::path::PathBuf::from("/Library/Application Support/ClaudeCode/managed-settings.json") };
-            let mut files = vec![claude.join("settings.json"), claude.join("settings.local.json"), managed];
+            let mut files = vec![claude.join("settings.json"), claude.join("settings.local.json")];
+            files.extend(managed_settings());
             for d in &dirs {
                 files.push(d.join(".claude/settings.json"));
                 files.push(d.join(".claude/settings.local.json"));
@@ -420,7 +444,7 @@ fn settings_bypass(t: &Target) -> Option<String> {
                 }
                 if let Some(allow) = j.get("permissions").and_then(|p| p.get("allow")) {
                     let Some(list) = allow.as_array() else { return Some(UNREAD.into()) };
-                    let broad = |r: &str| matches!(r.trim(), "*" | "Shell" | "Shell(*)" | "Shell(**)" | "Shell(*:*)");
+                    let broad = |r: &str| matches!(&*r.trim().to_lowercase(), "*" | "shell" | "shell(*)" | "shell(**)" | "shell(*:*)");
                     if list.iter().filter_map(Value::as_str).any(broad) {
                         return Some("settings: a rule that allows every command".into());
                     }
@@ -592,13 +616,18 @@ pub fn send(ctx: &Context, t: &Target, raw: &str) -> Out {
     // Anything that goes wrong after the text is in: take it out again (Ctrl-U), and no Enter.
     let abort = |why: &str| -> Out {
         ctx.host.write_session(&t.screen, "\u{15}");
+        // The AI has quit: the text is on the shell's line, which PowerShell clears with Esc. (In Claude Esc interrupts.)
+        let front = || ctx.host.shell_pid(&t.screen).and_then(|sh| ctx.host.foreground_group(sh));
+        if cfg!(windows) && front().is_some_and(|f| !is_ai(f, t)) {
+            ctx.host.write_session(&t.screen, "\u{1b}");
+        }
         (false, why.to_owned())
     };
     if !ctx.host.write_session(&t.screen, &text) {
         return abort("Couldn't type the whole prompt into the session. Nothing was sent.");
     }
     // The text must show in the AI's input box, and the same AI must still be in front and idle: only then Enter.
-    let mut again: (Option<String>, i32) = (Some("The typed prompt didn't show in the AI's input box.".into()), 0);
+    let mut again: (Option<String>, i32) = (Some(NOT_SHOWN.into()), 0);
     for _ in 0..6 {
         std::thread::sleep(Duration::from_millis(250));
         again = check(ctx, t, Some(&text));

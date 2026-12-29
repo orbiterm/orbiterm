@@ -33,7 +33,7 @@ pub fn follow(mode: &str, cx: &mut App) {
     }
     let typing = mode == "write";
     let old = cx.global_mut::<Tray>().0.take();
-    let item = (mode != "off" && std::env::var_os("ORBITERM_HIDDEN").is_none())
+    let item = (mode != "off" && !orbiterm_base::paths::hidden())
         .then(|| system::Item::shown(old, typing, &t(if typing { "system.mcp.tray.type" } else { "system.mcp.tray.see" }), &t("system.mcp.tray.off")))
         .flatten();
     cx.global_mut::<Tray>().0 = item;
@@ -131,6 +131,7 @@ mod system {
 
 #[cfg(windows)]
 mod system {
+    use orbiterm_ui::system::wide;
     use std::cell::{OnceCell, RefCell};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -157,10 +158,6 @@ mod system {
         static ICONS: RefCell<[Option<HICON>; 2]> = const { RefCell::new([None; 2]) };
         static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
         static OWN: OnceCell<HWND> = const { OnceCell::new() };
-    }
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain([0]).collect()
     }
 
     pub fn on_off(tell: async_channel::Sender<super::Pick>) {

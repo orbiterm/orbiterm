@@ -10,6 +10,7 @@
 
 mod file;
 mod folders;
+mod incoming;
 mod keep;
 mod pass;
 mod server;
@@ -21,6 +22,7 @@ pub use folders::{remote_keys, root_of};
 pub(crate) use state::State;
 pub use state::LinkFor;
 use file::*;
+use incoming::Merge;
 use pass::*;
 use state::*;
 
@@ -28,7 +30,6 @@ use crate::api::{ApiReply, EnvClient, EnvEvent, Msg};
 use crate::clock::{self, Clock};
 use crate::editor::EditorModel;
 use crate::files::{self, Failure, Line, LineKind};
-use crate::git;
 use crate::installed::{self, Installed};
 use crate::merge::{Eff, EffItem, Hasher, Memo, effective, effective_one, is_dangerous, same, sendable};
 use crate::streamer;

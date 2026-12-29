@@ -2,13 +2,12 @@
 
 use super::edit::Span;
 use super::{NoteEditor, Pos};
-use crate::{c, ca, em, glyph};
+use crate::{c, ca, glyph, pt};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::t;
 use orbiterm_notes::util::{byte_of, len16, slice16};
 use orbiterm_notes::{editor as ops, markdown, secrets};
-use orbiterm_ui::icons;
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::textmenu::{self, Edit};
 use std::time::Duration;
@@ -108,7 +107,7 @@ impl NoteEditor {
 
     /// What was copied, and the page it came from when it came from a browser (`html`).
     pub fn paste_item(&mut self, item: &ClipboardItem, html: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked() || self.paste_files(item, html.as_ref().is_some_and(|h| !h.is_empty()), window, cx) {
+        if self.locked() || self.paste_files(item, html.as_ref().is_some_and(|h| !h.is_empty()), cx) {
             return;
         }
         if let Some(text) = item.text() {
@@ -141,16 +140,13 @@ impl NoteEditor {
             });
             return self.reveal(window);
         }
-        if self.across().is_some() {
-            self.cut_across(window, cx);
-        }
-        let b = &self.blocks[self.caret.b];
-        if !b.has_text() {
+        let (a, z) = self.selection().unwrap_or((self.caret, self.caret));
+        if !self.blocks[a.b].has_text() {
             return;
         }
-        let id = b.id.clone();
-        let (a, z) = self.selection().unwrap_or((self.caret, self.caret));
-        let link = self.words_of_link(a.b, a.at, z.at).and_then(|words| {
+        let (id, last) = (self.blocks[a.b].id.clone(), self.blocks[z.b].id.clone());
+        let words = if a.b == z.b { self.words_of_link(a.b, a.at, z.at) } else { None };
+        let link = words.and_then(|words| {
             let raw = text.trim();
             let low = raw.to_ascii_lowercase();
             let address = !raw.contains(char::is_whitespace) && ["http://", "https://", "www.", "mailto:"].iter().any(|p| low.starts_with(p));
@@ -160,7 +156,11 @@ impl NoteEditor {
         if let Some(md) = link {
             return self.put_link(a.b, a.at, z.at, &md, window, cx);
         }
-        self.structural(cx, |d| ops::paste(d, &id, a.at, z.at, &text));
+        self.structural(cx, |d| {
+            d.stop_capturing();
+            ops::take_out(d, (&id, a.at), (&last, z.at));
+            ops::paste(d, &id, a.at, &text)
+        });
         self.reveal(window);
     }
 
@@ -267,23 +267,23 @@ impl NoteEditor {
         if at.y < self.area.origin.y || at.y > self.area.origin.y + self.area.size.height {
             return None;
         }
-        let btn = |id: &'static str, icon: &'static str, label: String, done: bool| {
+        let btn = |id: &'static str, icon: Div, label: String, done: bool| {
             div()
                 .id(id)
                 .flex()
                 .items_center()
-                .gap(em(0.4))
-                .px(em(0.75))
-                .py(em(0.2))
+                .gap(pt(5.0))
+                .px(pt(10.0))
+                .py(pt(3.0))
                 .rounded_full()
                 .cursor_pointer()
                 .aria_label(label.clone())
                 .text_color(if done { c("green") } else { c("txt") })
                 .hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi")))
-                .child(orbiterm_ui::icon(icon, 0.95, if done { c("green") } else { c("accent-soft") }))
+                .child(icon)
                 .child(label)
         };
-        let (icon, label) = if copied { (glyph::CHECK, "notes.secret.copied") } else { (icons::COPY, "notes.secret.copy") };
+        let (icon, label) = if copied { (glyph::sign(glyph::TICK, 13.0), "notes.secret.copied") } else { (glyph::sign(glyph::COPY, 13.0), "notes.secret.copy") };
         let bar = div()
             .id("secret-capsule")
             .occlude()
@@ -293,10 +293,11 @@ impl NoteEditor {
             .rounded_full()
             .border_1()
             .border_color(ca("accent", 0.45))
-            .bg(c("panel"))
-            .shadow_lg()
-            .font_family(self.mono.clone())
-            .text_size(em(0.92))
+            .bg(crate::pop::ground())
+            .shadow(vec![BoxShadow::new(px(0.0), pt(8.0), black().opacity(0.5)).blur_radius(pt(24.0))])
+            .font_family(orbiterm_ui::mono())
+            .text_size(pt(12.0))
+            .line_height(pt(15.6))
             // A press on it leaves the caret and the selection where they are.
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
@@ -325,14 +326,16 @@ impl NoteEditor {
                 cx.notify();
             })))
             .when(!self.locked(), |d| {
-                d.child(btn("cap-show", glyph::EYE, t("notes.secret.show"), false).on_click(cx.listener(move |this, _, _, cx| {
+                d.child(btn("cap-show", glyph::sign(glyph::EYE, 13.0), t("notes.secret.show"), false).on_click(cx.listener(move |this, _, _, cx| {
                     this.capsule = None;
                     this.set_hidden(&[(b, s, e)], false, cx);
                 })))
             });
         let h = px(30.0 * self.unit);
-        let above = at.y - h - px(6.0);
-        let top = if above >= px(4.0) { above } else { at.y + px(lh + 6.0) };
+        // 6 px from the letters, not from their line.
+        let (middle, letters) = (at.y + px(lh / 2.0), px(super::geom(&self.blocks[b], self.unit, b == 0).font_px * 0.58));
+        let above = middle - letters - h - px(6.0);
+        let top = if above >= px(4.0) { above } else { middle + letters + px(6.0) };
         Some(deferred(anchored().position(point(at.x, top)).snap_to_window_with_margin(px(4.0)).child(bar)).with_priority(2).into_any_element())
     }
 
@@ -355,7 +358,7 @@ impl NoteEditor {
         let keys = if cfg!(target_os = "macos") { "⌘⇧H" } else { "Ctrl+Shift+H" };
         let hide_item = |spans: Vec<Span>, hide: bool| {
             let this = this.clone();
-            let label = format!("{}   {keys}", t(if hide { "notes.secret.hide" } else { "notes.secret.unhide" }));
+            let label = format!("{} {keys}", t(if hide { "notes.secret.hide" } else { "notes.secret.unhide" }));
             Item::new(label, move |_, cx| {
                 let _ = this.update(cx, |ed, cx| ed.set_hidden(&spans, hide, cx));
             })

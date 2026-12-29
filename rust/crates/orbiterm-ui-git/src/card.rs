@@ -1,10 +1,10 @@
 //! The page's editor card (git.js): the strip with the diff's tab and the files', the toolbar of the one in front, its path,
 //! and the view; and the status bar under the page.
 
-use crate::codicon::{ci, ci_sized};
+use orbiterm_ui::codicon::{ci, ci_sized};
 use crate::fileview::FileView;
 use crate::look::{self, u};
-use crate::parts::{Act, al, al_toggle, bare, corners, file_icon, frame, hot};
+use crate::parts::{Act, al, al_toggle, bare, file_icon, frame, hot};
 use crate::scm::{MOD, SourceControl, Tab};
 use gpui::prelude::*;
 use gpui::*;
@@ -38,7 +38,7 @@ impl SourceControl {
                 card.child(self.strip(tab, cx)).child(self.crumbs(tab, cx)).child(div().relative().flex_1().min_h_0().children(view))
             }
         };
-        card.children(corners())
+        card.children(orbiterm_ui::shape::brackets())
     }
 
     // ---------- the tabs ----------
@@ -68,7 +68,7 @@ impl SourceControl {
             .pl(u(2.0))
             .bg(look::side())
             .child(div().absolute().left_0().right_0().bottom_0().h(px(1.0)).bg(line()))
-            .child(div().id("tabs").flex().flex_shrink_1().items_end().h_full().min_w_0().overflow_x_scroll().track_scroll(&self.tabs_scroll).children(tabs))
+            .child(div().id("tabs").flex().flex_shrink_1().items_end().h_full().min_w_0().overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::NONE).track_scroll(&self.tabs_scroll).children(tabs))
             .child(self.toolbar(front, cx))
     }
 
@@ -82,7 +82,7 @@ impl SourceControl {
             .flex()
             .flex_none()
             .items_center()
-            .h(u(29.0))
+            .h(u(30.0))
             .pl(u(8.0))
             .border_1()
             .border_b_0()
@@ -322,7 +322,7 @@ impl SourceControl {
             .flex_none()
             .items_center()
             .justify_between()
-            .h(u(22.0))
+            .h(u(24.0))
             .px(u(4.0))
             .overflow_hidden()
             .border_1()

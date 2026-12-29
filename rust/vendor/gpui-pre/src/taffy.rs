@@ -2,7 +2,7 @@ use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, Length, Pixels, Point, Size,
     Style, Window, size,
     util::{
-        ceil_to_device_pixel, round_half_toward_zero, round_stroke_to_device_pixel,
+        ceil_to_device_pixel, round_stroke_to_device_pixel,
         round_to_device_pixel,
     },
 };
@@ -295,17 +295,15 @@ impl TaffyLayoutEngine {
     // by `scale_factor`, so that snapping targets physical pixels. Bounds
     // are divided by `scale_factor` before being returned to GPUI.
     //
-    // Midpoints are rounded toward zero. This is a stylistic choice: a
-    // 1-logical-pixel line at 150% scale should render as 1 dp rather than
-    // 2 dp.
+    // Midpoints are rounded up, a border's width down (ORBITERM).
     //
     // Pixel snapping is done in two phases:
     //
-    //  1. Pre-layout metric snapping. Before Taffy computes layout, all
-    //     authored absolute lengths are rounded in `to_taffy`. This
-    //     includes borders, padding, gaps, and explicit sizes.
-    //     Custom-measured leaf nodes have their measured sizes rounded up
-    //     to integer device-pixel lengths.
+    //  1. Pre-layout metric snapping. Before Taffy computes layout, the
+    //     borders' widths are rounded; padding, gaps and explicit sizes
+    //     are not (ORBITERM).
+    //     Custom-measured leaf nodes have their measured heights rounded up
+    //     to integer device-pixel lengths, their widths to 1/64 px (ORBITERM).
     //
     //  2. Post-layout edge snapping. After Taffy resolves the tree, layout
     //     relationships such as flex shares, grid tracks, percentages, and
@@ -380,8 +378,9 @@ impl TaffyLayoutEngine {
 
         let absolute_far = absolute_outer_origin + Point::from(Size::from(layout_size));
         let snapped_bounds = Bounds::from_corners(
-            absolute_outer_origin.map(round_half_toward_zero),
-            absolute_far.map(round_half_toward_zero),
+            // ORBITERM: half a pixel goes up, as in the browsers.
+            absolute_outer_origin.map(f32::round),
+            absolute_far.map(f32::round),
         );
 
         let bounds = (snapped_bounds / scale_factor).map(Pixels);
@@ -420,8 +419,18 @@ impl From<LayoutId> for NodeId {
     }
 }
 
+/// ORBITERM: a width goes up to the browsers' unit (1/64 px) only, not to a device pixel: the boxes' edges are snapped after the
+/// layout. One unit more, as the layout calculates in f32 and a box a hair narrower than its text would wrap or cut it.
 fn snap_measured_size_to_device_pixels(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
-    size.map(|d| ceil_to_device_pixel(d.0.max(0.0), scale_factor))
+    let width = size.width.0;
+    Size {
+        width: if width > 0.0 {
+            ((width * 64.0).ceil() + 1.0) / 64.0 * scale_factor
+        } else {
+            0.0
+        },
+        height: ceil_to_device_pixel(size.height.0.max(0.0), scale_factor),
+    }
 }
 
 fn border_widths_to_taffy(
@@ -532,8 +541,10 @@ impl ToTaffy<taffy::style::Style> for Style {
 }
 
 impl ToTaffy<f32> for AbsoluteLength {
+    /// ORBITERM: not rounded to a device pixel. The browsers add the lengths up as they are (at 125 % a gap of 5 px is 6.25) and round
+    /// only the boxes' edges; rounded one by one, a page of cards came out some px shorter.
     fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> f32 {
-        round_to_device_pixel(self.to_pixels(rem_size).0, scale_factor)
+        self.to_pixels(rem_size).0 * scale_factor
     }
 }
 

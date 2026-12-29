@@ -3,21 +3,28 @@
 
 pub mod announce;
 pub mod ask;
+pub mod askbox;
 pub mod backdrop;
 pub mod caption;
 pub mod chart;
 pub mod chrome;
 pub mod code;
+pub mod codicon;
 pub mod controls;
+pub mod crt;
 pub mod display;
 pub mod ease;
 pub mod edge;
+pub mod fade;
 pub mod fmt;
+pub mod front;
+pub mod gradient;
 pub mod glow;
 pub mod headband;
 pub mod hub;
 pub mod icons;
 pub mod layer;
+pub mod line;
 pub mod menu;
 pub mod moderation;
 pub mod modes;
@@ -28,11 +35,14 @@ pub mod pages;
 pub mod party;
 pub mod person;
 pub mod pictures;
+pub mod pinned;
 pub mod scope;
 pub mod screen;
+pub mod scroll;
+pub mod select;
 pub mod shape;
 pub mod sound;
-mod system;
+pub mod system;
 pub mod tagged;
 pub mod textmenu;
 
@@ -43,9 +53,14 @@ use orbiterm_base::themes;
 
 /// What the kit needs before the first window.
 pub fn init(cx: &mut App) {
+    codicon::load(cx);
     ask::init(cx);
     layer::init(cx);
+    line::init(cx);
     textmenu::init(cx);
+    front::init(cx);
+    motion::start();
+    scroll::init(cx);
     #[cfg(windows)]
     system::dark_menus();
     cx.background_executor().spawn(async { pictures::clean() }).detach();
@@ -62,6 +77,11 @@ pub fn ca(token: &str, alpha: f32) -> Hsla {
     c(token).opacity(alpha)
 }
 
+/// The panels' ground (`--panel`): the page's own shines through.
+pub fn glass() -> Hsla {
+    ca("panel", 0.8)
+}
+
 /// A colour under css's `filter: brightness(k)`: channel by channel.
 pub fn lit(color: Hsla, k: f32) -> Hsla {
     let c = Rgba::from(color);
@@ -73,6 +93,17 @@ pub fn mix(a: Hsla, b: Hsla, k: f32) -> Hsla {
     let (a, b) = (Rgba::from(a), Rgba::from(b));
     let m = |a: f32, b: f32| a + (b - a) * k;
     Rgba { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }.into()
+}
+
+/// A filled label at the strength `k`. GPUI thins a label's letters and its ground each for itself, so that the ground shines through
+/// the letters; css fades both as one picture. `under`: the colour they lie on.
+pub fn faded<E: Styled>(label: E, ground: Hsla, ink: Hsla, under: Hsla, k: f32) -> E {
+    label.bg(ground.opacity(k)).text_color(mix(under.alpha(1.0), ink, k))
+}
+
+/// A ground that goes from one colour at its top to another at its foot.
+pub fn down(from: Hsla, to: Hsla) -> Background {
+    linear_gradient(180.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0))
 }
 
 /// The app's text size in points, before the user's text-size setting.
@@ -88,12 +119,27 @@ pub fn pt(points: f32) -> Rems {
     em(points / TEXT)
 }
 
-/// The font of names, numbers and code. "SF Mono" only where the user installed it.
+/// The pages' monospaced fonts (style.css `--font`), the first this computer has: SF Mono and JetBrains Mono only where the user
+/// installed them.
+pub(crate) const MONO: &[&str] = &["SF Mono", "JetBrains Mono", "Menlo", "Consolas"];
+
+/// The font of names, numbers and code.
 pub fn mono() -> SharedString {
     if let Some(f) = shape::ui_font().or_else(shape::theme_font) {
         return f;
     }
-    orbiterm_term::settings::installed(if cfg!(windows) { &["Consolas"] } else { &["SF Mono", "Menlo"] }).into()
+    orbiterm_term::settings::installed(MONO).into()
+}
+
+/// The pages' `--font-mono` (`ui-monospace`): the system's monospaced font whatever the theme or the interface font is (small
+/// figures, chips, dates). On the Mac that is SF Mono, which the system keeps under this name and in no list of fonts.
+pub fn sysmono() -> SharedString {
+    if cfg!(target_os = "macos") { ".AppleSystemUIFontMonospaced".into() } else { orbiterm_term::settings::installed(&["SF Mono", "JetBrains Mono", "Cascadia Mono", "Consolas"]).into() }
+}
+
+/// The hint of a field whose page gives it no colour: the browser's own.
+pub fn plain_hint() -> Hsla {
+    if cfg!(target_os = "macos") { rgb(0xa9a9a9).into() } else { rgb(0x757575).into() }
 }
 
 /// The hairline between two parts of a panel.
@@ -135,24 +181,6 @@ pub fn icon_button_in(id: impl Into<ElementId>, svg_text: &'static str, label: S
         .child(icon(svg_text, 1.1, tint))
 }
 
-/// An icon button that is switched on: amber, and it stays amber under the pointer (a favourite's star).
-pub fn icon_button_on(id: impl Into<ElementId>, svg_text: &'static str, label: String) -> Stateful<Div> {
-    let label = SharedString::from(label);
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(em(2.0))
-        .rounded(em(0.3))
-        .map(|d| d.cursor(shape::pointer()))
-        .hover(|s| s.bg(ca("accent", 0.16)))
-        .aria_label(label.clone())
-        .tooltip(tip(label))
-        .child(icon(svg_text, 1.1, c("amber")))
-}
-
 /// The one-line note under the pointer.
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
@@ -164,6 +192,7 @@ struct Tip(SharedString);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            .text_selectable(false)
             .max_w(em(34.0))
             .px(em(0.7))
             .py(em(0.4))
@@ -206,16 +235,11 @@ pub fn panel(tag: impl Into<SharedString>, meta: impl Into<SharedString>) -> Div
 
 /// The same for a theme that numbers its tracks ("01 TAG"): `n` is this panel's number, ignored by the other themes.
 pub fn panel_numbered(tag: impl Into<SharedString>, meta: impl Into<SharedString>, n: Option<usize>) -> Div {
-    panel_head(false, tag, meta, n, Vec::new())
+    panel_with(shape::tag(tag, n), meta, Vec::new())
 }
 
-/// The same with buttons at the right of its header (`header_button`): the chats' panel, whose tag stays filled in every theme.
-pub fn panel_with(tag: impl Into<SharedString>, meta: impl Into<SharedString>, n: Option<usize>, buttons: Vec<AnyElement>) -> Div {
-    panel_head(true, tag, meta, n, buttons)
-}
-
-fn panel_head(filled: bool, tag: impl Into<SharedString>, meta: impl Into<SharedString>, n: Option<usize>, buttons: Vec<AnyElement>) -> Div {
-    let meta_color = shape::meta_color().unwrap_or_else(|| c("dim"));
+/// The same with a tag of its own and buttons at the right of its header: the chats' panel.
+pub fn panel_with(tag: impl IntoElement, meta: impl Into<SharedString>, buttons: Vec<AnyElement>) -> Div {
     div()
         .relative()
         .flex()
@@ -224,7 +248,7 @@ fn panel_head(filled: bool, tag: impl Into<SharedString>, meta: impl Into<Shared
         .min_h_0()
         .border_1()
         .border_color(shape::frame())
-        .bg(c("panel"))
+        .bg(glass())
         // The header's text is em of the dashboard's --fs on every page.
         .child(scope::fs(
             div()
@@ -236,17 +260,14 @@ fn panel_head(filled: bool, tag: impl Into<SharedString>, meta: impl Into<Shared
                 .gap(scope::cpx(8.0))
                 .border_b_1()
                 .border_color(shape::header_rule())
+                .font_family(mono())
                 .children(shape::header_ground())
-                .child(if filled { shape::tag_filled(tag, n) } else { shape::tag(tag, n) })
-                .child(one_line(meta).ml_auto().pr(scope::cpx(7.0)).text_color(meta_color).text_size(em(0.9)))
-                .children(buttons),
+                .child(tag)
+                .child(shape::meta_before(meta, scope::cpx(7.0)).ml_auto())
+                .children(buttons)
+                .child(motion::sweep()),
         ))
         .children(shape::corner_marks())
-}
-
-/// A button in a panel's header, as high as it.
-pub fn header_button(id: impl Into<ElementId>, svg_text: &'static str, label: String) -> Stateful<Div> {
-    icon_button(id, svg_text, label).h_full().rounded_none()
 }
 
 /// A text field with something before the text and something after it (the chats' search: a magnifier, then the shortcut).

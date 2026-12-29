@@ -3,6 +3,9 @@
 
 /// `cubic-bezier(x1, y1, x2, y2)` at time `t` (0..1).
 pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
+    if t <= 0.0 || t >= 1.0 {
+        return t.clamp(0.0, 1.0);
+    }
     let at = |a: f32, b: f32, s: f32| 3.0 * a * s * (1.0 - s).powi(2) + 3.0 * b * s * s * (1.0 - s) + s.powi(3);
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
     for _ in 0..24 {

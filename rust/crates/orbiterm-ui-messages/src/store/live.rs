@@ -4,7 +4,7 @@ use super::*;
 impl Messages {
     /// A notice in the corner; none on do not disturb.
     pub(super) fn notice(&mut self, kind: NoticeKind, at: i64, cx: &mut Context<Self>) {
-        if !self.dnd() && !Self::beside(cx) {
+        if !self.dnd() && !Online::beside(cx) {
             cx.emit(MessagesEvent::Notice(Box::new(Notice { kind, at })));
         }
     }
@@ -119,17 +119,7 @@ impl Messages {
         if mine {
             return;
         }
-        let here = self.tabs.iter().any(|t| t == who);
-        // Without `nudge-chat` (Windows) only their chat in front and seen takes the buzz; otherwise a card comes (messages.js `nudge`).
-        let watching = here && (!cfg!(windows) || (self.seen && self.front.as_deref() == Some(who)));
-        if !watching {
-            if cfg!(windows) && !floored && !self.dnd() {
-                let from = self.who(who, cx);
-                self.nudge_card(from, millis(n.get("at")), 0, cx);
-            }
-            if here {
-                self.nudged.insert(who.into());
-            }
+        if !self.tabs.iter().any(|t| t == who) {
             return;
         }
         if self.front.as_deref() == Some(who) {
@@ -143,26 +133,5 @@ impl Messages {
             }
             cx.emit(MessagesEvent::Shake(who.into()));
         }
-    }
-
-    /// The corner card of a nudge (Windows, no `nudge-chat`): up when nothing holds the screen. Under a level-up, the flames or an
-    /// attack it waits, looked at every 400 ms for 30 s, and then comes quiet: no buzz, no jolt, no shake.
-    pub(super) fn nudge_card(&mut self, from: Who, at: i64, tries: u32, cx: &mut Context<Self>) {
-        if self.held {
-            if tries < 75 {
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
-                    let _ = this.update(cx, |m, cx| m.nudge_card(from, at, tries + 1, cx));
-                })
-                .detach();
-            }
-            return;
-        }
-        let quiet = tries > 0;
-        if !quiet {
-            Self::heard("nudge", cx);
-            cx.emit(MessagesEvent::NudgeCard);
-        }
-        self.notice(NoticeKind::Nudge { friend: from.id.clone(), who: from, quiet }, at, cx);
     }
 }

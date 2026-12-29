@@ -121,7 +121,7 @@ impl DiffPane {
             .flex_none()
             .w_full()
             .min_h(line_h)
-            .pr(px(14.0))
+            .pr(cpx(14.0))
             .overflow_hidden()
             .when(changed, |d| d.bg(wash))
             .when(cur && !changed, |d| d.bg(look::hover()))
@@ -130,12 +130,12 @@ impl DiffPane {
             .children((0..numbers).map(|i| {
                 div()
                     .flex_none()
-                    .w(px(ch * digits + 3.0))
+                    .w(px(ch * digits) + cpx(3.0))
                     .text_right()
                     .text_color(if cur { look::code_fg() } else { look::ln() })
                     .children(s.nums[i].map(|n| n.to_string()))
             }))
-            .child(div().flex_none().w(px(16.0)).pl(px(3.0)).text_color(look::ln()).child(sign))
+            .child(div().flex_none().w(cpx(16.0)).pl(cpx(3.0)).text_color(look::ln()).child(sign))
             .child(
                 div()
                     .flex()
@@ -193,7 +193,7 @@ impl DiffPane {
         let hatch = || div().flex_1().min_w_0().bg(pattern_slash(look::fill(), 1.0, 7.0));
         // A side of the two: the line, and the hatch under it when the other one wraps over more lines.
         let half = |cell: Div| div().flex().flex_col().flex_1().min_w_0().child(cell).child(hatch());
-        let mid = || div().flex_none().w(px(35.0)).border_l_1().border_r_1().border_color(hair());
+        let mid = || div().flex_none().w(cpx(35.0)).border_l_1().border_r_1().border_color(hair());
         let both = |a: Div, b: Div| div().w_full().flex().child(a).child(mid()).child(b);
         match (row, r.model.mode) {
             (Row::Gap { n }, _) => div()
@@ -201,7 +201,7 @@ impl DiffPane {
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(px(20.0))
+                .h(cpx(20.0))
                 .bg(black().opacity(0.25))
                 .text_color(c("dim"))
                 .font_family(mono())
@@ -239,8 +239,8 @@ impl DiffPane {
                 |_, _, _| {},
                 move |b, _, window, _| {
                     let mut quad = |side: char, y: f32, end: f32| {
-                        let (x, color) = if side == 'a' { (0.0, "a1") } else { (15.0, "a2") };
-                        window.paint_quad(fill(Bounds::new(b.origin + point(px(x), px(y)), gpui::size(px(15.0), px(end - y))), ca(color, 0.65)));
+                        let (x, color) = if side == 'a' { (px(0.0), "a1") } else { (cpx(15.0), "a2") };
+                        window.paint_quad(fill(Bounds::new(b.origin + point(x, px(y)), gpui::size(cpx(15.0), px(end - y))), ca(color, 0.65)));
                     };
                     let high = f32::from(b.size.height);
                     for side in ['a', 'b'] {
@@ -271,10 +271,11 @@ impl DiffPane {
             .relative()
             .flex_none()
             .h_full()
-            .w(px(if changes { 30.0 } else { 13.0 }))
+            // 13 and its line.
+            .w(cpx(if changes { 30.0 } else { 14.0 }))
             .map(|d| if changes { d.bg(look::code_bg()) } else { d.border_l_1().border_color(black().opacity(0.35)) })
             .children(marks)
-            .children(mine.map(|at| div().absolute().left_0().right_0().h(px(2.0)).top(px((at + self.line_h / 2.0) / total * view)).bg(c("code-cursor"))))
+            .children(mine.map(|at| div().absolute().left_0().right_0().h(cpx(2.0)).top(px((at + self.line_h / 2.0) / total * view)).bg(c("code-cursor"))))
             .when(changes || total > view + 1.0, |d| {
                 d.child(
                     div()
@@ -303,6 +304,7 @@ impl DiffPane {
                 let by = f32::from(ev.delta.pixel_delta(px(this.line_h)).y);
                 let (top, ..) = this.scroll();
                 this.scroll_to(top - by, cx);
+                cx.stop_propagation();
             }))
     }
 
@@ -330,8 +332,8 @@ impl DiffPane {
                 .overflow_hidden()
                 .cursor_pointer()
                 .hover(|s| s.bg(look::hover()))
-                .child(div().flex_none().w(px(self.ch * if r.model.mode == ViewMode::Inline { 4.0 } else { 5.0 } + 3.0)).text_right().text_color(look::ln()).child(n.to_string()))
-                .child(div().flex_none().w(px(16.0)))
+                .child(div().flex_none().w(px(self.ch * if r.model.mode == ViewMode::Inline { 4.0 } else { 5.0 }) + cpx(3.0)).text_right().text_color(look::ln()).child(n.to_string()))
+                .child(div().flex_none().w(cpx(16.0)))
                 .child(div().flex_1().min_w_0().pl(px(self.ch * shown.indent as f32)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(StyledText::new(shown.text).with_highlights(shown.styles)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let State::Ready(r) = &this.state else { return };

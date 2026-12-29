@@ -5,6 +5,7 @@ use crate::ui::{self, c, ca, em, mono};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::t;
+use orbiterm_ui::ease::bezier;
 use orbiterm_ui::glow::glow;
 use orbiterm_ui::pictures::{SHADOW_PAD, logo_large, logo_shadow};
 use std::sync::{Arc, LazyLock};
@@ -16,18 +17,6 @@ const FADE_STILL: Duration = Duration::from_millis(200);
 
 pub(super) fn fade(cx: &App) -> Duration {
     if cx.reduce_motion() { FADE_STILL } else { FADE }
-}
-
-/// `cubic-bezier(x1, y1, x2, y2)` at time `t` (0 to 1).
-fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let at = |a: f32, b: f32, s: f32| 3.0 * a * s * (1.0 - s) * (1.0 - s) + 3.0 * b * s * s * (1.0 - s) + s * s * s;
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    for _ in 0..24 {
-        let mid = (lo + hi) / 2.0;
-        if at(x1, x2, mid) < t { lo = mid } else { hi = mid }
-    }
-    at(y1, y2, (lo + hi) / 2.0)
 }
 
 /// The logo's glow at rest (blur 16, alpha .65) and at the top of its pulse (30, .95), in the logo's orange.

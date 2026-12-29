@@ -101,7 +101,7 @@ impl Console {
             .gap(rem(0.75))
             .py(rem(0.44))
             .when(i > 0, |d| d.border_t_1().border_color(hair()))
-            .child(div().id("at").flex_none().w(rem(4.75)).text_color(txt3()).font_family(orbiterm_ui::mono()).text_size(fs(12.0)).when_some(at, |d, at| d.tooltip(tip(words::full(at))).child(words::log_time(at))))
+            .child(div().id("at").flex_none().w(rem(4.75)).text_color(txt3()).font_family(orbiterm_ui::sysmono()).text_size(fs(12.0)).when_some(at, |d, at| d.tooltip(tip(words::full(at))).child(words::log_time(at))))
             .child(
                 div()
                     .flex_1()

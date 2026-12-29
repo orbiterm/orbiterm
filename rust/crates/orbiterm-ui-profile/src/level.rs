@@ -3,16 +3,20 @@
 //! (`Clicked`: the account menu); one on the badge, or on the logo that stands here before there is a name, opens your profile.
 
 use crate::account;
-use crate::common::{rank_color, sans, u, upper};
+use crate::common::{self, rank_color, sans, u, upper};
 use crate::{badge_art, badges, mine, profile};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::cloud::Link;
 use orbiterm_cloud::xp::{self, Xp};
+use orbiterm_ui::ease::{bezier, frames};
+use orbiterm_ui::glow::glow as lit;
+use orbiterm_ui::gradient::{Far, radial};
+use orbiterm_ui::notice::light;
 use orbiterm_ui::online::{Online, OnlineEvent};
 use orbiterm_ui::shape::{self, pointer};
-use orbiterm_ui::{c, ca, one_line, tip};
+use orbiterm_ui::{c, ca, tip};
 use orbiterm_ui_messages::store::Messages;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -99,20 +103,25 @@ impl LevelChip {
                 .text_size(u(15.0))
                 .line_height(relative(1.0))
                 .font_weight(FontWeight::BOLD)
-                .child(me.name.trim().chars().next().map(|l| l.to_uppercase().to_string()).unwrap_or_default())
+                .children(me.name.trim().chars().next().map(|l| lit(l.to_uppercase().to_string(), 2.0, black().opacity(0.5)).down(1.0)))
                 .into_any_element(),
         };
-        let bar = c("panel");
+        // The bar where the picture's lower edge is, and nothing of it beside the picture.
+        let bar = shape::top_tone(0.75);
         let hole = (!me.status.is_empty()).then(|| {
-            div().absolute().right(u(-3.0)).bottom(u(-3.0)).size(u(16.0)).rounded_full().bg(bar).group_hover("id-me", move |s| s.bg(bar.blend(ca("accent", 0.09)))).flex().items_center().justify_center().child(dot(&me.status, bar))
+            let cut = div().absolute().right(u(-3.0)).bottom(u(-3.0)).size(u(16.0)).rounded_full().bg(bar).group_hover("id-me", move |s| s.bg(bar.blend(ca("accent", 0.09))));
+            div().absolute().inset_0().child(div().absolute().inset_0().overflow_hidden().child(cut)).child(dot(&me.status, bar).absolute().right_0().bottom_0())
         });
-        div().relative().flex_none().size(u(32.0)).child(inside).child(div().absolute().inset_0().rounded(u(7.0)).border(px(1.5)).border_color(color.opacity(0.95))).children(hole)
+        // The rank's ring, and a dark one inside it.
+        let ring = div().absolute().inset_0().rounded(u(7.0)).border(u(1.5)).border_color(color.opacity(0.95));
+        let dark = div().absolute().inset(u(1.5)).rounded(u(5.5)).border(u(1.0)).border_color(black().opacity(0.35));
+        div().relative().flex_none().size(u(32.0)).child(inside).child(dark).child(ring).children(hole)
     }
 
     /// Before there is a name: the app's logo and name.
     fn brand(&self) -> Stateful<Div> {
         // `.id-logo`: 1.375rem tall, as wide as the picture is (404 x 320), with a 4 px glow.
-        let logo = orbiterm_ui::pictures::logo().map(|l| img(l).h(u(22.0)).w(u(22.0 * 404.0 / 320.0)).flex_none());
+        let logo = orbiterm_ui::pictures::logo_glowing(22.0, 4.0, 0.45, u);
         div()
             .id("brand")
             .role(Role::Group)
@@ -127,25 +136,38 @@ impl LevelChip {
             .children(logo)
             // `.id-word`: 700 17px mono, `letter-spacing: 0.2em` after every letter, a 14 px accent glow.
             .child(div().flex().text_color(c("hi")).text_size(u(17.0)).line_height(relative(1.0)).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).children("ORBITERM".chars().map(|l| {
-                div().mr(u(17.0 * 0.2)).child(orbiterm_ui::glow::glow(l.to_string(), 14.0, ca("accent", 0.55)))
+                div().mr(u(17.0 * 0.2)).child(lit(l.to_string(), 14.0, ca("accent", 0.55)))
             })))
     }
 
+    /// The badge you display, over a still light in its own metal. Put on display just now, it pops into its place (`bdg-pop`:
+    /// 0.3 s after the click, as it lands on the profile).
     fn badge(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        const WAIT: f32 = 0.3;
+        const POP: f32 = 0.55;
         let (id, tier) = self.look.badge.clone()?;
-        let landing = badges::store(cx).read(cx).landing(&id).is_some();
-        let glow = BoxShadow { color: badge_art::glow(&id, tier).opacity(0.3), offset: Point::default(), blur_radius: px(22.0), spread_radius: px(-3.0), inset: false };
+        let landing = badges::store(cx).read(cx).landing(&id);
+        let q = badge_art::glow(&id, tier);
+        let light = radial((0.5, 0.5), Far::Parts(0.5, 0.5), vec![(0.0, q.opacity(0.34)), (0.62, q.opacity(0.08)), (1.0, q.opacity(0.0))], 21.0);
+        let slot = div().relative().flex_none().size(u(28.0)).child(div().absolute().inset(u(-7.0)).child(light));
         let art = badges::mini(&id, tier, 28.0 / 12.5, None, cx).cursor(pointer()).on_click(|_, window, cx| profile::open("me", window, cx));
-        let slot = div().relative().flex_none().size(u(28.0)).child(canvas(|_, _, _| (), move |b, _, window, _| window.paint_drop_shadows(b, Corners::all(b.size.height / 2.0), &[glow])).absolute().inset(u(5.0))).child(art);
-        // Put on display just now: it drops in.
-        Some(slot.with_animation(if landing { "badge-lands" } else { "badge" }, Animation::new(Duration::from_millis(if landing { 550 } else { 1 })).with_easing(ease_out_quint()), move |d, k| if landing { d.top(u(-12.0 * (1.0 - k))).opacity(k) } else { d }))
+        let popping = landing.filter(|_| !cx.reduce_motion()).and_then(|at| Some((at, badge_art::art(&id, tier, 112, false, cx).0?)));
+        let Some((at, picture)) = popping else { return Some(slot.child(art).into_any_element()) };
+        let inside = div().size_full().child(art).with_animation(ElementId::Name(format!("pop-{at:?}").into()), Animation::new(Duration::from_secs_f32(WAIT + POP)), move |d, k| {
+            if k >= 1.0 {
+                return d;
+            }
+            let [seen, big] = frames(&[(0.0, [0.0, 2.2]), (0.6, [1.0, 0.9]), (1.0, [1.0, 1.0])], |t| bezier(0.2, 0.9, 0.3, 1.5, t), (k * (WAIT + POP) - WAIT).max(0.0) / POP);
+            div().size_full().flex().items_center().justify_center().child(img(picture.clone()).flex_none().size(u(28.0 * big)).opacity(seen.clamp(0.0, 1.0)))
+        });
+        Some(slot.child(inside).into_any_element())
     }
 }
 
 /// Four shapes, not four colours: online a dot, away a moon, do not disturb a dot with a bar, invisible a ring; a broken ring
 /// when the server can't be reached, so that it never reads as a status you picked.
 fn dot(status: &str, bar: Hsla) -> Div {
-    let dot = div().relative().overflow_hidden().size(u(10.0)).rounded_full();
+    let dot = div().overflow_hidden().size(u(10.0)).rounded_full();
     match status {
         "online" => dot.bg(c("green")),
         "idle" => dot.bg(c("amber")).child(div().absolute().top(u(-4.0)).left(u(-4.0)).size(u(10.0)).rounded_full().bg(bar)),
@@ -155,18 +177,15 @@ fn dot(status: &str, bar: Hsla) -> Div {
     }
 }
 
-impl Render for LevelChip {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A sign-in finished in the browser met another account: this view is always there to ask.
-        if account::to_ask(cx).is_some() {
-            window.defer(cx, account::ask_pending);
-        }
-        if self.look.name.is_empty() {
-            return self.brand().into_any_element();
-        }
+impl LevelChip {
+    fn level(&self) -> i64 {
+        self.look.xp.as_ref().map_or(1, |x| x.level)
+    }
+
+    /// What the tooltip says, and what a screen reader does.
+    fn said(&self) -> (String, String) {
         let me = &self.look;
-        let level = me.xp.as_ref().map_or(1, |x| x.level);
-        let (color, rank) = (rank_color(level), xp::rank(level));
+        let rank = xp::rank(self.level());
         let handle = format!("{}{}", me.name, xp::tag_text(me.tag));
         let word = match me.status.as_str() {
             "" => String::new(),
@@ -189,12 +208,17 @@ impl Render for LevelChip {
             title = format!("{title} · {}", tp("cloud.me.levelLine", &[("level", &level), ("rank", &rank), ("xp", &short), ("today", &xp::dur(x.today))]));
             said = format!("{said} {}", tp("cloud.me.levelAria", &[("level", &level), ("rank", &rank), ("xp", &long)]));
         }
-        let said = format!("{said} {menu}");
+        (title, format!("{said} {menu}"))
+    }
+
+    /// Your name and tag over your rank and how far the next level is.
+    fn words(&self, color: Hsla, window: &Window) -> Div {
         // Narrow: the rank's name is in the tooltip only.
         let wide = window.viewport_size().width > u(1250.0).to_pixels(window.rem_size());
+        let me = &self.look;
         let line = me.xp.as_ref().map(|x| {
             let level = tp("cloud.id.lv", &[("level", &x.level.to_string())]);
-            let text = upper(&if wide { format!("{} · {level}", rank.name()) } else { level });
+            let text = upper(&if wide { format!("{} · {level}", xp::rank(x.level).name()) } else { level });
             div()
                 .flex()
                 .items_center()
@@ -202,16 +226,32 @@ impl Render for LevelChip {
                 .text_color(color)
                 .font_weight(FontWeight::BOLD)
                 .text_size(u(11.0))
-                .child(shape::spaced(&text, 0.07, u(11.0)))
-                .child(div().flex_none().w(u(44.0)).h(u(3.0)).rounded_full().overflow_hidden().bg(rgba(0xfff4e61f)).child(div().h_full().w(relative((xp::pct(x) / 100.0) as f32)).rounded_full().bg(color)))
+                .child(shape::spaced(&text, 0.09, u(11.0)))
+                .child(div().flex_none().w(u(44.0)).h(u(3.0)).rounded_full().overflow_hidden().bg(rgba(0xfff4e61f)).child(div().h_full().w(relative((xp::pct(x) / 100.0) as f32)).rounded_full().bg(color).shadow(vec![light(color.opacity(0.7), 6.0)])))
         });
         let name = div()
             .flex()
             .items_baseline()
             .min_w_0()
             .gap(u(5.0))
-            .child(one_line(me.name.clone()).max_w(u(152.0)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(15.0)).line_height(relative(1.15)))
-            .child(div().flex_none().text_color(c("txt3")).text_size(u(12.0)).child(xp::tag_text(me.tag)));
+            .child(shape::spaced_line(&me.name, -0.005).max_w(u(152.0)).text_color(c("hi")).font_weight(FontWeight(650.0)).text_size(u(15.0)).line_height(relative(1.15)))
+            // The rows end where their boxes do; its letters stand 1.5 px lower in a smaller one.
+            .child(shape::spaced(&xp::tag_text(me.tag), 0.02, u(12.0)).relative().top(u(-1.5)).text_color(c("txt3")).font_weight(FontWeight::MEDIUM).font_features(common::tabular()).text_size(u(12.0)));
+        div().flex().flex_col().min_w_0().gap(u(4.0)).child(name).children(line)
+    }
+}
+
+impl Render for LevelChip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A sign-in finished in the browser met another account: this view is always there to ask.
+        if account::to_ask(cx).is_some() {
+            window.defer(cx, account::ask_pending);
+        }
+        if self.look.name.is_empty() {
+            return self.brand().into_any_element();
+        }
+        let color = rank_color(self.level());
+        let (title, said) = self.said();
         let (bounds, seen) = (self.bounds.clone(), self.bounds.clone());
         let card = div()
             .id("level-chip")
@@ -228,8 +268,6 @@ impl Render for LevelChip {
             .pl(u(5.0))
             .pr(u(8.0))
             .rounded(u(12.0))
-            .border_1()
-            .border_color(transparent_black())
             .font_family(sans())
             .line_height(relative(1.0))
             .cursor(pointer())
@@ -239,7 +277,7 @@ impl Render for LevelChip {
             .aria_expanded(account::menu_open(cx))
             .hover(|s| s.bg(ca("accent", 0.09)))
             .active(|s| s.bg(ca("accent", 0.15)))
-            .focus_visible(|s| s.border_color(c("accent-soft")))
+            .focus_visible(|s| s.shadow(common::outline(1.0, c("accent-soft"), c("panel")).to_vec()))
             .tooltip(tip(title))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.closes = account::menu_just_shut(cx)))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -250,7 +288,7 @@ impl Render for LevelChip {
             }))
             .child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| {}).absolute().inset_0())
             .child(self.face(color, cx))
-            .child(div().flex().flex_col().min_w_0().gap(u(4.0)).child(name).children(line));
+            .child(self.words(color, window));
         // `.brand.id`: a group named "You" for screen readers.
         div().id("you").role(Role::Group).aria_label(t("app.you")).flex().flex_none().items_center().gap(u(12.0)).whitespace_nowrap().child(card).children(self.badge(cx)).into_any_element()
     }

@@ -2,11 +2,10 @@
 
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{i18n, now_ms, t, tp};
+use orbiterm_base::{i18n, t};
 pub use orbiterm_base::json::{int, is_true as b, list, number as n, opt, string as s};
 use orbiterm_cloud::xp;
 use orbiterm_ui::online::Online;
-use orbiterm_ui::pages;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,26 +39,7 @@ pub fn tag(tag: i64) -> String {
     xp::tag_text(Some(tag))
 }
 
-/// Tokens as "1.2M", "850K" (profile.js `tok`).
-pub fn tokens(n: f64) -> String {
-    let n = n.max(0.0).floor();
-    let (d, unit) = if n >= 1e9 {
-        (1e9, "B")
-    } else if n >= 1e6 {
-        (1e6, "M")
-    } else if n >= 1e3 {
-        (1e3, "K")
-    } else {
-        (1.0, "")
-    };
-    if unit.is_empty() {
-        return format!("{n:.0}");
-    }
-    let v = n / d;
-    let text = if v >= 100.0 { format!("{v:.0}") } else { format!("{:.*}", if v >= 10.0 { 1 } else { 2 }, v) };
-    let text = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_owned() } else { text };
-    format!("{text}{unit}")
-}
+pub use orbiterm_ui::fmt::tokens_fine as tokens;
 
 /// An ISO date or time as the language writes it ("Nov 5, 2026").
 pub fn date_of(iso: &str) -> String {
@@ -85,25 +65,6 @@ pub fn iso_ms(iso: &str) -> Option<f64> {
     chrono::DateTime::parse_from_rfc3339(iso).ok().map(|d| d.timestamp_millis() as f64)
 }
 
-/// How long ago an ISO time was, as the pages say it ("now", "5 min", "2 h", "3 d"), and the date after 10 days
-/// (roadmap.js `ago`). Empty when it can't be read.
-pub fn ago(iso: &str) -> String {
-    let Some(ms) = iso_ms(iso) else { return String::new() };
-    let m = ((now_ms() - ms) / 60000.0).round() as i64;
-    let count = |k: &str, n: i64| tp(k, &[("count", &n.to_string())]);
-    if m < 1 {
-        t("common.time.now")
-    } else if m < 60 {
-        count("common.time.min", m)
-    } else if m < 1440 {
-        count("common.time.hour", m / 60)
-    } else if m < 14400 {
-        count("common.time.day", m / 1440)
-    } else {
-        date_of(iso)
-    }
-}
-
 pub use orbiterm_ui::fmt::since;
 
 /// Opens a web address in the browser, when it is one that is safe to open.
@@ -118,20 +79,13 @@ pub fn app_version(cx: &App) -> String {
     Online::global(cx).map(|o| o.read(cx).cloud.client().about().app_version.clone()).unwrap_or_default()
 }
 
-/// Whether the page with this key is the one in front. True when no window frame is known (a picture).
-pub fn in_front(key: &str, cx: &App) -> bool {
-    pages::frame(cx).is_none_or(|f| f.front_page(cx).is_some_and(|k| k == key))
-}
+pub use orbiterm_ui::pages::in_front;
 
 // ---------- words ----------
 
 pub use orbiterm_ui::shape::upper;
 
-/// The first letter in capitals.
-pub fn cap(text: &str) -> String {
-    let mut ch = text.chars();
-    ch.next().map(|f| upper(&f.to_string()) + ch.as_str()).unwrap_or_default()
-}
+pub use orbiterm_ui::shape::capital as cap;
 
 /// A name's first letter, for a picture that isn't there.
 pub fn letter(name: &str) -> String {
@@ -171,10 +125,7 @@ pub fn bold(color: Hsla) -> HighlightStyle {
 
 // ---------- drawing ----------
 
-/// The pages' reading font: the system's, not the app's monospace.
-pub fn read_font() -> SharedString {
-    orbiterm_ui::shape::family_of("system")
-}
+pub use orbiterm_ui::shape::sans as read_font;
 
 /// A coloured drawing from SVG text. The same text is the same picture (gpui keeps it), so it can be made in every `render`.
 pub fn drawing(svg: String) -> Img {

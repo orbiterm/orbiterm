@@ -29,9 +29,29 @@ pub(crate) enum Phase {
     Done,
 }
 
+/// What was said to a screen reader: the words are made when asked for, the language may change under them.
+pub(crate) enum Said {
+    None,
+    /// A text key and its parameters.
+    Key(&'static str, Vec<(&'static str, String)>),
+    /// The engine's own words.
+    Words(String),
+}
+
+impl Said {
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Said::None => String::new(),
+            Said::Key(key, params) => tp(key, &params.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>()),
+            Said::Words(w) => w.clone(),
+        }
+    }
+}
+
 pub(crate) struct Shown {
     pub(crate) state: &'static str,
     pub(crate) text: String,
+    pub(crate) at: Instant,
 }
 
 pub struct CleanupPage {
@@ -52,7 +72,7 @@ pub struct CleanupPage {
     pub(crate) freed: f64,
     pub(crate) trashed: f64,
     /// The last thing said to a screen reader.
-    pub(crate) said: String,
+    pub(crate) said: Said,
     /// The engine looks and sends for this page: its tab is in front.
     looking: bool,
     /// How it is drawn: when it came, when it was done, the pointer's last move, the page's width, the ticked part of the bar.
@@ -63,6 +83,7 @@ pub struct CleanupPage {
     pub(crate) pick: (f32, f32, Instant),
     pub(crate) tick: Option<Task<()>>,
     _watch: Task<()>,
+    _confirm: Subscription,
 }
 
 impl Drop for CleanupPage {
@@ -199,6 +220,20 @@ impl CleanupPage {
                 }
             }
         });
+        // The Mac's menu has this key for full screen; here it is the page's, as a web page's keys come before the menu's.
+        let page = cx.weak_entity();
+        let confirm = cx.intercept_keystrokes(move |ev, window, cx| {
+            let m = ev.keystroke.modifiers;
+            if ev.keystroke.key != "enter" || !(m.platform || m.control) {
+                return;
+            }
+            let _ = page.update(cx, |p, cx| {
+                if p.phase == Phase::Pick && !p.sheet && p.focus.contains_focused(window, cx) {
+                    p.confirm(window, cx);
+                    cx.stop_propagation();
+                }
+            });
+        });
         let now = Instant::now();
         CleanupPage {
             focus: cx.focus_handle(),
@@ -216,7 +251,7 @@ impl CleanupPage {
             plan: Vec::new(),
             freed: 0.0,
             trashed: 0.0,
-            said: String::new(),
+            said: Said::None,
             looking: false,
             opened: now,
             done_at: now,
@@ -225,6 +260,7 @@ impl CleanupPage {
             pick: (0.0, 0.0, now),
             tick: None,
             _watch: watch,
+            _confirm: confirm,
         }
     }
 
@@ -309,7 +345,7 @@ impl CleanupPage {
         }
         for x in &d.chats {
             if x.status != "idle" && self.sel.remove(&x.id) {
-                self.said = tp(if x.status == "busy" { "cleanup.unticked.busy" } else { "cleanup.unticked.waiting" }, &[("title", &x.title)]);
+                self.said = Said::Key(if x.status == "busy" { "cleanup.unticked.busy" } else { "cleanup.unticked.waiting" }, vec![("title", x.title.clone())]);
             }
             if x.pre && self.auto.insert(x.id.clone()) && !self.manual.contains(&x.id) && Self::chat_free(x) {
                 self.sel.insert(x.id.clone());
@@ -384,7 +420,7 @@ impl CleanupPage {
         (self.freed, self.trashed) = (freed, trashed);
         self.phase = Phase::Done;
         self.done_at = Instant::now();
-        self.said = tp("cleanup.say.done", &[("size", &fmt(self.freed, false))]);
+        self.said = Said::Key("cleanup.say.done", vec![("size", fmt(self.freed, false))]);
         // Done with its tab closed: opened again, the page starts anew.
         if cx.has_global::<Kept>() {
             cx.remove_global::<Kept>();
@@ -400,7 +436,7 @@ impl CleanupPage {
             self.manual.insert(s.id.clone());
             self.plan.retain(|x| *x != s.id);
             if !s.text.is_empty() {
-                self.said = s.text;
+                self.said = Said::Words(s.text);
             }
         } else {
             if s.state == "done" {
@@ -419,7 +455,7 @@ impl CleanupPage {
                     }
                 }
             }
-            self.steps.insert(s.id, Shown { state: s.state, text: s.text });
+            self.steps.insert(s.id, Shown { state: s.state, text: s.text, at: Instant::now() });
         }
         cx.notify();
     }
@@ -433,13 +469,17 @@ impl CleanupPage {
         self.steps.clear();
         (self.freed, self.trashed) = (0.0, 0.0);
         self.phase = Phase::Run;
-        self.said = tp("cleanup.say.cleaning", &[("count", &items.len().to_string())]);
+        self.said = Said::Key("cleanup.say.cleaning", vec![("count", items.len().to_string())]);
         self.close_sheet(window, cx);
         self.send(items);
         cx.notify();
     }
 
     fn send(&self, items: Vec<RunItem>) {
+        // LOOK_O: only for the throwaway pictures, goes again.
+        if std::env::var_os("LOOK_O").is_some() {
+            return;
+        }
         let Some(e) = self.engine.clone() else { return };
         // Blocks until it is done (about 15 s at most for the chats): a thread of its own.
         std::thread::spawn(move || {

@@ -4,7 +4,6 @@ use super::{c, ca, em, hair, icon, icons, line, menu, one_line};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::InputState;
-use orbiterm_base::{i18n, t};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Look {
@@ -16,16 +15,6 @@ pub enum Look {
     Danger,
     /// Text alone, for the lesser choice.
     Quiet,
-}
-
-/// The hints of fields that outlive a change of the language, called where they are drawn. `said`: the language they are in.
-pub fn hints(said: &mut &'static str, fields: &[(&Entity<InputState>, &str)], window: &mut Window, cx: &mut App) {
-    let now = i18n::lang();
-    if std::mem::replace(said, now) != now {
-        for (field, key) in fields {
-            field.update(cx, |f, cx| f.set_placeholder(t(key), window, cx));
-        }
-    }
 }
 
 /// A button with a text. Give it `.on_click`, and `.child(icon(…))` for an icon after it.
@@ -99,6 +88,8 @@ pub fn segments<T: Clone + PartialEq + 'static>(id: &'static str, now: &T, all: 
 /// A choice of many: shows the one picked, and the rest in a menu under it.
 pub struct Select {
     options: Vec<(SharedString, SharedString)>,
+    /// Drawn as the browser draws its own `<select>`.
+    native: bool,
     pub value: SharedString,
     label: SharedString,
     menu: Option<(Entity<menu::Menu>, Subscription)>,
@@ -112,7 +103,13 @@ impl EventEmitter<Picked> for Select {}
 impl Select {
     /// `options`: id and what it says. `label` names the choice for VoiceOver.
     pub fn new(options: Vec<(SharedString, SharedString)>, value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Select { options, value: value.into(), label: label.into(), menu: None, at: Bounds::default() }
+        Select { options, native: false, value: value.into(), label: label.into(), menu: None, at: Bounds::default() }
+    }
+
+    /// As a page's own `<select>` is: as wide as its longest option, with the browser's arrows, and on the Mac the system's menu.
+    pub fn native(mut self) -> Self {
+        self.native = true;
+        self
     }
 
     pub fn set(&mut self, options: Vec<(SharedString, SharedString)>, value: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -127,18 +124,19 @@ impl Select {
             .options
             .iter()
             .map(|(id, text)| {
-                let (this, id) = (this.clone(), id.clone());
-                let text = if id == self.value { format!("✓ {text}") } else { format!("  {text}") };
-                menu::Item::new(text, move |_, cx| {
+                let (this, id, on) = (this.clone(), id.clone(), *id == self.value);
+                let pick = move |_: &mut Window, cx: &mut App| {
                     let _ = this.update(cx, |s, cx| {
                         s.value = id.clone();
                         cx.emit(Picked(id.clone()));
                         cx.notify();
                     });
-                })
+                };
+                if self.native { menu::Item::choice(text.clone(), "", on, pick) } else { menu::Item::new(format!("{} {text}", if on { "✓" } else { " " }), pick) }
             })
             .collect();
-        let menu = menu::Menu::open(items, point(self.at.left(), self.at.bottom() + px(3.0)), window, cx);
+        let under = point(self.at.left(), self.at.bottom() + px(3.0));
+        let menu = if self.native { menu::Menu::mac_system(items, under, window, cx) } else { menu::Menu::open(items, under, window, cx) };
         let gone = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
             this.menu = None;
             cx.notify();
@@ -146,10 +144,43 @@ impl Select {
         self.menu = Some((menu, gone));
         cx.notify();
     }
+
+    /// The browser's own control: `padding: 0 10px` and its room for the arrows, which WebKit counts in and Chromium adds.
+    fn plain(&self, d: Stateful<Div>, shown: SharedString, window: &Window) -> Stateful<Div> {
+        let mut font = window.text_style().font();
+        (font.family, font.weight) = (super::shape::sans(), FontWeight::MEDIUM);
+        let size = super::pt(13.0).to_pixels(window.rem_size());
+        let wide = |text: &SharedString| {
+            let run = TextRun { len: text.len(), font: font.clone(), color: black(), background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_line(text.clone(), size, &[run], None).width
+        };
+        let longest = self.options.iter().map(|(_, text)| wide(text)).fold(px(0.0), Pixels::max);
+        let (before, after, arrows) = if cfg!(target_os = "macos") { (8.0, 22.0, ARROWS) } else { (14.0, 29.0, ARROW) };
+        let one = super::pt(1.0).to_pixels(window.rem_size());
+        d.h(super::pt(32.0))
+            .w((longest.ceil() + one * (before + after) + px(2.0)).min(one * 240.0))
+            .pl(super::pt(before))
+            .pr(super::pt(after))
+            .rounded(super::pt(7.0))
+            .border_color(ca("accent", 0.45))
+            .text_color(c("txt"))
+            .font_family(super::shape::sans())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(super::pt(13.0))
+            .line_height(relative(1.0))
+            .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
+            // Clipped where it is too long, not shortened with dots.
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(shown))
+            .child(svg().data(arrows.as_bytes()).absolute().right(super::pt(5.0)).size(super::pt(9.0)).text_color(c("txt")))
+    }
 }
 
+/// The arrows of a `<select>`, as WebKit and Chromium draw them.
+const ARROWS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4.5 -5.5 9 11" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M-2.950-1.700 0-4.500 2.950-1.700M-2.950 1.700 0 4.500 2.950 1.700"/></svg>"##;
+const ARROW: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4.500 -4.500 9 9" fill="none" stroke="#000" stroke-width="1.500"><path d="M-4-2 0 2 4-2"/></svg>"##;
+
 impl Render for Select {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.options.iter().find(|(id, _)| *id == self.value).map_or_else(|| self.value.clone(), |(_, text)| text.clone());
         let this = cx.weak_entity();
         div()
@@ -157,20 +188,28 @@ impl Render for Select {
             .relative()
             .flex()
             .items_center()
-            .gap(em(0.6))
-            .h(em(2.2))
-            .px(em(0.75))
-            .min_w(em(10.0))
-            .rounded(em(0.4))
             .border_1()
-            .border_color(ca("accent", 0.35))
-            .bg(black().opacity(0.22))
-            .cursor_pointer()
+            .map(|d| d.cursor(super::shape::pointer()))
+            .role(Role::ComboBox)
             .aria_label(format!("{}: {shown}", self.label))
-            .hover(|s| s.border_color(c("accent-soft")))
+            .tab_index(0)
+            .focus_visible(|s| s.border_color(c("hi")))
             .on_click(cx.listener(|this, _, window, cx| this.open(window, cx)))
-            .child(one_line(shown).flex_1().text_color(c("hi")))
-            .child(icon(icons::CHEVRON_DOWN, 0.85, c("txt3")))
+            .map(|d| {
+                if self.native {
+                    return self.plain(d, shown, window);
+                }
+                d.gap(em(0.6))
+                    .h(em(2.2))
+                    .px(em(0.75))
+                    .min_w(em(10.0))
+                    .rounded(em(0.4))
+                    .border_color(ca("accent", 0.35))
+                    .bg(black().opacity(0.22))
+                    .hover(|s| s.border_color(c("accent-soft")))
+                    .child(one_line(shown).flex_1().text_color(c("hi")))
+                    .child(icon(icons::CHEVRON_DOWN, 0.85, c("txt3")))
+            })
             .child(
                 canvas(
                     move |bounds, _, cx| {
@@ -266,6 +305,30 @@ pub fn column(id: impl Into<ElementId>, scroll: &ScrollHandle, width: f32) -> (S
     let outer = div().id(id).size_full().overflow_y_scroll().track_scroll(scroll).flex().flex_col().items_center();
     let inner = div().w_full().max_w(em(width)).px(em(2.0)).pb(em(3.0));
     (outer, inner)
+}
+
+/// The end of a search field with something in it: the x that empties it, as each system's browser draws its own.
+pub fn search_clear(field: &Entity<InputState>, cx: &App) -> Option<Stateful<Div>> {
+    const ROUND: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><mask id="x"><path fill="#fff" d="M0 0h14v14H0z"/><path stroke="#000" stroke-width="1.1" stroke-linecap="round" d="m4.500 4.500 5 5M9.500 4.500l-5 5"/></mask><circle cx="7" cy="7" r="7" mask="url(#x)"/></svg>"##;
+    const PLAIN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><path stroke="#000" stroke-width="1.6" d="m3 3 8 8M11 3l-8 8"/></svg>"##;
+    let (svg_text, color) = if cfg!(windows) { (PLAIN, c("txt3")) } else { (ROUND, rgb(0x434343).into()) };
+    let (field, side) = (field.clone(), super::scope::cpx(14.0));
+    (!field.read(cx).value().is_empty()).then(|| {
+        div()
+            .id("search-clear")
+            .flex_none()
+            .size(side)
+            .cursor_default()
+            .role(Role::Button)
+            .aria_label(orbiterm_base::t("chats.search.clear"))
+            .child(svg().data(svg_text.as_bytes()).size_full().text_color(color))
+            .on_click(move |_, window, cx| {
+                field.update(cx, |s, cx| {
+                    s.replace_all("", window, cx);
+                    s.focus(window, cx);
+                })
+            })
+    })
 }
 
 /// A line around a box that belongs together.

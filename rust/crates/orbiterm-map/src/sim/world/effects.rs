@@ -1,4 +1,4 @@
-//! Sparks, ripples, floating words, a tool call's bolt, the nudge.
+//! Sparks, ripples, floating words, a tool call's bolt.
 use super::*;
 
 impl World {
@@ -130,53 +130,5 @@ impl World {
             }
             _ => {}
         }
-    }
-
-    pub fn nudge_core(&mut self, now: f64) -> bool {
-        if self.cam.w == 0.0 || !self.act.visible || self.act.covered {
-            return false;
-        }
-        self.nudge.t0 = now;
-        self.poke(now, NUDGE_MS + 140.0);
-        true
-    }
-    pub(super) fn update_nudge(&mut self, now: f64) {
-        if self.nudge.t0 == 0.0 {
-            return;
-        }
-        let t = now - self.nudge.t0;
-        let (mut dx, mut dy) = (0.0f32, 0.0f32);
-        if t < NUDGE_MS {
-            // Legs of ~50 ms that slowly lengthen to ~100 ms; the swing alternates sides and fades out.
-            const YS: [f32; 8] = [-5.0, 4.0, 5.0, -3.0, -4.0, 3.0, 2.0, -2.0];
-            let (mut t0, mut x0, mut y0) = (0.0f64, 0.0f32, 0.0f32);
-            let mut tt = 0.0f64;
-            let mut i = 0usize;
-            loop {
-                let (t1, x1, y1) = if tt < NUDGE_MS - 110.0 {
-                    tt += 45.0 + 55.0 * (tt / NUDGE_MS);
-                    let fade = (1.0 - tt / NUDGE_MS).powf(1.3) as f32;
-                    let sign = if i % 2 == 1 { -1.0 } else { 1.0 };
-                    let r = (tt.round(), 8.0 * fade * sign, YS[i % 8] * fade * sign);
-                    i += 1;
-                    r
-                } else {
-                    (NUDGE_MS, 0.0, 0.0)
-                };
-                if t1 >= t || t1 >= NUDGE_MS {
-                    let kk = ((1.0 - (PI * ((t - t0) / (t1 - t0).max(1.0)) as f32).cos()) / 2.0).clamp(0.0, 1.0);
-                    dx = x0 + (x1 - x0) * kk;
-                    dy = y0 + (y1 - y0) * kk;
-                    break;
-                }
-                (t0, x0, y0) = (t1, x1, y1);
-            }
-            self.act.until = self.act.until.max(now + 120.0);
-        } else {
-            self.nudge.t0 = 0.0;
-        }
-        let ppu = self.cam.px_per_unit(Vec3::ZERO);
-        let unit = 1.25 / if ppu > 0.0 { ppu } else { 1.0 };
-        self.core_offset = self.cam.right * (dx * unit) + self.cam.up * (-dy * unit);
     }
 }

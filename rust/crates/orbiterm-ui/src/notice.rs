@@ -173,6 +173,11 @@ impl Tag {
     }
 }
 
+/// `.mb-who`: who or what a card is about, cut where the strip ends.
+pub fn whose() -> Div {
+    div().relative().flex().items_center().gap(pt(6.0)).min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("hi")).font_weight(FontWeight::BOLD)
+}
+
 /// The words of a plate: `letter-spacing: .1em`.
 pub fn tag_words(text: &str) -> Div {
     shape::spaced(text, 0.1, pt(10.32))

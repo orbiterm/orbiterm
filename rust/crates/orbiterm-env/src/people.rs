@@ -40,6 +40,9 @@ pub struct Confirm {
     pub title: Msg,
     pub text: Msg,
     pub button: Msg,
+    /// What it does now, and why it did not work the last time.
+    pub busy: Option<Msg>,
+    pub error: Option<Msg>,
 }
 
 /// What a row's call does.
@@ -114,8 +117,6 @@ pub struct Danger {
     pub label: Msg,
     pub text: Msg,
     pub confirm: Option<Confirm>,
-    pub busy: Option<Msg>,
-    pub error: Option<Msg>,
 }
 
 #[derive(Clone, Debug)]
@@ -209,7 +210,14 @@ impl PeopleModel {
         let st = self.st.lock();
         let confirm = |person: &EnvPerson, mine: bool| {
             let ask = st.ask.clone().filter(|a| a.row() == Some(person.id.as_str()))?;
-            let words = |title: &str, text: &str, button: &str| Confirm { ask: ask.clone(), title: Msg::with(title, &[("name", person.name.clone())]), text: Msg::new(text), button: Msg::new(button) };
+            let words = |title: &str, text: &str, button: &str| Confirm {
+                ask: ask.clone(),
+                title: Msg::with(title, &[("name", person.name.clone())]),
+                text: Msg::new(text),
+                button: Msg::new(button),
+                busy: st.row_busy.get(&person.id).cloned(),
+                error: st.ask_error.clone(),
+            };
             Some(match &ask {
                 Ask::Cancel(_) => words("env.share.cancelInvite.title", "env.share.cancelInvite.text", "env.share.manage.cancelInvite"),
                 Ask::Demote(_) if mine => words("env.share.stopAdmin.title", "env.share.stopAdmin.text", "env.share.manage.stopAdmin"),
@@ -267,16 +275,17 @@ impl PeopleModel {
                 title: Msg::with(if i_own { "env.share.stop.title" } else { "env.share.leave.title" }, &[("title", streamer::shown(&share.title))]),
                 text: if i_own { Msg::with("env.people.stop.text", &[("count", others.to_string())]) } else { Msg::new("env.share.leave.text") },
                 button: label.clone(),
+                busy: st.ask_busy.then(|| end("env.people.busy.stop", "env.people.busy.leave")),
+                error: st.ask_error.clone(),
             }),
             label,
-            busy: st.ask_busy.then(|| end("env.people.busy.stop", "env.people.busy.leave")),
-            error: st.ask_error.clone(),
         };
         drop(st);
         Some(PeopleState { inside, waiting, manager, owner_name: share.owner.name.clone(), adding, only_me, danger })
     }
 
-    /// The open confirm's button: the confirm closes, the row (or the danger card) shows what happens.
+    /// The open confirm's button. A person's closes on the Mac and their row shows what happens; else it stays, busy, and says why
+    /// it did not work.
     pub fn confirm(self: &Arc<Self>) {
         let ask = self.st.lock().ask.clone();
         match ask {
@@ -302,13 +311,27 @@ impl PeopleModel {
     }
 
     fn run(self: &Arc<Self>, act: Act, member: &str) {
+        let of = |s: &Inner, member: &str| s.ask.as_ref().and_then(Ask::row) == Some(member);
+        let end = move |s: &mut Inner, member: String, e: Option<Msg>| {
+            s.row_busy.remove(&member);
+            let asked = cfg!(windows) && of(s, &member);
+            match e {
+                Some(e) if asked => s.ask_error = Some(e),
+                Some(e) => _ = s.row_error.insert(member, (e, act)),
+                None if asked => s.ask = None,
+                None => {}
+            }
+        };
         {
             let mut s = self.st.lock();
             if s.row_busy.contains_key(member) {
                 return;
             }
-            if s.ask.as_ref().and_then(Ask::row) == Some(member) {
-                s.ask = None;
+            if of(&s, member) {
+                s.ask_error = None;
+                if !cfg!(windows) {
+                    s.ask = None;
+                }
             }
             s.row_busy.insert(member.to_owned(), act.busy());
             s.row_error.remove(member);
@@ -321,18 +344,10 @@ impl PeopleModel {
                 Act::MakeAdmin => m.sync.set_admin(&m.id, &row, true),
                 Act::Demote => m.sync.set_admin(&m.id, &row, false),
             };
-            m.change(|s| {
-                s.row_busy.remove(&row);
-                if let Some(e) = e {
-                    s.row_error.insert(row, (e, act));
-                }
-            });
+            m.change(|s| end(s, row, e));
         });
         if !started {
-            self.change(|s| {
-                s.row_busy.remove(member);
-                s.row_error.insert(member.to_owned(), (Msg::new("env.share.err.failed"), act));
-            });
+            self.change(|s| end(s, member.to_owned(), Some(Msg::new("env.share.err.failed"))));
         }
     }
 

@@ -8,6 +8,7 @@ pub mod dates;
 #[cfg(windows)]
 pub mod dpapi;
 pub mod folders;
+pub mod git;
 pub mod i18n;
 pub mod json;
 pub mod mask;

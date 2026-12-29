@@ -7,71 +7,14 @@ use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use orbiterm_base::{t, tp};
-use orbiterm_ui::{c, ca, layer, mono};
+use orbiterm_ui::askbox::{Tone, button, buttons, head, shell, text};
+use orbiterm_ui::{c, ca, layer};
 
 /// The API keeps this many letters of a nickname.
 const NICK_MAX: usize = orbiterm_cloud::social::NICKNAME_MAX;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Tone {
-    Plain,
-    Go,
-    Danger,
-}
-
-/// `.mn-btn`, with `.go` (green) or `.danger` (red).
-fn mn_btn(id: &'static str, label: String, tone: Tone) -> Stateful<Div> {
-    let (edge, ink) = match tone {
-        Tone::Plain => (ca("accent", 0.35), c("txt")),
-        Tone::Go => (ca("green", 0.6), c("green")),
-        Tone::Danger => (c("red"), c("red")),
-    };
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .min_w(u(28.0))
-        .h(u(26.0))
-        .px(u(7.0))
-        .rounded(u(4.0))
-        .border_1()
-        .border_color(edge)
-        .text_color(ink)
-        .cursor_pointer()
-        .hover(move |s| match tone {
-            Tone::Plain => s.border_color(c("accent")).text_color(c("hi")).shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.35)).blur_radius(px(10.0))]),
-            Tone::Go => s.bg(c("green")).text_color(c("ink")),
-            Tone::Danger => s.bg(c("red")).text_color(c("ink")).shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("red", 0.45)).blur_radius(px(12.0))]),
-        })
-        .aria_label(label.clone())
-        .child(label)
-}
-
-/// The box itself: `edge` is its border colour, `glow` the colour of the light around it.
-fn shell(width: f32, edge: Hsla, glow: Hsla) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .w(u(width))
-        .max_w_full()
-        .pt(u(16.0))
-        .px(u(18.0))
-        .pb(u(14.0))
-        .rounded(u(8.0))
-        .border_1()
-        .border_color(edge)
-        .bg(ca("surface", 0.8))
-        .font_family(mono())
-        .text_size(u(10.0))
-        .text_color(c("txt"))
-        .shadow(vec![BoxShadow::new(px(0.0), px(0.0), glow).blur_radius(px(22.0)), BoxShadow::new(px(0.0), px(18.0), black().opacity(0.65)).blur_radius(px(44.0))])
-}
-
-fn head(title: String) -> Div {
-    div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(10.8)).line_height(relative(1.35)).child(title)
-}
+/// The text's size in these boxes.
+const SIZE: f32 = 10.0;
 
 /// A title with a person in it (`<b>name<i>#tag</i></b>` inside the bold title): the name is one more `b`, so it is 1.08 times
 /// again as large and as heavy as can be, its tag italic.
@@ -81,10 +24,6 @@ fn head_of(key: &str, name: &str, tag: &str) -> Div {
     let part = |s: &str| (!s.is_empty()).then(|| div().child(s.to_owned()));
     let who = div().flex().items_baseline().text_size(u(11.664)).font_weight(FontWeight::BLACK).child(name.to_owned()).child(div().italic().child(tag.to_owned()));
     div().flex().flex_wrap().items_baseline().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(10.8)).line_height(relative(1.35)).children(part(before)).child(who).children(part(after))
-}
-
-fn text(body: String) -> Div {
-    div().mt(u(8.0)).mb(u(14.0)).text_color(c("dim")).text_size(u(10.0)).line_height(relative(1.5)).child(body)
 }
 
 struct RemoveBox {
@@ -104,27 +43,24 @@ impl Focusable for RemoveBox {
 
 impl Render for RemoveBox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        shell(340.0, ca("red", 0.5), ca("red", 0.18))
+        shell(340.0, ca("red", 0.5), ca("red", 0.18), SIZE)
             .id("mn-remove")
             .role(Role::AlertDialog)
             .aria_label(self.title.clone())
             .track_focus(&self.focus)
-            .child(head(self.title.clone()))
+            .child(head(self.title.clone(), SIZE))
             .child(text(self.body.clone()))
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(u(8.0))
-                    .child(mn_btn("mn-no", t("common.cancel"), Tone::Plain).on_click(|_, window, cx| layer::close_sheet(window, cx)))
-                    .child(mn_btn("mn-yes", t("common.remove"), Tone::Danger).on_click(cx.listener(|this, _, window, cx| {
+                buttons()
+                    .child(button("mn-no", t("common.cancel"), Tone::Plain).on_click(|_, window, cx| layer::close_sheet(window, cx)))
+                    .child(button("mn-yes", t("common.remove"), Tone::Danger).on_click(cx.listener(|this, _, window, cx| {
                         let (id, place) = (this.id.clone(), this.place);
                         this.store.update(cx, |m, cx| m.remove(&id, place, cx));
                         layer::close_sheet(window, cx);
                     }))),
             )
-            .on_key_down(cx.listener(|_, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "enter" {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "enter" && this.focus.is_focused(window) {
                     layer::close_sheet(window, cx);
                 }
             }))
@@ -197,7 +133,7 @@ impl Render for NickBox {
             .child(div().text_color(c("accent")).font_weight(FontWeight::BOLD).child("✎"))
             .child(div().flex_1().min_w_0().text_size(u(18.0)).font_weight(if empty { FontWeight::NORMAL } else { FontWeight::BOLD }).text_color(if empty { c("dim2") } else { c("hi") }).child(Input::new(&self.input)))
             .child(div().text_color(c("dim")).text_size(u(9.0)).child(format!("{n}/{NICK_MAX}")));
-        shell(420.0, ca("accent", 0.55), ca("accent", 0.18))
+        shell(420.0, ca("accent", 0.55), ca("accent", 0.18), SIZE)
             .id("mn-nick")
             .role(Role::Dialog)
             .aria_label(self.title.clone())
@@ -205,12 +141,9 @@ impl Render for NickBox {
             .child(text(t("cloud.nick.body")))
             .child(field)
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(u(8.0))
-                    .child(mn_btn("mn-close", t("common.cancel"), Tone::Plain).on_click(|_, window, cx| layer::close_sheet(window, cx)))
-                    .child(mn_btn("mn-save", t("common.save"), Tone::Go).on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))),
+                buttons()
+                    .child(button("mn-close", t("common.cancel"), Tone::Plain).on_click(|_, window, cx| layer::close_sheet(window, cx)))
+                    .child(button("mn-save", t("common.save"), Tone::Go).on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))),
             )
     }
 }

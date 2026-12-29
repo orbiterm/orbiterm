@@ -345,18 +345,28 @@ impl Live {
         for s in &fr.sprites {
             self.place_sprite(s);
         }
-        // ship
-        {
-            let n = self.scene.node_mut(self.ship_root);
-            match &fr.ship {
-                Some(sh) => {
-                    n.visible = sh.visible;
-                    n.position = v3(sh.pose.pos);
-                    n.rotation = qf(sh.pose.quat);
-                    n.scale = Vec3::splat(sh.scale as f32);
-                }
-                None => n.visible = false,
+        self.set_ship(&fr);
+        self.set_lights(&fr);
+        self.fill_ribbons(&fr);
+
+        let mut s = passes::linear();
+        s.msaa = 4;
+        self.renderer.render(enc, &mut self.scene, &self.camera, &self.targets.hdr, &s, (t / 1000.0) as f32);
+        self.bloom(enc, &fr);
+        fr
+    }
+
+    /// The ship as this frame has it: seen or not, where, how far faded and how bright.
+    fn set_ship(&mut self, fr: &scene::Frame) {
+        let n = self.scene.node_mut(self.ship_root);
+        match &fr.ship {
+            Some(sh) => {
+                n.visible = sh.visible;
+                n.position = v3(sh.pose.pos);
+                n.rotation = qf(sh.pose.quat);
+                n.scale = Vec3::splat(sh.scale as f32);
             }
+            None => n.visible = false,
         }
         if let Some(sh) = &fr.ship {
             for m in &self.ship_mats {
@@ -372,6 +382,10 @@ impl Live {
                 }
             }
         }
+    }
+
+    /// The engines' lights, the ones on the ship and the flash of a shot.
+    fn set_lights(&mut self, fr: &scene::Frame) {
         for (i, id) in self.engine_lights.iter().enumerate() {
             let n = self.scene.node_mut(*id);
             match fr.engine_lights.get(i) {
@@ -388,31 +402,28 @@ impl Live {
                 }
             }
         }
-        {
-            let n = self.scene.node_mut(self.key);
-            n.position = Vec3::new(8.0, 9.0, 12.0);
-            if let NodeKind::Light(l) = &mut n.kind {
-                l.intensity = fr.key_intensity as f32;
-                l.kind = LightKind::Directional { target: fr.ship.as_ref().map_or(Vec3::ZERO, |s| v3(s.pose.pos)) };
-            }
-            if let NodeKind::Light(l) = &mut self.scene.node_mut(self.front).kind {
-                l.intensity = fr.front_intensity as f32;
-            }
-            let n = self.scene.node_mut(self.muzzle_light);
-            if let NodeKind::Light(l) = &mut n.kind {
-                l.intensity = fr.muzzle_light.map_or(0.0, |m| m.1 as f32);
-            }
-            if let Some((p, _)) = fr.muzzle_light {
-                n.position = v3(p);
-            }
+        let n = self.scene.node_mut(self.key);
+        n.position = Vec3::new(8.0, 9.0, 12.0);
+        if let NodeKind::Light(l) = &mut n.kind {
+            l.intensity = fr.key_intensity as f32;
+            l.kind = LightKind::Directional { target: fr.ship.as_ref().map_or(Vec3::ZERO, |s| v3(s.pose.pos)) };
         }
-        self.fill_ribbons(&fr);
+        if let NodeKind::Light(l) = &mut self.scene.node_mut(self.front).kind {
+            l.intensity = fr.front_intensity as f32;
+        }
+        let n = self.scene.node_mut(self.muzzle_light);
+        if let NodeKind::Light(l) = &mut n.kind {
+            l.intensity = fr.muzzle_light.map_or(0.0, |m| m.1 as f32);
+        }
+        if let Some((p, _)) = fr.muzzle_light {
+            n.position = v3(p);
+        }
+    }
 
+    /// The light round what is bright, and the picture that comes out: a prefilter, 4 steps down, 4 up.
+    fn bloom(&mut self, enc: &mut wgpu::CommandEncoder, fr: &scene::Frame) {
+        let (w, h) = self.size;
         let tg = &mut self.targets;
-        let mut s = passes::linear();
-        s.msaa = 4;
-        self.renderer.render(enc, &mut self.scene, &self.camera, &tg.hdr, &s, (t / 1000.0) as f32);
-        // bloom: prefilter, 4 downs, 4 ups
         let lin = passes::linear();
         let bu = |a: [f32; 4], mode: u32| BloomU { a, mode: [mode, 0, 0, 0] };
         tg.pre.material.set_uniforms(&bu([1.0 / w as f32, 1.0 / h as f32, 1.0, 0.6], 0));
@@ -430,7 +441,6 @@ impl Live {
         tg.comp.material.set_uniforms(&bu([fr.bloom as f32, fr.gain as f32, 0.0, 0.0], 3));
         let out = Settings { tone_mapping: ToneMapping::Aces, exposure: 1.0, srgb_output: true, clear: Some(([0.0; 3], 0.0)), pixel_ratio: 1.0, msaa: 1 };
         tg.comp.to_target(&mut self.renderer, enc, &tg.layer, &out);
-        fr
     }
 
     fn fill_ribbons(&mut self, fr: &scene::Frame) {

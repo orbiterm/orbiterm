@@ -1,11 +1,13 @@
 //! A message's text drawn: words with `inline code`, quoted lines, and code boxes with colours. Its text can be selected with
 //! the mouse. Links stay text, as in the original.
 
+use crate::flow::{FlowLayout, flow};
 use crate::text::{self, Block, Piece, Tok};
 use crate::{sans, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
+use orbiterm_ui::fade::{Edge, faded};
 use orbiterm_ui::{self as ui, c, ca, mono};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -19,7 +21,30 @@ const FOLD_LINES: usize = 15;
 #[derive(Clone)]
 pub struct Part {
     pub text: SharedString,
-    layout: TextLayout,
+    layout: Drawn,
+}
+
+/// Where a part was drawn: a plain text, or words with `inline code`.
+#[derive(Clone)]
+enum Drawn {
+    Text(TextLayout),
+    Flow(FlowLayout),
+}
+
+impl Drawn {
+    fn bottom(&self) -> Pixels {
+        match self {
+            Drawn::Text(l) => l.bounds().bottom(),
+            Drawn::Flow(l) => l.bounds().bottom(),
+        }
+    }
+
+    fn index_at(&self, at: Point<Pixels>) -> usize {
+        match self {
+            Drawn::Text(l) => l.index_for_position(at).unwrap_or_else(|near| near),
+            Drawn::Flow(l) => l.index_for_position(at),
+        }
+    }
 }
 
 /// A place in a message's text.
@@ -31,9 +56,9 @@ pub struct Spot {
 
 /// The place nearest to a point of the window. The parts must have been drawn.
 pub fn spot(parts: &[Part], at: Point<Pixels>) -> Option<Spot> {
-    let part = parts.iter().position(|p| at.y < p.layout.bounds().bottom()).unwrap_or(parts.len().checked_sub(1)?);
+    let part = parts.iter().position(|p| at.y < p.layout.bottom()).unwrap_or(parts.len().checked_sub(1)?);
     let p = &parts[part];
-    let at = p.layout.index_for_position(at).unwrap_or_else(|near| near).min(p.text.len());
+    let at = p.layout.index_at(at).min(p.text.len());
     Some(Spot { part, at })
 }
 
@@ -72,6 +97,8 @@ pub struct Read {
     src: String,
     pub jumbo: bool,
     blocks: Vec<Made>,
+    /// Code that can't be coloured at once, and its language if that is known: it is shown plain until `text::prepare` is through.
+    waiting: Vec<(String, Option<String>)>,
 }
 
 fn words(pieces: &[Piece], quote: bool) -> Made {
@@ -114,26 +141,40 @@ fn untabbed(code: &str) -> String {
 impl Read {
     pub fn new(src: &str) -> Read {
         let blocks = text::parse(src).blocks;
+        let mut waiting = Vec::new();
         let blocks = blocks
             .into_iter()
             .map(|b| match b {
                 Block::Text(p) => words(&p, false),
                 Block::Quote(p) => words(&p, true),
                 Block::Code { lang, code } => {
-                    let lang = text::known_lang(&lang).map_or_else(|| text::guess_lang(&code), str::to_owned);
+                    // A name highlight.js knows is shown as it was written ("Js"); else the language is guessed.
+                    let known = text::known_lang(&lang);
+                    let named = known.map(|_| text::lang_name(&lang));
+                    let lang = known.map(str::to_owned).or_else(|| text::guess_ready(&code));
+                    let ready = lang.as_deref().is_some_and(text::is_warm);
+                    if !ready {
+                        waiting.push((code.clone(), lang.clone()));
+                    }
+                    let lang = lang.unwrap_or_default();
                     let shown = untabbed(&code);
                     let start = shown.match_indices('\n').nth(FOLD_LINES).map_or(shown.len(), |(i, _)| i);
-                    let name = text::lang_name(&lang);
+                    let name = named.unwrap_or_else(|| text::lang_name(&lang));
                     let name = if name.is_empty() { t("messages.code") } else { name };
-                    Made::Code { name, lines: shown.split('\n').count(), marks: text::highlight(&shown, &lang), start, shown: shown.into(), code }
+                    Made::Code { name, lines: shown.split('\n').count(), marks: if ready { text::highlight(&shown, &lang) } else { Vec::new() }, start, shown: shown.into(), code }
                 }
             })
             .collect();
-        Read { src: src.to_owned(), jumbo: text::only_emoji(src), blocks }
+        Read { src: src.to_owned(), jumbo: text::only_emoji(src), blocks, waiting }
     }
 
+    /// Still what `src` reads as: its text is the same and no code that was waited for is ready since.
     pub fn is(&self, src: &str) -> bool {
-        self.src == src
+        self.src == src && !self.waiting.iter().any(|(code, lang)| lang.clone().or_else(|| text::guess_ready(code)).is_some_and(|l| text::is_warm(&l)))
+    }
+
+    pub fn waiting(&self) -> Vec<(String, Option<String>)> {
+        self.waiting.clone()
     }
 }
 
@@ -146,7 +187,7 @@ pub fn code_of(body: &str) -> Option<String> {
 fn tok_color(t: Tok) -> Hsla {
     match t {
         Tok::Keyword => c("accent"),
-        Tok::Str | Tok::Add => c("green"),
+        Tok::Str => c("green"),
         Tok::Number => c("amber"),
         Tok::Comment | Tok::Meta => c("dim"),
         Tok::Title => c("cyan"),
@@ -182,16 +223,20 @@ pub fn draw(read: &Read, jumbo: bool, s: &Shown) -> (Div, Vec<Part>) {
             let over = (!sel.is_empty()).then(|| (sel, HighlightStyle { background_color: Some(ca("accent", 0.38)), ..Default::default() }));
             let marks: Vec<_> = combine_highlights(marks, over).collect();
             let styled = StyledText::new(text.clone()).with_highlights(marks);
-            parts.push(Part { text, layout: styled.layout().clone() });
+            parts.push(Part { text, layout: Drawn::Text(styled.layout().clone()) });
             styled
         };
         col = match made {
             Made::Words { text, chips, quote } => {
-                let chip = HighlightStyle { background_color: Some(ca("deep", 0.6)), color: Some(c("accent-soft")), ..Default::default() };
-                let styled = part(text.clone(), chips.iter().map(|r| (r.clone(), chip)).collect());
-                let styled = styled.with_font_family_overrides(chips.iter().map(|r| (r.clone(), mono())));
-                let line = div().min_w_0().child(styled);
-                col.child(if *quote { line.my(u(2.0)).px(u(8.0)).border_l_2().border_color(c("dim2")).text_color(c("dim")) } else { line })
+                let line = div().min_w_0();
+                let line = if chips.is_empty() {
+                    line.child(part(text.clone(), Vec::new()))
+                } else {
+                    let words = flow(text.clone(), chips.clone(), covered(s.selected, parts.len(), text.len()));
+                    parts.push(Part { text: text.clone(), layout: Drawn::Flow(words.layout().clone()) });
+                    line.child(words)
+                };
+                col.child(if *quote { line.my(u(2.0)).py(u(1.0)).px(u(8.0)).border_l_2().border_color(c("dim2")).text_color(c("dim")) } else { line })
             }
             Made::Code { name, code, shown, start, lines, marks } => {
                 let id = format!("{}-c{i}", s.key);
@@ -210,8 +255,7 @@ fn code_box(id: String, name: &str, code: &str, styled: StyledText, folded: Opti
     let copied = s.copied == Some(&id);
     let (press, open) = (s.press.clone(), s.press.clone());
     let (code, key, open_key) = (code.to_owned(), id.clone(), id.clone());
-    let ground = c("bg").blend(ca("deep", 0.7));
-    let mut inside = div().id(SharedString::from(format!("{id}-pre"))).overflow_x_scroll().px(u(10.0)).py(u(7.0)).child(div().flex_none().whitespace_nowrap().child(styled));
+    let mut inside = div().id(SharedString::from(format!("{id}-pre"))).when(folded.is_some(), |d| d.max_h(u(270.0))).overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::thin()).px(u(10.0)).py(u(7.0)).child(div().flex_none().whitespace_nowrap().child(styled));
     // The wheel goes on scrolling the conversation over it.
     inside.style().restrict_scroll_to_axis = Some(true);
     div()
@@ -239,7 +283,7 @@ fn code_box(id: String, name: &str, code: &str, styled: StyledText, folded: Opti
                 .text_size(u(11.0))
                 .line_height(relative(1.4))
                 .text_color(c("dim"))
-                .child(name.to_owned())
+                .child(orbiterm_ui::shape::spaced(name, 0.04, u(11.0)))
                 .child(
                     div()
                         .id(SharedString::from(format!("{id}-copy")))
@@ -254,13 +298,15 @@ fn code_box(id: String, name: &str, code: &str, styled: StyledText, folded: Opti
                         .map(|d| if copied { d.border_color(c("green")).text_color(c("green")) } else { d.border_color(ca("accent", 0.35)).text_color(c("txt")).hover(|s| s.border_color(c("accent")).text_color(c("hi"))) })
                         .aria_label(t("messages.copyCode"))
                         .tooltip(ui::tip(t("messages.copyCode")))
+                        // A button's letters are not spaced: `letter-spacing` starts anew in it.
                         .child(if copied { format!("{} ✓", t("common.copied")) } else { t("common.copy") })
                         .on_click(move |_, window, cx| press(Press::Copy(key.clone(), code.clone()), window, cx)),
                 ),
         )
-        .child(div().relative().text_color(c("hi")).child(inside).when(folded.is_some(), |d| {
-            d.child(div().absolute().left_0().right_0().bottom_0().h(relative(0.3)).bg(linear_gradient(180.0, linear_color_stop(ground.opacity(0.0), 0.0), linear_color_stop(ground, 1.0))))
-        }))
+        .child({
+            let text = div().relative().text_color(c("hi")).child(inside);
+            if folded.is_some() { faded(text).edge(Edge::Bottom, |long| long * 0.3).into_any_element() } else { text.into_any_element() }
+        })
         .when_some(folded, |d, lines| {
             let label = tp("messages.showAll", &[("lines", &lines.to_string())]);
             d.child(
@@ -273,7 +319,6 @@ fn code_box(id: String, name: &str, code: &str, styled: StyledText, folded: Opti
                     .border_t_1()
                     .border_color(ca("accent", 0.16))
                     .bg(ca("accent", 0.08))
-                    .hover(|s| s.bg(ca("accent", 0.16)))
                     .text_size(u(11.0))
                     .text_color(c("accent"))
                     .map(|d| d.cursor(ui::shape::pointer()))

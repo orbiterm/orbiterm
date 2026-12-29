@@ -14,6 +14,11 @@ use std::{
     collections::VecDeque, fmt::Debug, iter::Peekable, ops::Range, rc::Rc, slice, time::Duration,
 };
 
+// ORBITERM: css's `mask-image`.
+mod fade;
+pub use fade::EdgeFade;
+pub(crate) use fade::Fade;
+
 #[expect(missing_docs)]
 pub type DrawOrder = u32;
 
@@ -71,6 +76,8 @@ pub struct Scene {
     animations: Vec<SpriteAnimation>,
     // HERDR: Quad is a GPU buffer layout. Keep timed fills out of that layout.
     quad_animations: Vec<QuadAnimation>,
+    // ORBITERM: the fades everything painted now lies under.
+    pub(crate) fades: Vec<Fade>,
 }
 
 #[expect(missing_docs)]
@@ -93,11 +100,27 @@ impl Scene {
         self.rings.clear();
         self.animations.clear();
         self.quad_animations.clear();
+        self.fades.clear();
     }
 
     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
     /// sprite's color is taken as its color before the animation's alpha.
     pub(crate) fn insert_animated_sprite(
+        &mut self,
+        sprite: MonochromeSprite,
+        animation: SpriteAnimation,
+    ) {
+        if self.fades.is_empty() {
+            return self.keep_animated_sprite(sprite, animation);
+        }
+        for piece in fade::faded(&self.fades, sprite.into()) {
+            if let Primitive::MonochromeSprite(sprite) = piece {
+                self.keep_animated_sprite(sprite, animation);
+            }
+        }
+    }
+
+    fn keep_animated_sprite(
         &mut self,
         mut sprite: MonochromeSprite,
         mut animation: SpriteAnimation,
@@ -256,7 +279,13 @@ impl Scene {
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
-        self.try_insert_primitive(primitive.into());
+        if self.fades.is_empty() {
+            self.try_insert_primitive(primitive.into());
+            return;
+        }
+        for piece in fade::faded(&self.fades, primitive.into()) {
+            self.try_insert_primitive(piece);
+        }
     }
 
     /// Returns whether the primitive was kept, rather than clipped away.
@@ -336,6 +365,8 @@ impl Scene {
     }
 
     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
+        // ORBITERM: these are the pieces the fades left.
+        let fades = std::mem::take(&mut self.fades);
         for operation in &prev_scene.paint_operations[range] {
             match operation {
                 PaintOperation::Primitive(primitive) => {
@@ -353,6 +384,7 @@ impl Scene {
                 PaintOperation::EndLayer => self.pop_layer(),
             }
         }
+        self.fades = fades;
     }
 
     pub fn finish(&mut self) {

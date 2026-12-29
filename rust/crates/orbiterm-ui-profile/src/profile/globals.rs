@@ -10,6 +10,44 @@ pub(super) struct Open {
 
 impl Global for Open {}
 
+/// The way down to the comments. What comes later over them (the badges, the tokens) pushes them away, so for some seconds the
+/// page goes after them, until somebody scrolls.
+pub(super) struct Reveal {
+    asked: Instant,
+    /// Where it sent the page last.
+    goal: Cell<Option<Pixels>>,
+    left: Cell<bool>,
+}
+
+impl Reveal {
+    pub(super) fn new() -> Reveal {
+        Reveal { asked: Instant::now(), goal: Cell::default(), left: Cell::new(false) }
+    }
+
+    pub(super) fn ended(&self) -> bool {
+        self.left.get() || self.asked.elapsed() > Duration::from_secs(6)
+    }
+
+    /// Laid over the comments: moves the page until their upper edge is at its own.
+    pub(super) fn down(self: Rc<Self>, scroll: ScrollHandle) -> impl IntoElement {
+        let look = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            window.defer(cx, move |_, cx| {
+                let at = scroll.offset();
+                let last = self.goal.get();
+                if last.is_some_and(|last| !scroll.is_gliding() && (last - at.y).abs() > px(1.0)) {
+                    return self.left.set(true);
+                }
+                let goal = (at.y + scroll.bounds().top() - bounds.top() + px(12.0)).clamp(-scroll.max_offset().y, px(0.0));
+                if last.is_none_or(|last| (last - goal).abs() > px(1.0)) {
+                    self.goal.set(Some(goal));
+                    scroll.glide(point(at.x, goal), cx);
+                }
+            })
+        };
+        canvas(look, |_, _, _, _| ()).absolute().size_full()
+    }
+}
+
 /// A person's page in a tab (`"me"` for yours).
 pub fn open(id: &str, window: &mut Window, cx: &mut App) {
     open_with(id, Opts::default(), window, cx);
@@ -51,7 +89,7 @@ pub(super) fn show(id: &str, opts: Opts, comments: bool, window: &mut Window, cx
                 p.again(opts, window, cx);
             }
             if comments {
-                p.reveal = Some(Instant::now());
+                p.reveal = Some(Rc::new(Reveal::new()));
                 cx.notify();
             }
         });

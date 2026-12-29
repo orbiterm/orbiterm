@@ -44,23 +44,29 @@ pub fn cleanup_proof_key(top: &str) -> String {
     format!("{top}\0{head}\0{index_time}\0{}\0{}", paths.len(), h.finish())
 }
 
+/// The worktree's changed paths as they are now.
+struct Now {
+    /// The blob of each.
+    blobs: HashMap<String, String>,
+    gone: Vec<String>,
+    /// Those nothing can be said of.
+    unproven: HashSet<String>,
+}
+
 /// Whether everything a worktree holds is in its base already, by content and not by commits: a squash merge leaves the
 /// commits out of the base but every file's content in it. Reads only. Anything unclear is "not done".
 pub fn cleanup_proof(top: &str, pr: Option<&Pr>) -> CleanupProof {
     let mut r = CleanupProof::default();
+    let unknown = |text: String, key: String| CleanupProof { unknown: true, text, key, ..Default::default() };
     let cant = |base: &str| tp("gitship.proof.cantTell", &[("base", base)]);
     let Some(mut s) = worktree_status(top, None, true) else {
-        r.unknown = true;
-        r.text = cant("main");
-        return r;
+        return unknown(cant("main"), String::new());
     };
     s.pr = pr.cloned();
     let s = revalidate(s);
     let base = if s.base.is_empty() { "main".to_string() } else { s.base.clone() };
     if s.base_rev.is_empty() || s.merge_base.is_empty() {
-        r.unknown = true;
-        r.text = cant(&base);
-        return r;
+        return unknown(cant(&base), String::new());
     }
     let list = |args: &[&str]| -> Option<Vec<String>> {
         let o = git(top, args, &Opts::read(60)).filter(|o| o.ok())?;
@@ -70,9 +76,7 @@ pub fn cleanup_proof(top: &str, pr: Option<&Pr>) -> CleanupProof {
         list(&["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", &s.merge_base]),
         list(&["ls-files", "-z", "--others", "--exclude-standard"]),
     ) else {
-        r.unknown = true;
-        r.text = cant(&base);
-        return r;
+        return unknown(cant(&base), String::new());
     };
     let mut paths: Vec<String> = vec![];
     let mut seen = HashSet::new();
@@ -98,103 +102,14 @@ pub fn cleanup_proof(top: &str, pr: Option<&Pr>) -> CleanupProof {
         return r;
     }
     if paths.len() > 2000 {
-        r.unknown = true;
-        r.text = t("gitship.proof.tooMany");
-        return r;
+        return unknown(t("gitship.proof.tooMany"), r.key);
     }
-    // The blob each path has now (clean filters, line endings as git would store it). A name with a line break, or one that
-    // starts with the quote git would undo, can't be sent one per line: it isn't proven. A folder (a nested repo) can't be
-    // hashed either, and a link's blob is where it points, not what is there.
-    let mut current: HashMap<String, String> = HashMap::new();
-    let mut unproven: HashSet<String> = HashSet::new();
-    let (mut gone, mut on_disk): (Vec<String>, Vec<String>) = (vec![], vec![]);
-    for p in &paths {
-        if p.contains('\n') || p.starts_with('"') {
-            unproven.insert(p.clone());
-            continue;
-        }
-        match std::fs::symlink_metadata(format!("{top}/{p}")) {
-            Err(_) => gone.push(p.clone()),
-            Ok(m) if m.is_symlink() => {
-                let to = std::fs::read_link(format!("{top}/{p}")).ok().map(|l| l.as_os_str().as_encoded_bytes().to_vec());
-                let oid = to.and_then(|to| git(top, &["hash-object", "--stdin"], &Opts::read(10).input(to))).filter(|h| h.ok()).map(|h| h.out_str().trim().to_string());
-                match oid {
-                    Some(o) => drop(current.insert(p.clone(), o)),
-                    None => drop(unproven.insert(p.clone())),
-                }
-            }
-            Ok(m) if !m.is_file() => {
-                unproven.insert(p.clone());
-            }
-            Ok(_) => on_disk.push(p.clone()),
-        }
-    }
-    if !on_disk.is_empty() {
-        let h = git(top, &["hash-object", "--stdin-paths"], &Opts::read(120).input(format!("{}\n", on_disk.join("\n")).into_bytes())).filter(|h| h.ok());
-        let Some(h) = h else {
-            r.unknown = true;
-            r.text = cant(&base);
-            return r;
-        };
-        let oids: Vec<String> = h.out_str().lines().map(String::from).collect();
-        if oids.len() == on_disk.len() {
-            for (p, o) in on_disk.iter().zip(oids) {
-                current.insert(p.clone(), o);
-            }
-        } else {
-            unproven.extend(on_disk.iter().cloned());
-        }
-    }
-    // A deleted path is in the base's way of things when the base doesn't have the file at its tip either.
-    for part in parts(&gone) {
-        let base = s.base_ref();
-        let mut a = vec!["ls-tree", "-r", "-z", "--name-only", "--full-tree", &base, "--"];
-        a.extend(part.iter().map(|p| p.as_str()));
-        let Some(o) = git(&s.main, &a, &Opts::read(60)).filter(|o| o.ok()) else {
-            r.unknown = true;
-            r.text = cant(&s.base);
-            return r;
-        };
-        unproven.extend(o.out_str().split('\0').filter(|p| !p.is_empty()).map(String::from));
-    }
-    // The base's history of those paths: every blob each has had.
-    let mut history: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut revs = vec![s.base_ref()];
-    if let Some(remote) = s.remote.as_ref().map(|r| r.name.clone()).filter(|n| !n.is_empty()) {
-        let origin = format!("refs/remotes/{remote}/{base}");
-        if !revs.contains(&origin) && commit_of(&s.main, &origin).is_some() {
-            revs.push(origin);
-        }
-    }
-    let wanted: Vec<String> = current.keys().cloned().collect();
-    for rev in &revs {
-        for part in parts(&wanted) {
-            let mut a = strs(&["log", rev, "--raw", "--no-abbrev", "--no-renames", "-z", "--format=", "--"]);
-            a.extend(part.iter().cloned());
-            let Some(o) = exec(&s.main, &a, &Opts::read(120)).filter(|o| o.ok()) else {
-                r.unknown = true;
-                r.text = cant(&base);
-                return r;
-            };
-            // :<mode> <mode> <old> <new> <letter> NUL <path> NUL; the gaps between commits aren't records.
-            let out = o.out_str();
-            let tokens: Vec<&str> = out.split('\0').filter(|x| !x.is_empty()).collect();
-            let mut k = 0;
-            while k < tokens.len() {
-                if tokens[k].starts_with(':') && k + 1 < tokens.len() {
-                    let f: Vec<&str> = tokens[k].split(' ').filter(|x| !x.is_empty()).collect();
-                    if f.len() >= 5 {
-                        history.entry(tokens[k + 1].to_string()).or_default().insert(f[3].to_string());
-                    }
-                    k += 2;
-                } else {
-                    k += 1;
-                }
-            }
-        }
-    }
-    let mut missing: Vec<String> = unproven.into_iter().collect();
-    for (p, oid) in &current {
+    let Some(mut now) = blobs_now(top, &paths) else { return unknown(cant(&base), r.key) };
+    let Some(kept) = still_in_base(&s, &now.gone) else { return unknown(cant(&s.base), r.key) };
+    now.unproven.extend(kept);
+    let Some(history) = base_history(&s, &base, &now.blobs) else { return unknown(cant(&base), r.key) };
+    let mut missing: Vec<String> = now.unproven.into_iter().collect();
+    for (p, oid) in &now.blobs {
         if !history.get(p).is_some_and(|h| h.contains(oid)) {
             missing.push(p.clone());
         }
@@ -216,4 +131,95 @@ pub fn cleanup_proof(top: &str, pr: Option<&Pr>) -> CleanupProof {
         r.text = tp("gitship.proof.commits", &[("count", &s.ahead.to_string()), ("base", &base)]);
     }
     r
+}
+
+/// The blob each path has now (clean filters, line endings as git would store it). A name with a line break, or one that
+/// starts with the quote git would undo, can't be sent one per line: it isn't proven. A folder (a nested repo) can't be
+/// hashed either, and a link's blob is where it points, not what is there.
+fn blobs_now(top: &str, paths: &[String]) -> Option<Now> {
+    let mut current: HashMap<String, String> = HashMap::new();
+    let mut unproven: HashSet<String> = HashSet::new();
+    let (mut gone, mut on_disk): (Vec<String>, Vec<String>) = (vec![], vec![]);
+    for p in paths {
+        if p.contains('\n') || p.starts_with('"') {
+            unproven.insert(p.clone());
+            continue;
+        }
+        match std::fs::symlink_metadata(format!("{top}/{p}")) {
+            Err(_) => gone.push(p.clone()),
+            Ok(m) if m.is_symlink() => {
+                let to = std::fs::read_link(format!("{top}/{p}")).ok().map(|l| l.as_os_str().as_encoded_bytes().to_vec());
+                let oid = to.and_then(|to| git(top, &["hash-object", "--stdin"], &Opts::read(10).input(to))).filter(|h| h.ok()).map(|h| h.out_str().trim().to_string());
+                match oid {
+                    Some(o) => drop(current.insert(p.clone(), o)),
+                    None => drop(unproven.insert(p.clone())),
+                }
+            }
+            Ok(m) if !m.is_file() => {
+                unproven.insert(p.clone());
+            }
+            Ok(_) => on_disk.push(p.clone()),
+        }
+    }
+    if !on_disk.is_empty() {
+        let h = git(top, &["hash-object", "--stdin-paths"], &Opts::read(120).input(format!("{}\n", on_disk.join("\n")).into_bytes())).filter(|h| h.ok())?;
+        let oids: Vec<String> = h.out_str().lines().map(String::from).collect();
+        if oids.len() == on_disk.len() {
+            for (p, o) in on_disk.iter().zip(oids) {
+                current.insert(p.clone(), o);
+            }
+        } else {
+            unproven.extend(on_disk.iter().cloned());
+        }
+    }
+    Some(Now { blobs: current, gone, unproven })
+}
+
+/// The deleted paths the base still has at its tip: a deletion is in the base when the file isn't there either.
+fn still_in_base(s: &WorktreeStatus, gone: &[String]) -> Option<Vec<String>> {
+    let mut kept = vec![];
+    for part in parts(gone) {
+        let base = s.base_ref();
+        let mut a = vec!["ls-tree", "-r", "-z", "--name-only", "--full-tree", &base, "--"];
+        a.extend(part.iter().map(|p| p.as_str()));
+        let o = git(&s.main, &a, &Opts::read(60)).filter(|o| o.ok())?;
+        kept.extend(o.out_str().split('\0').filter(|p| !p.is_empty()).map(String::from));
+    }
+    Some(kept)
+}
+
+/// The base's history of those paths: every blob each has had.
+fn base_history(s: &WorktreeStatus, base: &str, blobs: &HashMap<String, String>) -> Option<HashMap<String, HashSet<String>>> {
+    let mut history: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut revs = vec![s.base_ref()];
+    if let Some(remote) = s.remote.as_ref().map(|r| r.name.clone()).filter(|n| !n.is_empty()) {
+        let origin = format!("refs/remotes/{remote}/{base}");
+        if !revs.contains(&origin) && commit_of(&s.main, &origin).is_some() {
+            revs.push(origin);
+        }
+    }
+    let wanted: Vec<String> = blobs.keys().cloned().collect();
+    for rev in &revs {
+        for part in parts(&wanted) {
+            let mut a = strs(&["log", rev, "--raw", "--no-abbrev", "--no-renames", "-z", "--format=", "--"]);
+            a.extend(part.iter().cloned());
+            let o = exec(&s.main, &a, &Opts::read(120)).filter(|o| o.ok())?;
+            // :<mode> <mode> <old> <new> <letter> NUL <path> NUL; the gaps between commits aren't records.
+            let out = o.out_str();
+            let tokens: Vec<&str> = out.split('\0').filter(|x| !x.is_empty()).collect();
+            let mut k = 0;
+            while k < tokens.len() {
+                if tokens[k].starts_with(':') && k + 1 < tokens.len() {
+                    let f: Vec<&str> = tokens[k].split(' ').filter(|x| !x.is_empty()).collect();
+                    if f.len() >= 5 {
+                        history.entry(tokens[k + 1].to_string()).or_default().insert(f[3].to_string());
+                    }
+                    k += 2;
+                } else {
+                    k += 1;
+                }
+            }
+        }
+    }
+    Some(history)
 }

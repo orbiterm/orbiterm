@@ -1,24 +1,27 @@
 //! The chat window's inside: the tabs, the conversation as a virtual list, the card on hover and the message box
 //! (messages.js, the CHAT half).
 
+pub(crate) mod ask;
+mod card;
 mod composer;
 mod keys;
 mod lines;
 mod select;
 mod tabs;
 
+use card::Card;
 use keys::*;
 use select::*;
-use tabs::*;
 use crate::body::{self, Part, Press, Read, Shown, Spot};
 use crate::data::{self, Friend, WhoXp};
 use crate::emoji::{self, Closed, Emoji, Picked, Picker};
-use crate::parts::{self, CODE, COPY, EMOJI, NUDGE, REPLY, SEND, count_chip, jolt_css, pic};
+use crate::parts::{self, CODE, COPY, EMOJI, NUDGE, REPLY, SEND, jolt_css, pic};
 use crate::store::{Change, Draft, Entry, Messages, MessagesEvent, Msg, Nudge, Place, Sent};
 use crate::{hooks, native, rem, sans, text, u};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Copy, InputEditorStyle, Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Paste, Textarea, TextareaState};
+use orbiterm_base::text::cut_utf16 as cut;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::messages::Quote;
 use orbiterm_cloud::{orbs, xp};
@@ -62,6 +65,8 @@ pub struct ChatPage {
     /// The chat on the screen: whose draft the box holds.
     shown: Option<String>,
     holder: Option<(String, bool)>,
+    /// The rows of the empty box's wrapped hint, as of the last drawing: the box is as tall as they are.
+    hint: usize,
     reply: Option<Quote>,
     picker: Option<(Entity<Picker>, [Subscription; 2])>,
     menu: Option<(Entity<Menu>, Subscription)>,
@@ -85,15 +90,18 @@ pub struct ChatPage {
     card: Option<Card>,
     fresh: Option<(String, Instant)>,
     flash: Option<(String, Instant)>,
+    /// A word that shows for a moment above the box (main's `.mb-toast`).
+    said: Option<(SharedString, Task<()>)>,
     /// Tabs that were just nudged.
     jolts: HashMap<String, Instant>,
     /// The message a quote leads to, and how many older pages it took so far.
     jump: Option<(String, u8)>,
-    width: Rc<Cell<Pixels>>,
+    /// Where the page was drawn.
+    area: Rc<Cell<Bounds<Pixels>>>,
     clock: Option<Task<()>>,
     drawn: Instant,
     focus: FocusHandle,
-    _subs: [Subscription; 2],
+    _subs: [Subscription; 3],
 }
 
 impl Focusable for ChatPage {
@@ -118,12 +126,17 @@ impl Page for ChatPage {
 
 impl ChatPage {
     pub fn new(store: Entity<Messages>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 5).submit_on_enter(true));
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true));
         let subs = [
             cx.subscribe_in(&store, window, |this, _, ev: &MessagesEvent, window, cx| this.heard(ev, window, cx)),
             cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.typed(window, cx);
+                }
+            }),
+            cx.observe(&input, |this, input, cx| {
+                if input.read(cx).hint_rows() != this.hint {
+                    cx.notify();
                 }
             }),
         ];
@@ -139,6 +152,7 @@ impl ChatPage {
             input,
             shown: None,
             holder: None,
+            hint: 0,
             reply: None,
             picker: None,
             menu: None,
@@ -158,9 +172,10 @@ impl ChatPage {
             card: None,
             fresh: None,
             flash: None,
+            said: None,
             jolts: HashMap::new(),
             jump: None,
-            width: Rc::default(),
+            area: Rc::default(),
             clock: None,
             drawn: Instant::now(),
             focus: cx.focus_handle(),
@@ -189,6 +204,7 @@ impl ChatPage {
             MessagesEvent::Friends => self.swap(window, cx),
             MessagesEvent::Conv(id, change) if self.shown.as_ref() == Some(id) => self.sync(change, window, cx),
             MessagesEvent::Shake(id) if self.shown.as_ref() != Some(id) => _ = self.jolts.insert(id.clone(), Instant::now()),
+            MessagesEvent::Say(text) => return self.say(text.clone(), cx),
             MessagesEvent::Nudged(id) => {
                 if std::mem::take(&mut self.nudging) && self.shown.as_ref() == Some(id) && is_nudge(&self.input.read(cx).value()) {
                     self.input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -235,7 +251,7 @@ impl ChatPage {
                     self.list.scroll_to(ListOffset { item_ix: n + 1, offset_in_item: px(0.0) });
                 }
                 if let Some((uuid, tries)) = self.jump.take() {
-                    if *n > 0 { self.jump_to(uuid, tries + 1, window, cx) } else { layer::toast(t("messages.jump.far"), cx) }
+                    if *n > 0 { self.jump_to(uuid, tries + 1, window, cx) } else { self.say(t("messages.jump.far"), cx) }
                 }
             }
         }
@@ -307,17 +323,6 @@ impl ChatPage {
     // ----- drawing: the box -----
 }
 
-/// The start of a text, as long as a box takes it: counted as the API does, in UTF-16.
-pub(crate) fn cut(s: &str, max: usize) -> String {
-    let mut n = 0;
-    s.chars()
-        .take_while(|c| {
-            n += c.len_utf16();
-            n <= max
-        })
-        .collect()
-}
-
 fn ease_out(p: f32) -> f32 {
     1.0 - (1.0 - p.clamp(0.0, 1.0)).powi(3)
 }
@@ -342,15 +347,16 @@ impl Render for ChatPage {
             self.to_newest();
         }
         let card = self.card.take().and_then(|c| {
-            let drawn = self.card(&c, window, cx);
+            let drawn = self.card(&c, cx);
             self.card = drawn.is_some().then_some(c);
             drawn
         });
         let body: AnyElement = match self.shown.clone() {
             None => ui::controls::empty(icons::FEEDBACK, t("cloud.friends.message"), t("messages.last.none")).into_any_element(),
             Some(id) => {
-                let gone = self.store.read(cx).friend(&id).is_none();
-                let rows = list(self.list.clone(), cx.processor(|this, ix, window, cx| this.row(ix, window, cx))).size_full();
+                let s = self.store.read(cx);
+                let gone = s.friend(&id).is_none() && !s.waits_for(&id);
+                let rows = list(self.list.clone(), cx.processor(|this, ix, window, cx| this.row(ix, window, cx))).scroll_bar(orbiterm_ui::scroll::thin()).size_full();
                 div()
                     .flex()
                     .flex_col()
@@ -421,9 +427,50 @@ impl Render for ChatPage {
                     cx.notify();
                 }
             }))
+            .child(self.measure(cx))
             .child(self.bar(window, cx))
             .child(body)
             .children(card)
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
+            .children(self.said.as_ref().map(|(text, _)| {
+                div().absolute().left_0().right_0().bottom(u(76.0)).flex().justify_center().child(
+                    div()
+                        .px(u(10.0))
+                        .py(u(3.0))
+                        .rounded(u(10.0))
+                        .border_1()
+                        .border_color(ca("accent", 0.4))
+                        .bg(ca("bg", 0.95))
+                        .text_size(u(12.0))
+                        .text_color(c("hi"))
+                        .child(text.clone()),
+                )
+            }))
+    }
+}
+
+impl ChatPage {
+    /// Keeps where the page is drawn; the tabs that fit follow its width.
+    fn measure(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (area, page) = (self.area.clone(), cx.weak_entity());
+        let keep = move |b: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+            if area.replace(b).size.width != b.size.width {
+                cx.defer(move |cx| _ = page.update(cx, |_, cx| cx.notify()));
+            }
+        };
+        canvas(keep, |_, _, _, _| {}).absolute().inset_0()
+    }
+
+    /// Says a word above the box for 1.6 s.
+    pub(super) fn say(&mut self, text: String, cx: &mut Context<Self>) {
+        let gone = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1600)).await;
+            let _ = this.update(cx, |p, cx| {
+                p.said = None;
+                cx.notify();
+            });
+        });
+        self.said = Some((text.into(), gone));
+        cx.notify();
     }
 }

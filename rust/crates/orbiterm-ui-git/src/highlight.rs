@@ -127,7 +127,13 @@ pub fn lex(text: &str, lang: &'static Lang) -> Vec<Vec<Run>> {
     out
 }
 
+/// A line longer than this has no colours (VS Code's `editor.maxTokenizationLineLength`).
+pub const LONG: usize = 20_000;
+
 pub fn lex_line(line: &str, lang: &'static Lang, mut state: State) -> (Vec<Run>, State) {
+    if line.len() > LONG {
+        return (vec![], state);
+    }
     if let State::Inner(inner) = state {
         let fence = lang.family == Family::Markdown;
         let ends = if fence { line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") } else { line.contains("</script") || line.contains("</style") };

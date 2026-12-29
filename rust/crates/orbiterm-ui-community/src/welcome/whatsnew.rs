@@ -1,7 +1,7 @@
 //! What's new after an update, and Help → Tips (cloud.js openWhatsNew / openTips, whatsnew.js).
 
 use super::notes::{self, Keys, Line};
-use super::rich;
+use super::{heading, rich};
 use crate::chrome::{pk, pk_body, pk_button, pk_foot, pk_title};
 use crate::common::{app_version, bold, iso_ms, since};
 use crate::inbox::items::full_time;
@@ -11,7 +11,9 @@ use orbiterm_base::{t, tp};
 use orbiterm_cloud::feed::{self, ReleaseNotes};
 use orbiterm_cloud::roadmap;
 use orbiterm_ui::online::{self, Online};
-use orbiterm_ui::{self as ui, c, em, layer};
+use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
+use orbiterm_ui::scope::{self, cpx};
+use orbiterm_ui::{self as ui, c, layer};
 use serde_json::Value;
 
 pub struct WhatsNewDialog {
@@ -61,7 +63,7 @@ pub fn open_whats_new(version: Option<String>, window: &mut Window, cx: &mut App
         let _ = handle.update(cx, |_, window, cx| match answer {
             Ok((Some(release), voted)) => {
                 let view = cx.new(|cx| WhatsNewDialog::new(release, &voted, cx));
-                layer::sheet(view, window, cx);
+                layer::sheet_screen(view, window, cx);
                 opened(cx);
             }
             Ok((None, _)) => layer::toast(t("cloud.whatsnew.none"), cx),
@@ -100,15 +102,30 @@ impl Focusable for WhatsNewDialog {
     }
 }
 
-fn note_line(id: (&'static str, usize), l: &Line) -> Div {
+/// `.up-notes li`: a line of the list.
+fn item(text: impl IntoElement) -> Div {
     div()
         .relative()
-        .mb(px(7.0))
-        .pl(px(16.0))
+        .mb(cpx(7.0))
+        .pl(cpx(16.0))
         .text_color(c("hi"))
         .line_height(relative(1.45))
-        .child(div().absolute().left(px(2.0)).text_color(c("green")).font_weight(FontWeight::BOLD).child("›"))
-        .child(rich::tagged(id, &l.text, l.voted.then(|| t("cloud.whatsnew.voted"))))
+        .child(div().absolute().top_0().left(cpx(2.0)).text_color(c("green")).font_weight(FontWeight::BOLD).child("›"))
+        .child(text)
+}
+
+/// `.up-notes`: the lines, scrolling where they pass 42% of the window's height.
+fn list(id: &'static str, window: &Window) -> Stateful<Div> {
+    div().id(id).max_h(window.viewport_size().height * 0.42).overflow_y_scroll().flex().flex_col()
+}
+
+fn note_line(id: (&'static str, usize), l: &Line) -> Div {
+    item(rich::tagged(id, &l.text, l.voted.then(|| t("cloud.whatsnew.voted"))))
+}
+
+/// The dialog itself in the font of the pages' dialogs; what lies behind it is blurred.
+fn framed(dialog: Stateful<Div>) -> impl IntoElement {
+    scope::dialog(dialog.backdrop(DIALOG.0, DIALOG.1, px(12.0)))
 }
 
 impl Render for WhatsNewDialog {
@@ -118,7 +135,7 @@ impl Render for WhatsNewDialog {
         let fallback = [Line { text: t("cloud.update.fixes"), voted: false }];
         let top: &[Line] = if self.top.is_empty() { &fallback } else { &self.top };
         let count = self.top.len() + self.more.len();
-        pk(36.8)
+        framed(pk(36.8)
             .id("whatsnew")
             .track_focus(&self.focus)
             .role(Role::Dialog)
@@ -126,15 +143,10 @@ impl Render for WhatsNewDialog {
             .child(pk_title("ORBITERM", r.version.clone(), Some(c("green"))))
             .child(
                 pk_body()
-                    .child(div().mb(px(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(tp("cloud.update.whatsNew", &[("version", &r.version)])))
+                    .child(heading(&tp("cloud.update.whatsNew", &[("version", &r.version)])))
                     .child(
-                        div()
-                            .id("wn-notes")
-                            .max_h(px(f32::from(window.viewport_size().height) * 0.42))
-                            .overflow_y_scroll()
+                        list("wn-notes", window)
                             .track_scroll(&self.scroll)
-                            .flex()
-                            .flex_col()
                             .children(top.iter().enumerate().map(|(i, l)| note_line(("wn-top", i), l)))
                             .when(self.all, |d| d.children(self.more.iter().enumerate().map(|(i, l)| note_line(("wn-more", i), l)))),
                     )
@@ -142,8 +154,8 @@ impl Render for WhatsNewDialog {
                         d.child(
                             div()
                                 .id("wn-all")
-                                .ml(px(16.0))
-                                .cursor_pointer()
+                                .ml(cpx(16.0))
+                                .cursor(ui::shape::pointer())
                                 .text_color(c("green"))
                                 .hover(|s| s.text_color(c("hi")))
                                 .aria_label(tp("cloud.whatsnew.all", &[("count", &count.to_string())]))
@@ -159,7 +171,7 @@ impl Render for WhatsNewDialog {
                 pk_foot()
                     .child(div().id("wn-when").flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("dim")).tooltip(ui::tip(at.map(full_time).unwrap_or_default())).child(tp("cloud.whatsnew.cameOut", &[("when", &at.map(since).unwrap_or_default())])))
                     .child(pk_button("wn-ok", t("common.ok"), true).on_click(|_, window, cx| layer::close_sheet(window, cx))),
-            )
+            ))
     }
 }
 
@@ -177,7 +189,7 @@ pub fn open_tips(keys: Keys, window: &mut Window, cx: &mut App) {
         return;
     }
     let view = cx.new(|cx| TipsDialog::new(&keys, cx));
-    layer::sheet(view, window, cx);
+    layer::sheet_screen(view, window, cx);
 }
 
 impl TipsDialog {
@@ -195,7 +207,7 @@ impl Focusable for TipsDialog {
 
 impl Render for TipsDialog {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        pk(36.8)
+        framed(pk(36.8)
             .id("tips")
             .track_focus(&self.focus)
             .role(Role::Dialog)
@@ -203,18 +215,11 @@ impl Render for TipsDialog {
             .child(pk_title(t("cloud.tips.title"), "", None))
             .child(
                 pk_body()
-                    .child(div().mb(px(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(t("cloud.tips.head")))
-                    .child(div().id("tips-list").max_h(px(f32::from(window.viewport_size().height) * 0.42)).overflow_y_scroll().flex().flex_col().children(self.tips.iter().map(|(title, text)| {
-                        div()
-                            .relative()
-                            .mb(px(7.0))
-                            .pl(px(16.0))
-                            .text_color(c("hi"))
-                            .line_height(relative(1.45))
-                            .child(div().absolute().left(px(2.0)).text_color(c("green")).font_weight(FontWeight::BOLD).child("›"))
-                            .child(StyledText::new(format!("{title} · {text}")).with_highlights([(0..title.len(), bold(c("hi")))]))
+                    .child(heading(&t("cloud.tips.head")))
+                    .child(list("tips-list", window).children(self.tips.iter().map(|(title, text)| {
+                        item(StyledText::new(format!("{title} · {text}")).with_highlights([(0..title.len(), bold(c("hi")))]))
                     }))),
             )
-            .child(pk_foot().child(div().flex_1().text_color(c("dim")).child(t("cloud.tips.foot"))).child(pk_button("tips-ok", t("common.ok"), true).on_click(|_, window, cx| layer::close_sheet(window, cx))))
+            .child(pk_foot().child(div().flex_1().text_color(c("dim")).child(t("cloud.tips.foot"))).child(pk_button("tips-ok", t("common.ok"), true).on_click(|_, window, cx| layer::close_sheet(window, cx)))))
     }
 }

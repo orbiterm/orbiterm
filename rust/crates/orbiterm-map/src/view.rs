@@ -22,6 +22,7 @@ use orbiterm_gpu::{Gpu, Screen, picture};
 use orbiterm_ui::hub::{Hub, HubEvent};
 use orbiterm_ui::backdrop::{self, BackdropExt};
 use orbiterm_ui::menu::{Item, Menu};
+use orbiterm_ui::scope::{cpx as pt, zoom};
 use orbiterm_ui::{c, ca, em, modes};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -162,7 +163,7 @@ impl MapView {
             mini: Rc::default(),
             _subs: subs,
         };
-        if std::env::var_os("ORBITERM_HIDDEN").is_some() {
+        if orbiterm_base::paths::hidden() {
             // A window nobody sees (the app run for pictures) is never "visible" to the clock: frames come from a plain timer.
             cx.spawn_in(window, async move |this, cx| {
                 loop {
@@ -212,9 +213,10 @@ impl MapView {
                 let g2 = gpu.clone();
                 let (renderer, composer, stage) = orbiterm_gpu::background(move || -> anyhow::Result<_> {
                     let mut renderer = Renderer::new(&g2)?;
-                    let settings = Settings { tone_mapping: ToneMapping::Neutral, exposure: 1.05, ..Default::default() };
+                    // No MSAA, as in index.js: its composer's targets have none, and the lines would be twice as thick with it.
+                    let settings = Settings { tone_mapping: ToneMapping::Neutral, exposure: 1.05, msaa: 1, ..Default::default() };
                     let composer = Composer::new(&renderer, settings, Some(Bloom { strength: 0.62, radius: 0.45, threshold: 0.6 }));
-                    renderer.set_blocking(std::env::var_os("ORBITERM_HIDDEN").is_some());
+                    renderer.set_blocking(orbiterm_base::paths::hidden());
                     let stage = Stage::new(theme, fonts::fonts(system)?, &mut renderer);
                     Ok((renderer, composer, stage))
                 })
@@ -389,12 +391,6 @@ impl MapView {
             self.wake();
         }
     }
-    pub fn nudge_core(&mut self, cx: &App) {
-        let now = self.now();
-        if !cx.reduce_motion() && self.world.nudge_core(now) {
-            self.wake();
-        }
-    }
     pub fn blow_up(&mut self, pid: i64) {
         let now = self.now();
         self.world.blow_up(pid, now);
@@ -448,13 +444,14 @@ impl MapView {
     fn tick(&mut self, window: &mut Window, dt: f32, cx: &mut Context<Self>) {
         let now = self.now();
         let b = self.bounds.get();
-        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+        // The map lives in the page's pixels: what has a size on the screen (a parked chat) grows with the text size.
+        let (w, h) = (f32::from(b.size.width) / zoom(), f32::from(b.size.height) / zoom());
         if w < 8.0 || h < 8.0 {
             return;
         }
         // Sharper at once, less sharp only once it has stayed that way a moment: a click through a chat window doesn't
         // make the pictures anew twice.
-        let mut dpr = self.world.want_dpr(window.scale_factor());
+        let mut dpr = self.world.want_dpr(window.scale_factor()) * zoom();
         if dpr >= self.dpr {
             self.soften = None;
         } else if now - *self.soften.get_or_insert(now) < 1500.0 {
@@ -571,8 +568,8 @@ impl MapView {
     fn button(&self, id: &'static str, label: impl IntoElement + 'static, tip: String, f: impl Fn(&mut MapView, &mut Context<MapView>) + 'static, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id(id)
-            .w(px(22.0))
-            .h(px(22.0))
+            .w(pt(22.0))
+            .h(pt(22.0))
             .flex()
             .items_center()
             .justify_center()
@@ -612,6 +609,7 @@ impl Render for MapView {
         };
         let root = div()
             .id("orbit-map")
+            .text_selectable(false)
             .relative()
             .size_full()
             .overflow_hidden()
@@ -636,11 +634,11 @@ impl Render for MapView {
                 let ctl = div()
                     .occlude()
                     .absolute()
-                    .right(px(142.0))
-                    .bottom(px(8.0))
+                    .right(pt(142.0))
+                    .bottom(pt(8.0))
                     .flex()
                     .flex_col()
-                    .gap(px(3.0))
+                    .gap(pt(3.0))
                     .child(self.button("zin", "+", i18n::t("app.view.in"), |v, _| { let n = v.now(); v.world.zoom_by(0.7, n) }, cx))
                     .child(self.button("zout", "−", i18n::t("app.view.out"), |v, _| { let n = v.now(); v.world.zoom_by(1.4, n) }, cx))
                     .child(self.button("zreset", "⟲", i18n::t("app.view.reset"), |v, _| { let n = v.now(); v.world.reset_view(n) }, cx))
@@ -656,17 +654,12 @@ impl Render for MapView {
                     .children(self.save_view(window))
                     .children(self.menu.as_ref().map(|m| m.0.clone()))
                     .children(touring.then(|| {
-                        let tag = div().px(px(11.0)).py(px(3.0)).border_1().border_color(ca("accent", 0.35)).bg(ca("bg", 0.55)).text_color(c("accent-soft")).text_size(pt(10.0));
-                        div().absolute().left_0().right_0().bottom(px(30.0)).flex().justify_center().opacity(breath).child(tag.child(i18n::t("orbit.cine.tag")))
+                        let tag = div().px(pt(11.0)).py(pt(3.0)).border_1().border_color(ca("accent", 0.35)).bg(ca("bg", 0.55)).text_color(c("accent-soft")).text_size(pt(10.0));
+                        div().absolute().left_0().right_0().bottom(pt(30.0)).flex().justify_center().opacity(breath).child(tag.child(i18n::t("orbit.cine.tag")))
                     }))
             }
         }
     }
-}
-
-/// A size of the web page's (px) that goes with the interface's size.
-fn pt(size: f32) -> Pixels {
-    orbiterm_ui::scope::cpx(size)
 }
 
 /// The words the simulation shows, by their catalog key.
@@ -681,12 +674,12 @@ fn camera_icon(on: bool) -> impl IntoElement {
         |_, _, _| {},
         move |b, _, window, _| {
             let k = 14.0 / 16.0;
-            let at = |x: f32, y: f32| point(b.left() + px(x * k), b.top() + px(y * k));
+            let at = |x: f32, y: f32| point(b.left() + pt(x * k), b.top() + pt(y * k));
             let col = if on { c("accent-soft") } else { c("dim2") };
             // The body: a rounded box, 1.5 px line centred on its edge (rx 1.6).
             let edge = Bounds::from_corners(at(0.75, 3.75), at(11.25, 12.25));
-            window.paint_quad(quad(edge, px(1.6 * k + 0.75), gpui::transparent_black(), px(1.5), col, BorderStyle::Solid));
-            let mut lens = PathBuilder::stroke(px(1.5));
+            window.paint_quad(quad(edge, pt(1.6 * k + 0.75), gpui::transparent_black(), pt(1.5), col, BorderStyle::Solid));
+            let mut lens = PathBuilder::stroke(pt(1.5));
             for (i, (x, y)) in [(10.5, 7.3), (14.5, 5.2), (14.5, 10.8), (10.5, 8.7)].iter().enumerate() {
                 if i == 0 { lens.move_to(at(*x, *y)) } else { lens.line_to(at(*x, *y)) }
             }
@@ -695,7 +688,7 @@ fn camera_icon(on: bool) -> impl IntoElement {
                 window.paint_path(p, col);
             }
             if !on {
-                let mut s = PathBuilder::stroke(px(1.5));
+                let mut s = PathBuilder::stroke(pt(1.5));
                 s.move_to(at(2.5, 13.5));
                 s.line_to(at(13.5, 2.5));
                 if let Ok(p) = s.build() {
@@ -704,8 +697,8 @@ fn camera_icon(on: bool) -> impl IntoElement {
             }
         },
     )
-    .w(px(14.0))
-    .h(px(14.0))
+    .w(pt(14.0))
+    .h(pt(14.0))
 }
 
 fn pal_of(t: &MapTheme) -> crate::sim::world::Pal {

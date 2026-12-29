@@ -16,9 +16,9 @@ pub fn band(tone: Tone, svg: &'static str, words: Vec<AnyElement>, actions: Vec<
         .flex_none()
         .items_center()
         .gap(r(0.75))
-        .pl(r(0.5))
-        .pr(r(0.375))
-        .py(r(0.375))
+        .pl(inside(0.5))
+        .pr(inside(0.375))
+        .py(inside(0.375))
         .min_h(r(if info { 2.25 } else { 2.75 }))
         .rounded(r(0.75))
         .border_1()
@@ -45,36 +45,45 @@ pub fn say(text: String) -> AnyElement {
     div().min_w_0().line_clamp(2).child(text).into_any_element()
 }
 
+fn half(id: ElementId, label: String, on: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .aria_label(label.clone())
+        .flex()
+        .items_center()
+        .h(r(1.625))
+        .px(r(0.75))
+        .rounded_full()
+        .text_size(r(0.75))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(mix(c("txt"), c("ink"), on))
+        .when(on > 0.0, |d| d.bg(down(c("accent-soft").opacity(on), c("accent").opacity(on))))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .child(label)
+}
+
+fn pressable(half: Stateful<Div>, f: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+    half.cursor(shape::pointer()).tab_index(0).focus_visible(|s| s.bg(ca("accent", 0.3))).on_click(move |_, window, cx| f(window, cx))
+}
+
+fn halves() -> Div {
+    div().flex().flex_none().p(inside(0.125)).rounded_full().border_1().border_color(hair2()).bg(ca("deep", 0.45))
+}
+
 /// Two answers of the same weight in one capsule: "Theirs | Mine".
 pub fn pair(id: usize, first: (String, impl Fn(&mut Window, &mut App) + 'static), second: (String, impl Fn(&mut Window, &mut App) + 'static)) -> Div {
-    let half = |which: &'static str, label: String| {
-        div()
-            .id((which, id))
-            .role(accesskit::Role::Button)
-            .aria_label(label.clone())
-            .flex()
-            .items_center()
-            .h(r(1.625))
-            .px(r(0.75))
-            .rounded_full()
-            .text_size(r(0.75))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(c("txt"))
-            .cursor(shape::pointer())
-            .tab_index(0)
-            .focus_visible(|s| s.bg(ca("accent", 0.3)))
-            .hover(|s| s.bg(ca("accent", 0.18)))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(label)
-    };
-    div()
-        .flex()
-        .flex_none()
-        .p(r(0.125))
-        .rounded_full()
-        .border_1()
-        .border_color(hair2())
-        .bg(ca("deep", 0.45))
-        .child(half("pair-a", first.0).on_click(move |_, window, cx| first.1(window, cx)))
-        .child(half("pair-b", second.0).on_click(move |_, window, cx| second.1(window, cx)))
+    let half = |which: &'static str, label: String| half((which, id).into(), label, 0.0).role(accesskit::Role::Button).hover(|s| s.bg(ca("accent", 0.18)).text_color(c("hi")));
+    halves().child(pressable(half("pair-a", first.0), first.1)).child(pressable(half("pair-b", second.0), second.1))
+}
+
+/// Theirs or mine for one name, the chosen one lit: `second` says which. `off`: it can't be changed now.
+pub fn either(id: impl Into<ElementId>, label: String, words: [String; 2], second: bool, off: bool, pick: impl Fn(bool, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    let pick = Rc::new(pick);
+    halves().id(id).role(accesskit::Role::RadioGroup).aria_label(label).children(words.into_iter().enumerate().map(|(i, word)| {
+        let (this, pick) = (i == 1, pick.clone());
+        turning_on(("either-light", i), this == second, Move::InOut(0.12), move |on, _| {
+            let half = half(("either", i).into(), word, on).role(accesskit::Role::RadioButton).aria_toggled(toggled(this == second));
+            if off { half.into_any_element() } else { pressable(half, move |window, cx| pick(this, window, cx)).into_any_element() }
+        })
+    }))
 }

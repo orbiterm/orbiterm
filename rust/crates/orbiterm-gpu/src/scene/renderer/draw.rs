@@ -137,67 +137,7 @@ impl Renderer {
         if vcount == 0 {
             return None;
         }
-        let buf_of = |name: &str| -> Option<wgpu::Buffer> {
-            match (name, &morph) {
-                ("position", Some((p, _))) => Some(p.clone()),
-                ("normal", Some((_, n))) if gg.attrs.contains_key("normal") => Some(n.clone()),
-                _ => gg.attrs.get(name).map(|b| b.buf.clone()),
-            }
-        };
-        let mut vbufs = Vec::new();
-        let mut vmask = 0u8;
-        let shader;
-        let mut customs = None;
-        match (&custom, kind) {
-            (Some(cs), MaterialKind::Custom) => {
-                let (key, _) = self.custom_module(cs);
-                shader = ShaderKind::Custom(key, lkey);
-                for (i, (name, _)) in cs.attributes.iter().enumerate() {
-                    match buf_of(name) {
-                        Some(b) => {
-                            vmask |= 1 << i;
-                            vbufs.push(b);
-                        }
-                        None => vbufs.push(self.def.zeros.clone()),
-                    }
-                }
-                customs = Some(cs.clone());
-            }
-            _ if topology == Topology::Points => {
-                shader = ShaderKind::Points;
-                for (i, name) in ["position", "color"].iter().enumerate() {
-                    let b = if *name == "color" && !vertex_colors { None } else { buf_of(name) };
-                    match b {
-                        Some(b) => {
-                            // Colour must be 4 floats here.
-                            if *name == "color" && geo.attributes.iter().any(|a| a.name == "color" && a.components != 4) {
-                                vbufs.push(self.def.ones.clone());
-                            } else {
-                                vmask |= 1 << i;
-                                vbufs.push(b);
-                            }
-                        }
-                        None => vbufs.push(if *name == "color" { self.def.ones.clone() } else { self.def.zeros.clone() }),
-                    }
-                }
-            }
-            _ => {
-                shader = ShaderKind::Mesh;
-                for (i, name) in ["position", "normal", "uv", "color", "skin_index", "skin_weight"].iter().enumerate() {
-                    let b = if *name == "color" && !vertex_colors { None } else { buf_of(name) };
-                    let comps = geo.attributes.iter().find(|a| a.name == *name).map(|a| a.components).unwrap_or(0);
-                    let want = [3, 3, 2, 4, 4, 4][i];
-                    debug_assert!(b.is_none() || comps == want, "{name} has {comps} components, not {want}");
-                    match b {
-                        Some(b) if comps == want => {
-                            vmask |= 1 << i;
-                            vbufs.push(b);
-                        }
-                        _ => vbufs.push(if *name == "color" { self.def.ones.clone() } else { self.def.zeros.clone() }),
-                    }
-                }
-            }
-        }
+        let (shader, vbufs, vmask, customs) = self.mesh_buffers(&geo, gg, morph.as_ref(), custom.as_ref().filter(|_| matches!(kind, MaterialKind::Custom)), topology, vertex_colors, lkey);
         let indexed = gg.index.is_some() && topology != Topology::Points;
         let index = gg.index.as_ref().map(|(b, _)| b.clone());
         let total = if indexed { gg.index.as_ref().unwrap().1 } else { vcount };
@@ -217,37 +157,7 @@ impl Renderer {
         };
 
         // Object, joints, instances.
-        let mut flags = 0u32;
-        let (mut joint_base, mut inst_base, mut col_base) = (0u32, 0u32, 0u32);
-        let mut instances = 1u32;
-        if let Some(sk) = &dr.skin {
-            flags |= 1;
-            joint_base = mats.len() as u32;
-            for (j, ibm) in sk.joints.iter().zip(&sk.inverse_bind) {
-                let jw = scene.get(*j).map(|n| n.world).unwrap_or(Mat4::IDENTITY);
-                mats.push(jw * *ibm * sk.bind_matrix);
-            }
-        }
-        if let Some(inst) = &dr.instances {
-            flags |= 2;
-            inst_base = mats.len() as u32;
-            instances = inst.matrices.len() as u32;
-            if instances == 0 {
-                return None;
-            }
-            mats.extend_from_slice(&inst.matrices);
-            if let Some(cols) = &inst.colors {
-                flags |= 4;
-                col_base = mats.len() as u32;
-                for ch in cols.chunks(4) {
-                    let mut m = [glam::Vec4::ZERO; 4];
-                    for (i, c) in ch.iter().enumerate() {
-                        m[i] = c.extend(1.0);
-                    }
-                    mats.push(Mat4::from_cols(m[0], m[1], m[2], m[3]));
-                }
-            }
-        }
+        let (flags, instances, inst_base, joint_base, col_base) = matrices(scene, dr, mats)?;
         let obj = self.push_object(objs, world, flags, inst_base, joint_base, col_base, [1.0; 4]);
         let z = (*view * world.w_axis).z;
         let dk = if topology == Topology::Points {
@@ -322,4 +232,251 @@ impl Renderer {
         m.seen = frame;
         Some((m.pos.clone(), m.nrm.clone()))
     }
+
+    /// The frame's visible lights.
+    pub(super) fn lights(&mut self, scene: &Scene) -> LightsU {
+        let mut lights: LightsU = Zeroable::zeroed();
+        let (mut nd, mut np, mut ns, mut nh) = (0usize, 0usize, 0usize, 0usize);
+        for (idx, n) in scene.nodes.iter().enumerate() {
+            let Some(n) = n else { continue };
+            let NodeKind::Light(l) = &n.kind else { continue };
+            if !n.visible || !self.node_visible(scene, NodeId(idx as u32)) {
+                continue;
+            }
+            self.collect_light(&mut lights, (&mut nd, &mut np, &mut ns, &mut nh), n.world.w_axis.truncate(), l);
+        }
+        lights.counts = [nd as u32, np as u32, ns as u32, nh as u32];
+        lights
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn sprite_item(&mut self, m: &Material, world: &Mat4, view: &Mat4, order: i32, objs: &mut Vec<u8>, dest: &Dest<'_>, scene_env: Option<&Environment>, env_intensity: f32) -> Option<DrawItem> {
+        let (bg, _) = self.prepare_material(m, scene_env, env_intensity)?;
+        let md = m.read();
+        let key = PipeKey {
+            shader: ShaderKind::Sprite,
+            topology: Topology::Triangles,
+            side: Side::Double,
+            cw: false,
+            blend: md.blending,
+            depth_test: md.depth_test,
+            depth_write: md.depth_write,
+            color_write: md.color_write,
+            format: dest.format,
+            samples: dest.samples,
+            vmask: 0,
+        };
+        let transparent = md.transparent;
+        drop(md);
+        let Some(pipeline) = self.pipeline(&key, None, 0) else {
+            self.skipped += 1;
+            return None;
+        };
+        let obj = self.push_object(objs, world, 0, 0, 0, 0, [1.0; 4]);
+        let z = (*view * world.w_axis).z;
+        Some(DrawItem {
+            pipeline,
+            mat_bg: bg,
+            vbufs: vec![],
+            index: None,
+            kind: DrawKind::Sprite,
+            obj,
+            sort: (transparent, order, -z),
+        })
+    }
+
+    /// The vertex buffers in the order the shader takes them, and which of them the mesh really has.
+    #[allow(clippy::too_many_arguments)]
+    fn mesh_buffers(
+        &mut self,
+        geo: &GeometryData,
+        gg: &GpuGeometry,
+        morph: Option<&(wgpu::Buffer, wgpu::Buffer)>,
+        custom: Option<&CustomShader>,
+        topology: Topology,
+        vertex_colors: bool,
+        lkey: u64,
+    ) -> (ShaderKind, Vec<wgpu::Buffer>, u8, Option<CustomShader>) {
+        let buf_of = |name: &str| -> Option<wgpu::Buffer> {
+            match (name, morph) {
+                ("position", Some((p, _))) => Some(p.clone()),
+                ("normal", Some((_, n))) if gg.attrs.contains_key("normal") => Some(n.clone()),
+                _ => gg.attrs.get(name).map(|b| b.buf.clone()),
+            }
+        };
+        let mut vbufs = Vec::new();
+        let mut vmask = 0u8;
+        let shader;
+        let mut customs = None;
+        match custom {
+            Some(cs) => {
+                let (key, _) = self.custom_module(cs);
+                shader = ShaderKind::Custom(key, lkey);
+                for (i, (name, _)) in cs.attributes.iter().enumerate() {
+                    match buf_of(name) {
+                        Some(b) => {
+                            vmask |= 1 << i;
+                            vbufs.push(b);
+                        }
+                        None => vbufs.push(self.def.zeros.clone()),
+                    }
+                }
+                customs = Some(cs.clone());
+            }
+            _ if topology == Topology::Points => {
+                shader = ShaderKind::Points;
+                for (i, name) in ["position", "color"].iter().enumerate() {
+                    let b = if *name == "color" && !vertex_colors { None } else { buf_of(name) };
+                    match b {
+                        Some(b) => {
+                            // Colour must be 4 floats here.
+                            if *name == "color" && geo.attributes.iter().any(|a| a.name == "color" && a.components != 4) {
+                                vbufs.push(self.def.ones.clone());
+                            } else {
+                                vmask |= 1 << i;
+                                vbufs.push(b);
+                            }
+                        }
+                        None => vbufs.push(if *name == "color" { self.def.ones.clone() } else { self.def.zeros.clone() }),
+                    }
+                }
+            }
+            _ => {
+                shader = ShaderKind::Mesh;
+                for (i, name) in ["position", "normal", "uv", "color", "skin_index", "skin_weight"].iter().enumerate() {
+                    let b = if *name == "color" && !vertex_colors { None } else { buf_of(name) };
+                    let comps = geo.attributes.iter().find(|a| a.name == *name).map(|a| a.components).unwrap_or(0);
+                    let want = [3, 3, 2, 4, 4, 4][i];
+                    debug_assert!(b.is_none() || comps == want, "{name} has {comps} components, not {want}");
+                    match b {
+                        Some(b) if comps == want => {
+                            vmask |= 1 << i;
+                            vbufs.push(b);
+                        }
+                        _ => vbufs.push(if *name == "color" { self.def.ones.clone() } else { self.def.zeros.clone() }),
+                    }
+                }
+            }
+        }
+        (shader, vbufs, vmask, customs)
+    }
+}
+
+/// A colour as the target takes it: converted here when the shader writes sRGB itself.
+pub(super) fn enc_color(c: Color, settings: &Settings) -> [f32; 4] {
+    if settings.srgb_output {
+        let s = c.to_srgb();
+        [s[0], s[1], s[2], 1.0]
+    } else {
+        [c.r, c.g, c.b, 1.0]
+    }
+}
+
+/// What every draw of a frame shares.
+pub(super) fn globals(scene: &Scene, camera: &Camera, (view, proj): (&Mat4, &Mat4), dest: &Dest<'_>, settings: &Settings, time: f32) -> GlobalsU {
+    let (fog, cam_pos) = (scene.fog, camera.position);
+    GlobalsU {
+        view: mat4_arr(view),
+        proj: mat4_arr(proj),
+        view_proj: mat4_arr(&(*proj * *view)),
+        inv_view: mat4_arr(&view.inverse()),
+        camera_pos: [cam_pos.x, cam_pos.y, cam_pos.z, 1.0],
+        viewport: [dest.size.0 as f32, dest.size.1 as f32],
+        time,
+        exposure: settings.exposure,
+        fog_color: fog.map(|f| enc_color(f.color, settings)).map(|mut c| {
+            c[3] = 1.0;
+            c
+        }).unwrap_or([0.0; 4]),
+        fog_range: fog.map(|f| [f.near, f.far, 0.0, 0.0]).unwrap_or([0.0; 4]),
+        tone: tone_id(settings.tone_mapping),
+        srgb_out: settings.srgb_output as u32,
+        ortho: camera.is_orthographic() as u32,
+        pixel_ratio: settings.pixel_ratio,
+    }
+}
+
+/// The pass itself.
+pub(super) fn paint(encoder: &mut wgpu::CommandEncoder, dest: &Dest<'_>, load: wgpu::LoadOp<wgpu::Color>, (bg0, bg2): (&wgpu::BindGroup, &wgpu::BindGroup), items: &[DrawItem]) {
+    let (view_a, resolve) = match dest.msaa {
+        Some(m) if dest.samples > 1 => (m, Some(dest.view)),
+        _ => (dest.view, None),
+    };
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("scene"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: view_a,
+            depth_slice: None,
+            resolve_target: resolve,
+            ops: wgpu::Operations {
+                load,
+                store: if resolve.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: dest.depth,
+            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_bind_group(0, bg0, &[]);
+    for it in items {
+        pass.set_pipeline(&it.pipeline);
+        pass.set_bind_group(1, &it.mat_bg, &[]);
+        pass.set_bind_group(2, bg2, &[it.obj]);
+        for (i, b) in it.vbufs.iter().enumerate() {
+            pass.set_vertex_buffer(i as u32, b.slice(..));
+        }
+        match &it.kind {
+            DrawKind::Sprite => pass.draw(0..6, 0..1),
+            DrawKind::Points { first, count } => pass.draw(0..6, *first..*first + *count),
+            DrawKind::Mesh { first, count, instances, indexed } => {
+                if let Some(index) = it.index.as_ref().filter(|_| *indexed) {
+                    pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(*first..*first + *count, 0, 0..*instances);
+                } else {
+                    pass.draw(*first..*first + *count, 0..*instances);
+                }
+            }
+        }
+    }
+}
+
+/// A mesh's joints and instances, added to the frame's matrices: its flags, its instances and where each kind begins. None: no instance.
+fn matrices(scene: &Scene, dr: &super::super::Drawable, mats: &mut Vec<Mat4>) -> Option<(u32, u32, u32, u32, u32)> {
+    let mut flags = 0u32;
+    let (mut joint_base, mut inst_base, mut col_base) = (0u32, 0u32, 0u32);
+    let mut instances = 1u32;
+    if let Some(sk) = &dr.skin {
+        flags |= 1;
+        joint_base = mats.len() as u32;
+        for (j, ibm) in sk.joints.iter().zip(&sk.inverse_bind) {
+            let jw = scene.get(*j).map(|n| n.world).unwrap_or(Mat4::IDENTITY);
+            mats.push(jw * *ibm * sk.bind_matrix);
+        }
+    }
+    if let Some(inst) = &dr.instances {
+        flags |= 2;
+        inst_base = mats.len() as u32;
+        instances = inst.matrices.len() as u32;
+        if instances == 0 {
+            return None;
+        }
+        mats.extend_from_slice(&inst.matrices);
+        if let Some(cols) = &inst.colors {
+            flags |= 4;
+            col_base = mats.len() as u32;
+            for ch in cols.chunks(4) {
+                let mut m = [glam::Vec4::ZERO; 4];
+                for (i, c) in ch.iter().enumerate() {
+                    m[i] = c.extend(1.0);
+                }
+                mats.push(Mat4::from_cols(m[0], m[1], m[2], m[3]));
+            }
+        }
+    }
+    Some((flags, instances, inst_base, joint_base, col_base))
 }

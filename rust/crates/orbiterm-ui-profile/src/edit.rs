@@ -5,17 +5,18 @@
 
 mod crop;
 mod form;
+mod parts;
 mod picture;
 mod sites;
 mod work;
 
-pub use form::{drop_here, pic_square};
+pub use form::drop_here;
 pub use crop::{CropEvent, Crop};
 pub use sites::{Site, SITES, MAX_URL, site, normalize, Detect, detect, safe, short_text};
+use parts::*;
 use picture::*;
-use form::*;
 use crate::badges::{Store, store};
-use crate::common::{self, act, sans, u};
+use crate::common::{self, sans, u};
 use crate::profile::error_text;
 use gpui::prelude::*;
 use gpui::*;
@@ -26,10 +27,11 @@ use orbiterm_cloud::account::{self, AccountInfo};
 use orbiterm_cloud::cloud::Outcome;
 use orbiterm_cloud::{badges, profile as api};
 use orbiterm_ui::backdrop::BackdropExt;
-use orbiterm_ui::controls::{Look, off};
+use orbiterm_ui::notice::light;
 use orbiterm_ui::online::Online;
 use orbiterm_ui::shape::pointer;
-use orbiterm_ui::{c, ca, hair, icon, icon_button, layer, line, mono, tip};
+use orbiterm_ui::{c, ca, hair, icon, layer, line, mono, tip};
+use orbiterm_ui_moments::words::{Look, Pose, Shade, Shelf};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -58,9 +60,14 @@ pub const YOUTUBE_SVG: &str = fill!("0 0 24 24", "M23.5 6.19a3.02 3.02 0 0 0-2.1
 pub const WEBSITE_SVG: &str = line_svg!(r#"<circle cx="12" cy="12" r="9.25"/><path d="M2.75 12h18.5M12 2.75c2.45 2.55 3.7 5.63 3.7 9.25s-1.25 6.7-3.7 9.25c-2.45-2.55-3.7-5.63-3.7-9.25S9.55 5.3 12 2.75z"/>"#);
 pub const LINK_SVG: &str = line_svg!(r#"<path d="M10.3 13.7a4 4 0 0 0 5.65 0l3.2-3.2a4 4 0 0 0-5.65-5.65l-1.1 1.1"/><path d="M13.7 10.3a4 4 0 0 0-5.65 0l-3.2 3.2a4 4 0 0 0 5.65 5.65l1.1-1.1"/>"#);
 
+/// The triangle beside what is wrong.
+const WARN_SVG: &str = concat!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">"##, r#"<path d="M8 1.8 15.2 14.2H.8z"/><path d="M8 6.3v3.7M8 11.9v.2"/></svg>"#);
 
-
-impl Site {
+/// A site's picture, `size` css pixels. A line picture comes out two smaller: style.css's `.ln`, meant for a log's lines, puts
+/// a pixel over and under it too.
+pub fn mark(glyph: &'static str, size: f32, color: Hsla) -> Svg {
+    let size = if glyph.contains("stroke-width") { size - 2.0 } else { size };
+    icon(glyph, 1.0, color).size(u(size))
 }
 
 /// GitHub's picture once yours is taken off (the server goes back to it once signed in with GitHub).
@@ -143,6 +150,7 @@ pub struct Edit {
     badge_focus: FocusHandle,
     scroll: ScrollHandle,
     crop: Option<Subscription>,
+    letter: Shelf,
     _subs: Vec<Subscription>,
 }
 
@@ -204,6 +212,7 @@ impl Edit {
             badge_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             crop: None,
+            letter: Shelf::default(),
             _subs: subs,
         }
     }
@@ -357,10 +366,6 @@ impl Edit {
             }
         }
     }
-
-    // ---------- the picture ----------
-
-    // ---------- save ----------
 }
 
 impl Focusable for Edit {
@@ -369,14 +374,3 @@ impl Focusable for Edit {
     }
 }
 
-// ---------- drawing the panel ----------
-
-impl Edit {
-}
-
-// ---------- a picture in its square ----------
-
-// ---------- Adjust picture ----------
-
-impl Crop {
-}

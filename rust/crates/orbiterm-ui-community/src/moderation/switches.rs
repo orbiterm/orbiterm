@@ -104,6 +104,11 @@ impl OwnShield {
     }
 }
 
+/// Words that break only between each other: in a card too narrow for one it runs over, as on the pages, and isn't cut in two.
+fn words(said: &str) -> Div {
+    div().flex().flex_wrap().children(said.split_inclusive(' ').map(|w| div().flex_none().whitespace_nowrap().child(w.to_owned())))
+}
+
 impl Render for OwnShield {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on = self.on;
@@ -112,16 +117,17 @@ impl Render for OwnShield {
             .id("own-shield")
             .flex()
             .items_center()
-            .gap(rem(0.625))
-            .px(rem(0.75))
-            .py(rem(0.5))
+            .pt(rem(0.5))
+            .pr(rem(0.75))
+            .pb(rem(0.5625))
+            .pl(rem(0.5))
             .rounded(rem(0.5))
             .bg(bg())
-            .border_1()
-            .border_color(if on { orange().opacity(0.6) } else { line() })
+            .shadow(vec![BoxShadow { color: if on { orange().opacity(0.6) } else { line() }, offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: true }])
             .text_color(cream(1.0))
             .font_family(read_font())
             .text_size(fs(13.0))
+            .line_height(fs(18.0))
             .child(
                 div()
                     .flex()
@@ -135,13 +141,25 @@ impl Render for OwnShield {
                     .border_color(if on { orange().opacity(0.32) } else { cream(0.32) })
                     .child(icon(SHIELD, 1.28, if on { orange() } else { cream(1.0) })),
             )
-            .child(div().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).child(text("admin.shield"))).child(div().text_color(txt3()).text_size(fs(12.0)).child(state.clone())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .mx(rem(0.625))
+                    .child(words(&text("admin.shield")).font_weight(FontWeight::SEMIBOLD))
+                    .child(words(&state).text_color(txt3()).text_size(fs(12.0)).line_height(fs(16.0))),
+            )
             .child(
                 div()
                     .id("own-shield-switch")
+                    .flex()
                     .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(rem(2.75))
+                    .my(rem(-0.5))
+                    .mr(rem(-0.375))
                     .cursor_pointer()
-                    .p(rem(0.5))
                     .role(Role::Switch)
                     .aria_label(format!("{}: {state}", text("admin.shield")))
                     .tooltip(tip(text("admin.shield.tip")))

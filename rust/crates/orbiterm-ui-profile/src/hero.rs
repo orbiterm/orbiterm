@@ -4,7 +4,7 @@
 
 use crate::common::{self, b, int, opt, rich, round_button, s, sans, u};
 use crate::edit;
-use crate::glow::{self, Far};
+use orbiterm_ui::gradient::{Far, spot};
 use crate::privacy::{self, Part};
 use crate::profile::{Person, ProfilePage};
 use crate::stats;
@@ -15,9 +15,10 @@ use orbiterm_cloud::orbs::orb_text;
 use orbiterm_cloud::xp;
 use orbiterm_ui::online::Online;
 use orbiterm_ui::shape::pointer;
-use orbiterm_ui::{c, ca, hair, icon, mono, tip};
+use orbiterm_ui::{c, ca, hair, icon, mono, sysmono, tip};
 use orbiterm_ui::person::{self, admin_mark, presence_label};
 use orbiterm_ui_moments::attack::{Button, Why, mmss};
+use orbiterm_ui_moments::words::{Look, Pose, Shade};
 use orbiterm_ui_moments::{Moments, World};
 use serde_json::Value;
 
@@ -74,7 +75,7 @@ fn small_label(text: impl Into<SharedString>) -> Div {
 /// One place on the board: `v` is `{ pos, total, score }`, or none where they aren't ranked.
 fn tile(label: String, v: Option<&Value>, plus: &str) -> Div {
     let gold = v.is_some_and(|v| int(v, "pos") <= 3);
-    let number = div().flex().items_baseline().gap(u(4.0)).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(20.0)).line_height(u(24.0)).text_color(c(if gold { "amber" } else { "hi" }));
+    let number = div().flex().items_baseline().gap(u(4.0)).font_family(sysmono()).font_features(common::tabular()).font_weight(FontWeight::BOLD).text_size(u(20.0)).line_height(u(24.0)).text_color(c(if gold { "amber" } else { "hi" }));
     let under = div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("txt2")).text_size(u(12.0)).line_height(u(18.0));
     tile_box(label, gold).map(|d| match v {
         Some(v) => {
@@ -97,14 +98,13 @@ fn tile_box(label: String, gold: bool) -> Div {
         .px(u(12.0))
         .py(u(10.0))
         .rounded(u(12.0))
-        .border_1()
-        .border_color(if gold { amber(0.45) } else { ca("accent", 0.14) })
-        .map(|d| if gold { d.bg(linear_gradient(180.0, linear_color_stop(amber(0.12), 0.0), linear_color_stop(amber(0.03), 1.0))) } else { d.bg(rgba(0xfff8f009)) })
+        .shadow(vec![common::inner(1.0, 0.0, if gold { amber(0.45) } else { ca("accent", 0.14) }), common::inner(0.0, 1.0, rgba(0xfff4e612).into())])
+        .map(|d| if gold { d.bg(linear_gradient(180.0, linear_color_stop(amber(0.12), 0.0), linear_color_stop(amber(0.03), 1.0))) } else { d.bg(rgba(0xfff4e609)) })
         .child(small_label(label))
 }
 
 fn cell(label: String, value: impl IntoElement, same: Option<String>) -> Div {
-    div().flex().flex_col().flex_1().min_w_0().gap(u(3.0)).child(small_label(label)).child(value).children(same.map(|s| div().text_color(c("txt3")).text_size(u(12.0)).line_height(u(16.0)).child(s)))
+    div().flex().flex_col().flex_1().min_w_0().gap(u(3.0)).child(small_label(label).line_height(u(14.0))).child(value).children(same.map(|s| div().text_color(c("txt3")).text_size(u(12.0)).line_height(u(16.0)).child(s)))
 }
 
 fn cell_text(text: String) -> Div {
@@ -128,7 +128,7 @@ fn fire_tip(name: &str, world: &World) -> String {
 impl ProfilePage {
     pub(crate) fn hero(&mut self, who: &Person, room: Room, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let gap = if room == Room::Small { 20.0 } else { 32.0 };
-        let pic = self.picture(who, match room { Room::Wide => 112.0, Room::Banner => 128.0, Room::Small => 96.0 }, cx);
+        let pic = self.picture(who, match room { Room::Wide => 112.0, Room::Banner => 128.0, Room::Small => 96.0 }, window, cx);
         let acts = self.acts(who, room, window, cx);
         let words = self.words(who, room, cx);
         let status = self.status(who, cx);
@@ -155,7 +155,7 @@ impl ProfilePage {
             .font_family(sans())
             .text_size(u(13.0))
             .line_height(u(18.0))
-            .child(glow::spot(who.rc.opacity(0.16), (0.0, 0.0), Far::Parts(0.9, 1.6), 0.62))
+            .child(spot(who.rc.opacity(0.16), (0.0, 0.0), Far::Parts(0.9, 1.6), 0.62))
             .children(fire);
         let side = match room { Room::Wide => 112.0, Room::Banner => 128.0, Room::Small => 96.0 };
         let hit = orbiterm_ui_moments::strike(&self.id, (24.0, 24.0, side), cx);
@@ -163,7 +163,7 @@ impl ProfilePage {
         let inner = div().relative().flex().flex_col().min_w_0();
         let card = card.child(match room {
             Room::Wide => inner
-                .child(div().flex().justify_between().items_start().gap(u(16.0)).child(pic).child(acts))
+                .child(div().flex().justify_between().items_start().gap(u(16.0)).child(pic).child(acts.when(!who.me, |d| d.flex_1())))
                 .child(words.mt(u(24.0)))
                 .children(stand)
                 .child(show)
@@ -174,7 +174,7 @@ impl ProfilePage {
             Room::Banner => inner
                 .child(
                     div().flex().items_start().gap(u(gap)).child(pic).child(
-                        div().flex().flex_col().flex_1().min_w_0().child(div().flex().items_start().gap(u(gap)).child(words.flex_1()).child(div().flex_1().flex().justify_end().child(acts))).children(status.map(|d| d.mt(u(12.0)))),
+                        div().flex().flex_col().flex_1().min_w_0().child(div().flex().items_start().gap(u(gap)).child(words.flex_1()).child(div().flex_1().flex().justify_end().child(acts.when(!who.me, |d| d.flex_1())))).children(status.map(|d| d.mt(u(12.0)))),
                     ),
                 )
                 .children(stand)
@@ -186,7 +186,7 @@ impl ProfilePage {
                 .child(acts.mt(u(16.0)))
                 .children(stand)
                 .child(show)
-                .children(ai.map(under_line))
+                .children(ai.map(|a| under_line(a).mt(u(24.0))))
                 .children(links)
                 .children(theme),
         });
@@ -208,13 +208,20 @@ impl ProfilePage {
         }
     }
 
-    fn picture(&self, who: &Person, size: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn picture(&mut self, who: &Person, size: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (drawn, url) = self.picture_now(who, cx);
         let shown = drawn.or_else(|| url.as_deref().and_then(|u| orbiterm_ui::pictures::picture(&bigger(u), 480, cx)));
         let ring = |color: Hsla, spread: f32, blur: f32| BoxShadow { color, offset: point(px(0.0), px(0.0)), blur_radius: px(blur), spread_radius: px(spread), inset: false };
-        let letter = div().absolute().inset_0().flex().items_center().justify_center().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(match size { s if s > 120.0 => 56.0, s if s > 100.0 => 50.0, _ => 44.0 })).child(who.name.trim().chars().next().map_or("?".to_owned(), |l| l.to_uppercase().to_string()));
+        let letter = {
+            let text = who.name.trim().chars().next().map_or("?".to_owned(), |l| l.to_uppercase().to_string());
+            let k = u(1.0).to_pixels(window.rem_size()).as_f32();
+            let size = k * match size { s if s > 120.0 => 56.0, s if s > 100.0 => 50.0, _ => 44.0 };
+            let look = || Look { family: sans(), size, weight: FontWeight::BOLD, apart: 0.0, tall: 1.0, shades: vec![Shade { down: 2.0 * k, blur: 8.0 * k, color: black().opacity(0.45) }], blur: 0.0, fine: 1.0 };
+            let words = self.letter.words(("letter", 0), &[(text, c("hi"))], look, size, window);
+            div().absolute().inset_0().flex().items_center().justify_center().child(words.view(Pose::default()))
+        };
         let dot = who.presence.as_ref().map(|p| {
-            div().id("pp-dot").absolute().right(u(-9.1)).bottom(u(-9.1)).p(u(4.0)).rounded_full().bg(c("panel")).tooltip(tip(presence_label(p, who.afk))).child(person::dot(p, 15.0, c("panel")))
+            div().id("pp-dot").absolute().right(u(-8.6)).bottom(u(-8.6)).tooltip(tip(presence_label(p, who.afk))).child(person::ringed_dot(p, 16.2, 3.6, 14.4, c("panel")))
         });
         let mut pic = div()
             .id("pp-pic")
@@ -254,7 +261,8 @@ impl ProfilePage {
             .child(div().relative().top(u(-3.0)).flex_none().text_color(c("txt3")).font_family(mono()).text_size(u(15.0)).line_height(u(20.0)).child(common::tag(who.tag)));
         let staff = who.admin.then(|| div().flex().items_center().gap(u(8.0)).text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD).child(admin_mark(person::Mark::Large).mr(u(2.0))).child(t("social.team")));
         let nick = who.nick.as_ref().map(|n| div().mt(u(2.0)).text_color(c("txt3")).font_weight(FontWeight::MEDIUM).child(rich(&tp("profile.nick.callThem", &[("nick", n)]), FontWeight::SEMIBOLD)));
-        let rank = stats::dots(vec![orbiterm_ui::shape::spaced(&orbiterm_ui::shape::upper(&xp::rank(who.level).name()), 0.1, u(16.0)), orbiterm_ui::shape::spaced(&tp("profile.levelCaps", &[("level", &who.level.to_string())]), 0.1, u(16.0))], 24.0).text_color(who.rc).font_weight(FontWeight::BOLD).text_size(u(16.0)).line_height(u(20.0));
+        // JONİN in Turkish, as in the top bar: profile.js writes JONIN here, by JavaScript's own capitals.
+        let rank = stats::dots_apart(vec![orbiterm_ui::shape::spaced(&orbiterm_ui::shape::upper(&xp::rank(who.level).name()), 0.1, u(16.0)), orbiterm_ui::shape::spaced(&tp("profile.levelCaps", &[("level", &who.level.to_string())]), 0.1, u(16.0))], 24.0, 0.0, who.rc).text_color(who.rc).font_weight(FontWeight::BOLD).text_size(u(16.0)).line_height(u(20.0));
         let bar = div()
             .id("pp-xp")
             .role(Role::ProgressIndicator)
@@ -267,10 +275,10 @@ impl ProfilePage {
             .border_1()
             .border_color(who.rc.opacity(0.45))
             .bg(black().opacity(0.45))
-            .child(div().h_full().w(relative((who.pct / 100.0) as f32)).rounded(u(3.0)).bg(linear_gradient(90.0, linear_color_stop(who.rc.opacity(0.55), 0.0), linear_color_stop(who.rc, 1.0))))
+            .child(div().h_full().w(relative((who.pct / 100.0) as f32)).rounded_l(u(3.0)).when(who.pct >= 99.0, |d| d.rounded(u(3.0))).bg(linear_gradient(90.0, linear_color_stop(who.rc.opacity(0.55), 0.0), linear_color_stop(who.rc, 1.0))))
             .children((1..10).map(|i| div().absolute().top_0().bottom_0().left(relative(i as f32 / 10.0)).w(px(1.0)).bg(black().opacity(0.4))));
         let (left, right) = &who.xp_line;
-        let line = div().flex().justify_between().gap_x(u(16.0)).text_color(c("txt3")).child(div().min_w_0().child(left.clone())).child(div().min_w_0().text_right().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(right.clone()));
+        let line = div().flex().justify_between().gap_x(u(16.0)).font_features(common::tabular()).text_color(c("txt3")).child(div().min_w_0().child(left.clone())).child(div().min_w_0().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(right.clone()));
         let fire = (who.fire > 0).then(|| {
             let hot = who.fire >= 2;
             let (edge, words): (Hsla, Hsla) = if hot { (rgb(0x78b4ff).into(), rgb(0xb9dcff).into()) } else { (rgb(0xff8c1e).into(), rgb(0xffb057).into()) };
@@ -281,8 +289,8 @@ impl ProfilePage {
                 .max_w_full()
                 .gap(u(6.0))
                 .mt(u(12.0))
-                .pl(u(8.0))
-                .pr(u(10.0))
+                .pl(u(7.0))
+                .pr(u(9.0))
                 .py(u(2.0))
                 .rounded_full()
                 .border_1()
@@ -301,9 +309,11 @@ impl ProfilePage {
                 .flex()
                 .items_center()
                 .self_start()
+                .ml(u(8.0))
                 .gap(u(5.0))
                 .text_color(c("accent-pale"))
-                .font_family(mono())
+                .font_family(sysmono())
+                .font_features(common::tabular())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(u(12.0))
                 .line_height(u(16.0))
@@ -312,7 +322,7 @@ impl ProfilePage {
                 .child(tp("attack.shielded", &[("time", &mmss(left))]))
                 .child(common::tick(1000))
         });
-        div().flex().flex_col().gap(u(8.0)).min_w_0().child(name).children(staff).children(nick).child(rank).child(bar).child(line).children(fire).children(shield).children(self.shield.clone().filter(|_| who.me))
+        div().flex().flex_col().gap(u(8.0)).min_w_0().child(name).children(staff).children(nick).child(rank).child(bar).child(line).children(fire).children(shield).children(self.shield.clone().filter(|_| who.me).map(|s| div().mt(u(14.0)).child(s)))
     }
 
     fn stand(&self, who: &Person) -> Option<Div> {
@@ -372,7 +382,7 @@ impl ProfilePage {
                     .aria_label(format!("{}: {text}", site.label))
                     .tooltip(tip(url))
                     .on_click(move |_, _, cx| cx.open_url(&open))
-                    .child(icon(site.glyph, 1.2, c("accent-soft")).flex_none())
+                    .child(div().flex().flex_none().justify_center().w(u(15.0)).child(crate::edit::mark(site.glyph, 15.0, c("accent-soft"))))
                     .child(orbiterm_ui::one_line(text)),
             )
         })))
@@ -413,7 +423,7 @@ impl ProfilePage {
     fn status(&self, who: &Person, cx: &mut Context<Self>) -> Option<Div> {
         let presence = who.presence.as_ref()?;
         let day = |key: &str| self.data.as_ref().and_then(|p| opt(p, key)).map(|d| common::date_of(&d)).filter(|d| !d.is_empty());
-        let joined = day("joined").map(|d| div().child(format!("· {}", tp("profile.joined", &[("date", &d)]))));
+        let joined = day("joined").map(|d| div().flex().gap(u(8.0)).child(div().text_color(c("dim")).child("·")).child(tp("profile.joined", &[("date", &d)])));
         let second = if who.me {
             let mine = crate::mine::mine(cx);
             Some(match mine.read(cx).account.as_ref().filter(|a| a.signed_in) {
@@ -459,7 +469,7 @@ impl ProfilePage {
                 .items_center()
                 .gap(u(8.0))
                 .h(u(32.0))
-                .px(u(14.0))
+                .px(u(12.0))
                 .rounded(u(6.0))
                 .border_1()
                 .border_color(if on { c("accent") } else { ca("accent", 0.5) })
@@ -523,7 +533,7 @@ impl ProfilePage {
                     .pb(u(7.0))
                     .rounded(u(18.0))
                     .cursor(CursorStyle::OperationNotAllowed)
-                    .child(div().opacity(0.5).child(words))
+                    .child(div().opacity(0.5).text_color(c("txt")).child(words))
                     .child(
                         div()
                             .max_w(u(144.0))

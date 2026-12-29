@@ -102,6 +102,7 @@
   "chat.moreTitle": "Diğer sohbetler",
   "chat.closeAllTitle": "Pencereyi ve sohbetlerini kapat",
   "chat.closeWindow": "Pencereyi kapat",
+  "chat.windowTitle": "Orbiterm · mesajlar",
   "chat.notFriends": "artık arkadaş değilsiniz · mesajlar iletilmez",
   "chat.unreplyTitle": "Yanıtlamaktan vazgeç (esc)",
   "chat.codeLabel": "&lt;/&gt; kod",

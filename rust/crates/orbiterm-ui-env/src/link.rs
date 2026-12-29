@@ -2,7 +2,7 @@
 //! does to each file (names and counts only), and the one button that adds. The hub shows it at its right; an offer's
 //! "Choose…" shows it in a sheet.
 
-use crate::kit::{self, Kind, MARK, Orbit, Size, Step, btn, ic, r, sans};
+use crate::kit::{self, Lap, Move, Kind, MARK, Orbit, Size, Step, btn, ic, os, r};
 use crate::{hub, icons};
 use gpui::prelude::*;
 use gpui::*;
@@ -11,7 +11,7 @@ use orbiterm_env::hub::PillKind;
 use orbiterm_env::kit::{self as ek, os_key};
 use orbiterm_env::link::{LinkModel, LinkState, Outcome, Phase, Preview};
 use orbiterm_env::streamer;
-use orbiterm_ui::{c, ca, hair, layer, line, mono, one_line, shape};
+use orbiterm_ui::{c, ca, hair, layer, one_line, shape};
 use std::sync::Arc;
 
 /// Return: add, or close when it is done.
@@ -49,36 +49,41 @@ fn choose_folder(m: &Arc<LinkModel>) -> impl Fn(&ClickEvent, &mut Window, &mut A
 /// The step: what it asks, scrolling, and its answers, which stay at the bottom when it is taller than the page.
 pub(crate) fn pane(m: &Arc<LinkModel>, scroll: &ScrollHandle, cx: &mut App) -> AnyElement {
     let st = m.state();
+    let win = cfg!(windows);
     let wide = |d: Div| div().px(r(2.5)).child(d.max_w(r(42.0)).mx_auto());
     let (content, foot) = match (&st.phase, &st.outcome) {
-        (Phase::Done, Some(o)) => (done(&st, o, cx), div().flex().justify_end().child(btn("link-close", t("env.invite.done.close"), Kind::Second, Size::Md).click(on(m, |m| m.close())))),
+        (Phase::Done, Some(o)) => (done(&st, o), div().flex().justify_end().child(btn("link-close", t("env.invite.done.close"), if win { Kind::Primary } else { Kind::Second }, if win { Size::Lg } else { Size::Md }).click(on(m, |m| m.close())))),
         _ => (ask(m, &st, cx), foot(m, &st)),
     };
+    let content = wide(content.pt(r(if win { 2.0 } else { 2.5 })));
+    // The Mac's last page comes anew.
+    let content = kit::anew("link-page", !win && st.phase == Phase::Done, Move::Out(0.24), |k, _| kit::rise(content, k).into_any_element());
     div()
         .flex()
         .flex_col()
         .size_full()
-        .child(div().id("link-scroll").track_scroll(scroll).flex_initial().min_h_0().overflow_y_scroll().child(wide(content.pt(r(2.25)))))
-        .child(wide(foot.py(r(1.5))).flex_none())
+        .child(div().id("link-scroll").track_scroll(scroll).map(|d| if cfg!(windows) { d.flex_1() } else { d.flex_initial() }).min_h_0().overflow_y_scroll().scroll_bar(orbiterm_ui::scroll::light()).child(content))
+        // What scrolls under the answers fades into their ground.
+        .child(wide(foot.map(|d| if cfg!(windows) { d.pt(r(1.0)).pb(r(1.25)) } else { d.py(r(1.5)) })).flex_none().bg(kit::fade_in(kit::win_bottom(), 0.35)))
         .into_any_element()
 }
 
 fn ask(m: &Arc<LinkModel>, st: &LinkState, cx: &mut App) -> Div {
-    let found = (st.candidates.len() > 1).then(|| kit::count("env.invite.folder.found", st.candidates.len()));
+    let found = (st.candidates.len() > usize::from(cfg!(not(windows)))).then(|| kit::count("env.invite.folder.found", st.candidates.len()));
     div()
         .child(head(st, cx))
         .child(section(t("env.invite.folder"), found))
-        .child(folder(m, st, cx))
-        .when(st.linked_elsewhere, |d| d.child(warn(icons::WARN, t("env.invite.folder.linked")).pt(r(0.5))))
+        .child(folder(m, st))
+        .when(st.linked_elsewhere, |d| d.child(warn(icons::WARN, t("env.invite.folder.linked"), c(if cfg!(windows) { "red-soft" } else { "amber" })).pt(r(0.5))))
         .when(st.root.is_some() && !st.previews.is_empty(), |d| {
             d.child(section(t("env.invite.preview"), Some(t("env.invite.preview.note"))))
-                .when(st.asking, |d| d.child(warn(icons::ARROW, t("env.invite.ask")).pb(r(0.625))))
+                .when(st.asking && cfg!(not(windows)), |d| d.child(warn(icons::POINTING, t("env.invite.ask"), c("amber")).pb(r(0.625))))
                 .child(kit::card(st.previews.iter().enumerate().map(|(i, p)| preview(m, st, i, p)).collect()))
         })
 }
 
-fn warn(svg: &'static str, text: String) -> Div {
-    div().flex().gap(r(0.5)).px(r(0.25)).text_size(r(0.75)).text_color(c("amber")).child(div().pt(r(0.1)).child(ic(svg, 0.8, c("amber")))).child(div().flex_1().min_w_0().child(text))
+fn warn(svg: &'static str, text: String, color: Hsla) -> Div {
+    div().flex().gap(r(0.5)).px(r(0.25)).text_size(r(0.75)).text_color(color).child(div().pt(r(0.1)).child(ic(svg, os(0.75, 0.8), color))).child(div().flex_1().min_w_0().child(text))
 }
 
 fn section(title: String, trailing: Option<String>) -> Div {
@@ -99,14 +104,15 @@ fn head(st: &LinkState, cx: &mut App) -> Div {
         .flex()
         .items_center()
         .gap(r(1.75))
-        .pt(r(0.25))
+        .when(cfg!(not(windows)), |d| d.pt(r(0.25)))
+        .pb(r(1.75))
         .child(kit::handoff(&st.from, &ek::tile_letter(&st.title), ek::tile_variant(&st.share.id), 3.0, cx))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .child(div().flex().text_size(r(1.375)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(crate::track::tight(t("env.invite.title"), -0.02)))
-                .child(facts().pt(r(0.375)).child(kit::rich(&from, vec![kit::strong(&st.from.name, c("hi"))])).child(kit::dot()).children(counts(st))),
+                .child(facts().pt(r(0.375)).child(kit::rich(&from, vec![kit::strong(&st.from.name, c("hi"))])).child(kit::dot()).children(counts(st).into_iter().take(if cfg!(windows) { 1 } else { 3 }))),
         )
 }
 
@@ -115,9 +121,9 @@ fn facts() -> Div {
 }
 
 /// "**2** files · **12** variables".
-fn counts(st: &LinkState) -> [AnyElement; 3] {
+fn counts(st: &LinkState) -> Vec<AnyElement> {
     let (files, vars) = (st.share.files.len(), st.share.vars.max(0) as usize);
-    [
+    vec![
         kit::stress(&kit::count("env.share.files", files), &files.to_string()).into_any_element(),
         kit::dot().into_any_element(),
         kit::stress(&kit::count("env.variables", vars), &vars.to_string()).into_any_element(),
@@ -126,7 +132,7 @@ fn counts(st: &LinkState) -> [AnyElement; 3] {
 
 // ---------- the folder ----------
 
-fn folder(m: &Arc<LinkModel>, st: &LinkState, cx: &mut App) -> AnyElement {
+fn folder(m: &Arc<LinkModel>, st: &LinkState) -> AnyElement {
     if !st.searched {
         let row = div()
             .flex()
@@ -134,8 +140,8 @@ fn folder(m: &Arc<LinkModel>, st: &LinkState, cx: &mut App) -> AnyElement {
             .gap(r(0.625))
             .py(r(1.0))
             .px(r(1.125))
-            .text_color(c("txt2"))
-            .child(kit::spinner("link-looking", 0.875, c("txt3"), cx))
+            .map(|d| if cfg!(windows) { d.text_size(r(0.75)).text_color(c("txt3")) } else { d.text_color(c("txt2")) })
+            .child(kit::spinner(0.875, c("txt3")))
             .child(t(&os_key("env.invite.folder.searching")));
         return kit::card(vec![row.into_any_element()]).into_any_element();
     }
@@ -155,18 +161,17 @@ fn folder(m: &Arc<LinkModel>, st: &LinkState, cx: &mut App) -> AnyElement {
                     .justify_center()
                     .size(r(2.5))
                     .rounded(r(0.75))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(c("faint"))
+                    .relative()
                     .bg(ca("deep", 0.5))
-                    .child(ic(icons::FOLDER, 1.0, c("txt3"))),
+                    .child(kit::dashes(1.0, Some(0.75), c("faint"), [3.0, 2.5]).inset_0())
+                    .child(ic(icons::FOLDER, os(0.875, 1.0), c("txt3"))),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("hi")).child(t("env.invite.folder.none.title")))
-                    .child(div().pt(r(0.1875)).text_size(r(0.75)).text_color(c("txt3")).child(t("env.invite.folder.none.text"))),
+                    .child(kit::spread(div(), 0.75, 15.0, 0.3, 1.45).pt(r(0.1875)).text_color(c("txt3")).child(t("env.invite.folder.none.text"))),
             )
             .child(btn("link-choose", t("env.invite.folder.choose"), Kind::Second, Size::Sm).icon(icons::FOLDER).click(choose_folder(m)));
         return kit::card(vec![row.into_any_element()]).into_any_element();
@@ -178,7 +183,7 @@ fn folder(m: &Arc<LinkModel>, st: &LinkState, cx: &mut App) -> AnyElement {
             "env.invite.folder.maybe.why"
         } else if known.worktree {
             "env.invite.folder.same.worktree"
-        } else if many {
+        } else if many && cfg!(not(windows)) {
             "env.invite.folder.same"
         } else {
             "env.invite.folder.same.matched"
@@ -219,15 +224,15 @@ fn option(m: &Arc<LinkModel>, st: &LinkState, i: usize, root: &str, same: Option
                 .on_click(on(m, move |m| m.choose(&to)))
         })
         .child(kit::radio(picked))
-        .child(ic(icons::FOLDER, 0.9375, c("accent-soft")))
+        .child(ic(icons::FOLDER, os(0.8125, 0.9375), c("accent-soft")))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(one_line(shown).font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")))
+                .child(kit::folder(shown).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")))
                 .child(one_line(why).pt(r(0.1875)).text_size(r(0.75)).text_color(c("txt3"))),
         )
-        .children(same.map(|same| {
+        .children(same.or(cfg!(windows).then_some(false)).map(|same| {
             if same { kit::tag(t("env.invite.folder.same"), Some(icons::CHECK), PillKind::Ok) } else { kit::tag(t("env.invite.folder.maybe"), None, PillKind::Off) }
         }))
         .into_any_element()
@@ -235,42 +240,58 @@ fn option(m: &Arc<LinkModel>, st: &LinkState, i: usize, root: &str, same: Option
 
 // ---------- the preview ----------
 
+/// How many names are the same, differ or are only here, or that the file is new.
+fn marks(p: &Preview) -> Vec<Div> {
+    let win = cfg!(windows);
+    let mut out = Vec::new();
+    if p.no_folder.is_some() && !win {
+        return vec![kit::tag(t("env.invite.preview.skipped"), Some(icons::WARN), PillKind::Warn)];
+    }
+    if p.creates {
+        out.push(kit::tag(t("env.invite.preview.create"), Some(icons::PLUS), PillKind::Ok));
+    } else if !p.blind {
+        for (key, n, kind) in [("same", p.same, PillKind::Off), ("different", p.different.len(), PillKind::Warn), ("mine", p.mine.len(), PillKind::Off)] {
+            if n > 0 || (key == "same" && !win) {
+                out.push(kit::tag(kit::count(&format!("env.invite.preview.{key}"), n), None, kind));
+            }
+        }
+    } else if !win {
+        out.push(kit::tag(t("env.invite.preview.here"), Some(icons::CHECK), PillKind::Off));
+    }
+    if p.no_folder.is_some() {
+        out.push(kit::tag(t("env.invite.preview.skipped"), None, PillKind::Off));
+    }
+    out
+}
+
+/// What adding does to the file, in a line.
+fn says(p: &Preview, accepted: bool) -> Option<Div> {
+    let win = cfg!(windows);
+    let shown = streamer::alias_path(&p.path);
+    let last = shown.rsplit('/').next().unwrap_or_default();
+    let file = if win { &shown } else { last };
+    let (svg, color, text) = if let Some(dir) = &p.no_folder {
+        let text = tp("env.invite.preview.noFolder", &[("dir", &streamer::alias_dir(dir)), ("file", last)]);
+        if win { (icons::INFO, c("txt2"), text) } else { (icons::WARN, c("amber"), text) }
+    } else if p.creates {
+        let blind = p.blind || if win { p.total == 0 } else { !accepted };
+        let text = if blind { tp("env.invite.preview.createdBlind", &[("file", file)]) } else { tp("env.invite.preview.created", &[("file", file), ("vars", &kit::count("env.variables", p.total))]) };
+        (icons::INFO, c("txt2"), text)
+    } else if p.blind && !win {
+        (icons::INFO, c("txt2"), t("env.invite.preview.compare"))
+    } else {
+        return None;
+    };
+    Some(div().flex().gap(r(0.4375)).pt(r(0.375)).pl(r(1.5)).text_size(r(0.75)).text_color(color).child(div().pt(r(0.1)).child(ic(svg, os(0.6875, 0.75), color))).child(div().flex_1().min_w_0().child(text)))
+}
+
 fn preview(m: &Arc<LinkModel>, st: &LinkState, i: usize, p: &Preview) -> AnyElement {
-    let file = p.path.rsplit('/').next().unwrap_or_default();
     let free = st.phase == Phase::Choosing;
-    let tags: Vec<Div> = if p.no_folder.is_some() {
-        vec![kit::tag(t("env.invite.preview.skipped"), Some(icons::WARN), PillKind::Warn)]
-    } else if p.creates {
-        vec![kit::tag(t("env.invite.preview.create"), Some(icons::PLUS), PillKind::Ok)]
-    } else if p.blind {
-        vec![kit::tag(t(&os_key("env.invite.preview.here")), Some(icons::CHECK), PillKind::Off)]
-    } else {
-        let n = |key: &str, n: usize, kind| kit::tag(kit::count(key, n), None, kind);
-        let mut v = vec![n("env.invite.preview.same", p.same, PillKind::Off)];
-        if !p.different.is_empty() {
-            v.push(n("env.invite.preview.different", p.different.len(), PillKind::Warn));
-        }
-        if !p.mine.is_empty() {
-            v.push(n("env.invite.preview.mine", p.mine.len(), PillKind::Off));
-        }
-        v
-    };
-    let what = |svg: &'static str, color: Hsla, text: String| {
-        div().flex().gap(r(0.4375)).pt(r(0.375)).pl(r(1.5)).text_size(r(0.75)).text_color(color).child(div().pt(r(0.1)).child(ic(svg, 0.75, color))).child(div().flex_1().min_w_0().child(text))
-    };
-    let says = if let Some(dir) = &p.no_folder {
-        Some(what(icons::WARN, c("amber"), tp("env.invite.preview.noFolder", &[("dir", &streamer::alias_dir(dir)), ("file", file)])))
-    } else if p.creates {
-        let text = if st.accepted { tp("env.invite.preview.created", &[("file", file), ("vars", &kit::count("env.variables", p.total))]) } else { tp("env.invite.preview.createdBlind", &[("file", file)]) };
-        Some(what(icons::INFO, c("txt2"), text))
-    } else if p.blind {
-        Some(what(icons::INFO, c("txt2"), t("env.invite.preview.compare")))
-    } else {
-        None
-    };
+    // Windows says what adding does after the names, the Mac before them.
+    let (before, after) = if cfg!(windows) { (None, says(p, st.accepted)) } else { (says(p, st.accepted), None) };
     let differ = p.different.iter().enumerate().map(|(j, name)| {
         let (path, n, model) = (p.path.clone(), name.clone(), m.clone());
-        let both = vec![(false, t("env.invite.preview.theirs"), None), (true, t("env.invite.preview.keepMine"), None)];
+        let both = [t("env.invite.preview.theirs"), t("env.invite.preview.keepMine")];
         let shown = streamer::alias_name(name);
         div()
             .flex()
@@ -279,7 +300,7 @@ fn preview(m: &Arc<LinkModel>, st: &LinkState, i: usize, p: &Preview) -> AnyElem
             .pt(r(0.625))
             .pl(r(1.5))
             .child(div().flex_1().min_w_0().flex().child(kit::var(&shown)))
-            .child(div().id(ElementId::Name(format!("link-differ-{i}-{j}").into())).child(kit::segments("mine", shown, &st.keeps(&p.path, name), both, true, !free, move |mine, _, _| model.set_keep(&path, &n, *mine))))
+            .child(kit::either(ElementId::Name(format!("link-differ-{i}-{j}").into()), shown, both, st.keeps(&p.path, name), !free, move |mine, _, _| model.set_keep(&path, &n, mine)))
     });
     let danger = p.danger.iter().enumerate().filter(|_| p.no_folder.is_none()).map(|(j, name)| {
         let ticked = st.adds(&p.path, name);
@@ -297,7 +318,7 @@ fn preview(m: &Arc<LinkModel>, st: &LinkState, i: usize, p: &Preview) -> AnyElem
             .border_color(ca("red", 0.3))
             .bg(ca("red", 0.08))
             .text_size(r(0.75))
-            .child(ic(icons::SHIELD, 0.875, c("red-soft")))
+            .child(ic(os(icons::SHIELD_WARN, icons::SHIELD), os(0.75, 0.875), c("red-soft")))
             .child(div().flex_1().min_w_0().child(kit::rich(&tp("env.invite.preview.danger", &[("key", MARK[0])]), vec![kit::name_tag(&shown, true)])))
             .child(
                 div()
@@ -324,14 +345,15 @@ fn preview(m: &Arc<LinkModel>, st: &LinkState, i: usize, p: &Preview) -> AnyElem
                 .flex()
                 .items_center()
                 .gap(r(0.5))
-                .child(ic(if p.creates { icons::DOC_IN } else { icons::DOC }, 1.0, c("txt")))
-                .child(div().flex_1().min_w_0().child(kit::path(&streamer::alias_path(&p.path), 0.8125)))
-                .child(div().flex().flex_none().gap(r(0.375)).children(tags)),
+                .child(ic(if p.creates { icons::DOC_IN } else { icons::DOC }, os(0.8125, 1.0), c("txt")))
+                .child(div().flex_1().min_w_0().child(kit::path(&streamer::alias_path(&p.path), c("hi"), c("hi"))))
+                .child(div().flex().flex_none().gap(r(0.375)).children(marks(p))),
         )
-        .children(says)
+        .children(before)
         .children(differ)
         .children(danger)
         .when(!p.mine.is_empty(), |d| d.child(only_mine(&p.mine)))
+        .children(after)
         .into_any_element()
 }
 
@@ -356,7 +378,7 @@ fn only_mine(names: &[String]) -> Div {
 
 fn foot(m: &Arc<LinkModel>, st: &LinkState) -> Div {
     let free = st.phase == Phase::Choosing;
-    let sure = (st.can_leave && st.leaving).then(|| {
+    let ask = (st.can_leave && st.leaving).then(|| {
         let (title, text, go) = if st.joined {
             (tp("env.invite.leave.title", &[("title", &st.title)]), t("env.invite.leave.text"), t("env.invite.leave.go"))
         } else {
@@ -369,26 +391,28 @@ fn foot(m: &Arc<LinkModel>, st: &LinkState) -> Div {
             text,
             button: go,
             warm: false,
-            busy: st.leave_busy.then(|| t(if st.joined { "env.invite.leave.busy" } else { "env.invite.card.declining" })),
+            busy: st.leave_busy.then(|| t("env.invite.leave.busy")),
             error: st.leave_error.as_ref().map(|e| e.render()),
         }
-        .draw(on(m, |m| m.ask_leave(false)), on(m, |m| m.leave()))
-        .rounded(r(0.75))
-        .overflow_hidden()
     });
+    let win = cfg!(windows);
+    let sure = (st.can_leave && (ask.is_some() || !win)).then(|| kit::asking("link-ask", ask, |d| d.rounded(r(0.75)).overflow_hidden(), on(m, |m| m.ask_leave(false)), on(m, |m| m.leave())));
     let left = if st.can_leave {
-        Some(btn("link-leave", t("env.invite.leave"), Kind::GhostDanger, Size::Md).off(!free || st.leaving).click(on(m, |m| m.ask_leave(true))))
-    } else if st.root.is_some() {
-        Some(btn("link-not-here", t("env.invite.notHere"), Kind::Ghost, Size::Md).help(t("env.invite.notHere.help")).off(!free).click(on(m, |m| m.not_here())))
+        Some(btn("link-leave", t("env.invite.leave"), Kind::GhostDanger, Size::Md).off(!free || (st.leaving && !win)).click(on(m, |m| m.ask_leave(true))))
+    } else if win || st.root.is_some() {
+        Some(btn("link-not-here", t("env.invite.notHere"), if win { Kind::GhostDanger } else { Kind::Ghost }, Size::Md).help(t("env.invite.notHere.help")).off(!free).click(on(m, |m| m.not_here())))
     } else {
         None
     };
-    let later = t(if st.accepted || st.joined { "env.invite.later.help" } else { "env.invite.later.help.waiting" });
+    // The question opens above the buttons on the Mac, under them on Windows.
+    let (before, after) = if win { (None, sure) } else { (sure, None) };
+    let later = t(if st.accepted { "env.invite.later.help" } else { "env.invite.later.help.waiting" });
     div()
         .flex()
         .flex_col()
         .gap(r(0.625))
-        .children(sure)
+        .children(before)
+        .when(st.asking && win, |d| d.child(warn(icons::WARN, t("env.invite.ask"), c("amber"))))
         .children(st.error.as_ref().map(|e| kit::trouble(e.render()).px(r(0.25))))
         .child(
             div()
@@ -402,16 +426,17 @@ fn foot(m: &Arc<LinkModel>, st: &LinkState) -> Div {
                     btn("link-add", t("env.invite.add"), Kind::Primary, Size::Lg)
                         .icon(icons::CHECK)
                         .off(!st.can_add || st.leave_busy)
-                        .step(if !free { Step::Busy } else if st.error.is_some() { Step::Failed } else { Step::Idle }, if free { t("env.invite.add") } else { t("env.invite.adding") })
+                        .step(if !free { Step::Busy } else if st.error.is_some() && !win { Step::Failed } else { Step::Idle }, if free { t("env.invite.add") } else { t("env.invite.adding") })
                         .click(on(m, |m| m.add())),
                 ),
         )
+        .children(after)
 }
 
 // ---------- added ----------
 
 /// The step's own end, when no hub takes over: what was added, and the project with its people.
-fn done(st: &LinkState, o: &Outcome, cx: &mut App) -> Div {
+fn done(st: &LinkState, o: &Outcome) -> Div {
     let seats: Vec<_> = std::iter::once(st.share.owner.clone())
         .chain(st.share.members.iter().filter(|p| p.invited != Some(true) && p.id != st.share.owner.id).map(|p| p.person()))
         .map(|p| (p, false))
@@ -421,14 +446,14 @@ fn done(st: &LinkState, o: &Outcome, cx: &mut App) -> Div {
         div().flex().items_center().gap(r(0.875)).child(kit::dot()).child(kit::stress(&format!("{}{role}", t("env.invite.done.you")), &role))
     });
     div()
-        .child(added_band(o).mb(r(1.25)))
+        .child(added(o, 1.25))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(r(1.75))
                 .pt(r(0.25))
-                .child(Orbit { letter: &ek::tile_letter(&st.title), variant: ek::tile_variant(&st.share.id), seats: &seats, width: 11.0, lit: true, ember: true, ..Default::default() }.draw(cx))
+                .child(Orbit { letter: &ek::tile_letter(&st.title), variant: ek::tile_variant(&st.share.id), seats: &seats, width: 11.0, lit: true, landing: true, ember: Lap::Fast, ..Default::default() }.draw())
                 .child(
                     div()
                         .flex_1()
@@ -442,15 +467,21 @@ fn done(st: &LinkState, o: &Outcome, cx: &mut App) -> Div {
                                 .pt(r(0.5))
                                 .text_color(c("txt2"))
                                 .child(ic(icons::FOLDER, 0.75, c("txt2")))
-                                .child(one_line(streamer::folder_text(&o.root)).font_family(mono()).font_weight(FontWeight::MEDIUM)),
+                                .child(kit::folder(streamer::folder_text(&o.root)).font_weight(FontWeight::MEDIUM)),
                         )
                         .child(facts().pt(r(0.875)).children(counts(st)).children(role)),
                 ),
         )
 }
 
+/// `added_band` with `gap` rem under it; Windows' rises.
+pub(crate) fn added(o: &Outcome, gap: f32) -> AnyElement {
+    let band = added_band(o).mb(r(gap));
+    if cfg!(windows) { kit::risen("added-in", Move::Glide(0.32), 0.0, band).into_any_element() } else { band.into_any_element() }
+}
+
 /// "Shared env added to ~/Repos/api", what happened to each file, and "Open env".
-pub(crate) fn added_band(o: &Outcome) -> Div {
+fn added_band(o: &Outcome) -> Div {
     let list = |paths: &[String]| kit::names(&paths.iter().map(|p| streamer::alias_path(p)).collect::<Vec<_>>());
     let line = |key: &str, what: &'static str, words: String, n: usize| (n > 0).then(|| orbiterm_env::api::Msg::with(key, &[(what, words), ("count", n.to_string())]).render());
     let files: Vec<String> = [line("env.invite.done.updated", "files", list(&o.updated), o.updated.len()), line("env.invite.done.created", "files", list(&o.created), o.created.len())].into_iter().flatten().collect();
@@ -470,12 +501,24 @@ pub(crate) fn added_band(o: &Outcome) -> Div {
         .border_1()
         .border_color(ca("accent", 0.4))
         .bg(linear_gradient(90.0, linear_color_stop(ca("accent", 0.2), 0.0), linear_color_stop(ca("accent", 0.05), 1.0)))
-        .child(div().flex().flex_none().items_center().justify_center().size(r(2.25)).rounded_full().bg(c("accent")).child(ic(icons::CHECK, 1.0, c("ink"))))
+        .shadow(vec![kit::shade(ca("accent", 0.12), 0.0, 2.0)])
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(r(2.25))
+                .rounded_full()
+                .bg(c("accent"))
+                .shadow(vec![kit::shade(ca("accent", 0.6), 0.0, 1.25)])
+                .child(ic(icons::CHECK_HEAVY, 1.0, c("ink"))),
+        )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(one_line(tp("env.invite.done.title", &[("root", &streamer::folder_text(&o.root))])).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")))
+                .child(one_line(tp("env.invite.done.title", &[("root", &streamer::folder_text(&o.root))])).when(cfg!(target_os = "macos"), |d| d.text_ellipsis_middle()).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")))
                 .when(!parts.is_empty(), |d| d.child(div().pt(r(0.125)).text_size(r(0.75)).text_color(c("txt2")).child(parts.join(" · ")))),
         )
         .child(btn("added-open", t("env.invite.done.open"), Kind::Second, Size::Sm).icon(icons::TERMINAL).click(move |_, window, cx| crate::open_env(&root, window, cx)))
@@ -520,16 +563,13 @@ impl Focusable for LinkSheet {
 
 impl Render for LinkSheet {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::sheet::backdrop().child(
-            crate::sheet::window(50.0, 44.0)
+        crate::sheet::backdrop().child(kit::drop_in(
+            crate::sheet::window(50.0, 44.0, false)
                 .id("env-link")
+                .text_selectable(cfg!(windows))
                 .track_focus(&self.focus)
                 .role(Role::Dialog)
                 .aria_label(t("env.invite.window.title"))
-                .font_family(sans())
-                .text_size(r(0.8125))
-                .text_color(c("txt"))
-                .border_color(line())
                 .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                     let k = &ev.keystroke;
                     match k.key.as_str() {
@@ -544,6 +584,6 @@ impl Render for LinkSheet {
                 }))
                 .child(div().flex().flex_none().items_center().justify_center().h(r(2.5)).border_b_1().border_color(hair()).text_size(r(0.8125)).font_weight(FontWeight::SEMIBOLD).text_color(c("txt2")).child(t("env.invite.window.title")))
                 .child(div().flex_1().min_h_0().child(pane(&self.model, &self.scroll, cx))),
-        )
+        ))
     }
 }

@@ -68,8 +68,8 @@ fn fill(items: &[Item], n: &mut usize) -> HMENU {
         match item {
             Item::Separator => add(MF_SEPARATOR, 0, ""),
             Item::Head(label) => add(MF_STRING | MF_GRAYED, 0, &plain(label)),
-            Item::Off { label, more } => add(MF_STRING | MF_GRAYED, 0, &dimmed(label, more)),
-            Item::Under { label, items } => add(MF_POPUP | MF_STRING, fill(items, n) as usize, &plain(label)),
+            Item::Off { label, more, .. } => add(MF_STRING | MF_GRAYED, 0, &dimmed(label, more)),
+            Item::Under { label, items, .. } => add(MF_POPUP | MF_STRING, fill(items, n) as usize, &plain(label)),
             Item::Action { label, more, .. } => {
                 *n += 1;
                 add(MF_STRING, *n, &keyed(label, more));

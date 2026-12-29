@@ -1,19 +1,13 @@
 //! What GPUI has no call for: a window over all others, and one shown without taking the keyboard.
 
 use gpui::Window;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 #[cfg(target_os = "macos")]
 mod os {
     use super::*;
     use objc2::msg_send;
     use objc2::runtime::{AnyObject, Bool};
-
-    fn own(window: &Window) -> Option<*mut AnyObject> {
-        let RawWindowHandle::AppKit(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
-        let own: *mut AnyObject = unsafe { msg_send![h.ns_view.as_ptr().cast::<AnyObject>(), window] };
-        (!own.is_null()).then_some(own)
-    }
+    use orbiterm_ui::system::ns_window as own;
 
     /// The three buttons are gone: the note's bar has its own.
     pub fn bare(window: &Window) {
@@ -86,17 +80,18 @@ mod os {
 #[cfg(windows)]
 mod os {
     use super::*;
+    use orbiterm_ui::system::hwnd as own;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWLP_HWNDPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow,
+        GWL_STYLE, GWLP_HWNDPARENT, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos,
+        ShowWindow, WS_MAXIMIZEBOX,
     };
 
-    fn own(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
-        let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
-        Some(h.hwnd.get() as _)
+    /// (A double click on its strip doesn't fill the screen.)
+    pub fn bare(window: &Window) {
+        if let Some(own) = own(window) {
+            unsafe { SetWindowLongPtrW(own, GWL_STYLE, GetWindowLongPtrW(own, GWL_STYLE) & !(WS_MAXIMIZEBOX as isize)) };
+        }
     }
-
-    pub fn bare(_: &Window) {}
 
     /// The window, to hand to `on_top`.
     pub fn handle(window: &Window) -> Option<isize> {

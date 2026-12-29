@@ -110,7 +110,7 @@ impl NoteEditor {
 
     /// Files on the clipboard: a picture (a screenshot) or copied files, when no page came with them (`html`: a copied table or
     /// web page brings a picture of itself). True when they were taken.
-    pub(crate) fn paste_files(&mut self, item: &ClipboardItem, html: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn paste_files(&mut self, item: &ClipboardItem, html: bool, cx: &mut Context<Self>) -> bool {
         let mut given = Vec::new();
         for entry in item.entries() {
             match entry {
@@ -127,11 +127,9 @@ impl NoteEditor {
                 ClipboardEntry::String(_) => {}
             }
         }
-        if given.is_empty() || html {
+        // (Over a selection across blocks no file goes in: it stays as it is.)
+        if given.is_empty() || html || self.across().is_some() {
             return false;
-        }
-        if self.across().is_some() {
-            self.cut_across(window, cx);
         }
         let after = self.blocks[self.bsel.map_or(self.caret.b, |(_, z)| z)].id.clone();
         self.take_files(given, after, false, cx);
@@ -491,9 +489,11 @@ impl NoteEditor {
                 .id(SharedString::from(format!("{key}-{id}")))
                 .flex()
                 .items_center()
-                .gap(em(0.4))
+                .justify_center()
+                .gap(px(5.0 * u))
                 .h(px(28.0 * u))
-                .px(px(9.0 * u))
+                .min_w(px(28.0 * u))
+                .px(px(if key == "remove" { 6.0 } else { 10.0 } * u))
                 .rounded(px(6.0 * u))
                 .border_1()
                 .border_color(crate::line())
@@ -502,7 +502,7 @@ impl NoteEditor {
                 .cursor_pointer()
                 .role(Role::Button)
                 .aria_label(label)
-                .hover(|s| s.border_color(ca("accent", 0.55)).text_color(c("hi")).bg(ca("accent", 0.1)))
+                .hover(|s| s.border_color(ca("accent", 0.6)).text_color(c("hi")))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         let meta = div()
@@ -533,7 +533,7 @@ impl NoteEditor {
                 d.child(
                     button("save", tp("notes.file.saveAria", &[("name", &name)]))
                         .tooltip(orbiterm_ui::tip(t("notes.file.saveTip")))
-                        .child(orbiterm_ui::icon(glyph::DOWNLOAD, 1.0, c("accent-soft")))
+                        .child(glyph::sign(glyph::SAVE, 13.0))
                         .child(t("common.save"))
                         .on_click(cx.listener(move |this, _, _, cx| this.save_file(&f, cx))),
                 )
@@ -545,7 +545,7 @@ impl NoteEditor {
                         .opacity(0.0)
                         .group_hover(group.clone(), |s| s.opacity(1.0))
                         .tooltip(orbiterm_ui::tip(t("notes.file.removeTip")))
-                        .child(orbiterm_ui::icon(glyph::TRASH, 1.0, c("txt3")))
+                        .child(glyph::sign(glyph::TRASH, 13.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(i) = this.index.get(&id).copied() {
                                 this.remove_block(i, cx);
@@ -558,13 +558,13 @@ impl NoteEditor {
             .items_center()
             .gap(px(10.0 * u))
             .min_w_0()
-            .when(picture.is_none(), |d| d.child(div().flex().flex_none().items_center().justify_center().size(px(28.0 * u)).rounded(px(6.0 * u)).bg(ca("accent", 0.16)).child(orbiterm_ui::icon(glyph::FILE, 1.25, c("accent-soft")))))
+            .when(picture.is_none(), |d| d.child(div().flex().flex_none().items_center().justify_center().size(px(28.0 * u)).rounded(px(6.0 * u)).bg(ca("accent", 0.16)).text_color(c("accent")).child(glyph::sign(glyph::PAPER, 16.0))))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(orbiterm_ui::one_line(name.clone()).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.35)))
-                    .child(meta),
+                    .child(orbiterm_ui::one_line(name.clone()).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.5)))
+                    .child(meta.mt(px(u))),
             )
             .child(actions);
         let side = px(if picture.is_some() { 6.0 } else { 8.0 } * u);
@@ -576,7 +576,7 @@ impl NoteEditor {
             .flex()
             .flex_col()
             .justify_center()
-            .gap(px(6.0 * u))
+            .gap(px(10.0 * u))
             .min_h(px(44.0 * u))
             .py(side)
             .px(px(if picture.is_some() { 6.0 } else { 10.0 } * u))

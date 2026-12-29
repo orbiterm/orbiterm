@@ -115,49 +115,12 @@ pub fn parse(text: &str) -> Vec<Line> {
             lines.push(Line::new(LineKind::Blank, &raw, eol));
             continue;
         }
-        let mut body: &str = &trimmed;
-        let mut enabled = true;
-        if let Some(rest) = body.strip_prefix('#') {
-            enabled = false;
-            body = rest.trim_start_matches([' ', '\t']);
-        }
-        let mut export = false;
-        if let Some(rest) = body.strip_prefix("export ") {
-            body = rest.trim_start_matches([' ', '\t']);
-            export = true;
-        }
-        // NAME, blanks, = (or : on a live line), blanks.
-        let Some(sep_at) = body.find(['=', ':', ' ', '\t']) else {
+        let Some(Named { name, enabled, export, sep, rest }) = named(&trimmed) else {
             lines.push(plain(&raw));
             continue;
         };
-        let name = &body[..sep_at];
-        if !is_key(name) {
-            lines.push(plain(&raw));
-            continue;
-        }
-        // A commented `# KEY: v` is a switched-off variable only for a name written as env names are (not `# Note: ...`).
-        if !enabled && COMMENT_TAGS.contains(&name) {
-            lines.push(plain(&raw));
-            continue;
-        }
-        let colon_ok = enabled || name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-        let after_name = &body[sep_at..];
-        let blanks = after_name.len() - after_name.trim_start_matches([' ', '\t']).len();
-        let mut j = sep_at + blanks;
-        let sep_char = body[j..].chars().next();
-        if !(sep_char == Some('=') || (sep_char == Some(':') && colon_ok)) {
-            lines.push(plain(&raw));
-            continue;
-        }
-        j += 1;
-        let rest_all = &body[j..];
-        let skip = rest_all.len() - rest_all.trim_start_matches([' ', '\t']).len();
-        j += skip;
-        let sep = body[sep_at..j].to_owned();
-        let rest = &body[j..];
-        let (mut quote, mut trailing) = (None, String::new());
-        let value: String;
+        let mut quote = None;
+        let (value, trailing): (String, String);
         match rest.chars().next() {
             Some(q) if q == '"' || q == '\'' => {
                 quote = Some(q);
@@ -189,28 +152,11 @@ pub fn parse(text: &str) -> Vec<Line> {
                 trailing = if after_trim.is_empty() { String::new() } else { format!(" {after_trim}") };
             }
             _ => {
-                let mut s = rest;
-                // `\s#`: a blank (any Unicode white space) and a hash.
-                let mut prev_ws: Option<usize> = None;
-                let mut cut: Option<usize> = None;
-                for (pos, c) in s.char_indices() {
-                    if c == '#'
-                        && let Some(p) = prev_ws {
-                            cut = Some(p);
-                            break;
-                        }
-                    prev_ws = if c.is_whitespace() { Some(pos) } else { None };
-                }
-                if let Some(p) = cut {
-                    let ws_len = s[p..].chars().next().map_or(1, char::len_utf8);
-                    trailing = format!(" {}", &s[p + ws_len..]);
-                    s = &s[..p];
-                }
-                value = trim_blank(s).to_owned();
+                (value, trailing) = unquoted(rest);
             }
         }
         let mut l = Line::new(LineKind::Pair, &raw, eol);
-        l.key = name.to_owned();
+        l.key = name;
         l.value = value;
         l.enabled = enabled;
         l.export = export;
@@ -220,6 +166,75 @@ pub fn parse(text: &str) -> Vec<Line> {
         lines.push(l);
     }
     lines
+}
+
+/// A line up to its value: `NAME = `, `export NAME=`, `# NAME=` (switched off) or `NAME: `.
+struct Named<'a> {
+    name: String,
+    enabled: bool,
+    export: bool,
+    sep: String,
+    rest: &'a str,
+}
+
+fn named(line: &str) -> Option<Named<'_>> {
+    let mut body = line;
+    let mut enabled = true;
+    if let Some(rest) = body.strip_prefix('#') {
+        enabled = false;
+        body = rest.trim_start_matches([' ', '\t']);
+    }
+    let mut export = false;
+    if let Some(rest) = body.strip_prefix("export ") {
+        body = rest.trim_start_matches([' ', '\t']);
+        export = true;
+    }
+    // NAME, blanks, = (or : on a live line), blanks.
+    let sep_at = body.find(['=', ':', ' ', '\t'])?;
+    let name = &body[..sep_at];
+    if !is_key(name) {
+        return None;
+    }
+    // A commented `# KEY: v` is a switched-off variable only for a name written as env names are (not `# Note: ...`).
+    if !enabled && COMMENT_TAGS.contains(&name) {
+        return None;
+    }
+    let colon_ok = enabled || name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    let after_name = &body[sep_at..];
+    let blanks = after_name.len() - after_name.trim_start_matches([' ', '\t']).len();
+    let mut j = sep_at + blanks;
+    let sep_char = body[j..].chars().next();
+    if !(sep_char == Some('=') || (sep_char == Some(':') && colon_ok)) {
+        return None;
+    }
+    j += 1;
+    let rest_all = &body[j..];
+    let skip = rest_all.len() - rest_all.trim_start_matches([' ', '\t']).len();
+    j += skip;
+    let sep = body[sep_at..j].to_owned();
+    Some(Named { name: name.to_owned(), enabled, export, sep, rest: &body[j..] })
+}
+
+/// A value without quotes, and the comment after it.
+fn unquoted(rest: &str) -> (String, String) {
+    let (mut s, mut trailing) = (rest, String::new());
+    // `\s#`: a blank (any Unicode white space) and a hash.
+    let mut prev_ws: Option<usize> = None;
+    let mut cut: Option<usize> = None;
+    for (pos, c) in s.char_indices() {
+        if c == '#'
+            && let Some(p) = prev_ws {
+                cut = Some(p);
+                break;
+            }
+        prev_ws = if c.is_whitespace() { Some(pos) } else { None };
+    }
+    if let Some(p) = cut {
+        let ws_len = s[p..].chars().next().map_or(1, char::len_utf8);
+        trailing = format!(" {}", &s[p + ws_len..]);
+        s = &s[..p];
+    }
+    (trim_blank(s).to_owned(), trailing)
 }
 
 /// A quoted value's end: on its first line (`first`, what follows the opening quote) or on a later one (`raws` from `from`),

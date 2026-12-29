@@ -5,6 +5,8 @@ use super::cracks::{self, Geometry, Grid, Line};
 use super::flight::{HIT_DEFS, HITS};
 use super::math::*;
 use orbiterm_gpu::canvas::{Canvas, Cap, Composite, Join, Paint};
+use parking_lot::{Condvar, Mutex};
+use std::sync::Arc;
 
 const SEAL: [f64; 2] = [11400.0, 13800.0];
 const LD: [f64; 2] = [-0.62, -0.78];
@@ -234,7 +236,7 @@ fn bake(geo: &Geometry, u: f64, rnd: &mut Rng) -> (Canvas, Canvas, Vec<Stroke>, 
     add(&geo.rings, false, 0.8, rnd);
     add(&geo.bridges, false, 0.75, rnd);
     let mut rays: Vec<&Line> = geo.rays.iter().collect();
-    rays.sort_by(|a, c| a.w0.partial_cmp(&c.w0).unwrap());
+    rays.sort_by(|a, c| a.w0.total_cmp(&c.w0));
     for r in rays {
         lines.push(make_line(&r.pts, r.depth <= 1, if r.depth == 0 { 1.0 } else { 0.8 }, u, rnd));
     }
@@ -342,7 +344,7 @@ fn state(h: &Hit, t: f64) -> St {
 fn retreat(out: &mut Canvas, hh: &mut Hit, hf: f64) {
     if hh.sched.is_none() {
         let mut idx: Vec<usize> = (0..hh.lines.len()).collect();
-        idx.sort_by(|&a, &b| hh.lines[a].len.partial_cmp(&hh.lines[b].len).unwrap());
+        idx.sort_by(|&a, &b| hh.lines[a].len.total_cmp(&hh.lines[b].len));
         let n = idx.len();
         hh.sched = Some(
             idx.iter()
@@ -372,7 +374,7 @@ fn retreat(out: &mut Canvas, hh: &mut Hit, hf: f64) {
 /// The cracks' last act, the sealant's retreat, takes a long while to draw and changes every frame, and it is slow enough for a few
 /// frames' delay not to show: so it is drawn on a thread of its own, the newest finished picture taken by whoever draws the show.
 pub struct Tail {
-    shared: std::sync::Arc<(std::sync::Mutex<Slot>, std::sync::Condvar)>,
+    shared: Arc<(Mutex<Slot>, Condvar)>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -384,8 +386,8 @@ struct Slot {
 }
 
 impl Tail {
-    pub fn start(fx: std::sync::Arc<std::sync::Mutex<CrackFx>>) -> Tail {
-        let shared = std::sync::Arc::new((std::sync::Mutex::new(Slot::default()), std::sync::Condvar::new()));
+    pub fn start(fx: Arc<Mutex<CrackFx>>) -> Tail {
+        let shared = Arc::new((Mutex::new(Slot::default()), Condvar::new()));
         let theirs = shared.clone();
         let thread = std::thread::Builder::new()
             .name("cracks".into())
@@ -393,21 +395,23 @@ impl Tail {
                 let (lock, cv) = &*theirs;
                 loop {
                     let t = {
-                        let mut s = lock.lock().unwrap();
-                        while s.want.is_none() && !s.quit {
-                            s = cv.wait(s).unwrap();
+                        let mut s = lock.lock();
+                        loop {
+                            if s.quit {
+                                return;
+                            }
+                            if let Some(t) = s.want.take() {
+                                break t;
+                            }
+                            cv.wait(&mut s);
                         }
-                        if s.quit {
-                            return;
-                        }
-                        s.want.take().unwrap()
                     };
                     let rgba = {
-                        let mut fx = fx.lock().unwrap();
+                        let mut fx = fx.lock();
                         fx.render(t).then(|| fx.out.rgba())
                     };
                     if let Some(r) = rgba {
-                        lock.lock().unwrap().done = Some(r);
+                        lock.lock().done = Some(r);
                     }
                 }
             })
@@ -418,20 +422,20 @@ impl Tail {
     /// Asks for the picture at `t` (the one before it, if not started yet, is dropped).
     pub fn want(&self, t: f64) {
         let (lock, cv) = &*self.shared;
-        lock.lock().unwrap().want = Some(t);
+        lock.lock().want = Some(t);
         cv.notify_one();
     }
 
     /// The newest finished picture, once.
     pub fn take(&self) -> Option<Vec<u8>> {
-        self.shared.0.lock().unwrap().done.take()
+        self.shared.0.lock().done.take()
     }
 }
 
 impl Drop for Tail {
     fn drop(&mut self) {
         let (lock, cv) = &*self.shared;
-        lock.lock().unwrap().quit = true;
+        lock.lock().quit = true;
         cv.notify_one();
         if let Some(t) = self.thread.take() {
             let _ = t.join();

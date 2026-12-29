@@ -18,15 +18,13 @@ impl ProfilePage {
         let back = round_button("pv-back", Some(PREV), t(&format!("profile.back.{from}")), false).tooltip(tip(t("profile.backEsc"))).on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)));
         let unavailable = self.unavailable();
         let mode = (!person.me && self.admin(cx)).then(|| Mode::global(cx));
-        let tag = mode.as_ref().filter(|m| m.read(cx).on).map(|_| moderation_tag());
-        let left = div().flex().flex_none().items_center().gap(u(12.0)).child(back).when(!unavailable && room != Room::Small, |d| d.children(tag));
         let right = div()
             .flex()
             .min_w_0()
             .items_center()
             .gap(u(8.0))
             .when(!unavailable, |d| d.children(self.stepper(room, cx)).children(mode.map(|m| mode_switch(&m, cx))).children(if person.me { privacy::bar(cx) } else { None }));
-        div().flex().flex_wrap().items_center().justify_between().gap(u(12.0)).mb(u(12.0)).child(left).child(right)
+        div().flex().items_center().justify_between().gap(u(12.0)).h(u(36.0)).mb(u(20.0)).child(back.flex_none()).child(right)
     }
 
     /// The list it came from, one by one.
@@ -48,7 +46,7 @@ impl ProfilePage {
                 None => b.opacity(0.35),
             }
         };
-        let place = at.map(|i| div().flex().items_baseline().gap(u(5.0)).mr(u(4.0)).child(div().text_color(c("hi")).font_family(mono()).child(format!("#{}", i + 1))).when(room != Room::Small, |d| d.child(tp("profile.step.of", &[("total", &xp::num(list.len() as i64))]))));
+        let place = at.map(|i| div().flex().items_baseline().gap(u(5.0)).mr(u(4.0)).child(div().text_color(c("hi")).font_family(orbiterm_ui::sysmono()).child(format!("#{}", i + 1))).when(room != Room::Small, |d| d.child(tp("profile.step.of", &[("total", &xp::num(list.len() as i64))]))));
         Some(
             div()
                 .id("pv-stepper")
@@ -130,24 +128,30 @@ impl ProfilePage {
             rivalry.update(cx, |r, _| r.narrow = room == Room::Small);
             main = main.child(rivalry.clone());
         }
-        main = main.children(self.calendar.clone().filter(|g| g.read(cx).shown()));
+        if let Some(calendar) = self.calendar.clone().filter(|g| g.read(cx).shown()) {
+            calendar.update(cx, |g, _| g.rc = person.rc);
+            main = main.child(calendar);
+        }
         let dim = me && Part::Badges.off(cx);
         self.inventory.update(cx, |i, _| i.dim = dim);
         main = main.child(stats::boxed(person.rc).px(u(20.0)).pt(u(12.0)).pb(u(16.0)).child(self.inventory.clone()));
-        if !person.hidden {
+        let tokens = (!person.hidden).then(|| {
             let (who, dim) = if me { (privacy::who(Part::Tokens, cx), Part::Tokens.off(cx)) } else { (None, false) };
-            main = main.children(stats::tokens_box(self.data.as_ref().and_then(|p| p.get("tokens")), loading, person.rc, room == Room::Small, who, dim));
-        }
+            stats::tokens_box(self.data.as_ref().and_then(|p| p.get("tokens")), loading, person.rc, room == Room::Small, who, dim)
+        });
+        // Without them their place stays, as high as nothing, with the room round it.
+        main = main.child(div().children(tokens.flatten()));
         main = main.children(self.comments_box(person, window, cx));
         if me {
             let goal = self.data.as_ref().and_then(|p| p.pointer("/strip/goal")).and_then(Value::as_i64).or_else(|| Online::global(cx)?.read(cx).state.xp.as_ref().map(|x| x.goal)).filter(|g| *g > 0).unwrap_or(3);
             let this = cx.weak_entity();
-            main = main.child(stats::how_xp(person.level, goal, self.how_open, room == Room::Small, move |_, cx| {
+            let turn = move |_: &mut Window, cx: &mut App| {
                 let _ = this.update(cx, |p, cx| {
-                    p.how_open = !p.how_open;
+                    p.how_open = Some(p.how_open != Some(true));
                     cx.notify();
                 });
-            }));
+            };
+            main = main.child(stats::how_xp(person.level, goal, self.how_open, room == Room::Small, turn, cx));
         }
         main
     }
@@ -173,25 +177,11 @@ impl ProfilePage {
         let (comments, _) = self.comments.as_ref()?;
         comments.update(cx, |c, cx| c.set_color(person.rc, cx));
         let shown = comments.read(cx).shown();
-        let mut jump = false;
-        if let Some(at) = self.reveal
-            && (at.elapsed() > Duration::from_secs(6) || shown && self.data.is_some())
-        {
+        if self.reveal.as_ref().is_some_and(|r| r.ended()) {
             self.reveal = None;
-            jump = shown;
         }
-        let scroll = self.scroll.clone();
-        let there = canvas(
-            move |bounds, window, cx| {
-                window.defer(cx, move |window, _| {
-                    let at = scroll.offset();
-                    scroll.set_offset(point(at.x, at.y + scroll.bounds().top() - bounds.top() + px(12.0)));
-                    window.refresh();
-                })
-            },
-            |_, _, _, _| (),
-        );
-        Some(div().relative().when(!shown, |d| d.hidden()).when(jump, |d| d.child(there.absolute().size_full())).child(comments.clone()).into_any_element())
+        let way = self.reveal.clone().filter(|_| shown && self.data.is_some()).map(|way| way.down(self.scroll.clone()));
+        Some(div().relative().when(!shown, |d| d.hidden()).children(way).child(comments.clone()).into_any_element())
     }
 
     /// The console over somebody and your own shield, for an admin.
@@ -260,11 +250,14 @@ impl ProfilePage {
             div().flex().flex_col().children(notice).child(columns)
         };
         let body = div().id("pv-scroll").flex_1().min_w_0().h_full().overflow_y_scroll().track_scroll(&self.scroll).child(
-            div().flex().justify_center().px(u(32.0)).pt(u(20.0)).pb(u(32.0)).child(div().relative().w_full().max_w(u(1374.0)).child(common::measure(&self.width)).child(bar).child(content)),
+            div().flex().justify_center().px(u(32.0)).pt(u(12.0)).pb(u(32.0)).child(div().relative().w_full().max_w(u(1374.0)).child(common::measure(&self.width)).child(bar).child(content)),
         );
         let editor = self.edit.as_ref().map(|(e, _)| div().flex_none().h_full().child(e.clone()));
         // The page in its frame (tag at the left, whose page at the right) and the edit panel beside it in its own, 8 apart.
-        let framed = orbiterm_ui::panel(t("cloud.view.profile"), self.meta(person)).flex_1().min_w_0().h_full().child(body);
+        // The moderation mode's second sign stands beside the frame's own tag.
+        let watched = !person.me && !self.unavailable() && self.admin(cx) && Mode::global(cx).read(cx).on;
+        let tags = div().flex().h_full().gap(orbiterm_ui::scope::cpx(8.0)).child(orbiterm_ui::shape::tag(t("cloud.view.profile"), Some(1))).when(watched, |d| d.child(moderation_tag()));
+        let framed = orbiterm_ui::panel_with(tags, self.meta(person), Vec::new()).flex_1().min_w_0().h_full().font_family(mono()).child(body.font_family(sans()));
         div()
             .relative()
             .flex()

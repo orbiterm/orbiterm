@@ -249,6 +249,8 @@ impl Workspace {
             })
             .children(under_bar);
         div()
+            // The buttons of its bar have the same names in every pane.
+            .id(("pane", id))
             .relative()
             .size_full()
             .flex()

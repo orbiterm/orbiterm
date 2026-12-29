@@ -226,7 +226,6 @@ impl Stage {
         let focal = cam.focal * cam.dpr;
         self.backdrop.update(&mut self.scene, now, dt, cam.dpr, focal);
         self.core.update(now, w.heat);
-        self.scene.node_mut(self.core.group).position = w.core_offset;
         self.glow.set_focal(focal);
         self.lines.set_time(dash_time(now));
 

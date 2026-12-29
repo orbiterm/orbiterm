@@ -53,7 +53,7 @@ impl Render for Alarm {
         let size = u(40.0).to_pixels(window.rem_size()).as_f32();
         let mut big = |place, text: String| {
             let light = Shade::new(size * 0.45, rgb(255, 40, 40).opacity(0.9));
-            let look = || Look { size, weight: FontWeight::EXTRA_BOLD, apart: 0.22, tall: 1.1, shades: vec![light], blur: 0.0, fine: 1.0 };
+            let look = || Look { family: orbiterm_ui::mono(), size, weight: FontWeight::EXTRA_BOLD, apart: 0.22, tall: 1.1, shades: vec![light], blur: 0.0, fine: 1.0 };
             self.shelf.words(("alarm", place), &[(text, hex(0xff4d4d))], look, size, window).view(Pose::default())
         };
         let (mark, danger) = (big(0, "\u{26A0}\u{fe0e}".into()), big(1, format!(" {}", t("messages.danger.big"))));
@@ -108,7 +108,7 @@ impl Render for Alarm {
                     .text_color(hex(0xf5e0e0))
                     .aria_label(format!("{} {line}", t("messages.danger.big")))
                     .child(div().flex().child(mark.opacity(sign)).child(danger))
-                    .child(div().mt(u(10.0)).text_size(u(14.0)).text_center().text_color(hex(0xffd6d6)).child(line))
+                    .child(div().mt(u(10.0)).text_size(u(14.0)).line_height(relative(1.45)).text_center().text_color(hex(0xffd6d6)).child(line))
                     .child(
                         div()
                             .flex()

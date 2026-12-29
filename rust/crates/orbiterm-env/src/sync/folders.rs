@@ -1,9 +1,23 @@
 //! Which folder on this computer is which shared project.
 use super::*;
+use orbiterm_base::git;
 
 /// A folder's own name.
 pub(crate) fn name_of(root: &str) -> String {
     std::path::Path::new(root).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// A folder too broad to be a project: `/`, the home folder or a folder above it, and a folder straight in the home folder.
+fn broad(folder: &str) -> bool {
+    let dir = files::real(folder);
+    let dir = dir.trim_end_matches(std::path::MAIN_SEPARATOR).to_owned();
+    if dir.is_empty() || std::path::Path::new(&dir).parent().is_none() {
+        return true;
+    }
+    let home = files::real(&orbiterm_base::paths::home().to_string_lossy());
+    let home = home.trim_end_matches(std::path::MAIN_SEPARATOR);
+    let sep = std::path::MAIN_SEPARATOR;
+    home == dir || home.starts_with(&format!("{dir}{sep}")) || std::path::Path::new(&dir).parent().is_some_and(|p| p.to_string_lossy() == home)
 }
 
 /// The share root of a folder: the git top level, or the folder itself when it is no repo.
@@ -129,7 +143,7 @@ impl EnvSync {
                 continue;
             }
             let root = root_of(&f);
-            if git::broad(&root) || !seen.insert(root.clone()) {
+            if broad(&root) || !seen.insert(root.clone()) {
                 continue;
             }
             out.push(Known { keys: remote_keys(&root).into_iter().collect(), name: name_of(&root), root });

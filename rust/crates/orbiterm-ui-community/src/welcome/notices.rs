@@ -27,7 +27,7 @@ enum Kind {
 /// What a click on a note asks of the app.
 #[derive(Clone, Copy)]
 pub enum NoticeEvent {
-    /// Show the update window (`open_update`).
+    /// Show the update window.
     OpenUpdate,
     /// Show what's new in the version you are on (`whatsnew::open_whats_new`).
     OpenWhatsNew,

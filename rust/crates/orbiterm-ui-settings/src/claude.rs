@@ -219,6 +219,7 @@ impl SettingsPage {
         self.acct.name.update(cx, |s, cx| {
             s.set_value(name, window, cx);
             s.focus(window, cx);
+            s.select_all(window, cx);
         });
         cx.notify();
     }
@@ -308,7 +309,7 @@ impl SettingsPage {
                 });
             }) });
         }
-        let menu = AcctMenu::open(rows, point(button.right(), button.bottom() + px(2.0)), window, cx);
+        let menu = AcctMenu::open(rows, point(button.right(), button.bottom() + px(3.0)), window, cx);
         let gone = cx.subscribe(&menu, |p, _, _: &DismissEvent, cx| {
             p.acct.menu = None;
             cx.notify();
@@ -363,7 +364,7 @@ impl SettingsPage {
             let cancel = button("cancel", "accounts.cancel");
             return row
                 .child(
-                    kit::label(name, "").child(self.waiting(cx)),
+                    kit::label(name, "").gap(px(0.0)).child(self.waiting(cx)),
                 )
                 .child(kit::button(cancel.0, cancel.1, Look::Plain, true, move |_, _, cx| {
                     stop_waiting(&id, cx);
@@ -375,7 +376,7 @@ impl SettingsPage {
         if sub.is_empty() {
             sub = t(if a["isDefault"].as_bool() == Some(true) { "accounts.own" } else { "accounts.notSignedIn" });
         }
-        let title = div().flex().items_center().gap(u(6.0)).child(one_line(name.clone())).when(several && accounts_pop::is_usual(a, self.acct.accounts()), |d| d.child(kit::tag(t("accounts.default"))));
+        let title = div().flex().items_center().gap(u(6.0)).child(one_line(name.clone())).when(several && accounts_pop::is_usual(a, self.acct.accounts()), |d| d.child(kit::tag_low(t("accounts.default")).ml(u(6.0))));
         let again = id.clone();
         let (again_id, again_text) = button("signin", "accounts.signIn");
         let of = a.clone();
@@ -386,10 +387,11 @@ impl SettingsPage {
             .w(u(28.0))
             .px_0()
             .aria_label(tp("accounts.more.aria", &[("name", &name)]));
-        row.child(kit::label(title, sub).children(text("note").map(|n| div().text_color(c("amber")).text_size(u(12.5)).child(n))))
+        // The page has no gap between the two lines here.
+        row.child(kit::label(title, sub).gap(px(0.0)).children(text("note").map(|n| kit::hint(n).mt(u(2.0)).text_color(c("amber")))))
             .map(|d| {
                 if a["signedIn"].as_bool() == Some(true) {
-                    d.child(accounts_pop::limits_line(&a["limits"]))
+                    d.child(accounts_pop::limits_line(accounts_pop::limits_of(a, self.acct.accounts())))
                 } else {
                     d.child(kit::button(again_id, again_text, Look::Plain, true, cx.listener(move |p, _, window, cx| p.sign_in_again(again.clone(), window, cx))))
                 }
@@ -411,7 +413,8 @@ impl SettingsPage {
             .gap(u(8.0))
             .text_color(c("amber"))
             .font_family(sans())
-            .text_size(u(12.5))
+            .text_size(u(12.48))
+            .line_height(u(15.0))
             .child(div().relative().flex_none().size(u(10.0)).child(icon(mine::RING, 10.0 / orbiterm_ui::TEXT, ca("amber", 0.3)).absolute().inset_0()).child(div().absolute().inset_0().child(quarter)))
             .child(t("accounts.signingIn"))
     }
@@ -449,11 +452,13 @@ impl SettingsPage {
             .pt(u(14.0))
             .pb(u(16.0))
             .rounded_b(u(10.0))
+            .border_t_1()
+            .border_color(ca("accent", 0.2))
             .bg(ca("accent", 0.06))
             .flex()
             .flex_col()
-            .child(div().mb(u(4.0)).text_color(c("hi")).font_family(sans()).font_weight(FontWeight::SEMIBOLD).text_size(u(14.0)).child(t("accounts.new.title")))
-            .child(div().mb(u(12.0)).max_w(u(544.0)).text_color(c("txt3")).font_family(sans()).text_size(u(12.5)).line_height(relative(1.45)).child(t("accounts.new.text")))
+            .child(div().mb(u(4.0)).text_color(c("hi")).font_family(sans()).font_weight(FontWeight::SEMIBOLD).text_size(u(14.0)).line_height(u(17.0)).child(t("accounts.new.title")))
+            .child(div().mb(u(12.0)).max_w(u(544.0)).text_color(c("txt3")).font_family(sans()).text_size(u(12.48)).line_height(relative(1.45)).child(t("accounts.new.text")))
             .child(
                 div()
                     .mb(u(12.0))
@@ -485,9 +490,7 @@ impl SettingsPage {
         let accounts = self.acct.accounts();
         let several = accounts.len() > 1;
         let mut rows: Vec<AnyElement> = accounts.iter().map(|a| self.account_row(a, several, cx).into_any_element()).collect();
-        if self.acct.form {
-            rows.push(self.form(cx).into_any_element());
-        } else {
+        if !self.acct.form {
             rows.push(
                 div()
                     .id("add-account")
@@ -501,14 +504,15 @@ impl SettingsPage {
                     .tab_index(0)
                     .focus_visible(|s| s.text_color(c("hi")))
                     .role(Role::Button)
+                    .aria_label(t(if several { "accounts.add.btn.many" } else { "accounts.add.btn.one" }))
                     .on_click(cx.listener(|p, _, window, cx| p.open_form(window, cx)))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("+ {}", t(if several { "accounts.add.btn.many" } else { "accounts.add.btn.one" }))))
-                    .child(div().text_color(c("txt3")).text_size(u(12.0)).child(t("accounts.add.btn.sub")))
+                    .child(kit::hint(t("accounts.add.btn.sub")).text_size(u(12.0)))
                     .into_any_element(),
             );
         }
         let last = accounts.iter().any(|a| a["forNew"].as_bool() == Some(true));
-        kit::group(t("accounts.group.title"), rows)
+        kit::group_of(t("accounts.group.title"), kit::bx(rows).when(self.acct.form, |d| d.child(self.form(cx))))
             .children(self.acct.error.clone().filter(|_| !self.acct.form).map(error))
             .child(kit::note(t(if last { "accounts.group.note.last" } else { "accounts.group.note" })))
             .children(self.acct.menu.as_ref().map(|(m, _)| m.clone()))
@@ -624,7 +628,7 @@ impl SettingsPage {
 }
 
 fn error(text: String) -> Div {
-    div().mt(u(8.0)).text_color(c("red-soft")).font_family(sans()).text_size(u(12.5)).child(text)
+    div().mt(u(8.0)).text_color(c("red-soft")).font_family(sans()).text_size(u(12.48)).line_height(u(15.0)).child(text)
 }
 
 /// A name's field.

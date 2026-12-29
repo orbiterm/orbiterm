@@ -21,7 +21,6 @@ mod me;
 mod menubar;
 pub mod menustate;
 pub mod native;
-mod nudge;
 pub mod pin;
 pub mod args;
 mod outside;
@@ -104,7 +103,7 @@ pub fn init(read_only: bool, cx: &mut App) {
 
 pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
     // For trying things without a window on the screen.
-    let shown = std::env::var_os("ORBITERM_HIDDEN").is_none();
+    let shown = !orbiterm_base::paths::hidden();
     WindowOptions {
         show: shown,
         focus: shown,
@@ -115,7 +114,7 @@ pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
             traffic_light_position: cfg!(target_os = "macos").then(|| point(px(14.0), px(12.0))),
         }),
         app_owns_titlebar_drag: cfg!(target_os = "macos"),
-        window_min_size: Some(size(px(720.0), px(420.0))),
+        window_min_size: Some(window::LEAST),
         app_id: Some(APP_ID.into()),
         // The map keeps its 60 a second beside a chat in a window of its own; behind another app it asks for fewer itself.
         inactive_frame_interval: Some(std::time::Duration::from_micros(16_667)),

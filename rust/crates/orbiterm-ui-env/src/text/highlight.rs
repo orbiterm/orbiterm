@@ -1,29 +1,6 @@
 //! The colours of a .env text: names, values, brackets, interpolation, numbers.
 use super::*;
-
-pub(super) struct NoStyles;
-
-impl HighlightStyleResolver for NoStyles {
-    fn style(&self, _: &str) -> Option<HighlightStyle> {
-        None
-    }
-}
-
-pub(super) fn editor_style(finding: bool, focused: bool) -> InputEditorStyle {
-    InputEditorStyle {
-        foreground: c("code-fg"),
-        muted_foreground: c("a8"),
-        background: c("code-bg"),
-        border: hair(),
-        selection: if finding { ca("amber", 0.33) } else { ca("selection", if focused { 0.33 } else { 0.18 }) },
-        caret: c("code-cursor"),
-        diagnostics: DiagnosticColors { error: c("red"), warning: c("amber"), info: c("sky"), hint: c("dim") },
-        highlight_styles: Arc::new(NoStyles),
-        editor_invisible: Some(c("code-fg").opacity(0.15)),
-        editor_active_line: Some(c("code-fg").opacity(0.04)),
-        ..InputEditorStyle::default()
-    }
-}
+use orbiterm_ui::code::{Bracket, Brackets};
 
 /// The text as the grammar and the minimap read it, and how deep in brackets each line starts.
 #[derive(Default)]
@@ -32,13 +9,18 @@ pub(super) struct Doc {
     pub(super) starts: Vec<u32>,
 }
 
+impl Doc {
+    pub(super) fn brackets(&self, row: usize) -> Brackets {
+        let Some(depth) = self.starts.get(row).copied() else { return Brackets::default() };
+        let line = self.text.slice_line(row).to_string();
+        Brackets { depth, on: brackets(&line, &line_colors(line.trim_end_matches(['\n', '\r'])).1, depth).0 }
+    }
+}
+
 /// VS Code's dotenv grammar, over the lines that are drawn.
 pub(super) struct Dotenv {
     pub(super) doc: Rc<RefCell<Doc>>,
 }
-
-/// The colours of the brackets one inside the other (`editorBracketHighlight.foreground1…6`).
-pub(super) const BRACKETS: [Token; 6] = ["a12", "a2", "a3", "a9", "a13", "a14"];
 
 /// A longer text has no coloured brackets.
 pub(super) const BRACKETS_UP_TO: usize = 300_000;
@@ -106,21 +88,10 @@ pub(super) fn line_colors(line: &str) -> (Vec<Token>, Vec<Range<usize>>) {
     (out, quoted)
 }
 
-/// The brackets of code on a line: where each is, and how deep (from `depth` on). The depth after the line.
-pub(super) fn brackets(line: &str, quoted: &[Range<usize>], mut depth: u32) -> (Vec<(usize, u32)>, u32) {
-    let mut out = vec![];
-    for (i, b) in line.bytes().enumerate() {
-        if !matches!(b, b'(' | b'[' | b'{' | b')' | b']' | b'}') || quoted.iter().any(|q| q.contains(&i)) {
-            continue;
-        }
-        if matches!(b, b'(' | b'[' | b'{') {
-            out.push((i, depth));
-            depth += 1;
-        } else {
-            depth = depth.saturating_sub(1);
-            out.push((i, depth));
-        }
-    }
+/// The brackets of code on a line that starts `depth` of them deep, and how deep the next one does.
+fn brackets(line: &str, quoted: &[Range<usize>], mut depth: u32) -> (Vec<Bracket>, u32) {
+    let code = line.bytes().enumerate().filter(|(i, _)| !quoted.iter().any(|q| q.contains(i)));
+    let out = code.filter_map(|(i, b)| Bracket::read(b, i, &mut depth)).collect();
     (out, depth)
 }
 
@@ -211,8 +182,8 @@ impl InputHighlighter for Dotenv {
             let line = line.trim_end_matches(['\n', '\r']);
             let (mut colors, quoted) = line_colors(line);
             if let Some(depth) = doc.starts.get(row) {
-                for (i, level) in brackets(line, &quoted, *depth).0 {
-                    colors[i] = BRACKETS[level as usize % 6];
+                for bracket in brackets(line, &quoted, *depth).0 {
+                    colors[bracket.at] = bracket.color();
                 }
             }
             let stop = (start + line.len()).min(end);

@@ -6,7 +6,6 @@ use crate::joins;
 use crate::pages;
 use crate::ui::scope::cpx;
 use crate::ui::{self, c, ca, icons};
-use std::time::Duration;
 use crate::workspace::{HOME, Workspace};
 use gpui::prelude::*;
 use gpui::*;
@@ -15,6 +14,7 @@ use orbiterm_ui_community::welcome::tips;
 use orbiterm_ui_community::{inbox, roadmap};
 use orbiterm_ui_messages::store::{Messages, MessagesEvent};
 use orbiterm_ui_profile::{leaderboard, wrapped};
+use std::time::Duration;
 
 pub struct Place {
     /// The page's key: its icon is lit while that tab is in front.
@@ -71,6 +71,9 @@ pub fn places() -> Vec<Place> {
 pub struct Activity {
     /// The year's story, once it was watched.
     story: Entity<wrapped::EntryIcon>,
+    /// The friends' requests that waited when it was last drawn, and how often one more came: each time their number jumps.
+    asked: usize,
+    jumps: usize,
     _again: Vec<Subscription>,
 }
 
@@ -93,7 +96,7 @@ impl Activity {
                 }
             }));
         }
-        Activity { story, _again: again }
+        Activity { story, asked: 0, jumps: 0, _again: again }
     }
 }
 
@@ -102,115 +105,16 @@ impl Render for Activity {
         // `.np-icon`: 26 px.
         let svg_em = ui::scope::css_em(window, 26.0);
         let front = pages::frame(cx).and_then(|f| f.front_page(cx));
-        let place = |p: Place, cx: &mut Context<Self>| {
-            let tip = p.keys.map_or_else(|| t(p.tip), |(mac, win)| tp(p.tip, &[("keys", if cfg!(target_os = "macos") { mac } else { win })]));
-            let on = front.as_deref().is_some_and(|f| f == p.key || f.strip_prefix(p.key).is_some_and(|r| r.starts_with(':')));
-            let badge = (p.badge)(cx);
-            let (open, view) = (p.open, p.view());
-            let (name, side) = (p.icon, if p.foot { 20.0 } else { 24.0 });
-            let drawn = move |color: Hsla| {
-                if name.starts_with("<svg") {
-                    ui::icon(name, svg_em, color).into_any_element()
-                } else {
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(cpx(side))
-                        .font_family("codicon")
-                        .text_size(cpx(side))
-                        .line_height(relative(1.0))
-                        .text_color(color)
-                        .child(orbiterm_ui_git::codicon::glyph(name).to_string())
-                        .into_any_element()
-                }
-            };
-            let base = if p.foot { c("accent") } else if on { c("accent") } else { c("dim") };
-            div()
-                .id(p.key)
-                .group("ab")
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(cpx(36.0))
-                .cursor_pointer()
-                .aria_label(tip.clone())
-                .tooltip(ui::tip(tip))
-                .on_click(move |_, window, cx| {
-                    if TIPS.contains(&p.key) {
-                        tips::used(p.key, cx);
-                    }
-                    if p.key == "themes" {
-                        orbiterm_mascot::theme_chooser_opened(cx);
-                    }
-                    open(window, cx);
-                })
-                .when(TIPS.contains(&p.key), |d| d.child(tips::anchor(p.key)))
-                .when(!p.foot, |d| d.children(companion::mark(format!("view:{view}"))))
-                .when(on && !p.foot, |d| d.child(div().absolute().inset(cpx(2.0)).rounded(cpx(6.0)).bg(ca("accent", 0.18))))
-                .child(div().relative().group_hover("ab", |s| s.opacity(0.0)).child(drawn(base)))
-                .child(div().absolute().invisible().group_hover("ab", |s| s.visible()).child(drawn(if p.foot { c("ink") } else if on { c("accent") } else { c("accent-soft") })))
-                .when(badge > 0, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top(cpx(18.0))
-                            .right(cpx(3.0))
-                            .min_w(cpx(16.0))
-                            .h(cpx(16.0))
-                            .px(cpx(4.0))
-                            .rounded_full()
-                            .bg(c("accent"))
-                            .text_color(c("ink"))
-                            .text_size(cpx(9.0))
-                            .line_height(cpx(16.0))
-                            .text_center()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(if badge > 99 { "99+".to_owned() } else { badge.to_string() }),
-                    )
-                })
-        };
-        let (foot, top): (Vec<Place>, Vec<Place>) = places().into_iter().partition(|p| p.foot);
-        let feedback: Vec<AnyElement> = foot.into_iter().map(|p| {
-            // The ring and its beacon, the name under it.
-            let ring = div()
-                .id("ring")
-                .relative()
-                .flex_none()
-                .size(cpx(40.0))
-                .rounded_full()
-                .border_1()
-                .border_color(ca("accent", 0.6))
-                .bg(ca("accent", 0.14))
-                .shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.35)).blur_radius(cpx(12.0))])
-                .hover(|s| s.bg(c("accent")).shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.75)).blur_radius(cpx(22.0))]))
-                .child(ui::motion::looping(Duration::from_secs(3), |k| {
-                    div().absolute().inset(px(-1.0)).rounded_full().shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.6 * (1.0 - (2.0 * k - 1.0).abs()))).blur_radius(cpx(20.0))]).into_any_element()
-                }))
-                .child(div().absolute().inset(px(-1.0)).flex().items_center().justify_center().child(place(p, cx)))
-                .child(
-                    div()
-                        .absolute()
-                        .top(cpx(40.0 + 4.0))
-                        .left_0()
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_size(cpx(8.0))
-                                .line_height(relative(1.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(c("accent-soft"))
-                                .child(t("git.ab.feedbackLabel")),
-                        ),
-                );
-            ring.into_any_element()
-        }).collect();
+        let asked = joins::waiting(cx).0;
+        if std::mem::replace(&mut self.asked, asked) < asked && !cx.reduce_motion() {
+            self.jumps += 1;
+        }
+        let jumps = self.jumps;
+        let place = |p: Place, cx: &mut Context<Self>| place(p, front.as_deref(), svg_em, jumps, cx);
+        // A server without a roadmap has no rocket.
+        let gone = roadmap::store(cx).read(cx).missing;
+        let (foot, top): (Vec<Place>, Vec<Place>) = places().into_iter().filter(|p| !(gone && p.key == roadmap::KEY)).partition(|p| p.foot);
+        let feedback: Vec<_> = foot.into_iter().map(|p| ring(place(p, cx))).collect();
         div()
             .size_full()
             .relative()
@@ -221,12 +125,172 @@ impl Render for Activity {
             .pt(cpx(3.0))
             .border_1()
             .border_color(ui::line())
-            .bg(ca("panel", 0.8))
+            .bg(ui::glass())
             .children(top.into_iter().map(|p| place(p, cx)).collect::<Vec<_>>())
             .children(wrapped::EntryIcon::shown(cx).then(|| self.story.clone()))
-            .child(div().flex_1())
             .children(feedback)
-            .child(div().flex_none().h(cpx(20.0) - cpx(8.0)))
-            .children(ui::shape::corner_marks())
+            .children(ui::shape::brackets())
     }
+}
+
+/// What a screen reader hears for the friends' icon: whether its number counts requests or messages.
+fn friends_label(cx: &App) -> String {
+    match joins::waiting(cx) {
+        (0, 0) => t("git.ab.friends"),
+        (0, unread) => tp("cloud.friends.abUnread", &[("count", &unread.to_string())]),
+        (requests, _) => tp("cloud.friends.abRequests", &[("count", &requests.to_string())]),
+    }
+}
+
+/// `.vs-badge`, `grown` times its size round its middle.
+fn count(n: usize, grown: f32) -> Div {
+    let of = |css: f32| cpx(css * grown);
+    div()
+        .absolute()
+        .top(cpx(18.0) - (of(16.0) - cpx(16.0)) / 2.0)
+        .right(cpx(3.0) - (of(16.0) - cpx(16.0)) / 2.0)
+        .min_w(of(16.0))
+        .h(of(16.0))
+        .px(of(4.0))
+        .rounded_full()
+        .bg(c("accent"))
+        .text_color(c("ink"))
+        // `--ui`: the system's own font, whatever the app's text is in.
+        .font_family(if cfg!(windows) { "Segoe UI" } else { ".SystemUIFont" })
+        .text_size(of(9.0))
+        .line_height(of(16.0))
+        .text_center()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(if n > 99 { "99+".to_owned() } else { n.to_string() })
+}
+
+/// One place in the bar: its picture, how many wait there, what a click opens. `front`: the page in front.
+fn place(p: Place, front: Option<&str>, svg_em: f32, jumps: usize, cx: &mut Context<Activity>) -> Stateful<Div> {
+    let tip = p.keys.map_or_else(|| t(p.tip), |(mac, win)| tp(p.tip, &[("keys", if cfg!(target_os = "macos") { mac } else { win })]));
+    let label = if p.key == "friends" { friends_label(cx) } else { tip.clone() };
+    let on = front.is_some_and(|f| f == p.key || f.strip_prefix(p.key).is_some_and(|r| r.starts_with(':')));
+    let badge = (p.badge)(cx);
+    // `.rm-fresh`: the rocket glows until the new round was looked at.
+    let fresh = p.key == roadmap::KEY && roadmap::badge(cx).is_some_and(|(_, fresh)| fresh);
+    let (open, view) = (p.open, p.view());
+    let (name, side) = (p.icon, if p.foot { 20.0 } else { 24.0 });
+    let drawn = move |color: Hsla| {
+        if name.starts_with("<svg") {
+            ui::icon(name, svg_em, color).into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(cpx(side))
+                .font_family("codicon")
+                .text_size(cpx(side))
+                .line_height(relative(1.0))
+                .text_color(color)
+                .child(ui::codicon::glyph(name).to_string())
+                .into_any_element()
+        }
+    };
+    let base = if p.foot { c("accent") } else if on { c("accent") } else { c("dim") };
+    div()
+        .id(p.key)
+        .group("ab")
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        // In a low window the places give way, down to their pictures.
+        .size(cpx(36.0))
+        .min_h(cpx(24.0))
+        .cursor_pointer()
+        .aria_label(label)
+        .tooltip(ui::tip(tip))
+        .on_click(move |_, window, cx| {
+            if TIPS.contains(&p.key) {
+                tips::used(p.key, cx);
+            }
+            if p.key == "themes" {
+                orbiterm_mascot::theme_chooser_opened(cx);
+            }
+            open(window, cx);
+        })
+        .when(TIPS.contains(&p.key), |d| d.child(tips::anchor(p.key)))
+        .when(!p.foot, |d| d.children(companion::mark(format!("view:{view}"))))
+        .when(on && !p.foot, |d| d.child(div().absolute().inset(cpx(2.0)).rounded(cpx(6.0)).bg(ca("accent", 0.18))))
+        .child(div().relative().group_hover("ab", |s| s.opacity(0.0)).child(if fresh {
+            ui::motion::looping(Duration::from_millis(2400), move |k| {
+                let k = ui::ease::ease_in_out(1.0 - (2.0 * k - 1.0).abs());
+                let glyph = ui::glow::glow(ui::codicon::glyph("rocket").to_string(), 10.0, ca("accent", 0.9 * k));
+                div().flex().justify_center().size(cpx(24.0)).font_family("codicon").text_size(cpx(24.0)).line_height(relative(1.0)).text_color(ui::mix(base, c("accent"), k)).child(glyph).into_any_element()
+            })
+            .into_any_element()
+        } else {
+            drawn(base)
+        }))
+        .child(div().absolute().invisible().group_hover("ab", |s| s.visible()).child(drawn(if p.foot { c("ink") } else if on { c("accent") } else { c("accent-soft") })))
+        .when(badge > 0, |d| {
+            if p.key != "friends" || jumps == 0 {
+                return d.child(count(badge, 1.0));
+            }
+            // `vs-bump 0.22s`: up to 1.15 and back.
+            d.child(div().with_animation(("jump", jumps), Animation::new(Duration::from_millis(220)), move |d, k| {
+                let up = if k < 0.5 { ui::ease::ease_out(k * 2.0) } else { 1.0 - ui::ease::ease_out(k * 2.0 - 1.0) };
+                d.absolute().inset_0().child(count(badge, 1.0 + 0.15 * up))
+            }))
+        })
+}
+
+/// The light round the ring that comes and goes every three seconds: `box-shadow: 0 0 20px`, moved by the window.
+fn beacon() -> Svg {
+    const LIGHT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-50 -50 100 100"><defs><filter id="b" x="-2" y="-2" width="5" height="5"><feGaussianBlur stdDeviation="10"/></filter><mask id="o" maskUnits="userSpaceOnUse" x="-50" y="-50" width="100" height="100"><rect x="-50" y="-50" width="100" height="100" fill="#fff"/><circle r="20"/></mask></defs><g mask="url(#o)"><circle r="20" filter="url(#b)"/></g></svg>"##;
+    let breath = TimedTransformation::new(Duration::from_millis(1500)).from(Transformation::alpha(0.0)).to(Transformation::alpha(1.0));
+    svg()
+        .data(LIGHT.as_bytes())
+        .absolute()
+        .left(cpx(-30.0))
+        .top(cpx(-30.0))
+        .size(cpx(100.0))
+        .text_color(ca("accent", 0.6))
+        .with_timed_transformation(breath.with_alpha_easing(Easing::EaseInOut).alternate().always())
+}
+
+/// Feedback at the foot: the ring and its beacon, the name under it.
+fn ring(place: Stateful<Div>) -> Stateful<Div> {
+    div()
+        .id("ring")
+        .text_selectable(false)
+        .group("ring")
+        .relative()
+        .mt_auto()
+        .mb(cpx(20.0))
+        .size(cpx(40.0))
+        .min_h(cpx(22.0))
+        .rounded_full()
+        .border_1()
+        .border_color(ca("accent", 0.6))
+        .bg(ca("accent", 0.14))
+        .shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.35)).blur_radius(cpx(12.0))])
+        .hover(|s| s.bg(c("accent")).shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.75)).blur_radius(cpx(22.0))]))
+        .child(div().absolute().inset(px(-1.0)).group_hover("ring", |s| s.invisible()).child(beacon()))
+        .child(div().absolute().inset(px(-1.0)).flex().items_center().justify_center().child(place))
+        .child(
+            div()
+                .absolute()
+                .top(relative(1.0))
+                .mt(cpx(4.0))
+                .left_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_size(cpx(8.0))
+                        .line_height(relative(1.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c("accent-soft"))
+                        .child(ui::shape::spaced(&t("git.ab.feedbackLabel"), 0.04, cpx(8.0))),
+                ),
+        )
 }

@@ -11,7 +11,7 @@ pub fn ask_terms_once(info: &AccountInfo, window: &mut Window, cx: &mut App) {
     }
     let version = info.terms.current;
     let view = cx.new(|cx| Terms { version, busy: false, focus: cx.focus_handle() });
-    layer::sheet(view, window, cx);
+    layer::sheet_veiled(view, askbox::VEIL, window, cx);
 }
 
 pub(super) struct Terms {
@@ -29,16 +29,18 @@ impl Focusable for Terms {
 }
 
 impl Render for Terms {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let agree = answer("agree", t("account.terms.agree"), Look::Main);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = askbox::size(window);
+        let agree = askbox::button("agree", t("account.terms.agree"), Tone::Go);
         let agree = if self.busy { controls::off(agree) } else { agree.on_click(cx.listener(|this, _, window, cx| this.agree(window, cx))) };
         let delete = div()
             .id("delete")
             .role(Role::Button)
+            .aria_label(t("account.terms.delete"))
             .tab_index(0)
             .cursor(pointer())
             .text_color(c("txt3"))
-            .text_size(u(11.3))
+            .text_size(u(size * 0.9))
             .underline()
             .hover(|s| s.text_color(c("red")))
             .focus_visible(|s| s.text_color(c("red")))
@@ -47,9 +49,9 @@ impl Render for Terms {
                 layer::close_sheet(window, cx);
                 delete_data(window, cx);
             });
-        layer::frame(t("account.terms.title"), 38.4)
-            .child(div().text_color(c("dim")).line_height(relative(1.5)).child(format!("{} {}", t("account.terms.p1"), t("account.terms.p2"))))
-            .child(div().flex().gap(u(6.0)).text_color(c("txt3")).text_size(u(11.5)).child(web("privacy")).child("·").child(web("terms")))
+        askbox::over(t("account.terms.title"), 440.0, window)
+            .child(askbox::text(format!("{} {}", t("account.terms.p1"), t("account.terms.p2"))).mb(u(10.0)))
+            .child(div().flex().gap(u(size * 0.55)).mb(u(14.0)).text_color(c("txt3")).text_size(u(size * 0.92)).line_height(relative(1.5)).child(web("privacy").underline()).child("·").child(web("terms").underline()))
             .child(
                 div()
                     .flex()
@@ -57,7 +59,7 @@ impl Render for Terms {
                     .items_center()
                     .gap(u(8.0))
                     .child(delete)
-                    .child(div().flex().ml_auto().gap(u(8.0)).child(answer("later", t("account.notNow"), Look::Plain).track_focus(&self.focus).on_click(|_, window, cx| layer::close_sheet(window, cx))).child(agree)),
+                    .child(askbox::buttons().ml_auto().child(askbox::button("later", t("account.notNow"), Tone::Plain).track_focus(&self.focus).on_click(|_, window, cx| layer::close_sheet(window, cx))).child(agree)),
             )
     }
 }

@@ -149,6 +149,8 @@ pub(crate) struct A11y {
     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
     pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
     pub(crate) action_listeners: FxHashMap<NodeId, Vec<(Action, A11yActionListener)>>,
+    /// ORBITERM: the last frame's, for the views whose drawing is used again (see [`Self::reuse`]).
+    last: LastFrame,
     /// The window's title, used to label the root node so assistive
     /// technology can tell windows apart.
     window_title: Option<SharedString>,
@@ -177,6 +179,7 @@ impl A11y {
             focus_ids: FxHashMap::default(),
             node_bounds: FxHashMap::default(),
             action_listeners: FxHashMap::default(),
+            last: LastFrame::default(),
             window_title,
             last_focus_without_node: None,
             debug: debug::A11yDebug::default(),
@@ -273,10 +276,55 @@ impl A11y {
 
     /// Clear per-frame state and push the root node to start a new frame.
     pub(crate) fn begin_frame(&mut self) {
-        self.focus_ids.clear();
-        self.node_bounds.clear();
-        self.action_listeners.clear();
+        self.last = LastFrame {
+            nodes: std::mem::take(&mut self.nodes.kept),
+            focus: self.nodes.focus,
+            active_descendant: self.nodes.active_descendant,
+            focus_ids: std::mem::take(&mut self.focus_ids),
+            node_bounds: std::mem::take(&mut self.node_bounds),
+            action_listeners: std::mem::take(&mut self.action_listeners),
+        };
         self.nodes.begin_frame(self.window_title.as_ref());
+    }
+
+    /// ORBITERM: how many nodes this frame has so far (one end of a view's range for [`Self::reuse`]).
+    pub(crate) fn node_index(&self) -> usize {
+        self.nodes.all_nodes.len()
+    }
+
+    /// ORBITERM: a cached view is shown again without being drawn: its nodes, and what belongs to them, are the last
+    /// frame's. Without this they were gone from the tree until the view itself changed.
+    pub(crate) fn reuse(&mut self, range: std::ops::Range<usize>) {
+        if !self.active_this_frame {
+            return;
+        }
+        let Some(nodes) = self.last.nodes.get(range).map(<[_]>::to_vec) else {
+            return;
+        };
+        let inner: FxHashSet<NodeId> = nodes
+            .iter()
+            .flat_map(|(_, node)| node.children().iter().copied())
+            .collect();
+        for (id, node) in nodes {
+            if !self.nodes.push_whole(id, node, !inner.contains(&id)) {
+                continue;
+            }
+            if let Some(focus) = self.last.focus_ids.remove(&id) {
+                self.focus_ids.insert(id, focus);
+            }
+            if let Some(bounds) = self.last.node_bounds.remove(&id) {
+                self.node_bounds.insert(id, bounds);
+            }
+            if let Some(listeners) = self.last.action_listeners.remove(&id) {
+                self.action_listeners.insert(id, listeners);
+            }
+            if self.last.focus == Some(id) && self.nodes.focus.is_none() {
+                self.nodes.focus = Some(id);
+            }
+            if self.last.active_descendant == Some(id) && self.nodes.active_descendant.is_none() {
+                self.nodes.active_descendant = Some(id);
+            }
+        }
     }
 
     /// Finalize the tree and produce a [`TreeUpdate`] for the platform adapter.
@@ -297,6 +345,17 @@ impl A11y {
     pub(crate) fn debug_tree_json(&self) -> Option<String> {
         self.debug.to_json()
     }
+}
+
+/// ORBITERM: what the last frame's tree was made of.
+#[derive(Default)]
+struct LastFrame {
+    nodes: Vec<(NodeId, accesskit::Node)>,
+    focus: Option<NodeId>,
+    active_descendant: Option<NodeId>,
+    focus_ids: FxHashMap<NodeId, FocusId>,
+    node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
+    action_listeners: FxHashMap<NodeId, Vec<(Action, A11yActionListener)>>,
 }
 
 /// Builder API for synthetic children. See the docs for
@@ -374,6 +433,8 @@ pub(crate) struct A11yNodeBuilder {
     /// This is the exact type required by accesskit, so we can't just make it a
     /// `HashMap<NodeId, Node>` to remove the need for `seen_ids`
     all_nodes: Vec<(NodeId, accesskit::Node)>,
+    /// ORBITERM: a finished frame's `all_nodes`, until the next one begins.
+    kept: Vec<(NodeId, accesskit::Node)>,
     seen_ids: FxHashSet<NodeId>,
     /// The node that GPUI considers focused. Note that this may be different to
     /// what is reported to accesskit - see [`Self::active_descendant`]
@@ -385,6 +446,11 @@ pub(crate) struct A11yNodeBuilder {
     active_descendant: Option<NodeId>,
     #[cfg(debug_assertions)]
     node_info: FxHashMap<NodeId, debug::NodeDebugInfo>,
+    /// ORBITERM: ids already said to be there twice, and whether the last one was new: each is said once.
+    #[cfg(debug_assertions)]
+    told: FxHashSet<NodeId>,
+    #[cfg(debug_assertions)]
+    pub(crate) told_now: bool,
 }
 
 impl A11yNodeBuilder {
@@ -393,11 +459,16 @@ impl A11yNodeBuilder {
             ids_stack: SmallVec::new(),
             nodes_stack: SmallVec::new(),
             all_nodes: Vec::new(),
+            kept: Vec::new(),
             seen_ids: FxHashSet::default(),
             focus: None,
             active_descendant: None,
             #[cfg(debug_assertions)]
             node_info: FxHashMap::default(),
+            #[cfg(debug_assertions)]
+            told: FxHashSet::default(),
+            #[cfg(debug_assertions)]
+            told_now: false,
         }
     }
 
@@ -412,10 +483,22 @@ impl A11yNodeBuilder {
         debug_assert!(!self.ids_stack.is_empty(), "node pushed before push_root");
 
         if !self.seen_ids.insert(id) {
-            debug_assert!(
-                false,
-                "Duplicate a11y node id: {id:?}. In a release build, this node would be silently discarded from the a11y tree."
-            );
+            // ORBITERM: said in the log with both elements (the second in `Drawable::prepaint`), not a panic: what
+            // comes twice from a server would otherwise end a debug build.
+            #[cfg(debug_assertions)]
+            {
+                self.told_now = self.told.insert(id);
+                if self.told_now {
+                    let first = self.node_info.get(&id).map_or_else(
+                        || "a view that was shown again".to_owned(),
+                        |i| {
+                            let at = i.source_location.map(|l| l.to_string());
+                            format!("{:?} of {:?} at {at:?}", i.element_id, i.view)
+                        },
+                    );
+                    log::error!("a11y: duplicate node id {id:?}, first: {first}");
+                }
+            }
             return false;
         }
 
@@ -450,6 +533,38 @@ impl A11yNodeBuilder {
         }
 
         if let Some(parent) = self.nodes_stack.last_mut() {
+            parent.push_child(id);
+        }
+        self.all_nodes.push((id, node));
+        true
+    }
+
+    /// ORBITERM: a prepaint is taken back (`Window::transact`) and done again: so are the nodes it made.
+    pub(crate) fn truncate(&mut self, index: usize) {
+        if index >= self.all_nodes.len() {
+            return;
+        }
+        let gone: FxHashSet<NodeId> = self.all_nodes.drain(index..).map(|(id, _)| id).collect();
+        self.seen_ids.retain(|id| !gone.contains(id));
+        self.focus = self.focus.filter(|id| !gone.contains(id));
+        self.active_descendant = self.active_descendant.filter(|id| !gone.contains(id));
+        if let Some(parent) = self.nodes_stack.last_mut() {
+            let left: Vec<NodeId> = parent
+                .children()
+                .iter()
+                .copied()
+                .filter(|id| !gone.contains(id))
+                .collect();
+            parent.set_children(left);
+        }
+    }
+
+    /// ORBITERM: a node of a view that is shown again; its children are already here. `top`: it hangs below the current node.
+    fn push_whole(&mut self, id: NodeId, node: accesskit::Node, top: bool) -> bool {
+        if !self.can_push(id) {
+            return false;
+        }
+        if top && let Some(parent) = self.nodes_stack.last_mut() {
             parent.push_child(id);
         }
         self.all_nodes.push((id, node));
@@ -528,7 +643,8 @@ impl A11yNodeBuilder {
     }
 
     pub(crate) fn set_focus(&mut self, id: NodeId) {
-        if self.focus.is_some() {
+        // ORBITERM: the same id twice is a duplicate id, said in the log where it is made; not a panic here either.
+        if self.focus.is_some_and(|existing| existing != id) {
             if cfg!(debug_assertions) {
                 panic!("set_focus called more than once in a single frame");
             } else {
@@ -576,6 +692,7 @@ impl A11yNodeBuilder {
         };
 
         let nodes = std::mem::take(&mut self.all_nodes);
+        self.kept.clone_from(&nodes);
         let update = TreeUpdate {
             nodes,
             tree: Some(accesskit::Tree::new(ROOT_NODE_ID)),

@@ -13,7 +13,7 @@ pub fn sign_out(window: &mut Window, cx: &mut App) {
     with_account(window, cx, |a, window, cx| {
         if a.signed_in {
             let view = cx.new(|cx| SignOut { name: a.name.clone().unwrap_or_default(), many: a.devices.len() > 1, focus: cx.focus_handle() });
-            layer::sheet(view, window, cx);
+            layer::sheet_veiled(view, askbox::VEIL, window, cx);
         }
     });
 }
@@ -25,17 +25,14 @@ impl Focusable for SignOut {
 }
 
 impl Render for SignOut {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let text = format!("{} {}", t(if self.many { "account.signOut.bodyMany" } else { "account.signOut.body" }), tp("account.signOut.guest", &[("name", &self.name)]));
-        layer::frame(t("account.signOut.title"), 38.4)
-            .child(div().text_color(c("dim")).line_height(relative(1.5)).child(text))
+        askbox::over(t("account.signOut.title"), 480.0, window)
+            .child(askbox::text(text))
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(u(8.0))
-                    .child(answer("no", t("common.cancel"), Look::Plain).track_focus(&self.focus).on_click(|_, window, cx| layer::close_sheet(window, cx)))
-                    .child(answer("yes", t("account.signOut.btn"), Look::Main).on_click(|_, window, cx| {
+                askbox::buttons()
+                    .child(askbox::button("no", t("common.cancel"), Tone::Plain).track_focus(&self.focus).on_click(|_, window, cx| layer::close_sheet(window, cx)))
+                    .child(askbox::button("yes", t("account.signOut.btn"), Tone::Go).on_click(|_, window, cx| {
                         layer::close_sheet(window, cx);
                         do_sign_out(cx);
                     })),
@@ -77,7 +74,7 @@ pub(super) struct Leave {
 pub fn delete_data(window: &mut Window, cx: &mut App) {
     with_account(window, cx, |a, window, cx| {
         let view = cx.new(|cx| Leave::new(a, window, cx));
-        layer::sheet(view, window, cx);
+        layer::sheet_veiled(view, askbox::VEIL, window, cx);
     });
 }
 
@@ -90,6 +87,8 @@ impl Focusable for Leave {
 impl Render for Leave {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (a, all, days) = (&self.a, self.a.signed_in, self.days.to_string());
+        // Sentences in the sans and a little larger: the monospace reads slowly.
+        let size = askbox::size(window) + 1.5;
         let n = a.devices.len();
         let back = [a.github.as_ref().map(|g| tp("account.leave.viaGithub", &[("name", g)])), a.email.as_ref().map(|e| tp("account.leave.viaEmail", &[("email", e)]))].into_iter().flatten().collect::<Vec<_>>().join(&t("account.leave.or"));
         let after = |text: &str| Self::fact(tp("account.leave.afterHead", &[("days", &days)]), t(text), true);
@@ -111,51 +110,32 @@ impl Render for Leave {
                 .gap(u(5.0))
                 .mt(u(4.0))
                 .ml(u(34.0))
-                .child(div().text_color(c("txt2")).text_size(u(12.9)).child(t("account.leave.words")))
+                .child(div().text_color(c("txt2")).text_size(u(size * 0.92)).child(t("account.leave.words")))
                 .child(div().h(u(76.0)).px(u(10.0)).py(u(8.0)).rounded(u(6.0)).border_1().border_color(ca("accent", 0.45)).bg(black().opacity(0.35)).text_color(c("hi")).child(Textarea::new(&self.words)))
         });
-        let why = div()
-            .px(u(10.0))
-            .pt(u(10.0))
-            .pb(u(8.0))
-            .rounded(u(8.0))
-            .border_1()
-            .border_color(ca("accent", 0.25))
-            .bg(black().opacity(0.22))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(u(8.0))
-                    .px(u(6.0))
-                    .pb(u(6.0))
-                    .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(t("account.leave.why")))
-                    .child(div().px(u(8.0)).py(u(1.0)).rounded_full().bg(ca("accent", 0.15)).text_color(c("accent-soft")).text_size(u(11.5)).font_weight(FontWeight::SEMIBOLD).child(t("account.leave.optional"))),
-            )
+        let legend = div()
+            .flex()
+            .items_center()
+            .gap(u(6.0 + size * 0.28))
+            .px(u(6.0))
+            .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(t("account.leave.why")))
+            .child(div().px(u(8.0)).py(u(1.0)).rounded_full().bg(ca("accent", 0.15)).text_color(c("accent-soft")).text_size(u(size * 0.82)).font_weight(FontWeight::SEMIBOLD).child(t("account.leave.optional")));
+        let why = framed(legend)
             .child(div().id("reasons").role(Role::RadioGroup).aria_label(t("account.leave.why")).children(options))
             .children(words)
-            .child(div().mt(u(8.0)).mx(u(8.0)).text_color(c("txt3")).text_size(u(12.6)).child(t(if all { "account.leave.noteAccount" } else { "account.leave.noteData" })));
-        let mut go = common::act("go", t(if all { "account.leave.btnAccount" } else { "account.leave.btnData" }), Look::Danger);
+            .child(div().mt(u(8.0)).mx(u(8.0)).text_color(c("txt3")).text_size(u(size * 0.9)).child(t(if all { "account.leave.noteAccount" } else { "account.leave.noteData" })));
+        let answer = |id, label: &str, tone| askbox::button(id, t(label), tone).h(u(30.0)).px(u(14.0));
+        let mut go = answer("go", if all { "account.leave.btnAccount" } else { "account.leave.btnData" }, Tone::Leave);
         go = if self.busy { controls::off(go) } else { go.on_click(cx.listener(|this, _, window, cx| this.go(window, cx))) };
-        let buttons = div().flex().justify_end().gap(u(8.0)).child(common::act("no", t("common.cancel"), Look::Plain).track_focus(&self.focus).on_click(|_, window, cx| layer::close_sheet(window, cx))).child(go);
-        div()
+        let buttons = askbox::buttons().child(answer("no", "common.cancel", Tone::Plain).track_focus(&self.focus).on_click(|_, window, cx| layer::close_sheet(window, cx))).child(go);
+        askbox::shell(500.0, ca("red", 0.6), ca("red", 0.18), size)
             .id("leave")
-            .w(u(500.0))
             .max_h(window.viewport_size().height - px(48.0))
             .overflow_y_scroll()
-            .px(u(18.0))
-            .pt(u(16.0))
-            .pb(u(14.0))
-            .rounded(u(8.0))
-            .border_1()
-            .border_color(ca("red", 0.6))
-            .bg(c("panel"))
-            .shadow_lg()
             .font_family(sans())
-            .text_size(u(14.0))
             .line_height(relative(1.5))
             .on_action(|_: &Escape, window, cx| layer::close_sheet(window, cx))
-            .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(18.2)).line_height(relative(1.3)).child(t(if all { "account.leave.titleAccount" } else { "account.leave.titleData" })))
+            .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(size * 1.3)).child(t(if all { "account.leave.titleAccount" } else { "account.leave.titleData" })))
             .child(div().flex().flex_col().gap(u(8.0)).mt(u(12.0)).mb(u(16.0)).children(facts))
             .child(why)
             .child(div().mt(u(12.0)).mb(u(14.0)).text_color(c("txt3")).child(t("account.leave.keep")))
@@ -186,11 +166,12 @@ impl Focusable for Merge {
 }
 
 impl Render for Merge {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let back = b(&self.p.theirs, "deleted");
         let via = if self.p.kind == "github" { "github" } else { "email" };
         let until = opt(&self.p.theirs, "keptUntil").map(|at| common::long_date(&at, false)).filter(|d| !d.is_empty());
-        let here = self.side(true, t("account.dev.this"), cx);
+        let size = askbox::size(window);
+        let here = self.side(true, t("account.dev.this"), size, cx);
         let (title, text, sides, facts, go) = if back {
             (
                 "account.merge.back.title",
@@ -198,22 +179,22 @@ impl Render for Merge {
                     Some(until) => tp(&format!("account.merge.back.body.{via}.until"), &[("until", until)]),
                     None => t(&format!("account.merge.back.body.{via}")),
                 },
-                [self.side(false, t("account.merge.deleted"), cx), here],
+                [self.side(false, t("account.merge.deleted"), size, cx), here],
                 ["account.merge.back.f1", "account.merge.f.hours", "account.merge.f.freed"],
                 "account.merge.back.btn",
             )
         } else {
-            ("account.merge.join.title", t(&format!("account.merge.join.body.{via}")), [here, self.side(false, t("account.merge.other"), cx)], ["account.merge.f.hours", "account.merge.join.f1", "account.merge.f.freed"], "account.merge.btn")
+            ("account.merge.join.title", t(&format!("account.merge.join.body.{via}")), [here, self.side(false, t("account.merge.other"), size, cx)], ["account.merge.f.hours", "account.merge.join.f1", "account.merge.f.freed"], "account.merge.btn")
         };
-        let go = answer("merge", t(if self.busy { "account.merge.merging" } else { go }), Look::Main);
+        let go = askbox::button("merge", t(if self.busy { "account.merge.merging" } else { go }), Tone::Go);
         let go = if self.keep.is_none() || self.busy { controls::off(go) } else { go.on_click(cx.listener(|this, _, window, cx| this.answer(true, window, cx))) };
-        let frame = layer::frame(t(title), 38.4)
+        let frame = askbox::over(t(title), 480.0, window)
             .track_focus(&self.focus)
-            .child(div().text_color(c("dim")).line_height(relative(1.5)).child(text))
-            .child(div().id("sides").role(Role::RadioGroup).aria_label(t(title)).flex().gap(u(10.0)).children(sides))
-            .child(div().flex().flex_col().text_color(c("txt2")).line_height(relative(1.6)).children(facts.map(|f| div().flex().gap(u(8.0)).child("•").child(div().flex_1().min_w_0().child(t(f))))))
-            .child(div().flex().justify_end().gap(u(8.0)).child(answer("notnow", t("account.notNow"), Look::Plain).on_click(cx.listener(|this, _, window, cx| this.answer(false, window, cx)))).child(go));
-        div().size_full().flex().items_center().justify_center().bg(black().opacity(0.62)).child(frame)
+            .child(askbox::text(text))
+            .child(div().id("sides").role(Role::RadioGroup).aria_label(t(title)).flex().gap(u(10.0)).mb(u(10.0)).children(sides))
+            .child(div().flex().flex_col().mb(u(14.0)).text_color(c("txt2")).line_height(relative(1.6)).children(facts.map(|f| div().relative().pl(u(18.0)).child(div().absolute().left(u(5.0)).top(u(7.0)).size(u(3.5)).rounded_full().bg(c("txt2"))).child(t(f)))))
+            .child(askbox::buttons().child(askbox::button("notnow", t("account.notNow"), Tone::Plain).on_click(cx.listener(|this, _, window, cx| this.answer(false, window, cx)))).child(go));
+        askbox::veiled(frame)
     }
 }
 
@@ -280,13 +261,14 @@ impl Leave {
     pub(super) fn fact(head: String, text: String, end: bool) -> Div {
         let (edge, words) = if end { ("red", "red-soft") } else { ("accent", "accent-soft") };
         div()
-            .py(u(8.0))
+            .pt(u(8.0))
+            .pb(u(9.0))
             .pl(u(13.0))
             .pr(u(12.0))
             .border_l_3()
             .border_color(ca(edge, if end { 1.0 } else { 0.75 }))
             .rounded_r(u(6.0))
-            .bg(ca(edge, 0.085))
+            .bg(ca(edge, if end { 0.09 } else { 0.08 }))
             .child(div().text_color(c(words)).font_weight(FontWeight::BOLD).child(head))
             .child(div().text_color(c("txt")).child(text))
     }
@@ -317,13 +299,42 @@ impl Leave {
     }
 }
 
+/// A box with its title in its upper line (`<fieldset>` with its `<legend>`), which stops for it.
+fn framed(legend: Div) -> Div {
+    let title = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+    let found = title.clone();
+    let (edge, ground) = (ca("accent", 0.25), black().opacity(0.22));
+    let line = canvas(
+        |_, _, _| (),
+        move |all, _, window, _| {
+            let (title, thin) = (title.get(), px(1.0));
+            let frame = Bounds::from_corners(point(all.left(), title.center().y - thin / 2.0), all.bottom_right());
+            let pieces = [
+                Bounds::from_corners(frame.origin, point(title.left(), frame.bottom())),
+                Bounds::from_corners(point(title.left(), frame.top() + thin), point(title.right(), frame.bottom())),
+                Bounds::from_corners(point(title.right(), frame.top()), frame.bottom_right()),
+            ];
+            for bounds in pieces {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    window.paint_quad(quad(frame, ui::scope::cpx(8.0), ground, thin, edge, BorderStyle::Solid));
+                });
+            }
+        },
+    );
+    div()
+        .relative()
+        .px(u(11.0))
+        .pb(u(9.0))
+        .child(line.absolute().inset_0())
+        .child(div().flex().mb(u(10.0)).on_children_prepainted(move |all, _, _| found.set(all.first().copied().unwrap_or_default())).child(legend))
+}
+
 impl Merge {
-    pub(super) fn side(&self, mine: bool, label: String, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn side(&self, mine: bool, label: String, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let who = if mine { &self.p.mine } else { &self.p.theirs };
         let on = self.keep == Some(mine);
         let count = |key: &str, field: &str| tp(key, &[("count", &int(who, field).to_string())]);
         let hours = tp("account.merge.hours", &[("hours", &orbiterm_base::i18n::grouped(common::n(who, "hours").round() as i64))]);
-        let size = u(10.0);
         div()
             .id(if mine { "keep-mine" } else { "keep-theirs" })
             .flex()
@@ -340,10 +351,10 @@ impl Merge {
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .aria_label(format!("{label}: {}", s(who, "name")))
             .tab_index(0)
-            .map(|d| if on { d.border_color(c("accent")).bg(ca("accent", 0.14)) } else { d.border_color(ca("accent", 0.25)).bg(black().opacity(0.25)).hover(|s| s.border_color(ca("accent", 0.6))) })
+            .map(|d| if on { d.border_color(c("accent")).bg(ca("accent", 0.14)).shadow(vec![common::inner(2.0, 0.0, c("accent"))]) } else { d.border_color(ca("accent", 0.25)).bg(black().opacity(0.25)).hover(|s| s.border_color(ca("accent", 0.6))) })
             .focus_visible(|s| s.border_color(c("accent-pale")))
-            .child(ui::shape::spaced(&common::upper(&label), 0.08, size).text_color(c("dim")).text_size(size))
-            .child(div().flex().items_baseline().min_w_0().text_size(u(14.4)).child(one_line(s(who, "name")).text_color(c("hi")).font_weight(FontWeight::BOLD)).child(div().flex_none().text_color(c("accent-soft")).child(common::tag(int(who, "tag")))))
+            .child(ui::shape::spaced(&common::upper(&label), 0.08, u(size * 0.8)).text_color(c("dim")).text_size(u(size * 0.8)))
+            .child(div().flex().items_baseline().min_w_0().text_size(u(size * 1.15)).child(one_line(s(who, "name")).text_color(c("hi")).font_weight(FontWeight::BOLD)).child(div().flex_none().text_color(c("accent-soft")).child(common::tag(int(who, "tag")))))
             .child(div().text_color(c("accent-soft")).child(format!("{} · {}", tp("account.merge.level", &[("level", &int(who, "level").to_string())]), s(who, "rank"))))
             .child(div().text_color(c("dim")).child(format!("{hours} · {} · {}", count("account.merge.friends", "friends"), count("account.merge.computers", "devices"))))
             .on_click(cx.listener(move |this, _, _, cx| {

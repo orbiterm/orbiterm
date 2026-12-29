@@ -2,6 +2,7 @@
 //! in points with y downwards on both systems (on the Mac 0 is the main display's bottom edge, so they are negative there).
 
 use gpui::Window;
+use orbiterm_base::paths::hidden;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Frame {
@@ -19,11 +20,6 @@ impl Frame {
     }
 }
 
-/// Runs that are watched from outside, like the drawing program's, show no window.
-fn hidden() -> bool {
-    std::env::var_os("ORBITERM_HIDDEN").is_some()
-}
-
 #[cfg(target_os = "macos")]
 mod system {
     use super::*;
@@ -31,7 +27,6 @@ mod system {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -82,12 +77,7 @@ mod system {
 
     impl Native {
         pub fn of(window: &Window) -> Option<Native> {
-            let RawWindowHandle::AppKit(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
-            unsafe {
-                let view = h.ns_view.as_ptr().cast::<AnyObject>();
-                let own: *mut AnyObject = msg_send![view, window];
-                Retained::retain(own).map(Native)
-            }
+            unsafe { Retained::retain(orbiterm_ui::system::ns_window(window)?).map(Native) }
         }
 
         pub fn frame(&self) -> Frame {
@@ -214,7 +204,6 @@ mod system {
 #[cfg(windows)]
 mod system {
     use super::*;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -247,8 +236,7 @@ mod system {
 
     impl Native {
         pub fn of(window: &Window) -> Option<Native> {
-            let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
-            Some(Native(h.hwnd.get() as HWND))
+            orbiterm_ui::system::hwnd(window).map(Native)
         }
 
         pub fn frame(&self) -> Frame {

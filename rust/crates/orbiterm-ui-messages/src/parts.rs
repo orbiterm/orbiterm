@@ -6,17 +6,15 @@ use crate::store::{Messages, MessagesEvent, Place};
 use crate::{hooks, sans, u};
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::xp;
-use orbiterm_ui::controls::{Look, button};
+use orbiterm_ui::controls::Look;
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::person::{face, presence_color, rank_color};
-use orbiterm_ui::{self as ui, c, ca, layer, mono};
+use orbiterm_ui::{self as ui, c, ca, layer};
 use std::ops::Range;
 use std::time::Duration;
 
-/// The nudge's drawing (messages.js GLYPH), a tick, and the "#" of an admin's plate.
 /// The chat box's and a line's tools, drawn as messages.js draws them.
 macro_rules! tool_icon {
     ($name:ident, $width:literal, $body:literal) => {
@@ -28,45 +26,94 @@ tool_icon!(CODE, "1.3", r#"<path d="M5.2 4.3 1.6 8l3.6 3.7M10.8 4.3 14.4 8l-3.6 
 tool_icon!(SEND, "1.8", r#"<path d="M2.6 8h9.6M8.4 4.1 12.3 8l-3.9 3.9"/>"#);
 tool_icon!(REPLY, "1.4", r#"<path d="M6.2 4 2.6 7.5 6.2 11M2.8 7.5h6.4c2.4 0 4.2 1.7 4.2 4.3"/>"#);
 tool_icon!(COPY, "1.4", r#"<rect x="5.3" y="5.3" width="8" height="8.6" rx="1.4"/><path d="M10.6 3.4V3a1.2 1.2 0 0 0-1.2-1.2H3.9A1.2 1.2 0 0 0 2.7 3v6.5a1.2 1.2 0 0 0 1.2 1.2h.4"/>"#);
+// WebKit's own arrows of a list to choose from.
+tool_icon!(UP_DOWN, "2", r#"<path d="M3.6 6 8 1.9 12.4 6M3.6 10 8 14.1 12.4 10"/>"#);
 
-const MENU_PERSON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.25"/><circle cx="8" cy="6.3" r="2.1"/><path d="M3.7 12.7c.9-2 2.4-2.9 4.3-2.9s3.4.9 4.3 2.9"/></svg>"#;
-const MENU_BUBBLE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v5a1.75 1.75 0 0 1-1.75 1.75H7.2L4.4 13.75v-2.5h-.9A1.75 1.75 0 0 1 1.75 9.5v-5A1.75 1.75 0 0 1 3.5 2.75z"/></svg>"#;
-pub const NUDGE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.6h6a1.6 1.6 0 0 1 1.6 1.6v4.2A1.6 1.6 0 0 1 11 11H8.2L6 12.8V11H5a1.6 1.6 0 0 1-1.6-1.6V5.2A1.6 1.6 0 0 1 5 3.6z"/><path d="M1.6 5.8c-.6 1-.6 2.6 0 3.6M14.4 5.8c.6 1 .6 2.6 0 3.6"/></svg>"#;
-pub const CHECK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.4l2.9 2.9 6.1-6.6"/></svg>"#;
+// The friends page's (cloud.js FR_IC): thinner than the kit's.
+tool_icon!(PERSON, "1.3", r#"<circle cx="8" cy="8" r="6.25"/><circle cx="8" cy="6.3" r="2.1"/><path d="M3.7 12.7c.9-2 2.4-2.9 4.3-2.9s3.4.9 4.3 2.9"/>"#);
+tool_icon!(BUBBLE, "1.3", r#"<path d="M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v5a1.75 1.75 0 0 1-1.75 1.75H7.2L4.4 13.75v-2.5h-.9A1.75 1.75 0 0 1 1.75 9.5v-5A1.75 1.75 0 0 1 3.5 2.75z"/>"#);
+tool_icon!(NUDGE, "1.3", r#"<path d="M5 3.6h6a1.6 1.6 0 0 1 1.6 1.6v4.2A1.6 1.6 0 0 1 11 11H8.2L6 12.8V11H5a1.6 1.6 0 0 1-1.6-1.6V5.2A1.6 1.6 0 0 1 5 3.6z"/><path d="M1.6 5.8c-.6 1-.6 2.6 0 3.6M14.4 5.8c.6 1 .6 2.6 0 3.6"/>"#);
+tool_icon!(CHECK, "1.3", r#"<path d="M3.5 8.4l2.9 2.9 6.1-6.6"/>"#);
+tool_icon!(CLOCK, "1.3", r#"<circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.5"/>"#);
+tool_icon!(ONWARD, "1.3", r#"<path d="M6 3.5l4.5 4.5L6 12.5"/>"#);
+tool_icon!(ADD_PERSON, "1.3", r#"<circle cx="6.2" cy="5.4" r="2.5"/><path d="M1.6 13.6c.7-2.6 2.4-3.9 4.6-3.9 1.2 0 2.2.4 3 1.1"/><path d="M12.3 8.6v5M9.8 11.1h5"/>"#);
+tool_icon!(TWO, "1.3", r#"<circle cx="5.8" cy="5.6" r="2.3"/><path d="M1.8 13.2c.6-2.4 2.1-3.6 4-3.6s3.4 1.2 4 3.6"/><circle cx="11.2" cy="6.2" r="1.8"/><path d="M11.4 9.7c1.6.1 2.6 1.1 3 3"/>"#);
+tool_icon!(LOOK_FOR, "1.3", r#"<circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4l3.6 3.6"/>"#);
+tool_icon!(CLEAR, "1.3", r#"<path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8"/>"#);
+tool_icon!(COPY_NAME, "1.3", r#"<rect x="5.25" y="5.25" width="8" height="8" rx="1.6"/><path d="M10.75 5.25V3.9a1.4 1.4 0 0 0-1.4-1.4H3.9a1.4 1.4 0 0 0-1.4 1.4v5.45a1.4 1.4 0 0 0 1.4 1.4h1.35"/>"#);
 
-/// The same with the narrow bar of their state at its right (`.fc-bar`).
-pub fn pic(who: &Who, side: f32, cx: &mut App) -> Div {
-    let (col, idle) = (presence_color(&who.presence), who.presence == "idle");
-    let bar = div().absolute().top(u(side * 0.02)).right(u(-2.0)).w(u(2.0)).h(u(side * 0.96));
-    let bar = if idle {
-        // Broken, so it isn't only its colour that says it.
-        bar.flex().flex_col().justify_between().children((0..(side / 5.0) as usize).map(|_| div().w_full().h(u(3.0)).bg(col)))
-    } else {
-        bar.bg(if col == c("dim") { col.opacity(0.7) } else { col })
-    };
-    div().relative().flex_none().size(u(side)).child(face(who.avatar.as_deref(), &who.short, who.xp.as_ref().map_or(0, |x| x.level), side, 2.0, cx)).child(bar)
+/// One of these drawings in the colour of the text around it, as `currentColor` is: light under the pointer when its button is.
+pub fn drawing(svg: &'static str, side: f32) -> Div {
+    let name = SharedString::from(format!("drawing-{:p}", svg.as_ptr()));
+    let drawn = canvas(|_, _, _| {}, move |b, _, window, cx| {
+        let color = window.text_style().color;
+        if let Err(e) = window.paint_svg(b, name, Some(svg.as_bytes()), TransformationMatrix::unit(), color, cx) {
+            tracing::warn!("a drawing: {e}");
+        }
+    });
+    div().size(u(side)).flex_none().child(drawn.size_full())
 }
 
-/// The unread count on a card.
-pub fn count_chip(n: i64) -> Div {
+/// How wide the longest word of a text is: a browser lets a text get no narrower.
+pub fn longest_word(text: &str, font: Font, size: impl Into<AbsoluteLength>, window: &Window) -> Pixels {
+    let size = size.into().to_pixels(window.rem_size());
+    let wide = |w: &str| {
+        let run = TextRun { len: w.len(), font: font.clone(), color: black(), background_color: None, underline: None, strikethrough: None };
+        window.text_system().shape_line(w.to_owned().into(), size, &[run], None).width
+    };
+    text.split_whitespace().map(wide).fold(px(0.0), Pixels::max).ceil()
+}
+
+/// css `0 <down> <blur> <spread> <colour>`, growing with the text size as the page's do.
+pub fn shade(color: Hsla, down: f32, blur: f32, spread: f32) -> BoxShadow {
+    let z = ui::scope::zoom();
+    BoxShadow { color, offset: point(px(0.0), px(down * z)), blur_radius: px(blur * z), spread_radius: px(spread * z), inset: false }
+}
+
+/// The small × that closes something (`.mb-x`).
+pub fn cross(id: &'static str, label: String) -> Stateful<Div> {
     div()
-        .flex_none()
-        .min_w(u(16.0))
-        .h(u(16.0))
-        .px(u(4.0))
+        .id(id)
         .flex()
+        .flex_none()
         .items_center()
         .justify_center()
-        .rounded(u(8.0))
-        .bg(c("warn"))
-        .text_color(white())
-        .shadow(vec![BoxShadow { color: ca("warn", 0.6), offset: point(px(0.0), px(0.0)), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }])
-        .font_family(sans())
-        .text_size(u(10.5))
+        .size(u(20.0))
+        .rounded(u(4.0))
+        .text_size(u(14.0))
         .line_height(relative(1.0))
-        .font_weight(FontWeight::BOLD)
-        .child(n.to_string())
+        .text_color(c("dim"))
+        .cursor(ui::shape::pointer())
+        .hover(|s| s.text_color(c("hi")).bg(ca("accent", 0.2)))
+        .aria_label(label.clone())
+        .tooltip(ui::tip(label))
+        .child("\u{d7}")
 }
+
+/// Somebody's picture in the chat (`.fc-pic`) with the narrow bar of their state: at its right, or under it on their card.
+pub fn pic(who: &Who, side: f32, cx: &mut App) -> Div {
+    let col = presence_color(&who.presence).opacity(if matches!(who.presence.as_str(), "offline" | "invisible") { 0.7 } else { 1.0 });
+    let (letter, top, tall) = match side {
+        s if s > 60.0 => (40.0, 0.0, 0.0),
+        s if s > 25.0 => (13.0, 0.0, s),
+        _ => (11.0, 0.5, 22.0),
+    };
+    let bar = div().absolute();
+    let bar = if tall == 0.0 {
+        bar.left_0().right_0().bottom(u(-4.0)).h(u(2.0)).bg(col)
+    } else {
+        // Away: striped, so it isn't only its colour that says it.
+        let step = if who.presence == "idle" { 5.0 } else { tall };
+        let piece = |i: usize| {
+            let from = i as f32 * step;
+            div().absolute().top(u(from)).w_full().h(u(if step < tall { 3f32.min(tall - from) } else { tall })).bg(col)
+        };
+        bar.top(u(top)).right(u(-2.0)).w(u(2.0)).h(u(tall)).children((0..(tall / step).ceil() as usize).map(piece))
+    };
+    let face = face(who.avatar.as_deref(), &who.short, who.xp.as_ref().map_or(1, |x| x.level), side, 2.0, cx).font_family(sans()).text_size(u(letter));
+    div().relative().flex_none().size(u(side)).child(face).child(bar)
+}
+
 
 /// Letters as they are compared in a search: no case, no accents, ı as i.
 pub fn fold(ch: char) -> impl Iterator<Item = char> {
@@ -98,7 +145,29 @@ pub fn marked(name: &str, gap: &str, tag: &str, query: &str) -> [StyledText; 2] 
 
 /// The buttons of the friends page and the request banner: filled for what to do, framed for the other, bare for "later".
 pub fn act(id: impl Into<ElementId>, icon: Option<&'static str>, label: String, look: Look, height: f32) -> Stateful<Div> {
-    let ink = if look == Look::Main { "ink" } else { "txt" };
+    plain_act(id, icon, label, height).cursor(ui::shape::pointer()).map(|d| match look {
+        Look::Main => d
+            .border_color(c("accent"))
+            .bg(c("accent"))
+            .text_color(c("ink"))
+            .shadow(vec![shade(ca("accent", 0.28), 4.0, 14.0, 0.0), BoxShadow { inset: true, ..shade(white().opacity(0.18), 2.0, 0.0, 0.0) }])
+            .hover(|s| s.border_color(c("accent-soft")).bg(c("accent-soft"))),
+        Look::Quiet => d.border_color(transparent_black()).text_color(c("txt3")).hover(|s| s.text_color(c("hi"))),
+        _ => d.border_color(ca("accent", 0.34)).bg(black().opacity(0.22)).text_color(c("txt")).hover(|s| s.border_color(ca("accent", 0.7)).bg(ca("accent", 0.1)).text_color(c("hi"))),
+    })
+}
+
+/// The same while it can't be pressed (`.fr-btn:disabled`). `under`: the colour it lies on.
+pub fn act_off(id: impl Into<ElementId>, icon: Option<&'static str>, label: String, look: Look, height: f32, under: Hsla) -> Stateful<Div> {
+    let d = plain_act(id, icon, label, height).cursor_default();
+    if look == Look::Main {
+        ui::faded(d, c("accent"), c("ink"), under, 0.45).border_color(transparent_black())
+    } else {
+        d.border_color(ca("accent", 0.34 * 0.45)).bg(black().opacity(0.22 * 0.45)).text_color(c("txt").opacity(0.45))
+    }
+}
+
+fn plain_act(id: impl Into<ElementId>, icon: Option<&'static str>, label: String, height: f32) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -110,19 +179,13 @@ pub fn act(id: impl Into<ElementId>, icon: Option<&'static str>, label: String, 
         .px(u(14.0))
         .rounded(u(7.0))
         .border_1()
-        .cursor(ui::shape::pointer())
         .font_family(sans())
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(u(13.0))
         .line_height(relative(1.0))
         .whitespace_nowrap()
-        .map(|d| match look {
-            Look::Main => d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).shadow(vec![BoxShadow { color: ca("accent", 0.28), offset: point(px(0.0), px(4.0)), blur_radius: px(14.0), spread_radius: px(0.0), inset: false }]).hover(|s| s.border_color(c("accent-soft")).bg(c("accent-soft"))),
-            Look::Quiet => d.border_color(transparent_black()).text_color(c("txt3")).hover(|s| s.text_color(c("hi"))),
-            _ => d.border_color(ca("accent", 0.34)).bg(black().opacity(0.22)).text_color(c("txt")).hover(|s| s.border_color(ca("accent", 0.7)).bg(ca("accent", 0.1)).text_color(c("hi"))),
-        })
         .aria_label(label.clone())
-        .children(icon.map(|i| ui::icon(i, 15.0 / ui::TEXT, c(ink))))
+        .children(icon.map(|i| drawing(i, 15.0)))
         .child(label)
 }
 
@@ -137,9 +200,15 @@ pub fn portrait(url: Option<&str>, name: &str, level: i64, side: f32, ring: Ring
         .relative()
         .flex_none()
         .size(u(side))
-        .child(face(url, name, level, side, side * 0.16, cx).font_family(sans()))
+        .child(initial(url, name, level, side, side * 0.16, cx))
         .child(div().absolute().inset(px(-1.5)).rounded(u(side * 0.16 + 1.5)).border(px(1.5)).border_color(color))
         .when(ring == Ring::Waiting, |d| d.child(div().absolute().inset(u(-4.0)).rounded(u(side * 0.16 + 4.0)).border(px(1.5)).border_dashed().border_color(ca("amber", 0.65))))
+}
+
+/// The picture alone, or their initial in their rank's colour (`.fr-av`). Somebody without a level is on the first.
+pub fn initial(url: Option<&str>, name: &str, level: i64, side: f32, corner: f32, cx: &mut App) -> Div {
+    let level = level.max(1);
+    face(url, name, level, side, corner, cx).font_family(sans()).text_size(u(side * 0.44)).bg(rank_color(level).opacity(0.16))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -166,7 +235,7 @@ pub fn level_and_rank(level: i64, size: f32) -> Vec<AnyElement> {
         .border_1()
         .border_color(col.opacity(0.5))
         .text_color(col)
-        .font_family(mono())
+        .font_family(orbiterm_ui::sysmono())
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(u(11.0))
         .line_height(relative(1.0))
@@ -235,24 +304,32 @@ pub fn person_menu(store: &Entity<Messages>, id: &str, place: Place, at: Point<P
     // The page's menu puts a sign before these (cloud.js friendMenu).
     let mark = |sign: &str, text: String| if chat { text } else { format!("{sign} {text}") };
     let mut items: Vec<Item> = Vec::new();
+    if chat {
+        items.push(Item::Head(who.short.clone().into()));
+    }
     if who.me {
         items.push(Item::new(word("viewYours", "profile"), with(profile)));
     } else if !who.gone {
-        items.push(Item::new(word("send", "message"), with(|st, id, _, cx| st.update(cx, |m, cx| _ = m.open(Some(id), cx)))).icon(MENU_BUBBLE));
-        items.push(Item::new(word("view", "profile"), with(if chat { profile } else { profile_from_friends })).icon(MENU_PERSON));
+        items.push(Item::new(word("send", "message"), with(|st, id, _, cx| st.update(cx, |m, cx| _ = m.open(Some(id), cx)))).icon(BUBBLE));
+        items.push(Item::new(word("view", "profile"), with(if chat { profile } else { profile_from_friends })).icon(PERSON));
         if !chat {
             items.extend(hooks(cx).attack_item.and_then(|f| f(id, cx)));
         }
-        let ask: fn(&Entity<Messages>, &str, &mut Window, &mut App) = if chat { |st, id, w, cx| nick_dialog(st, id, Place::Chat, w, cx) } else { |st, id, w, cx| nick_dialog(st, id, Place::Friends, w, cx) };
+        let ask: fn(&Entity<Messages>, &str, &mut Window, &mut App) = if chat { crate::chat::ask::nickname } else { |st, id, w, cx| crate::friends::ask::nick_box(st, id, Place::Friends, w, cx) };
         items.push(Item::new(mark("✎", if who.nick { word("nick.change", "nickChange") } else { word("nick.add", "nickAdd") }), with(ask)));
         if who.nick {
             let (st, id) = (store.clone(), id.to_owned());
             items.push(Item::new(mark("⌫", word("nick.remove", "nickRemove")), move |_, cx| st.update(cx, |m, cx| m.nickname(&id, "", place, cx))));
         }
         let h = who.handle.clone();
+        let store = store.clone();
         items.push(Item::new(mark("⧉", word("copyTag", "copy")), move |_, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(h.clone()));
-            layer::toast(if chat { tp("messages.copiedTag", &[("name", &h)]) } else { tp("cloud.nick.copied", &[("handle", &h)]) }, cx);
+            if chat {
+                store.update(cx, |m, cx| m.say(tp("messages.copiedTag", &[("name", &h)]), cx));
+            } else {
+                layer::toast(tp("cloud.nick.copied", &[("handle", &h)]), cx);
+            }
         }));
     }
     if chat && tab {
@@ -260,8 +337,8 @@ pub fn person_menu(store: &Entity<Messages>, id: &str, place: Place, at: Point<P
     }
     if !who.gone && !who.me {
         items.push(Item::Separator);
-        let (st, id) = (store.clone(), id.to_owned());
-        items.push(Item::danger(mark("✕", word("remove", "remove")), move |window, cx| remove_dialog(&st, &id, place, window, cx)));
+        let ask: fn(&Entity<Messages>, &str, &mut Window, &mut App) = if chat { crate::chat::ask::remove } else { |st, id, w, cx| crate::friends::ask::remove_box(st, id, Place::Friends, w, cx) };
+        items.push(Item::danger(mark("✕", word("remove", "remove")), with(ask)));
     }
     Menu::open(items, at, window, cx)
 }
@@ -274,93 +351,4 @@ fn profile_from_friends(store: &Entity<Messages>, id: &str, _: &mut Window, cx: 
 fn profile(store: &Entity<Messages>, id: &str, _: &mut Window, cx: &mut App) {
     let id = id.to_owned();
     store.update(cx, |_, cx| cx.emit(MessagesEvent::Profile(id)));
-}
-
-pub fn remove_dialog(store: &Entity<Messages>, id: &str, place: Place, window: &mut Window, cx: &mut App) {
-    if place != Place::Chat {
-        return crate::friends::ask::remove_box(store, id, place, window, cx);
-    }
-    let Some(name) = store.read(cx).friend(id).map(|f| f.handle()) else { return };
-    let (st, id) = (store.clone(), id.to_owned());
-    let (title, text) = if place == Place::Chat { (tp("messages.remove.title", &[("name", &name)]), t("messages.remove.text")) } else { (tp("cloud.remove.title", &[("handle", &name)]), t("cloud.remove.body")) };
-    ui::ask::confirm(title, text, t("messages.removeBtn"), window, cx, move |_, cx| st.update(cx, |m, cx| m.remove(&id, place, cx)));
-}
-
-struct NickDialog {
-    store: Entity<Messages>,
-    id: String,
-    place: Place,
-    title: String,
-    input: Entity<InputState>,
-    _sub: Subscription,
-}
-
-impl Focusable for NickDialog {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.input.read(cx).focus_handle(cx).clone()
-    }
-}
-
-/// The API keeps this many letters of a nickname.
-const NICK_MAX: usize = orbiterm_cloud::social::NICKNAME_MAX;
-
-impl NickDialog {
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let nick = self.input.read(cx).value().trim().to_owned();
-        let (id, place) = (self.id.clone(), self.place);
-        self.store.update(cx, |m, cx| m.nickname(&id, &nick, place, cx));
-        layer::close_sheet(window, cx);
-    }
-}
-
-pub fn nick_dialog(store: &Entity<Messages>, id: &str, place: Place, window: &mut Window, cx: &mut App) {
-    if place != Place::Chat {
-        return crate::friends::ask::nick_box(store, id, place, window, cx);
-    }
-    let Some((name, nick)) = store.read(cx).friend(id).map(|f| (f.handle(), f.nick.clone())) else { return };
-    let title = match (place == Place::Chat, nick.is_some()) {
-        (true, had) => tp(if had { "messages.nick.change" } else { "messages.nick.add" }, &[("name", &name)]),
-        (false, had) => tp(if had { "cloud.nick.changeFor" } else { "cloud.nick.addFor" }, &[("who", &name)]),
-    };
-    let (store, id) = (store.clone(), id.to_owned());
-    let view = cx.new(|cx| {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t(if place == Place::Chat { "messages.nick.placeholder" } else { "cloud.nick.placeholder" })).default_value(nick.unwrap_or_default()));
-        let sub = cx.subscribe_in(&input, window, |this: &mut NickDialog, input, ev: &InputEvent, window, cx| match ev {
-            InputEvent::PressEnter { .. } => this.save(window, cx),
-            InputEvent::Change => {
-                let v = input.read(cx).value();
-                if v.chars().count() > NICK_MAX {
-                    let cut: String = v.chars().take(NICK_MAX).collect();
-                    input.update(cx, |i, cx| {
-                        i.set_value(cut.clone(), window, cx);
-                        i.set_selected_range(cut.len()..cut.len(), cx);
-                    });
-                }
-                cx.notify();
-            }
-            _ => {}
-        });
-        NickDialog { store, id, place, title, input, _sub: sub }
-    });
-    layer::sheet(view.clone(), window, cx);
-    view.update(cx, |v, cx| v.input.update(cx, |i, cx| i.select_all(window, cx)));
-}
-
-impl Render for NickDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let n = self.input.read(cx).value().chars().count();
-        let chat = self.place == Place::Chat;
-        layer::frame(self.title.clone(), 34.0)
-            .child(div().text_color(c("txt2")).child(t(if chat { "messages.nick.text" } else { "cloud.nick.body" })))
-            .child(div().mt(u(10.0)).relative().child(ui::field(Input::new(&self.input)).pr(u(48.0))).child(div().absolute().right(u(9.0)).top(u(8.0)).text_size(u(11.0)).text_color(c("dim")).child(format!("{n}/{NICK_MAX}"))))
-            .child(
-                div()
-                    .mt(u(12.0))
-                    .flex()
-                    .justify_end()
-                    .gap(u(8.0))
-                    .child(button("nick-cancel", t("messages.cancel"), Look::Plain).on_click(|_, window, cx| layer::close_sheet(window, cx)))
-                    .child(button("nick-save", t("messages.save"), Look::Main).on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))),
-            )
-    }
 }

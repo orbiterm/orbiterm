@@ -474,7 +474,7 @@ impl Workspace {
     /// What had the keys is gone from the window (a menu, a field): they go to the front, or no shortcut works until a click.
     pub fn catch_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Nothing has them on purpose after `window.blur`. Under a sheet or a question they would reach the AI behind it.
-        if !window.focus_was_yielded() && !ui::layer::has_sheet(window, cx) && !ui::ask::is_open(window, cx) {
+        if !window.focus_was_yielded() && !ui::ask::is_open(window, cx) && !ui::layer::catch_focus(window, cx) {
             self.focus_front(window, cx);
         }
     }
@@ -552,16 +552,9 @@ impl Workspace {
     }
 }
 
-impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = self.tabs.get(self.active).map(Tab::panes).unwrap_or_default();
-        self.drawn.retain(|(id, _)| shown.contains(id));
-        let body = match self.tabs.get(self.active) {
-            Some(tab) if tab.maximized => self.node(&Node::Leaf(tab.active), shown.len() > 1, tab.active, window, cx),
-            Some(tab) => self.node(&tab.root, shown.len() > 1, tab.active, window, cx),
-            None => div().into_any_element(),
-        };
-        // What a terminal nobody sees prints draws nothing, and an env view that isn't on screen leaves its file alone.
+impl Workspace {
+    /// What a terminal nobody sees prints draws nothing, and an env view that isn't on screen leaves its file alone.
+    fn show_only(&self, shown: &[EntityId], cx: &App) {
         let alone = self.tabs.get(self.active).filter(|t| t.maximized).map(|t| t.active);
         for p in self.panes.iter().chain(&self.parked) {
             let id = p.view.entity_id();
@@ -571,15 +564,10 @@ impl Render for Workspace {
                 env.read(cx).set_visible(seen);
             }
         }
-        let room = self.room.clone();
-        let front = self.tabs.get(self.active).filter(|t| t.page.is_none()).and_then(|t| self.facts(t.active, true, window, cx));
-        let foot = front.as_ref().map(|f| head::foot(f, self.hub.read(cx)));
-        let split = !self.dashboard && shown.len() > 1 && front.is_some();
-        let ground = match self.tabs.get(self.active).is_some_and(|t| t.page.is_some()) {
-            true => Some("bg"),
-            false => (!orbiterm_term::terminal::see_through(window, cx)).then_some("code-bg"),
-        };
-        // The clocks go on only while they are drawn: a window that isn't shown doesn't ask for the next second.
+    }
+
+    /// The clocks go on only while they are drawn: a window that isn't shown doesn't ask for the next second.
+    fn keep_time(&mut self, shown: &[EntityId], window: &Window, cx: &mut Context<Self>) {
         let counts = shown.iter().any(|id| self.facts(*id, false, window, cx).is_some_and(|f| head::ticks(&f)));
         self.tick = counts.then(|| {
             cx.spawn(async move |this, cx| {
@@ -587,12 +575,10 @@ impl Render for Workspace {
                 let _ = this.update(cx, |_, cx| cx.notify());
             })
         });
-        div()
-            .track_focus(&self.focus)
-            .key_context(if shown.len() > 1 { "Workspace tabs split" } else if self.tabs.len() > 1 { "Workspace tabs" } else { "Workspace" })
-            .size_full()
-            .flex()
-            .flex_col()
+    }
+
+    fn keys(d: Div, cx: &mut Context<Self>) -> Div {
+        d
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(false, window, cx)))
             .on_action(cx.listener(|this, _: &NewTabNext, window, cx| this.new_tab(true, window, cx)))
             // A click on a bar or a button leaves the keys with the terminal.
@@ -652,6 +638,10 @@ impl Render for Workspace {
                     native::fill(window, cx);
                 }
             }))
+    }
+
+    fn drags(d: Div, cx: &mut Context<Self>) -> Div {
+        d
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DividerDrag>, _, cx| this.drag_divider(ev, cx)))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<TabDrag>, window, cx| {
                 let (id, name) = (ev.drag(cx).0, ev.drag(cx).1.clone());
@@ -663,6 +653,38 @@ impl Render for Workspace {
             }))
             .capture_any_mouse_up(cx.listener(|this, ev: &MouseUpEvent, window, cx| this.let_go(ev.position, window, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.let_go(ev.position, window, cx)))
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self.tabs.get(self.active).map(Tab::panes).unwrap_or_default();
+        self.drawn.retain(|(id, _)| shown.contains(id));
+        let body = match self.tabs.get(self.active) {
+            Some(tab) if tab.maximized => self.node(&Node::Leaf(tab.active), shown.len() > 1, tab.active, window, cx),
+            Some(tab) => self.node(&tab.root, shown.len() > 1, tab.active, window, cx),
+            None => div().into_any_element(),
+        };
+        self.show_only(&shown, cx);
+        let room = self.room.clone();
+        let front = self.tabs.get(self.active).filter(|t| t.page.is_none()).and_then(|t| self.facts(t.active, true, window, cx));
+        let foot = front.as_ref().map(|f| head::foot(f, f.brief.iter().flat_map(|b| self.hub.read(cx).calls_of(&b.id))));
+        let split = !self.dashboard && shown.len() > 1 && front.is_some();
+        let ground = match self.tabs.get(self.active).is_some_and(|t| t.page.is_some()) {
+            true => Some("bg"),
+            false => (!orbiterm_term::terminal::see_through(window, cx)).then_some("code-bg"),
+        };
+        self.keep_time(&shown, window, cx);
+        div()
+            // A terminal has a selection of its own.
+            .text_selectable(ground == Some("bg"))
+            .track_focus(&self.focus)
+            .key_context(if shown.len() > 1 { "Workspace tabs split" } else if self.tabs.len() > 1 { "Workspace tabs" } else { "Workspace" })
+            .size_full()
+            .flex()
+            .flex_col()
+            .map(|d| Self::keys(d, cx))
+            .map(|d| Self::drags(d, cx))
             // With split panes the window keeps its head, as a window of today's app does: the panes have bars of their own under it.
             .children(split.then(|| {
                 let facts = front.as_ref()?;

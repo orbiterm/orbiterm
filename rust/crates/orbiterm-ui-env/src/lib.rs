@@ -24,6 +24,7 @@ pub use editor::{Closed, EnvEditor};
 pub use hub::HubPage;
 pub use orbiterm_env::EnvSync;
 pub use orbiterm_env::hub::Feed;
+pub use orbiterm_env::types::EnvPerson;
 pub use side::{SideFeed, side_row};
 
 use gpui::*;
@@ -34,7 +35,6 @@ use orbiterm_ui::hub::{Hub, HubEvent};
 use orbiterm_ui::online::{Online, OnlineEvent};
 use orbiterm_ui::{ask, modes};
 use parking_lot::Mutex;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -52,8 +52,6 @@ struct Env {
     editors: Vec<WeakEntity<EnvEditor>>,
     own: Arc<Mutex<Own>>,
     side: Entity<SideFeed>,
-    /// The file that was open in a folder over a terminal, by the terminal's session and the folder: it opens again there.
-    last: HashMap<(String, String), String>,
 }
 
 struct Global_(Entity<Env>);
@@ -147,7 +145,7 @@ pub fn init_with(line: Arc<dyn EnvClient>, own: Arc<Mutex<Own>>, replaces: bool,
             }
         })
         .detach();
-        Env { sync: sync.clone(), rev: 0, host: None, editors: Vec::new(), own, side, last: HashMap::new() }
+        Env { sync: sync.clone(), rev: 0, host: None, editors: Vec::new(), own, side }
     });
     cx.set_global(Global_(env));
     let modes = modes::global(cx);
@@ -186,28 +184,15 @@ pub(crate) fn open_env(folder: &str, window: &mut Window, cx: &mut App) {
 }
 
 /// The env view over a pane: the project at `folder`. It draws itself, emits `Closed` when it wants the terminal back, and
-/// keeps its unsaved edits until `ask_save` or its own question. `session` names the terminal: the file left open there opens
-/// again.
-pub fn editor(folder: &str, session: &str, window: &mut Window, cx: &mut App) -> Entity<EnvEditor> {
-    let (sync, last) = {
-        let e = env(cx).read(cx);
-        (e.sync.clone(), e.last.get(&(session.to_owned(), folder.to_owned())).cloned())
-    };
-    let view = cx.new(|cx| EnvEditor::new(sync, folder, session, last, window, cx));
+/// keeps its unsaved edits until `ask_save` or its own question.
+pub fn editor(folder: &str, window: &mut Window, cx: &mut App) -> Entity<EnvEditor> {
+    let sync = sync(cx);
+    let view = cx.new(|cx| EnvEditor::new(sync, folder, window, cx));
     env(cx).update(cx, |e, _| {
         e.editors.retain(|w| w.upgrade().is_some());
         e.editors.push(view.downgrade());
     });
     view
-}
-
-/// The file open over a terminal now.
-pub(crate) fn remember(session: &str, folder: &str, file: Option<String>, cx: &mut App) {
-    let key = (session.to_owned(), folder.to_owned());
-    if let Some(file) = file.filter(|f| env(cx).read(cx).last.get(&key) != Some(f)) {
-        // Not a change to draw: no notify.
-        env(cx).update(cx, |e, _| e.last.insert(key, file));
-    }
 }
 
 /// Whether any env view holds edits that are not saved.
@@ -362,4 +347,15 @@ pub fn streamer_changed(on: bool, cx: &mut App) {
     let sync = sync(cx);
     side_feed(cx).update(cx, |side, cx| side.look(&sync, cx));
     sync.kick();
+}
+
+/// A project's tile, `side` rem wide, as the notifications show an invite to it: hollow while it is `waiting` for your answer.
+pub fn invite_tile(id: &str, title: &str, side: f32, waiting: bool) -> AnyElement {
+    let look = if waiting { kit::Tile::Waiting } else { kit::Tile::Normal };
+    orbiterm_ui::scope::base(kit::tile(&orbiterm_env::kit::tile_letter(title), orbiterm_env::kit::tile_variant(id), side, look)).into_any_element()
+}
+
+/// The face of who sent it.
+pub fn invite_face(from: EnvPerson, side: f32, cx: &mut App) -> AnyElement {
+    orbiterm_ui::scope::base(kit::face(&from, side, cx)).into_any_element()
 }

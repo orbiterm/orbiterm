@@ -11,15 +11,17 @@ use orbiterm_base::{now_ms, t, tp};
 use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::places::{self, Entry, Listing, Place, Places};
 use orbiterm_model::slots::{self, Set, Shown, Slot};
-use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
-use orbiterm_ui::controls::{Look, button, off};
-use orbiterm_ui::menu::{Item, Menu};
-use orbiterm_ui::scope::cpx;
-use orbiterm_ui::shape::spaced;
-use orbiterm_ui::{c, ca, em, icon, layer, mono, one_line};
+use orbiterm_ui::crt::OFF;
+use orbiterm_ui::glow::glow;
+use orbiterm_ui::menu::{ButtonPlace, Item, Menu, Place as MenuPlace};
+use orbiterm_ui::shape::{self, spaced};
+use orbiterm_ui::{c, ca, icon, layer, mono, one_line, plain_hint};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+mod around;
+mod foot;
+mod lists;
 mod view;
 
 type Pick = Box<dyn FnOnce(String, &mut Window, &mut App)>;
@@ -41,8 +43,6 @@ struct Git {
 }
 
 /// How long its movements take, in ms.
-const ON: f32 = 620.0;
-const OFF: f32 = 450.0;
 const TILE_IN: f32 = 460.0;
 const TILE_OUT: f32 = 300.0;
 const FLASH: f32 = 1300.0;
@@ -51,8 +51,9 @@ const HOT: f32 = 180.0;
 const LIVELY: Duration = Duration::from_secs(20);
 
 pub struct Picker {
-    title: String,
-    for_label: String,
+    /// Text keys, not words: the language can change while it is open.
+    title: &'static str,
+    for_slice: Option<usize>,
     worktree: bool,
     /// The 14 places round the window: only for a new terminal.
     around: bool,
@@ -71,6 +72,8 @@ pub struct Picker {
     root: FocusHandle,
     query: String,
     places: Option<Places>,
+    /// The language the places' names were made in.
+    places_lang: &'static str,
     slots: Vec<Option<Shown>>,
     assign: Option<usize>,
     git: HashMap<String, Git>,
@@ -78,6 +81,8 @@ pub struct Picker {
     account: Option<String>,
     account_picked: bool,
     menu: Option<(Entity<Menu>, Subscription)>,
+    /// Where the account's chip stands, for its menu.
+    chip_at: ButtonPlace,
     scroll: UniformListScrollHandle,
     requests: usize,
     asking: Option<Task<()>>,
@@ -115,8 +120,8 @@ pub fn close_picker(window: &mut Window, cx: &mut App) {
 
 /// The picker for a new terminal (`Options::worktree`: for a new worktree), with the saved places round it.
 pub fn open_picker(options: Options, window: &mut Window, cx: &mut App) {
-    let title = t(if options.worktree { "overlay.worktree.title" } else { "overlay.terminal.title" });
-    show(Picker::make(title, t("overlay.choose"), options.worktree, true, "~/Documents/Repos".into(), None, None, window, cx), window, cx);
+    let title = if options.worktree { "overlay.worktree.title" } else { "overlay.terminal.title" };
+    show(Picker::make(title, None, options.worktree, true, "~/Documents/Repos".into(), None, None, window, cx), window, cx);
 }
 
 /// Whether the window has the folder picker open (a name sheet over it says "Back" where it would say "Cancel").
@@ -126,14 +131,14 @@ pub fn picker_open(window: &Window, cx: &App) -> bool {
 
 /// The picker to choose one folder (the Ring's empty slice): `on_pick` gets it, `on_cancel` runs when it is left.
 pub fn open_choose(
-    for_label: String,
+    slice: usize,
     start: String,
     on_pick: impl FnOnce(String, &mut Window, &mut App) + 'static,
     on_cancel: impl FnOnce(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let this = Picker::make(t("picker.title.default"), for_label, false, false, start, Some(Box::new(on_pick)), Some(Box::new(on_cancel)), window, cx);
+    let this = Picker::make("picker.title.default", Some(slice), false, false, start, Some(Box::new(on_pick)), Some(Box::new(on_cancel)), window, cx);
     show(this, window, cx);
 }
 
@@ -152,9 +157,9 @@ fn show(picker: Entity<Picker>, window: &mut Window, cx: &mut App) {
 
 impl Picker {
     #[allow(clippy::too_many_arguments)]
-    fn make(title: String, for_label: String, worktree: bool, around: bool, start: String, on_pick: Option<Pick>, on_cancel: Option<Cancel>, window: &mut Window, cx: &mut App) -> Entity<Picker> {
+    fn make(title: &'static str, for_slice: Option<usize>, worktree: bool, around: bool, start: String, on_pick: Option<Pick>, on_cancel: Option<Cancel>, window: &mut Window, cx: &mut App) -> Entity<Picker> {
         let this = cx.new(|cx| {
-            let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("picker.filter.placeholder")));
+            let filter = cx.new(|cx| InputState::new(window, cx).placeholder_from(|| t("picker.filter.placeholder")));
             let sub = cx.subscribe(&filter, |this: &mut Picker, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.query = input.read(cx).value().trim().to_lowercase();
@@ -165,7 +170,7 @@ impl Picker {
             });
             Picker {
                 title,
-                for_label,
+                for_slice,
                 worktree,
                 around,
                 on_pick,
@@ -182,6 +187,7 @@ impl Picker {
                 root: cx.focus_handle(),
                 query: String::new(),
                 places: None,
+                places_lang: orbiterm_base::i18n::lang(),
                 slots: Vec::new(),
                 assign: None,
                 git: HashMap::new(),
@@ -189,6 +195,7 @@ impl Picker {
                 account: None,
                 account_picked: false,
                 menu: None,
+                chip_at: ButtonPlace::default(),
                 scroll: UniformListScrollHandle::new(),
                 requests: 0,
                 asking: None,
@@ -204,8 +211,6 @@ impl Picker {
                 _sub: sub,
             }
         });
-        let h = host(cx);
-        let recents = h.recent_folders(30, cx);
         this.update(cx, |p, cx| {
             p.go(start, None, window, cx);
             if p.around {
@@ -219,18 +224,28 @@ impl Picker {
                 })
                 .detach();
             }
-            cx.spawn_in(window, async move |this, cx| {
-                let found = cx.background_spawn(async move { places::places(recents) }).await;
-                let _ = this.update(cx, |p, cx| {
-                    p.places = Some(found);
-                    cx.notify();
-                });
-            })
-            .detach();
+            p.load_places(window, cx);
         });
-        let focus = this.read(cx).filter.read(cx).focus_handle(cx);
+        // As main: nothing in the window has the keyboard until it is clicked; the keys still reach the picker.
+        let focus = this.read(cx).root.clone();
         window.on_next_frame(move |window, cx| window.focus(&focus, cx));
         this
+    }
+
+    /// The usual places and the recent folders; their names are words, so it is done again when the language changes.
+    fn load_places(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = orbiterm_base::i18n::lang();
+        self.places_lang = lang;
+        let recents = host(cx).recent_folders(30, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let found = cx.background_spawn(async move { places::places(recents) }).await;
+            let _ = this.update(cx, |p, cx| {
+                p.places = Some(found);
+                p.places_lang = lang;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Opens `target` (None for how: a new place; Some("back") / Some("fwd") move through the history).
@@ -264,6 +279,7 @@ impl Picker {
                 p.query.clear();
                 p.filter.update(cx, |f, cx| f.set_value("", window, cx));
                 p.refilter();
+                p.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 p.ask_git(window, cx);
                 cx.notify();
             });
@@ -346,9 +362,9 @@ impl Picker {
         self.closing = Some(Instant::now());
         self.menu = None;
         cx.notify();
-        let wait = if cx.reduce_motion() { 0 } else { OFF as u64 - 20 };
+        let wait = if cx.reduce_motion() { Duration::ZERO } else { OFF - Duration::from_millis(20) };
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(wait)).await;
+            cx.background_executor().timer(wait).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 layer::close_sheet(window, cx);
                 then(this, window, cx);
@@ -415,114 +431,17 @@ impl Picker {
         host(cx).new_worktree(&from, self.account.as_deref(), window, cx);
     }
 
-    // ---------- the places round the window ----------
-
-    fn tile_click(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        match self.slots.get(i).cloned().flatten() {
-            Some(s) => self.pick_dir(s.dir, false, window, cx),
-            None if self.assign == Some(i) => self.end_assign(cx),
-            None => self.start_assign(i, None, window, cx),
-        }
-    }
-
-    /// Filling place `i`: the picker's own choice goes into it.
-    fn start_assign(&mut self, i: usize, dir: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.assign = Some(i);
-        match dir {
-            Some(d) => self.go(d, None, window, cx),
-            None => cx.notify(),
-        }
-    }
-
-    fn end_assign(&mut self, cx: &mut Context<Self>) {
-        self.assign = None;
-        cx.notify();
-    }
-
-    fn save_slot(&mut self, i: usize, slot: Option<Slot>, window: &mut Window, cx: &mut Context<Self>) {
-        let name = slot.as_ref().map(|s| s.name.clone());
-        cx.spawn_in(window, async move |this, cx| {
-            let done = cx.background_spawn(async move { slots::save(Set::Around, i, slot) }).await;
-            let _ = this.update(cx, |p, cx| match done {
-                Ok(list) => {
-                    p.slots = list;
-                    if let Some(name) = name {
-                        p.assign = None;
-                        p.flash = Some((i, Instant::now()));
-                        layer::toast(tp("picker.saved", &[("n", &(i + 1).to_string()), ("name", &name)]), cx);
-                    }
-                    cx.notify();
-                }
-                Err(e) => {
-                    tracing::warn!("picker-shortcuts.json: {e:#}");
-                    layer::toast_error(tp("picker.saveFailed", &[("error", &t("common.error.generic"))]), cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn save_assign(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(i) = self.assign {
-            let dir = self.target();
-            self.save_slot(i, Some(Slot::new(&dir)), window, cx);
-        }
-    }
-
-    fn tile_menu(&mut self, i: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.slots.get(i).cloned().flatten() else { return };
-        let this = cx.weak_entity();
-        let go = |f: fn(&mut Picker, usize, &mut Window, &mut Context<Picker>)| {
-            let this = this.clone();
-            move |window: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, |p, cx| f(p, i, window, cx));
-            }
-        };
-        // The path is the menu's title, cut at the end where main cuts it (about 260 px).
-        let shown: String = if s.display.chars().count() > 44 { s.display.chars().take(43).collect::<String>() + "\u{2026}" } else { s.display.clone() };
-        let mut items = vec![Item::off(shown.into()), Item::new(t("picker.menu.terminal"), go(|p, i, window, cx| p.tile_click(i, window, cx)))];
-        if s.git && !s.missing && self.wt_ok {
-            items.push(Item::new(t("picker.menu.worktree"), go(|p, i, window, cx| {
-                let dir = p.slots[i].as_ref().map(|s| s.dir.clone());
-                p.open_worktree(dir, window, cx);
-            })));
-        }
-        items.push(Item::new(t("picker.menu.change"), go(|p, i, window, cx| {
-            let dir = p.slots[i].as_ref().map(|s| s.dir.clone());
-            p.start_assign(i, dir, window, cx);
-        })));
-        items.push(Item::danger(tp("picker.menu.remove", &[("n", &(i + 1).to_string())]), go(|p, i, window, cx| p.save_slot(i, None, window, cx))));
-        self.open_menu(items, at, window, cx);
-    }
-
-    fn open_menu(&mut self, items: Vec<Item>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_menu(&mut self, items: Vec<Item>, at: impl Into<MenuPlace>, look: impl FnOnce(&mut Menu), window: &mut Window, cx: &mut Context<Self>) {
         let menu = Menu::open(items, at, window, cx);
+        menu.update(cx, |menu, _| look(menu));
         let gone = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.menu = None;
-            let focus = this.filter.read(cx).focus_handle(cx);
+            let focus = this.root.clone();
             window.focus(&focus, cx);
             cx.notify();
         });
         self.menu = Some((menu, gone));
         cx.notify();
-    }
-
-    fn account_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
-        let items = ClaudeAccounts::all()
-            .into_iter()
-            .map(|a| {
-                let (this, id) = (this.clone(), a.id.clone());
-                Item::choice(format!("{}  {}", a.initial, a.label), "", self.account.as_deref() == Some(a.id.as_str()), move |_, cx| {
-                    let _ = this.update(cx, |p, cx| {
-                        p.account = Some(id.clone());
-                        p.account_picked = true;
-                        cx.notify();
-                    });
-                })
-            })
-            .collect();
-        self.open_menu(items, at, window, cx);
     }
 }
 
@@ -567,118 +486,12 @@ fn parent(shown: &str) -> String {
     }
 }
 
+pub(crate) fn shade(color: Hsla, dy: f32, blur: f32) -> BoxShadow {
+    BoxShadow { color, offset: point(px(0.0), px(dy)), blur_radius: px(blur), spread_radius: px(0.0), inset: false }
+}
+
 impl Focusable for Picker {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.filter.read(cx).focus_handle(cx)
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.root.clone()
     }
-}
-
-const TILE_W: f32 = 150.0;
-const TILE_H: f32 = 96.0;
-
-impl Render for Picker {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = window.viewport_size();
-        let (vw, vh) = (f32::from(view.width), f32::from(view.height));
-        let (w, h) = if self.around { ((860.0f32).min(vw - 2.0 * (TILE_W + 26.0) - 48.0), (540.0f32).min(vh - 2.0 * (TILE_H + 22.0) - 48.0)) } else { ((900.0f32).min(vw * 0.92), (580.0f32).min(vh * 0.84)) };
-        let (w, h) = (w.max(520.0), h.max(320.0));
-        let calm = cx.reduce_motion();
-        let ms = |i: Instant| i.elapsed().as_secs_f32() * 1000.0;
-        let quick = ms(self.opened) < ON
-            || self.closing.is_some()
-            || ms(self.listed) < 520.0
-            || self.tiled.is_some_and(|i| ms(i) < 160.0 + 13.0 * 32.0 + TILE_IN)
-            || self.flash.is_some_and(|f| ms(f.1) < FLASH)
-            || self.pops.iter().any(|p| ms(p.1) < HOT);
-        if quick {
-            window.request_animation_frame();
-        } else if !calm && window.is_window_active() && self.moved.elapsed() < LIVELY {
-            self.tick = Some(slowly(cx));
-        }
-        let window_el = self.window_panel(w, h, calm, cx);
-        let tiles = |from: usize, n: usize, side: Side, cx: &mut Context<Self>| {
-            let col = matches!(side, Side::Left | Side::Right);
-            div().flex().when(col, |d| d.flex_col()).gap(px(18.0)).items_center().justify_center().children((from..from + n).map(|i| self.tile(i, side, calm, cx)))
-        };
-        let body = if self.around {
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(22.0))
-                .child(tiles(0, 4, Side::Top, cx).h(px(TILE_H)))
-                .child(div().flex().items_center().gap(px(26.0)).child(tiles(11, 3, Side::Left, cx).w(px(TILE_W)).flex_none()).child(window_el).child(tiles(4, 3, Side::Right, cx).w(px(TILE_W)).flex_none()))
-                .child(tiles(7, 4, Side::Bottom, cx).h(px(TILE_H)))
-                .into_any_element()
-        } else {
-            window_el.into_any_element()
-        };
-        let focus = self.root.clone();
-        let dim = 0.32 * part(self.opened, 0.0, 200.0) * (1.0 - self.closing.map_or(0.0, |c| part(c, 200.0, 250.0)));
-        div()
-            .id("picker")
-            .role(Role::Dialog)
-            .aria_label(self.title.clone())
-            .absolute()
-            .inset_0()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(black().opacity(dim))
-            .font_family(mono())
-            .text_size(cpx(12.0))
-            .text_color(c("txt"))
-            .on_mouse_move(cx.listener(|this, _, _, cx| {
-                // While it rests, a move sets the border turning again.
-                if this.moved.elapsed() > LIVELY / 2 {
-                    this.moved = Instant::now();
-                    cx.notify();
-                }
-            }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                if this.menu.is_none() {
-                    this.cancel(false, window, cx);
-                }
-            }))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.key(ev, window, cx)))
-            .track_focus(&focus)
-            .child(body)
-            .children(self.menu.as_ref().map(|(m, _)| m.clone()))
-            .backdrop(3.0, 1.0, px(0.0))
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Side {
-    Top,
-    Right,
-    Bottom,
-    Left,
-}
-
-impl Side {
-    /// Away from the window: up for the places above it.
-    fn out(self) -> (f32, f32) {
-        match self {
-            Side::Top => (0.0, -1.0),
-            Side::Right => (1.0, 0.0),
-            Side::Bottom => (0.0, 1.0),
-            Side::Left => (-1.0, 0.0),
-        }
-    }
-}
-
-/// An old screen going on or off (crt-on, crt-off in chat.css): a dot, a line, the picture. Width, height, how white, how seen.
-fn crt(x: f32, off: bool) -> (f32, f32, f32, f32) {
-    type Key = (f32, [f32; 4]);
-    const ON_KEYS: [Key; 6] = [(0.0, [0.003, 0.003, 1.0, 0.4]), (0.1, [0.03, 0.003, 1.0, 1.0]), (0.36, [1.0, 0.006, 0.85, 1.0]), (0.62, [1.0, 1.0, 0.3, 1.0]), (0.78, [1.0, 0.988, 0.08, 1.0]), (1.0, [1.0, 1.0, 0.0, 1.0])];
-    const OFF_KEYS: [Key; 4] = [(0.0, [1.0, 1.0, 0.0, 1.0]), (0.38, [1.0, 0.006, 0.8, 1.0]), (0.7, [0.004, 0.004, 1.0, 1.0]), (1.0, [0.0, 0.002, 1.0, 0.0])];
-    let keys: &[Key] = if off { &OFF_KEYS } else { &ON_KEYS };
-    let i = keys.windows(2).position(|k| x <= k[1].0).unwrap_or(keys.len() - 2);
-    let (a, b) = (keys[i], keys[i + 1]);
-    let f = (x - a.0) / (b.0 - a.0);
-    let f = if off { bezier(0.55, 0.0, 0.85, 0.4, f) } else { bezier(0.2, 0.75, 0.25, 1.0, f) };
-    let at = |n: usize| mix(a.1[n], b.1[n], f);
-    (at(0), at(1), at(2), at(3))
 }

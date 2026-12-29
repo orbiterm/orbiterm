@@ -5,6 +5,7 @@ impl Leaderboard {
     pub(super) fn set_metric(&mut self, tokens: bool, cx: &mut Context<Self>) {
         if tokens != self.tokens {
             self.tokens = tokens;
+            self.slid = Some(("lb-what", Instant::now()));
             self.pick = Default::default();
             self.changed(true, cx);
         }
@@ -20,6 +21,7 @@ impl Leaderboard {
     pub(super) fn set_friends(&mut self, friends: bool, cx: &mut Context<Self>) {
         if !self.picked() && friends != self.friends_pref {
             self.friends_pref = friends;
+            self.slid = Some(("lb-who", Instant::now()));
             self.changed(true, cx);
         }
     }
@@ -93,9 +95,15 @@ impl Leaderboard {
     /// Your own row to the middle of the list.
     pub(super) fn go_to_me(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(ix) = self.me_item else { return };
-        let fits = (self.list.viewport_bounds().size.height / r(ROW).to_pixels(window.rem_size()) / 2.0) as usize;
-        self.list.scroll_to(ListOffset { item_ix: ix.saturating_sub(fits), offset_in_item: px(0.0) });
-        cx.notify();
+        let row = r(ROW).to_pixels(window.rem_size());
+        let tall = |i: usize| self.list.bounds_for_item(i).map_or(if i == 0 { self.head_tall } else { row }, |b| b.size.height);
+        // The room over it, filled upwards; what is too much of the last one taken lies above the edge.
+        let (mut first, mut room) = (ix, (self.list.viewport_bounds().size.height - row) / 2.0);
+        while first > 0 && room > px(0.0) {
+            first -= 1;
+            room -= tall(first);
+        }
+        self.list.glide_to(ListOffset { item_ix: first, offset_in_item: (-room).max(px(0.0)) }, cx);
     }
 
     /// Up and down go through the people, the podium's first place first.
@@ -130,6 +138,6 @@ impl Leaderboard {
     }
 
     pub(super) fn in_front(cx: &App) -> bool {
-        pages::frame(cx).is_none_or(|f| f.front_page(cx).is_some_and(|k| k == KEY))
+        pages::in_front(KEY, cx)
     }
 }

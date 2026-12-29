@@ -171,18 +171,29 @@ pub fn marker(doc: &mut NoteDoc, id: &str, caret: usize) -> Option<Focus> {
     retype(doc, id, kind, 0)
 }
 
-/// Text pasted into block `id` (the selection `start..end` is replaced): one line goes in where the cursor is; lines become
-/// blocks of their own (Markdown's markers count).
-pub fn paste(doc: &mut NoteDoc, id: &str, start: usize, end: usize, text: &str) -> Option<Focus> {
+/// The text from place `a` to place `z` (a block, and where in its text) out of the note: the first block keeps what is before
+/// it and takes what the last had after it, the blocks between go.
+pub fn take_out(doc: &mut NoteDoc, a: (&str, usize), z: (&str, usize)) {
+    if a.0 == z.0 {
+        return doc.text_delete(a.0, a.1, z.1 - a.1);
+    }
+    let list = doc.sorted();
+    let (Some(ia), Some(iz)) = (index_of(&list, a.0), index_of(&list, z.0)) else { return };
+    doc.text_delete(a.0, a.1, crate::util::len16(&list[ia].text).saturating_sub(a.1));
+    doc.text_delete(z.0, 0, z.1);
+    let between: Vec<String> = list[(ia + 1).min(iz)..iz].iter().map(|b| b.id.clone()).collect();
+    doc.remove(&between);
+    doc.merge(a.0, z.0);
+}
+
+/// Text pasted at `start` of block `id`: one line goes in there; lines become blocks of their own (Markdown's markers count). The
+/// caller begins the step (a selection that made way went in it too).
+pub fn paste(doc: &mut NoteDoc, id: &str, start: usize, text: &str) -> Option<Focus> {
     let b = doc.block(id)?;
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let n = crate::util::len16(&b.text);
     let head = crate::util::slice16(&b.text, 0, start).to_owned();
-    let tail = crate::util::slice16(&b.text, end.min(n), n).to_owned();
-    doc.stop_capturing();
-    if end > start {
-        doc.text_delete(id, start, end - start);
-    }
+    let tail = crate::util::slice16(&b.text, start, n).to_owned();
     if b.kind == "code" || !text.contains('\n') {
         doc.text_insert(id, start, &text);
         return at(id, start + crate::util::len16(&text));

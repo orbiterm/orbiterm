@@ -113,7 +113,7 @@ impl Lit {
 }
 
 /// brightness(`mul`), then saturate(`sat`).
-fn bake(from: &RenderImage, mul: f32, sat: f32) -> Option<Arc<RenderImage>> {
+pub(crate) fn bake(from: &RenderImage, mul: f32, sat: f32) -> Option<Arc<RenderImage>> {
     let size = from.size(0);
     let mut pixels = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, from.as_bytes(0)?.to_vec())?;
     for p in pixels.chunks_exact_mut(4) {

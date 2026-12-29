@@ -130,6 +130,10 @@ impl<'a> Lexer<'a> {
                 _ => None,
             };
             let name = rest[..e].trim_end().len();
+            // "=====": a line without a name.
+            if name == 0 {
+                return false;
+            }
             self.to(self.at + name, kind);
             return true;
         }

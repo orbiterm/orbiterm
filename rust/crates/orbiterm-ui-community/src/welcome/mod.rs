@@ -4,7 +4,7 @@
 //!   window and can't be closed: the app puts it on top of the window while `needed(&state)` and drops it on
 //!   `welcome::Done`.
 //! - `update::UpdateButton`: the top bar's button, green while a build waits, red while XP is paused, a download bar on it.
-//! - `update::open_update(window, cx)` and `whatsnew::open_whats_new(…)` / `open_tips(…)`: dialogs, as sheets.
+//! - `whatsnew::open_whats_new(…)` / `open_tips(…)`: dialogs, as sheets.
 //! - `tips::TipOfDay`: the dashboard's tip of the day, beside the control it is about.
 //! - `notices::Notices`: the corner's notes: a build is out, "updated by itself", the forced restart's countdown.
 
@@ -22,6 +22,8 @@ use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::cloud::{Link, State};
 use orbiterm_ui::online::Online;
+use orbiterm_ui::scope::cpx;
+use orbiterm_ui::{self as ui, c, em};
 
 /// "PC" or "Mac", as the texts name this computer.
 pub fn machine() -> &'static str {
@@ -33,6 +35,12 @@ pub fn err(code: &str) -> String {
     let key = format!("errors.{code}");
     let found = tp(&key, &[("machine", machine())]);
     if found == key { t("common.error.generic") } else { found }
+}
+
+/// `.hk-h`: a dialog's heading.
+pub(crate) fn heading(text: &str) -> Div {
+    let size = em(0.82);
+    ui::shape::spaced(text, 0.18, size).mb(cpx(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(size)
 }
 
 /// Whether the welcome has to be up: the API answers and there is no account yet, or one without its name.

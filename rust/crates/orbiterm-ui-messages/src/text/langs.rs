@@ -1,5 +1,10 @@
 //! The names of languages, and the guess of which one some code is in.
+use super::highlight::best;
+use super::rules::RULES;
 use super::*;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Mutex;
 
 pub const LANGS: [&str; 21] = [
     "bash", "c", "cpp", "csharp", "css", "diff", "go", "java", "javascript", "json", "kotlin", "markdown", "php", "python", "ruby", "rust", "sql", "swift", "typescript", "xml", "yaml",
@@ -29,27 +34,9 @@ pub fn lang_name(l: &str) -> String {
     }
 }
 
-/// The language a fence names, by the name it has here. None: not one of ours.
+/// The language a fence names, by any name highlight.js has for it. None: it has no such name, so the language is guessed.
 pub fn known_lang(name: &str) -> Option<&'static str> {
-    let name = match name {
-        "js" | "jsx" | "mjs" | "cjs" => "javascript",
-        "ts" | "tsx" | "mts" | "cts" => "typescript",
-        "py" | "gyp" => "python",
-        "rs" => "rust",
-        "rb" => "ruby",
-        "sh" | "zsh" | "shell" | "console" => "bash",
-        "h" => "c",
-        "cc" | "hpp" | "cxx" | "c++" => "cpp",
-        "cs" | "c#" => "csharp",
-        "kt" | "kts" => "kotlin",
-        "golang" => "go",
-        "html" | "svg" | "xhtml" | "plist" => "xml",
-        "yml" => "yaml",
-        "md" => "markdown",
-        "patch" => "diff",
-        n => n,
-    };
-    LANGS.into_iter().find(|l| *l == name)
+    RULES.language(name).map(|(name, _)| name)
 }
 
 /// Pasted text that is code: most of its lines look like code, not like sentences.
@@ -65,8 +52,58 @@ pub fn looks_like_code(text: &str) -> bool {
     codey as f32 / lines.len() as f32 >= 0.5
 }
 
-/// The language of some code: telltale lines first (short snippets fool a guess). Nothing rather than a wrong name.
+/// Up to this many letters the telltale lines are looked for at once (that grows with the square of a long line).
+const QUICK: usize = 1_500;
+static GUESSED: LazyLock<Mutex<HashMap<u64, String>>> = LazyLock::new(Mutex::default);
+/// Languages some code was coloured in: their patterns are made, the next code takes no time.
+static WARM: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+fn key_of(code: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    code.hash(&mut h);
+    h.finish()
+}
+
+/// The language of the code if it is known without a wait: a line in it tells, or it was guessed before.
+pub fn guess_ready(code: &str) -> Option<String> {
+    let guessed = GUESSED.lock().ok()?.get(&key_of(code)).cloned();
+    guessed.or_else(|| if code.len() <= QUICK { told(code) } else { None })
+}
+
+/// The slow guess, off the window's thread, kept for the text (a window's chat asks for the same text again and again).
+pub fn guess_store(code: &str) -> String {
+    let lang = guess_lang(code);
+    if let Ok(mut g) = GUESSED.lock() {
+        if g.len() >= 256 {
+            g.clear();
+        }
+        g.insert(key_of(code), lang.clone());
+    }
+    lang
+}
+
+/// Whether code in this language can be coloured at once.
+pub fn is_warm(lang: &str) -> bool {
+    lang.is_empty() || WARM.lock().is_ok_and(|w| w.contains(lang))
+}
+
+/// Guesses the language if there is none yet and makes ready to colour in it, off the window's thread.
+pub fn prepare(code: &str, lang: Option<String>) {
+    let lang = lang.unwrap_or_else(|| guess_store(code));
+    highlight(code, &lang);
+    if let Ok(mut w) = WARM.lock() {
+        w.insert(lang);
+    }
+}
+
+/// The language of some code: telltale lines first (short snippets fool a guess), then highlight.js's guess when it is sure enough.
+/// Nothing rather than a wrong name.
 pub fn guess_lang(code: &str) -> String {
+    told(code).unwrap_or_else(|| best(code.trim(), &LANGS).filter(|(_, n)| *n >= 6.0).map(|(l, _)| l.to_owned()).unwrap_or_default())
+}
+
+/// What a line in the code tells of its language.
+fn told(code: &str) -> Option<String> {
     static TELLS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         let r = |l, p: &str| (l, Regex::new(p).expect("a fixed pattern"));
         vec![
@@ -87,60 +124,11 @@ pub fn guess_lang(code: &str) -> String {
         ]
     });
     let t = code.trim();
-    if t.is_empty() || t.len() > 20_000 {
-        return String::new();
+    if t.is_empty() || t.len() > 20_000 && t.encode_utf16().count() > 20_000 {
+        return Some(String::new());
     }
     if t.starts_with(['[', '{']) && serde_json::from_str::<serde_json::Value>(t).is_ok() {
-        return "json".into();
+        return Some("json".into());
     }
-    if let Some((l, _)) = TELLS.iter().find(|(_, re)| re.is_match(t)) {
-        return (*l).to_owned();
-    }
-    auto_lang(t)
+    TELLS.iter().find(|(_, re)| re.is_match(t)).map(|(l, _)| (*l).to_owned())
 }
-
-/// What highlight.js's `highlightAuto` does over the languages the chat knows: each one scores by how much of the code is
-/// its words and shapes, the best wins when it reaches 6 (and is ahead of the second best).
-pub(super) fn auto_lang(code: &str) -> String {
-    static DECL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*[\w-]+\s*:\s*[^;{}\n]+;").expect("a fixed pattern"));
-    static BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^[^\n{};]+\{\s*$|^[^\n{}]+\{[^}\n]*\}").expect("a fixed pattern"));
-    static MD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^#{1,6} \S|^\s*[-*] \S|^\s*\d+\. \S|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\n]+\)").expect("a fixed pattern"));
-    // highlight.js's css counts every html or svg tag name on its own as a selector.
-    static TAGS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\b(a|abbr|address|article|aside|audio|b|blockquote|body|button|canvas|caption|circle|cite|code|dd|del|details|dfn|div|dl|dt|ellipse|em|fieldset|figcaption|figure|footer|form|g|h[1-6]|header|hgroup|html|i|iframe|img|input|ins|kbd|label|legend|li|line|main|mark|menu|nav|object|ol|p|path|polygon|polyline|q|rect|samp|section|span|strong|summary|sup|table|tbody|td|text|textarea|tfoot|th|thead|time|tr|ul|var|video)\b").expect("a fixed pattern")
-    });
-    static RUBY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m):\w+|#\{|@\w+|\bdo \|").expect("a fixed pattern"));
-    let score = |lang: &str| -> u32 {
-        match lang {
-            "diff" => code.lines().map(|l| if l.starts_with("@@") { 10 } else if l.starts_with("+++") || l.starts_with("---") { 3 } else if l.starts_with(['+', '-']) { 1 } else { 0 }).sum(),
-            "css" => (DECL.find_iter(code).count() * 2 + if DECL.is_match(code) { BLOCK.find_iter(code).count() * 3 } else { 0 } + code.lines().filter(|l| !l.contains(['(', '=', ';'])).map(|l| TAGS.find_iter(l).count()).sum::<usize>()) as u32,
-            "markdown" => MD.find_iter(code).count() as u32 + 1,
-            "json" | "yaml" | "xml" | "bash" => 0,
-            // Only the words that mean something in a query count: highlight.js's SQL knows many that are everyday English.
-            "sql" => highlight(code, lang).iter().filter(|(r, t)| matches!(t, Tok::Keyword | Tok::Type) && SQL_WORDS.contains(&code[r.clone()].to_ascii_lowercase().as_str())).count() as u32,
-            "ruby" => (highlight(code, lang).iter().filter(|(_, t)| matches!(t, Tok::Keyword | Tok::Type | Tok::Meta | Tok::Attr)).count() + RUBY.find_iter(code).count()) as u32,
-            "cpp" => (highlight(code, lang).iter().filter(|(_, t)| matches!(t, Tok::Keyword | Tok::Type | Tok::Meta | Tok::Attr)).count() + code.matches("std::").count() * 2) as u32,
-            _ => highlight(code, lang).iter().filter(|(_, t)| matches!(t, Tok::Keyword | Tok::Type | Tok::Meta | Tok::Attr)).count() as u32,
-        }
-    };
-    // As highlight.js picks: the highest score, a tie going to the language that includes the other, else the first in the list.
-    let mut best: Option<(u32, &str)> = None;
-    for l in LANGS {
-        let n = score(l);
-        best = match best {
-            Some((m, _)) if n < m => best,
-            Some((m, b)) if n == m && !matches!((l, b), ("cpp", "c") | ("typescript", "javascript")) => best,
-            _ => Some((n, l)),
-        };
-    }
-    match best {
-        Some((n, lang)) if n >= 6 => lang.to_owned(),
-        _ => String::new(),
-    }
-}
-
-const SQL_WORDS: &[&str] = &[
-    "select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create", "table", "alter", "drop", "index", "join", "left", "right", "inner", "outer", "on", "group", "by", "order", "having", "as", "and", "or", "not", "null", "is", "in",
-    "like", "between", "distinct", "union", "all", "primary", "key", "foreign", "references", "default", "unique", "count", "sum", "avg", "min", "max", "case", "when", "then", "else", "end", "asc", "desc", "int", "integer", "text", "varchar", "boolean",
-    "timestamp", "date", "serial", "bigint", "numeric", "uuid",
-];

@@ -8,13 +8,17 @@ use orbiterm_base::{t, tp};
 use orbiterm_model::sidebar::SidebarModel;
 use orbiterm_model::trash::Roots;
 use orbiterm_ui::hub::{Hub, HubEvent};
-use orbiterm_ui::{ask, c, ca, fmt, layer, line, one_line, shape};
+use orbiterm_ui::{ask, c, ca, fmt, layer, line, one_line, shape, tip};
 use serde_json::Value;
 use std::rc::Rc;
 
 /// The days a deleted chat is kept, as the empty sheet says it.
 const KEPT_DAYS: &str = "30";
-const ROW: f32 = 26.0;
+/// A chat's line, a folder's with nothing to press and with its button (in the page's pixels), and the room under a folder's chats.
+const CHAT: f32 = 21.0;
+const FOLDER: f32 = 24.0;
+const FOLDER_ACT: f32 = 25.0;
+const APART: f32 = 8.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -32,7 +36,7 @@ pub struct ArchiveSheet {
     focus: FocusHandle,
     rows: Rc<Vec<Row>>,
     total: usize,
-    scroll: UniformListScrollHandle,
+    list: ListState,
     _sub: Subscription,
 }
 
@@ -49,7 +53,7 @@ impl ArchiveSheet {
                 this.rebuild(cx);
             }
         });
-        let mut s = ArchiveSheet { tab, focus: cx.focus_handle(), rows: Rc::new(Vec::new()), total: 0, scroll: UniformListScrollHandle::new(), _sub: sub };
+        let mut s = ArchiveSheet { tab, focus: cx.focus_handle(), rows: Rc::new(Vec::new()), total: 0, list: ListState::new(0, ListAlignment::Top, px(300.0)), _sub: sub };
         s.rebuild(cx);
         s
     }
@@ -69,8 +73,15 @@ impl ArchiveSheet {
             rows.push(Row::Folder { cwd: text(&f["cwd"]), label: text(&f["label"]), count: chats.len() });
             rows.extend(chats.iter().map(|ch| Row::Chat { id: text(&ch["id"]), title: text(&ch["title"]), tool: text(&ch["tool"]), days: ch["days"].as_i64().unwrap_or(1) }));
         }
+        self.list.reset(rows.len());
         self.rows = Rc::new(rows);
         cx.notify();
+    }
+
+    /// How high the whole list is, in the page's pixels.
+    fn tall(&self) -> f32 {
+        let folder = if self.tab == Tab::Deleted { FOLDER } else { FOLDER_ACT };
+        self.rows.iter().map(|r| if matches!(r, Row::Folder { .. }) { folder + APART } else { CHAT }).sum()
     }
 }
 
@@ -91,11 +102,16 @@ fn erase(ids: Vec<String>, title: String, body: String, window: &mut Window, cx:
         if chats.is_empty() {
             return;
         }
+        // The sidebar's list does not change when a trashed chat goes, so this sheet is told by hand.
+        hub.update(cx, |_, cx| cx.emit(HubEvent::Chats));
         cx.spawn(async move |cx| {
             let list = chats.clone();
             let failed = cx.background_executor().spawn(async move { SidebarModel::erase_files(&list, &Roots::for_user()) }).await;
             cx.update(|cx| {
-                hub.update(cx, |hub, cx| hub.erased(&chats, &failed, cx))
+                hub.update(cx, |hub, cx| {
+                    hub.erased(&chats, &failed, cx);
+                    cx.emit(HubEvent::Chats);
+                })
             });
         })
         .detach();
@@ -120,6 +136,7 @@ fn small(id: impl Into<ElementId>, label: String, bad: bool, press: impl Fn(&mut
         .border_color(line())
         .text_color(c("dim"))
         .text_size(u(11.0))
+        .line_height(u(13.0))
         .whitespace_nowrap()
         .cursor(shape::pointer())
         .tab_index(0)
@@ -131,13 +148,17 @@ fn small(id: impl Into<ElementId>, label: String, bad: bool, press: impl Fn(&mut
         .child(label)
 }
 
-fn row(i: usize, row: &Row, deleted: bool) -> AnyElement {
-    let base = div().h(u(ROW)).w_full().flex().items_center().gap(u(8.0));
+/// `last`: the last of its folder, with the room to the next under it.
+fn row(i: usize, row: &Row, deleted: bool, last: bool) -> AnyElement {
+    // The list measures its rows without their margins: the room below is inside.
+    let base = |tall: f32| div().h(u(if last { tall + APART } else { tall })).when(last, |d| d.pb(u(APART))).w_full().flex().items_center().gap(u(8.0));
     match row {
         Row::Folder { cwd, label, count } => {
             let cwd = cwd.clone();
-            base.child(
+            base(if deleted { FOLDER } else { FOLDER_ACT }).child(
                 div()
+                    .id(("folder-name", i))
+                    .tooltip(tip(cwd.clone()))
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -164,13 +185,14 @@ fn row(i: usize, row: &Row, deleted: bool) -> AnyElement {
             };
             let name = if title.is_empty() { t("cloud.chat.untitled") } else { title.clone() };
             let (back, gone, title) = (id.clone(), id.clone(), title.clone());
-            base.pl(u(14.0))
-                .child(div().flex_1().min_w_0().flex().items_center().gap(u(8.0)).child(one_line(name)).when(deleted, |d| {
+            let name = div().id(("name", i)).min_w_0().when(!title.is_empty(), |d| d.tooltip(tip(title.clone()))).child(one_line(name));
+            base(CHAT).pl(u(14.0))
+                .child(div().flex_1().min_w_0().flex().items_center().gap(u(8.0)).child(name).when(deleted, |d| {
                     d.children(tool.map(|tool| div().flex_none().px(u(4.0)).rounded(px(2.0)).bg(ca("accent", 0.12)).text_color(c("accent")).text_size(u(9.6)).child(tool)))
                 }))
                 .when(deleted, |d| {
                     let left = if *days <= 1 { t("cloud.trash.lastDay") } else { tp("cloud.trash.left", &[("count", &days.to_string())]) };
-                    d.child(div().flex_none().text_color(c("dim")).text_size(u(11.0)).child(left))
+                    d.child(div().flex_none().text_color(c("dim")).text_size(u(11.04)).child(left))
                 })
                 .child(small(("back", i), t(if deleted { "cloud.trash.back" } else { "cloud.archive.one" }), false, move |_, cx| {
                     let id = back.clone();
@@ -200,7 +222,7 @@ impl Render for ArchiveSheet {
         let title = t(if deleted { "cloud.trash.title" } else { "cloud.archive.title" });
         let inside = if self.total == 0 {
             let none = if deleted { tp("cloud.trash.none", &[("count", KEPT_DAYS)]) } else { t("cloud.archive.none") };
-            div().mb(u(6.0)).text_color(c("dim")).child(none)
+            div().mb(u(6.0)).text_color(c("dim")).text_size(u(11.04)).child(none)
         } else {
             let head = div().flex().items_center().gap(u(6.0)).mb(u(6.0)).child(div().flex_1().min_w_0().child(tp(if deleted { "cloud.trash.count" } else { "cloud.archive.count" }, &[("count", &total)])));
             let head = if deleted {
@@ -213,17 +235,23 @@ impl Render for ArchiveSheet {
                 head.child(small("all", t("cloud.archive.all"), false, |_, cx| edit(cx, |m| m.restore_all())))
             };
             let rows = self.rows.clone();
-            let height = (rows.len() as f32 * f32::from(u(ROW).to_pixels(window.rem_size()))).min(f32::from(window.viewport_size().height) * 0.5);
-            let list = uniform_list("archive-rows", rows.len(), move |range, _, _| range.filter_map(|i| Some(row(i, rows.get(i)?, deleted))).collect::<Vec<_>>()).track_scroll(&self.scroll).h(px(height));
+            let height = u(self.tall()).to_pixels(window.rem_size()).min(window.viewport_size().height * 0.5);
+            let list = list(self.list.clone(), move |i, _, _| {
+                let last = !matches!(rows.get(i + 1), Some(Row::Chat { .. }));
+                rows.get(i).map_or_else(|| Empty.into_any_element(), |r| row(i, r, deleted, last))
+            })
+            .h(height);
             div().child(head).child(list)
         };
         // `#arcmodal`: rgba(0,0,0,.62) and a 10 px blur.
         kit::over_dimmed(true, &self.focus, 0.62).child(
             kit::sheet(u(560.0))
+                .max_w(relative(0.92))
                 .aria_label(title.clone())
                 .child(kit::sheet_title(title, false))
-                .child(div().px(u(16.0)).py(u(14.0)).child(inside))
-                .child(kit::sheet_foot(t("cloud.settings.escClose")).child(kit::foot_button("close", t("common.close"), Look::Plain, true, |_, window, cx| layer::close_sheet(window, cx)))),
+                .child(div().pt(u(16.0)).px(u(18.0)).pb(u(14.0)).child(inside))
+                .child(kit::sheet_foot(t("cloud.settings.escClose")).child(kit::foot_button("close", t("common.close"), Look::Plain, true, |_, window, cx| layer::close_sheet(window, cx))))
+                .child(kit::sheet_edge()),
         )
         .backdrop(10.0, 1.0, px(0.0))
     }

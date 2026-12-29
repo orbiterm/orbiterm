@@ -481,6 +481,10 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) soft_wrap: bool,
     pub(super) wrapping_indent: WrappingIndent,
     pub(super) scroll_beyond_last_line: Option<usize>,
+    /// ORBITERM: see `beyond.rs`.
+    pub(super) beyond: Option<super::Beyond>,
+    /// ORBITERM: the cursor was last put somewhere by the mouse.
+    pub(super) pressed: bool,
     pub(super) cursor_surrounding_lines: Option<usize>,
     pub(super) blink_cursor: Entity<BlinkCursor>,
     pub(super) loading: bool,
@@ -588,6 +592,10 @@ pub struct InputBaseState<M: InputModeKind> {
     /// its default mask when the user has not made an explicit choice.
     pub(super) mask_pattern_set: bool,
     pub(super) placeholder: SharedString,
+    /// ORBITERM: the placeholder asked for at each drawing, for a field that outlives a change of the language.
+    placeholder_from: Option<Rc<dyn Fn() -> SharedString>>,
+    /// ORBITERM: how many rows the empty field's wrapped placeholder takes up (0 while there is text), for a page that grows the field with them.
+    pub(super) hint_rows: usize,
 
     /// Diagnostic currently requested by pointer hover; applications render it.
     pub(super) diagnostic_popover: Option<Rc<crate::input::DiagnosticEntry>>,
@@ -850,7 +858,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let wrap_width = (width - margin).max(px(1.));
         self.display_map.set_font(font, font_size, cx);
         self.display_map
-            .set_tab_size(self.mode.tab_size().tab_size, cx);
+            .set_tab_size(self.tab_columns(), cx);
         self.display_map
             .on_layout_changed(self.soft_wrap.then_some(wrap_width), cx);
         self.display_map
@@ -873,7 +881,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             code_editor: self.is_code_editor(),
             gutter_side: self.gutter_side,
             text_align: self.text_align,
-            placeholder: self.placeholder.clone(),
+            placeholder: self.placeholder_now(),
             mask_placeholder: self.mask_pattern.placeholder(),
         }
     }
@@ -1040,6 +1048,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             soft_wrap: true,
             wrapping_indent: WrappingIndent::default(),
             scroll_beyond_last_line: None,
+            beyond: None,
+            pressed: false,
             cursor_surrounding_lines: None,
             blink_cursor,
             undo_manager,
@@ -1104,6 +1114,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             editor_paddings: Edges::default(),
             deferred_scroll_offset: None,
             placeholder: SharedString::default(),
+            placeholder_from: None,
+            hint_rows: 0,
             mask_pattern: MaskPattern::default(),
             mask_pattern_set: false,
             editor_style: InputEditorStyle::default(),
@@ -1154,6 +1166,21 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
         self
+    }
+
+    /// ORBITERM: a placeholder that is asked for each time the field is drawn.
+    pub fn placeholder_from<S: Into<SharedString>>(mut self, placeholder: impl Fn() -> S + 'static) -> Self {
+        self.placeholder_from = Some(Rc::new(move || placeholder().into()));
+        self
+    }
+
+    /// ORBITERM: the rows the wrapped placeholder takes while the field is empty; 0 when it holds text.
+    pub fn hint_rows(&self) -> usize {
+        self.hint_rows
+    }
+
+    fn placeholder_now(&self) -> SharedString {
+        self.placeholder_from.as_ref().map_or_else(|| self.placeholder.clone(), |from| from())
     }
 
     /// Set highlighter language for for [`LayoutMode::CodeEditor`] mode.
@@ -2954,6 +2981,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         self.selecting = true;
+        self.pressed = true;
         let (offset, line_end_affinity, columns_past_line_end) =
             self.resolve_mouse_position(event.position);
 
@@ -5753,7 +5781,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             .child(
                 TextElement::new(entity.clone())
                     .with_line_number_renderer(line_number_renderer)
-                    .placeholder(self.placeholder.clone()),
+                    .placeholder(self.placeholder_now()),
             )
             .when(self.shows_scrollbar(), |this| {
                 this.child(EditorScrollbar::new(entity.clone()))

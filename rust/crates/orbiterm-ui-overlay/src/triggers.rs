@@ -64,7 +64,6 @@ mod sys {
     use objc2::{class, msg_send};
     use orbiterm_model::shortcuts::{KeyPress, Shortcuts};
     use parking_lot::Mutex;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::{c_char, c_void};
     use std::sync::LazyLock;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -234,9 +233,7 @@ mod sys {
     }
 
     pub fn native(window: &Window) -> Option<usize> {
-        let RawWindowHandle::AppKit(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
-        let own: *mut AnyObject = unsafe { msg_send![h.ns_view.as_ptr().cast::<AnyObject>(), window] };
-        (!own.is_null()).then_some(own as usize)
+        orbiterm_ui::system::ns_window(window).map(|own| own as usize)
     }
 
     static STARTED: AtomicBool = AtomicBool::new(false);
@@ -301,7 +298,6 @@ mod sys {
     use super::Press;
     use gpui::{Window, point, px};
     use orbiterm_model::shortcuts::Shortcuts;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::cell::{Cell, OnceCell};
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
@@ -321,8 +317,7 @@ mod sys {
     pub fn set_active(_: bool) {}
 
     pub fn native(window: &Window) -> Option<usize> {
-        let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
-        Some(h.hwnd.get() as usize)
+        orbiterm_ui::system::hwnd(window).map(|own| own as usize)
     }
 
     unsafe extern "system" fn mouse(code: i32, message: WPARAM, info: LPARAM) -> LRESULT {

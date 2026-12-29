@@ -6,6 +6,7 @@ use crate::actions::{SendFile, SendVar};
 use crate::api::Msg;
 use crate::clock;
 use crate::files::{self, Kind};
+use crate::kit::tile_variant;
 use crate::merge::{effective, sendable};
 use crate::streamer;
 use crate::sync::{EnvSync, name_of, remote_keys, root_of};
@@ -70,6 +71,9 @@ pub struct SheetState {
     /// The project as the screen shows it, and its folder.
     pub title: String,
     pub folder: String,
+    /// Its tile's look: always the first on the Mac.
+    pub variant: usize,
+    /// On the picture of the project; Windows shows only the friends there.
     pub me: Option<EnvPerson>,
     pub files: Vec<FileRow>,
     pub loading: bool,
@@ -116,7 +120,8 @@ impl Inner {
         matches!(self.stage, Stage::Sharing | Stage::Shared)
     }
     fn can_go(&self) -> bool {
-        !self.locked() && !self.loading && !self.chosen.is_empty() && self.files.iter().any(|f| f.ticked)
+        // Windows waits until a name goes; the Mac shares a file of names alone too.
+        !self.locked() && !self.loading && !self.chosen.is_empty() && self.files.iter().any(|f| f.ticked && (!cfg!(windows) || f.vars.iter().any(VarRow::goes)))
     }
     fn receipt(&self) -> Receipt {
         let ticked = || self.files.iter().filter(|f| f.ticked);
@@ -199,8 +204,16 @@ impl ShareSheetModel {
         });
     }
 
+    /// Another choice takes the words about the failed try away on Windows.
+    fn choose_again(s: &mut Inner) {
+        if cfg!(windows) && s.stage == Stage::Failed {
+            s.stage = Stage::Picking;
+        }
+    }
+
     pub fn toggle_friend(&self, id: &str) {
         self.pick(|s| {
+            Self::choose_again(s);
             if !s.chosen.remove(id) {
                 s.chosen.insert(id.to_owned());
             }
@@ -216,6 +229,7 @@ impl ShareSheetModel {
     }
 
     pub fn toggle_file(&self, path: &str) {
+        self.pick(Self::choose_again);
         self.toggle(path, |f| f.ticked = !f.ticked);
     }
 
@@ -235,13 +249,14 @@ impl ShareSheetModel {
 
     pub fn state(&self) -> SheetState {
         let all = self.sync.friends();
-        let me = self.sync.me_person();
+        let me = self.sync.me_person().filter(|_| !cfg!(windows));
         let s = self.st.lock();
         let q = s.query.trim().to_lowercase();
         let now = s.receipt();
         SheetState {
             title: streamer::shown(&name_of(&s.root)),
             folder: if s.root.is_empty() { String::new() } else { streamer::folder_text(&s.root) },
+            variant: if cfg!(windows) { tile_variant(&s.root) } else { 0 },
             me,
             files: s.files.clone(),
             loading: s.loading,

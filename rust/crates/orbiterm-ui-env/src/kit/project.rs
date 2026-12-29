@@ -1,8 +1,16 @@
 //! A project's tile, the invite hand-off, relative times and the orbit picture.
 use super::*;
 
-/// A project tile's looks; variant 0 is the molten accent.
-pub(super) const TILES: [(usize, usize); 4] = [(11, 3), (7, 6), (13, 5), (10, 2)];
+/// A project tile's looks after the first, which is the molten accent: a light colour, the tile's own, and where that stands.
+const TILES: [(usize, usize, f32); 4] = [(11, 3, 0.42), (7, 6, 0.46), (13, 5, 0.46), (10, 2, 0.46)];
+
+fn tile_stops(variant: usize) -> Vec<Stop> {
+    if variant == 0 {
+        return accent_stops().to_vec();
+    }
+    let (light, own, at) = TILES[(variant - 1) % 4];
+    vec![(0.0, mix(ansi(light), white(), 0.2)), (at, ansi(own)), (1.0, mix(ansi(own), c("ink"), 0.45))]
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tile {
@@ -13,48 +21,66 @@ pub enum Tile {
     Waiting,
 }
 
-/// What SwiftUI's `.saturation(0.35)` and `.colorMultiply(white 0.8)` make of a colour.
-pub(super) fn muted(color: Hsla) -> Hsla {
+/// A colour with `k` of its saturation left, as css's `saturate` does it.
+pub(super) fn paler(color: Hsla, k: f32) -> Hsla {
     let o = color.to_rgb();
     let luma = 0.213 * o.r + 0.715 * o.g + 0.072 * o.b;
-    let mix = |v: f32| (luma + (v - luma) * 0.35) * 0.8;
+    let mix = |v: f32| luma + (v - luma) * k;
     Hsla::from(Rgba { r: mix(o.r), g: mix(o.g), b: mix(o.b), a: o.a })
+}
+
+/// A tile that isn't linked here: paler and a little darker.
+fn muted(color: Hsla) -> Hsla {
+    orbiterm_ui::lit(paler(color, 0.35), 0.8)
 }
 
 /// A project's tile: a squircle with its letter.
 pub fn tile(letter: &str, variant: usize, size: f32, mode: Tile) -> Div {
-    let (a, b) = match variant {
-        0 => (c("accent-pale"), c("accent")),
-        v => (ansi(TILES[(v - 1) % 4].0), ansi(TILES[(v - 1) % 4].1)),
+    let corner = r(size * 0.3);
+    let filled = |d: Div, off: bool| {
+        let stops: Vec<Stop> = tile_stops(variant).into_iter().map(|(at, color)| (at, if off { muted(color) } else { color })).collect();
+        let (top, low) = if off { (0.25, 0.0) } else { (0.42, 0.22) };
+        d.bg(blend(stops[0].1, stops[stops.len() - 1].1))
+            .text_color(if off { muted(c("ink")) } else { c("ink") })
+            .child(molten(size, &stops).rounded(corner))
+            .child(div().absolute().inset_0().rounded(corner).shadow(edges(white().opacity(top), low)))
     };
     div()
+        .relative()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(r(size))
-        .rounded(r(size * 0.3))
+        .rounded(corner)
         .font_family(sans())
         .text_size(r(size * 0.46))
         .line_height(relative(1.0))
         .font_weight(FontWeight::EXTRA_BOLD)
         .map(|d| match mode {
-            Tile::Waiting => d.border(px(1.5)).border_dashed().border_color(ca("accent-soft", 0.7)).text_color(c("accent-soft")),
-            Tile::Off => d.bg(blend(muted(a), muted(b))).text_color(c("ink")),
-            Tile::Normal => d.bg(blend(a, b)).text_color(c("ink")).shadow(vec![glow(0.26, 20.0, 6.0)]),
+            Tile::Waiting => d.text_color(c("accent-soft")).child(dashes(1.5, Some(size * 0.3), ca("accent-soft", 0.7), [4.0, 3.0]).inset_0()),
+            Tile::Off => filled(d, true),
+            Tile::Normal => filled(d.shadow(vec![shade(ca("accent", 0.26), 0.375, 1.25)]), false),
         })
-        .child(shape::spaced(&shape::upper(letter), -0.04, r(size * 0.46)))
+        .child(div().relative().child(shape::spaced(&shape::upper(letter), -0.04, r(size * 0.46))))
 }
 
 /// Who shares, an arc, and the project that waits: an invite in one picture.
 pub fn handoff(from: &EnvPerson, letter: &str, variant: usize, size: f32, cx: &mut App) -> Div {
-    let art = |svg: &'static str| gpui::svg().data(svg.as_bytes()).absolute().inset_0().w(r(4.5)).h(r(2.5)).text_color(c("accent-soft"));
+    let art = |svg: &str| gpui::svg().data(svg.as_bytes()).absolute().inset_0().w(r(4.5)).h(r(2.5)).text_color(c("accent-soft"));
+    // On Windows its dashes run to the project, seven units of the picture in 0.8 s.
+    let arc = if cfg!(windows) {
+        let flow = Animation::new(Duration::from_millis(800)).repeat().with_max_fps(20.0);
+        div().absolute().inset_0().with_animation("hand-flow", flow, move |d, k| d.child(art(&icons::hand_arc((k * 14.0) as usize)))).into_any_element()
+    } else {
+        art(&icons::hand_arc(0)).into_any_element()
+    };
     div()
         .flex()
         .flex_none()
         .items_center()
         .child(face(from, size, cx))
-        .child(div().relative().flex_none().w(r(4.5)).h(r(2.5)).mx(r(-0.25)).child(art(icons::HAND_ARC)).child(art(icons::HAND_HEAD)))
+        .child(div().relative().flex_none().w(r(4.5)).h(r(2.5)).mx(r(-0.25)).child(arc).child(art(icons::HAND_HEAD)))
         .child(tile(letter, variant, size, Tile::Waiting))
 }
 
@@ -82,7 +108,7 @@ pub(super) fn glow(alpha: f32, blur: f32, y: f32) -> BoxShadow {
 }
 
 /// A share as the app draws its sessions: the project is a planet and its people ride the ring (who has not answered yet is
-/// dashed). Nothing in it moves. `lit` and `stamp` are for the moment something was shared.
+/// dashed). `lit`, `landing` and `stamp` are for the moment something was shared.
 #[derive(Default)]
 pub struct Orbit<'a> {
     pub letter: &'a str,
@@ -93,60 +119,93 @@ pub struct Orbit<'a> {
     pub stamp: bool,
     /// Nothing is shared yet: a document instead of a letter.
     pub empty: bool,
-    /// A share that syncs has an ember on its ring.
-    pub ember: bool,
+    /// The planet and its people come down to their places once, the stamp after them.
+    pub landing: bool,
+    pub ember: Lap,
+}
+
+/// The ember on a share's ring.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Lap {
+    #[default]
+    Off,
+    /// It syncs with a folder here.
+    Slow,
+    /// Something is on its way now.
+    Fast,
+}
+
+/// The curve of the landing, SwiftUI's and css's `--ev-pop` over 0.54 s.
+const LAND: Move = Move::Pop(if cfg!(windows) { 0.37 } else { 0.54 });
+
+/// Something that lands after `wait` seconds: from 0.6 of its size, `whole` rem, and unseen. `(x, y)`: where its middle comes to stand.
+fn lands(id: impl Into<ElementId>, landing: bool, wait: f32, (x, y): (f32, f32), whole: f32, draw: impl FnOnce(f32, &mut App) -> Div + 'static) -> Moving {
+    let from = if landing { 0.0 } else { 1.0 };
+    moving(id, 1.0, LAND, move |k, cx| {
+        let size = whole * (0.6 + 0.4 * k);
+        div().absolute().left(r(x - size / 2.0)).top(r(y - size / 2.0)).child(draw(size, cx)).when(k < 1.0, |d| d.opacity(k)).into_any_element()
+    })
+    .from(from, wait)
+}
+
+/// The ring behind the planet, the dashed one round it and the ring's near half. A stroke is 1 pt at any width in SwiftUI; css's
+/// grows with the picture.
+fn rings(w: f32) -> [String; 3] {
+    let k = if cfg!(windows) { 1.0 } else { w / 11.0 };
+    let svg = |body: String| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}" fill="none" stroke="#000">{body}</svg>"##, 176.0 * k, 112.0 * k);
+    let oval = |rx: f32, ry: f32, more: &str| svg(format!(r#"<ellipse cx="{}" cy="{}" rx="{}" ry="{}"{more}/>"#, 88.0 * k, 56.0 * k, rx * k, ry * k));
+    let near = format!(r#"<path d="M{} {}a{} {} 0 0 1-{} 0"/>"#, 166.0 * k, 56.0 * k, 78.0 * k, 42.0 * k, 156.0 * k);
+    [oval(78.0, 42.0, ""), oval(86.0, 51.0, r#" stroke-dasharray="2 5""#), svg(near)]
 }
 
 impl Orbit<'_> {
-    pub fn draw(self, cx: &mut App) -> Div {
+    pub fn draw(self) -> Stateful<Div> {
         let w = self.width;
         let h = w * 112.0 / 176.0;
-        let art = |svg: &'static str, color: Hsla| gpui::svg().data(svg.as_bytes()).absolute().inset_0().w(r(w)).h(r(h)).text_color(color);
+        let [far, dashed, near] = rings(w);
+        let art = |svg: String, color: Hsla| gpui::svg().data(svg.as_bytes()).absolute().inset_0().w(r(w)).h(r(h)).text_color(color);
         let ring = ca("accent-soft", if self.lit { 0.7 } else { 0.34 });
         let planet = w * if self.empty { 0.22 } else { 0.25 };
         let seat = w * if self.seats.len() > 6 { 0.15 } else { 0.17 };
         let n = self.seats.len().max(1) as f32;
-        let body = if self.empty {
-            tile("", self.variant, planet, Tile::Normal).opacity(0.9).child(ic(icons::DOC, planet * 0.46, c("ink")))
-        } else {
-            tile(self.letter, self.variant, planet, Tile::Normal)
-        };
-        let body = if self.lit { body.shadow(vec![glow(0.75, 36.0, 0.0)]) } else { body };
+        let (letter, variant, empty, lit, landing) = (self.letter.to_owned(), self.variant, self.empty, self.lit, self.landing);
+        let body = lands("orbit-planet", landing, 0.0, (w / 2.0, h / 2.0), planet, move |planet, _| {
+            // SF's sign is 0.84 by 1.045 of its font size, and that is 0.42 of the planet.
+            let sign = if cfg!(windows) { ic(icons::DOC, planet * 0.46, c("ink")) } else { ic(icons::DOC_MAC, planet, c("ink")).w(r(planet * 0.353)).h(r(planet * 0.439)) };
+            let body = if empty { tile("", variant, planet, Tile::Normal).opacity(0.9).child(sign.relative()) } else { tile(&letter, variant, planet, Tile::Normal) };
+            if lit { body.shadow(vec![shade(ca("accent", 0.75), 0.0, 2.25)]) } else { body }
+        });
         div()
+            .id("orbit")
             .relative()
             .flex_none()
             .w(r(w))
             .h(r(h))
-            .child(art(icons::ORBIT_OUTER, ca("accent", 0.22)))
-            .child(art(icons::ORBIT_RING, ring))
-            .child(div().absolute().left(r((w - planet) / 2.0)).top(r((h - planet) / 2.0)).child(body))
-            .child(art(icons::ORBIT_NEAR, ring))
-            .when(self.ember, |d| {
-                let dot = w * 5.2 / 176.0;
-                d.child(div().absolute().left(r(w * 10.0 / 176.0 - dot / 2.0)).top(r((h - dot) / 2.0)).size(r(dot)).rounded_full().bg(c("accent-pale")).shadow(vec![glow(0.9, 12.0, 0.0)]))
-            })
+            .child(div().absolute().left(r(w * 28.0 / 176.0)).top(r(h * 12.0 / 112.0)).w(r(w * 120.0 / 176.0)).h(r(h * 88.0 / 112.0)).child(bloom(0.32)))
+            .child(art(dashed, ca("accent", 0.22)))
+            .child(art(far, ring))
+            .child(body)
+            .child(art(near, ring))
+            .when(self.ember != Lap::Off, |d| d.child(Ember { w, fast: self.ember == Lap::Fast }))
             .children(self.seats.iter().enumerate().map(|(i, (p, waiting))| {
                 let a = (-90.0 + 360.0 / n * i as f32).to_radians();
-                let (x, y) = (w * (0.5 + 0.443 * a.cos()), h * (0.5 + 0.375 * a.sin()));
-                let f = if *waiting { face_waiting(p, seat, cx).bg(c("bg")) } else { face(p, seat, cx) };
-                div().absolute().left(r(x - seat / 2.0)).top(r(y - seat / 2.0)).child(f)
+                let at = (w * (0.5 + 0.443 * a.cos()), h * (0.5 + 0.375 * a.sin()));
+                let (p, waiting) = (p.clone(), *waiting);
+                lands(("orbit-seat", i), landing, 0.25 + 0.07 * i as f32, at, seat, move |size, cx| if waiting { face_waiting_of(&p, size, seat, cx) } else { face_of(&p, size, seat, cx) })
             }))
             .when(self.stamp, |d| {
                 let s = 1.375;
-                d.child(
+                d.child(lands("orbit-stamp", landing, 0.55, (w * 0.64 - s / 2.0, h * 0.26 + s / 2.0), s, |s, _| {
                     div()
-                        .absolute()
-                        .left(r(w * 0.64 - s))
-                        .top(r(h * 0.26))
                         .flex()
                         .items_center()
                         .justify_center()
                         .size(r(s))
                         .rounded_full()
                         .bg(c("accent-pale"))
-                        .shadow(vec![glow(0.9, 16.0, 0.0)])
-                        .child(ic(icons::CHECK, s * 0.6, c("ink"))),
-                )
+                        .shadow(vec![shade(ca("accent", 0.9), 0.0, 1.0), BoxShadow { spread_radius: px(2.0), ..shade(win_top(), 0.0, 0.0) }])
+                        .child(ic(icons::CHECK_HEAVY, s * 0.6, c("ink")))
+                }))
             })
     }
 }

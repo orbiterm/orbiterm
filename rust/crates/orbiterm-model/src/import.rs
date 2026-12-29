@@ -80,6 +80,10 @@ fn skip(key: &str) -> bool {
 pub fn legacy_settings() -> Result<Map<String, Value>> {
     #[cfg(target_os = "macos")]
     {
+        // The system would give it this user's, whatever home it was started with.
+        if paths::trying() {
+            return Ok(Map::new());
+        }
         crate::plist::domain(MAC_DOMAIN).context("cannot read the installed app's settings")
     }
     #[cfg(not(target_os = "macos"))]

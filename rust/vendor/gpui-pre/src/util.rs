@@ -146,7 +146,8 @@ pub(crate) fn round_stroke_to_device_pixel(logical: f32, scale_factor: f32) -> f
     if logical == 0.0 {
         0.0
     } else {
-        round_to_device_pixel(logical.max(0.0), scale_factor).max(1.0)
+        // ORBITERM: down, as css has it: 1 px at 175 % is one device pixel.
+        (logical.max(0.0) * scale_factor).floor().max(1.0)
     }
 }
 
@@ -202,7 +203,7 @@ mod tests {
         assert_eq!(round_stroke_to_device_pixel(0.4, 1.0), 1.0);
         assert_eq!(round_stroke_to_device_pixel(0.5, 1.0), 1.0);
         assert_eq!(round_stroke_to_device_pixel(1.0, 1.5), 1.0);
-        assert_eq!(round_stroke_to_device_pixel(1.6, 1.0), 2.0);
+        assert_eq!(round_stroke_to_device_pixel(1.6, 1.0), 1.0);
 
         // Cover's near edge floors, far edge ceils. Together they form a strict superset.
         assert_eq!(floor_to_device_pixel(0.3, 2.0), 0.0);

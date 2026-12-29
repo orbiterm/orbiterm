@@ -12,8 +12,10 @@ use orbiterm_notes::util::{byte_of, u16_of};
 use smallvec::SmallVec;
 use std::hash::{Hash, Hasher};
 
-/// The dot a hidden letter is drawn as.
-const DOT: char = '•';
+/// What stands for a hidden letter: WebKit's `-webkit-text-security: disc` takes the password dot of the Mac's own font.
+const DOT: char = if cfg!(target_os = "macos") { '\u{f79a}' } else { '\u{2022}' };
+/// In a font without it.
+const PLAIN_DOT: char = '\u{2022}';
 
 /// One stretch of the real text that is shown as something else: dots (a letter each) or nothing (a link's brackets).
 #[derive(Clone, Debug)]
@@ -75,7 +77,6 @@ struct Patch {
     e: usize,
     color: Option<Hsla>,
     line: Line,
-    bg: Option<Hsla>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -87,7 +88,7 @@ enum Line {
 }
 
 /// What a block needs to be shaped, besides its own text.
-pub struct Look<'a> {
+pub struct Look {
     pub width: f32,
     pub font_px: f32,
     pub line_h: f32,
@@ -99,9 +100,6 @@ pub struct Look<'a> {
     pub open: Option<(usize, usize)>,
     /// Drawn through: a to-do that is done.
     pub done: bool,
-    /// Find matches, in UTF-16 units; the one picked is the second.
-    pub found: &'a [(usize, usize)],
-    pub found_now: Option<usize>,
 }
 
 pub struct Shaped {
@@ -122,7 +120,7 @@ pub struct Shaped {
 
 pub fn key_of(b: &Block, look: &Look, geom: &Geom) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (&b.text, &b.kind, &b.hide, &b.show, look.done).hash(&mut h);
+    (&b.text, &b.kind, &b.hide, &b.show, look.done, look.open.is_some()).hash(&mut h);
     for v in [look.width, look.font_px, geom.x] {
         ((v * 4.0) as i64).hash(&mut h);
     }
@@ -132,7 +130,6 @@ pub fn key_of(b: &Block, look: &Look, geom: &Geom) -> u64 {
             v.to_bits().hash(&mut h);
         }
     }
-    (look.found, look.found_now).hash(&mut h);
     // What is open decides the look, not where in it the caret is.
     if let Some(at) = look.open {
         let m = secrets::masks(&b.text, &b.hide, &b.show);
@@ -155,115 +152,163 @@ fn in_link(k: &Link, at: usize) -> bool {
     k.md && at >= k.s && at <= k.e
 }
 
+/// How much of a long address stands before its "…" where it is wider than a line: it is written whole only while its block is
+/// written in.
+fn fits(window: &mut Window, address: &str, font: &Font, look: &Look) -> Option<usize> {
+    // (No letter is wider than the text is high.)
+    if address.len() as f32 * look.font_px <= look.width {
+        return None;
+    }
+    let line = |s: &str| {
+        let run = TextRun { len: s.len(), font: font.clone(), color: look.color, background_color: None, underline: None, strikethrough: None };
+        window.text_system().shape_line(s.to_owned().into(), px(look.font_px), &[run], None)
+    };
+    let whole = line(address);
+    if f32::from(whole.width()) <= look.width {
+        return None;
+    }
+    let room = px(look.width) - line("\u{2026}").width();
+    whole.index_for_x(room)
+}
+
+/// A stretch of the real text that is shown as something else: `with`, or a dot for each letter.
+struct Cut {
+    s: usize,
+    e: usize,
+    with: &'static str,
+    dots: bool,
+}
+
+/// What isn't shown as it is written: the secrets, a link's brackets, the end of an address too long for a line. `breaks` are the
+/// places a line is begun at.
+fn cuts_of(real: &str, masks: &[Run], links: &[Link], open_link: Option<usize>, look: &Look, breaks: &[usize], mut fits: impl FnMut(&str) -> Option<usize>) -> Vec<Cut> {
+    let mut cuts: Vec<Cut> = breaks.iter().map(|at| Cut { s: *at, e: *at, with: "\n", dots: false }).collect();
+    let closed = masks.iter().filter(|m| !look.open.is_some_and(|at| opens(m, at)));
+    cuts.extend(closed.map(|m| Cut { s: byte_of(real, m.s), e: byte_of(real, m.e), with: "", dots: true }));
+    for (i, k) in links.iter().enumerate() {
+        let (s, e) = (byte_of(real, k.s), byte_of(real, k.e));
+        if k.md && Some(i) != open_link {
+            cuts.push(Cut { s, e: byte_of(real, k.ts), with: "", dots: false });
+            cuts.push(Cut { s: byte_of(real, k.te), e, with: "", dots: false });
+        } else if !k.md
+            && look.open.is_none()
+            && let Some(n) = fits(&real[s..e]) {
+                cuts.push(Cut { s: s + n, e, with: "\u{2026}", dots: false });
+            }
+    }
+    cuts.sort_by_key(|c| c.s);
+    cuts
+}
+
+fn shown_of(real: &str, cuts: &[Cut], mono: bool) -> (String, Mapping) {
+    let mut shown = String::with_capacity(real.len());
+    let mut reps: Vec<Rep> = Vec::new();
+    let mut at = 0;
+    for c in cuts {
+        if c.s < at || c.e < c.s || c.e == c.s && c.with.is_empty() {
+            continue;
+        }
+        shown.push_str(&real[at..c.s]);
+        let ds = shown.len();
+        shown.push_str(c.with);
+        if c.dots {
+            shown.extend(real[c.s..c.e].chars().map(|c| if c == '\n' { '\n' } else if mono { PLAIN_DOT } else { DOT }));
+        }
+        // A newline inside dots stays one, and is not a dot: keep the map per letter only when there is none.
+        let per_char = c.dots && !real[c.s..c.e].contains('\n');
+        reps.push(Rep { rs: c.s, re: c.e, ds, de: shown.len(), per_char });
+        at = c.e;
+    }
+    shown.push_str(&real[at..]);
+    (shown, Mapping { reps })
+}
+
+/// The looks: links, hand-hidden dots.
+fn patches_of(real: &str, masks: &[Run], links: &[Link], open_link: Option<usize>, map: &Mapping) -> Vec<Patch> {
+    let shown_at = |at: usize| map.to_shown(real, byte_of(real, at));
+    let mut patches: Vec<Patch> = Vec::new();
+    for (i, k) in links.iter().enumerate() {
+        let (s, e) = if k.md { (k.ts, k.te) } else { (k.s, k.e) };
+        if Some(i) == open_link {
+            // The brackets and the address, seen while the caret is in them.
+            for (a, z) in [(k.s, k.ts), (k.te, k.e)] {
+                patches.push(Patch { s: shown_at(a), e: shown_at(z), color: Some(crate::c("dim")), line: Line::None });
+            }
+        }
+        if e > s {
+            patches.push(Patch { s: shown_at(s), e: shown_at(e), color: Some(crate::c("accent")), line: Line::Link });
+        }
+    }
+    patches.extend(masks.iter().filter(|m| m.man).map(|m| Patch { s: shown_at(m.s), e: shown_at(m.e), color: None, line: Line::Hidden }));
+    patches
+}
+
+fn runs_of(len: usize, patches: &[Patch], font: &Font, look: &Look) -> Vec<TextRun> {
+    let plain = |len: usize| TextRun { len, font: font.clone(), color: look.color, background_color: None, underline: None, strikethrough: look.done.then(|| StrikethroughStyle { thickness: px(1.0), color: None }) };
+    let mut points: Vec<usize> = vec![0, len];
+    points.extend(patches.iter().flat_map(|p| [p.s.min(len), p.e.min(len)]));
+    points.sort_unstable();
+    points.dedup();
+    let mut runs: Vec<TextRun> = Vec::new();
+    for w in points.windows(2) {
+        let (s, e) = (w[0], w[1]);
+        let mut run = plain(e - s);
+        for p in patches.iter().filter(|p| p.s <= s && p.e >= e) {
+            if let Some(c) = p.color {
+                run.color = c.opacity(look.color.a);
+            }
+            if p.line != Line::None {
+                let k = if p.line == Line::Link { 0.5 } else { 0.55 };
+                run.underline = Some(UnderlineStyle { thickness: px(1.0), color: Some(crate::ca("accent", k * look.color.a)), wavy: false });
+            }
+        }
+        runs.push(run);
+    }
+    if runs.is_empty() {
+        runs.push(plain(0));
+    }
+    runs
+}
+
 impl Shaped {
     pub fn build(window: &mut Window, b: &Block, look: &Look, key: u64, family: &SharedString) -> Shaped {
+        let mut breaks: Vec<usize> = Vec::new();
+        loop {
+            let s = Self::lay(window, b, look, key, family, &breaks);
+            // An address isn't broken over lines while nobody writes in its block: it goes to the next one whole.
+            match s.broken_address(&b.text).filter(|at| look.open.is_none() && !breaks.contains(at)) {
+                Some(at) => breaks.push(at),
+                None => return s,
+            }
+        }
+    }
+
+    /// Where the first address begins that goes on in another row (a byte of the real text).
+    fn broken_address(&self, real: &str) -> Option<usize> {
+        self.links.iter().filter(|k| !k.md).find_map(|k| {
+            let from = byte_of(real, k.s);
+            let (a, z) = (self.map.to_shown(real, from), self.map.to_shown(real, byte_of(real, k.e)));
+            self.rows.iter().any(|r| a > r.1 && a < r.2 && z > r.2).then_some(from)
+        })
+    }
+
+    fn lay(window: &mut Window, b: &Block, look: &Look, key: u64, family: &SharedString, breaks: &[usize]) -> Shaped {
         let real = b.text.as_str();
         let masks = secrets::masks(real, &b.hide, &b.show);
         // Code shows its addresses as text.
         let links = if b.kind == "code" { Vec::new() } else { links_in(real, &masks) };
         let open_link = look.open.filter(|(a, z)| a == z).and_then(|(c, _)| links.iter().position(|k| in_link(k, c)));
-        // The shown text: reps in order of position.
-        let mut cuts: Vec<(usize, usize, Option<&'static str>, bool)> = Vec::new();
-        for m in &masks {
-            if look.open.is_some_and(|at| opens(m, at)) {
-                continue;
-            }
-            cuts.push((byte_of(real, m.s), byte_of(real, m.e), None, true));
-        }
-        for (i, k) in links.iter().enumerate() {
-            if !k.md || Some(i) == open_link {
-                continue;
-            }
-            let (s, ts, te, e) = (byte_of(real, k.s), byte_of(real, k.ts), byte_of(real, k.te), byte_of(real, k.e));
-            cuts.push((s, ts, Some(""), false));
-            cuts.push((te, e, Some(""), false));
-        }
-        cuts.sort_by_key(|c| c.0);
-        let mut shown = String::with_capacity(real.len());
-        let mut reps: Vec<Rep> = Vec::new();
-        let mut at = 0;
-        for (s, e, _, per) in cuts {
-            if s < at || e <= s {
-                continue;
-            }
-            shown.push_str(&real[at..s]);
-            let ds = shown.len();
-            if per {
-                shown.extend(real[s..e].chars().map(|c| if c == '\n' { '\n' } else { DOT }));
-            }
-            // A newline inside dots stays one, and is not a dot: keep the map per letter only when there is none.
-            let per_char = per && !real[s..e].contains('\n');
-            reps.push(Rep { rs: s, re: e, ds, de: shown.len(), per_char });
-            at = e;
-        }
-        shown.push_str(&real[at..]);
-        let map = Mapping { reps };
-
-        // The looks: links, hand-hidden dots, find matches.
-        let mut patches: Vec<Patch> = Vec::new();
-        let accent = crate::c("accent");
-        for (i, k) in links.iter().enumerate() {
-            let (s, e) = if k.md { (k.ts, k.te) } else { (k.s, k.e) };
-            let shown_at = |at: usize| map.to_shown(real, byte_of(real, at));
-            if Some(i) == open_link {
-                // The brackets and the address, seen while the caret is in them.
-                for (a, z) in [(k.s, k.ts), (k.te, k.e)] {
-                    patches.push(Patch { s: shown_at(a), e: shown_at(z), color: Some(crate::c("dim")), line: Line::None, bg: None });
-                }
-            }
-            if e > s {
-                patches.push(Patch { s: shown_at(s), e: shown_at(e), color: Some(accent), line: Line::Link, bg: None });
-            }
-        }
-        for m in masks.iter().filter(|m| m.man) {
-            let (s, e) = (map.to_shown(real, byte_of(real, m.s)), map.to_shown(real, byte_of(real, m.e)));
-            patches.push(Patch { s, e, color: None, line: Line::Hidden, bg: None });
-        }
-        for (i, (a, z)) in look.found.iter().enumerate() {
-            let (s, e) = (map.to_shown(real, byte_of(real, *a)), map.to_shown(real, byte_of(real, *z)));
-            let now = look.found_now == Some(i);
-            patches.push(Patch { s, e, color: None, line: Line::None, bg: Some(if now { crate::ca("accent", 0.55) } else { crate::ca("accent", 0.28) }) });
-        }
-
-        let mut base = Font { family: family.clone(), features: Default::default(), fallbacks: None, weight: FontWeight::NORMAL, style: FontStyle::Normal };
+        let mut font = Font { family: family.clone(), features: Default::default(), fallbacks: None, weight: FontWeight::NORMAL, style: FontStyle::Normal };
         if look.bold {
-            base.weight = FontWeight::SEMIBOLD;
+            font.weight = FontWeight::SEMIBOLD;
         }
-        let mut points: Vec<usize> = vec![0, shown.len()];
-        for p in &patches {
-            points.push(p.s.min(shown.len()));
-            points.push(p.e.min(shown.len()));
-        }
-        points.sort_unstable();
-        points.dedup();
-        let mut runs: Vec<TextRun> = Vec::new();
-        for w in points.windows(2) {
-            let (s, e) = (w[0], w[1]);
-            if e <= s {
-                continue;
-            }
-            let mut run = TextRun { len: e - s, font: base.clone(), color: look.color, background_color: None, underline: None, strikethrough: look.done.then(|| StrikethroughStyle { thickness: px(1.0), color: None }) };
-            for p in patches.iter().filter(|p| p.s <= s && p.e >= e) {
-                if let Some(c) = p.color {
-                    run.color = c.opacity(look.color.a);
-                }
-                if p.line != Line::None {
-                    let k = if p.line == Line::Link { 0.5 } else { 0.55 };
-                    run.underline = Some(UnderlineStyle { thickness: px(1.0), color: Some(crate::ca("accent", k * look.color.a)), wavy: false });
-                }
-                if p.bg.is_some() {
-                    run.background_color = p.bg;
-                }
-            }
-            runs.push(run);
-        }
-        if runs.is_empty() {
-            runs.push(TextRun { len: 0, font: base, color: look.color, background_color: None, underline: None, strikethrough: None });
-        }
-        let shared: SharedString = shown.clone().into();
+        let cuts = cuts_of(real, &masks, &links, open_link, look, breaks, |address| fits(window, address, &font, look));
+        let (shown, map) = shown_of(real, &cuts, look.mono);
+        let runs = runs_of(shown.len(), &patches_of(real, &masks, &links, open_link, &map), &font, look);
+        let shown: SharedString = shown.into();
         let lines = window
             .text_system()
-            .shape_text(shared.clone(), px(look.font_px), &runs, Some(px(look.width.max(20.0))), None)
+            .shape_text(shown.clone(), px(look.font_px), &runs, Some(px(look.width.max(20.0))), None)
             .unwrap_or_default();
         let mut starts = Vec::with_capacity(lines.len());
         let mut ys = Vec::with_capacity(lines.len());
@@ -276,7 +321,7 @@ impl Shaped {
         }
         let height = y.max(look.line_h);
         let rows = rows_of(&lines, &starts, &ys, look.line_h);
-        Shaped { key, shown: shared, map, lines, starts, ys, line_h: look.line_h, height, rows, masks, links }
+        Shaped { key, shown, map, lines, starts, ys, line_h: look.line_h, height, rows, masks, links }
     }
 
     fn line_of(&self, at: usize) -> usize {

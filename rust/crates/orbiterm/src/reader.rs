@@ -570,16 +570,13 @@ impl Reader {
     }
 }
 
-impl Render for Reader {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let area = self.area.get();
-        let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
-        let base = if self.font > 0 { self.font as f32 } else { (w * 0.08).min(h * 0.18).clamp(18.0, 60.0) };
-        self.shown_font = base.round() as i64;
-        let (show_top, show_bottom) = (h >= 160.0, h >= 220.0);
-        // The words sit between the bars, whose room is kept while they are hidden: the word never jumps.
-        let (top, bottom) = (if show_top { 64.0 } else { 8.0 }, if show_bottom { h - 110.0 } else { h - 8.0 });
-        let middle = (top + bottom) / 2.0;
+fn at(middle: f32, x: Pixels, size: Pixels) -> Div {
+    div().absolute().left(x).top(px(middle) - size * 0.7).line_height(size * 1.4).whitespace_nowrap().text_size(size)
+}
+
+impl Reader {
+    /// The panel itself, `h` high: its keys, a click that plays or stops, and the pointer that brings the bars.
+    fn ground(&self, h: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let (known, this) = (self.area.clone(), cx.entity_id());
         let measure = canvas(
             move |bounds, _, cx| {
@@ -591,9 +588,7 @@ impl Render for Reader {
         )
         .absolute()
         .size_full();
-        let at = |x: Pixels, size: Pixels| div().absolute().left(x).top(px(middle) - size * 0.7).line_height(size * 1.4).whitespace_nowrap().text_size(size);
-
-        let mut out = div()
+        div()
             .id("reader")
             .track_focus(&self.focus)
             .key_context("Reader")
@@ -617,7 +612,73 @@ impl Render for Reader {
                     cx.notify();
                 }
             }))
-            .child(measure);
+            .child(measure)
+    }
+
+    /// While it stands still: the words beside the one shown (`words`: its first and the one after its last), and the text above and below.
+    #[allow(clippy::too_many_arguments)]
+    fn beside(
+        &self,
+        mut out: Stateful<Div>,
+        words: (usize, usize),
+        (left, total, size): (f32, f32, f32),
+        face: Style,
+        (top, middle, bottom, w): (f32, f32, f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let size = px(size);
+        let space = f32::from(Self::width("n", size, face, window)) * 0.5;
+        let (mut first, mut last) = words;
+        let (mut x, mut near) = (left - space, Vec::new());
+        while first > 0 {
+            let wide = f32::from(Self::width(&self.words[first - 1].text, size, self.words[first - 1].style, window));
+            if x - wide < 30.0 {
+                break;
+            }
+            first -= 1;
+            near.push((first, x - wide));
+            x -= wide + space;
+        }
+        x = left + total + space;
+        while last < self.words.len() {
+            let wide = f32::from(Self::width(&self.words[last].text, size, self.words[last].style, window));
+            if x + wide > w - 30.0 {
+                break;
+            }
+            near.push((last, x));
+            x += wide + space;
+            last += 1;
+        }
+        for (i, x) in near {
+            out = out.child(at(middle, px(x), size).child(self.around(i, size, cx)));
+        }
+        let half = f32::from(size) * 0.6 + 25.0;
+        let (above, below) = (middle - half - top, bottom - middle - half);
+        let column = |y: f32, h: f32| div().absolute().left(px(30.0)).right(px(30.0)).top(px(y)).h(px(h)).overflow_hidden().flex().flex_col();
+        if above > 24.0 && first > 0 {
+            out = out.child(column(top, above).justify_end().child(self.flow(first.saturating_sub(150)..first, cx).flex_none()));
+        }
+        if below > 24.0 && last < self.words.len() {
+            out = out.child(column(middle + half, below).child(self.flow(last..self.words.len().min(last + 150), cx).flex_none()));
+        }
+        out
+    }
+}
+
+impl Render for Reader {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let area = self.area.get();
+        let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
+        let base = if self.font > 0 { self.font as f32 } else { (w * 0.08).min(h * 0.18).clamp(18.0, 60.0) };
+        self.shown_font = base.round() as i64;
+        let (show_top, show_bottom) = (h >= 160.0, h >= 220.0);
+        // The words sit between the bars, whose room is kept while they are hidden: the word never jumps.
+        let (top, bottom) = (if show_top { 64.0 } else { 8.0 }, if show_bottom { h - 110.0 } else { h - 8.0 });
+        let middle = (top + bottom) / 2.0;
+        let at = |x: Pixels, size: Pixels| at(middle, x, size);
+
+        let mut out = self.ground(h, cx);
         if w == 0.0 {
             return out;
         }
@@ -653,41 +714,7 @@ impl Render for Reader {
             .when(self.at_end && self.busy, |d| d.child(" \u{2026}"));
 
         if !self.playing {
-            let space = measured("n", size) * 0.5;
-            let size = px(size);
-            let (mut first, mut last) = (u.start, u.end);
-            let (mut x, mut near) = (left - space, Vec::new());
-            while first > 0 {
-                let wide = f32::from(Self::width(&self.words[first - 1].text, size, self.words[first - 1].style, window));
-                if x - wide < 30.0 {
-                    break;
-                }
-                first -= 1;
-                near.push((first, x - wide));
-                x -= wide + space;
-            }
-            x = left + total + space;
-            while last < self.words.len() {
-                let wide = f32::from(Self::width(&self.words[last].text, size, self.words[last].style, window));
-                if x + wide > w - 30.0 {
-                    break;
-                }
-                near.push((last, x));
-                x += wide + space;
-                last += 1;
-            }
-            for (i, x) in near {
-                out = out.child(at(px(x), size).child(self.around(i, size, cx)));
-            }
-            let half = f32::from(size) * 0.6 + 25.0;
-            let (above, below) = (middle - half - top, bottom - middle - half);
-            let column = |y: f32, h: f32| div().absolute().left(px(30.0)).right(px(30.0)).top(px(y)).h(px(h)).overflow_hidden().flex().flex_col();
-            if above > 24.0 && first > 0 {
-                out = out.child(column(top, above).justify_end().child(self.flow(first.saturating_sub(150)..first, cx).flex_none()));
-            }
-            if below > 24.0 && last < self.words.len() {
-                out = out.child(column(middle + half, below).child(self.flow(last..self.words.len().min(last + 150), cx).flex_none()));
-            }
+            out = self.beside(out, (u.start, u.end), (left, total, size), face, (top, middle, bottom, w), window, cx);
         }
         out.child(word)
             .when(show_top && (!self.playing || self.over_top), |d| d.child(self.top_bar(w, cx)))

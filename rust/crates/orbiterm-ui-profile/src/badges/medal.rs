@@ -22,16 +22,32 @@ pub(super) struct Medal {
     gilded: Option<(Rc<Words>, Rc<Words>)>,
 }
 
-/// The gold button, a light crossing it now and then.
-pub(super) fn gold(id: &'static str, label: String, now: f32) -> Stateful<Div> {
+/// The gold button, a light crossing it now and then; a greyer one that answers nothing while the server is `busy`.
+pub(super) fn gold(id: &'static str, label: String, now: f32, busy: bool) -> Stateful<Div> {
     let k = (now / 2.6).fract();
-    let down = |a: u32, b: u32| linear_gradient(180.0, linear_color_stop(rgb(a), 0.0), linear_color_stop(rgb(b), 1.0));
+    let toned = move |color: u32, by: f32| {
+        let Rgba { r, g, b, a } = rgb(color);
+        // `filter: grayscale(0.6)`, or the brightness under the mouse.
+        let (grey, much) = (0.2126 * r + 0.7152 * g + 0.0722 * b, if busy { 0.6 } else { 0.0 });
+        let one = |v: f32| ((v + (grey - v) * much) * by).min(1.0);
+        Rgba { r: one(r), g: one(g), b: one(b), a }
+    };
+    // `linear-gradient(180deg, #ffe08a, #ffb627 55%, #e08a0c)`.
+    let face = move |by: f32| {
+        let down = |a: u32, b: u32| linear_gradient(180.0, linear_color_stop(toned(a, by), 0.0), linear_color_stop(toned(b, by), 1.0));
+        div()
+            .absolute()
+            .inset_0()
+            .child(div().absolute().top_0().left_0().right_0().h(relative(0.55)).rounded_t(p(6.0)).bg(down(0xffe08a, 0xffb627)))
+            .child(div().absolute().bottom_0().left_0().right_0().h(relative(0.45)).rounded_b(p(6.0)).bg(down(0xffb627, 0xe08a0c)))
+    };
     // It calls: its shadow turns into a glow and back (`sm-call`).
-    let call = track(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)], ease_in_out, (now / 1.8).fract());
+    let call = if busy { 0.0 } else { track(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)], ease_in_out, (now / 1.8).fract()) };
     let color = orbiterm_ui::mix(black().opacity(0.45), Hsla::from(rgb(GOLD)).opacity(0.75), call);
     let shadow = BoxShadow { offset: point(px(0.0), px(4.0 * (1.0 - call))), ..light(color, 14.0 + 8.0 * call) };
     div()
         .id(id)
+        .group(id)
         .relative()
         .overflow_hidden()
         .flex_none()
@@ -39,17 +55,15 @@ pub(super) fn gold(id: &'static str, label: String, now: f32) -> Stateful<Div> {
         .py(p(13.0))
         .rounded(p(6.0))
         .shadow(vec![shadow])
-        // `linear-gradient(180deg, #ffe08a, #ffb627 55%, #e08a0c)`, and the ring inside it.
-        .child(div().absolute().top_0().left_0().right_0().h(relative(0.55)).rounded_t(p(6.0)).bg(down(0xffe08a, 0xffb627)))
-        .child(div().absolute().bottom_0().left_0().right_0().h(relative(0.45)).rounded_b(p(6.0)).bg(down(0xffb627, 0xe08a0c)))
+        .child(face(1.0))
+        .when(!busy, |d| d.cursor_pointer().child(face(1.1).opacity(0.0).group_hover(id, |s| s.opacity(1.0))))
         .child(div().absolute().inset_0().rounded(p(6.0)).border_1().border_color(Hsla::from(rgb(0xfff0c8)).opacity(0.6)))
         .text_color(rgb(0x2a1a00))
         .font_weight(FontWeight::BLACK)
         .whitespace_nowrap()
-        .cursor_pointer()
         .aria_label(label.clone())
-        .child(div().relative().child(shape::spaced(&label, 0.14, p(12.5))))
-        .when(k > 0.55, |d| d.child(gleam(ease_in_out((k - 0.55) / 0.45), 5.2, 0.75, track(&[(0.55, 0.0), (0.6, 1.0), (1.0, 0.0)], ease_in_out, k))))
+        .child(div().relative().child(shape::spaced(&label, 0.14, p(13.0))))
+        .when(k > 0.55, |d| d.child(gleam(ease_in_out((k - 0.55) / 0.45), 5.2, 0.75, track(&[(0.55, 0.0), (0.6, 1.0), (1.0, 0.0)], ease_in_out, k), 6.0)))
 }
 
 /// The banner's edge, 2 px wide: gold with a white light running round it (`.sm-banner::before`, a cone that turns once in
@@ -84,10 +98,9 @@ fn running_edge(now: f32) -> impl IntoElement {
         side(b.top_right() + point(-wide, round), point(0.0, 1.0), h);
         for (right, low) in [(false, false), (true, false), (true, true), (false, true)] {
             let place = Bounds::new(point(if right { b.right() - round } else { b.left() }, if low { b.bottom() - round } else { b.top() }), size(round, round));
-            let one = |here: bool, much: Pixels| if here { much } else { px(0.0) };
-            let corners = Corners { top_left: one(!right && !low, round), top_right: one(right && !low, round), bottom_right: one(right && low, round), bottom_left: one(!right && low, round) };
-            let edges = Edges { top: one(!low, wide), right: one(right, wide), bottom: one(low, wide), left: one(!right, wide) };
-            window.paint_quad(quad(place, corners, transparent_black(), edges, color(place.center()), BorderStyle::Solid));
+            // The banner's whole edge, seen only in this corner.
+            let edge = quad(b, round, transparent_black(), wide, color(place.center()), BorderStyle::Solid);
+            window.with_content_mask(Some(ContentMask { bounds: place }), |window| window.paint_quad(edge));
         }
     };
     canvas(|_, _, _| (), move |b, _, window, _| draw(b, window)).absolute().inset_0().size_full()
@@ -102,7 +115,7 @@ fn ground(q: Hsla) -> Div {
         .absolute()
         .inset_0()
         .child(layer().bg(two(rgb(0x15161b).into(), 0.5, rgb(0x18171c).into(), 1.0)))
-        .child(layer().bg(two(warm, 0.0, warm.opacity(0.0), 0.5)).child(glow::spot(q.opacity(0.4), (0.09, 0.5), Far::Corner, 0.32)))
+        .child(layer().bg(two(warm, 0.0, warm.opacity(0.0), 0.5)).child(gradient::spot(q.opacity(0.4), (0.09, 0.5), Far::Corner, 0.32)))
 }
 
 /// The medal with its light: rays turning behind it, a gleam that crosses it every 3.2 s; it floats up and down.
@@ -124,40 +137,40 @@ fn medal(id: &str, tier: i64, q: Hsla, now: f32, cx: &mut App) -> Div {
         .child(div().absolute().left_0().top(p(lift)).child(art::shaded(id, tier, MEDAL / 12.5, true, &shades, cx)).children(gleams))
 }
 
-impl Render for Medal {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some((year, have)) = self.waits(cx) else { return div().into_any_element() };
-        let (id, next) = (format!("service-{year}"), have + 1);
-        let q = art::glow(&id, next);
-        // It moves with less motion too, as in main.
-        let now = common::clock();
-        let pips = (0..6).map(|i| {
-            let color = art::glow(&id, i + 1);
-            let beat = track(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)], ease_in_out, (now / 1.2).fract());
-            let (fill, glow) = if i < have { (1.0, 8.0) } else if i == have { (0.12 + 0.58 * beat, 10.0 * beat) } else { (0.12, 0.0) };
-            let side = 11.0;
-            let diamond = canvas(
-                |_, _, _| (),
-                move |b, _, window, _| {
-                    let (mid, r) = (b.center(), b.size.width / 2.0);
-                    let corners = |r: Pixels| [point(mid.x, mid.y - r), point(mid.x + r, mid.y), point(mid.x, mid.y + r), point(mid.x - r, mid.y)];
-                    let mut diamond = |mut path: PathBuilder, r: Pixels, color: Hsla| {
-                        path.add_polygon(&corners(r), true);
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, color);
-                        }
-                    };
-                    diamond(PathBuilder::fill(), r, color.opacity(fill));
-                    diamond(PathBuilder::stroke(px(1.5)), r - px(0.75), color.opacity(0.9));
-                },
-            )
-            .absolute()
-            .inset_0()
-            .size_full();
-            let round = div().absolute().inset(p(4.0)).rounded(p(3.0)).when(glow > 0.0, |d| d.shadow(vec![light(color.opacity(0.9), glow)]));
-            div().relative().size(p(side * 1.41)).child(round).child(diamond)
-        });
-        let action = if self.asking {
+/// The medals you have, lit, and the next one's place, beating.
+fn pips(id: &str, have: i64, now: f32) -> impl Iterator<Item = Div> + use<'_> {
+    (0..6).map(move |i| {
+        let color = art::glow(id, i + 1);
+        let beat = track(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)], ease_in_out, (now / 1.2).fract());
+        let (fill, glow) = if i < have { (1.0, 8.0) } else if i == have { (0.12 + 0.58 * beat, 10.0 * beat) } else { (0.12, 0.0) };
+        let side = 11.0;
+        let diamond = canvas(
+            |_, _, _| (),
+            move |b, _, window, _| {
+                let (mid, r) = (b.center(), b.size.width / 2.0);
+                let corners = |r: Pixels| [point(mid.x, mid.y - r), point(mid.x + r, mid.y), point(mid.x, mid.y + r), point(mid.x - r, mid.y)];
+                let mut diamond = |mut path: PathBuilder, r: Pixels, color: Hsla| {
+                    path.add_polygon(&corners(r), true);
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, color);
+                    }
+                };
+                diamond(PathBuilder::fill(), r, color.opacity(fill));
+                diamond(PathBuilder::stroke(px(1.5)), r - px(0.75), color.opacity(0.9));
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full();
+        let round = div().absolute().inset(p(4.0)).rounded(p(3.0)).when(glow > 0.0, |d| d.shadow(vec![light(color.opacity(0.9), glow)]));
+        div().relative().size(p(side * 1.41)).child(round).child(diamond)
+    })
+}
+
+impl Medal {
+    /// Take it, or the question whether you mean it.
+    fn action(&self, now: f32, cx: &mut Context<Self>) -> Div {
+        if self.asking {
             div()
                 .flex()
                 .flex_wrap()
@@ -165,7 +178,7 @@ impl Render for Medal {
                 .items_center()
                 .gap(p(10.0))
                 .child(div().text_color(rgb(0xffd76a)).font_weight(FontWeight::BOLD).child(t("badges.medal.ask")))
-                .child(gold("sm-yes", t("badges.medal.yes"), now).when(self.busy, |d| d.opacity(0.5)).when(!self.busy, |d| d.on_click(cx.listener(|m, _, _, cx| m.take(cx)))))
+                .child(gold("sm-yes", t("badges.medal.yes"), now, self.busy).when(!self.busy, |d| d.on_click(cx.listener(|m, _, _, cx| m.take(cx)))))
                 .child(
                     div()
                         .id("sm-no")
@@ -182,8 +195,18 @@ impl Render for Medal {
                         .on_click(cx.listener(|m, _, _, cx| m.ask(false, cx))),
                 )
         } else {
-            div().child(gold("sm-get", t("badges.medal.get"), now).on_click(cx.listener(|m, _, _, cx| m.ask(true, cx))))
-        };
+            div().child(gold("sm-get", t("badges.medal.get"), now, false).on_click(cx.listener(|m, _, _, cx| m.ask(true, cx))))
+        }
+    }
+}
+
+impl Render for Medal {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some((year, have)) = self.waits(cx) else { return div().into_any_element() };
+        let (id, next) = (format!("service-{year}"), have + 1);
+        let q = art::glow(&id, next);
+        // It moves with less motion too, as in main.
+        let now = common::clock();
         let title = self.title(year, window);
         div()
             .relative()
@@ -196,7 +219,9 @@ impl Render for Medal {
             .rounded(p(8.0))
             .overflow_hidden()
             .shadow(vec![light(Hsla::from(rgb(GOLD)).opacity(0.25), 28.0)])
-            .font_family(orbiterm_ui::mono())
+            .font_family(common::sans())
+            .text_size(p(13.0))
+            .line_height(p(18.0))
             .child(ground(q))
             .child(running_edge(now))
             .child(common::turning(33))
@@ -209,12 +234,12 @@ impl Render for Medal {
                     .flex()
                     .flex_col()
                     .gap(p(6.0))
-                    .child(div().text_color(rgb(0xffd76a)).text_size(p(9.75)).font_weight(FontWeight::EXTRA_BOLD).child(shape::spaced(&t("badges.medal.level60"), 0.3, p(9.75))))
+                    .child(div().text_color(rgb(0xffd76a)).text_size(p(10.14)).font_weight(FontWeight::EXTRA_BOLD).child(shape::spaced(&t("badges.medal.level60"), 0.3, p(10.14))))
                     .child(title)
                     .child(div().text_color(rgb(0xd4d7dc)).child(if have > 0 { tp("badges.medal.textNext", &[("level", &next.to_string())]) } else { t("badges.medal.textFirst") }))
-                    .child(div().flex().items_center().ml(p(-2.25)).gap(p(2.5)).children(pips).child(div().ml(p(10.25)).text_color(rgb(MUTED)).text_size(p(10.6)).child(tp("badges.medal.pips", &[("have", &have.to_string())])))),
+                    .child(div().flex().items_center().mt(p(2.0)).h(p(16.0)).ml(p(-2.25)).gap(p(2.5)).children(pips(&id, have, now)).child(div().ml(p(10.25)).text_color(rgb(MUTED)).text_size(p(11.05)).child(tp("badges.medal.pips", &[("have", &have.to_string())])))),
             )
-            .child(div().relative().flex_shrink(1.0).child(action))
+            .child(div().relative().flex_shrink(1.0).child(self.action(now, cx)))
             .into_any_element()
     }
 }
@@ -223,9 +248,9 @@ impl Medal {
     /// Its name, filled with gold from light to dark.
     fn title(&mut self, year: i32, window: &Window) -> Div {
         let text = tp("badges.medal.title", &[("year", &year.to_string())]);
-        let size = p(25.0).to_pixels(window.rem_size()).as_f32();
-        let light = words::Shade::filter(size * 12.0 / 25.0, Hsla::from(rgb(GOLD)).opacity(0.45));
-        let look = || Look { size, weight: FontWeight::BLACK, apart: 0.06, tall: 1.05, shades: vec![light], blur: 0.0, fine: 1.0 };
+        let size = p(26.0).to_pixels(window.rem_size()).as_f32();
+        let light = words::Shade::filter(size * 12.0 / 26.0, Hsla::from(rgb(GOLD)).opacity(0.45));
+        let look = || Look { family: common::sans(), size, weight: FontWeight::BLACK, apart: 0.06, tall: 1.05, shades: vec![light], blur: 0.0, fine: 1.0 };
         let words = self.shelf.words(("title", 0), &[(text, rgb(0xffc840).into())], look, size, window);
         let gilded = self.gilded.take().filter(|(of, _)| Rc::ptr_eq(of, &words)).unwrap_or_else(|| {
             let gold = words.filled(&[(0.0, rgb(0xfff6d6).into()), (0.55, rgb(0xffc840).into()), (1.0, rgb(0xd98c10).into())]);

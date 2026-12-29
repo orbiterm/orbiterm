@@ -11,6 +11,7 @@ mod model;
 mod sheet;
 mod store;
 mod view;
+mod why;
 
 pub use model::*;
 pub use store::{Store, StoreEvent, badge, store};
@@ -103,6 +104,8 @@ pub struct Roadmap {
     pub(crate) draft_for: i64,
     pub(crate) draft_status: String,
     pub(crate) posting: bool,
+    /// The cursor is in the composer.
+    pub(crate) writing: bool,
     pub(crate) sure_del: i64,
     sure_del_off: Option<Task<()>>,
     pub(crate) deleting: i64,
@@ -118,7 +121,7 @@ impl Roadmap {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = store(cx);
         let composer = cx.new(|cx| {
-            let mut s = TextareaState::new(window, cx).placeholder(t("build.ups.placeholder"));
+            let mut s = TextareaState::new(window, cx).placeholder_from(|| t("build.ups.placeholder"));
             s.set_auto_grow(3, 8, cx);
             s
         });
@@ -174,6 +177,7 @@ impl Roadmap {
             draft_for: 0,
             draft_status: "on_track".into(),
             posting: false,
+            writing: false,
             sure_del: 0,
             sure_del_off: None,
             deleting: 0,
@@ -285,7 +289,7 @@ impl Roadmap {
             self.nudge = true;
             self.nudges += 1;
             self.nudge_off = self.later(2600, |this| this.nudge = false, cx);
-            self.reveal("status");
+            self.reveal("status", cx);
             return cx.notify();
         }
         self.nudge = false;
@@ -492,18 +496,18 @@ impl Roadmap {
     }
 
     /// Scrolls the page just as far as one of its `spots` needs to be seen.
-    pub(crate) fn reveal(&self, spot: &str) {
+    pub(crate) fn reveal(&self, spot: &str, cx: &mut App) {
         let Some(at) = self.spots.borrow().get(spot).copied() else { return };
         let view = self.scroll.bounds();
         let by = if at.top() < view.top() { at.top() - view.top() } else { (at.bottom() - view.bottom()).max(px(0.0)).min(at.top() - view.top()) };
         let mut to = self.scroll.offset();
         to.y = (to.y - by).min(px(0.0));
-        self.scroll.set_offset(to);
+        self.scroll.glide(to, cx);
     }
 
     /// A press on the people box (or "Vote on what's next"): the column comes into view and says it's the one.
     pub(crate) fn jump(&mut self, column: &'static str, cx: &mut Context<Self>) {
-        self.reveal(column);
+        self.reveal(column, cx);
         self.flash = Some((column, Instant::now()));
         cx.notify();
     }

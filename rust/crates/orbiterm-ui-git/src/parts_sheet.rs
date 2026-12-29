@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::tp;
 use orbiterm_git::worktrees::StepState;
-use orbiterm_ui::{c, ca, icon, layer, shape, tip};
+use orbiterm_ui::{c, ca, ease, gradient, icon, layer, mix, shape, tip};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 macro_rules! art {
@@ -34,10 +34,6 @@ art!(OUT, "1.5", r#"<path d="M9 2.5h4.5V7M13.5 2.5 7.6 8.4M11.5 9.6v2.9a1 1 0 0 
 art!(COPY, "1.4", r#"<rect x="5" y="5" width="8.5" height="8.5" rx="1.6"/><path d="M3 10.5V3.6A1.1 1.1 0 0 1 4.1 2.5H11"/>"#);
 art!(RIGHT, "1.5", r#"<path d="M2.5 8h10M9 4.5 12.5 8 9 11.5"/>"#);
 art!(ARC, "2", r#"<path d="M8 2a6 6 0 0 1 6 6"/>"#);
-
-pub fn sans() -> SharedString {
-    shape::family_of("system")
-}
 
 pub fn art(svg: &'static str, size: f32, color: Hsla) -> Svg {
     icon(svg, size / orbiterm_ui::TEXT, color)
@@ -129,7 +125,7 @@ pub fn stage(card: Stateful<Div>, shut: impl Fn(&mut Window, &mut App) + 'static
         .justify_center()
         .p(u(24.0))
         .bg(black().opacity(0.32))
-        .font_family(sans())
+        .font_family(shape::sans())
         .text_size(u(13.0))
         .line_height(relative(1.45))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -137,7 +133,11 @@ pub fn stage(card: Stateful<Div>, shut: impl Fn(&mut Window, &mut App) + 'static
                 shut(window, cx);
             }
         })
-        .child(card.on_mouse_down(MouseButton::Left, move |_, _, _| on_card.set(true)))
+        .child(card.on_mouse_down(MouseButton::Left, move |_, _, _| on_card.set(true)).with_animation(
+            "wt-pop",
+            Animation::new(Duration::from_millis(280)).with_easing(|t| ease::bezier(0.22, 1.0, 0.36, 1.0, t)),
+            |d, t| d.opacity(t).top(u(-12.0 * (1.0 - t))),
+        ))
 }
 
 /// The card: `body` scrolls when the window is low, `foot` (its buttons) always shows; a light runs over its top while it works.
@@ -172,12 +172,12 @@ pub fn card(width: f32, busy: bool, scroll: &ScrollHandle, body: Vec<AnyElement>
         .shadow(vec![
             BoxShadow { color: black().opacity(0.62), offset: point(px(0.0), px(26.0)), blur_radius: px(60.0), spread_radius: px(0.0), inset: false },
             BoxShadow { color: ca("accent", 0.2), offset: point(px(0.0), px(0.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false },
+            BoxShadow { color: white().opacity(0.05), offset: point(px(0.0), px(1.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: true },
         ])
         .text_color(c("txt"))
-        // The glass: the top colour, the surface at 55 %, the base at the bottom.
-        .child(div().absolute().top_0().left_0().right_0().h(relative(0.55)).bg(linear_gradient(170.0, linear_color_stop(c("glass-top"), 0.0), linear_color_stop(c("surface"), 1.0))))
-        .child(div().absolute().bottom_0().left_0().right_0().h(relative(0.45)).bg(linear_gradient(170.0, linear_color_stop(c("surface"), 0.0), linear_color_stop(c("bg"), 1.0))))
-        .child(div().id("wt-body").flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).flex().flex_col().px(u(20.0)).pt(u(18.0)).pb(u(4.0)).children(body))
+        .child(gradient::ground(170.0, &[(ca("glass-top", 0.97), 0.0), (ca("surface", 0.98), 0.55), (ca("bg", 0.98), 1.0)], u(13.0)))
+        // Its rows keep their height and scroll: straight in the scroller, a field would be pressed flat in a low window.
+        .child(div().id("wt-body").flex_1().min_h_0().overflow_y_scroll().contain_scroll().track_scroll(scroll).flex().flex_col().px(u(20.0)).pt(u(18.0)).pb(u(4.0)).child(div().flex().flex_none().flex_col().children(body)))
         .child(div().flex_none().px(u(20.0)).pb(u(16.0)).children(foot.map(|f| div().pt(u(14.0)).child(f))))
         .children(run)
 }
@@ -195,9 +195,14 @@ pub fn head(svg: &'static str, title: String, sub: AnyElement) -> AnyElement {
                 .flex_none()
                 .items_center()
                 .justify_center()
+                .relative()
                 .size(u(36.0))
-                .rounded(u(11.0))
-                .bg(linear_gradient(155.0, linear_color_stop(c("accent-soft"), 0.2), linear_color_stop(c("accent"), 0.8)))
+                .rounded(u(11.2))
+                .shadow(vec![
+                    BoxShadow { color: ca("accent", 0.35), offset: point(px(0.0), px(4.0)), blur_radius: px(16.0), spread_radius: px(0.0), inset: false },
+                    BoxShadow { color: white().opacity(0.35), offset: point(px(0.0), px(1.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: true },
+                ])
+                .child(gradient::ground(155.0, &[(c("accent-pale"), 0.0), (c("accent-soft"), 0.32), (c("accent"), 0.68), (mix(c("accent"), black(), 0.38), 1.0)], u(11.2)))
                 .child(art(svg, 19.0, c("ink"))),
         )
         .child(

@@ -15,14 +15,14 @@ pub(super) fn taken(parts: &[Part], at: Spot, clicks: usize) -> (Spot, Spot) {
     if clicks < 2 { (at, at) } else { body::around(parts, at, clicks > 2) }
 }
 
-pub(super) fn copy_text(body: &str, cx: &mut App) {
+pub(super) fn copy_text(body: &str, page: &Entity<ChatPage>, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(body.to_owned()));
-    layer::toast(t("common.copied"), cx);
+    page.update(cx, |p, cx| p.say(t("common.copied"), cx));
 }
 
-pub(super) fn copy_code(code: &str, cx: &mut App) {
+pub(super) fn copy_code(code: &str, page: &Entity<ChatPage>, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(code.to_owned()));
-    layer::toast(t("messages.codeCopied"), cx);
+    page.update(cx, |p, cx| p.say(t("messages.codeCopied"), cx));
 }
 
 impl ChatPage {
@@ -87,7 +87,7 @@ impl ChatPage {
             self.jump = Some((uuid, tries));
             self.store.update(cx, |m, cx| m.load_older(&id, cx));
         } else {
-            layer::toast(t("messages.jump.far"), cx);
+            self.say(t("messages.jump.far"), cx);
         }
     }
 
@@ -109,10 +109,10 @@ impl ChatPage {
             items.push(Item::new(t("messages.menu.reply"), move |window, cx| this.update(cx, |p, cx| p.start_reply(&m, window, cx))));
         }
         if !m.sealed && !m.body.is_empty() {
-            let body = m.body.clone();
-            items.push(Item::new(t("messages.menu.copyText"), move |_, cx| copy_text(&body, cx)));
+            let (body, page) = (m.body.clone(), cx.entity());
+            items.push(Item::new(t("messages.menu.copyText"), { let page = page.clone(); move |_, cx| copy_text(&body, &page, cx) }));
             if let Some(code) = body::code_of(&m.body) {
-                items.push(Item::new(t("messages.menu.copyCode"), move |_, cx| copy_code(&code, cx)));
+                items.push(Item::new(t("messages.menu.copyCode"), move |_, cx| copy_code(&code, &page, cx)));
             }
         }
         if !items.is_empty() {

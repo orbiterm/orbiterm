@@ -1,5 +1,6 @@
 //! The dashboard's text size. style.css sets `--fs: clamp(10px, 0.68vw, 13px)` on the page, and the page is zoomed by the
-//! text-size setting (`uiScale`), so in points a window `w` wide has one em of `clamp(10 * z, 0.0068 * w, 13 * z)`.
+//! text-size setting (`uiScale`), so in points a window `w` wide has one em of `clamp(10 * z, 0.0068 * w, 13 * z)`; WebKit
+//! enlarges a letter's `vw` by the zoom once more, so on the Mac it is `clamp(10, 0.0068 * w, 13) * z`.
 //! The window's own rem stays `TEXT * z` (what the other pages' CSS pixels are measured in); `fs(child)` draws what is
 //! the dashboard's with the dashboard's em, live while the window is resized.
 
@@ -20,7 +21,8 @@ pub fn zoom() -> f32 {
 /// One em of the dashboard in a window `width` points wide.
 pub fn em_size(width: Pixels) -> Pixels {
     let z = zoom();
-    px((f32::from(width) * 0.0068).min(13.0 * z).max(10.0 * z))
+    let share = f32::from(width) * 0.0068 * if cfg!(target_os = "macos") { z } else { 1.0 };
+    px(share.min(13.0 * z).max(10.0 * z))
 }
 
 /// A CSS length in px (it grows with the text-size setting, the dashboard's em does not follow it) as em of the dashboard.
@@ -31,6 +33,16 @@ pub fn css_em(window: &Window, css_px: f32) -> f32 {
 /// A fixed CSS length in px of the dashboard's page: it grows with the text-size setting (page zoom), as `px()` does not.
 pub fn cpx(css_px: f32) -> Pixels {
     px(css_px * zoom())
+}
+
+/// The page's `@media (max-width: 1250px)`.
+pub fn narrow(width: Pixels) -> bool {
+    width <= cpx(1250.0)
+}
+
+/// The page's `@media (max-width: 920px)`: its parts one under the other.
+pub fn one_column(width: Pixels) -> bool {
+    width <= cpx(920.0)
 }
 
 /// `child` drawn with the dashboard's em.

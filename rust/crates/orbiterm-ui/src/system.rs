@@ -1,14 +1,23 @@
-//! What the system's own menus (menu.rs) and boxes (ask.rs) share.
+//! What the system's own menus (menu.rs) and boxes (ask.rs) share, and a window as the system knows it, for what GPUI has no word for.
 
 /// Whether one may come up: a hidden run (`ORBITERM_HIDDEN`) puts nothing on the screen, it draws them itself.
 pub(crate) fn may_show() -> bool {
-    std::env::var_os("ORBITERM_HIDDEN").is_none()
+    !orbiterm_base::paths::hidden()
+}
+
+/// A window's place as it is kept on disk: x, y, width, height.
+pub fn numbers(b: gpui::Bounds<gpui::Pixels>) -> serde_json::Value {
+    serde_json::json!([f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)])
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) use mac::*;
+#[cfg(target_os = "macos")]
+pub use mac::{ns_window, view};
 #[cfg(windows)]
 pub(crate) use windows::*;
+#[cfg(windows)]
+pub use windows::{hwnd, wide};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -48,6 +57,12 @@ mod mac {
         let RawWindowHandle::AppKit(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
         // SAFETY: the window is alive here, and so is its view.
         unsafe { Retained::retain(h.ns_view.as_ptr().cast()) }
+    }
+
+    /// AppKit's window.
+    pub fn ns_window(window: &Window) -> Option<*mut AnyObject> {
+        let own: *mut AnyObject = unsafe { msg_send![&*view(window)?, window] };
+        (!own.is_null()).then_some(own)
     }
 
     pub fn string(text: &str) -> Option<Retained<AnyObject>> {
@@ -109,11 +124,13 @@ mod windows {
         }
     }
 
+    /// Windows' window.
     pub fn hwnd(window: &Window) -> Option<HWND> {
         let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
         Some(h.hwnd.get() as HWND)
     }
 
+    /// A text as Windows takes it, with its end.
     pub fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain([0]).collect()
     }

@@ -24,7 +24,6 @@ use crate::figure::Figure;
 use gpui::*;
 use orbiterm_base::prefs;
 use orbiterm_engine::view::{NativeEvent, SessionBrief};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -147,13 +146,10 @@ pub fn is_shown(cx: &App) -> bool {
 
 /// The main window's view (Mac) or window (Windows), as a number.
 fn view_number(window: &Window) -> Option<usize> {
-    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
-        #[cfg(target_os = "macos")]
-        RawWindowHandle::AppKit(h) => Some(h.ns_view.as_ptr() as usize),
-        #[cfg(windows)]
-        RawWindowHandle::Win32(h) => Some(h.hwnd.get() as usize),
-        _ => None,
-    }
+    #[cfg(target_os = "macos")]
+    return orbiterm_ui::system::view(window).map(|view| objc2::rc::Retained::as_ptr(&view) as usize);
+    #[cfg(windows)]
+    return orbiterm_ui::system::hwnd(window).map(|own| own as usize);
 }
 
 enum Incoming {
@@ -385,7 +381,7 @@ impl Overlay {
 
 /// A run with no window on the screen (`ORBITERM_HIDDEN`): the real mouse is not what holds her.
 fn unseen() -> bool {
-    std::env::var_os("ORBITERM_HIDDEN").is_some()
+    orbiterm_base::paths::hidden()
 }
 
 /// The primary button is down (always, in a run nobody sees: its presses are made by hand).

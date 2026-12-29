@@ -53,6 +53,14 @@ fn left(window: &Value) -> Option<f64> {
     window["pct"].as_f64().map(|used| (100.0 - used).clamp(0.0, 100.0))
 }
 
+/// The limits of an account: accounts of one organization have one, the newest their status lines said.
+pub fn limits_of<'a>(a: &'a Value, all: &'a [Value]) -> &'a Value {
+    let org = a["orgId"].as_str().filter(|o| !o.is_empty());
+    let at = |a: &Value| a["limits"]["at"].as_f64().unwrap_or(0.0);
+    let same = all.iter().filter(|x| org.is_some() && x["orgId"].as_str() == org).max_by(|a, b| at(a).total_cmp(&at(b)));
+    &same.unwrap_or(a)["limits"]
+}
+
 fn level(left: f64) -> Hsla {
     c(if left >= 50.0 { "green" } else if left >= 20.0 { "amber" } else { "red" })
 }
@@ -68,20 +76,15 @@ fn reset_at(at: f64) -> String {
 
 /// "5h 80% · week 60%", for a row in Settings.
 pub fn limits_line(limits: &Value) -> Div {
-    let part = |key: &str, name: &str| {
+    let (mut text, mut marks) = (String::new(), Vec::new());
+    for (key, name) in [("fiveHour", "accounts.lim.5h"), ("week", "accounts.lim.week")] {
         let l = left(&limits[key]);
-        div().flex().gap(u(5.0)).child(t(name)).child(div().text_color(c(if l.is_some_and(|l| l < 20.0) { "red" } else { "green" })).child(percent(l)))
-    };
-    div()
-        .flex()
-        .flex_none()
-        .gap(u(5.0))
-        .text_color(c("txt3"))
-        .font_family(mono())
-        .text_size(u(12.0))
-        .child(part("fiveHour", "accounts.lim.5h"))
-        .child("\u{b7}")
-        .child(part("week", "accounts.lim.week"))
+        text += &format!("{}{} ", if text.is_empty() { "" } else { " \u{b7} " }, t(name));
+        let from = text.len();
+        text += &percent(l);
+        marks.push((from..text.len(), HighlightStyle::from(c(if l.is_some_and(|l| l < 20.0) { "red" } else { "green" }))));
+    }
+    div().flex_none().text_color(c("txt3")).font_family(mono()).text_size(u(12.0)).child(StyledText::new(text).with_highlights(marks))
 }
 
 pub struct AccountsPopover {
@@ -163,7 +166,7 @@ fn account(a: &Value, usual: bool) -> Div {
                 .gap(u(8.0))
                 .child(badge(a, 22.0, 12.0))
                 .child(div().text_color(c("hi")).font_weight(FontWeight(650.0)).child(text("label").unwrap_or_else(|| "Claude".into())))
-                .when(usual, |d| d.child(kit::tag(t("accounts.default")))),
+                .when(usual, |d| d.child(kit::tag_low(t("accounts.default")))),
         )
         .children((!sub.is_empty()).then(|| small(sub)))
 }
@@ -188,12 +191,8 @@ impl Render for AccountsPopover {
         let mut blocks: Vec<Div> = Vec::new();
         let mut seen = 0.0f64;
         for pool in &pools {
-            // The newest of what their status lines said.
-            let at = |a: &Value| a["limits"]["at"].as_f64().unwrap_or(0.0);
-            let limits = pool.iter().max_by(|a, b| at(a).total_cmp(&at(b))).map_or(&Value::Null, |a| {
-                seen = seen.max(at(a));
-                &a["limits"]
-            });
+            let limits = limits_of(pool[0], &accounts);
+            seen = seen.max(limits["at"].as_f64().unwrap_or(0.0));
             let windows: Vec<Div> = [window_row("accounts.w.5h", &limits["fiveHour"]), window_row("accounts.w.week", &limits["week"])].into_iter().flatten().collect();
             blocks.extend(pool.iter().map(|a| account(a, several && is_usual(a, &accounts))));
             if let Some(last) = blocks.pop() {

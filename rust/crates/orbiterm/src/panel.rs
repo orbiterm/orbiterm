@@ -6,6 +6,7 @@ use crate::ui::scope::cpx;
 use crate::look;
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_base::paths::hidden;
 
 /// Where on the screen the user is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,11 +102,6 @@ fn spot_in(spot: Spot, area: (f64, f64), size: (f64, f64), margin: f64) -> (f64,
     }
 }
 
-/// Hidden runs show nothing.
-fn hidden() -> bool {
-    std::env::var_os("ORBITERM_HIDDEN").is_some()
-}
-
 #[cfg(target_os = "macos")]
 mod system {
     use super::*;
@@ -113,7 +109,6 @@ mod system {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -142,13 +137,7 @@ mod system {
 
     impl Native {
         pub fn of(window: &Window) -> Option<Native> {
-            let handle = HasWindowHandle::window_handle(window).ok()?;
-            let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
-            unsafe {
-                let view = h.ns_view.as_ptr().cast::<AnyObject>();
-                let own: *mut AnyObject = msg_send![view, window];
-                Retained::retain(own).map(Native)
-            }
+            unsafe { Retained::retain(ui::system::ns_window(window)?).map(Native) }
         }
 
         /// Puts the window there and shows it, the keyboard staying where it is: on the screen being worked on, but the feed (top
@@ -220,7 +209,6 @@ mod system {
 #[cfg(windows)]
 mod system {
     use super::*;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -234,8 +222,7 @@ mod system {
 
     impl Native {
         pub fn of(window: &Window) -> Option<Native> {
-            let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
-            Some(Native(h.hwnd.get() as HWND))
+            ui::system::hwnd(window).map(Native)
         }
 
         /// The same, on the monitor of `beside` for all of them; without it, on that of the window in front.

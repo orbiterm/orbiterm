@@ -1,5 +1,17 @@
 //! The cards at the top: yours, the one to add a friend, the requests and the shelf of those waiting.
 use super::*;
+use orbiterm_ui::ease::{bezier, ease_out};
+
+/// The headband's light (`.hb`'s drop-shadow, whose 10 px are the deviation in WebKit): round its plate and the cloth at both sides of it.
+fn band_light(color: Hsla) -> [Div; 3] {
+    [(4.0, 20.0, 32.0, 22.0), (36.0, 10.0, 88.0, 42.0), (124.0, 20.0, 32.0, 26.0)]
+        .map(|(x, y, w, h)| div().absolute().left(relative(x / 160.0)).top(relative(y / 64.0)).w(relative(w / 160.0)).h(relative(h / 64.0)).shadow(vec![shade(color.opacity(0.45), 0.0, 18.0, 0.0)]))
+}
+
+/// The ring round a request that just came, `p` of the way through its one pulse.
+fn fresh_light(p: f32) -> Vec<BoxShadow> {
+    vec![shade(ca("accent", 0.35 * p), 0.0, 34.0 * p, 0.0), shade(ca("accent", 0.5 - 0.34 * p), 0.0, 0.0, 5.0 * p), shade(ca("accent", 0.9), 0.0, 0.0, 1.0)]
+}
 
 impl FriendsPage {
     /// You, as the server's answer says; until it is there (or when it fails) the saved name and tag stand.
@@ -36,7 +48,7 @@ impl FriendsPage {
                 .flex_col()
                 .items_end()
                 .gap(u(2.0))
-                .child(div().font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(u(16.0)).line_height(u(20.0)).text_color(c("hi")).child(value))
+                .child(div().font_family(orbiterm_ui::sysmono()).font_weight(FontWeight::SEMIBOLD).text_size(u(16.0)).line_height(u(20.0)).text_color(c("hi")).child(value))
                 .child(spaced(&upper(&t(label)), 0.07, u(10.5)).font_weight(FontWeight::SEMIBOLD).text_size(u(10.5)).line_height(u(12.0)).text_color(c("txt3")))
         };
         div()
@@ -53,15 +65,18 @@ impl FriendsPage {
             .rounded(u(12.0))
             .border_1()
             .border_color(ca("accent", 0.24))
-            .bg(linear_gradient(115.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(black().opacity(0.12), 0.6)))
+            .bg(black().opacity(0.12))
+            .relative()
             .cursor(pointer())
-            .hover(|s| s.border_color(ca("accent", 0.55)))
+            .text_selectable(true)
+            .hover(|s| s.border_color(ca("accent", 0.55)).bg(ca("accent", 0.05)))
             .aria_label(t("cloud.me.cardTip"))
             .tooltip(ui::tip(t("cloud.me.cardTip")))
             .on_click(cx.listener(|this, _, _, cx| this.profile("me", cx)))
+            .child(div().absolute().top_0().left_0().w(u(520.0)).h(u(160.0)).child(radial((0.0, 0.0), Far::Parts(1.0, 1.0), vec![(0.0, ca("accent", 0.16)), (0.7, ca("accent", 0.0))], 11.0)))
             .child(match (who.avatar.as_deref(), level > 0) {
                 (None, true) => match ui::headband::headband(level, cx) {
-                    Some(band) => div().flex_none().w(u(84.0)).h(u(84.0 * 0.4)).child(img(band).size_full()),
+                    Some(band) => div().relative().flex_none().w(u(84.0)).h(u(84.0 * 0.4)).children(band_light(color)).child(img(band).relative().size_full()),
                     None => portrait(None, &who.short, level, 68.0, if on { Ring::On } else { Ring::Off }, cx),
                 },
                 (avatar, _) => portrait(avatar, &who.short, level, 68.0, if on { Ring::On } else { Ring::Off }, cx),
@@ -81,7 +96,7 @@ impl FriendsPage {
                             .min_w_0()
                             .child(one_line(who.short.clone()).font_weight(FontWeight::SEMIBOLD).text_size(u(19.0)).line_height(u(24.0)).text_color(c("hi")))
                             .child(div().flex_none().italic().font_weight(FontWeight::MEDIUM).text_size(u(15.0)).text_color(c("txt3")).child(data::tag4(who.tag)))
-                            .children(shown.map(|b| div().flex_none().child(b)))
+                            .children(shown.map(|b| div().flex_none().ml(u(6.0)).mr(u(4.0)).child(b)))
                             .children(level_and_rank(level, 12.5).into_iter().next()),
                     )
                     .child(
@@ -98,7 +113,7 @@ impl FriendsPage {
                     )
                     .children(x.as_ref().map(|x| {
                         let share = (xp::pct(x) / 100.0).clamp(0.0, 1.0) as f32;
-                        div().mt(u(4.0)).w(u(260.0)).max_w_full().h(u(4.0)).rounded(u(2.0)).bg(color.opacity(0.14)).child(div().h_full().w(relative(share)).rounded(u(2.0)).bg(color))
+                        div().mt(u(4.0)).w(u(260.0)).max_w_full().h(u(4.0)).overflow_hidden().rounded(u(2.0)).bg(color.opacity(0.14)).child(div().h_full().w(relative(share)).rounded(u(2.0)).bg(color).shadow(vec![shade(color.opacity(0.6), 0.0, 6.0, 0.0)]))
                     })),
             )
             .child(
@@ -106,7 +121,7 @@ impl FriendsPage {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(u(if self.width <= 1400.0 { 18.0 } else { 30.0 }))
+                    .gap(u(if self.width <= 860.0 { 18.0 } else { 30.0 }))
                     .when(!narrow, |d| d.children(x.as_ref().map(|x| stat(xp::dur(x.today), "cloud.me.today"))).children(x.as_ref().map(|x| stat(xp::hours(x.total), "cloud.me.total"))))
                     .when(badges.as_ref().is_some_and(|b| b.medal), |d| {
                         d.child(
@@ -120,11 +135,11 @@ impl FriendsPage {
                                 .font_weight(FontWeight::BLACK)
                                 .text_size(u(10.0))
                                 .tooltip(ui::tip(t("cloud.me.medalTip")))
-                                .child(format!("★ {}", t("cloud.me.medal"))),
+                                .child(spaced(&format!("★ {}", t("cloud.me.medal")), 0.1, u(10.0))),
                         )
                     })
                     .when(!narrow, |d| d.children(badges.as_ref().map(|b| stat(b.earned.to_string(), "cloud.me.badges"))))
-                    .child(act("me-go", None, t("cloud.friends.profile"), Look::Plain, 30.0).child(ui::icon(icons::CHEVRON_RIGHT, 1.0, c("txt"))).on_click(cx.listener(|this, _, _, cx| {
+                    .child(act("me-go", None, t("cloud.friends.profile"), Look::Plain, 30.0).group_hover("me", |s| s.border_color(ca("accent", 0.7)).bg(ca("accent", 0.1)).text_color(c("hi"))).child(drawing(ONWARD, 15.0).mr(u(-3.0))).on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.profile("me", cx);
                     }))),
@@ -141,13 +156,18 @@ impl FriendsPage {
         let copy = handle.clone();
         let line = |icon: Option<&'static str>, col: &'static str, text: AnyElement| div().flex().items_center().gap(u(7.0)).min_w_0().text_color(c(col)).children(icon.map(|i| ui::icon(i, 14.0 / ui::TEXT, c(col)))).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text));
         let note = match &self.said {
-            Some(Said::Asked(h)) => Some(line(Some(CHECK), "green", rich(&t("cloud.friends.addSent"), &[("handle", h)]).into_any_element())),
+            Some(Said::Asked(h)) => Some(line(Some(CHECK), "green", rich(&t("cloud.friends.addSent"), &[("handle", h)], c("green"), FontWeight::SEMIBOLD).into_any_element())),
             Some(Said::Friends(h)) => Some(line(Some(CHECK), "green", tp("leaderboard.nowFriends", &[("handle", h)]).into_any_element())),
             Some(Said::Error(e)) => Some(line(None, "red", e.clone().into_any_element())),
             None if ready => Some(line(Some(CHECK), "txt3", t("cloud.friends.addReady").into_any_element())),
-            None => value.strip_suffix('#').filter(|n| !n.is_empty()).map(|n| line(None, "txt3", rich(&t("cloud.friends.addNeedTag"), &[("name", n)]).into_any_element())),
+            None => value.strip_suffix('#').filter(|n| !n.is_empty()).map(|n| line(None, "txt3", rich(&t("cloud.friends.addNeedTag"), &[("name", n)], c("txt2"), FontWeight::SEMIBOLD).into_any_element())),
         };
-        let go = act("add-send", None, t("cloud.friends.sendRequest"), Look::Main, 34.0);
+        let word = t("cloud.friends.sendRequest");
+        let go = if ready && !self.sending {
+            act("add-send", None, word, Look::Main, 34.0).on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+        } else {
+            act_off("add-send", None, word, Look::Main, 34.0, ui::mix(c("panel"), c("accent"), 0.06))
+        };
         div()
             .flex()
             .flex_col()
@@ -159,7 +179,7 @@ impl FriendsPage {
             .border_1()
             .border_color(if active { c("accent") } else { ca("accent", 0.38) })
             .bg(ca("accent", 0.06))
-            .when(active, |d| d.shadow(vec![BoxShadow { color: ca("accent", 0.14), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(3.0), inset: false }, BoxShadow { color: ca("accent", 0.18), offset: point(px(0.0), px(0.0)), blur_radius: px(30.0), spread_radius: px(0.0), inset: false }]))
+            .when(active, |d| d.shadow(vec![shade(ca("accent", 0.18), 0.0, 30.0, 0.0), shade(ca("accent", 0.14), 0.0, 0.0, 3.0)]))
             .map(|d| if self.width <= 1180.0 { d.w_full() } else { d.flex_none().w(u(600.0)) })
             .child(
                 div()
@@ -167,7 +187,7 @@ impl FriendsPage {
                     .items_center()
                     .gap(u(8.0))
                     .min_w_0()
-                    .child(ui::icon(icons::USER_PLUS, 16.0 / ui::TEXT, c("accent-soft")))
+                    .child(ui::icon(ADD_PERSON, 16.0 / ui::TEXT, c("accent-soft")))
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_size(u(13.5)).text_color(c("hi")).child(t("cloud.friends.addTitle")))
                     .child(
                         div().flex().items_center().gap(u(7.0)).min_w_0().ml_auto().text_size(u(12.0)).text_color(c("txt3")).child(div().flex_none().child(t("cloud.friends.yours"))).child(
@@ -183,13 +203,15 @@ impl FriendsPage {
                                 .border_1()
                                 .border_color(ca("accent", 0.28))
                                 .bg(black().opacity(0.2))
-                                .font_family(mono())
+                                .font_family(orbiterm_ui::sysmono())
+                                .font_weight(FontWeight::MEDIUM)
+                                .line_height(relative(1.0))
                                 .text_color(c("txt2"))
                                 .cursor(pointer())
                                 .hover(|s| s.border_color(ca("accent", 0.6)).text_color(c("hi")))
                                 .aria_label(t("cloud.friends.copyTip"))
                                 .tooltip(ui::tip(t("cloud.friends.copyTip")))
-                                .child(ui::icon(icons::COPY, 12.0 / ui::TEXT, c("txt2")))
+                                .child(drawing(COPY_NAME, 12.0))
                                 .child(one_line(handle))
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
@@ -202,8 +224,8 @@ impl FriendsPage {
                 div()
                     .flex()
                     .gap(u(8.0))
-                    .child(add_field(&self.add, active, 34.0, !value.is_empty()))
-                    .child(if ready && !self.sending { go.on_click(cx.listener(|this, _, window, cx| this.send(window, cx))) } else { ui::controls::off(go) }),
+                    .child(add_field(&self.add, active, 34.0))
+                    .child(go),
             )
             .children(note.map(|n| n.mt(u(-2.0)).text_size(u(12.0)).line_height(u(17.0))))
     }
@@ -216,7 +238,6 @@ impl FriendsPage {
         let p = &r.who;
         let color = if incoming { "accent" } else { "amber" };
         let name = |s: String| one_line(s).font_weight(FontWeight::SEMIBOLD).text_size(u(13.5)).line_height(u(18.0)).text_color(c("hi"));
-        let tag = |s: String| div().flex_none().italic().font_weight(FontWeight::MEDIUM).text_size(u(12.5)).text_color(c("txt3")).child(s);
         let head = div()
             .flex()
             .gap(u(12.0))
@@ -231,22 +252,24 @@ impl FriendsPage {
                     .gap(u(4.0))
                     .min_w_0()
                     .tooltip(ui::tip(t("cloud.friends.clickProfile")))
-                    .child(div().flex().items_center().gap(u(6.0)).min_w_0().child(name(p.name.clone())).child(tag(data::tag4(p.tag))).when(incoming && p.admin, |d| d.child(admin_mark(Mark::Row))))
+                    .child(div().flex().items_center().gap(u(6.0)).min_w_0().child(name(p.name.clone())).child(name_tag(data::tag4(p.tag))).when(incoming && p.admin, |d| d.child(admin_mark(Mark::Row))))
                     .child(div().flex().items_center().gap(u(6.0)).min_w_0().children(level_and_rank(p.level, 12.5))),
             )
             .when(incoming, |d| {
-                d.child(div().flex_none().font_family(mono()).text_size(u(11.5)).line_height(relative(1.0)).text_color(c("txt3")).child(if fresh {
-                    div().flex().items_center().h(u(18.0)).px(u(6.0)).rounded(u(9.0)).bg(c("accent")).text_color(c("ink")).font_family(sans()).font_weight(FontWeight::BOLD).text_size(u(10.0)).child(t("cloud.friends.new"))
+                d.child(div().flex_none().font_family(orbiterm_ui::sysmono()).font_weight(FontWeight::MEDIUM).text_size(u(11.5)).line_height(relative(1.0)).text_color(c("txt3")).child(if fresh {
+                    div().flex().items_center().h(u(18.0)).px(u(6.0)).rounded(u(9.0)).bg(c("accent")).text_color(c("ink")).font_family(sans()).font_weight(FontWeight::BOLD).text_size(u(10.0)).child(spaced(&t("cloud.friends.new"), 0.05, u(10.0)))
                 } else {
                     div().child(data::request_when(r.at))
                 }))
             });
         let button = |id: &'static str, icon, label: &str, look, yes: bool, cx: &mut Context<Self>| {
-            let b = act(id, icon, t(label), look, 32.0).flex_1();
-            let id = r.id.clone();
+            // `.sm`, the one button of a request you sent.
+            let small = |b: Stateful<Div>| if incoming { b } else { b.rounded(u(6.0)).text_size(u(12.5)) };
             if going {
-                return b;
+                return small(act_off(id, icon, t(label), look, 32.0, c("panel")).flex_1());
             }
+            let b = small(act(id, icon, t(label), look, 32.0).flex_1());
+            let id = r.id.clone();
             b.on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.answer(&id, yes, cx);
@@ -266,7 +289,12 @@ impl FriendsPage {
                     .enumerate()
                     .map(|(i, (m, f))| {
                         let url = m.avatar.as_deref().or(f.as_ref().and_then(|f| f.avatar.as_deref()));
-                        div().rounded_full().border_2().border_color(c("panel")).when(i > 0, |d| d.ml(u(-5.0))).child(person::face(url, &m.name, f.as_ref().map_or(m.level, |f| f.level), 18.0, 9.0, cx))
+                        div()
+                            .relative()
+                            .flex_none()
+                            .when(i > 0, |d| d.ml(u(-5.0)))
+                            .child(initial(url, &m.name, f.as_ref().map_or(m.level, |f| f.level), 18.0, 9.0, cx))
+                            .child(div().absolute().inset(u(-2.0)).rounded_full().border(u(2.0)).border_color(rgb(0x180e07)))
                     })
                     .collect();
                 let d = div().id("mutual").flex().items_center().gap(u(7.0)).min_w_0().text_color(c("txt2")).child(div().flex().flex_none().children(faces)).child(one_line(tp("cloud.friends.mutual", &[("count", &n.to_string())])));
@@ -309,20 +337,35 @@ impl FriendsPage {
             .border_1()
             .border_color(ca(color, if incoming { 0.55 } else { 0.45 }))
             .cursor(pointer())
-            .map(|d| if incoming { d.bg(linear_gradient(100.0, linear_color_stop(ca("accent", 0.17), 0.0), linear_color_stop(ca("accent", 0.045), 1.0))).shadow(vec![BoxShadow { color: ca("accent", 0.06), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: false }, BoxShadow { color: ca("accent", 0.1), offset: point(px(0.0), px(8.0)), blur_radius: px(30.0), spread_radius: px(0.0), inset: false }]) } else { d.border_dashed().bg(ca("amber", 0.035)) })
-            .hover(move |s| s.border_color(ca(color, 0.8)))
-            .when(fresh, |d| d.border_color(c("accent")).child(div().absolute().inset(u(-5.0)).rounded(u(15.0)).border(u(4.0)).border_color(ca("accent", 0.18))))
-            .when(going, |d| d.opacity(0.5))
+            .map(|d| if incoming {
+                // .17, .06 at 60 %, .04: what the first part has more lies over the second.
+                d.bg(linear_gradient(100.0, linear_color_stop(ca("accent", 0.06), 0.6), linear_color_stop(ca("accent", 0.04), 1.0)))
+                    .shadow(vec![shade(ca("accent", 0.1), 8.0, 30.0, 0.0), shade(ca("accent", 0.06), 0.0, 0.0, 1.0)])
+                    .child(div().absolute().inset_0().rounded(u(9.0)).bg(linear_gradient(100.0, linear_color_stop(ca("accent", 0.117), 0.0), linear_color_stop(ca("accent", 0.0), 0.6))))
+            } else {
+                d.border_dashed().bg(ca("amber", 0.035))
+            })
+            .hover(move |s| s.border_color(ca(color, if incoming { 0.85 } else { 0.75 })))
+            .when(fresh, |d| d.shadow(fresh_light(1.0)))
             .aria_label(if incoming { tp("cloud.friends.wantsYou", &[("handle", &p.handle())]) } else { p.handle() })
-            .on_click(cx.listener(move |this, _, _, cx| this.profile(&person, cx)))
+            .when(!going, |d| d.on_click(cx.listener(move |this, _, _, cx| this.profile(&person, cx))))
             .child(head)
             .children(line)
             .child(buttons);
         let card = self.placed(if incoming { Card::In(r.id.clone()) } else { Card::Out(r.id.clone()) }, card, window);
-        if !fresh || crate::native::reduce_motion() {
+        let still = crate::native::reduce_motion();
+        if going {
+            // Answered: it goes, and comes back if the server says no.
+            return if still { card.opacity(0.5).into_any_element() } else { card.with_animation(SharedString::from(format!("go-{}", r.id)), Animation::new(Duration::from_millis(180)).with_easing(ease_out), |d, p| d.opacity(1.0 - p)).into_any_element() };
+        }
+        if !fresh || still {
             return card.into_any_element();
         }
-        card.with_animation(SharedString::from(format!("in-{}", r.id)), Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()), |d, p| d.opacity(p).top(u(-6.0 * (1.0 - p)))).into_any_element()
+        card.with_animation(SharedString::from(format!("in-{}", r.id)), Animation::new(Duration::from_millis(700)), |d, p| {
+            let come = bezier(0.22, 1.0, 0.36, 1.0, (p * 700.0 / 240.0).min(1.0));
+            d.opacity(come).top(u(-6.0 * (1.0 - come))).shadow(fresh_light(ease_out(((p * 700.0 - 100.0) / 600.0).max(0.0))))
+        })
+        .into_any_element()
     }
 
     /// The requests: yours to answer first, then the ones you sent, side by side.
@@ -334,7 +377,7 @@ impl FriendsPage {
         if inc.is_empty() && out.is_empty() {
             return None;
         }
-        let mut row = div().id("requests").flex().flex_none().mt(u(16.0)).mx(u(-8.0)).pt(u(6.0)).px(u(8.0)).pb(u(8.0)).overflow_x_scroll();
+        let mut row = div().id("requests").flex().flex_none().mt(u(16.0)).mx(u(-8.0)).pt(u(6.0)).px(u(8.0)).pb(u(8.0)).overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::thin());
         row.style().restrict_scroll_to_axis = Some(true);
         let mut both = [(inc, true), (out, false)].into_iter().filter(|l| !l.0.is_empty()).peekable();
         while let Some((list, incoming)) = both.next() {

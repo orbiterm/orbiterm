@@ -3,6 +3,7 @@
 
 mod cards;
 mod drag;
+mod head;
 mod scopes;
 
 use cards::*;
@@ -19,11 +20,11 @@ use orbiterm_cloud::social;
 use orbiterm_notes::document::Block;
 use orbiterm_notes::library::{AiRecord, Card, ProjectRow};
 use orbiterm_notes::{markdown, secrets};
-use orbiterm_ui::controls::{Look, button};
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::online::ask;
 use orbiterm_ui::{icons, layer, pages, shape};
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -35,15 +36,12 @@ const GAP: f32 = 12.0;
 const CHIPS: usize = 4;
 /// A place is taken by the note in the hand once it rested over it this long.
 const DWELL: Duration = Duration::from_millis(80);
-/// How long the others take to make room.
-const SLIDE: f32 = 0.32;
 /// Shared notes whose text is on its way are drawn as bars, this long at most.
 const COMING: Duration = Duration::from_secs(8);
 const PAGE: &str = "notes";
 
 pub struct NotesBoard {
     find: Entity<InputState>,
-    said: &'static str,
     focus: FocusHandle,
     scope: Option<String>,
     notes: Vec<Rc<Tile>>,
@@ -61,7 +59,7 @@ pub struct NotesBoard {
     grid: (usize, f32, Bounds<Pixels>),
     lift: Option<Lift>,
     /// Where a tile that got another place comes from, and since when.
-    slides: HashMap<String, (Point<f32>, Instant)>,
+    slides: HashMap<String, Slide>,
     /// Shared notes that just came, without their text yet.
     coming: HashMap<String, Instant>,
     /// The invites being answered.
@@ -149,7 +147,7 @@ impl pages::Page for NotesBoard {
 
 impl NotesBoard {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let find = cx.new(|cx| InputState::new(window, cx).placeholder(t("notes.board.search")));
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder_from(|| t("notes.board.search")));
         let mut subs = vec![cx.subscribe(&find, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.search(cx);
@@ -162,7 +160,6 @@ impl NotesBoard {
         cx.set_global(Shown(cx.weak_entity()));
         let mut me = NotesBoard {
             find,
-            said: orbiterm_base::i18n::lang(),
             focus: cx.focus_handle(),
             scope: None,
             notes: Vec::new(),
@@ -218,6 +215,12 @@ impl NotesBoard {
 
     fn query(&self, cx: &App) -> String {
         self.find.read(cx).value().trim().to_owned()
+    }
+
+    fn clear_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.update(cx, |f, cx| f.set_value("", window, cx));
+        self.search(cx);
+        cx.notify();
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
@@ -364,11 +367,12 @@ impl NotesBoard {
         let mut items = vec![
             Item::new(t("notes.ctx.open"), move |_, cx| window::show(&opened, cx)),
             if n.note.pinned {
-                Item::off(t("notes.ctx.pinned").into())
+                Item::off(t("notes.ctx.pinned").into()).icon(glyph::CUT_PINNED)
             } else {
                 Item::new(t("notes.ctx.pin"), act(|l, id| {
                     l.pin_note(id);
                 }))
+                .icon(glyph::CUT_PINNED)
             },
         ];
         // The projects of the notes, then those of the live chats that have no note yet.
@@ -378,19 +382,27 @@ impl NotesBoard {
                 projects.push((dir, name.clone(), name));
             }
         }
-        // Main folds these into a list that opens beside "Move to project"; the kit has no flyout, so they follow it.
+        // The list that opens beside "Move to project", the note's own project ticked.
         let mut moves = Vec::new();
-        for (dir, name, label) in projects.into_iter().take(12) {
+        for (dir, name, label) in projects {
             let on = here.as_ref().is_some_and(|(d, _)| *d == dir);
-            let gone = if self.lost.contains(&dir) { t("notes.project.gone") } else { String::new() };
-            let (lib, id) = (lib.clone(), id.to_owned());
-            moves.push(Item::choice(label, gone, on, move |_, _| lib.set_project(&id, Some((&dir, &name)))));
+            let lib = lib.clone();
+            let id = id.to_owned();
+            moves.push(Item::choice(label, "", on, move |_, _| lib.set_project(&id, Some((&dir, &name)))).icon(glyph::FOLDER));
         }
-        moves.push(Item::choice(t("notes.project.none"), t("notes.project.noneHint"), here.is_none(), act(|l, id| l.set_project(id, None))));
-        items.push(Item::Under { label: t("notes.ctx.move").into(), items: moves });
-        items.push(if n.note.ai_hidden { Item::new(t("notes.ctx.aiShow"), act(|l, id| l.set_ai_hidden(id, false))) } else { Item::new(t("notes.ctx.aiHide"), act(|l, id| l.set_ai_hidden(id, true))) });
+        if !moves.is_empty() {
+            moves.push(Item::Separator);
+        }
+        moves.push(Item::choice(t("notes.project.none"), "", here.is_none(), act(|l, id| l.set_project(id, None))));
+        moves.push(Item::Head(t("notes.project.noneHint").into()));
+        items.push(Item::under(t("notes.ctx.move"), moves).icon(glyph::FOLDER));
+        items.push(if n.note.ai_hidden {
+            Item::new(t("notes.ctx.aiShow"), act(|l, id| l.set_ai_hidden(id, false))).icon(glyph::CUT_EYE)
+        } else {
+            Item::new(t("notes.ctx.aiHide"), act(|l, id| l.set_ai_hidden(id, true))).icon(glyph::CUT_EYE_OFF)
+        });
         items.push(Item::Separator);
-        items.push(Item::danger(t("notes.ctx.delete"), move |window, cx| crate::panel::ask_delete(&deleted, false, window, cx)));
+        items.push(Item::danger(t("notes.ctx.delete"), move |window, cx| crate::panel::ask_delete(&deleted, false, window, cx)).icon(glyph::CUT_TRASH));
         self.show_menu(items, at, window, cx);
     }
 
@@ -410,17 +422,15 @@ impl NotesBoard {
         let k = &ev.keystroke;
         if self.find.read(cx).focus_handle(cx).contains_focused(window, cx) {
             if k.key == "escape" && !self.query(cx).is_empty() {
-                self.find.update(cx, |f, cx| f.set_value("", window, cx));
-                self.search(cx);
+                self.clear_find(window, cx);
                 cx.stop_propagation();
-                cx.notify();
             }
             return;
         }
-        if k.key == "escape" && self.lift.take().is_some() {
+        if k.key == "escape" && self.lift.is_some() {
             cx.stop_active_drag(window);
             cx.stop_propagation();
-            return cx.notify();
+            return self.put_down(true, cx);
         }
         if !self.focus.is_focused(window) || k.modifiers.platform || k.modifiers.control {
             return;
@@ -478,7 +488,7 @@ impl NotesBoard {
         let cols = (((w + gap) / (MIN * u + gap)) as usize).max(1);
         let side = ((w - gap * (cols - 1) as f32) / cols as f32).floor();
         (self.grid, self.gap) = ((cols, side, area), gap);
-        self.slides.retain(|_, (_, since)| since.elapsed().as_secs_f32() < SLIDE);
+        self.slides.retain(|_, s| s.going());
         if !self.slides.is_empty() {
             window.request_animation_frame();
         }
@@ -517,106 +527,14 @@ impl Render for NotesBoard {
             self.read(cx);
         }
         if self.lift.is_some() && !cx.has_active_drag() {
-            self.put_down(cx);
+            self.put_down(false, cx);
         }
         // "5 min ago" stays true, while the board is on the screen.
         if let Some(next) = self.notes.iter().filter(|n| n.note.changed > 0.0).filter_map(|n| state::ago_holds(n.note.changed)).min() {
             self.after(Wait::Ago, next, cx, |_| {});
         }
-        orbiterm_ui::controls::hints(&mut self.said, &[(&self.find, "notes.board.search")], window, cx);
         let shown = self.shown().len();
-        let project = self.projects.iter().find(|p| Some(&p.dir) == self.scope.as_ref());
-        let count = self.notes.len().to_string();
-        let meta = match project {
-            Some(p) => tp("notes.board.countOf", &[("shown", &shown.to_string()), ("count", &count), ("project", &p.label)]),
-            None => tp("notes.board.count", &[("count", &count)]),
-        };
-        let lib = state::library(cx);
-        let deleted = lib.as_ref().and_then(|l| l.deleted_name()).map(|name| {
-            div()
-                .flex()
-                .items_center()
-                .gap(pt(6.0))
-                .min_w_0()
-                .text_color(c("dim"))
-                .child(orbiterm_ui::one_line(tp("notes.board.deleted", &[("name", &name)])))
-                .child(
-                    div()
-                        .id("undo-delete")
-                        .flex_none()
-                        .px(pt(8.0))
-                        .border_1()
-                        .border_color(c("accent"))
-                        .text_color(c("accent"))
-                        .cursor(shape::pointer())
-                        .hover(|s| s.bg(c("accent")).text_color(c("ink")))
-                        .role(Role::Button)
-                        .aria_label(t("notes.board.undo"))
-                        .on_click(move |_, _, _| {
-                            if let Some(l) = &lib {
-                                l.restore_note();
-                            }
-                        })
-                        .child(t("notes.board.undo")),
-                )
-        });
-        let open = self.card.is_some();
-        let tall = window.viewport_size().height - px(90.0);
-        let chip = ai::chip(open, cx)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|b, _, _, cx| {
-                    // The press puts an open card away: its click must not bring it back.
-                    b.closing = b.card.is_some();
-                    cx.stop_propagation();
-                }),
-            )
-            .on_click(cx.listener(|b, _, window, cx| {
-                if !std::mem::take(&mut b.closing) {
-                    b.open_card(window, cx);
-                }
-            }));
-        let chip = div().relative().ml_auto().child(chip).children(self.card.as_ref().map(|(card, _)| div().absolute().top(pt(33.0)).right(px(0.0)).child(deferred(div().max_h(tall).child(card.clone())).with_priority(1))));
-        let tools = div()
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .items_center()
-            .gap(pt(10.0))
-            .child(
-                div()
-                    .id("notes-find")
-                    .role(Role::SearchInput)
-                    .aria_label(t("notes.board.searchAria"))
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .min_w(pt(160.0))
-                    .max_w(pt(300.0))
-                    .h(pt(24.0))
-                    .px(pt(9.0))
-                    .border_1()
-                    .border_color(if self.find.read(cx).focus_handle(cx).contains_focused(window, cx) { c("accent") } else { crate::line() })
-                    .bg(black().opacity(0.25))
-                    .text_color(c("hi"))
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.find))),
-            )
-            .children(deleted)
-            .child(chip)
-            .child(button("board-new", t("notes.board.new"), Look::Main).h(pt(24.0)).on_click(cx.listener(|b, _, _, cx| b.new_note(cx))));
-
-        // The first word about AI: while some note has words, it is off, and nothing about it is open.
-        let quiet = orbiterm_notes::ai::mode() == orbiterm_notes::ai::Mode::Off && !open && state::global(cx).is_some_and(|n| n.read(cx).asked.is_none());
-        let hint = if quiet && self.notes.iter().any(|n| !n.lines.is_empty()) { *self.hint.get_or_insert_with(ai::hint_today) } else { false };
-        let hint = hint.then(|| {
-            let yes = cx.listener(|b: &mut Self, _: &ClickEvent, window, cx| b.open_card(window, cx));
-            let no = cx.listener(|b: &mut Self, _: &ClickEvent, _, cx| {
-                ai::hint_done();
-                b.hint = Some(false);
-                cx.notify();
-            });
-            ai::hint_card(yes, no)
-        });
+        let (meta, tools, hint) = (self.count(shown), self.tools(window, cx), self.first_word(cx));
         let banner = self.banner.clone().map(|text| {
             div().id("notes-banner").flex_none().px(pt(10.0)).py(pt(7.0)).rounded(pt(6.0)).bg(ca("accent", 0.12)).text_color(c("hi")).text_size(pt(11.5)).role(Role::Status).aria_label(text.clone()).child(text)
         });
@@ -631,9 +549,9 @@ impl Render for NotesBoard {
             |_, mut list, window, cx| list.paint(window, cx),
         )
         .size_full();
-        let scopes = self.scopes(cx);
+        let scopes = self.scopes(window, cx);
         let menu = self.menu.as_ref().map(|m| m.0.clone());
-        let body = orbiterm_ui::panel_numbered(t("notes.board.tag"), meta, Some(1)).size_full().child(
+        let body = orbiterm_ui::panel_numbered(t("notes.board.tag"), meta, Some(1)).size_full().text_selectable(false).child(
             div()
                 .flex()
                 .flex_col()
@@ -664,10 +582,10 @@ impl Render for NotesBoard {
             }))
             .on_key_down(cx.listener(|b, ev: &KeyDownEvent, window, cx| b.key(ev, window, cx)))
             .on_drag_move(cx.listener(|b, ev: &DragMoveEvent<Carried>, _, cx| {
-                let id = ev.drag(cx).tile.note.id.clone();
-                b.carry(&id, ev.event.position, cx);
+                let note = ev.drag(cx).clone();
+                b.carry(&note, ev.event.position, cx);
             }))
-            .on_drop(cx.listener(|b, _: &Carried, _, cx| b.put_down(cx)))
+            .on_drop(cx.listener(|b, _: &Carried, _, cx| b.put_down(false, cx)))
             .child(orbiterm_ui::scope::fs(body))
             .children(menu)
             .into_any_element()

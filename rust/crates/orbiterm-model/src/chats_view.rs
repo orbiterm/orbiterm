@@ -243,46 +243,37 @@ fn term_item(tm: &TermView) -> TermItem {
     TermItem { term: tm.clone(), text, label: tp("chats.term.aria", &[("job", &job)]) }
 }
 
-/// The list as it is drawn from the app's snapshot and the page's own state. `now`: ms.
-pub fn build(snap: &Snapshot, state: &PageState, now: f64) -> ListView {
-    let q = search_query(&state.query);
-    let mut buf = String::new();
-    let mut words = Words::new(now);
-    // A renamed chat by its own name or the title its AI gave it.
-    let rows: Vec<&RowView> = snap.rows.iter().filter(|r| q.is_empty() || search_hit(&[&r.title, r.orig_title.as_deref().unwrap_or(""), &r.last_prompt, &r.cwd], &q, &mut buf)).collect();
-    let terms: Vec<&TermView> = snap.terms.iter().filter(|t| q.is_empty() || search_hit(&[&t.title, &t.job, &t.cwd], &q, &mut buf)).collect();
-    // A starred chat is listed here live or not (its card on the dashboard too); the folders keep it out.
-    let favs: Vec<RowItem> = rows.iter().filter(|r| r.fav).map(|r| row_item(r, state, &mut words)).collect();
-
-    // The folders: the app's order, then the pinned ones, then any a row or a terminal names. A linked worktree is a folder of its
-    // own (the branch mark and its state on its strip), not a tree under its main folder.
-    struct G<'a> {
-        key: &'a str,
-        cwd: &'a str,
-        items: Vec<&'a RowView>,
-        terms: Vec<&'a TermView>,
-        pinned: bool,
-        total: usize,
-    }
-    struct Groups<'a> {
-        snap: &'a Snapshot,
-        list: Vec<G<'a>>,
-        at: HashMap<&'a str, usize>,
-        last: usize,
-    }
-    impl<'a> Groups<'a> {
-        fn of(&mut self, key: &'a str, cwd: &'a str) -> &mut G<'a> {
-            // A folder's rows come one after the other.
-            if self.list.get(self.last).is_none_or(|g| g.key != key) {
-                self.last = *self.at.entry(key).or_insert_with(|| {
-                    let cwd = self.snap.folders.get(key).map_or(cwd, |f| f.cwd.as_str());
-                    self.list.push(G { key, cwd, items: Vec::new(), terms: Vec::new(), pinned: false, total: 0 });
-                    self.list.len() - 1
-                });
-            }
-            &mut self.list[self.last]
+struct G<'a> {
+    key: &'a str,
+    cwd: &'a str,
+    items: Vec<&'a RowView>,
+    terms: Vec<&'a TermView>,
+    pinned: bool,
+    total: usize,
+}
+struct Groups<'a> {
+    snap: &'a Snapshot,
+    list: Vec<G<'a>>,
+    at: HashMap<&'a str, usize>,
+    last: usize,
+}
+impl<'a> Groups<'a> {
+    fn of(&mut self, key: &'a str, cwd: &'a str) -> &mut G<'a> {
+        // A folder's rows come one after the other.
+        if self.list.get(self.last).is_none_or(|g| g.key != key) {
+            self.last = *self.at.entry(key).or_insert_with(|| {
+                let cwd = self.snap.folders.get(key).map_or(cwd, |f| f.cwd.as_str());
+                self.list.push(G { key, cwd, items: Vec::new(), terms: Vec::new(), pinned: false, total: 0 });
+                self.list.len() - 1
+            });
         }
+        &mut self.list[self.last]
     }
+}
+
+/// The folders: the app's order, then the pinned ones, then any a row or a terminal names. A linked worktree is a folder of its own
+/// (the branch mark and its state on its strip), not a tree under its main folder.
+fn groups<'a>(snap: &'a Snapshot, state: &PageState, rows: &[&'a RowView], terms: &[&'a TermView]) -> Vec<G<'a>> {
     let mut groups = Groups { snap, list: Vec::with_capacity(snap.folders.len()), at: HashMap::with_capacity(snap.folders.len()), last: 0 };
     for k in &snap.order {
         groups.of(k, "");
@@ -298,10 +289,24 @@ pub fn build(snap: &Snapshot, state: &PageState, now: f64) -> ListView {
             g.items.push(r);
         }
     }
-    for tm in &terms {
+    for tm in terms {
         groups.of(&tm.key, &tm.cwd).terms.push(tm);
     }
-    let groups = groups.list;
+    groups.list
+}
+
+/// The list as it is drawn from the app's snapshot and the page's own state. `now`: ms.
+pub fn build(snap: &Snapshot, state: &PageState, now: f64) -> ListView {
+    let q = search_query(&state.query);
+    let mut buf = String::new();
+    let mut words = Words::new(now);
+    // A renamed chat by its own name or the title its AI gave it.
+    let rows: Vec<&RowView> = snap.rows.iter().filter(|r| q.is_empty() || search_hit(&[&r.title, r.orig_title.as_deref().unwrap_or(""), &r.last_prompt, &r.cwd], &q, &mut buf)).collect();
+    let terms: Vec<&TermView> = snap.terms.iter().filter(|t| q.is_empty() || search_hit(&[&t.title, &t.job, &t.cwd], &q, &mut buf)).collect();
+    // A starred chat is listed here live or not (its card on the dashboard too); the folders keep it out.
+    let favs: Vec<RowItem> = rows.iter().filter(|r| r.fav).map(|r| row_item(r, state, &mut words)).collect();
+
+    let groups = groups(snap, state, &rows, &terms);
 
     // The folder's name: its last path part; two folders with the same one fall back to the app's distinct label.
     let label_of = |g: &G| snap.folders.get(g.key).map_or(g.cwd, |f| f.label.as_str()).to_owned();

@@ -1,18 +1,19 @@
-//! The update button and "what's new, then install" (cloud.js renderUpdate / openUpdate). The corner's notes about a build are in
-//! `notices.rs`.
+//! The update button (cloud.js renderUpdate). The corner's notes about a build are in `notices.rs`, the window it opens is the
+//! settings' (`orbiterm_ui_settings::open_update`).
 
-use super::{current, notes, rich};
-use crate::chrome::{held, pk, pk_body, pk_button, pk_foot, pk_off, pk_title};
-use crate::common::app_version;
+use super::current;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::cloud::{State, Updating};
 use orbiterm_ui::online::{Online, OnlineEvent};
-use orbiterm_ui::{self as ui, c, ca, em, layer};
+use orbiterm_ui::scope::cpx;
+use orbiterm_ui::{self as ui, c, ca};
+use std::time::Duration;
 
-/// A download arrow over a tray.
-const ARROW: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"#000\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 2.5v7.5M4.6 6.8 8 10.2l3.4-3.4\"/><path d=\"M3 13.5h10\"/></svg>";
+/// A download arrow over a tray: the arrow drops into it while a build comes in.
+const TRAY: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"#000\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 13.5h10\"/></svg>";
+const DROP: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"#000\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 2.5v7.5M4.6 6.8 8 10.2l3.4-3.4\"/></svg>";
 
 /// " 42%", nothing when it isn't downloading.
 fn pct(s: &State) -> String {
@@ -49,10 +50,16 @@ impl UpdateButton {
         });
         UpdateButton { over: None, _sub: sub }
     }
+
+    /// Whether there is anything to say: without it the bar has no button, and no gap for one.
+    pub fn wanted(&self, cx: &App) -> bool {
+        let s = current(&self.over, cx);
+        s.update.is_some() || s.updating.is_some()
+    }
 }
 
 impl Render for UpdateButton {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = current(&self.over, cx);
         let busy = s.updating.is_some();
         if s.update.is_none() && !busy {
@@ -77,135 +84,47 @@ impl Render for UpdateButton {
         } else {
             tp("cloud.update.tipOut", &[("version", &version)])
         };
+        // `.topbtn.update`: a 13 px picture and 3 / 9 px of room.
+        let side = ui::scope::css_em(window, 13.0);
         let button = div()
             .id("update")
+            .group("update")
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.0))
-            .h(em(1.9))
-            .px(em(0.7))
+            .gap(cpx(6.0))
+            .py(cpx(3.0))
+            .px(cpx(9.0))
             .border_1()
-            .border_color(tint.opacity(0.6))
+            .border_color(tint.opacity(if paused { 0.7 } else { 0.6 }))
             .text_color(tint)
             .font_weight(FontWeight::BOLD)
+            .whitespace_nowrap()
             .aria_label(tip.clone())
-            .tooltip(ui::tip(tip))
-            .child(ui::icon(ARROW, 1.0, tint))
-            .child(label);
+            .tooltip(ui::tip(tip));
+        let part = move |svg: &'static str| ui::icon(svg, side, tint).group_hover("update", move |s| if busy { s } else { s.text_color(c("ink")) });
         if busy {
-            return button.cursor_default().into_any_element();
+            // `upd-drop`
+            let ease = ui::ease::ease_in;
+            let arrow = ui::motion::looping(Duration::from_secs(1), move |k| {
+                let seen = if k < 0.25 { ease(k / 0.25) } else if k < 0.7 { 1.0 } else { 1.0 - ease((k - 0.7) / 0.3) };
+                div().absolute().left_0().top(cpx((11.0 * ease(k) - 8.0) * 13.0 / 16.0)).opacity(seen).child(part(DROP)).into_any_element()
+            });
+            return button.cursor_default().child(div().relative().flex_none().overflow_hidden().child(part(TRAY)).child(arrow)).child(label).into_any_element();
         }
-        button
+        let button = button
             .cursor_pointer()
             .hover(|d| d.bg(tint).text_color(c("ink")).border_color(tint))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenUpdate)))
-            .into_any_element()
-    }
-}
-
-// ---------- the window: what's new, then install ----------
-
-pub struct UpdateDialog {
-    over: Option<State>,
-    lines: Vec<String>,
-    version: String,
-    scroll: ScrollHandle,
-    focus: FocusHandle,
-    _sub: Option<Subscription>,
-}
-
-/// Opens the update window as a sheet: the new version and what changed in it, then "update now". Nothing when no build is on
-/// offer.
-pub fn open_update(window: &mut Window, cx: &mut App) {
-    let s = current(&None, cx);
-    if s.update.is_none() {
-        return;
-    }
-    let view = cx.new(|cx| UpdateDialog::new(s, None, window, cx));
-    layer::sheet_bare(view, window, cx);
-}
-
-impl UpdateDialog {
-    /// `over`: a state to show instead of the app's (pictures); `s` is the one the window opens with.
-    pub fn new(s: State, over: Option<State>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let u = s.update.clone().unwrap_or_default();
-        let lines = notes::lines(&u.notes);
-        let sub = Online::global(cx).map(|o| {
-            cx.subscribe_in(&o, window, |this, _, ev: &OnlineEvent, window, cx| {
-                if matches!(ev, OnlineEvent::State) {
-                    let s = current(&this.over, cx);
-                    // A build that is gone and nothing under way: the window has nothing to say.
-                    if s.update.is_none() && s.updating.is_none() {
-                        layer::close_sheet(window, cx);
-                    }
-                    cx.notify();
-                }
-            })
-        });
-        UpdateDialog { over, lines, version: u.version, scroll: ScrollHandle::new(), focus: cx.focus_handle(), _sub: sub }
-    }
-}
-
-impl Focusable for UpdateDialog {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Render for UpdateDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let s = current(&self.over, cx);
-        let busy = s.updating.is_some();
-        let version = s.update.as_ref().map(|u| u.version.clone()).unwrap_or_else(|| self.version.clone());
-        let lines: Vec<String> = if self.lines.is_empty() { vec![t("cloud.update.fixes")] } else { self.lines.clone() };
-        let (from, arrow) = (app_version(cx), "→");
-        let go = pk_button("up-go", if busy { t("cloud.update.updatingDots") } else { t("cloud.update.now") }, true);
-        let later = pk_button("up-later", t("cloud.update.later"), false);
-        let progress = s.update_progress.filter(|_| busy);
-        let dialog = pk(36.8)
-            .id("update-dialog")
-            .track_focus(&self.focus)
-            .role(Role::Dialog)
-            .aria_label(t("cloud.update.title"))
-            .child(pk_title(t("cloud.update.title"), format!("{from} {arrow} {version}").trim_start_matches([' ', '→']).to_owned(), Some(c("green"))))
-            .child(
-                pk_body()
-                    .child(div().mb(px(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(tp("cloud.update.whatsNew", &[("version", &version)])))
-                    .child(
-                        div().id("up-notes").max_h(px(f32::from(window.viewport_size().height) * 0.42)).overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().children(lines.into_iter().enumerate().map(|(i, l)| {
-                            div()
-                                .relative()
-                                .mb(px(7.0))
-                                .pl(px(16.0))
-                                .text_color(c("hi"))
-                                .line_height(relative(1.45))
-                                .child(div().absolute().left(px(2.0)).text_color(c("green")).font_weight(FontWeight::BOLD).child("›"))
-                                .child(rich::text(("up-line", i), &l))
-                        })),
-                    )
-                    .when_some(progress, |d, p| {
-                        d.child(div().mt(px(12.0)).mb(px(4.0)).h(px(6.0)).rounded(px(3.0)).bg(ca("accent", 0.15)).overflow_hidden().child(div().h_full().w(relative(p as f32)).rounded(px(3.0)).bg(c("accent"))))
-                    })
-                    .child(div().min_h(em(1.4)).text_color(if busy { c("green") } else { c("dim") }).child(if busy { updating_word(&s).unwrap_or_default() } else { String::new() })),
-            )
-            .child(
-                pk_foot()
-                    .child(ui::one_line(t("cloud.update.restartNote")).flex_1().text_color(c("dim")))
-                    .child(if busy { pk_off(later) } else { later.on_click(|_, window, cx| layer::close_sheet(window, cx)) })
-                    .child(if busy {
-                        pk_off(go)
-                    } else {
-                        go.on_click(|_, _, cx| install(cx))
-                    }),
-            )
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "enter" && current(&this.over, cx).updating.is_none() {
-                    install(cx);
-                    cx.stop_propagation();
-                }
-            }));
-        held(busy, dialog)
+            .child(div().relative().flex_none().child(part(TRAY)).child(div().absolute().inset_0().child(part(DROP))))
+            .child(label);
+        // `hk-glow`
+        ui::motion::looping(Duration::from_millis(2200), move |k| {
+            let k = ui::ease::ease_in_out(1.0 - (2.0 * k - 1.0).abs());
+            button.shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("green", 0.5 * k)).blur_radius(cpx(14.0 * k))]).into_any_element()
+        })
+        .into_any_element()
     }
 }
 

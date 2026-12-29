@@ -24,6 +24,8 @@ use orbiterm_cloud::leaderboard::{self as lb, BoardQuery};
 use orbiterm_cloud::xp;
 use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_ui::controls::{Picked, Select};
+use orbiterm_ui::fade::{Edge, faded};
+use orbiterm_ui::notice::light;
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use orbiterm_ui::pages::{self, Page};
 use orbiterm_ui::shape::pointer;
@@ -171,6 +173,8 @@ pub struct Leaderboard {
     pub(crate) all: Vec<Row>,
     pub(crate) items: Vec<Item>,
     me_item: Option<usize>,
+    /// How tall the head (the podium) was when it was last on the screen.
+    head_tall: Pixels,
     pub(crate) list: ListState,
     /// Your own row is out of sight.
     away: bool,
@@ -192,12 +196,16 @@ pub struct Leaderboard {
     // When each movement began: people coming in, bars growing, the hours counting up, a new live number, rows sliding, the
     // week's goal reached.
     pub(crate) entered: Option<Instant>,
+    /// The place on the podium the pointer is over.
+    pub(crate) over: Option<usize>,
     pub(crate) grown: Option<Instant>,
     pub(crate) counting: Option<Instant>,
     counted: bool,
     pub(crate) ticked: Option<Instant>,
     pub(crate) slide: Option<Slide>,
     pub(crate) goal: Option<Instant>,
+    /// The control of the bar whose choice was changed, and when.
+    slid: Option<(&'static str, Instant)>,
     _subs: Vec<Subscription>,
 }
 
@@ -271,6 +279,7 @@ impl Leaderboard {
             all: Vec::new(),
             items: Vec::new(),
             me_item: None,
+            head_tall: px(0.0),
             list: ListState::new(0, ListAlignment::Top, px(600.0)),
             away: false,
             working,
@@ -287,12 +296,14 @@ impl Leaderboard {
             week_scroll: ScrollHandle::new(),
             rows_focus: HashMap::new(),
             entered: None,
+            over: None,
             grown: None,
             counting: None,
             counted: false,
             ticked: None,
             slide: None,
             goal: None,
+            slid: None,
             _subs: subs,
         };
         if working.is_some() {
@@ -356,9 +367,6 @@ pub(crate) fn week_days(days: &[Option<i64>], days_end: Option<&str>, live: bool
 
 // ---------- drawing ----------
 
-impl Leaderboard {
-}
-
 impl Render for Leaderboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_fresh(cx);
@@ -393,7 +401,7 @@ impl Render for Leaderboard {
         .absolute()
         .size_full();
         let strips = staging::strips(cx);
-        orbiterm_ui::panel(t("cloud.view.leaderboard"), meta).size_full().track_focus(&self.focus).on_key_down(cx.listener(Self::key)).children(strips).child(
+        orbiterm_ui::panel_numbered(t("cloud.view.leaderboard"), meta, Some(1)).size_full().track_focus(&self.focus).on_key_down(cx.listener(Self::key)).children(strips).child(
             div()
                 .relative()
                 .flex_1()

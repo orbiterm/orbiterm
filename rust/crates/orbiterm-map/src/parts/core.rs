@@ -25,9 +25,6 @@ const RC: f32 = 118.0; // core radius in canvas px
 const K: f32 = RC / 55.0; // the 2D core radius was about 55 px
 
 pub struct Core {
-    pub group: NodeId,
-    pub occluder: NodeId,
-    pub body: NodeId,
     fonts: Fonts,
     halo_mat: Material,
     ticks_mat: Material,
@@ -75,7 +72,7 @@ impl Core {
 
         let occluder_cv = Canvas::new(256, 256);
         let occluder_tex = occluder_cv.to_texture(tex_opts());
-        let (occluder, _) = sprite(scene, occluder_tex.clone(), &|d| {
+        sprite(scene, occluder_tex.clone(), &|d| {
             d.transparent = false;
             d.depth_write = true;
             d.alpha_test = 0.5;
@@ -99,12 +96,9 @@ impl Core {
 
         let body_cv = Canvas::new(S, S);
         let body_tex = body_cv.to_texture(tex_opts());
-        let (body, _) = sprite(scene, body_tex.clone(), &|_| {});
+        sprite(scene, body_tex.clone(), &|_| {});
 
         let mut core = Core {
-            group,
-            occluder,
-            body,
             fonts: fonts.clone(),
             halo_mat,
             ticks_mat,

@@ -20,7 +20,8 @@ use crate::{
     DispatchPhase, Display, Element, ElementId, Entity, EntityId, ExternalDragPayload,
     ExternalDragPayloadSource, FileDropEvent, FocusHandle, Global, GlobalElementId, Hitbox,
     HitboxBehavior, HitboxId, InspectorElementId, IsZero, KeyContext, KeyDownEvent, KeyUpEvent,
-    KeyboardButton, KeyboardClickEvent, LayoutId, LongPressEvent, ModifiersChangedEvent,
+    ContentMask, DefiniteLength, ScrollBar,
+    KeyboardButton, KeyboardClickEvent, LINE, LayoutId, LongPressEvent, ModifiersChangedEvent,
     MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels,
     Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled, Task,
@@ -42,7 +43,11 @@ use std::{
     time::Duration,
 };
 
-use super::ImageCacheProvider;
+use super::{
+    ImageCacheProvider,
+    scroll_bar::{Bars, ScrollState, ScrollTarget, Scrolled, inside_border},
+    scroll_motion::Way,
+};
 
 #[cfg(feature = "stacker")]
 type StackSafe<T> = stacksafe::StackSafe<T>;
@@ -793,6 +798,12 @@ pub trait InteractiveElement: Sized {
     /// Retrieve the interactivity state associated with this element
     fn interactivity(&mut self) -> &mut Interactivity;
 
+    /// ORBITERM: css's `scrollbar-width` and `scrollbar-color` for this box, where they aren't the usual ones.
+    fn scroll_bar(mut self, bar: ScrollBar) -> Self {
+        self.interactivity().scroll_bar = Some(Box::new(bar));
+        self
+    }
+
     /// Assign this element to a group of elements that can be styled together
     fn group(mut self, group: impl Into<SharedString>) -> Self {
         self.interactivity().group = Some(group.into());
@@ -1299,6 +1310,13 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// ORBITERM: css's `user-select`. Unless it is said here, the text in what is pressed or dragged (anything with such a
+    /// cursor, a drag or a button's role) can't be selected, all other text can.
+    fn text_selectable(mut self, can: bool) -> Self {
+        self.interactivity().selects_text = Some(can);
+        self
+    }
+
     /// Set the bounds of this element as a window control area for the platform window.
     /// The fluent API equivalent to [`Interactivity::window_control_area`].
     fn window_control_area(mut self, area: WindowControlArea) -> Self {
@@ -1589,6 +1607,12 @@ pub trait StatefulInteractiveElement: InteractiveElement {
     /// See [`Style::restrict_scroll_to_axis`](crate::Style::restrict_scroll_to_axis) for details.
     fn restrict_scroll_to_axis(mut self) -> Self {
         self.interactivity().base_style.restrict_scroll_to_axis = Some(true);
+        self
+    }
+
+    /// ORBITERM: css's `overscroll-behavior: contain`: at its end this box doesn't hand the wheel on to the one it lies in.
+    fn contain_scroll(mut self) -> Self {
+        self.interactivity().contains_scroll = true;
         self
     }
 
@@ -2027,6 +2051,12 @@ impl Element for Div {
         // Equivalent to an HTML div with no role.
         self.interactivity
             .override_role
+            // ORBITERM: something with a name that can be clicked is a button, as in a page.
+            .or_else(|| {
+                let own = &self.interactivity;
+                (own.aria.label.is_some() && !own.click_listeners.is_empty())
+                    .then_some(accesskit::Role::Button)
+            })
             .filter(|role| *role != accesskit::Role::GenericContainer)
     }
 
@@ -2132,6 +2162,7 @@ impl Element for Div {
             (child_max - child_min).into()
         };
 
+        let scroll_state = self.interactivity.scroll_state.clone();
         self.interactivity.prepaint(
             global_id,
             inspector_id,
@@ -2145,8 +2176,9 @@ impl Element for Div {
                     return hitbox;
                 }
 
+                let stretched = scroll_state.map(|state| state.borrow_mut().stretched(window)).unwrap_or_default();
                 window.with_image_cache(image_cache, |window| {
-                    window.with_element_offset(scroll_offset, |window| {
+                    window.with_element_offset(scroll_offset + stretched, |window| {
                         if let Some(order_fn) = &self.prepaint_order_fn {
                             let order = order_fn(window, cx);
                             for idx in order {
@@ -2259,6 +2291,16 @@ pub struct Interactivity {
     pub(crate) scroll_anchor: Option<ScrollAnchor>,
     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
     pub(crate) ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
+    /// ORBITERM: how far the box can move, known from its prepaint on.
+    pub(crate) scroll_max: Cell<Point<Pixels>>,
+    /// ORBITERM: css's `overscroll-behavior: contain`.
+    pub(crate) contains_scroll: bool,
+    /// ORBITERM: css's `scrollbar-width` and `scrollbar-color`.
+    pub(crate) scroll_bar: Option<Box<ScrollBar>>,
+    pub(crate) scroll_state: Option<Rc<RefCell<ScrollState>>>,
+    pub(crate) scroll_bars: Option<Box<Bars>>,
+    /// ORBITERM: whether the text in it can be selected.
+    pub(crate) selects_text: Option<bool>,
     pub(crate) group: Option<SharedString>,
     /// The base style of the element, before any modifications are applied
     /// by focus, active, etc.
@@ -2386,6 +2428,7 @@ impl Interactivity {
                     let scroll_handle_state = scroll_handle.0.borrow();
                     self.scroll_offset = Some(scroll_handle_state.offset.clone());
                     self.ongoing_scroll = Some(scroll_handle_state.ongoing_scroll.clone());
+                    self.scroll_state = Some(scroll_handle_state.scroll_state.clone());
                 } else if (self.base_style.overflow.x == Some(Overflow::Scroll)
                     || self.base_style.overflow.y == Some(Overflow::Scroll))
                     && let Some(element_state) = element_state.as_mut()
@@ -2402,9 +2445,11 @@ impl Interactivity {
                             .get_or_insert_with(|| Rc::new(RefCell::new(OngoingScroll::default())))
                             .clone(),
                     );
+                    self.scroll_state = Some(element_state.scroll_state.get_or_insert_with(Rc::default).clone());
                 }
 
-                let style = self.compute_style_internal(None, element_state.as_mut(), window, cx);
+                let mut style = self.compute_style_internal(None, element_state.as_mut(), window, cx);
+                self.leave_room_for_scroll_bars(&mut style, window);
                 let layout_id = f(style, window, cx);
                 (layout_id, element_state)
             },
@@ -2508,15 +2553,50 @@ impl Interactivity {
 
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
+                            let text_box = window.begin_text_box(self.can_select_text(&style));
+                            let hitbox_id = hitbox.as_ref().map(|hitbox| hitbox.id);
+                            let mask = self.scroll_room_mask(bounds, &style, window);
                             let result = window.with_element_opacity(style.opacity, |window| {
-                                f(&style, scroll_offset, hitbox, window, cx)
+                                window.with_content_mask(mask, |window| {
+                                    f(&style, scroll_offset, hitbox, window, cx)
+                                })
                             });
+                            window.end_text_box(
+                                text_box,
+                                bounds,
+                                crate::text_select::BoxTraits {
+                                    clicked: !self.click_listeners.is_empty(),
+                                    scrolls: self.scroll_offset.is_some(),
+                                    hitbox: hitbox_id,
+                                    focus: self.tracked_focus_handle.as_ref().map(|focus| focus.id),
+                                },
+                            );
+                            if let Some(hitbox) = hitbox_id {
+                                self.prepaint_scroll_bars(bounds, &style, hitbox, window, cx);
+                            }
                             (result, element_state)
                         },
                     )
                 })
             },
         )
+    }
+
+    /// ORBITERM: whether the text in it can be selected (text_select.rs). None: as around it.
+    fn can_select_text(&self, style: &Style) -> Option<bool> {
+        let pressed = || {
+            let cursor = style.mouse_cursor.unwrap_or_default();
+            self.window_control.is_some()
+                || self.drag_listener.is_some()
+                || !matches!(cursor, crate::CursorStyle::Arrow | crate::CursorStyle::IBeam)
+                || self.override_role == Some(accesskit::Role::Button)
+                || (self.aria.label.is_some() && !self.click_listeners.is_empty())
+        };
+        let hidden = style.visibility == Visibility::Hidden || style.display == Display::None;
+        if hidden {
+            return Some(false);
+        }
+        self.selects_text.or_else(|| pressed().then_some(false))
     }
 
     fn should_insert_hitbox(&self, style: &Style, window: &Window, cx: &App) -> bool {
@@ -2587,7 +2667,8 @@ impl Interactivity {
                 .padding
                 .to_pixels(bounds.size.into(), rem_size)
                 .map(|edge| window.pixel_snap(*edge));
-            let padding_size = size(padding.left + padding.right, padding.top + padding.bottom);
+            let room = self.scroll_state.as_ref().map(|state| state.borrow().room()).unwrap_or_default();
+            let padding_size = size(padding.left + padding.right + room.x, padding.top + padding.bottom + room.y);
             // The floating point values produced by Taffy and ours often vary
             // slightly after ~5 decimal places. This can lead to cases where after
             // subtracting these, the container becomes scrollable for less than
@@ -2595,12 +2676,15 @@ impl Interactivity {
             // high for the maximum scroll, we round the scroll max to 2 decimal
             // places here.
             let padded_content_size = self.content_size + padding_size;
-            let scroll_max = Point::from(padded_content_size - bounds.size)
-                .map(round_to_two_decimals)
-                .max(&Default::default());
+            let beyond = Point::from(padded_content_size - bounds.size).map(round_to_two_decimals);
+            let scroll_max = beyond.max(&Default::default());
+            self.scroll_max.set(beyond);
             // Clamp scroll offset in case scroll max is smaller now (e.g., if children
             // were removed or the bounds became larger).
             let mut scroll_offset = scroll_offset.borrow_mut();
+            if let Some(state) = &self.scroll_state {
+                state.borrow_mut().advance(&mut scroll_offset, window);
+            }
 
             scroll_offset.x = scroll_offset.x.clamp(-scroll_max.x, px(0.));
             if scroll_to_bottom {
@@ -2618,6 +2702,58 @@ impl Interactivity {
         } else {
             Point::default()
         }
+    }
+
+    /// ORBITERM: what the scroll bars took from the box in the last frame. With a bar on one side only and scrolling both ways,
+    /// the padding makes the room: `scrollbar_width` would take it on both sides.
+    fn leave_room_for_scroll_bars(&self, style: &mut Style, window: &Window) {
+        let Some(room) = self.scroll_state.as_ref().map(|state| state.borrow().room()) else {
+            return;
+        };
+        if room == Point::default() {
+            return;
+        }
+        let is_scroll = |overflow| overflow == Overflow::Scroll;
+        if is_scroll(style.overflow.x) != is_scroll(style.overflow.y) || (room.x > px(0.) && room.y > px(0.)) {
+            style.scrollbar_width = room.x.max(room.y).into();
+            return;
+        }
+        let rem_size = window.rem_size();
+        for (padding, room) in [(&mut style.padding.right, room.x), (&mut style.padding.bottom, room.y)] {
+            if let DefiniteLength::Absolute(length) = *padding {
+                *padding = (length.to_pixels(rem_size) + room).into();
+            }
+        }
+    }
+
+    fn scroll_room_mask(&self, bounds: Bounds<Pixels>, style: &Style, window: &Window) -> Option<ContentMask<Pixels>> {
+        let state = self.scroll_state.as_ref()?.borrow();
+        state.mask(inside_border(bounds, style, window))
+    }
+
+    fn prepaint_scroll_bars(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        style: &Style,
+        hitbox: HitboxId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (Some(offset), Some(state)) = (&self.scroll_offset, &self.scroll_state) else {
+            return;
+        };
+        let place = *offset.borrow();
+        let scrolled = Scrolled {
+            id: Rc::as_ptr(offset) as usize,
+            hitbox,
+            bounds: inside_border(bounds, style, window),
+            axes: point(style.overflow.x == Overflow::Scroll, style.overflow.y == Overflow::Scroll),
+            beyond: self.scroll_max.get(),
+            at: point(-place.x, -place.y),
+            moved: state.borrow_mut().moved_to(place),
+        };
+        self.scroll_bars =
+            ScrollState::prepaint(state, self.scroll_bar.as_deref().copied(), scrolled, window, cx).map(Box::new);
     }
 
     /// Paint this element according to this interactivity state's configured styles
@@ -2737,7 +2873,13 @@ impl Interactivity {
                                             }
                                         }
 
-                                        f(&style, window, cx);
+                                        let mask = self.scroll_room_mask(bounds, &style, window);
+                                        window.with_content_mask(mask, |window| f(&style, window, cx));
+                                        if let Some(bars) = self.scroll_bars.take()
+                                            && let Some(offset) = &self.scroll_offset
+                                        {
+                                            bars.paint(ScrollTarget::Offset(offset.clone()), window, cx);
+                                        }
 
                                         if let Some(_hitbox) = hitbox {
                                             #[cfg(any(feature = "inspector", debug_assertions))]
@@ -3236,7 +3378,10 @@ impl Interactivity {
                         }
                         // Fire click handlers during the bubble phase.
                         DispatchPhase::Bubble => {
-                            if let Some(mouse_down) = captured_mouse_down.take() {
+                            // ORBITERM: letting go of selected text is no click.
+                            if let Some(mouse_down) = captured_mouse_down.take()
+                                && !window.text_was_dragged()
+                            {
                                 let btn = mouse_down.button;
 
                                 let mouse_click = ClickEvent::Mouse(MouseClickEvent {
@@ -3461,19 +3606,33 @@ impl Interactivity {
         window: &mut Window,
         _cx: &mut App,
     ) {
-        if let Some(scroll_offset) = self.scroll_offset.clone() {
+        if let (Some(scroll_offset), Some(scroll_state)) = (self.scroll_offset.clone(), self.scroll_state.clone()) {
             let ongoing_scroll = self.ongoing_scroll.clone();
             let overflow = style.overflow;
             let allow_concurrent_scroll = style.allow_concurrent_scroll;
             let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
-            let line_height = window.line_height();
             let hitbox = hitbox.clone();
             let current_view = window.current_view();
+            let id = Rc::as_ptr(&scroll_offset) as usize;
+            // Less than a pixel is nothing to scroll.
+            let scroll_max = self
+                .scroll_max
+                .get()
+                .map(|max| if max < px(1.) { Pixels::ZERO } else { max });
+            let contains = self.contains_scroll;
+            let target = ScrollTarget::Offset(scroll_offset.clone());
+            window.listen_for_scroll_keys(&hitbox, &scroll_state, &target);
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
-                    let mut scroll_offset = scroll_offset.borrow_mut();
-                    let old_scroll_offset = *scroll_offset;
-                    let mut delta = event.delta.pixel_delta(line_height);
+                if phase == DispatchPhase::Capture {
+                    window.hold_scroll(id, hitbox.id);
+                } else if window.may_scroll(id, &hitbox) {
+                    if super::lays_fingers(event) && scroll_max != Point::default() {
+                        scroll_state.borrow_mut().touched();
+                        window.scroll_chain.take(id);
+                        cx.notify(current_view);
+                        return;
+                    }
+                    let mut delta = event.delta.pixel_delta(LINE);
 
                     if restrict_scroll_to_axis
                         && event.delta.precise()
@@ -3484,22 +3643,24 @@ impl Interactivity {
                             .filter(&mut delta, event.touch_phase);
                     }
 
+                    // ORBITERM: a box that goes one way and takes both turns goes by the larger.
+                    let larger = if delta.x.abs() > delta.y.abs() { delta.x } else { delta.y };
                     let mut delta_x = match overflow.x {
-                        Overflow::Scroll if !delta.x.is_zero() => delta.x,
                         Overflow::Scroll
                             if !restrict_scroll_to_axis && overflow.y != Overflow::Scroll =>
                         {
-                            delta.y
+                            larger
                         }
+                        Overflow::Scroll => delta.x,
                         _ => Pixels::ZERO,
                     };
                     let mut delta_y = match overflow.y {
-                        Overflow::Scroll if !delta.y.is_zero() => delta.y,
                         Overflow::Scroll
                             if !restrict_scroll_to_axis && overflow.x != Overflow::Scroll =>
                         {
-                            delta.x
+                            larger
                         }
+                        Overflow::Scroll => delta.y,
                         _ => Pixels::ZERO,
                     };
                     if !allow_concurrent_scroll && !delta_x.is_zero() && !delta_y.is_zero() {
@@ -3509,10 +3670,28 @@ impl Interactivity {
                             delta_x = Pixels::ZERO;
                         }
                     }
-                    scroll_offset.y += delta_y;
-                    scroll_offset.x += delta_x;
-                    if *scroll_offset != old_scroll_offset {
-                        cx.notify(current_view);
+                    // ORBITERM: what can't move lets the wheel through to the box it lies in.
+                    let by = point(delta_x, delta_y);
+                    let moves = ScrollState::turn(&scroll_state, event, by, &target, window, cx).unwrap_or_else(|| {
+                        let mut scroll_offset = scroll_offset.borrow_mut();
+                        let to = (*scroll_offset + by).max(&-scroll_max).min(&Point::default());
+                        let moves = std::mem::replace(&mut *scroll_offset, to) != to;
+                        if moves {
+                            scroll_state.borrow_mut().glide = None;
+                            cx.notify(current_view);
+                        }
+                        moves
+                    });
+                    // Chromium keeps it also when all fits.
+                    let keeps = |delta: Pixels, max: Pixels| {
+                        contains && !delta.is_zero() && (cfg!(windows) || !max.is_zero())
+                    };
+                    if moves
+                        || window.scroll_chain.is_held_by(id)
+                        || keeps(delta_x, scroll_max.x)
+                        || keeps(delta_y, scroll_max.y)
+                    {
+                        window.scroll_chain.take(id);
                     }
                 }
             });
@@ -3755,6 +3934,7 @@ pub struct InteractiveElementState {
     pub(crate) pending_keyboard_down: Option<Rc<RefCell<Option<u64>>>>,
     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
     ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
+    scroll_state: Option<Rc<RefCell<ScrollState>>>,
     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
     long_press_tooltip_active: Option<Rc<Cell<bool>>>,
 }
@@ -4370,6 +4550,7 @@ impl ScrollAnchor {
 struct ScrollHandleState {
     offset: Rc<RefCell<Point<Pixels>>>,
     ongoing_scroll: Rc<RefCell<OngoingScroll>>,
+    scroll_state: Rc<RefCell<ScrollState>>,
     bounds: Bounds<Pixels>,
     max_offset: Point<Pixels>,
     child_bounds: Vec<Bounds<Pixels>>,
@@ -4389,6 +4570,39 @@ enum ScrollStrategy {
     #[default]
     FirstVisible,
     Top,
+}
+
+/// ORBITERM: what `ScrollHandle::prepaint_own` leaves for the paint.
+pub struct OwnScroll(Interactivity);
+
+impl OwnScroll {
+    fn style() -> Style {
+        let mut style = Style::default();
+        style.overflow.y = Overflow::Scroll;
+        style
+    }
+
+    /// What a bar takes from the element, at its right.
+    pub fn room(&self) -> Pixels {
+        self.0.scroll_state.as_ref().map_or(px(0.), |state| state.borrow().room().x)
+    }
+
+    /// How far beside `offset` the content is drawn: fingers have pulled it past its end.
+    pub fn stretched(&self, window: &Window) -> Pixels {
+        self.0.scroll_state.as_ref().map_or(px(0.), |state| state.borrow_mut().stretched(window).y)
+    }
+
+    /// Before the content is painted, whose own listeners go first.
+    pub fn listen(&self, hitbox: &Hitbox, window: &mut Window, cx: &mut App) {
+        self.0.paint_scroll_listener(hitbox, &Self::style(), window, cx);
+    }
+
+    /// Over the content.
+    pub fn paint(mut self, window: &mut Window, cx: &mut App) {
+        if let (Some(bars), Some(offset)) = (self.0.scroll_bars.take(), self.0.scroll_offset.take()) {
+            bars.paint(ScrollTarget::Offset(offset), window, cx);
+        }
+    }
 }
 
 /// A handle to the scrollable aspects of an element.
@@ -4549,6 +4763,65 @@ impl ScrollHandle {
     pub fn set_offset(&self, position: Point<Pixels>) {
         let state = self.0.borrow();
         *state.offset.borrow_mut() = position;
+    }
+
+    /// ORBITERM: `scrollTo({ behavior: 'smooth' })`: on its way to `offset`, from wherever it is, as long as nobody else moves it.
+    /// It is there at once under reduced motion.
+    pub fn glide(&self, offset: Point<Pixels>, cx: &mut App) {
+        let state = self.0.borrow();
+        let to = offset.max(&-state.max_offset).min(&Point::default());
+        let mut scroll_state = state.scroll_state.borrow_mut();
+        if cx.reduce_motion() {
+            *state.offset.borrow_mut() = to;
+            scroll_state.draw_anew(cx);
+        } else {
+            let place = *state.offset.borrow();
+            scroll_state.send_to(place, to, Way::Smooth, cx);
+        }
+    }
+
+    /// ORBITERM: whether it is still on its way, by `glide` or by a wheel's notch, a key or its bar.
+    pub fn is_gliding(&self) -> bool {
+        self.0.borrow().scroll_state.borrow().glide.is_some()
+    }
+
+    /// ORBITERM: what is above the view has got `by` higher (less than zero: lower): the same content stays in it, also while
+    /// the box is on its way.
+    pub fn shift(&self, by: Pixels) {
+        let state = self.0.borrow();
+        let by = point(px(0.), -by);
+        *state.offset.borrow_mut() += by;
+        state.scroll_state.borrow_mut().shift(by);
+    }
+
+    /// ORBITERM: for an element that draws its content itself: the bar, the wheel and the keys of a box that scrolls up and down.
+    /// Called in its prepaint; from then on `offset` says where the content is in this frame.
+    pub fn prepaint_own(
+        &self,
+        hitbox: &Hitbox,
+        content: Pixels,
+        bar: Option<ScrollBar>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> OwnScroll {
+        let mut own = Interactivity::default();
+        own.scroll_bar = bar.map(Box::new);
+        let mut state = self.0.borrow_mut();
+        own.scroll_offset = Some(state.offset.clone());
+        own.scroll_state = Some(state.scroll_state.clone());
+        own.ongoing_scroll = Some(state.ongoing_scroll.clone());
+        let beyond = point(px(0.), content - hitbox.bounds.size.height);
+        own.scroll_max.set(beyond);
+        state.bounds = hitbox.bounds;
+        state.max_offset = beyond.max(&Point::default());
+        {
+            let mut offset = state.offset.borrow_mut();
+            state.scroll_state.borrow_mut().advance(&mut offset, window);
+            offset.y = offset.y.max(-state.max_offset.y).min(px(0.));
+        }
+        drop(state);
+        own.prepaint_scroll_bars(hitbox.bounds, &OwnScroll::style(), hitbox.id, window, cx);
+        OwnScroll(own)
     }
 
     /// Get the logical scroll top, based on a child index and a pixel offset.

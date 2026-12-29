@@ -61,6 +61,16 @@ pub fn legacy_data() -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+/// A run for trying things out (`ORBITERM_HIDDEN`): no window comes up, nothing sounds, bounces or takes the screen.
+pub fn hidden() -> bool {
+    std::env::var_os("ORBITERM_HIDDEN").is_some()
+}
+
+/// Such a run with a data folder of its own (`ORBITERM_DATA_DIR`).
+pub fn trying() -> bool {
+    hidden() && from_env("ORBITERM_DATA_DIR").is_some()
+}
+
 /// Makes a folder only this user can open.
 pub fn make_private(dir: &Path) {
     if let Err(e) = std::fs::create_dir_all(dir) {
@@ -97,6 +107,22 @@ pub fn modified_ms(path: &Path) -> Option<f64> {
     Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64() * 1000.0)
 }
 
+/// A file in the place of another. Windows says no while another program (an antivirus, the indexer) looks at either of them, for a
+/// moment: tried again.
+fn put_in_place(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = if cfg!(windows) { 4 } else { 0 };
+    loop {
+        match std::fs::rename(from, to) {
+            // Access denied, a sharing violation, a lock violation.
+            Err(e) if tries > 0 && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            done => return done,
+        }
+    }
+}
+
 /// Writes a file only this user can read, whole or not at all.
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -116,7 +142,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         f.write_all(bytes)?;
         f.sync_all()
     });
-    let result = result.and_then(|()| std::fs::rename(&tmp, path));
+    let result = result.and_then(|()| put_in_place(&tmp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

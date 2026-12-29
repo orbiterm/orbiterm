@@ -7,9 +7,9 @@ mod clip;
 mod draw;
 mod edit;
 mod files;
-mod find;
 mod keys;
 mod links;
+mod marks;
 mod mouse;
 mod moves;
 pub(crate) mod others;
@@ -59,6 +59,8 @@ pub struct Geom {
     pub bold: bool,
     pub mono: bool,
     pub fixed: Option<f32>,
+    /// The place of a to-do's box, a bullet or a number: a little taller than a line, which is whole points (as WebKit has it).
+    pub mark: f32,
 }
 
 /// A step of indent.
@@ -66,12 +68,12 @@ pub(crate) const STEP: f32 = 20.0;
 
 pub fn geom(b: &Block, u: f32, first: bool) -> Geom {
     let ind = b.indent as f32 * STEP * u;
-    let mut g = Geom { top: 0.0, bottom: 0.0, pad_t: 0.0, pad_b: 0.0, x: ind, right: 0.0, font_px: FONT * u, line_h: FONT * 1.5 * u, bold: false, mono: false, fixed: None };
+    let mut g = Geom { top: 0.0, bottom: 0.0, pad_t: 0.0, pad_b: 0.0, x: ind, right: 0.0, font_px: FONT * u, line_h: (FONT * 1.5 * u).floor(), bold: false, mono: false, fixed: None, mark: 0.0 };
     let mut heading = |size: f32, top: f32, bottom: f32| {
         g.top = top * u;
         g.bottom = bottom * u;
         g.font_px = FONT * size * u;
-        g.line_h = g.font_px * 1.3;
+        g.line_h = (g.font_px * 1.3).floor();
         g.bold = true;
         g.x = 0.0;
     };
@@ -79,8 +81,10 @@ pub fn geom(b: &Block, u: f32, first: bool) -> Geom {
         "h1" => heading(1.875, 10.0, 2.0),
         "h2" => heading(1.5, 8.0, 1.0),
         "h3" => heading(1.25, 6.0, 0.0),
-        "todo" | "bullet" => g.x += (14.0 + 6.0) * u,
-        "num" => g.x += (18.0 + 6.0) * u,
+        "todo" | "bullet" | "num" => {
+            g.x += (if b.kind == "num" { 24.0 } else { 20.0 }) * u;
+            g.mark = FONT * 1.5 * u;
+        }
         "quote" => g.x = 13.0 * u,
         "code" => {
             g.top = 4.0 * u;
@@ -90,13 +94,13 @@ pub fn geom(b: &Block, u: f32, first: bool) -> Geom {
             g.x = 11.0 * u;
             g.right = 11.0 * u;
             g.font_px = FONT * 0.85 * u;
-            g.line_h = g.font_px * 1.5;
+            g.line_h = (g.font_px * 1.5).floor();
             g.mono = true;
         }
         "divider" => g.fixed = Some(19.0 * u),
         // Until it is drawn, which says how tall it is.
         "file" => g.fixed = Some(if files::is_picture(b) { 260.0 * u } else { 61.0 * u }),
-        k if !orbiterm_notes::document::is_known(k) => g.fixed = Some(32.0 * u),
+        k if !orbiterm_notes::document::is_known(k) => g.fixed = Some((FONT * 0.9 * 1.5 * u).floor() + 12.0 * u + 2.0),
         _ => {}
     }
     if first {
@@ -136,8 +140,6 @@ pub(crate) enum Drag {
     /// Moving a block and what is indented under it (`unit`, end excluded) to `slot`: the block of the others it lands before.
     Grip { unit: (usize, usize), at: Point<Pixels>, slot: Option<usize> },
     Todo(usize),
-    /// The scroll bar's thumb, from where it was taken.
-    Bar { at: Pixels, scroll: f32 },
 }
 
 pub struct NoteEditor {
@@ -162,7 +164,13 @@ pub struct NoteEditor {
     pub(crate) focus: FocusHandle,
     /// The window is behind another app's, or another window: nothing hidden is shown.
     away: bool,
-    pub(crate) scroll: f32,
+    /// Where the page is scrolled to, and where it was when the editor last put it there or saw it.
+    scroll: ScrollHandle,
+    seen_at: f32,
+    /// How far fingers have pulled the page past its end.
+    stretch: f32,
+    /// What the scroll bar takes of the page's width.
+    bar_room: f32,
     /// Shows the caret once the page knows its size.
     show_caret: bool,
     pub(crate) area: Bounds<Pixels>,
@@ -172,7 +180,6 @@ pub struct NoteEditor {
     pub(crate) marked: Option<Range<usize>>,
     pub(crate) goal_x: Option<f32>,
     pub(crate) slash: Option<slash::Slash>,
-    pub(crate) find: Option<find::Find>,
     pub(crate) link: Option<links::LinkInput>,
     /// The box under a link is put away until the caret moves again (a scroll).
     pub(crate) link_off: bool,
@@ -184,6 +191,8 @@ pub struct NoteEditor {
     pub(crate) remote: Vec<others::Remote>,
     /// Where each of the others is drawn (x, top, end; or the bar at the left), and whose name the pointer brings back.
     others_at: Vec<(u64, (f32, f32, f32, bool))>,
+    /// The name tag of the one the pointer is on: it counts as theirs, so the pointer can go up onto it.
+    other_tag: Option<Bounds<Pixels>>,
     other_on: Option<u64>,
     names: Option<Task<()>>,
     pub(crate) vis: Vec<(usize, f32, Rc<Shaped>)>,
@@ -269,7 +278,10 @@ impl NoteEditor {
             first_a: None,
             focus,
             away: false,
-            scroll: 0.0,
+            scroll: ScrollHandle::new(),
+            seen_at: 0.0,
+            stretch: 0.0,
+            bar_room: 0.0,
             show_caret: false,
             area: Bounds::default(),
             width: 0.0,
@@ -278,7 +290,6 @@ impl NoteEditor {
             marked: None,
             goal_x: None,
             slash: None,
-            find: None,
             link: None,
             link_off: false,
             link_down: None,
@@ -287,6 +298,7 @@ impl NoteEditor {
             pointer: Point::default(),
             remote: Vec::new(),
             others_at: Vec::new(),
+            other_tag: None,
             other_on: None,
             names: None,
             vis: Vec::new(),
@@ -332,7 +344,7 @@ impl NoteEditor {
         self.focus.is_focused(window)
     }
 
-    /// The Edit menu's Copy, Cut, Paste and Select All, while the text has the keys and not the find box.
+    /// The Edit menu's Copy, Cut, Paste and Select All, while the text has the keys and not the link box.
     fn edit_menu(&mut self, act: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus.is_focused(window) {
             return cx.propagate();
@@ -424,7 +436,6 @@ impl NoteEditor {
         let bsel = self.bsel.map(|(a, z)| (follow(Pos { b: a, at: 0 }).b, follow(Pos { b: z, at: 0 }).b)).map(|(a, z)| (a.min(z), a.max(z)));
         (self.caret, self.anchor, self.bsel, self.marked) = (caret, anchor, bsel, marked);
         self.hold();
-        self.find_again();
     }
 
     /// Takes note of where the caret and the anchor are, for the next change that comes from outside.
@@ -496,7 +507,7 @@ impl NoteEditor {
         let avail = (self.width - g.x - g.right).max(40.0);
         let per = (g.font_px * 0.52).max(1.0);
         let rows: f32 = b.text.split('\n').map(|l| (l.len() as f32 * per / avail).ceil().max(1.0)).sum();
-        g.top + g.pad_t + rows * g.line_h + g.pad_b + g.bottom
+        g.top + g.pad_t + (rows * g.line_h).max(g.mark) + g.pad_b + g.bottom
     }
 
     fn guess_all(&mut self) {
@@ -558,13 +569,13 @@ impl NoteEditor {
     pub(crate) fn shaped(&mut self, i: usize, window: &mut Window) -> Rc<Shaped> {
         let b = &self.blocks[i];
         let g = geom(b, self.unit, i == 0);
-        let (found, found_now) = self.found_in(i);
         // What is hidden shows only while the note is being written in.
         let open = if self.focus.is_focused(window) && !self.away { self.part_in(i) } else { None };
         let mut color = self.color_of(b);
         if matches!(self.drag, Some(Drag::Grip { unit: (a, z), slot: Some(_), .. }) if i >= a && i < z) {
             color.a *= 0.4;
         }
+        color.a *= self.risen(i);
         let look = shape::Look {
             width: (self.width - g.x - g.right).max(20.0),
             font_px: g.font_px,
@@ -574,17 +585,15 @@ impl NoteEditor {
             mono: g.mono,
             open,
             done: b.kind == "todo" && b.checked,
-            found: &found,
-            found_now,
         };
         let key = shape::key_of(b, &look, &g);
         if let Some(s) = self.cache.get(&b.id).filter(|s| s.key == key) {
             return s.clone();
         }
-        let family = if g.mono { self.mono.clone() } else { self.family.clone() };
+        let family = if g.mono { crate::CODE_FONT.into() } else { self.family.clone() };
         let s = Rc::new(Shaped::build(window, b, &look, key, &family));
         if g.fixed.is_none() {
-            self.set_height(i, g.top + g.pad_t + s.height + g.pad_b + g.bottom);
+            self.set_height(i, g.top + g.pad_t + s.height.max(g.mark) + g.pad_b + g.bottom);
         }
         // Only what is near the screen is worth keeping.
         if self.cache.len() > 600 {
@@ -615,7 +624,7 @@ impl NoteEditor {
 
     /// A place of the page (`place_of`'s x and y) on the window.
     pub(crate) fn on_window(&self, x: f32, y: f32) -> Point<Pixels> {
-        point(self.area.origin.x + px(self.pad.3 * self.unit + x), self.area.origin.y + px(self.pad.0 * self.unit + y - self.scroll))
+        point(self.area.origin.x + px(self.pad.3 * self.unit + x), self.area.origin.y + px(self.pad.0 * self.unit + y - self.view_top()))
     }
 
     /// How much of the note is in view.
@@ -632,8 +641,23 @@ impl NoteEditor {
         }
     }
 
-    fn max_scroll(&self) -> f32 {
-        (self.total() + (self.pad.0 + self.pad.2) * self.unit - self.view_h()).max(0.0)
+    /// How tall the page is, with the room around it.
+    fn page_h(&self) -> f32 {
+        self.total() + (self.pad.0 + self.pad.2) * self.unit
+    }
+
+    fn scroll_y(&self) -> f32 {
+        -f32::from(self.scroll.offset().y)
+    }
+
+    /// The place of the page that is drawn at the upper edge.
+    fn view_top(&self) -> f32 {
+        self.scroll_y() - self.stretch
+    }
+
+    fn scroll_to(&mut self, y: f32) {
+        self.seen_at = y.clamp(0.0, (self.page_h() - self.view_h()).max(0.0));
+        self.scroll.set_offset(point(px(0.0), px(-self.seen_at)));
     }
 
     /// Scrolls so the caret is in view.
@@ -645,12 +669,24 @@ impl NoteEditor {
         }
         let (_, y, lh) = self.place_of(self.caret, window);
         let top = y + self.pad.0 * self.unit;
-        if top < self.scroll + lh * 0.25 {
-            self.scroll = top - lh * 0.25;
-        } else if top + lh * 1.25 > self.scroll + h {
-            self.scroll = top + lh * 1.25 - h;
+        if top < self.scroll_y() + lh * 0.25 {
+            self.scroll_to(top - lh * 0.25);
+        } else if top + lh * 1.25 > self.scroll_y() + h {
+            self.scroll_to(top + lh * 1.25 - h);
         }
-        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+    }
+
+    /// Takes the page to where a block is in the middle of it; the caret stays where it is.
+    fn glide_to(&mut self, b: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // What lies on the way is measured first: the page doesn't get longer or shorter under it then.
+        let from = self.block_at_y(self.scroll_y());
+        for i in from.min(b)..=from.max(b) {
+            self.shaped(i, window);
+        }
+        self.rebuild_tops();
+        let g = geom(&self.blocks[b], self.unit, b == 0);
+        let middle = self.pad.0 * self.unit + self.tops[b] + (g.top + self.height_of(b) - g.bottom) / 2.0;
+        self.scroll.glide(point(px(0.0), px(self.view_h() / 2.0 - middle)), cx);
     }
 
     // ---------- the selection ----------
@@ -686,7 +722,7 @@ impl NoteEditor {
         let g = geom(b, self.unit, i == 0);
         let at = self.on_window(b.indent as f32 * STEP * self.unit, *self.tops.get(i)? + g.top) - self.area.origin;
         let tip = orbiterm_base::t(if b.checked { "notes.todo.untick" } else { "notes.todo.tick" });
-        Some(div().id("note-box").absolute().left(at.x).top(at.y).w(px(16.0 * self.unit)).h(px(g.line_h)).tooltip(orbiterm_ui::tip(tip)).into_any_element())
+        Some(div().id("note-box").absolute().left(at.x).top(at.y).w(px(16.0 * self.unit)).h(px(g.mark)).tooltip(orbiterm_ui::tip(tip)).into_any_element())
     }
 
     /// Nothing written: one empty line.
@@ -707,7 +743,9 @@ impl Render for NoteEditor {
             self.unit = u;
             self.guess_all();
         }
-        let find = self.render_find(cx);
+        if (self.scroll_y() - self.seen_at).abs() > 0.1 {
+            self.scrolled();
+        }
         let slash = self.render_slash(window, cx);
         let link = self.render_link(window, cx);
         let capsule = self.render_capsule(window, cx);
@@ -737,11 +775,12 @@ impl Render for NoteEditor {
                 let keys = if cfg!(target_os = "macos") { "⌥⇧↑ ⌥⇧↓" } else { "Alt+Shift+↑ ↓" };
                 let tip = orbiterm_base::tp("notes.grip.tip", &[("keys", keys)]);
                 let at = r.origin - self.area.origin;
-                div().id("note-grip").absolute().left(at.x).top(at.y).size(r.size.width).h(r.size.height).tooltip(orbiterm_ui::tip(tip))
+                let place = orbiterm_ui::menu::ButtonPlace::default();
+                div().id("note-grip").absolute().left(at.x).top(at.y).size(r.size.width).h(r.size.height).child(place.mark()).tooltip(crate::pop::tip_at(place, tip))
             }))
             .children(self.box_tip())
+            .children(self.link_tips())
             .children(secret_tip)
-            .children(find)
             .children(slash)
             .children(link)
             .children(capsule)

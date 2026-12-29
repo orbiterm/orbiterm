@@ -94,7 +94,7 @@ impl Workspace {
             return;
         }
         let Some(session) = self.pane(id).map(|p| p.view.read(cx).session().clone()) else { return };
-        let editor = env::editor(&session.current_dir().to_string_lossy(), &session.name(), window, cx);
+        let editor = env::editor(&session.current_dir().to_string_lossy(), window, cx);
         editor.focus_handle(cx).focus(window, cx);
         let closed = cx.subscribe_in(&editor, window, move |this, _, _: &env::Closed, window, cx| {
             let Some(p) = this.pane_mut(id) else { return };

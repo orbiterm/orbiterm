@@ -15,13 +15,14 @@ use medal::*;
 use showcase::*;
 use crate::badge_art as art;
 use crate::common::{self, b as jb, int, list, n as jn, opt, s as js};
-use crate::glow::{self, Far};
+use orbiterm_ui::gradient::{self, Far};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, t, tp};
-use orbiterm_ui::ease::ease_out;
+use orbiterm_ui::ease::{ease, ease_out};
 use orbiterm_ui::notice::light;
 use orbiterm_ui::{c, ca, em, menu, online};
+use orbiterm_ui_moments::words;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -213,23 +214,6 @@ impl Store {
     }
 }
 
-// ---------- reading a badge ----------
-
-// ---------- the card on hover ----------
-
-impl Card {
-}
-
-// ---------- a small badge beside a name ----------
-
-// ---------- the badge displayed (the profile's hero) ----------
-
-impl Showcase {
-}
-
-impl Showcase {
-}
-
 // ---------- the menu ----------
 
 type OpenMenu = Option<(Entity<menu::Menu>, Subscription)>;
@@ -261,11 +245,6 @@ fn open_menu<V: 'static>(slot: fn(&mut V) -> &mut OpenMenu, view: &mut V, item: 
     cx.notify();
 }
 
-// ---------- the Service Medal ----------
-
-impl Medal {
-}
-
 // ---------- the inventory ----------
 
 /// What the inventory asks of the window around it.
@@ -288,6 +267,8 @@ pub struct Inventory {
     pub head: Option<Part>,
     /// Whether the content is dimmed: only you see it.
     pub dim: bool,
+    /// The star on the one displayed, with its light.
+    star: words::Shelf,
     _sub: Subscription,
 }
 
@@ -301,7 +282,7 @@ impl Inventory {
         let owner = owner.to_owned();
         store.update(cx, |s, cx| if is_self { s.want_mine(cx) } else { s.load_of(&owner, cx) });
         let medal = cx.new(|cx| Medal::new(store.clone(), cx));
-        Inventory { owner, is_self, store, menu: None, medal, width: Rc::default(), head: None, dim: false, _sub: sub }
+        Inventory { owner, is_self, store, menu: None, medal, width: Rc::default(), head: None, dim: false, star: Default::default(), _sub: sub }
     }
 
     pub fn ingest(&mut self, data: Value, cx: &mut Context<Self>) {
@@ -309,13 +290,15 @@ impl Inventory {
         self.store.update(cx, |s, cx| s.ingest(&owner, data, cx));
     }
 
-    fn tile(&self, b: Badge, shown: bool, interactive: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn tile(&self, b: Badge, star: Option<AnyElement>, interactive: bool, cx: &mut Context<Self>) -> AnyElement {
+        let shown = star.is_some();
         let q = art::glow(&b.id, b.tier);
         let line = tier_line(&b, cx);
         let rare = b.rare.is_some_and(|r| r <= 5.0);
         let aria = tp(if shown { "badges.item.ariaShown" } else { "badges.item.aria" }, &[("name", &b.name), ("tier", &line)]);
         let landed = self.store.read(cx).landing(&b.id).filter(|_| self.is_self && !cx.reduce_motion());
         let (b1, b2, b3, is_self) = (b.clone(), b.clone(), b.clone(), self.is_self);
+        let spot = Spot::new(10.0, false);
         let tile = div()
             .id(SharedString::from(format!("tile-{}", b.id)))
             .group("tile")
@@ -334,15 +317,17 @@ impl Inventory {
             .border_color(if shown { q.opacity(0.9) } else { rgb(0x2c3036).into() })
             .bg(linear_gradient(180.0, linear_color_stop(rgb(0x2a2e35), 0.0), linear_color_stop(rgb(0x1b1e23), 1.0)))
             .hover(move |s| s.border_color(q.opacity(0.85)).bg(linear_gradient(180.0, linear_color_stop(rgb(0x343943), 0.0), linear_color_stop(rgb(0x1f2228), 1.0))))
-            .child(glow::spot(q.opacity(0.22), (0.5, 0.36), Far::Corner, 0.62))
+            .child(gradient::spot(q.opacity(0.22), (0.5, 0.36), Far::Corner, 0.62))
             .when(shown, |d| d.child(div().absolute().inset_0().border_1().border_color(q.opacity(0.5))))
-            .child(div().h(p(70.0)).flex().items_center().justify_center().child(art::view(&b.id, b.tier, 68.0 / 12.5, cx)))
-            .child(div().w_full().text_color(rgb(BODY)).font_family(common::sans()).font_weight(FontWeight::SEMIBOLD).text_size(p(13.0)).text_center().line_height(relative(1.23)).child(b.name.clone()))
-            .child(div().w_full().text_color(art::bright(q)).font_family(common::sans()).font_weight(FontWeight::SEMIBOLD).text_size(p(12.0)).text_center().line_height(relative(1.33)).child(line))
-            .when(shown, |d| d.child(div().absolute().top(p(5.0)).right(p(7.0)).text_color(rgb(0xffd23f)).child("★")))
-            .when(rare, |d| d.child(div().absolute().top(p(6.0)).left(p(6.0)).px(p(4.0)).bg(q.opacity(0.3)).text_color(white()).text_size(p(9.0)).font_weight(FontWeight::EXTRA_BOLD).child(orbiterm_ui::shape::spaced(&t("badges.rareTag"), 0.12, p(9.0)))))
-            .child(div().absolute().left_0().right_0().bottom_0().h(px(3.0)).bg(q))
-            .tooltip(hover(move |cx| {
+            .child(div().flex_none().h(p(70.0)).flex().items_center().justify_center().child(art::shaded(&b.id, b.tier, 68.0 / 12.5, false, &[art::Shade { down: 4.0, soft: 6.0, color: black().opacity(0.55) }], cx).group_hover("tile", |s| s.size(p(68.0 * 1.07)))))
+            .child(div().w_full().text_color(rgb(BODY)).font_family(common::sans()).font_weight(FontWeight::SEMIBOLD).text_size(p(13.0)).text_center().line_height(p(16.0)).child(b.name.clone()))
+            .child(div().w_full().text_color(art::bright(q)).font_family(common::sans()).font_weight(FontWeight::SEMIBOLD).text_size(p(12.0)).text_center().line_height(p(16.0)).child(line))
+            .children(star.map(|star| div().absolute().top(p(5.0)).right(p(7.0)).child(star)))
+            .when(rare, |d| d.child(div().absolute().top(p(6.0)).left(p(6.0)).px(p(4.0)).bg(q.opacity(0.3)).text_color(white()).text_size(p(8.06)).line_height(p(18.0)).font_weight(FontWeight::EXTRA_BOLD).child(orbiterm_ui::shape::spaced(&t("badges.rareTag"), 0.12, p(8.06)))))
+            .child(div().absolute().left_0().right_0().bottom_0().h(px(3.0)).bg(q).shadow(vec![light(q.opacity(0.8), 10.0)]))
+            .child(spot.mark(px(1.0)))
+            .tooltip_show_delay(Duration::ZERO)
+            .tooltip(hover(spot, move |cx| {
                 let shown = is_self && store(cx).read(cx).shown().as_deref() == Some(&b3.id);
                 card_for(&b3, is_self, interactive.then(|| t(if shown { "badges.tip.stop" } else { "badges.tip.display" })), false, cx)
             }))
@@ -403,6 +388,11 @@ impl Inventory {
 impl Render for Inventory {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (wide, is_self) = (self.width.get(), self.is_self);
+        let one = p(1.0).to_pixels(window.rem_size()).as_f32();
+        let gold = Hsla::from(rgb(0xffd23f));
+        let look = || words::Look { family: common::sans(), size: 13.0 * one, weight: FontWeight::NORMAL, apart: 0.0, tall: 18.0 / 13.0, shades: vec![words::Shade { down: 0.0, blur: 6.0 * one, color: gold.opacity(0.8) }], blur: 0.0, fine: 1.0 };
+        let star = self.star.words(("star", 0), &[("★".to_owned(), gold)], look, one, window).view(words::Pose::default());
+        let mut star = Some(star.into_any_element());
         let all = self.store.read(cx);
         let mine = all.mine();
         let data = if is_self { mine } else { all.others.get(&self.owner).map(|(_, v)| v) };
@@ -425,18 +415,18 @@ impl Render for Inventory {
         let n = badges.len();
         let hint = (n > 0 && signed_in).then(|| t(if is_self { "badges.hintMine" } else { "badges.hintTheirs" }));
         let head = self.head.clone().and_then(|h| h(wide, window, cx));
+        // With the pill of who sees them all stand on one middle, else on one line.
         let bar = div()
             .flex()
-            .items_center()
-            .gap(p(12.0))
+            .map(|d| if head.is_some() { d.items_center().gap(p(8.0)) } else { d.items_end().gap(p(12.0)) })
             .mb(p(14.0))
-            .child(orbiterm_ui::shape::spaced(&tp("badges.title", &[("n", &n.to_string())]), 0.16, p(11.0)).text_color(c("accent")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(11.0)))
-            .child(div().flex_1().min_w_0().text_color(c("txt3")).font_family(common::sans()).text_size(p(13.0)).children(hint))
+            .child(orbiterm_ui::shape::spaced(&tp("badges.title", &[("n", &n.to_string())]), 0.16, p(11.0)).text_color(c("accent")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(11.0)).line_height(p(14.0)))
+            .child(div().flex_1().min_w_0().min_h(p(18.0)).text_color(c("txt3")).font_family(common::sans()).text_size(p(13.0)).line_height(p(18.0)).children(hint))
             .children(head);
         let guest = (is_self && !signed_in).then(|| self.guest(cx));
         // As many columns as fit, each at least 124 wide.
         let columns = ((wide + 8.0) / 132.0).floor().max(1.0) as u16;
-        let tiles: Vec<AnyElement> = badges.into_iter().map(|b| (shown.as_deref() == Some(&b.id), b)).map(|(shown, b)| self.tile(b, shown, is_self && signed_in, cx)).collect();
+        let tiles: Vec<AnyElement> = badges.into_iter().map(|b| (shown.as_deref() == Some(&b.id), b)).map(|(shown, b)| self.tile(b, star.take_if(|_| shown), is_self && signed_in, cx)).collect();
         let body = if !tiles.is_empty() {
             Some(div().grid().grid_cols(columns).gap(p(8.0)).children(tiles))
         } else if signed_in {

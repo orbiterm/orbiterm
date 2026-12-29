@@ -2,7 +2,7 @@
 //! names kept only on this computer, and stopping or leaving the share.
 
 use crate::hub::HubPage;
-use crate::kit::{self, Kind, Size, Step, btn, ic, r, round};
+use crate::kit::{self, Kind, Move, Size, Step, btn, ic, os, r, round};
 use crate::icons;
 use gpui::prelude::*;
 use gpui::*;
@@ -13,7 +13,7 @@ use orbiterm_env::people::{AddCard, AddStage, Ask, Danger, PeopleModel, Who};
 use orbiterm_env::streamer;
 use orbiterm_env::types::OnlyMeFile;
 use orbiterm_ui::menu::{ButtonPlace, Item, Place};
-use orbiterm_ui::{c, ca, mono, one_line, shape, tip};
+use orbiterm_ui::{c, ca, one_line, shape, sysmono as mono, tip};
 use std::sync::Arc;
 
 type Model = Arc<PeopleModel>;
@@ -24,22 +24,34 @@ fn on(m: &Model, f: impl Fn(&Model) + 'static) -> impl Fn(&ClickEvent, &mut Wind
     move |_, _, _| f(&m)
 }
 
-pub(crate) fn pane(m: &Model, page: &HubPage, cx: &mut Context<HubPage>) -> AnyElement {
+pub(crate) fn pane(m: &Model, share: &str, page: &mut HubPage, window: &Window, cx: &mut Context<HubPage>) -> AnyElement {
     let Some(st) = m.state() else { return div().into_any_element() };
     let can_add = st.manager && st.adding.is_none();
     let title = |d: Div| d.px(r(0.25)).pb(r(0.625));
-    let inside = st.inside.iter().enumerate().map(|(i, w)| row(m, i, i + 1 == st.inside.len(), w, cx)).collect();
-    let waiting: Vec<AnyElement> = st.waiting.iter().enumerate().map(|(i, w)| row(m, st.inside.len() + i, i + 1 == st.waiting.len(), w, cx)).collect();
+    let [inside, waiting] = &mut page.left;
+    let key = |w: &Who| w.person.id.clone();
+    let inside = inside.rows(share, &st.inside, key, window, cx);
+    let waiting = waiting.rows(share, &st.waiting, key, window, cx);
+    let (many, first) = (st.waiting.len(), inside.len());
+    let mut rows = |all: &[(Who, kit::Stands)], from: usize| -> Vec<AnyElement> { all.iter().enumerate().map(|(i, (w, how))| kit::leaves(row(m, from + i, i + 1 == all.len(), w, cx), *how, 3.5)).collect() };
+    let (inside, waiting) = (rows(&inside, 0), rows(&waiting, first));
+    let adding = st.adding.as_ref().map(|a| add_card(m, a, page, window, cx));
+    let adding = if cfg!(windows) {
+        div().children(adding.map(|a| kit::risen("people-adding", Move::Glide(0.24), 0.0, a))).into_any_element()
+    } else {
+        kit::unfold("people-adding", adding.is_some(), Move::Out(0.24), kit::Opens::Rises, move |_| div().children(adding).into_any_element()).into_any_element()
+    };
     div()
         .child(
             title(div().flex().items_center().gap(r(0.75)).min_h(r(1.75)))
-                .child(kit::section(t("env.share.manage.people"), Some(st.inside.len().to_string()), false, false).flex_1())
+                .child(kit::section(t(if cfg!(windows) { "env.hub.tab.people" } else { "env.share.manage.people" }), Some(st.inside.len().to_string()), false, false).flex_1())
                 .when(can_add, |d| d.child(btn("people-add", t("env.people.add"), Kind::Primary, Size::Sm).icon(icons::PERSON_ADD).click(on(m, |m| m.set_adding(true))))),
         )
-        .children(st.adding.as_ref().map(|a| add_card(m, a, page, cx)))
+        .child(adding)
         .child(kit::card(inside))
-        .when(!waiting.is_empty(), |d| {
-            d.child(title(kit::section(t("env.share.manage.waiting"), Some(waiting.len().to_string()), false, false).pt(r(1.75)))).child(kit::card(waiting))
+        // With the last of them the whole part goes, at once.
+        .when(many > 0, |d| {
+            d.child(title(kit::section(t("env.share.manage.waiting"), Some(many.to_string()), false, false).pt(r(1.75)))).child(kit::card(waiting))
         })
         .when(!st.manager, |d| d.child(kit::note(icons::INFO, tp("env.people.notManager", &[("name", &st.owner_name)])).px(r(0.25)).pt(r(0.625))))
         .when(!st.only_me.is_empty(), |d| {
@@ -88,14 +100,23 @@ fn actions(m: &Model, w: &Who) -> Vec<Item> {
     items
 }
 
+/// A person's row for a screen reader.
+fn spoken(w: &Who, tag: Option<&str>) -> String {
+    let you = w.me.then(|| t("env.kit.you"));
+    let detail = w.detail.as_ref().map(|d| d.render());
+    [Some(w.person.name.as_str()), tag, you.as_deref(), Some(&t(w.role.key())), detail.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(", ")
+}
+
 fn row(m: &Model, i: usize, last: bool, w: &Who, cx: &mut Context<HubPage>) -> AnyElement {
     let waits = w.role == Part::Invited;
     let busy = w.busy.as_ref().map(|b| b.render());
     let open = busy.is_none() && !actions(m, w).is_empty();
     let face = if waits {
         kit::face_waiting(&w.person, 2.25, cx)
+    } else if w.me {
+        kit::face_mine(&w.person, 2.25, cx)
     } else {
-        kit::face(&w.person, 2.25, cx).when(w.me, |d| d.border(px(1.5)).border_color(c("accent-pale")))
+        kit::face(&w.person, 2.25, cx)
     };
     let menu = |m: &Model, w: &Who| {
         let (m, w) = (m.clone(), w.clone());
@@ -104,8 +125,14 @@ fn row(m: &Model, i: usize, last: bool, w: &Who, cx: &mut Context<HubPage>) -> A
     let (dots, right) = (menu(m, w), menu(m, w));
     let retry = w.person.id.clone();
     let cancel = w.person.id.clone();
+    let tag = ek::tag(w.person.tag);
+    // Windows' rows take the keyboard: Ctrl+Backspace asks to take the person out.
+    let (asker, out) = (m.clone(), w.person.id.clone());
+    let can_go = w.can_remove && !waits && busy.is_none();
     let line = div()
         .id(("person", i))
+        .role(Role::ListItem)
+        .aria_label(spoken(w, tag.as_deref()))
         .flex()
         .map(|d| if w.error.is_some() { d.items_start() } else { d.items_center() })
         .gap(r(0.75))
@@ -114,6 +141,14 @@ fn row(m: &Model, i: usize, last: bool, w: &Who, cx: &mut Context<HubPage>) -> A
         .pl(r(1.0))
         .pr(r(0.875))
         .when(busy.is_some(), |d| d.opacity(0.62))
+        .when(cfg!(windows), |d| {
+            d.tab_index(0).focus_visible(kit::focused).on_key_down(move |ev, _, cx| {
+                if can_go && ev.keystroke.key == "backspace" && ev.keystroke.modifiers.control {
+                    asker.set_ask(Some(Ask::Remove(out.clone())));
+                    cx.stop_propagation();
+                }
+            })
+        })
         .when(open, |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |page, ev: &MouseDownEvent, window, cx| right(page, ev.position.into(), window, cx))))
         .child(face)
         .child(
@@ -126,7 +161,7 @@ fn row(m: &Model, i: usize, last: bool, w: &Who, cx: &mut Context<HubPage>) -> A
                         .items_baseline()
                         .gap(r(0.375))
                         .child(one_line(w.person.name.clone()).text_size(r(0.875)).font_weight(FontWeight::SEMIBOLD).text_color(if waits { c("txt") } else { c("hi") }))
-                        .children(ek::tag(w.person.tag).map(|tag| div().flex_none().font_family(mono()).text_size(r(0.6875)).text_color(c("txt3")).child(tag)))
+                        .children(tag.map(|tag| div().flex_none().font_family(mono()).font_weight(FontWeight::MEDIUM).text_size(r(0.6875)).text_color(c("txt3")).child(tag)))
                         .when(w.me, |d| d.child(div().flex_none().text_size(r(0.6875)).font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(t("env.kit.you")))),
                 )
                 .child(
@@ -149,7 +184,7 @@ fn row(m: &Model, i: usize, last: bool, w: &Who, cx: &mut Context<HubPage>) -> A
                 })),
         )
         .map(|d| match busy {
-            Some(words) => d.child(div().flex().flex_none().items_center().gap(r(0.5)).text_size(r(0.75)).text_color(c("txt2")).child(kit::spinner(("person-spin", i), 0.875, c("txt2"), cx)).child(words)),
+            Some(words) => d.child(div().flex().flex_none().items_center().gap(r(0.5)).text_size(r(0.75)).text_color(c("txt2")).child(kit::spinner(0.875, c("txt2"))).child(words)),
             None if waits && w.can_remove => d.child(btn(("person-back", i), t("env.share.manage.takeBack"), Kind::Ghost, Size::Sm).icon(icons::UNDO).click(on(m, move |m| m.set_ask(Some(Ask::Cancel(cancel.clone())))))),
             None if open => {
                 let place = ButtonPlace::default();
@@ -160,29 +195,30 @@ fn row(m: &Model, i: usize, last: bool, w: &Who, cx: &mut Context<HubPage>) -> A
             }
             None => d,
         });
-    let question = w.confirm.as_ref().map(|q| {
-        let ask = kit::Confirm {
+    let ask = w.confirm.as_ref().map(|q| {
+        kit::Confirm {
             id: i + 1,
             icon: match q.ask {
                 Ask::Cancel(_) => icons::UNDO,
-                Ask::Demote(_) => icons::SHIELD,
+                Ask::Demote(_) => kit::os(icons::SHIELD_OFF, icons::SHIELD),
                 _ => icons::PERSON_OFF,
             },
             title: q.title.render(),
             text: q.text.render(),
             button: q.button.render(),
             warm: false,
-            busy: None,
-            error: None,
-        };
-        kit::ends(ask.draw(on(m, |m| m.set_ask(None)), on(m, |m| m.confirm())), false, last)
+            busy: q.busy.as_ref().map(|b| b.render()),
+            error: q.error.as_ref().map(|e| e.render()),
+        }
     });
-    div().child(line).children(question).into_any_element()
+    let dress: fn(Div) -> Div = if last { |d| kit::ends(d, false, true) } else { |d| d };
+    let question = kit::asking(ElementId::Name(format!("person-ask-{}", w.person.id).into()), ask, dress, on(m, |m| m.set_ask(None)), on(m, |m| m.confirm()));
+    div().child(line).child(question).into_any_element()
 }
 
 // ---------- adding people ----------
 
-fn add_card(m: &Model, a: &AddCard, page: &HubPage, cx: &mut Context<HubPage>) -> Div {
+fn add_card(m: &Model, a: &AddCard, page: &HubPage, window: &Window, cx: &mut Context<HubPage>) -> Div {
     let working = matches!(a.stage, AddStage::Busy | AddStage::Added);
     let quiet = |text: String| div().text_color(c("txt2")).child(text).into_any_element();
     let friends = if a.pool == 0 {
@@ -199,9 +235,10 @@ fn add_card(m: &Model, a: &AddCard, page: &HubPage, cx: &mut Context<HubPage>) -
                 kit::friend(("add-friend", i), p, a.picked.contains(&p.id), cx, move |_, _| m.toggle_pick(&id)).into_any_element()
             })
             .collect();
-        div().id("add-friends").grid().grid_cols(3).gap(r(0.5)).max_h(r(18.0)).overflow_y_scroll().when(working, |d| d.opacity(0.5)).children(tiles).into_any_element()
+        div().id("add-friends").grid().grid_cols(3).gap(r(0.5)).max_h(r(18.0)).overflow_y_scroll().children(tiles).into_any_element()
     };
     let n = a.picked.len();
+    let left = if cfg!(windows) && a.pool == 0 { t("env.people.addNone") } else { kit::count("env.people.addable", a.pool) };
     let words = if n > 1 { tp("env.share.manage.invite_other", &[("count", &n.to_string())]) } else { t("env.share.manage.invite_one") };
     let (step, said) = match a.stage {
         AddStage::Idle => (Step::Idle, String::new()),
@@ -217,8 +254,8 @@ fn add_card(m: &Model, a: &AddCard, page: &HubPage, cx: &mut Context<HubPage>) -
                 .items_center()
                 .gap(r(0.625))
                 .pb(r(0.75))
-                .child(kit::search(Input::new(&page.search), None).flex_1())
-                .child(div().flex_none().text_size(r(0.75)).text_color(c("txt2")).child(kit::count("env.people.addable", a.pool))),
+                .child(kit::search(Input::new(&page.search), None, page.search.focus_handle(cx).is_focused(window)).flex_1())
+                .child(div().flex_none().text_size(r(0.75)).text_color(c("txt2")).child(left)),
         )
         .child(friends)
         .children(a.error.as_ref().map(|e| kit::trouble(e.render()).pt(r(0.625))))
@@ -275,7 +312,7 @@ fn only_me(m: &Model, i: usize, f: &OnlyMeFile, cx: &mut Context<HubPage>) -> An
                 .hover(|s| s.bg(ca("accent", 0.18)))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_, _, _| m.set_only_me(&path, &name, false))
-                .child(ic(icons::CROSS, 0.6875, c("txt3"))),
+                .child(ic(icons::CROSS, os(0.5625, 0.6875), c("txt3"))),
         )
     });
     div()
@@ -289,8 +326,8 @@ fn only_me(m: &Model, i: usize, f: &OnlyMeFile, cx: &mut Context<HubPage>) -> An
                 .flex()
                 .items_center()
                 .gap(r(0.4375))
-                .child(ic(icons::DOC, 0.875, c("txt2")))
-                .child(div().flex_1().min_w_0().child(kit::path(&streamer::alias_path(&f.path), 0.8125)))
+                .child(ic(icons::DOC, os(0.75, 0.875), c("txt2")))
+                .child(div().flex_1().min_w_0().child(kit::path(&streamer::alias_path(&f.path), c("txt"), c("txt"))))
                 .children(keep),
         )
         .map(|d| {
@@ -319,12 +356,12 @@ fn danger(m: &Model, d: &Danger) -> Div {
                 .flex_1()
                 .min_w_0()
                 .child(div().text_size(r(0.875)).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")).child(d.label.render()))
-                .child(div().pt(r(0.1875)).text_size(r(0.75)).text_color(c("txt3")).child(d.text.render())),
+                .child(div().pt(r(0.1875)).text_size(r(0.75)).text_color(c("txt3")).child(kit::sentence(d.text.render()))),
         )
-        .child(btn("end", d.label.render(), Kind::Danger, Size::Sm).icon(icon).off(d.confirm.is_some()).click(on(m, move |m| m.set_ask(Some(ask.clone())))));
-    let question = d.confirm.as_ref().map(|q| {
-        let ask = kit::Confirm { id: 0, icon, title: q.title.render(), text: q.text.render(), button: q.button.render(), warm: false, busy: d.busy.as_ref().map(|b| b.render()), error: d.error.as_ref().map(|e| e.render()) };
-        kit::ends(ask.draw(on(m, |m| m.set_ask(None)), on(m, |m| m.confirm())), false, true).into_any_element()
+        .child(btn("end", d.label.render(), Kind::Danger, Size::Sm).icon(icon).click(on(m, move |m| m.set_ask(Some(ask.clone())))));
+    let ask = d.confirm.as_ref().map(|q| {
+        kit::Confirm { id: 0, icon, title: q.title.render(), text: q.text.render(), button: q.button.render(), warm: false, busy: q.busy.as_ref().map(|b| b.render()), error: q.error.as_ref().map(|e| e.render()) }
     });
-    kit::card(vec![div().child(line).children(question).into_any_element()])
+    let question = kit::asking("end-ask", ask, |d| kit::ends(d, false, true), on(m, |m| m.set_ask(None)), on(m, |m| m.confirm()));
+    kit::card(vec![div().child(line).child(question).into_any_element()])
 }

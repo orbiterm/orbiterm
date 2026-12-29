@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::http::{Request, Response, header};
 use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
-use wry::{NewWindowResponse, PermissionResponse, Rect, WebContext, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, PermissionResponse, Rect, RequestAsyncResponder, WebContext, WebView, WebViewBuilder};
 
 /// The page's address (on Windows WebView2 takes our scheme as a host).
 const HOST: &str = if cfg!(windows) { "http://orbiterm.localhost/host.html" } else { "orbiterm://web/host.html" };
@@ -90,6 +90,9 @@ enum Said {
     Gone,
 }
 
+/// A file the page asks for, and where the answer goes.
+type Asked = (Request<Vec<u8>>, RequestAsyncResponder);
+
 struct Page {
     view: WebView,
     /// Outlives the view, as wry asks.
@@ -102,6 +105,7 @@ pub struct Story {
     size: Size<Pixels>,
     focus: FocusHandle,
     _making: Task<()>,
+    _serving: Task<()>,
 }
 
 impl Story {
@@ -112,10 +116,19 @@ impl Story {
             "wrapped": given.wrapped,
             "film": given.film.as_ref().map(|f| json!({ "state": "ready", "src": format!("/{}.mp4", f.sha), "version": f.version })),
         });
+        let (asks, asked) = async_channel::unbounded::<Asked>();
         let film = given.film.clone();
+        // The files are read off the window's thread, the answers given on it, as the view is its own.
+        let serving = cx.spawn(async move |_, cx| {
+            while let Ok((request, answer)) = asked.recv().await {
+                let film = film.clone();
+                let reply = cx.background_spawn(async move { serve(&request, film.as_ref()).unwrap_or_else(nothing) });
+                cx.spawn(async move |_| answer.respond(reply.await)).detach();
+            }
+        });
         // Made between two updates of the app, never in one: on Windows it runs the message loop.
         let making = cx.spawn_in(window, async move |this, cx| {
-            let made = parent.ok_or_else(|| "no window".to_owned()).and_then(|p| make(&p, &seed, film, size, tx).map_err(|e| e.to_string()));
+            let made = parent.ok_or_else(|| "no window".to_owned()).and_then(|p| make(&p, &seed, asks, size, tx).map_err(|e| e.to_string()));
             match made {
                 Ok(page) => {
                     let _ = page.view.focus();
@@ -138,7 +151,7 @@ impl Story {
                 }
             }
         });
-        Story { given, page: None, size, focus: cx.focus_handle(), _making: making }
+        Story { given, page: None, size, focus: cx.focus_handle(), _making: making, _serving: serving }
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -235,13 +248,13 @@ fn save<R: Read>(name: String, from: impl FnOnce() -> std::io::Result<R> + Send 
     })
 }
 
-fn make(parent: &Parent, seed: &Value, film: Option<Film>, size: Size<Pixels>, said: async_channel::Sender<Said>) -> Result<Page, wry::Error> {
+fn make(parent: &Parent, seed: &Value, asks: async_channel::Sender<Asked>, size: Size<Pixels>, said: async_channel::Sender<Said>) -> Result<Page, wry::Error> {
     // WebView2 writes next to the program unless told otherwise. A folder of its own: views that share one must be made alike.
     let mut context = WebContext::new(cfg!(windows).then(|| orbiterm_base::paths::data().join("webview2-orbited")));
     let gone = said.clone();
     let b = WebViewBuilder::new_with_web_context(&mut context)
         .with_initialization_script(format!("window.__orbited = {seed};"))
-        .with_custom_protocol("orbiterm".into(), move |_, request| serve(&request, film.as_ref()).unwrap_or_else(nothing))
+        .with_asynchronous_custom_protocol("orbiterm".into(), move |_, request, answer| drop(asks.try_send((request, answer))))
         .with_ipc_handler(move |request| {
             // Only this page speaks here, not the story in its frame.
             if *request.uri() != HOST || request.body().len() > MESSAGE_MAX {

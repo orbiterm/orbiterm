@@ -1,15 +1,17 @@
 //! A share's history (Swift EnvHistoryView): who changed what, by day, newest first. A value stays masked until its eye is
 //! pressed, and can't be shown at all while the streamer mode is on.
 
-use crate::kit::{self, Kind, MARK, Orbit, Size, Step, btn, ic, r};
+use crate::kit::{self, Kind, Lap, MARK, Move, Orbit, Size, Step, btn, ic, os, r};
 use crate::icons;
 use gpui::prelude::*;
 use gpui::*;
+use gpui_base::input::{Input, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_env::kit::day_text;
 use orbiterm_env::history::{Day, HistoryFilter, HistoryModel, HistoryRow, HistoryState, Value};
 use orbiterm_env::types::EnvPerson;
-use orbiterm_ui::{c, ca, mono, one_line, shape, tip};
+use orbiterm_ui::pinned::pinned;
+use orbiterm_ui::{c, ca, mix, shape, sysmono as mono, tip};
 use std::sync::Arc;
 
 type Model = Arc<HistoryModel>;
@@ -38,7 +40,7 @@ pub(crate) fn pane(m: &Model, letter: &str, variant: usize, cx: &mut App) -> Any
     let st = m.state();
     let quiet = |d: Div| d.flex().flex_col().items_center().gap(r(0.625)).py(r(2.5)).text_center();
     if st.gone {
-        return quiet(div()).child(ic(icons::PERSON_OFF, 1.75, c("txt3"))).child(div().text_size(r(0.875)).text_color(c("txt2")).child(t("env.history.gone"))).into_any_element();
+        return quiet(div()).child(ic(icons::PERSON_OFF, os(1.5, 1.75), c("txt3"))).child(div().text_size(r(0.875)).text_color(c("txt2")).child(t("env.history.gone"))).into_any_element();
     }
     if !st.loaded {
         return div()
@@ -48,7 +50,7 @@ pub(crate) fn pane(m: &Model, letter: &str, variant: usize, cx: &mut App) -> Any
             .gap(r(0.5))
             .py(r(2.5))
             .text_color(c("txt3"))
-            .child(kit::spinner("history-spin", 0.875, c("txt3"), cx))
+            .child(kit::spinner(0.875, c("txt3")))
             .child(t("env.history.loading"))
             .into_any_element();
     }
@@ -65,9 +67,9 @@ pub(crate) fn pane(m: &Model, letter: &str, variant: usize, cx: &mut App) -> Any
                 .into_any_element(),
             None => quiet(div())
                 .gap(px(0.0))
-                .child(Orbit { letter, variant, width: 15.0, ember: true, ..Default::default() }.draw(cx).mb(r(1.25)))
+                .child(Orbit { letter, variant, width: 15.0, ember: Lap::Slow, ..Default::default() }.draw().mb(r(1.25)))
                 .child(div().flex().justify_center().text_size(r(1.375)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(crate::track::tight(t("env.history.empty.title"), -0.02)))
-                .child(div().max_w(r(26.0)).pt(r(0.5)).text_size(r(0.875)).line_height(relative(1.5)).text_color(c("txt2")).child(t("env.history.empty.text")))
+                .child(kit::spread(div(), 0.875, 17.0, 0.3, 1.5).max_w(r(26.0)).pt(r(0.5)).text_color(c("txt2")).child(t("env.history.empty.text")))
                 .into_any_element(),
         };
     }
@@ -83,16 +85,26 @@ fn day(d: Day) -> String {
     }
 }
 
+/// A day's title, which stays at the top while its lines go by under it, in the window's colour there.
+fn day_head(title: Day, first: bool) -> Div {
+    let ground = mix(kit::win_top(), kit::win_bottom(), 0.6);
+    kit::section(day(title), None, false, true)
+        .pt(r(if first { 0.25 } else { 1.25 }))
+        .pb(r(0.625))
+        .px(r(0.25))
+        .bg(linear_gradient(180.0, linear_color_stop(ground, 0.7), linear_color_stop(ground.opacity(0.0), 1.0)))
+}
+
 fn timeline(m: &Model, st: &HistoryState, cx: &mut App) -> AnyElement {
-    let mut out: Vec<AnyElement> = Vec::new();
-    let mut before: Option<Day> = None;
+    let mut out: Vec<Div> = Vec::new();
+    let mut lines: Vec<AnyElement> = Vec::new();
     for (i, row) in st.rows.iter().enumerate() {
-        if before != Some(row.day) {
-            out.push(kit::section(day(row.day), None, false, true).pt(r(if before.is_none() { 0.25 } else { 1.25 })).pb(r(0.625)).px(r(0.25)).into_any_element());
-            before = Some(row.day);
-        }
         let last = st.rows.get(i + 1).is_none_or(|next| next.day != row.day);
-        out.push(entry(m, st, i, row, last, cx));
+        lines.push(entry(m, st, i, row, last, cx));
+        if last {
+            let (title, first) = (row.day, out.is_empty());
+            out.push(pinned(day_head(title, first).invisible(), day_head(title, first), std::mem::take(&mut lines)));
+        }
     }
     let older = if st.loading { Step::Busy } else { Step::Idle };
     div()
@@ -120,7 +132,7 @@ fn streamer_band() -> Div {
         .border_color(kit::hair2())
         .bg(ca("deep", 0.42))
         .text_color(c("txt2"))
-        .child(div().pt(r(0.1)).child(ic(icons::EYE_OFF, 0.9375, c("txt2"))))
+        .child(div().pt(r(0.1)).child(ic(icons::EYE_OFF, os(0.8125, 0.9375), c("txt2"))))
         .child(div().flex_1().min_w_0().child(kit::rich(&line, vec![kit::strong(&t("env.history.streamer.title"), c("hi"))])))
 }
 
@@ -130,7 +142,12 @@ fn system(row: &HistoryRow) -> Option<(&'static str, Hsla, bool)> {
         "joined" => (icons::PERSON_ADD, c("accent-soft"), false),
         "created" => (icons::SYNC, c("accent-soft"), false),
         "admin_on" | "admin_off" | "admin_off_self" => (icons::SHIELD, c("amber"), false),
-        "invite_expired" => (icons::CLOCK, c("txt3"), true),
+        "invite_expired" => (icons::HOURGLASS, c("txt3"), true),
+        // On the Mac these have the face of who did it.
+        "invite_cancelled" if cfg!(windows) => (icons::HOURGLASS, c("txt3"), true),
+        "declined" if cfg!(windows) => (icons::CROSS, c("txt3"), true),
+        "removed" if cfg!(windows) => (icons::PERSON_OFF, c("txt3"), true),
+        "left" if cfg!(windows) => (icons::DOOR, c("txt3"), true),
         "invited" => (icons::MAIL, c("txt2"), false),
         "file_added" => (icons::DOC_IN, c("txt2"), false),
         "file_removed" => (icons::DOC, c("txt2"), false),
@@ -188,7 +205,7 @@ fn entry(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, last: bool, c
             .border_1()
             .border_color(if *faint { c("faint") } else { kit::hair2() })
             .bg(ca("deep", 0.5))
-            .child(ic(svg, 0.9375, *color)),
+            .child(ic(svg, os(0.8125, 0.9375), *color)),
         None => {
             let gone = || EnvPerson { id: "gone".into(), name: t("env.history.deleted"), tag: None, avatar: None };
             kit::face(&row.actor.clone().unwrap_or_else(gone), 2.0, cx)
@@ -207,9 +224,8 @@ fn entry(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, last: bool, c
         Value::NotKept => Some(div().pt(r(0.375)).text_size(r(0.75)).text_color(c("txt3")).child(t("env.history.notKept"))),
         v => Some(div().flex().flex_wrap().items_center().gap(r(0.5)).pt(r(0.4375)).child(value_box(m, st, i, row, v)).children(restore)),
     };
-    let question = row.confirming.then(|| {
+    let ask = row.confirming.then(|| {
         let (title, text) = if deleted { ("env.history.restore.title.deleted", "env.history.restore.text.deleted") } else { ("env.history.restore.title", "env.history.restore.text") };
-        let id = row.id.clone();
         kit::Confirm {
             id: i,
             icon: icons::UNDO,
@@ -220,10 +236,20 @@ fn entry(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, last: bool, c
             busy: None,
             error: None,
         }
-        .draw(on(m, |m| m.confirm(None)), on(m, move |m| m.restore(&id)))
-        .mt(r(0.5))
+    });
+    // On the Mac a line that can be restored keeps the room above its question.
+    let question = (row.restorable && (cfg!(target_os = "macos") || ask.is_some())).then(|| {
+        let id = row.id.clone();
+        div().pt(r(0.5)).child(kit::asking(ElementId::Name(format!("history-ask-{id}").into()), ask, |d| d, on(m, |m| m.confirm(None)), on(m, move |m| m.restore(&id))))
     });
     let (time, full) = (clock(row.at, false), clock(row.at, true));
+    // On the Mac a line is as high as its letters.
+    let high = r(os(1.0, 1.25));
+    // The Mac washes what was just brought back in the accent, and that fades.
+    let wash = (cfg!(target_os = "macos") && row.restored).then(|| {
+        let color = ca("accent", 0.22);
+        kit::moving(ElementId::Name(format!("history-wash-{}", row.id).into()), 0.0, Move::Out(1.2), move |k, _| div().absolute().inset_0().rounded(r(0.75)).bg(color.opacity(k)).into_any_element()).from(1.0, 0.0)
+    });
     div()
         .relative()
         .flex()
@@ -232,7 +258,7 @@ fn entry(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, last: bool, c
         .pl(r(0.25))
         .pr(r(0.5))
         .rounded(r(0.75))
-        .when(row.restored, |d| d.bg(ca("accent", 0.22)))
+        .children(wash)
         // The thread of a day: from under this line's face to the next one's.
         .when(!last, |d| {
             d.child(
@@ -255,9 +281,9 @@ fn entry(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, last: bool, c
                         .flex()
                         .gap(r(0.75))
                         .pt(r(0.25))
-                        .child(div().flex_1().min_w_0().line_height(r(1.25)).text_color(if sys.is_some() { c("txt2") } else { c("txt") }).child(sentence(row)))
+                        .child(div().flex_1().min_w_0().line_height(high).text_color(if sys.is_some() { c("txt2") } else { c("txt") }).child(sentence(row)))
                         // On the first line of a sentence that wraps.
-                        .child(div().id(("history-time", i)).flex_none().line_height(r(1.25)).text_size(r(0.75)).text_color(c("txt3")).when(!full.is_empty(), |d| d.aria_label(full.clone()).tooltip(tip(full))).child(time)),
+                        .child(div().id(("history-time", i)).flex_none().line_height(high).text_size(r(0.75)).text_color(c("txt3")).when(!full.is_empty(), |d| d.aria_label(full.clone()).tooltip(tip(full))).child(time)),
                 )
                 .children(value)
                 .children(question),
@@ -270,14 +296,7 @@ fn value_box(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, v: &Value
     let shown = matches!(v, Value::Shown { .. });
     let masked = |n: usize| div().id(ElementId::Name(format!("history-mask-{i}-{n}").into())).role(Role::Label).aria_label(t("env.history.masked")).flex_none().font_family(mono()).text_size(r(0.625)).text_color(c("txt3")).child(crate::track::tight("\u{2022}".repeat(10), 0.3)).into_any_element();
     let word = |v: &Option<String>, old: bool| match v {
-        Some(v) => one_line(v.replace(['\n', '\r'], "\u{21b5}"))
-            .max_w(r(13.0))
-            .font_family(mono())
-            .text_size(r(0.75))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if old { c("txt3") } else { c("hi") })
-            .when(old, |d| d.line_through())
-            .into_any_element(),
+        Some(v) => Plain { id: format!("history-value-{}-{old}", row.id).into(), text: v.replace(['\n', '\r'], "\u{21b5}").into(), old }.into_any_element(),
         None => div().flex_none().text_size(r(0.75)).text_color(c("txt3")).child(t("env.history.notKept")).into_any_element(),
     };
     let (old, new) = match v {
@@ -285,7 +304,9 @@ fn value_box(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, v: &Value
         Value::Shown { old, new } => (old.as_ref().map(|v| word(v, true)), new.as_ref().map(|v| word(v, false))),
         _ => (None, None),
     };
-    let arrow = (old.is_some() && new.is_some()).then(|| ic(icons::ARROW, 0.75, c("accent-soft")));
+    let arrow = (old.is_some() && new.is_some()).then(|| {
+        if cfg!(windows) { ic(icons::ARROW, 0.75, c("accent-soft")).into_any_element() } else { div().flex_none().font_family(mono()).font_weight(FontWeight::MEDIUM).text_size(r(0.75)).text_color(c("accent-soft")).child("\u{2192}").into_any_element() }
+    });
     let help = t(if st.streamer { "env.history.streamer" } else if shown { "env.history.hide" } else { "env.history.show" });
     let id = row.id.clone();
     let eye = div()
@@ -299,7 +320,7 @@ fn value_box(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, v: &Value
         .justify_center()
         .size(r(1.5))
         .rounded(r(0.375))
-        .child(ic(if st.streamer { icons::LOCK } else if shown { icons::EYE_OFF } else { icons::EYE }, 0.875, if st.streamer { c("faint") } else { c("txt2") }))
+        .child(ic(if st.streamer { icons::LOCK } else if shown { icons::EYE_OFF } else { icons::EYE }, os(0.75, 0.875), if st.streamer { c("faint") } else { c("txt2") }))
         .when(!st.streamer, |d| {
             d.cursor(shape::pointer())
                 .tab_index(0)
@@ -321,8 +342,48 @@ fn value_box(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, v: &Value
         .border_1()
         .border_color(orbiterm_ui::hair())
         .bg(ca("deep", 0.45))
-        .children(old)
-        .children(arrow)
-        .children(new)
+        .child({
+            // What comes to light is faint at first; on the Mac the dots too.
+            let id = ElementId::Name(format!("history-light-{}", row.id).into());
+            let words = div().flex().items_center().gap(r(0.5)).children(old).children(arrow).children(new);
+            kit::anew(id, shown, Move::Out(0.2), move |k, _| words.when(k < 1.0 && (shown || cfg!(target_os = "macos")), |d| d.opacity(0.3 + 0.7 * k)).into_any_element())
+        })
         .child(eye)
+}
+
+/// A shown value: it can be selected and copied, not changed. One that is too long ends in "…" until the keyboard is in it.
+#[derive(IntoElement)]
+struct Plain {
+    id: SharedString,
+    text: SharedString,
+    old: bool,
+}
+
+impl RenderOnce for Plain {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let text = self.text.clone();
+        let state = window.use_keyed_state(ElementId::Name(self.id), cx, |window, cx| {
+            let mut s = InputState::new(window, cx).default_value(text);
+            s.set_readonly(true, cx);
+            s
+        });
+        let color = if self.old { c("txt3") } else { c("hi") };
+        let (size, room) = (r(0.75).to_pixels(window.rem_size()), r(13.0).to_pixels(window.rem_size()));
+        let weight = FontWeight::MEDIUM;
+        let run = TextRun { len: self.text.len(), font: Font { weight, ..font(mono()) }, color, background_color: None, underline: None, strikethrough: None };
+        let width = window.text_system().shape_line(self.text, size, &[run], None).width + px(2.0);
+        let cut = width > room && !state.focus_handle(cx).is_focused(window);
+        div()
+            .relative()
+            .flex_none()
+            .w(width.min(room))
+            .overflow_hidden()
+            .font_family(mono())
+            .text_size(size)
+            .font_weight(weight)
+            .text_color(color)
+            .child(Input::new(&state))
+            .when(cut, |d| d.child(div().absolute().right_0().top_0().bottom_0().flex().items_center().bg(mix(kit::win_bottom(), c("deep"), 0.45)).child("\u{2026}")))
+            .when(self.old, |d| d.child(div().absolute().left_0().right_0().top(relative(0.52)).h(px(1.0)).bg(ca("red", 0.6))))
+    }
 }

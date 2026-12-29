@@ -202,8 +202,6 @@ impl NoteEditor {
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.slash.take().is_some() || self.capsule.take().is_some() {
             cx.notify();
-        } else if self.find.is_some() {
-            self.close_find(window, cx);
         } else if self.bsel.is_some() || self.across().is_some() {
             self.let_go(false, window, cx);
         } else {
@@ -211,11 +209,10 @@ impl NoteEditor {
         }
     }
 
-    /// Takes the caret to where somebody else's is.
-    pub fn jump_to(&mut self, block_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(i) = self.index.get(block_id).copied() {
-            self.set_caret(Pos { b: i, at: 0 }, false);
-            self.finish_move(window, cx);
+    /// Goes to the first of some blocks that is still there.
+    pub fn show_first(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = ids.iter().find_map(|id| self.index.get(id).copied()) {
+            self.glide_to(i, window, cx);
         }
     }
 }

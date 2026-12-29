@@ -51,6 +51,54 @@ impl Global for Global_ {}
 
 pub fn init(cx: &mut App) {
     let questions = cx.new(|_| Questions::default());
+    // The keys are the question's, whatever took the keyboard under it meanwhile (a file that opened, Settings by its shortcut), and before
+    // the shortcuts: Tab would go on to the page under it.
+    let all = questions.clone();
+    cx.intercept_keystrokes(move |ev, window, cx| {
+        let id = window.window_handle().window_id();
+        let Some((focus, picked)) = all.read(cx).drawn.iter().rfind(|q| q.window == id).map(|q| (q.focus.clone(), q.picked)) else { return };
+        let away = !focus.is_focused(window);
+        if away {
+            // They go back to what had them last, not to what had them when the question came.
+            if let Some(had) = window.focused(cx) {
+                all.update(cx, |all, _| {
+                    if let Some(q) = all.drawn.iter_mut().rfind(|q| q.window == id) {
+                        q.before = Some(had);
+                    }
+                });
+            }
+            window.focus(&focus, cx);
+        }
+        let held = ev.keystroke.modifiers;
+        let by = match ev.keystroke.key.as_str() {
+            _ if held.platform || held.control || held.alt => 0,
+            "escape" => {
+                cx.stop_propagation();
+                return finish(&all, id, None, window, cx);
+            }
+            "enter" | "space" => {
+                cx.stop_propagation();
+                return finish(&all, id, Some(picked), window, cx);
+            }
+            "left" => -1,
+            "tab" if held.shift => -1,
+            "right" | "tab" => 1,
+            _ => 0,
+        };
+        if by != 0 {
+            all.update(cx, |all, cx| {
+                if let Some(q) = all.drawn.iter_mut().rfind(|q| q.window == id) {
+                    q.picked = (q.picked as isize + by).rem_euclid(q.buttons.len().max(1) as isize) as usize;
+                    cx.notify();
+                }
+            });
+            window.refresh();
+        }
+        if away || by != 0 {
+            cx.stop_propagation();
+        }
+    })
+    .detach();
     cx.set_global(Global_(questions));
 }
 
@@ -274,6 +322,9 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
         let all = all.clone();
         div()
             .id(("answer", i))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .when(i == q.picked, |d| d.aria_active_descendant())
             .flex()
             .items_center()
             .h(em(2.2))
@@ -290,13 +341,14 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
             .on_click(move |_, window, cx| finish(&all, id, Some(i), window, cx))
             .child(label.clone())
     });
-    let keys = all.clone();
+    let outside = all.clone();
     Some(
         deferred(
             div()
                 .absolute()
                 .inset_0()
                 .occlude()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| finish(&outside, id, None, window, cx))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -305,31 +357,12 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
                 .child(
                     div()
                         .id("question")
+                        .occlude()
                         .track_focus(&q.focus)
                         .key_context("Question")
                         .role(Role::AlertDialog)
                         .aria_label(q.title.clone())
-                        .on_key_down(move |ev, window, cx| {
-                            let by = match ev.keystroke.key.as_str() {
-                                "escape" => return finish(&keys, id, None, window, cx),
-                                "enter" | "space" => {
-                                    let picked = keys.read(cx).drawn.iter().rfind(|q| q.window == id).map(|q| q.picked);
-                                    return finish(&keys, id, picked, window, cx);
-                                }
-                                "left" => -1,
-                                "tab" if ev.keystroke.modifiers.shift => -1,
-                                "right" | "tab" => 1,
-                                _ => return,
-                            };
-                            keys.update(cx, |all, cx| {
-                                if let Some(q) = all.drawn.iter_mut().rfind(|q| q.window == id) {
-                                    q.picked = (q.picked as isize + by).rem_euclid(q.buttons.len() as isize) as usize;
-                                    cx.notify();
-                                }
-                            });
-                            window.refresh();
-                            cx.stop_propagation();
-                        })
+                        .when(!q.text.is_empty(), |d| d.aria_description(q.text.clone()))
                         .w(px(420.0))
                         .max_w(relative(0.9))
                         .px(px(20.0))

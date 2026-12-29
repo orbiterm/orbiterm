@@ -26,6 +26,7 @@ pub mod level;
 mod glow;
 pub mod mine;
 pub mod orb;
+mod orbited_sky;
 mod privacy;
 pub mod profile;
 pub mod sharecard;

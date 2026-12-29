@@ -1,34 +1,24 @@
 //! The env file as text (env-editor.js, EnvTextEditor): VS Code's editor in the terminals' font, with its dotenv colours, its
-//! find bar and its keys. A copy is marked as a secret; while the streamer mode hides values the text is the masked one, is only
+//! find bar and its keys (the kit's `code`). A copy is marked as a secret; while the streamer mode hides values the text is the masked one, is only
 //! read, and nothing of it is copied.
 
 mod highlight;
-mod lines;
 
 use highlight::*;
-use lines::*;
-use crate::kit::{self, r, sans, u};
-use crate::{clipboard, icons};
+use crate::clipboard;
+use crate::kit::r;
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{
-    Copy, Cut, DiagnosticColors, Editor as TextView, EditorState as TextState, FoldRange, HighlightStyleResolver, Input, InputAccessibility, InputEdit, InputEditorStyle, InputEvent, InputHighlighter,
-    InputState, OverviewRulerDecorationCollection, Paste, Position, RangeDecorationCollection, Rope, RopeExt,
+    Copy, Cut, Editor as TextView, EditorState as TextState, FoldRange, HighlightStyleResolver, InputAccessibility, InputEdit, InputEvent, InputHighlighter, Paste, Position, Rope, RopeExt,
 };
 use orbiterm_base::t;
-use orbiterm_ui::code::{self, Lights, MiniState};
-use orbiterm_ui::{c, ca, hair, icon_button};
+use orbiterm_ui::c;
+use orbiterm_ui::code::{self, Tools};
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
-
-// ---------- the colours ----------
-
-// ---------- the keys that change whole lines ----------
-
-// ---------- the field ----------
 
 pub enum PaneEvent {
     Typed,
@@ -38,37 +28,19 @@ pub enum PaneEvent {
     Moved,
 }
 
-struct Find {
-    query: Entity<InputState>,
-    with: Entity<InputState>,
-    /// The second row, with what to put in its place.
-    replacing: bool,
-    case: bool,
-    _subs: [Subscription; 2],
-}
-
 /// One document in the field. Another file, or the masked text, is another one of these: an undo never brings one's text into
 /// the other.
 pub struct TextPane {
     state: Entity<TextState>,
     masked: bool,
-    find: Option<Find>,
-    /// A line for the middle of the view, once it is laid out.
-    centre: Option<u32>,
+    /// The find bar, the minimap, the marks of what the cursor is on, the keys for whole lines.
+    tools: Entity<Tools>,
     /// There may be more than one cursor.
     many: bool,
     /// Whole lines were copied with nothing selected (a mark of the text, never the text): they are pasted above the cursor's line.
     lines: Option<u64>,
     at: Position,
-    /// The other places of the word at the cursor or of the selection, and the scroll bar's marks of them and of what is found.
-    lights: Lights,
-    lit: RangeDecorationCollection,
-    lit_sel: Range<usize>,
-    ruler: OverviewRulerDecorationCollection,
-    rev: u64,
     doc: Rc<RefCell<Doc>>,
-    mini: MiniState,
-    mini_w: f32,
     _subs: [Subscription; 2],
 }
 
@@ -86,25 +58,24 @@ impl TextPane {
             TextState::new(window, cx).line_number(true).folding(false).soft_wrap(false).searchable(false).auto_close(false).smart_indent(false).context_menu(false).language("plaintext")
         });
         let doc = Rc::new(RefCell::new(Doc::default()));
-        let (mut lit, mut ruler) = (None, None);
         state.update(cx, |s, cx| {
-            lit = Some(s.create_range_decorations_collection(vec![], cx));
-            ruler = Some(s.create_overview_ruler_decorations_collection(vec![], cx));
-            s.set_editor_style(editor_style(false, false));
+            s.set_editor_style(code::style(false));
             let shared = doc.clone();
             s.set_highlighter_factory(Rc::new(move |_| Some(Box::new(Dotenv { doc: shared.clone() }) as Box<dyn InputHighlighter>)), cx);
             s.set_accessibility(InputAccessibility::new(Some(Role::MultilineTextInput)).with_label(Some(t("env.text.a11y").into())));
             s.set_value(text, window, cx);
             s.set_readonly(!editable, cx);
         });
+        let tools = cx.new(|cx| {
+            let mut tools = Tools::new(state.clone(), window, cx);
+            (tools.comment, tools.wraps) = (Some("#"), false);
+            let doc = doc.clone();
+            tools.brackets = Some(Rc::new(move |row| doc.try_borrow().map(|d| d.brackets(row)).unwrap_or_default()));
+            tools
+        });
         let subs = [
-            cx.subscribe(&state, |this: &mut Self, _, event: &InputEvent, cx| {
+            cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.rev += 1;
-                    this.light(cx);
-                    if this.find.is_some() {
-                        this.paint_ruler(cx);
-                    }
                     cx.emit(PaneEvent::Typed);
                 }
             }),
@@ -114,73 +85,30 @@ impl TextPane {
                     this.at = at;
                     cx.emit(PaneEvent::Moved);
                 }
-                this.light(cx);
-                if this.find.is_some() {
-                    cx.notify();
-                }
+                cx.notify();
             }),
         ];
         TextPane {
             state,
             masked,
-            find: None,
-            centre: None,
+            tools,
             many: false,
             lines: None,
             at: Position::default(),
-            lights: Lights::default(),
-            lit: lit.expect("made above"),
-            lit_sel: 0..0,
-            ruler: ruler.expect("made above"),
-            rev: 0,
             doc,
-            mini: MiniState::default(),
-            mini_w: 0.0,
             _subs: subs,
         }
     }
 
-    /// The backgrounds of the other places of the word at the cursor (or of the selected text) and their marks at the scroll bar:
-    /// looked for again only when it is another word, the text changed, or the selection moved.
-    fn light(&mut self, cx: &mut Context<Self>) {
-        let rev = self.rev;
-        let (changed, sel) = self.state.update(cx, |s, _| (self.lights.update(s, rev), s.selected_range()));
-        if !changed && !(self.lights.follow() && sel != self.lit_sel) {
-            return;
-        }
-        self.lit_sel = sel.clone();
-        self.lit.set(self.lights.marks(&sel), cx);
-        self.paint_ruler(cx);
-    }
-
-    /// What the scroll bar marks: the places of the word or selection, and what the find bar found.
-    fn paint_ruler(&mut self, cx: &mut Context<Self>) {
-        let mut marks = self.lights.ruler(&self.lit_sel);
-        if self.find.is_some() {
-            let s = self.state.read(cx);
-            marks.extend(code::ruler_found(&s.search_session().matcher.matched_ranges(), s.text().len()));
-        }
-        self.ruler.set(marks, cx);
-    }
-
-    /// The minimap at the right of the text (Monaco's default: the characters 1 by 2 points, the slider shown under the mouse).
-    fn minimap(&mut self, font: SharedString, size: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let id = window.text_system().resolve_font(&gpui::font(font));
-        let char_w = f32::from(window.text_system().layout_width(id, px(size), '0'));
-        let w = code::mini_width(self.state.read(cx), self.mini_w, char_w);
-        if (w - self.mini_w).abs() > 0.5 {
-            self.mini_w = w;
-            self.state.update(cx, |s, _| s.set_editor_paddings(Edges { right: px(w), ..Default::default() }));
-            cx.notify();
-        }
-        let (fg, key) = (c("code-fg"), self.rev ^ (u64::from(c("a1").h.to_bits()) << 20) ^ (u64::from(c("code-fg").l.to_bits()) << 40));
-        let view = code::mini_view(self.state.read(cx), key).filter(|_| w > 0.0)?;
+    /// The minimap's lines in their colours, and what changes with those.
+    fn cells(&self) -> (u64, code::Cells) {
+        let fg = c("code-fg");
         let doc = self.doc.clone();
-        let draw: code::Cells = Rc::new(move |row| {
-            let Ok(doc) = doc.try_borrow() else { return vec![] };
-            let line = doc.text.slice_line(row).to_string();
-            let line = line.trim_end_matches(['\n', '\r']);
-            let (colors, _) = line_colors(line);
+        let cells: code::Cells = Rc::new(move |row| {
+            let Ok(doc) = doc.try_borrow() else { return Default::default() };
+            let mut line = doc.text.slice_line(row).to_string();
+            line.truncate(line.trim_end_matches(['\n', '\r']).len());
+            let (colors, _) = line_colors(&line);
             let mut runs: Vec<(Range<usize>, Hsla)> = vec![];
             for (i, token) in colors.iter().enumerate() {
                 if token.is_empty() {
@@ -191,9 +119,9 @@ impl TextPane {
                     _ => runs.push((i..i + 1, c(token))),
                 }
             }
-            code::cells(line, &runs, fg, 4)
+            (line, runs)
         });
-        Some(div().absolute().top_0().bottom_0().right(px(14.0)).w(px(w)).child(code::minimap(&self.mini, view, draw, code::mini_jump(self.state.clone()))).into_any_element())
+        ((u64::from(c("a1").h.to_bits()) << 20) ^ (u64::from(fg.l.to_bits()) << 40), cells)
     }
 
     pub fn text(&self, cx: &App) -> String {
@@ -216,35 +144,9 @@ impl TextPane {
     /// The file has other words now: only the part that differs is put in, as one step to undo, with the cursor and the place on
     /// the screen left where they are.
     pub fn set_text(&mut self, new: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let old = self.text(cx);
-        if old == new {
+        if !code::put_text(&self.state, new, window, cx) {
             return;
         }
-        let mut a = old.bytes().zip(new.bytes()).take_while(|(x, y)| x == y).count();
-        while !old.is_char_boundary(a) || !new.is_char_boundary(a) {
-            a -= 1;
-        }
-        let most = old.len().min(new.len()) - a;
-        let mut b = old.bytes().rev().zip(new.bytes().rev()).take(most).take_while(|(x, y)| x == y).count();
-        while !old.is_char_boundary(old.len() - b) || !new.is_char_boundary(new.len() - b) {
-            b -= 1;
-        }
-        let (was, put) = (a..old.len() - b, &new[a..new.len() - b]);
-        // Where a place of the old text is in the new one.
-        let place = |at: usize| {
-            let mut at = if at <= was.start { at } else if at >= was.end { at + new.len() - old.len() } else { was.start + (at - was.start).min(put.len()) };
-            while !new.is_char_boundary(at) {
-                at -= 1;
-            }
-            at
-        };
-        self.state.update(cx, |s, cx| {
-            let (sel, top) = (s.selected_range(), s.scroll_y_f64());
-            s.set_selected_range(was.clone(), cx);
-            s.replace(put.to_owned(), window, cx);
-            s.set_selected_range(place(sel.start)..place(sel.end), cx);
-            s.set_scroll_y_f64(top, cx);
-        });
         self.many = false;
         cx.notify();
     }
@@ -252,11 +154,8 @@ impl TextPane {
     /// To a line (from 1), in the middle of the view, with the keyboard.
     pub fn reveal(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
         let line = (line.saturating_sub(1)).min(self.state.read(cx).text().lines_len().saturating_sub(1)) as u32;
-        self.state.update(cx, |s, cx| {
-            s.set_cursor_position(Position::new(line, 0), window, cx);
-            s.focus(window, cx);
-        });
-        self.centre = Some(line);
+        self.tools.update(cx, |t, cx| t.go_to(line, 0, window, cx));
+        self.state.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
 
@@ -266,34 +165,21 @@ impl TextPane {
 
     /// The keys, before the app's own. True: taken.
     pub fn key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.tools.update(cx, |t, cx| t.key(k, window, cx)) {
+            self.many |= k.key == "d";
+            return true;
+        }
+        if !self.writing(window, cx) {
+            return false;
+        }
         let m = &k.modifiers;
-        let mac = cfg!(target_os = "macos");
-        let command = if mac { m.platform && !m.control } else { m.control && !m.platform };
-        let bare = !m.control && !m.platform && !m.alt;
-        let writing = self.writing(window, cx);
-        let alone = command && !m.alt && !m.shift;
-        let lifted = m.alt && !m.control && !m.platform;
         match k.key.as_str() {
-            "f" if alone => self.open_find(false, window, cx),
-            "f" if mac && command && m.alt => self.open_find(true, window, cx),
-            "h" if !mac && alone => self.open_find(true, window, cx),
-            "g" if mac && command && !m.alt && self.find.is_some() => self.step(m.shift, cx),
-            "f3" if bare && self.find.is_some() => self.step(m.shift, cx),
-            "escape" if bare && !m.shift && self.find.is_some() => self.shut_find(window, cx),
-            _ if !writing => return false,
-            "escape" if bare => {
+            "escape" if !m.control && !m.platform && !m.alt => {
                 self.many = false;
                 return false;
             }
-            "d" if alone => self.next_same(cx),
-            "l" if alone => self.whole_line(cx),
-            "/" if alone => self.lines(Lines::Comment, window, cx),
-            "up" if lifted => self.lines(if m.shift { Lines::CopyUp } else { Lines::Up }, window, cx),
-            "down" if lifted => self.lines(if m.shift { Lines::CopyDown } else { Lines::Down }, window, cx),
-            "k" if command && m.shift && !m.alt => self.lines(Lines::Delete, window, cx),
-            "enter" if command && !m.alt => self.lines(if m.shift { Lines::Above } else { Lines::Below }, window, cx),
             // The editor has the keyboard: what it has a key for goes to it, not to the app's menu.
-            _ if command || m.alt || m.control => {
+            _ if m.platform || m.alt || m.control => {
                 let own = cx.all_bindings_for_input(std::slice::from_ref(k)).iter().rev().find(|b| b.action().name().starts_with("input::")).map(|b| b.action().boxed_clone());
                 let Some(own) = own else { return false };
                 self.many |= own.name().contains("AddCursor");
@@ -302,52 +188,6 @@ impl TextPane {
             _ => return false,
         }
         true
-    }
-
-    fn lines(&mut self, op: Lines, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.update(cx, |s, cx| {
-            if s.presentation().is_readonly() {
-                return;
-            }
-            if let Some((range, text, sel)) = line_op(s.text(), s.selected_range(), op) {
-                s.set_selected_range(range, cx);
-                s.replace(text, window, cx);
-                s.set_selected_range(sel, cx);
-            }
-        });
-    }
-
-    fn whole_line(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |s, cx| {
-            let (sel, text) = (s.selected_range(), s.text());
-            let last = text.offset_to_point(sel.end).row;
-            let from = text.line_start_offset(text.offset_to_point(sel.start).row);
-            let to = if last + 1 < text.lines_len() { text.line_start_offset(last + 1) } else { text.len() };
-            s.set_selected_range(from..to, cx);
-        });
-    }
-
-    /// The word at the cursor, then the next one like it, with a cursor each.
-    fn next_same(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |s, cx| {
-            let sel = s.selected_range();
-            let text = s.text().to_string();
-            if sel.is_empty() {
-                let word = |c: char| c.is_alphanumeric() || c == '_';
-                let from = text[..sel.start].char_indices().rev().take_while(|(_, c)| word(*c)).last().map_or(sel.start, |(i, _)| i);
-                let to = text[sel.start..].find(|c| !word(c)).map_or(text.len(), |i| sel.start + i);
-                if from < to {
-                    s.set_selected_range(from..to, cx);
-                }
-                return;
-            }
-            let part = &text[sel.clone()];
-            let next = text[sel.end..].find(part).map(|i| sel.end + i).or_else(|| text[..sel.start].find(part));
-            if let Some(at) = next {
-                s.add_selection(at..at + part.len(), cx);
-                self.many = true;
-            }
-        });
     }
 
     // ---------- the clipboard ----------
@@ -373,7 +213,7 @@ impl TextPane {
         let text = state.text();
         let (out, gone) = if sel.is_empty() {
             let row = text.offset_to_point(sel.start).row;
-            (format!("{}\n", text.slice(text.line_start_offset(row)..text.line_end_offset(row))), whole_lines(text, row, row))
+            (format!("{}\n", text.slice(text.line_start_offset(row)..text.line_end_offset(row))), code::whole_lines(text, row, row))
         } else {
             (text.slice(sel.clone()).to_string(), sel.clone())
         };
@@ -415,168 +255,22 @@ impl TextPane {
         });
         true
     }
+}
 
-    // ---------- find ----------
-
-    fn open_find(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = Some(self.state.read(cx).selected_text().to_string()).filter(|s| !s.is_empty() && !s.contains('\n') && s.len() < 200);
-        if self.find.is_none() {
-            let query = cx.new(|cx| InputState::new(window, cx).placeholder(t("chat.find.placeholder")));
-            let with = cx.new(|cx| InputState::new(window, cx).placeholder(t("editor.find.replace")));
-            let subs = [
-                cx.subscribe(&query, |this: &mut Self, _, event: &InputEvent, cx| match event {
-                    InputEvent::Change => this.search(cx),
-                    InputEvent::PressEnter { shift, .. } => this.step(*shift, cx),
-                    _ => {}
-                }),
-                cx.subscribe_in(&with, window, |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.replace(false, window, cx);
-                    }
-                }),
-            ];
-            self.find = Some(Find { query, with, replacing: false, case: false, _subs: subs });
-        }
-        let Some(f) = &mut self.find else { return };
-        f.replacing |= replacing && !self.masked;
-        let query = f.query.clone();
-        query.update(cx, |q, cx| {
-            if let Some(p) = picked {
-                q.set_value(p, window, cx);
-            }
-            q.focus(window, cx);
-            q.select_all(window, cx);
-        });
-        self.search(cx);
-    }
-
-    fn search(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = &self.find else { return };
-        let (query, any_case) = (f.query.read(cx).value().to_string(), !f.case);
-        self.state.update(cx, |s, cx| s.set_search_query(query, any_case, cx));
-        self.paint_ruler(cx);
-        cx.notify();
-    }
-
-    fn step(&mut self, back: bool, cx: &mut Context<Self>) {
-        self.state.update(cx, |s, cx| if back { s.previous_search_match(cx) } else { s.next_search_match(cx) });
-        cx.notify();
-    }
-
-    fn replace(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(f) = &self.find else { return };
-        let with = f.with.read(cx).value().to_string();
-        self.state.update(cx, |s, cx| {
-            if s.presentation().is_readonly() {
-                return;
-            }
-            if all {
-                s.replace_all_search_matches(&with, window, cx);
-            } else {
-                s.replace_current_search_match(&with, window, cx);
-            }
-        });
-        cx.notify();
-    }
-
-    fn shut_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.find = None;
-        self.state.update(cx, |s, cx| {
-            s.close_search(cx);
-            s.focus(window, cx);
-        });
-        self.paint_ruler(cx);
-        cx.notify();
-    }
-
-    fn find_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let f = self.find.as_ref()?;
-        let session = self.state.read(cx).search_session();
-        let none = session.matcher.is_empty();
-        let empty = f.query.read(cx).value().is_empty();
-        let label = if empty { String::new() } else if none { t("chat.find.noMatch") } else { session.matcher.label() };
-        let field = |input: &Entity<InputState>, bad: bool| {
-            div().flex().flex_1().min_w_0().items_center().h(u(26.0)).px(u(7.0)).rounded(u(4.0)).border_1().border_color(if bad { ca("red", 0.7) } else { hair() }).bg(ca("deep", 0.45)).child(Input::new(input))
-        };
-        let row = || div().flex().items_center().gap(u(4.0));
-        let first = row()
-            .child(field(&f.query, none && !empty))
-            .child(div().flex_none().min_w(u(54.0)).px(u(4.0)).text_color(if none && !empty { c("red-soft") } else { c("txt3") }).child(label))
-            .child(
-                icon_button("env-find-case", icons::CASE, t("editor.find.case")).when(f.case, |d| d.bg(ca("accent", 0.2))).aria_toggled(kit::toggled(f.case)).on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(f) = &mut this.find {
-                        f.case = !f.case;
-                    }
-                    this.search(cx);
-                })),
-            )
-            .child(icon_button("env-find-prev", icons::CHEVRON_UP, t("chat.find.prev")).on_click(cx.listener(|this, _, _, cx| this.step(true, cx))))
-            .child(icon_button("env-find-next", icons::CHEVRON_DOWN, t("chat.find.next")).on_click(cx.listener(|this, _, _, cx| this.step(false, cx))))
-            .child(icon_button("env-find-shut", icons::CROSS, t("chat.find.close")).on_click(cx.listener(|this, _, window, cx| this.shut_find(window, cx))));
-        let second = f.replacing.then(|| {
-            row()
-                .child(field(&f.with, false))
-                .child(kit::btn("env-find-one", t("editor.find.replace"), kit::Kind::Second, kit::Size::Xs).click(cx.listener(|this, _, window, cx| this.replace(false, window, cx))))
-                .child(kit::btn("env-find-all", t("editor.find.replaceAll"), kit::Kind::Second, kit::Size::Xs).click(cx.listener(|this, _, window, cx| this.replace(true, window, cx))))
-        });
-        let more = (!self.masked).then(|| {
-            icon_button("env-find-more", if f.replacing { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, t("editor.find.replace")).on_click(cx.listener(|this, _, _, cx| {
-                if let Some(f) = &mut this.find {
-                    f.replacing = !f.replacing;
-                }
-                cx.notify();
-            }))
-        });
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .right(u(26.0))
-                .w(u(430.0))
-                .max_w(relative(0.9))
-                .flex()
-                .items_start()
-                .gap(u(2.0))
-                .p(u(4.0))
-                .rounded_b(u(6.0))
-                .border_1()
-                .border_color(ca("accent", 0.27))
-                .bg(c("code-bg"))
-                .shadow_md()
-                .font_family(sans())
-                .text_size(u(12.0))
-                .line_height(relative(1.3))
-                .text_color(c("txt"))
-                .occlude()
-                .children(more)
-                .child(div().flex().flex_col().flex_1().min_w_0().gap(u(4.0)).child(first).children(second)),
-        )
-    }
-
-    /// The line asked for, once the text has been laid out.
-    fn centre(&mut self, line_h: f64, cx: &mut Context<Self>) {
-        let Some(line) = self.centre else { return };
-        let view = f64::from(f32::from(self.state.read(cx).input_bounds().size.height));
-        if view <= 0.0 {
-            return cx.notify();
-        }
-        self.centre = None;
-        self.state.update(cx, |s, cx| {
-            let row = s.display_map().buffer_line_to_display_row(line as usize) as f64;
-            s.set_scroll_y_f64(-(row * line_h - (view - line_h) / 2.0).max(0.0), cx);
-        });
-    }
+fn mark(text: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 impl Render for TextPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = orbiterm_term::settings::get().font_size;
-        // Monaco's own line height for a font size.
-        let line_h = (size * if cfg!(target_os = "macos") { 1.5 } else { 1.35 }).round();
-        let (finding, focused) = (self.find.is_some(), self.writing(window, cx));
-        self.state.update(cx, |s, _| s.set_editor_style(editor_style(finding, focused)));
-        self.centre(line_h as f64, cx);
-        let mini = self.minimap(orbiterm_term::settings::terminal_font().into(), size, window, cx);
+        let line_h = code::line_height(size);
+        let focused = window.is_window_active() && self.writing(window, cx);
+        self.state.update(cx, |s, _| s.set_editor_style(code::style(focused)));
+        let (key, cells) = self.cells();
+        self.tools.update(cx, |t, cx| t.prepare(code::Frame { font: orbiterm_term::settings::terminal_font().into(), size, line_h, scale: 1.0, top: 0.0, cells, key }, window, cx));
         div()
             .id("env-text")
             .relative()
@@ -586,6 +280,7 @@ impl Render for TextPane {
             .text_size(px(size))
             .line_height(px(line_h))
             .text_color(c("a8"))
+            .child(self.tools.read(cx).under(cx))
             .child(
                 div()
                     .size_full()
@@ -608,7 +303,6 @@ impl Render for TextPane {
                     }))
                     .child(TextView::new(&self.state)),
             )
-            .children(mini)
-            .children(self.find_bar(cx).map(deferred))
+            .child(self.tools.clone())
     }
 }

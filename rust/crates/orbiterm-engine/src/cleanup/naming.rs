@@ -26,96 +26,137 @@ pub(super) struct ProcText {
 }
 
 pub(super) fn describe_procs(procs: &[ProcText]) -> Described {
-    let lines: Vec<String> = procs.iter().map(|p| format!("{} {}", p.args.join(" "), p.path).replace('\\', "/").to_lowercase()).collect();
-    let tokens: Vec<Vec<String>> = procs.iter().map(|p| p.args.iter().map(|a| a.replace('\\', "/").to_lowercase()).collect()).collect();
-    let titles: Vec<String> = procs.iter().map(|p| p.name.to_lowercase()).collect();
-    let any = |f: &dyn Fn(&str) -> bool| lines.iter().any(|l| f(l));
-    let count = |s: &str| lines.iter().filter(|l| l.contains(s)).count();
-    let has_token = |i: usize, set: &[&str]| tokens[i].iter().any(|t| set.contains(&t.as_str()));
-    let mut d = Described { kind: "gear".into(), ..Default::default() };
+    let words = Words::of(procs);
+    known(&words).unwrap_or_else(|| program(procs))
+}
 
-    let server = |name: &str, d: &mut Described| {
-        d.name = name.to_owned();
-        d.kind = "server".into();
-    };
-    if titles.iter().any(|n| n.starts_with("next-server"))
-        || any(&|l| l.contains("next-server (v"))
-        || lines.iter().enumerate().any(|(i, l)| l.contains("next/dist/bin/next") && has_token(i, &["dev"]))
-        || any(&|l| l.contains("next-render-worker"))
+/// What a tree's processes were started with, in small letters and with forward slashes.
+struct Words {
+    lines: Vec<String>,
+    tokens: Vec<Vec<String>>,
+    titles: Vec<String>,
+}
+
+impl Words {
+    fn of(procs: &[ProcText]) -> Words {
+        Words {
+            lines: procs.iter().map(|p| format!("{} {}", p.args.join(" "), p.path).replace('\\', "/").to_lowercase()).collect(),
+            tokens: procs.iter().map(|p| p.args.iter().map(|a| a.replace('\\', "/").to_lowercase()).collect()).collect(),
+            titles: procs.iter().map(|p| p.name.to_lowercase()).collect(),
+        }
+    }
+
+    fn any(&self, f: impl Fn(&str) -> bool) -> bool {
+        self.lines.iter().any(|l| f(l))
+    }
+
+    fn count(&self, s: &str) -> usize {
+        self.lines.iter().filter(|l| l.contains(s)).count()
+    }
+
+    fn has_token(&self, i: usize, set: &[&str]) -> bool {
+        self.tokens[i].iter().any(|t| set.contains(&t.as_str()))
+    }
+}
+
+fn blank() -> Described {
+    Described { kind: "gear".into(), ..Default::default() }
+}
+
+fn server(name: &str) -> Described {
+    Described { name: name.to_owned(), kind: "server".into(), ..blank() }
+}
+
+/// A server, a test runner, a browser: told by what it was started with.
+fn known(w: &Words) -> Option<Described> {
+    let mut d = blank();
+    if w.titles.iter().any(|n| n.starts_with("next-server"))
+        || w.any(|l| l.contains("next-server (v"))
+        || w.lines.iter().enumerate().any(|(i, l)| l.contains("next/dist/bin/next") && w.has_token(i, &["dev"]))
+        || w.any(|l| l.contains("next-render-worker"))
     {
-        server(&tp("cleanupNative.name.devServer", &[("name", "Next.js")]), &mut d);
-        return d;
+        return Some(server(&tp("cleanupNative.name.devServer", &[("name", "Next.js")])));
     }
-    if any(&|l| l.contains("vitest")) {
-        let workers = count("vitest/dist/workers/forks.js");
-        d.name = "Vitest".into();
-        if workers > 1 {
-            d.name = tp("cleanupNative.name.workers", &[("name", &d.name), ("count", &workers.to_string())]);
-        }
-        let running = lines.iter().enumerate().any(|(i, l)| l.contains("vitest") && has_token(i, &["run", "--run"]));
-        if !running {
-            d.name = tp("cleanupNative.name.watching", &[("name", &d.name)]);
-            d.watching = true;
-        }
-        d.kind = "test".into();
-        return d;
-    }
-    if any(&|l| l.contains("jest-worker/build/workers/processchild.js") || JEST.is_match(l)) {
-        let workers = count("jest-worker/build/workers/processchild.js");
-        d.name = "Jest".into();
-        if workers > 1 {
-            d.name = tp("cleanupNative.name.workers", &[("name", &d.name), ("count", &workers.to_string())]);
-        }
-        if (0..lines.len()).any(|i| has_token(i, &["--watch", "--watchall"])) {
-            d.name = tp("cleanupNative.name.watching", &[("name", &d.name)]);
-            d.watching = true;
-        }
-        d.kind = "test".into();
-        return d;
+    if let Some(tests) = tests(w) {
+        return Some(tests);
     }
     let token_base = |t: &str| {
         let b = base_of(t);
         ["exe", "cmd", "bat", "ps1"].iter().find_map(|e| b.strip_suffix(&format!(".{e}")).map(str::to_owned)).unwrap_or(b)
     };
-    if (0..procs.len()).any(|i| tokens[i].iter().any(|t| token_base(t) == "vite") || lines[i].contains("/vite/bin/vite.js")) {
-        server(&tp("cleanupNative.name.devServer", &[("name", "Vite")]), &mut d);
-        return d;
+    if (0..w.lines.len()).any(|i| w.tokens[i].iter().any(|t| token_base(t) == "vite") || w.lines[i].contains("/vite/bin/vite.js")) {
+        return Some(server(&tp("cleanupNative.name.devServer", &[("name", "Vite")])));
     }
-    if any(&|l| l.contains("webpack serve") || l.contains("webpack-dev-server")) || lines.iter().enumerate().any(|(i, l)| l.contains("webpack") && has_token(i, &["serve"])) {
-        server(&tp("cleanupNative.name.devServer", &[("name", "webpack")]), &mut d);
-        return d;
+    if w.any(|l| l.contains("webpack serve") || l.contains("webpack-dev-server")) || w.lines.iter().enumerate().any(|(i, l)| l.contains("webpack") && w.has_token(i, &["serve"])) {
+        return Some(server(&tp("cleanupNative.name.devServer", &[("name", "webpack")])));
     }
-    if any(&|l| l.contains("storybook")) {
-        server("Storybook", &mut d);
-        return d;
+    if w.any(|l| l.contains("storybook")) {
+        return Some(server("Storybook"));
     }
-    if any(&|l| l.contains("chrome-headless-shell") || l.contains("google chrome for testing") || l.contains("ms-playwright/")) {
+    if w.any(|l| l.contains("chrome-headless-shell") || l.contains("google chrome for testing") || l.contains("ms-playwright/")) {
         d.name = "Headless Chrome (Playwright)".into();
         d.kind = "browser".into();
-        return d;
+        return Some(d);
     }
-    if any(&|l| l.contains(".cache/puppeteer/")) {
+    if w.any(|l| l.contains(".cache/puppeteer/")) {
         d.name = "Headless Chrome (Puppeteer)".into();
         d.kind = "browser".into();
-        return d;
+        return Some(d);
     }
-    if lines.iter().enumerate().any(|(i, l)| l.contains("tsc") && has_token(i, &["--watch", "-w"]) && tokens[i].iter().any(|t| token_base(t) == "tsc")) {
+    if w.lines.iter().enumerate().any(|(i, l)| l.contains("tsc") && w.has_token(i, &["--watch", "-w"]) && w.tokens[i].iter().any(|t| token_base(t) == "tsc")) {
         d.name = "tsc --watch".into();
-        return d;
+        return Some(d);
     }
-    if lines.iter().any(|l| l.contains("docker") && (l.contains("compose up") || l.contains("docker-compose up"))) {
+    if w.lines.iter().any(|l| l.contains("docker") && (l.contains("compose up") || l.contains("docker-compose up"))) {
         d.name = "docker compose".into();
         d.compose = true;
-        return d;
+        return Some(d);
     }
     const SERVERS: [(&str, &str); 5] = [("uvicorn", "Uvicorn"), ("flask run", "Flask"), ("manage.py runserver", "Django"), ("rails s", "Rails"), ("php artisan serve", "Laravel")];
     for (needle, label) in SERVERS {
-        if any(&|l| l.contains(needle)) {
-            server(&tp("cleanupNative.name.server", &[("name", label)]), &mut d);
-            return d;
+        if w.any(|l| l.contains(needle)) {
+            return Some(server(&tp("cleanupNative.name.server", &[("name", label)])));
         }
     }
-    // Otherwise the first process that isn't only a wrapper: a node script by its file name, else the program.
+    None
+}
+
+/// Vitest and Jest, with their workers and whether they watch.
+fn tests(w: &Words) -> Option<Described> {
+    let mut d = blank();
+    if w.any(|l| l.contains("vitest")) {
+        let workers = w.count("vitest/dist/workers/forks.js");
+        d.name = "Vitest".into();
+        if workers > 1 {
+            d.name = tp("cleanupNative.name.workers", &[("name", &d.name), ("count", &workers.to_string())]);
+        }
+        let running = w.lines.iter().enumerate().any(|(i, l)| l.contains("vitest") && w.has_token(i, &["run", "--run"]));
+        if !running {
+            d.name = tp("cleanupNative.name.watching", &[("name", &d.name)]);
+            d.watching = true;
+        }
+        d.kind = "test".into();
+        return Some(d);
+    }
+    if w.any(|l| l.contains("jest-worker/build/workers/processchild.js") || JEST.is_match(l)) {
+        let workers = w.count("jest-worker/build/workers/processchild.js");
+        d.name = "Jest".into();
+        if workers > 1 {
+            d.name = tp("cleanupNative.name.workers", &[("name", &d.name), ("count", &workers.to_string())]);
+        }
+        if (0..w.lines.len()).any(|i| w.has_token(i, &["--watch", "--watchall"])) {
+            d.name = tp("cleanupNative.name.watching", &[("name", &d.name)]);
+            d.watching = true;
+        }
+        d.kind = "test".into();
+        return Some(d);
+    }
+    None
+}
+
+/// The first process that isn't only a wrapper: a node script by its file name, else the program.
+fn program(procs: &[ProcText]) -> Described {
+    let mut d = blank();
     for p in procs {
         let name = p.name.strip_suffix(".exe").unwrap_or(&p.name);
         if name.is_empty() || WRAPPERS.contains(&name.to_lowercase().as_str()) || ["pwsh", "powershell"].contains(&name.to_lowercase().as_str()) {

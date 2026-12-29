@@ -8,7 +8,7 @@ use crate::util::{self, sha256_hex, swift_json, valid_name, valid_sha};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::Result;
-use orbiterm_base::t;
+use orbiterm_base::{paths::write_private, t};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -62,20 +62,6 @@ impl std::error::Error for StoreError {}
 impl From<std::io::Error> for StoreError {
     fn from(e: std::io::Error) -> Self {
         Self::Io(e)
-    }
-}
-
-/// A file written whole or not at all, a few tries when another program (an antivirus) holds it a moment.
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut tries = 0;
-    loop {
-        match orbiterm_base::paths::write_private(path, bytes) {
-            Err(e) if tries < 4 && matches!(e.kind(), std::io::ErrorKind::PermissionDenied) => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(30));
-            }
-            r => return r,
-        }
     }
 }
 
@@ -467,7 +453,7 @@ impl Store {
     fn write(&self, name: &str, plain: &[u8], hidden: bool, key: &[u8; 32]) -> Result<(), StoreError> {
         let path = self.file(name);
         let sealed = seal_with(plain, HEADER, name, key)?;
-        atomic_write(&path, &sealed)?;
+        write_private(&path, &sealed)?;
         let seen = Seen { disk: sha(&sealed), note: sha(plain), stamp: stamp(&path), hidden };
         let mut inner = self.inner.lock();
         inner.known.insert(name.to_owned(), seen);
@@ -626,7 +612,7 @@ impl Store {
             }
         }
         let sealed = seal_with(joined.as_deref().unwrap_or(data), Y_HEADER, &aad, &key)?;
-        atomic_write(&path, &sealed)?;
+        write_private(&path, &sealed)?;
         self.inner.lock().docs.insert(id.to_owned(), sha(&sealed));
         Ok(())
     }
@@ -698,7 +684,7 @@ impl Store {
         let run = || -> Result<(), StoreError> {
             orbiterm_base::paths::make_private(&self.dir);
             orbiterm_base::paths::make_private(&self.files_dir());
-            atomic_write(&self.blob(sha), &seal_with(data, FILE_HEADER, &format!("file:{sha}"), &key)?)?;
+            write_private(&self.blob(sha), &seal_with(data, FILE_HEADER, &format!("file:{sha}"), &key)?)?;
             Ok(())
         };
         run().inspect_err(|e| tracing::warn!("notes: a file wasn't kept: {e}")).is_ok()
@@ -734,7 +720,7 @@ impl Store {
             ids.drain(..ids.len() - 2000);
         }
         orbiterm_base::paths::make_private(&self.files_dir());
-        if let Err(e) = atomic_write(&file, &serde_json::to_vec(&ids).unwrap_or_default()) {
+        if let Err(e) = write_private(&file, &serde_json::to_vec(&ids).unwrap_or_default()) {
             tracing::warn!("notes: the list of files to upload wasn't kept: {e}");
         }
         ids

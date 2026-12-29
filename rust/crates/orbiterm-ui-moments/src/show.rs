@@ -14,6 +14,7 @@ use crate::attack::Live;
 use crate::model::Moments;
 use crate::ease::along;
 use crate::strips;
+use crate::words::Shelf;
 use gpui::prelude::*;
 use gpui::*;
 #[cfg(not(windows))]
@@ -125,6 +126,8 @@ pub struct Show {
     live: Option<Live3>,
     /// The two still pictures once they are needed; empty while they are unpacked.
     stills: Option<Vec<Arc<RenderImage>>>,
+    /// The big words of the strip there is.
+    words: Shelf,
     _watch: Subscription,
 }
 
@@ -185,6 +188,7 @@ impl Show {
             #[cfg(not(windows))]
             live: None,
             stills: None,
+            words: Shelf::default(),
             _watch: watch,
         }
     }
@@ -376,9 +380,11 @@ impl Render for Show {
             }
             None => self.stills = None,
         }
-        let strip = strips::strip(&self.moments, window.viewport_size(), cx);
+        let strip = strips::strip(&self.moments, &mut self.words, window, cx);
         if strip.is_some() {
             window.request_animation_frame();
+        } else {
+            self.words = Shelf::default();
         }
         div()
             .size_full()

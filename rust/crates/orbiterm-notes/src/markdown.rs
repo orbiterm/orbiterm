@@ -169,7 +169,7 @@ pub fn scan(text: &str) -> Vec<Link> {
     for m in LK_URL.find_iter(&rest).map_while(Result::ok) {
         if m.start() > 0
             && let Some(prev) = rest[..m.start()].chars().next_back()
-                && (prev.is_alphanumeric() || matches!(prev, '_' | '@' | '/' | '.' | '-')) {
+                && (prev.is_ascii_alphanumeric() || matches!(prev, '_' | '@' | '/' | '.' | '-')) {
                     continue;
                 }
         let mut s = m.as_str();
@@ -200,6 +200,12 @@ pub fn scan(text: &str) -> Vec<Link> {
     }
     out.sort_by_key(|l| l.s);
     out
+}
+
+/// Where the named links without words are (`[](address)`: the words were deleted).
+pub fn empty_links(text: &str) -> Vec<(usize, usize)> {
+    static EMPTY: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)\[\]\((?:https?://|mailto:)[^\s()]*\)"));
+    EMPTY.find_iter(text).map_while(Result::ok).map(|m| (u16_of(text, m.start()), u16_of(text, m.end()))).collect()
 }
 
 /// `[words](address)` turned into its words (a note's name shows no Markdown).

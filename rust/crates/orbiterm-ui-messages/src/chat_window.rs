@@ -5,11 +5,12 @@
 use crate::chat::ChatPage;
 use crate::native::{self, Frame, Native};
 use crate::parts::jolt;
-use crate::{rem, u};
+use crate::rem;
 use crate::store::{Messages, MessagesEvent};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t};
+use orbiterm_ui::gradient::{Far, radial};
 use orbiterm_ui::{self as ui, c, ca, mono};
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -20,6 +21,11 @@ const SIZE: &str = "chatWindowSize";
 const RING: f64 = 8.0;
 const SMALLEST: (f64, f64) = (400.0, 400.0);
 const FIRST: (f64, f64) = (740.0, 650.0);
+
+/// The window is as much larger as the text is; its size is kept as it is at the usual text.
+fn zoom(cx: &App) -> f64 {
+    f64::from(rem(cx) / px(ui::TEXT))
+}
 
 struct Open {
     handle: AnyWindowHandle,
@@ -52,7 +58,7 @@ pub fn start(cx: &mut App) -> Entity<ChatWindow> {
         _sub: cx.subscribe(&store, |this: &mut ChatWindow, _, ev: &MessagesEvent, cx| match ev {
             MessagesEvent::Open(_) => this.show(cx),
             MessagesEvent::Friends => this.follow(cx),
-            MessagesEvent::Shake(id) => this.nudged(id, cx),
+            MessagesEvent::Shake(_) => this.nudged(cx),
             _ => {}
         }),
         store,
@@ -64,7 +70,7 @@ pub fn start(cx: &mut App) -> Entity<ChatWindow> {
     });
     let quit = me.downgrade();
     cx.on_app_quit(move |cx| {
-        let _ = quit.update(cx, |w, _| w.save.take().map(|_| w.keep()));
+        let _ = quit.update(cx, |w, cx| w.save.take().map(|_| w.keep(cx)));
         async {}
     })
     .detach();
@@ -201,16 +207,16 @@ impl ChatWindow {
         if self.open.is_some() || self.store.read(cx).tabs.is_empty() {
             return;
         }
-        let place = self.place();
+        let (place, zoom) = (self.place(cx), zoom(cx));
         let (store, me) = (self.store.clone(), cx.weak_entity());
         store.update(cx, |m, cx| m.load_me(cx));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(px((place.width + 2.0 * RING) as f32), px((place.height + 2.0 * RING) as f32))))),
-            titlebar: Some(TitlebarOptions { title: Some(t("cloud.friends.message").into()), appears_transparent: true, traffic_light_position: None }),
+            titlebar: Some(TitlebarOptions { title: Some(t("messages.chat.windowTitle").into()), appears_transparent: true, traffic_light_position: None }),
             focus: false,
             show: false,
             is_minimizable: false,
-            window_min_size: Some(size(px((SMALLEST.0 + 2.0 * RING) as f32), px((SMALLEST.1 + 2.0 * RING) as f32))),
+            window_min_size: Some(size(px((SMALLEST.0 * zoom + 2.0 * RING) as f32), px((SMALLEST.1 * zoom + 2.0 * RING) as f32))),
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
@@ -235,12 +241,13 @@ impl ChatWindow {
     }
 
     /// Where it was left, if that is on the dashboard's display; else the middle of it. Always all of it there.
-    fn place(&self) -> Frame {
+    fn place(&self, cx: &App) -> Frame {
         let pair = |key: &str| {
             let v = prefs::get(key)?;
             Some((v.get(0)?.as_f64()?, v.get(1)?.as_f64()?))
         };
         let (width, height) = pair(SIZE).map_or(FIRST, |(w, h)| (w.max(SMALLEST.0), h.max(SMALLEST.1)));
+        let (width, height) = (width * zoom(cx), height * zoom(cx));
         let Some(area) = Native::area(self.main.as_ref()) else { return Frame { left: 0.0, top: 0.0, width, height } };
         let up = if cfg!(target_os = "macos") { -1.0 } else { 1.0 };
         let left = pair(PLACE).map(|(x, y)| (x + RING, y * up + RING)).filter(|(x, y)| {
@@ -254,7 +261,7 @@ impl ChatWindow {
     fn front(&mut self, cx: &mut Context<Self>) {
         // While the dashboard has a menu open, a chat opened from elsewhere waits for it to close.
         let Some(o) = self.open.as_ref().filter(|_| !self.aside) else { return };
-        if std::env::var_os("ORBITERM_HIDDEN").is_some() {
+        if orbiterm_base::paths::hidden() {
             return;
         }
         let (handle, main, own) = (o.handle, self.main.clone(), o.native.clone());
@@ -277,34 +284,35 @@ impl ChatWindow {
         }
         self.save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(400)).await;
-            let _ = this.update(cx, |w, _| {
+            let _ = this.update(cx, |w, cx| {
                 w.save = None;
-                w.keep();
+                w.keep(cx);
             });
         }));
     }
 
-    fn keep(&self) {
+    fn keep(&self, cx: &App) {
         let Some(f) = self.native().filter(Native::visible).map(|n| n.frame()) else { return };
         let up = if cfg!(target_os = "macos") { -1.0 } else { 1.0 };
         prefs::set(PLACE, json!([f.left, f.top * up]));
-        prefs::set(SIZE, json!([(f.width - 2.0 * RING).round(), (f.height - 2.0 * RING).round()]));
+        prefs::set(SIZE, json!([((f.width - 2.0 * RING) / zoom(cx)).round(), ((f.height - 2.0 * RING) / zoom(cx)).round()]));
     }
 
-    /// A friend nudged you in the chat in front: the window buzzes.
-    fn nudged(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// A friend whose chat is open here nudged you, in front or behind: the window buzzes.
+    fn nudged(&mut self, cx: &mut Context<Self>) {
         let s = self.store.read(cx);
-        if s.front.as_deref() != Some(id) || s.dnd() || s.held || self.shake.is_some() || native::reduce_motion() {
+        if !s.seen || s.dnd() || s.held || self.shake.is_some() || native::reduce_motion() {
             return;
         }
-        let Some(own) = self.native().filter(|n| n.visible() && !self.aside) else { return };
+        let Some(own) = self.native().filter(|n| n.shakeable() && !self.aside) else { return };
         let (from, began) = (own.frame(), Instant::now());
         self.shake = Some(cx.spawn(async move |this, cx| {
             let mut last = from;
             // Dragged, resized or gone meanwhile: it ends there.
-            while let Some((x, y)) = jolt(began.elapsed()).filter(|_| own.visible() && own.frame() == last && !native::button_held()) {
+            while let Some((x, y)) = jolt(began.elapsed()).filter(|_| own.shakeable() && own.frame() == last && !native::button_held()) {
                 last = Frame { left: from.left + f64::from(x.round()), top: from.top + f64::from(y.round()), ..from };
                 own.set_frame(last);
+                last = own.frame(); // what is really there (Windows rounds to whole pixels)
                 if this.update(cx, |w, cx| w.store.read(cx).held).unwrap_or(true) {
                     break;
                 }
@@ -321,6 +329,7 @@ impl ChatWindow {
 /// The window's own root: the page, and what the app draws over any window.
 struct ChatRoot {
     page: Entity<ChatPage>,
+    title: String,
     _subs: [Subscription; 4],
 }
 
@@ -335,6 +344,7 @@ impl ChatRoot {
         });
         ChatRoot {
             page,
+            title: t("messages.chat.windowTitle"),
             _subs: [
                 cx.observe_window_visibility(window, {
                     let store = store.clone();
@@ -355,14 +365,20 @@ impl ChatRoot {
 impl Render for ChatRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(rem(cx));
+        // The window's name follows a change of language.
+        let title = t("messages.chat.windowTitle");
+        if self.title != title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
         // --glass-a: the box lets 20% through; on the Mac the system's frost lies under it.
         let a = 0.8;
-        div().relative().size_full().p(u(RING as f32)).child(
+        div().relative().size_full().p(px(RING as f32)).child(
             div()
                 .relative()
                 .size_full()
-                .bg(linear_gradient(180.0, linear_color_stop(ca("panel", a), 0.0), linear_color_stop(ca("bg", a), 1.0)))
                 .rounded(px(10.0))
+                .child(radial((0.5, 0.0), Far::Parts(1.3, 1.0), vec![(0.0, ca("panel", a)), (0.55, ca("surface", a)), (1.0, ca("bg", a))], 10.0))
                 // The glow, `0 0 26px` of the accent at .32: outside the box only.
                 .shadow(vec![BoxShadow { color: ca("accent", 0.32), offset: point(px(0.0), px(0.0)), blur_radius: px(26.0), spread_radius: px(0.0), inset: false }])
                 .text_color(c("txt"))

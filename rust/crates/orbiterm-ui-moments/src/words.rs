@@ -33,6 +33,7 @@ impl Shade {
 /// How a line of words looks: its size in points, the space after each letter and the line's height in its own size, its
 /// shadows (the first on top, as css has them).
 pub struct Look {
+    pub family: SharedString,
     pub size: f32,
     pub weight: FontWeight,
     pub apart: f32,
@@ -132,6 +133,11 @@ pub struct Words {
     pub size: Size<Pixels>,
 }
 
+/// How many letters have css's `letter-spacing` after them: the sign that asks for a letter's plain shape has none.
+fn spaced(text: &str) -> f32 {
+    text.chars().filter(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}')).count() as f32
+}
+
 /// The letters' own pixels, blue green red alpha, from their corner in the screen's pixels.
 struct Letters {
     pixels: Vec<u8>,
@@ -151,7 +157,7 @@ fn letters(line: &LineLayout, text: &str, runs: &[(String, Hsla)], step: f32, ba
             let c = Rgba::from(color);
             // macOS draws light letters a little thicker (`glyph_dilation_for_color`).
             let thick = if cfg!(target_os = "macos") { (4.0 * (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) + 0.5).floor().clamp(0.0, 4.0) as u8 } else { 0 };
-            let before = text.get(..g.index).map_or(0, |t| t.chars().count()) as f32;
+            let before = text.get(..g.index).map_or(0.0, spaced);
             let x = ((g.position.x.as_f32() + before * step) * scale * SUBPIXEL_VARIANTS_X as f32).round() / SUBPIXEL_VARIANTS_X as f32;
             let params = RenderGlyphParams {
                 font_id: run.font_id,
@@ -233,7 +239,7 @@ fn softness(blur: f32, i: usize, n: usize) -> Option<f32> {
 impl Words {
     fn new(runs: &[(String, Hsla)], look: &Look, window: &Window) -> Words {
         let text: String = runs.iter().map(|r| r.0.as_str()).collect();
-        let run = TextRun { len: text.len(), font: Font { weight: look.weight, ..font(orbiterm_ui::mono()) }, color: white(), background_color: None, underline: None, strikethrough: None };
+        let run = TextRun { len: text.len(), font: Font { weight: look.weight, ..font(look.family.clone()) }, color: white(), background_color: None, underline: None, strikethrough: None };
         let line = window.text_system().layout_line(text.clone(), px(look.size), &[run], None);
         let (tall, step) = (px(look.size * look.tall), look.size * look.apart);
         let base = line.baseline(tall, window.scale_factor()).as_f32();
@@ -244,7 +250,7 @@ impl Words {
             ink: drawn.and_then(|l| l.ink(scale)),
             shades: look.shades.iter().enumerate().rev().filter_map(|(i, s)| drawn?.soft(softness(s.blur, i, look.shades.len())?, s.down, s.color, scale)).collect(),
             blurred: drawn.filter(|_| look.blur > 0.0).and_then(|l| l.soft(look.blur, 0.0, runs.first()?.1, scale)),
-            size: size(line.width + px(step * text.chars().count() as f32), tall),
+            size: size(line.width + px(step * spaced(&text)), tall),
         }
     }
 
@@ -347,6 +353,7 @@ pub fn wrapped(runs: &[(String, Hsla)], size: f32, weight: FontWeight, apart: f3
 pub struct Shelf {
     words: HashMap<(&'static str, usize), (String, f32, Rc<Words>)>,
     lights: HashMap<&'static str, Option<Arc<RenderImage>>>,
+    halo: Option<Sheet>,
 }
 
 impl Shelf {
@@ -362,6 +369,16 @@ impl Shelf {
         let words = Rc::new(Words::new(runs, &look(), window));
         self.words.insert(place, (text, size, words.clone()));
         words
+    }
+
+    /// The light round the takeover's band, `wide` points wide (css `drop-shadow(0 0 soft color)`), and its place from the band's corner.
+    pub fn halo(&mut self, picture: &RenderImage, wide: f32, soft: f32, color: Hsla) -> Option<(Arc<RenderImage>, Bounds<Pixels>)> {
+        if self.halo.is_none() {
+            let (w, h) = (picture.size(0).width.0 as usize, picture.size(0).height.0 as usize);
+            let shape = Letters { pixels: picture.as_bytes(0)?.to_vec(), at: (0, 0), size: (w, h) };
+            self.halo = shape.soft(soft, 0.0, color, w as f32 / wide);
+        }
+        self.halo.clone().map(|Sheet(light, at)| (light, at))
     }
 
     pub fn light(&mut self, name: &'static str, stops: &[(f32, Hsla)]) -> Option<Arc<RenderImage>> {

@@ -35,7 +35,7 @@ impl State {
         if !self.is(kind, "available") {
             return t("cloud.saver.unavailable");
         }
-        match s["saved"].as_f64().filter(|n| on && *n > 0.0) {
+        match s["saved"].as_f64() {
             Some(saved) => tp(
                 "cloud.saver.saved",
                 &[("saved", &fmt::tokens(saved)), ("pct", &format!("{:.0}", s["pct"].as_f64().unwrap_or(0.0))), ("commands", &fmt::tokens(s["commands"].as_f64().unwrap_or(0.0)))],
@@ -98,7 +98,7 @@ impl SettingsPage {
             let switch = kit::switch(SharedString::from(format!("saver-{which}")), self.saver.is(kind, "on"), able, tp("cloud.saver.turn", &[("which", which)]), move |on, _, cx| {
                 let _ = this.update(cx, |p, cx| p.set_saver(kind, on, cx));
             });
-            let title = div().flex().items_center().gap(u(8.0)).child(t(&format!("settings.saver.{which}"))).child(kit::tag(which));
+            let title = div().flex().items_center().gap(u(9.6)).child(t(&format!("settings.saver.{which}"))).child(kit::tag(which));
             kit::line(title, self.saver.note(kind), switch).into_any_element()
         });
         out.push((30, group("settings.g.savers", savers.collect())));

@@ -20,8 +20,9 @@ pub(super) fn dashes() -> impl IntoElement {
     .size_full()
 }
 
+/// `.mb-empty`, in the list's own padding.
 pub(super) fn said(text: String) -> Div {
-    div().px(u(20.0)).py(u(40.0)).text_size(u(13.0)).line_height(u(18.2)).text_center().text_color(c("dim")).child(text)
+    div().w_full().pl(u(34.0)).pr(u(26.0)).py(u(40.0)).text_size(u(13.0)).line_height(u(18.0)).text_center().text_color(c("dim")).child(text)
 }
 
 pub(super) fn day_rule(at: i64, top: f32) -> Div {
@@ -32,7 +33,7 @@ pub(super) fn day_rule(at: i64, top: f32) -> Div {
 pub(super) fn new_marker(top: f32) -> Div {
     let line = || div().h(px(1.0)).bg(ca("accent", 0.5));
     let text = orbiterm_ui::shape::upper(&t("messages.newMessages"));
-    div().flex().items_center().gap(u(8.0)).mt(u(top)).mb(u(2.0)).text_size(u(10.0)).whitespace_nowrap().text_color(c("accent")).child(line().flex_none().w(relative(0.2))).child(orbiterm_ui::shape::spaced(&text, 0.06, u(10.0))).child(line().flex_1())
+    div().flex().items_center().gap(u(8.0)).mt(u(top)).mb(u(2.0)).text_size(u(10.0)).line_height(u(18.0)).whitespace_nowrap().text_color(c("accent")).child(line().flex_none().w(relative(0.2))).child(orbiterm_ui::shape::spaced(&text, 0.06, u(10.0))).child(line().flex_1())
 }
 
 /// A rocket's line or a nudge's: a round mark, who did it, the time.
@@ -40,8 +41,8 @@ pub(super) fn system_row(rocket: bool, mine: bool, at: i64, name: &str, top: f32
     let key = format!("messages.sys.{}{}", if rocket { "atk" } else { "ndg" }, if mine { ".mine" } else { "" });
     let (hot, amber): (Hsla, Hsla) = (rgb(0xff6a1a).into(), rgb(0xffb020).into());
     let (ground, edge, ink) = match (rocket, mine) {
-        (true, _) => (hot.opacity(0.14), hot.opacity(0.55), amber),
         (_, true) => (transparent_black(), ca("dim2", 0.95), c("txt3")),
+        (true, _) => (hot.opacity(0.14), hot.opacity(0.55), amber),
         _ => (ca("accent-soft", 0.13), ca("accent-soft", 0.4), c("accent-soft")),
     };
     div()
@@ -71,46 +72,57 @@ pub(super) fn system_row(rocket: bool, mine: bool, at: i64, name: &str, top: f32
                 .map(|d| if rocket { d.text_size(u(12.0)).line_height(relative(1.0)).child("🚀") } else { d.child(svg().data(NUDGE.as_bytes()).size(u(15.0)).text_color(ink)) }),
         )
         .child(div().min_w_0().text_size(u(13.0)).line_height(u(18.0)).text_color(c(if mine { "txt3" } else { "txt2" })).child(ui::tagged::styled_as(&t(&key), &[("name", name)], c(if mine { "txt2" } else { "hi" }), FontWeight::SEMIBOLD)))
-        .child(div().id(SharedString::from(format!("s-{at}"))).flex_none().self_end().text_size(u(10.0)).line_height(u(15.0)).text_color(c("dim")).tooltip(ui::tip(data::full(at))).child(ui::fmt::time_of_day(at as f64)))
+        .child(div().id(SharedString::from(format!("s-{at}"))).flex_none().self_end().text_size(u(10.0)).line_height(u(15.0)).text_color(c("dim")).tooltip(ui::tip(data::full(at))).child(data::clock(at)))
 }
 
-/// The shapes of a conversation that is on its way.
-/// Three message blocks drawn as faint shapes while a conversation loads; a light band runs over them (messages.css `fc-shimmer`,
-/// 1.4 s), unless the system asks for less motion.
-pub(super) fn skeleton() -> AnyElement {
-    if native::reduce_motion() {
-        return skeleton_at(0.0).into_any_element();
-    }
-    ui::motion::looping(Duration::from_millis(1400), |phase| skeleton_at(phase).into_any_element()).into_any_element()
+/// What is on its way, drawn as faint shapes: a light band runs over them (messages.css `fc-shimmer`, 1.4 s), unless the system
+/// asks for less motion.
+pub(super) fn shimmering(draw: impl FnOnce(f32) -> AnyElement + 'static) -> AnyElement {
+    if native::reduce_motion() { draw(0.0) } else { ui::motion::looping(Duration::from_millis(1400), draw).into_any_element() }
 }
 
-pub(super) fn skeleton_at(phase: f32) -> Div {
-    // One bar: `rgba(accent, .07)` with a triangle of up to `.16` that travels left to right, as the css gradient does (its tile is
-    // twice the bar, so the light is at 2 x phase bar widths, and the next one follows two behind).
-    let bar = move || {
-        let ramp = |x0: f32, x1: f32, a0: f32, a1: f32| {
-            let (lo, hi) = (x0.max(0.0), x1.min(1.0));
-            let at = |x: f32| a0 + (a1 - a0) * (x - x0) / (x1 - x0);
-            (hi > lo).then(|| div().absolute().top_0().bottom_0().left(relative(lo)).w(relative(hi - lo)).bg(linear_gradient(90.0, linear_color_stop(ca("accent", at(lo)), 0.0), linear_color_stop(ca("accent", at(hi)), 1.0))))
-        };
-        let mut b = div().relative().overflow_hidden().rounded(u(3.0)).bg(ca("accent", 0.07));
-        for peak in [phase * 2.0, phase * 2.0 - 2.0] {
-            b = b.children(ramp(peak - 0.5, peak, 0.0, 0.09)).children(ramp(peak, peak + 0.5, 0.09, 0.0));
-        }
-        b
+/// One shape: `rgba(accent, .07)` with a triangle of up to `.16` that travels left to right, as the css gradient does (its tile is
+/// twice the bar, so the light is at 2 x phase bar widths, and the next one follows two behind).
+pub(super) fn shimmer(phase: f32) -> Div {
+    let ramp = |x0: f32, x1: f32, a0: f32, a1: f32| {
+        let (lo, hi) = (x0.max(0.0), x1.min(1.0));
+        let at = |x: f32| a0 + (a1 - a0) * (x - x0) / (x1 - x0);
+        (hi > lo).then(|| div().absolute().top_0().bottom_0().left(relative(lo)).w(relative(hi - lo)).bg(linear_gradient(90.0, linear_color_stop(ca("accent", at(lo)), 0.0), linear_color_stop(ca("accent", at(hi)), 1.0))))
     };
+    let mut b = div().relative().overflow_hidden().rounded(u(3.0)).bg(ca("accent", 0.07));
+    for peak in [phase * 2.0, phase * 2.0 - 2.0] {
+        b = b.children(ramp(peak - 0.5, peak, 0.0, 0.09)).children(ramp(peak, peak + 0.5, 0.09, 0.0));
+    }
+    b
+}
+
+/// Three message blocks, while a conversation loads.
+fn skeleton() -> AnyElement {
+    shimmering(|phase| skeleton_at(phase).into_any_element())
+}
+
+fn skeleton_at(phase: f32) -> Div {
+    let bar = move || shimmer(phase);
     let blocks: [(f32, &[f32]); 3] = [(92.0, &[0.64, 0.38]), (70.0, &[0.52]), (84.0, &[0.72, 0.58, 0.3])];
-    div().flex().flex_col().gap(u(20.0)).pt(u(14.0)).pl(u(14.0)).pr(u(6.0)).children(blocks.into_iter().map(move |(name, lines)| {
+    div().flex().flex_col().w_full().gap(u(20.0)).pt(u(14.0)).pl(u(14.0)).pr(u(6.0)).children(blocks.into_iter().map(move |(name, lines)| {
         div().flex().w_full().gap(u(9.0)).child(bar().flex_none().size(u(23.0))).child(div().flex().flex_col().flex_1().min_w_0().gap(u(8.0)).pt(u(6.0)).child(bar().h(u(10.0)).w(u(name))).children(lines.iter().map(move |w| bar().h(u(9.0)).w(relative(*w)))))
     }))
 }
 
 impl ChatPage {
-    pub(super) fn read_of(&mut self, key: &str, body: &str) -> Rc<Read> {
+    pub(super) fn read_of(&mut self, key: &str, body: &str, cx: &mut Context<Self>) -> Rc<Read> {
         if let Some(r) = self.reads.get(key).filter(|r| r.is(body)) {
             return r.clone();
         }
         let r = Rc::new(Read::new(body));
+        // The page draws again when the code can be coloured.
+        for (code, lang) in r.waiting() {
+            cx.spawn(async move |this, cx| {
+                cx.background_spawn(async move { text::prepare(&code, lang) }).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
         self.reads.insert(key.to_owned(), r.clone());
         r
     }
@@ -119,7 +131,7 @@ impl ChatPage {
         let Some(id) = self.shown.clone() else { return div().into_any_element() };
         let store = self.store.clone();
         let s = store.read(cx);
-        let Some(conv) = s.convs.get(&id) else { return if ix == 0 { skeleton().into_any_element() } else { div().into_any_element() } };
+        let Some(conv) = s.convs.get(&id) else { return if ix == 0 { skeleton() } else { div().into_any_element() } };
         let n = conv.entries.len();
         if ix == 0 {
             return self.first_row(&id, conv.more, conv.older, n == 0 && !conv.loaded, conv.failed, cx);
@@ -140,7 +152,12 @@ impl ChatPage {
         let mut col = div().flex().flex_col().w_full().pl(u(14.0)).pr(u(6.0));
         // The page's margins between neighbours merge into the larger one; each row here is its own box, so the part of a
         // margin the line above already gave is taken off.
-        let mut above = if conv.entries[..ix - 1].last().is_some_and(|e| e.msg().is_none()) { 4.0 } else { 0.0 };
+        let mut above = match conv.entries[..ix - 1].last() {
+            Some(e) if e.msg().is_none() => 4.0,
+            // "Earlier messages" is above the first line.
+            None if conv.more => 8.0,
+            _ => 0.0,
+        };
         let mut merge = |mt: f32, mb: f32| {
             let gap = mt.max(above) - above;
             above = mb;
@@ -224,7 +241,7 @@ impl ChatPage {
         let (words, parts) = if m.sealed {
             (div().italic().text_size(u(14.0)).line_height(u(18.0)).text_color(c("dim")).child(t("messages.sealed")), Vec::new())
         } else {
-            let read = self.read_of(&key, &m.body);
+            let read = self.read_of(&key, &m.body, cx);
             let page = cx.weak_entity();
             let press = Rc::new(move |p: Press, _: &mut Window, cx: &mut App| _ = page.update(cx, |this, cx| this.pressed_code(p, cx)));
             let selected = self.selected.as_ref().filter(|s| s.key == key).map(Selected::range);
@@ -317,7 +334,7 @@ impl ChatPage {
                 // Where the text of the selection is on the screen, for the mouse that drags over it.
                 .when_some(keep, |d, (slot, parts)| d.child(canvas(move |_, _, _| _ = slot.replace(parts), |_, _, _, _| {}).absolute().size_0()))
                 .when(over, |d| {
-                    d.child(div().absolute().left_0().top(u(3.0)).w(u(29.0)).flex().justify_end().whitespace_nowrap().font_family(mono()).text_size(u(9.5)).line_height(u(14.0)).text_color(c("dim")).child(data::gutter(m.at))).children(self.tools(m, cx))
+                    d.child(div().absolute().left_0().top(u(3.0)).w(u(29.0)).flex().justify_end().whitespace_nowrap().font_family(ui::sysmono()).text_size(u(9.5)).line_height(u(14.0)).text_color(c("dim")).child(data::gutter(m.at))).children(self.tools(m, cx))
                 })
                 .children(note.map(|n| div().text_size(u(11.0)).line_height(u(15.0)).text_color(c("red")).child(n))),
         )
@@ -354,10 +371,11 @@ impl ChatPage {
                 .size(u(24.0))
                 .rounded(u(3.0))
                 .cursor(pointer())
-                .hover(|s| s.bg(ca("accent", 0.2)))
+                .text_color(c("txt3"))
+                .hover(|s| s.bg(ca("accent", 0.2)).text_color(c("hi")))
                 .aria_label(label.clone())
                 .tooltip(ui::tip(label))
-                .child(ui::icon(svg, 16.0 / ui::TEXT, c("txt3")))
+                .child(parts::drawing(svg, 16.0))
         };
         let mut all = Vec::new();
         if m.can_reply() {
@@ -365,10 +383,10 @@ impl ChatPage {
             all.push(tool("reply", REPLY, "messages.tool.reply").on_click(cx.listener(move |this, _, window, cx| this.start_reply(&m, window, cx))));
         }
         if !m.sealed && !m.body.is_empty() {
-            let body = m.body.clone();
-            all.push(tool("copy", COPY, "messages.tool.copy").on_click(move |_, _, cx| copy_text(&body, cx)));
+            let (body, page) = (m.body.clone(), cx.entity());
+            all.push(tool("copy", COPY, "messages.tool.copy").on_click({ let page = page.clone(); move |_, _, cx| copy_text(&body, &page, cx) }));
             if let Some(code) = body::code_of(&m.body) {
-                all.push(tool("code", CODE, "messages.tool.copyCode").on_click(move |_, _, cx| copy_code(&code, cx)));
+                all.push(tool("code", CODE, "messages.tool.copyCode").on_click(move |_, _, cx| copy_code(&code, &page, cx)));
             }
         }
         (!all.is_empty()).then(|| {
@@ -382,10 +400,9 @@ impl ChatPage {
                 .gap(u(2.0))
                 .p(u(4.0))
                 .rounded(u(4.0))
-                .border_1()
-                .border_color(ca("accent", 0.16))
-                .bg(linear_gradient(180.0, linear_color_stop(c("glass-top"), 0.0), linear_color_stop(c("panel"), 1.0)))
-                .shadow_lg()
+                .bg(ui::down(c("glass-top"), c("panel")))
+                .shadow(vec![BoxShadow::new(px(0.0), px(10.0), ca("deep", 0.8)).blur_radius(px(32.0))])
+                .child(div().absolute().inset_0().rounded(u(4.0)).border_1().border_color(ca("accent", 0.16)))
                 .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                     this.on_tools = *inside;
                     if !inside {
@@ -401,7 +418,7 @@ impl ChatPage {
     pub(super) fn first_row(&self, id: &str, more: bool, older: bool, absent: bool, failed: bool, cx: &mut Context<Self>) -> AnyElement {
         let target = id.to_owned();
         if absent {
-            return if failed { said(t("messages.loadFailed")).into_any_element() } else { skeleton().into_any_element() };
+            return if failed { div().w_full().pt(u(8.0)).child(said(t("messages.loadFailed"))).into_any_element() } else { skeleton() };
         }
         if !more {
             return div().h(u(8.0)).into_any_element();
@@ -412,6 +429,8 @@ impl ChatPage {
             .justify_center()
             .pt(u(12.0))
             .pb(u(8.0))
+            .pl(u(14.0))
+            .pr(u(6.0))
             .child(
                 div()
                     .id("earlier")
@@ -421,6 +440,7 @@ impl ChatPage {
                     .border_1()
                     .border_color(ca("accent", 0.3))
                     .text_size(u(11.0))
+                    .line_height(u(18.0))
                     .text_color(c("dim"))
                     .cursor(pointer())
                     .when(older, |d| d.opacity(0.6))

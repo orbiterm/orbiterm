@@ -12,6 +12,8 @@ struct Store {
     values: Map<String, Value>,
     /// Something was set since the file was last written.
     unsaved: bool,
+    /// The file couldn't be written the last time: `flush` writes it, whether or not something was set since.
+    failed: bool,
     /// The thread that writes it is there.
     writer: bool,
 }
@@ -41,7 +43,7 @@ fn store() -> &'static Mutex<Store> {
                 Map::new()
             }
         };
-        Mutex::new(Store { path, unreadable, values, unsaved: false, writer: false })
+        Mutex::new(Store { path, unreadable, values, unsaved: false, failed: false, writer: false })
     })
 }
 
@@ -123,13 +125,15 @@ pub fn flush() {
     let _one = WRITING.lock();
     let (path, bytes) = {
         let mut s = store().lock();
-        if !std::mem::take(&mut s.unsaved) || s.unreadable {
+        let (unsaved, failed) = (std::mem::take(&mut s.unsaved), std::mem::take(&mut s.failed));
+        if !(unsaved || failed) || s.unreadable {
             return;
         }
         (s.path.clone(), serde_json::to_vec_pretty(&s.values).unwrap_or_default())
     };
     if let Err(e) = crate::paths::write_private(&path, &bytes) {
         tracing::warn!("cannot save settings: {e}");
+        store().lock().failed = true;
     }
 }
 

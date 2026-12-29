@@ -29,7 +29,7 @@ impl ChatPage {
         self.input.update(cx, |i, cx| {
             i.set_submit_on_enter(!code, cx);
             i.set_soft_wrap(!code, window, cx);
-            i.set_auto_grow(1, if code { 10 } else { 5 }, cx);
+            i.set_auto_grow(1, if code { 11 } else { 6 }, cx);
         });
         cx.notify();
     }
@@ -39,7 +39,23 @@ impl ChatPage {
         self.set_mode(code, window, cx);
         let text = self.input.read(cx).value();
         if code && !text.trim().is_empty() {
-            self.lang = text::guess_lang(&text);
+            match text::guess_ready(&text) {
+                Some(lang) => self.lang = lang,
+                // Guessed off the window's thread; the language is taken if the box is still in code mode and none was picked.
+                None => {
+                    self.lang = String::new();
+                    cx.spawn(async move |this, cx| {
+                        let lang = cx.background_spawn(async move { text::guess_store(&text) }).await;
+                        let _ = this.update(cx, |p, cx| {
+                            if p.code && p.lang.is_empty() {
+                                p.lang = lang;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
+            }
         }
         self.keep_draft(cx);
         self.focus_box(window, cx);
@@ -104,18 +120,14 @@ impl ChatPage {
             self.nudging = true;
             return self.store.update(cx, |m, cx| m.nudge(&id, cx));
         }
-        let body = if self.code {
-            let code = text.trim_end().trim_start_matches('\n');
-            let lang = if self.lang.is_empty() { text::guess_lang(code) } else { self.lang.clone() };
-            format!("```{lang}\n{code}\n```")
-        } else {
-            text.trim().to_owned()
-        };
+        let (code, lang) = (self.code, std::mem::take(&mut self.lang));
         self.write(String::new(), window, cx);
         self.set_mode(false, window, cx);
         self.keep_draft(cx);
         let quote = self.reply.take();
-        self.store.update(cx, |m, cx| m.send(&id, body, quote, cx));
+        self.store.update(cx, |m, cx| {
+            if code { m.send_code(&id, text.trim_end().trim_start_matches('\n').to_owned(), lang, quote, cx) } else { m.send(&id, text.trim().to_owned(), quote, cx) }
+        });
         cx.notify();
     }
 

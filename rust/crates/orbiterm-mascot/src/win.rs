@@ -3,7 +3,6 @@
 //! changes none of the numbers.
 
 use super::place::{Main, Note, Rect, Screen, Win};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -329,8 +328,7 @@ pub struct Panel {
 impl Panel {
     /// Makes GPUI's window hers: the system's side of it.
     pub fn of(window: &gpui::Window) -> Option<Panel> {
-        let RawWindowHandle::Win32(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
-        let hwnd = h.hwnd.get() as HWND;
+        let hwnd = orbiterm_ui::system::hwnd(window)?;
         let state = Box::new(State { tell: RefCell::new(None), front: Cell::new(null_mut()), away: Cell::new(0) });
         // SAFETY: the extra procedure is taken away in `drop`, before the state goes.
         unsafe {
@@ -367,7 +365,7 @@ impl Panel {
 
     pub fn show(&self) {
         // For trying her without a window on the screen.
-        if std::env::var_os("ORBITERM_HIDDEN").is_some() {
+        if orbiterm_base::paths::hidden() {
             return;
         }
         // SAFETY: a plain call on our window.

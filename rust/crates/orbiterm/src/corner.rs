@@ -12,7 +12,6 @@ use gpui::*;
 use orbiterm_base::prefs;
 use orbiterm_ui_community::inbox;
 use orbiterm_ui_community::welcome::notices::{NoticeEvent as BuildEvent, Notices};
-use orbiterm_ui_community::welcome::update::open_update;
 use orbiterm_ui_messages::native::{self, Frost};
 use orbiterm_ui_messages::notice::{NoticeEvent, NoticeStack, WIDTH_EM};
 use orbiterm_ui_messages::store::{Messages, MessagesEvent};
@@ -122,7 +121,7 @@ impl Corner {
                 _ => {}
             }),
             cx.subscribe(&builds, |_, _, event: &BuildEvent, cx| match event {
-                BuildEvent::OpenUpdate => in_main(cx, open_update),
+                BuildEvent::OpenUpdate => in_main(cx, orbiterm_ui_settings::open_update),
                 BuildEvent::OpenWhatsNew => in_main(cx, joins::whats_new),
             }),
             cx.subscribe_in(&watch, window, |this, _, event: &WatchEvent, window, cx| {

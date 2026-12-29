@@ -258,9 +258,10 @@ impl Messages {
         let c = self.conv(who);
         let first = c.entries.is_empty();
         let mut entries = entries_of(&chat);
+        let settled = std::mem::take(&mut c.settled);
         for k in c.entries.drain(..) {
             let keep = match &k {
-                Entry::Msg(m) => m.state != Sent::Sent && !entries.iter().any(|e| e.key() == m.uuid),
+                Entry::Msg(m) => (m.state != Sent::Sent || settled.contains(&m.uuid)) && !entries.iter().any(|e| e.key() == m.uuid),
                 Entry::Nudge { id, .. } => id.is_none(),
                 Entry::Attack { .. } => false,
             };

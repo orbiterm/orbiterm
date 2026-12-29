@@ -4,7 +4,9 @@
 use gpui::*;
 use orbiterm_base::prefs;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 pub const KEY: &str = "layout.dashboard";
 pub const RIGHT: [&str; 4] = ["p-research", "p-notes", "p-files", "p-mix"];
@@ -109,6 +111,8 @@ impl Kept {
 pub struct Layout {
     kept: Kept,
     saving: Option<Task<()>>,
+    /// How tall the map and the panels are together, one under the other in a narrow window (`column.rs`).
+    pub stacked: Rc<Cell<Pixels>>,
 }
 
 struct Global_(Entity<Layout>);
@@ -122,7 +126,7 @@ impl Layout {
         let kept = Kept::read(prefs::get(KEY).as_ref());
         // The older app's page left its sizes in pixels, and its own layout written out too.
         kept.keep();
-        let layout = cx.new(|_| Layout { kept, saving: None });
+        let layout = cx.new(|_| Layout { kept, saving: None, stacked: Default::default() });
         cx.set_global(Global_(layout.clone()));
         layout
     }

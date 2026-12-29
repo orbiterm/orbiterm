@@ -14,7 +14,7 @@ use super::hidden;
 use gpui::*;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use orbiterm_ui::system::ns_window;
 use std::ffi::{CStr, CString};
 
 const FLOATING: isize = 3;
@@ -26,12 +26,6 @@ const FULL_SCREEN_AUX: usize = 1 << 8;
 const INFORMATIONAL: usize = 10;
 /// NSEventTypeKeyDown.
 const KEY_DOWN: usize = 10;
-
-unsafe fn ns_window(window: &Window) -> Option<*mut AnyObject> {
-    let RawWindowHandle::AppKit(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
-    let own: *mut AnyObject = unsafe { msg_send![h.ns_view.as_ptr().cast::<AnyObject>(), window] };
-    (!own.is_null()).then_some(own)
-}
 
 unsafe fn ns_string(s: &str) -> *mut AnyObject {
     let c = CString::new(s.replace('\0', "")).unwrap_or_default();

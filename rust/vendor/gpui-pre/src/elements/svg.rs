@@ -159,7 +159,7 @@ impl Element for Svg {
                 let scale_factor = window.scale_factor();
                 let animation = self
                     .transformation
-                    .filter(|timed| timed.is_animated() && !cx.reduce_motion())
+                    .filter(|timed| timed.is_animated() && (timed.always || !cx.reduce_motion()))
                     .map(|timed| SpriteAnimation::new(timed, center, scale_factor));
                 // Without an animation, such as with reduced motion, the SVG is
                 // drawn at its starting transformation.
@@ -393,6 +393,12 @@ pub struct TimedTransformation {
     alpha_easing: Easing,
     alternate: bool,
     min_frame_interval: Option<Duration>,
+    // ORBITERM: goes on under reduced motion.
+    always: bool,
+    // ORBITERM: moves one time, begun then on the animations' clock.
+    once: Option<Duration>,
+    // ORBITERM: goes round this ellipse too (its half axes).
+    ellipse: Option<(f32, f32)>,
 }
 
 impl TimedTransformation {
@@ -409,7 +415,15 @@ impl TimedTransformation {
             alpha_easing: Easing::Linear,
             alternate: false,
             min_frame_interval: None,
+            always: false,
+            once: None,
+            ellipse: None,
         }
+    }
+
+    /// ORBITERM: moves one time and stays there; it has to be painted anew without this when it is over.
+    pub(crate) fn once(began: Duration, lasts: Duration) -> Self {
+        Self { once: Some(began), always: true, ..Self::new(lasts) }
     }
 
     /// Create a timed transformation that turns `from` clockwise, one full
@@ -421,7 +435,7 @@ impl TimedTransformation {
     }
 
     pub(crate) fn is_animated(&self) -> bool {
-        !self.period.is_zero() && self.from != self.to
+        !self.period.is_zero() && (self.from != self.to || self.ellipse.is_some())
     }
 
     /// Set the transformation at the start of each period.
@@ -476,6 +490,21 @@ impl TimedTransformation {
         self
     }
 
+    /// ORBITERM: moves with reduced motion too, as css animations without a
+    /// `prefers-reduced-motion` rule do.
+    pub fn always(mut self) -> Self {
+        self.always = true;
+        self
+    }
+
+    /// ORBITERM: goes once round an ellipse with these half axes in each period,
+    /// at an even pace, clockwise from its left end, as a css or SVG motion path
+    /// does. The element stands at the ellipse's left end.
+    pub fn round_ellipse(mut self, rx: Pixels, ry: Pixels) -> Self {
+        self.ellipse = Some((rx.0, ry.0));
+        self
+    }
+
     /// Present at most `max_fps` frames per second while nothing but timed
     /// transformations needs a frame. The least restrictive limit in a window
     /// wins. Values that are not finite and positive are ignored.
@@ -499,6 +528,9 @@ impl TimedTransformation {
         let mut delta = Duration::from_nanos((elapsed.as_nanos() % period_nanos) as u64)
             .as_secs_f32()
             / self.period.as_secs_f32();
+        if let Some(began) = self.once {
+            delta = (elapsed.saturating_sub(began).as_secs_f32() / self.period.as_secs_f32()).min(1.0);
+        }
         if self.alternate {
             delta = 1.0 - (2.0 * delta - 1.0).abs();
         }
@@ -506,22 +538,27 @@ impl TimedTransformation {
         let interpolate =
             |from: f32, to: f32, easing: Easing| from + (to - from) * easing.apply(delta);
         let (from, to) = (self.from, self.to);
+        let round = self
+            .ellipse
+            .map_or((0.0, 0.0), |axes| along_ellipse(axes, delta));
         Transformation {
             scale: size(
                 interpolate(from.scale.width, to.scale.width, self.scale_easing),
                 interpolate(from.scale.height, to.scale.height, self.scale_easing),
             ),
             translate: point(
-                px(interpolate(
-                    from.translate.x.0,
-                    to.translate.x.0,
-                    self.translation_easing,
-                )),
-                px(interpolate(
-                    from.translate.y.0,
-                    to.translate.y.0,
-                    self.translation_easing,
-                )),
+                px(round.0
+                    + interpolate(
+                        from.translate.x.0,
+                        to.translate.x.0,
+                        self.translation_easing,
+                    )),
+                px(round.1
+                    + interpolate(
+                        from.translate.y.0,
+                        to.translate.y.0,
+                        self.translation_easing,
+                    )),
             ),
             rotate: radians(interpolate(
                 from.rotate.0,
@@ -531,6 +568,28 @@ impl TimedTransformation {
             alpha: interpolate(from.alpha, to.alpha, self.alpha_easing),
         }
     }
+}
+
+/// ORBITERM: how far from an ellipse's left end the point is that has gone `part` of the way round it, clockwise.
+fn along_ellipse((rx, ry): (f32, f32), part: f32) -> (f32, f32) {
+    const STEPS: usize = 96;
+    let at = |i: f32| {
+        let turn = TAU * i / STEPS as f32;
+        (rx * (1.0 - turn.cos()), -ry * turn.sin())
+    };
+    let long = |i: usize| {
+        let (a, b) = (at(i as f32), at(i as f32 + 1.0));
+        (b.0 - a.0).hypot(b.1 - a.1)
+    };
+    let mut left = part * (0..STEPS).map(long).sum::<f32>();
+    for i in 0..STEPS {
+        let step = long(i);
+        if left <= step {
+            return at(i as f32 + left / step.max(1e-6));
+        }
+        left -= step;
+    }
+    (0.0, 0.0)
 }
 
 impl From<Transformation> for TimedTransformation {

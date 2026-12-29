@@ -362,6 +362,108 @@ impl Focusable for NewWorktree {
     }
 }
 
+impl NewWorktree {
+    /// Below the name: what is wrong with it, else what will be made and where.
+    fn under_name(&self, name: &str, check: &NameCheck, base: &str, bad: Option<String>) -> AnyElement {
+        let info = &self.info;
+        match bad {
+            Some(text) => div().flex().items_start().gap(u(6.0)).mt(u(6.0)).text_size(u(12.0)).text_color(c("red-soft")).child(art(WARN, 14.0, c("red-soft")).mt(u(2.0))).child(div().flex_1().min_w_0().child(text)).into_any_element(),
+            None => {
+                let folder = if let NameCheck::Ok { folder } = &check { folder.clone() } else { format!("{}-\u{2026}", info.repo) };
+                let shown = if check.is_ok() { name } else { "\u{2026}" };
+                div()
+                    .mt(u(6.0))
+                    .text_size(u(12.0))
+                    .text_color(c("txt3"))
+                    .child(rich("worktree.hint", &[("name", shown), ("base", base)], c("txt2")))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis_start().text_color(c("txt2")).font_family(code_font()).child(format!("{}/{folder}", info.parent)))
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// What goes with it into the new folder, and what stays.
+    fn comes_along(&self, ai: &str, base: &str) -> AnyElement {
+        let info = &self.info;
+        let mut lines = vec![];
+        if let Some(m) = &self.opts.moving {
+            let key = if worktrees::AIS[self.ai] == "terminal" { "worktree.move.terminal" } else { "worktree.move.ai" };
+            lines.push(note(RIGHT, rich(key, &[("ai", ai), ("tool", &m.tool), ("folder", &m.folder)], c("txt2"))));
+        }
+        lines.push(if info.copy.is_empty() {
+            note(COPY, div().child(t("worktree.copy.none")).child(div().text_color(c("dim")).child(t("worktree.copy.noneHint"))))
+        } else {
+            let text = rich("worktree.copy.line", &[("files", &worktrees::copy_names(&info.copy)), ("count", &info.copy.len().to_string())], c("txt2"));
+            note(COPY, div().child(text).child(div().text_color(c("dim")).child(t(if info.include_file { "worktree.copy.listed" } else { "worktree.copy.byDefault" }))))
+        });
+        if info.dirty > 0 {
+            lines.push(note(INFO, rich("worktree.dirty", &[("count", &info.dirty.to_string()), ("base", base)], c("txt2"))));
+        }
+        notes(lines)
+    }
+
+    /// The steps while it is made and what came of it, else what is in the way.
+    fn state(&self, name: &str, ai: &str, cx: &App) -> Vec<AnyElement> {
+        let info = &self.info;
+        let mut body = vec![];
+        let list = |k: usize, partial: bool| worktrees::steps(info, name, worktrees::AIS[self.ai], info.copy.len(), k, partial).into_iter().map(|s| (s.label, s.detail, Mark::Step(s.state))).collect();
+        match &self.busy {
+            Busy::Working(k) => body.push(steps(list(*k, false), cx)),
+            Busy::Partial(made) => {
+                body.push(steps(list(1, true), cx));
+                let (title, first, more) = worktrees::partial_summary(&made.warnings);
+                let hand = tp("worktree.partial.hand", &[("count", &made.warnings.len().to_string()), ("ai", ai)]);
+                let (file, what) = first.split_once(": ").unwrap_or(("", &first));
+                body.push(call(
+                    false,
+                    WARN,
+                    div()
+                        .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().flex().flex_wrap().gap(u(4.0)).child(div().text_color(c("txt2")).font_family(code_font()).child(file.to_string())).child(format!("{what}. {more} {hand}"))),
+                ));
+            }
+            Busy::Failed(f) => body.push(call_said(f.title.clone(), f.text.clone(), f.git.clone())),
+            Busy::No => {
+                if let Some(p) = info.problem {
+                    let (title, text) = worktrees::problem_text(p, &info.repo);
+                    body.push(call_said(title, text, String::new()));
+                }
+            }
+        }
+        body
+    }
+
+    fn foot(&mut self, name: &str, ai: &str, check: &NameCheck, cx: &mut Context<Self>) -> AnyElement {
+        let working = matches!(self.busy, Busy::Working(_));
+        let foot = div().flex().items_center().justify_end().gap(u(8.0));
+        let foot = if let Busy::Partial(made) = &self.busy {
+            let path = made.path.clone();
+            let (f1, f2) = (self.stops.get("reveal", cx), self.stops.get("go", cx));
+            foot.child(btn("reveal", Btn::Glass, t("worktree.showInFinder"), &f1, false).on_click(cx.listener(move |_, _, window, cx| {
+                cx.reveal_path(std::path::Path::new(&path));
+                close(window, cx);
+            })))
+            .child(btn("go", Btn::Go, tp("worktree.openAnyway", &[("ai", ai)]), &f2, false).child(enter_key()).on_click(cx.listener(|this, _, window, cx| this.create(window, cx))))
+        } else {
+            let can = check.is_ok() && !working && self.info.problem.is_none() && self.name_err.as_ref().is_none_or(|(n, _)| n != name);
+            let failed = matches!(self.busy, Busy::Failed(_));
+            let f1 = self.stops.get("back", cx);
+            let f2 = self.stops.get("go", cx);
+            let text = t(if working { "worktree.creating" } else if failed { "worktree.tryAgain" } else { "worktree.create" });
+            foot.when(!working && !failed, |d| {
+                d.child(div().flex().flex_1().items_center().gap(u(4.0)).text_size(u(11.0)).text_color(c("dim")).child(kbd(format!("{MOD}1"))).child("\u{2013}").child(kbd(format!("{MOD}{KEYS}"))).child(t("worktree.pickAi")))
+            })
+            .child(btn("back", Btn::Glass, t(if self.opts.back { "worktree.back" } else { "worktree.cancel" }), &f1, working).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
+            .child(
+                btn("go", Btn::Go, text, &f2, !can)
+                    .map(|d| if working { d.child(ring("go-ring", 13.0, c("ink"), cx)) } else { d.child(enter_key()) })
+                    .when(can, |d| d.on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))),
+            )
+        };
+        foot.into_any_element()
+    }
+}
+
 impl Render for NewWorktree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.stops.begin();
@@ -397,94 +499,19 @@ impl Render for NewWorktree {
                 .children(mark)
                 .into_any_element(),
         ];
-        body.push(match bad {
-            Some((text, _)) => div().flex().items_start().gap(u(6.0)).mt(u(6.0)).text_size(u(12.0)).text_color(c("red-soft")).child(art(WARN, 14.0, c("red-soft")).mt(u(2.0))).child(div().flex_1().min_w_0().child(text)).into_any_element(),
-            None => {
-                let folder = if let NameCheck::Ok { folder } = &check { folder.clone() } else { format!("{}-\u{2026}", info.repo) };
-                let shown = if check.is_ok() { name.as_str() } else { "\u{2026}" };
-                div()
-                    .mt(u(6.0))
-                    .text_size(u(12.0))
-                    .text_color(c("txt3"))
-                    .child(rich("worktree.hint", &[("name", shown), ("base", &base)], c("txt2")))
-                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis_start().text_color(c("txt2")).font_family(code_font()).child(format!("{}/{folder}", info.parent)))
-                    .into_any_element()
-            }
-        });
+        body.push(self.under_name(&name, &check, &base, bad.map(|b| b.0)));
         body.push(label(t("worktree.openWith")).mt(u(16.0)).mb(u(6.0)).into_any_element());
         body.push(self.ai_row(off, cx).into_any_element());
         if !self.accounts.is_empty() && worktrees::AIS[self.ai] == "claude" {
             body.push(self.account_row(off, cx).into_any_element());
         }
         if !off {
-            let mut lines = vec![];
-            if let Some(m) = &self.opts.moving {
-                let key = if worktrees::AIS[self.ai] == "terminal" { "worktree.move.terminal" } else { "worktree.move.ai" };
-                lines.push(note(RIGHT, rich(key, &[("ai", &ai), ("tool", &m.tool), ("folder", &m.folder)], c("txt2"))));
-            }
-            lines.push(if info.copy.is_empty() {
-                note(COPY, div().child(t("worktree.copy.none")).child(div().text_color(c("dim")).child(t("worktree.copy.noneHint"))))
-            } else {
-                let text = rich("worktree.copy.line", &[("files", &worktrees::copy_names(&info.copy)), ("count", &info.copy.len().to_string())], c("txt2"));
-                note(COPY, div().child(text).child(div().text_color(c("dim")).child(t(if info.include_file { "worktree.copy.listed" } else { "worktree.copy.byDefault" }))))
-            });
-            if info.dirty > 0 {
-                lines.push(note(INFO, rich("worktree.dirty", &[("count", &info.dirty.to_string()), ("base", &base)], c("txt2"))));
-            }
-            body.push(notes(lines));
+            body.push(self.comes_along(&ai, &base));
         }
-        let list = |k: usize, partial: bool| worktrees::steps(&info, &name, worktrees::AIS[self.ai], info.copy.len(), k, partial).into_iter().map(|s| (s.label, s.detail, Mark::Step(s.state))).collect();
-        match &self.busy {
-            Busy::Working(k) => body.push(steps(list(*k, false), cx)),
-            Busy::Partial(made) => {
-                body.push(steps(list(1, true), cx));
-                let (title, first, more) = worktrees::partial_summary(&made.warnings);
-                let hand = tp("worktree.partial.hand", &[("count", &made.warnings.len().to_string()), ("ai", &ai)]);
-                let (file, what) = first.split_once(": ").unwrap_or(("", &first));
-                body.push(call(
-                    false,
-                    WARN,
-                    div()
-                        .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(div().flex().flex_wrap().gap(u(4.0)).child(div().text_color(c("txt2")).font_family(code_font()).child(file.to_string())).child(format!("{what}. {more} {hand}"))),
-                ));
-            }
-            Busy::Failed(f) => body.push(call_said(f.title.clone(), f.text.clone(), f.git.clone())),
-            Busy::No => {
-                if let Some(p) = info.problem {
-                    let (title, text) = worktrees::problem_text(p, &info.repo);
-                    body.push(call_said(title, text, String::new()));
-                }
-            }
-        }
-
-        let foot = div().flex().items_center().justify_end().gap(u(8.0));
-        let foot = if let Busy::Partial(made) = &self.busy {
-            let path = made.path.clone();
-            let (f1, f2) = (self.stops.get("reveal", cx), self.stops.get("go", cx));
-            foot.child(btn("reveal", Btn::Glass, t("worktree.showInFinder"), &f1, false).on_click(cx.listener(move |_, _, window, cx| {
-                cx.reveal_path(std::path::Path::new(&path));
-                close(window, cx);
-            })))
-            .child(btn("go", Btn::Go, tp("worktree.openAnyway", &[("ai", &ai)]), &f2, false).child(enter_key()).on_click(cx.listener(|this, _, window, cx| this.create(window, cx))))
-        } else {
-            let can = check.is_ok() && !working && info.problem.is_none() && self.name_err.as_ref().is_none_or(|(n, _)| *n != name);
-            let failed = matches!(self.busy, Busy::Failed(_));
-            let f1 = self.stops.get("back", cx);
-            let f2 = self.stops.get("go", cx);
-            let text = t(if working { "worktree.creating" } else if failed { "worktree.tryAgain" } else { "worktree.create" });
-            foot.when(!working && !failed, |d| {
-                d.child(div().flex().flex_1().items_center().gap(u(4.0)).text_size(u(11.0)).text_color(c("dim")).child(kbd(format!("{MOD}1"))).child("\u{2013}").child(kbd(format!("{MOD}{KEYS}"))).child(t("worktree.pickAi")))
-            })
-            .child(btn("back", Btn::Glass, t(if self.opts.back { "worktree.back" } else { "worktree.cancel" }), &f1, working).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
-            .child(
-                btn("go", Btn::Go, text, &f2, !can)
-                    .map(|d| if working { d.child(ring("go-ring", 13.0, c("ink"), cx)) } else { d.child(enter_key()) })
-                    .when(can, |d| d.on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))),
-            )
-        };
+        body.extend(self.state(&name, &ai, cx));
+        let foot = self.foot(&name, &ai, &check, cx);
         let this = cx.weak_entity();
-        stage(card(464.0, working, &self.scroll, body, Some(foot.into_any_element()), cx).child(orbiterm_ui::edge::over_border_turning(5.0, 14.0, 2.0, 1.0)), move |window, cx| {
+        stage(card(464.0, working, &self.scroll, body, Some(foot), cx).child(orbiterm_ui::edge::over_border_turning(5.0, 14.0, 2.0, 1.0)), move |window, cx| {
             let _ = this.update(cx, |this, cx| this.cancel(window, cx));
         })
         .track_focus(&self.focus)

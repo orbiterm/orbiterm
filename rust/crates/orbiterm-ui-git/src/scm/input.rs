@@ -190,11 +190,13 @@ impl SourceControl {
         })
     }
 
-    pub(super) fn dragged(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    /// Both sizes are kept as at the normal text size: they grow with it.
+    pub(super) fn dragged(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let side = self.side_at;
+        let real = |x: Pixels| x / window.rem_size() * orbiterm_ui::TEXT;
         match self.drag {
-            Some(Drag::Side) => self.side_w = f32::from(at.x - side.left()).min(self.page_w - MIN_CARD).max(MIN_SIDE),
-            Some(Drag::Graph) => self.graph_h = f32::from(side.bottom() - at.y).min(f32::from(side.size.height) - 35.0 - MIN_PANE).max(MIN_PANE),
+            Some(Drag::Side) => self.side_w = real(at.x - side.left()).min(real(px(self.page_w)) - MIN_CARD).max(MIN_SIDE),
+            Some(Drag::Graph) => self.graph_h = real(side.bottom() - at.y).min(real(side.size.height) - 35.0 - MIN_PANE).max(MIN_PANE),
             None => return,
         }
         cx.notify();

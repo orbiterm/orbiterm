@@ -9,7 +9,6 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_app_kit::{NSApplication, NSColor, NSEvent, NSEventMask, NSFloatingWindowLevel, NSPanel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWorkspace};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol, NSString};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -119,10 +118,8 @@ impl Panel {
     /// Makes GPUI's window hers: the system's side of it.
     pub fn of(window: &gpui::Window) -> Option<Panel> {
         mtm()?;
-        let RawWindowHandle::AppKit(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
-        // SAFETY: the view is the window's own, alive while the window is; read on the main thread.
-        let view: &NSView = unsafe { h.ns_view.as_ptr().cast::<NSView>().as_ref()? };
-        let win = view.window()?;
+        // SAFETY: AppKit's own window, alive here; read on the main thread.
+        let win = unsafe { Retained::retain(orbiterm_ui::system::ns_window(window)?.cast::<NSWindow>())? };
         win.setOpaque(false);
         win.setBackgroundColor(Some(&NSColor::clearColor()));
         win.setHasShadow(false);
@@ -160,7 +157,7 @@ impl Panel {
 
     pub fn show(&self) {
         // For trying her without a window on the screen.
-        if std::env::var_os("ORBITERM_HIDDEN").is_some() {
+        if orbiterm_base::paths::hidden() {
             return;
         }
         self.window.orderFrontRegardless();

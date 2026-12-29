@@ -1,15 +1,17 @@
 //! The Ring (shortcuts.js, shortcuts.css): five slices round the pointer, each a folder; picking one starts a terminal there,
 //! right-click changes or removes it, an empty slice lets you pick a folder. It lies over the app's window as a layer.
 
+use crate::behind::{self, unzoomed};
 use crate::host::host;
 use crate::motion::{bezier, into, mix, out, part, slowly};
-use crate::picker;
+use crate::picker::{self, shade};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t, tp};
 use orbiterm_model::slots::{self, Set, Shown, Slot};
+use orbiterm_ui::gradient::{Far, radial};
 use orbiterm_ui::menu::{Item, Menu};
-use orbiterm_ui::{c, ca, icon, layer};
+use orbiterm_ui::{c, ca, icon, layer, mono};
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
@@ -39,7 +41,8 @@ pub struct Ring {
     /// The middle of the wheel: `at`, kept inside the window.
     center: Point<Pixels>,
     slots: Vec<Option<Shown>>,
-    how: SharedString,
+    /// The key words of the hint, and the language they are in.
+    how: (SharedString, &'static str),
     hot: Option<usize>,
     picked: Option<usize>,
     flash: Option<usize>,
@@ -49,6 +52,8 @@ pub struct Ring {
     /// How far out each slice was when the pointer last came or went, and when.
     pops: [(f32, Instant); SLICES],
     menu: Option<(Entity<Menu>, Subscription)>,
+    /// The slice the button went down on.
+    down: Option<usize>,
     tick: Option<Task<()>>,
 }
 
@@ -99,7 +104,7 @@ pub(crate) fn open_flash(at: Point<Pixels>, flash: Option<usize>, window: &mut W
                     at,
                     center,
                     slots,
-                    how: how.into(),
+                    how: (how.into(), orbiterm_base::i18n::lang()),
                     hot: None,
                     picked: None,
                     flash,
@@ -108,6 +113,7 @@ pub(crate) fn open_flash(at: Point<Pixels>, flash: Option<usize>, window: &mut W
                     moved: now,
                     pops: [(0.0, now); SLICES],
                     menu: None,
+                    down: None,
                     tick: None,
                 });
                 cx.set_global(Current(window.window_handle(), ring.downgrade()));
@@ -138,7 +144,8 @@ impl Ring {
         if r < R0 {
             return Hit::Hub;
         }
-        if r > R1 + 12.0 {
+        // The wheel's box is square: a press in its corners is one on the wheel.
+        if dx.abs().max(dy.abs()) > C {
             return Hit::Outside;
         }
         if r > R1 {
@@ -210,7 +217,7 @@ impl Ring {
     fn choose(&self, i: usize, start: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.at;
         picker::open_choose(
-            tp("shortcutsUi.for", &[("n", &(i + 1).to_string())]),
+            i,
             start.unwrap_or_else(|| "~/Documents/Repos".into()),
             move |dir, window, cx| {
                 save(i, Some(Slot::new(&dir)), at, window, cx);
@@ -244,7 +251,9 @@ impl Ring {
             r.choose(i, dir, window, cx);
         })));
         items.push(Item::danger(tp("shortcutsUi.menu.remove", &[("n", &(i + 1).to_string())]), go(|r, i, window, cx| save(i, None, r.at, window, cx))));
+        self.set_hot(None, cx);
         let menu = Menu::open(items, at, window, cx);
+        menu.update(cx, |menu, _| menu.place_look(200.0));
         let gone = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.menu = None;
             window.focus(&this.focus, cx);
@@ -346,41 +355,91 @@ fn filled(window: &mut Window, color: Hsla, draw: impl FnOnce(&mut PathBuilder))
     }
 }
 
-/// The dimmed window: lighter round the pointer, darker from 360 px on.
-fn veil(window: &mut Window, bounds: Bounds<Pixels>, center: Point<Pixels>, alpha: f32) {
-    const STEPS: usize = 8;
-    window.paint_quad(fill(bounds, black().opacity(0.38 * alpha)));
-    let far = bounds.size.width + bounds.size.height;
-    for i in 1..=STEPS {
-        let r = px(360.0 * i as f32 / STEPS as f32);
-        let all = r + far;
-        window.paint_quad(outline(Bounds::from_corners(center - point(all, all), center + point(all, all)), black().opacity(0.04 * alpha), BorderStyle::Solid).corner_radii(all).border_widths(far));
+/// A text as an SVG draws it: round its middle, standing on its baseline. `by`: the space after each letter, in em.
+struct Word {
+    at: Point<Pixels>,
+    text: String,
+    size: f32,
+    weight: FontWeight,
+    by: f32,
+    color: Hsla,
+}
+
+fn write(word: &Word, window: &mut Window, cx: &mut App) {
+    let font = Font { weight: word.weight, ..window.text_style().font() };
+    let size = px(word.size);
+    let pieces: Vec<String> = if word.by == 0.0 { vec![word.text.clone()] } else { word.text.chars().map(String::from).collect() };
+    let lines: Vec<ShapedLine> = pieces
+        .into_iter()
+        .map(|text| {
+            let run = TextRun { len: text.len(), font: font.clone(), color: word.color, background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_line(text.into(), size, &[run], None)
+        })
+        .collect();
+    let step = size * word.by;
+    let mut x = word.at.x - lines.iter().map(|l| l.width + step).sum::<Pixels>() / 2.0;
+    let tall = size * 1.5;
+    for line in lines {
+        let _ = line.paint(point(x, word.at.y - line.baseline(tall, window.scale_factor())), tall, TextAlign::Left, None, window, cx);
+        x += line.width + step;
     }
 }
 
-impl Render for Ring {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let calm = cx.reduce_motion();
-        let since = self.opened.elapsed().as_secs_f32() * 1000.0;
-        let gone = self.closing.map_or(0.0, |c| into(part(c, 0.0, CLOSING)));
-        let came = if calm { 1.0 } else { bezier(0.18, 0.9, 0.25, 1.15, part(self.opened, 0.0, OPENING)) };
-        let shown = came.min(1.0) * (1.0 - gone);
-        let away = if calm { 0.0 } else { gone };
-        let wheel = Wheel { center: self.center, scale: mix(0.35, 1.0, came) * mix(1.0, 0.6, away), turn: mix(-40.0, 0.0, came) + 25.0 * away };
-        let lively = !calm && self.closing.is_none() && window.is_window_active() && self.moved.elapsed() < LIVELY;
-        let quick = since < OPENING + SLICE || self.closing.is_some() || (self.flash.is_some() && since < 350.0 + FLASH) || self.pops.iter().any(|p| part(p.1, 0.0, HOT) < 1.0);
-        if quick {
-            window.request_animation_frame();
-        } else if lively {
-            self.tick = Some(slowly(cx));
-        }
-        let turned = |seconds: f32| if calm { 0.0 } else { (since / 1000.0 / seconds).fract() * TAU };
-        let center = self.center;
-        let step = 360.0 / SLICES as f32;
-        let any = self.slots.iter().any(Option::is_some);
+/// The wheel's own drawing: the shadow, the dotted ring, the slices and the hub's circle.
+fn wheel_canvas(wheel: Wheel, pieces: Vec<Piece>, shown: f32, dots: f32, beat: Option<f32>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let (s, center) = (wheel.scale, wheel.center);
+            let r = px(R1 * s);
+            let around = Bounds::from_corners(center - point(r, r), center + point(r, r));
+            let glow = |color: Hsla, dy: f32, blur: f32| BoxShadow { color, offset: point(px(0.0), px(dy)), blur_radius: px(blur), spread_radius: px(0.0), inset: false };
+            // `filter: drop-shadow` of 40 and 22 px: its blur is twice as wide as a box-shadow's.
+            window.paint_drop_shadows(around, Corners::all(r), &[glow(black().opacity(0.6 * shown), 18.0, 80.0), glow(ca("accent", 0.35 * shown), 0.0, 44.0)]);
+            // The dotted ring round the wheel.
+            stroke(window, s, Some([3.0 * s, 7.0 * s]), ca("accent", 0.25 * shown), |b| circle(b, center, (R1 + 12.0) * s, dots));
+            for p in &pieces {
+                let edge = |b: &mut PathBuilder| {
+                    let on = |r: f32, deg: f32| p.away.of(wheel.at(r, deg));
+                    let arc = |r: f32| point(px(r * s * p.away.scale), px(r * s * p.away.scale));
+                    b.move_to(on(R1, p.a0));
+                    b.arc_to(arc(R1), px(0.0), false, true, on(R1, p.a1));
+                    b.line_to(on(R0, p.a1));
+                    b.arc_to(arc(R0), px(0.0), false, false, on(R0, p.a0));
+                    b.close();
+                };
+                filled(window, p.fill, edge);
+                stroke(window, 1.2 * s, p.dashed.then_some([5.0 * s, 4.0 * s]), p.stroke, edge);
+                if let Some((at, turn, alpha, hot)) = p.plus {
+                    filled(window, ca("accent", 0.08 * alpha), |b| circle(b, at, 11.0, 0.0));
+                    stroke(window, 1.2, Some([3.0, 3.0]), if hot { c("accent-soft").opacity(alpha) } else { ca("accent", 0.6 * alpha) }, |b| circle(b, at, 11.0, turn));
+                    stroke(window, 2.0, None, ca("accent", alpha), |b| {
+                        b.move_to(at - point(px(5.0), px(0.0)));
+                        b.line_to(at + point(px(5.0), px(0.0)));
+                        b.move_to(at - point(px(0.0), px(5.0)));
+                        b.line_to(at + point(px(0.0), px(5.0)));
+                    });
+                }
+            }
+            let r = (R0 - 6.0) * s;
+            if let Some(x) = beat {
+                stroke(window, mix(1.0, 1.9, x) * s, None, ca("accent", 0.6 * 0.9 * (1.0 - x) * shown), |b| circle(b, center, r * mix(1.0, 1.9, x), 0.0));
+            }
+            filled(window, ca("bg", 0.96 * shown), |b| circle(b, center, r, 0.0));
+            stroke(window, 1.5 * s, None, ca("accent", shown), |b| circle(b, center, r, 0.0));
+        },
+    )
+    .absolute()
+    .size_full()
+}
 
+impl Ring {
+    /// The slices: what the canvas paints of each, and the icons, names and numbers over them. `spin`: how far an empty one's plus ring is turned when under the pointer.
+    fn slices(&self, wheel: Wheel, shown: f32, calm: bool, spin: f32) -> (Vec<Piece>, Vec<AnyElement>, Vec<Word>) {
+        let step = 360.0 / SLICES as f32;
         let mut pieces = Vec::new();
         let mut parts: Vec<AnyElement> = Vec::new();
+        let mut words = Vec::new();
         for i in 0..SLICES {
             let slot = self.slots.get(i).cloned().flatten();
             let m = mid(i);
@@ -405,99 +464,97 @@ impl Render for Ring {
             }
             let icon_at = away.of(wheel.at((R0 + R1) / 2.0 - 4.0, m));
             let num_at = away.of(wheel.at(R1 - 11.0, m));
-            let plus = empty.then(|| (icon_at - point(px(0.0), px(6.0)), if hot { turned(2.4) } else { 0.0 }, alpha, hot));
+            let plus = empty.then(|| (icon_at - point(px(0.0), px(6.0)), if hot { spin } else { 0.0 }, alpha, hot));
             pieces.push(Piece { a0: m - step / 2.0 + GAP, a1: m + step / 2.0 - GAP, away, fill: fill.opacity(fill.a * alpha), stroke: line.opacity(line.a * alpha), dashed: empty && !hot, plus });
 
-            let label = |p: Point<Pixels>, dy: f32, text: String, color: Hsla, size: f32| {
-                div().absolute().left(p.x - px(60.0)).top(p.y + px(dy)).w(px(120.0)).flex().justify_center().text_size(px(size)).text_color(color.opacity(color.a * alpha)).font_weight(FontWeight::SEMIBOLD).child(text)
-            };
-            let told = |name: &str, sub: &str| format!("{}: {name}, {}", i + 1, t(sub));
-            match &slot {
+            let size = wheel.scale * away.scale;
+            let down = |p: Point<Pixels>, dy: f32| p + point(px(0.0), px(dy * size));
+            let mut word = |at: Point<Pixels>, text: String, size: f32, weight: FontWeight, color: Hsla| words.push(Word { at, text, size, weight, by: 0.0, color: color.opacity(color.a * alpha) });
+            // A screen reader finds a slice where its name stands.
+            let (name, sub) = match &slot {
                 Some(sl) => {
                     let dim = if sl.missing { 0.4 } else { 1.0 };
-                    let name: String = if sl.name.chars().count() > 13 { sl.name.chars().take(12).collect::<String>() + "…" } else { sl.name.clone() };
+                    let side = 28.08 * size;
+                    let layer = |d: Svg| div().absolute().inset_0().child(d.size(px(side)));
                     parts.push(
                         div()
                             .absolute()
-                            .left(icon_at.x - px(14.0))
-                            .top(icon_at.y - px(20.0))
-                            .size(px(28.0))
+                            .left(icon_at.x - px(14.0 * size))
+                            .top(icon_at.y - px(20.0 * size))
+                            .size(px(side))
                             .opacity(alpha * dim)
-                            .child(icon(crate::icons::FOLDER_FILL, 0.0, ca("accent", 0.18)).size(px(28.0)))
-                            .child(div().absolute().inset_0().child(icon(crate::icons::FOLDER_LINE, 0.0, c(if hot { "hi" } else { "accent" })).size(px(28.0))))
-                            .child(div().absolute().inset_0().flex().items_center().justify_center().pt(px(5.0)).text_size(px(7.0)).text_color(c("accent-soft")).child(">_"))
+                            .child(layer(icon(crate::icons::FOLDER_FILL, 0.0, ca("accent", 0.18))))
+                            .child(layer(icon(crate::icons::FOLDER_LINE_BOLD, 0.0, c(if hot { "hi" } else { "accent" }))))
                             .into_any_element(),
                     );
-                    let sub = if sl.missing { "shortcutsUi.slot.missing" } else { "shortcutsUi.slot.terminal" };
-                    parts.push(label(icon_at, 18.0 - 7.0, name, c("txt").opacity(dim), 10.5).id(("slice", i)).role(Role::Button).aria_label(told(&sl.name, sub)).into_any_element());
+                    word(down(icon_at, -1.05), ">_".into(), 7.02 * size, FontWeight::SEMIBOLD, c("accent-soft").opacity(dim));
+                    let name: String = if sl.name.chars().count() > 13 { sl.name.chars().take(12).collect::<String>() + "…" } else { sl.name.clone() };
+                    word(down(icon_at, 18.0), name, 10.5 * size, FontWeight::SEMIBOLD, c("txt").opacity(dim));
+                    (sl.name.clone(), if sl.missing { "shortcutsUi.slot.missing" } else { "shortcutsUi.slot.terminal" })
                 }
-                None => parts.push(label(icon_at, 18.0 - 7.0, t("shortcutsUi.add"), c(if hot { "hi" } else { "dim" }), 10.5).id(("slice", i)).role(Role::Button).aria_label(told(&t("shortcutsUi.add"), "shortcutsUi.slot.choose")).into_any_element()),
-            }
-            parts.push(label(num_at, -4.0, (i + 1).to_string(), c("dim"), 8.5).into_any_element());
+                None => {
+                    word(down(icon_at, 18.0), t("shortcutsUi.add"), 10.5 * size, FontWeight::SEMIBOLD, c(if hot { "hi" } else { "dim" }));
+                    (t("shortcutsUi.add"), "shortcutsUi.slot.choose")
+                }
+            };
+            word(down(num_at, 3.0), (i + 1).to_string(), 8.5 * size, FontWeight::BOLD, c("dim"));
+            parts.push(div().id(("slice", i)).role(Role::Button).aria_label(format!("{}: {name}, {}", i + 1, t(sub))).absolute().left(icon_at.x - px(40.0)).top(icon_at.y - px(20.0)).w(px(80.0)).h(px(44.0)).into_any_element());
         }
+        (pieces, parts, words)
+    }
 
-        // The hub says what is under the pointer.
-        let (title, sub) = match self.hot.map(|i| (i, self.slots.get(i).and_then(Option::as_ref))) {
+    /// The hub says what is under the pointer.
+    fn hub_words(&self, any: bool) -> (String, String) {
+        match self.hot.map(|i| (i, self.slots.get(i).and_then(Option::as_ref))) {
             Some((_, Some(sl))) => (sl.name.chars().take(12).collect::<String>(), t(if sl.missing { "shortcutsUi.slot.missing" } else { "shortcutsUi.slot.terminal" })),
             Some((i, None)) => (tp("shortcutsUi.slot", &[("n", &(i + 1).to_string())]), t("shortcutsUi.slot.choose")),
             None => (t("shortcutsUi.hub.title"), t(if any { "shortcutsUi.hub.pick" } else { "shortcutsUi.hub.addAll" })),
+        }
+    }
+}
+
+impl Render for Ring {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let calm = cx.reduce_motion();
+        let since = self.opened.elapsed().as_secs_f32() * 1000.0;
+        let gone = self.closing.map_or(0.0, |c| into(part(c, 0.0, CLOSING)));
+        let came = if calm { 1.0 } else { bezier(0.18, 0.9, 0.25, 1.15, part(self.opened, 0.0, OPENING)) };
+        let shown = came.min(1.0) * (1.0 - gone);
+        let away = if calm { 0.0 } else { gone };
+        let wheel = Wheel { center: self.center, scale: mix(0.35, 1.0, came) * mix(1.0, 0.6, away), turn: mix(-40.0, 0.0, came) + 25.0 * away };
+        let lively = !calm && self.closing.is_none() && window.is_window_active() && self.moved.elapsed() < LIVELY;
+        let quick = since < OPENING + SLICE || self.closing.is_some() || (self.flash.is_some() && since < 350.0 + FLASH) || self.pops.iter().any(|p| part(p.1, 0.0, HOT) < 1.0);
+        if quick {
+            window.request_animation_frame();
+        } else if lively {
+            self.tick = Some(slowly(cx));
+        }
+        let turned = |seconds: f32| if calm { 0.0 } else { (since / 1000.0 / seconds).fract() * TAU };
+        let center = self.center;
+        let any = self.slots.iter().any(Option::is_some);
+
+        let (pieces, parts, mut words) = self.slices(wheel, shown, calm, turned(2.4));
+
+        let (title, sub) = self.hub_words(any);
+        let mut hub = |dy: f32, text: String, size: f32, weight: FontWeight, by: f32, color: &str| {
+            words.push(Word { at: center + point(px(0.0), px(dy * wheel.scale)), text, size: size * wheel.scale, weight, by, color: c(color).opacity(shown) });
         };
-        // The circle is 82 wide: a longer line is set smaller to stay clear of its edge.
-        let small = (100.0 / sub.chars().count().max(1) as f32).clamp(6.5, 8.5);
-        let hub = |dy: f32, text: String, color: Hsla, size: f32, bold: bool| {
-            div().absolute().left(center.x - px(45.0)).top(center.y + px(dy)).w(px(90.0)).flex().justify_center().whitespace_nowrap().text_size(px(size)).text_color(color.opacity(shown)).when(bold, |d| d.font_weight(FontWeight::BOLD)).child(text)
-        };
-        let hint = tp("shortcutsUi.hint", &[("how", &self.how)]);
-        let dimmed = out(part(self.opened, 0.0, 250.0)) * (1.0 - gone);
+        hub(-12.0, "ORBITERM".into(), 7.5, FontWeight::BOLD, 0.32, "accent");
+        hub(3.0, title, 11.0, FontWeight::BOLD, 0.0, "hi");
+        hub(16.0, sub, 8.5, FontWeight::SEMIBOLD, 0.06, "accent-soft");
+        if self.how.1 != orbiterm_base::i18n::lang() {
+            self.how = (host(cx).ring_hint().into(), orbiterm_base::i18n::lang());
+        }
+        let hint = tp("shortcutsUi.hint", &[("how", &self.how.0)]);
+        let (wide, tall) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
+        let middle = (f32::from(center.x) / wide, f32::from(center.y) / tall);
+        let veil = radial(middle, Far::Parts(420.0 / wide, 420.0 / tall), vec![(0.0, black().opacity(0.12)), (1.0, black().opacity(0.32))], 0.0);
+        let dimmed = div().absolute().inset_0().opacity(out(part(self.opened, 0.0, 250.0)) * (1.0 - gone)).child(veil);
         let (dots, beat) = (turned(12.0), if calm { None } else { Some(out((since / 1800.0).fract())) });
 
-        let drawing = canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                veil(window, bounds, center, dimmed);
-                let s = wheel.scale;
-                let r = px(R1 * s);
-                let around = Bounds::from_corners(center - point(r, r), center + point(r, r));
-                let glow = |color: Hsla, dy: f32, blur: f32| BoxShadow { color, offset: point(px(0.0), px(dy)), blur_radius: px(blur), spread_radius: px(0.0), inset: false };
-                // `filter: drop-shadow` of 40 and 22 px: its blur is twice as wide as a box-shadow's.
-                window.paint_drop_shadows(around, Corners::all(r), &[glow(black().opacity(0.6 * shown), 18.0, 80.0), glow(ca("accent", 0.35 * shown), 0.0, 44.0)]);
-                // The dotted ring round the wheel.
-                stroke(window, 1.0, Some([3.0 * s, 7.0 * s]), ca("accent", 0.25 * shown), |b| circle(b, center, (R1 + 12.0) * s, dots));
-                for p in &pieces {
-                    let edge = |b: &mut PathBuilder| {
-                        let on = |r: f32, deg: f32| p.away.of(wheel.at(r, deg));
-                        let arc = |r: f32| point(px(r * s * p.away.scale), px(r * s * p.away.scale));
-                        b.move_to(on(R1, p.a0));
-                        b.arc_to(arc(R1), px(0.0), false, true, on(R1, p.a1));
-                        b.line_to(on(R0, p.a1));
-                        b.arc_to(arc(R0), px(0.0), false, false, on(R0, p.a0));
-                        b.close();
-                    };
-                    filled(window, p.fill, edge);
-                    stroke(window, 1.2, p.dashed.then_some([5.0, 4.0]), p.stroke, edge);
-                    if let Some((at, turn, alpha, hot)) = p.plus {
-                        filled(window, ca("accent", 0.08 * alpha), |b| circle(b, at, 11.0, 0.0));
-                        stroke(window, 1.2, Some([3.0, 3.0]), if hot { c("accent-soft").opacity(alpha) } else { ca("accent", 0.6 * alpha) }, |b| circle(b, at, 11.0, turn));
-                        stroke(window, 2.0, None, ca("accent", alpha), |b| {
-                            b.move_to(at - point(px(5.0), px(0.0)));
-                            b.line_to(at + point(px(5.0), px(0.0)));
-                            b.move_to(at - point(px(0.0), px(5.0)));
-                            b.line_to(at + point(px(0.0), px(5.0)));
-                        });
-                    }
-                }
-                let r = (R0 - 6.0) * s;
-                if let Some(x) = beat {
-                    stroke(window, 1.0, None, ca("accent", 0.6 * 0.9 * (1.0 - x) * shown), |b| circle(b, center, r * mix(1.0, 1.9, x), 0.0));
-                }
-                filled(window, ca("bg", 0.96 * shown), |b| circle(b, center, r, 0.0));
-                stroke(window, 1.5, None, ca("accent", shown), |b| circle(b, center, r, 0.0));
-            },
-        )
-        .absolute()
-        .size_full();
+        let drawing = wheel_canvas(wheel, pieces, shown, dots, beat);
 
-        div()
+        let ring = div()
             .id("ring")
             .role(Role::Dialog)
             .aria_label(t("shortcutsUi.hub.title"))
@@ -506,11 +563,12 @@ impl Render for Ring {
             .size_full()
             .track_focus(&self.focus)
             .key_context("Ring")
+            .font_family(mono())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let k = ev.keystroke.key.as_str();
                 if k == "escape" {
                     this.close(window, cx);
-                } else if let Some(n) = k.parse::<usize>().ok().filter(|n| (1..=SLICES).contains(n) && !ev.keystroke.modifiers.modified()) {
+                } else if let Some(n) = k.parse::<usize>().ok().filter(|n| (1..=SLICES).contains(n) && !ev.keystroke.modifiers.shift) {
                     this.pick(n - 1, window, cx);
                 } else {
                     return;
@@ -523,18 +581,21 @@ impl Render for Ring {
                     _ => None,
                 };
                 // While it rests, a move sets it turning again.
-                if this.menu.is_none() && this.closing.is_none() && (hot != this.hot || this.moved.elapsed() > LIVELY / 2) {
+                if this.closing.is_none() && (hot != this.hot || this.moved.elapsed() > LIVELY / 2) {
                     this.set_hot(hot, cx);
                 }
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                if this.menu.is_some() {
-                    return;
-                }
-                match this.hit(ev.position) {
-                    Hit::Slice(i) => this.pick(i, window, cx),
-                    Hit::Hub | Hit::Outside => this.close(window, cx),
-                    Hit::Gap => {}
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| match this.hit(ev.position) {
+                Hit::Slice(i) => this.down = Some(i),
+                Hit::Hub | Hit::Outside => this.close(window, cx),
+                Hit::Gap => {}
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                let down = this.down.take();
+                if let Hit::Slice(i) = this.hit(ev.position)
+                    && down == Some(i)
+                {
+                    this.pick(i, window, cx);
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -544,22 +605,38 @@ impl Render for Ring {
                     this.menu(i, ev.position, window, cx);
                 }
             }))
+            .children(behind::material(behind::come(self.opened) * (1.0 - gone)))
+            .child(dimmed)
             .child(drawing)
             .children(parts)
-            .child(hub(-18.0, "O R B I T E R M".into(), c("accent"), 6.5, false))
-            .child(hub(-6.0, title, c("hi"), 11.0, true))
-            .child(hub(8.5, sub, c("accent-soft"), small, true))
+            .child(canvas(|_, _, _| (), move |_, _, window, cx| words.iter().for_each(|w| write(w, window, cx))).absolute().size_full())
             .child(
                 div()
                     .absolute()
-                    .left(center.x - px(250.0))
-                    .top(center.y + px(C + 8.0))
-                    .w(px(500.0))
+                    .left(center.x - px(300.0))
+                    .top(center.y + px((C + 8.0) * wheel.scale))
+                    .w(px(600.0))
                     .flex()
                     .justify_center()
                     .opacity(shown)
-                    .child(div().px(px(10.0)).py(px(3.0)).rounded(px(10.0)).border_1().border_color(ca("accent", 0.35)).bg(ca("bg", 0.9)).text_color(c("txt3")).text_size(px(9.5)).whitespace_nowrap().child(hint)),
+                    .child(
+                        div()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .px(px(10.0))
+                            .py(px(3.0))
+                            .rounded(px(10.0))
+                            .border_1()
+                            .border_color(ca("accent", 0.35))
+                            .bg(ca("bg", 0.8))
+                            .text_color(c("txt3"))
+                            .text_size(px(9.5))
+                            .line_height(px(11.0))
+                            .whitespace_nowrap()
+                            .shadow(vec![shade(ca("accent", 0.3), 0.0, 22.0), shade(black().opacity(0.5), 18.0, 40.0)])
+                            .child(hint),
+                    ),
             )
-            .children(self.menu.as_ref().map(|(m, _)| m.clone()))
+            .children(self.menu.as_ref().map(|(m, _)| m.clone()));
+        unzoomed(ring)
     }
 }

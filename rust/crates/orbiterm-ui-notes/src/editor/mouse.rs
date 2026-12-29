@@ -1,4 +1,4 @@
-//! The mouse on the page: placing the caret, selecting, picking blocks up, the wheel.
+//! The mouse on the page: placing the caret, selecting, picking blocks up.
 
 use super::{files, geom, Drag, NoteEditor, Pos, STEP};
 use gpui::*;
@@ -19,7 +19,7 @@ impl NoteEditor {
     /// A point of the window as the page has it: x from its left, y from the note's top.
     pub(crate) fn local(&self, p: Point<Pixels>) -> (f32, f32) {
         let u = self.unit;
-        (f32::from(p.x - self.area.origin.x) - self.pad.3 * u, f32::from(p.y - self.area.origin.y) - self.pad.0 * u + self.scroll)
+        (f32::from(p.x - self.area.origin.x) - self.pad.3 * u, f32::from(p.y - self.area.origin.y) - self.pad.0 * u + self.view_top())
     }
 
     fn moved(&self, from: Point<Pixels>) -> bool {
@@ -31,7 +31,7 @@ impl NoteEditor {
         let (b, u) = (&self.blocks[i], self.unit);
         let g = geom(b, u, i == 0);
         let left = b.indent as f32 * STEP * u;
-        b.kind == "todo" && x >= left - 2.0 * u && x <= left + 16.0 * u && y - self.tops[i] <= g.top + g.line_h
+        b.kind == "todo" && x >= left - 2.0 * u && x <= left + 16.0 * u && y - self.tops[i] <= g.top + g.mark
     }
 
     /// The link drawn at a place of the page.
@@ -63,10 +63,6 @@ impl NoteEditor {
             return;
         }
         self.goal_x = None;
-        if self.on_bar(ev.position) {
-            self.drag = Some(Drag::Bar { at: ev.position.y, scroll: self.scroll });
-            return cx.notify();
-        }
         if y > self.total() {
             self.drag = Some(Drag::Below { at: ev.position, slid: false });
             return;
@@ -166,6 +162,13 @@ impl NoteEditor {
                 if !self.moved(at) {
                     return;
                 }
+                if cfg!(windows) {
+                    // Up over the blocks: selected whole, from the one it is over to the last.
+                    self.anchor = None;
+                    self.bsel = (y < end).then(|| (self.block_at_y(y.max(0.0)), self.blocks.len() - 1));
+                    self.drag = Some(Drag::Below { at, slid: self.bsel.is_some() });
+                    return cx.notify();
+                }
                 let from = self.last_place();
                 self.drag = Some(Drag::Below { at, slid: true });
                 let to = self.text_near(x, y.clamp(-1.0, end), window);
@@ -182,11 +185,6 @@ impl NoteEditor {
                 let slot = (0..n).filter(|i| *i < unit.0 || *i >= unit.1).find(|i| self.tops[*i] + self.height_of(*i) / 2.0 > y).unwrap_or(n);
                 self.drag = Some(Drag::Grip { unit, at, slot: Some(slot) });
                 self.hover = None;
-            }
-            Some(Drag::Bar { at, scroll }) => {
-                let k = (self.total() + (self.pad.0 + self.pad.2) * self.unit) / self.view_h().max(1.0);
-                self.scroll = (scroll + f32::from(self.pointer.y - at) * k).clamp(0.0, self.max_scroll());
-                self.scrolled();
             }
             _ => return,
         }
@@ -218,9 +216,9 @@ impl NoteEditor {
             loop {
                 cx.background_executor().timer(Duration::from_millis(45)).await;
                 let on = this.update_in(cx, |ed, window, cx| {
-                    let to = (ed.scroll + ed.edge_step()).clamp(0.0, ed.max_scroll());
-                    if to != ed.scroll {
-                        ed.scroll = to;
+                    let was = ed.scroll_y();
+                    ed.scroll_to(was + ed.edge_step());
+                    if ed.scroll_y() != was {
                         ed.drag_on(window, cx);
                         cx.notify();
                     }
@@ -276,39 +274,13 @@ impl NoteEditor {
         self.reveal(window);
     }
 
-    pub(crate) fn wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
-        let by = f32::from(ev.delta.pixel_delta(px(19.5 * self.unit)).y);
-        let to = (self.scroll - by).clamp(0.0, self.max_scroll());
-        if to == self.scroll {
-            return;
-        }
-        self.scroll = to;
-        self.scrolled();
-        cx.stop_propagation();
-        cx.notify();
-    }
-
     /// What floats beside a place in the text goes when the text moves away under it.
-    fn scrolled(&mut self) {
+    pub(super) fn scrolled(&mut self) {
+        self.seen_at = self.scroll_y();
+        self.slash = None;
         self.capsule = None;
         self.link_off = true;
         self.hover = None;
-    }
-
-    /// The scroll bar's thumb: (top, height) on the window, when there is something to scroll.
-    pub(crate) fn thumb(&self) -> Option<(f32, f32)> {
-        let view = self.view_h();
-        let total = self.total() + (self.pad.0 + self.pad.2) * self.unit;
-        if total <= view + 0.5 {
-            return None;
-        }
-        let h = (view * view / total).max(24.0);
-        Some((f32::from(self.area.origin.y) + self.scroll / self.max_scroll().max(1.0) * (view - h), h))
-    }
-
-    fn on_bar(&self, p: Point<Pixels>) -> bool {
-        let right = f32::from(self.area.origin.x + self.area.size.width) - f32::from(p.x);
-        (0.0..9.0).contains(&right) && self.thumb().is_some_and(|(y, h)| f32::from(p.y) >= y && f32::from(p.y) <= y + h)
     }
 
     pub(crate) fn dropped(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {

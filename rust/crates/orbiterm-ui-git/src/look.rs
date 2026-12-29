@@ -2,6 +2,7 @@
 
 use gpui::*;
 use orbiterm_git::history::LaneColor;
+pub use orbiterm_ui::scope::{cpx, zoom};
 use orbiterm_ui::{c, ca};
 
 /// A size of the page's CSS, in pixels at the app's usual text, that follows the text setting.
@@ -14,9 +15,9 @@ pub fn code_font() -> SharedString {
     orbiterm_term::settings::terminal_font().into()
 }
 
-/// The code's size in points: the terminals'.
+/// The code's size: the terminals', grown with the text setting as all of the page.
 pub fn code_size() -> f32 {
-    orbiterm_term::settings::get().font_size
+    orbiterm_term::settings::get().font_size * zoom()
 }
 
 /// Where the code sits: the terminals' background and text.

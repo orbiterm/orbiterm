@@ -56,6 +56,28 @@ pub(super) const F_ALPHA_TEST: u32 = 16384;
 
 pub(super) const F_FLIP_SHIFT: u32 = 16;
 
+/// The surroundings a material mirrors, its own or the scene's, and how strongly. What it is goes into `key`.
+fn environment(d: &MaterialData, scene_env: Option<&Environment>, scene_env_intensity: f32, gid: u64, key: &mut Vec<u64>) -> (Option<wgpu::TextureView>, f32) {
+    let (env, intensity) = match (&d.env_map, if d.kind == MaterialKind::Custom { None } else { scene_env }) {
+        (Some(e), _) => (Some(e.clone()), d.env_map_intensity),
+        (None, Some(e)) if d.kind != MaterialKind::Basic => (Some(e.clone()), scene_env_intensity),
+        _ => (None, 1.0),
+    };
+    match env {
+        Some(e) => {
+            let e = e.0.lock();
+            match e.gpu.as_ref().filter(|g| g.gpu_id == gid) {
+                Some(g) => {
+                    key.push(g.uid);
+                    (Some(g.view.clone()), intensity)
+                }
+                None => (None, 1.0),
+            }
+        }
+        None => (None, 1.0),
+    }
+}
+
 impl Renderer {
     /// The material's bind group (made or refreshed), its uniform written.
     pub(super) fn prepare_material(
@@ -114,26 +136,7 @@ impl Renderer {
             }
         }
         // Environment.
-        let (env_view, env_intensity) = {
-            let (env, intensity) = match (&d.env_map, if custom { None } else { scene_env }) {
-                (Some(e), _) => (Some(e.clone()), d.env_map_intensity),
-                (None, Some(e)) if d.kind != MaterialKind::Basic => (Some(e.clone()), scene_env_intensity),
-                _ => (None, 1.0),
-            };
-            match env {
-                Some(e) => {
-                    let e = e.0.lock();
-                    match e.gpu.as_ref().filter(|g| g.gpu_id == gid) {
-                        Some(g) => {
-                            key.push(g.uid);
-                            (Some(g.view.clone()), intensity)
-                        }
-                        None => (None, 1.0),
-                    }
-                }
-                None => (None, 1.0),
-            }
-        };
+        let (env_view, env_intensity) = environment(&d, scene_env, scene_env_intensity, gid, &mut key);
         // Uniform bytes.
         let bytes = if custom {
             let mut bytes = d.uniforms.clone();
@@ -152,9 +155,18 @@ impl Renderer {
             return up.bg.clone().map(|b| (b, lkey));
         }
         let ubuf = up.ubuf.clone();
+        let bg = self.bind_material(custom.then_some(lkey), &ubuf, &views, env_view.as_ref());
+        let up = d.gpu.as_mut().unwrap();
+        up.bg = Some(bg.clone());
+        up.key = key;
+        Some((bg, lkey))
+    }
+
+    /// `custom`: a shader of its own, and which of its pictures can't be filtered.
+    fn bind_material(&mut self, custom: Option<u64>, ubuf: &wgpu::Buffer, views: &[Option<(wgpu::TextureView, wgpu::Sampler)>], env: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         let white_pair = (self.def.white_view.clone(), self.def.white_sampler.clone());
         let white = (&white_pair.0, &white_pair.1);
-        let bg = if custom {
+        if let Some(lkey) = custom {
             let layout = self.g1_custom_layout(lkey);
             let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }];
             for (i, v) in views.iter().enumerate() {
@@ -163,7 +175,7 @@ impl Renderer {
                 entries.push(wgpu::BindGroupEntry { binding: 2 + 2 * i as u32, resource: wgpu::BindingResource::Sampler(samp) });
             }
             entries.push(wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::Sampler(&self.def.env_sampler) });
-            entries.push(wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(env_view.as_ref().unwrap_or(&self.def.black_view)) });
+            entries.push(wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(env.unwrap_or(&self.def.black_view)) });
             self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("material"), layout: &layout, entries: &entries })
         } else {
             let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }];
@@ -174,15 +186,11 @@ impl Renderer {
             }
             entries.push(wgpu::BindGroupEntry {
                 binding: 15,
-                resource: wgpu::BindingResource::TextureView(env_view.as_ref().unwrap_or(&self.def.black_view)),
+                resource: wgpu::BindingResource::TextureView(env.unwrap_or(&self.def.black_view)),
             });
             entries.push(wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::Sampler(&self.def.env_sampler) });
             self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("material"), layout: &self.g1, entries: &entries })
-        };
-        let up = d.gpu.as_mut().unwrap();
-        up.bg = Some(bg.clone());
-        up.key = key;
-        Some((bg, lkey))
+        }
     }
 
     pub(super) fn material_uniform(d: &MaterialData, slots: &[Option<TextureSlot>], env: bool, env_intensity: f32) -> MatU {

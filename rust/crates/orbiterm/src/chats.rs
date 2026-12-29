@@ -2,12 +2,12 @@
 
 use crate::home::panels::waiting_text;
 use crate::hub::{Hub, HubEvent, keep_pref_set, pref_set};
-use crate::ui::{self, c, ca, em, fmt, icon, icons, kbd, menu, one_line};
+use crate::ui::{self, c, ca, em, fmt, icon, icons, menu, one_line};
 use crate::ui::scope::cpx;
 use crate::worktrees;
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{Escape, Input, InputEvent, InputState, MoveDown};
+use gpui_base::input::{Escape, Input, InputEditorStyle, InputEvent, InputState, MoveDown};
 use orbiterm_base::{now_ms, prefs, t, tp};
 use orbiterm_engine::view::SessionView;
 use orbiterm_model::chats_view::{self as view, Empty, FolderSection, ListView, PageState, RowItem, TermItem};
@@ -19,9 +19,11 @@ use orbiterm_ui_git as git;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod cards;
+mod controls;
+mod moves;
 mod saved;
 pub use cards::bars;
 
@@ -57,8 +59,6 @@ pub struct ChatsView {
     page: PageState,
     list: ListView,
     search: Entity<InputState>,
-    /// The language its hint is in.
-    hinted: &'static str,
     /// A chat being renamed: its id and its field.
     rename: Option<(String, Entity<InputState>, Subscription)>,
     /// Live cards folded to one line.
@@ -78,6 +78,17 @@ pub struct ChatsView {
     envs: Option<Subscription>,
     /// What Source Control found: the changes chip on the cards.
     scm: Entity<git::Last>,
+    /// The row, the strip or the bar the pointer is over, by its id.
+    over: Option<SharedString>,
+    /// When each live card came.
+    came: HashMap<String, Instant>,
+    /// What moves right now, and how many such moves there were: each is an animation of its own.
+    moving: Option<moves::Moving>,
+    turn: usize,
+    /// How often the fold bar has dropped in.
+    dropped: usize,
+    /// The list's text size, for lights that are measured in it.
+    fs: Pixels,
     _subs: Vec<Subscription>,
 }
 
@@ -86,7 +97,7 @@ impl EventEmitter<ChatsEvent> for ChatsView {}
 impl ChatsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = Hub::global(cx);
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("chats.search.placeholder")));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder_from(|| t("chats.search.placeholder")));
         let scm = git::last(cx);
         let settings = orbiterm_ui_settings::bus(cx);
         let subs = vec![
@@ -114,7 +125,7 @@ impl ChatsView {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let gone = this.update_in(cx, |this: &mut Self, window, cx| {
-                    if window.is_window_active() && this.hub.read(cx).sessions().iter().any(|s| s.live) {
+                    if !window.is_covered() && this.hub.read(cx).sessions().iter().any(|s| s.live) {
                         cx.notify();
                     }
                 });
@@ -130,7 +141,6 @@ impl ChatsView {
             hub,
             page,
             search,
-            hinted: orbiterm_base::i18n::lang(),
             rename: None,
             collapsed: pref_set("cardsCollapsed"),
             saved_shown: !prefs::bool("sidebarHidden", false),
@@ -143,6 +153,12 @@ impl ChatsView {
             reach: Rc::default(),
             envs: None,
             scm,
+            over: None,
+            came: HashMap::new(),
+            moving: None,
+            turn: 0,
+            dropped: 0,
+            fs: px(13.0),
             _subs: subs,
         };
         this.rebuild(cx);
@@ -177,13 +193,14 @@ impl ChatsView {
     /// Folds or opens one folder, by its key.
     pub fn fold_folder(&mut self, key: &str, cx: &mut Context<Self>) {
         if let Some(cwd) = self.list.folders.iter().find(|f| f.key == key).map(|f| f.cwd.clone()).filter(|_| self.saved_shown) {
-            self.edit(cx, |m| m.toggle_fold(&cwd));
+            self.turn_folder(key, &cwd, cx);
         }
     }
 
     pub fn fold_saved(&mut self, folded: bool, cx: &mut Context<Self>) {
         self.saved_shown = !folded;
         if folded {
+            self.dropped += 1;
             // The search folds away with the list: its words must not go on hiding live cards.
             self.clear_search(cx);
         }
@@ -419,17 +436,19 @@ impl ChatsView {
             state.set_value(title.clone(), window, cx);
             state.focus(window, cx);
             state.select_all(window, cx);
-            eprintln!("DBG start value={:?}", state.value());
         });
-        // Enter keeps the name; Esc or a click elsewhere leaves it.
+        // Enter keeps what the field held before the key: an Enter that is also fed to the text handler as a character
+        // (a newline, dropped by a one-line field) would first empty a selected field, so the last typed state is tracked here.
+        let typed = std::rc::Rc::new(std::cell::RefCell::new(title));
+        // Enter keeps the name (as main, also an unchanged one); Esc or a click elsewhere leaves it.
         let watch = cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, _, cx| {
-            eprintln!("DBG ev {:?} value={:?}", std::mem::discriminant(event), input.read(cx).value());
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
+            if matches!(event, InputEvent::Change) {
+                *typed.borrow_mut() = input.read(cx).value().to_string();
+            } else if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
                 && let Some((id, _, _)) = this.rename.take()
             {
-                let name = input.read(cx).value().trim().to_owned();
-                eprintln!("DBG rename ev={:?} name={:?} title={:?}", matches!(event, InputEvent::PressEnter { .. }), name, title);
-                if matches!(event, InputEvent::PressEnter { .. }) && name != title {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let name = typed.borrow().trim().to_owned();
                     this.hub.update(cx, |hub, cx| hub.rename(&id, &name, cx));
                 }
                 this.rebuild(cx);
@@ -501,9 +520,12 @@ impl ChatsView {
         match action {
             "rename" => self.start_rename(id, row.title.clone(), window, cx),
             "favorite" | "archive" => {
-                if let Some(item) = self.item(&id, cx) {
-                    let star = action == "favorite";
-                    self.edit(cx, |m| if star { m.toggle_favorite(&item) } else { m.toggle_archived(&item) });
+                let Some(item) = self.item(&id, cx) else { return };
+                if action == "favorite" {
+                    self.edit(cx, |m| m.toggle_favorite(&item));
+                    self.arrive(&id, !row.fav, cx);
+                } else {
+                    self.leave([id], cx, move |this, cx| this.edit(cx, |m| m.toggle_archived(&item)));
                 }
             }
             "select" => self.edit(cx, |m| m.pick(&id)),
@@ -532,11 +554,17 @@ impl ChatsView {
     fn folder_menu(&mut self, key: String, cwd: String, pinned: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let items = view::folder_menu(&key, &self.hub.read(cx).list, &self.page, pinned);
         let act = move |this: &mut Self, id: &str, window: &mut Window, cx: &mut Context<Self>| match id {
-            "bulkOn" => this.edit(cx, |m| m.set_selected_folders(true)),
+            "bulkOn" => {
+                let keys = this.hub.read(cx).chats.selected_folders.clone();
+                this.leave(keys, cx, |this, cx| this.edit(cx, |m| m.set_selected_folders(true)));
+            }
             "bulkOff" => this.edit(cx, |m| m.set_selected_folders(false)),
-            "fold" => this.edit(cx, |m| m.toggle_fold(&cwd)),
+            "fold" => this.turn_folder(&key, &cwd, cx),
             "select" => this.edit(cx, |m| m.select_folder(&cwd)),
-            "archive" => this.edit(cx, |m| m.set_folder(&cwd, true)),
+            "archive" => {
+                let cwd = cwd.clone();
+                this.leave([key.clone()], cx, move |this, cx| this.edit(cx, |m| m.set_folder(&cwd, true)));
+            }
             "unpin" => this.edit(cx, |m| m.unpin(&cwd)),
             "delete" => {
                 let model = &this.hub.read(cx).chats;
@@ -561,13 +589,18 @@ impl ChatsView {
 impl Render for ChatsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::companion::unmark("side:");
-        ui::controls::hints(&mut self.hinted, &[(&self.search, "chats.search.placeholder")], window, cx);
+        self.fs = ui::scope::em_size(window.viewport_size().width);
         self.keyboard = self.focus.is_focused(window) && self.menu.is_none();
+        let writes = self.search.read(cx).focus_handle(cx).is_focused(window);
+        // The field paints itself with the page's own colours otherwise, not the theme's.
+        self.search.update(cx, |s, _| s.set_editor_style(InputEditorStyle { foreground: c("txt"), muted_foreground: c("dim"), background: black().opacity(0.004), border: black().opacity(0.004), ..InputEditorStyle::default() }));
         let all = self.hub.read(cx).sessions();
         let (live, any) = (all.iter().filter(|s| s.live).count(), !all.is_empty());
         let need = all.iter().filter(|s| s.status == "waiting").count();
         let clash = self.clashes(cx);
-        let cards: Vec<_> = self.cards(cx).iter().map(|s| self.card(s, clash.get(&s.id), cx)).collect();
+        let sessions = self.cards(cx);
+        self.note_cards(&sessions, cx);
+        let cards: Vec<_> = sessions.iter().map(|s| self.card(s, clash.get(&s.id), cx)).collect();
         let nothing_found = cards.is_empty() && !self.page.query.trim().is_empty();
         let meta = tp("chats.meta", &[("live", &live.to_string()), ("saved", &self.list.saved.to_string())]);
         let saved = self.saved_shown.then(|| {
@@ -577,12 +610,12 @@ impl Render for ChatsView {
                 .gap(cpx(1.0))
                 .when(!self.list.favorites.is_empty(), |d| {
                     let (label, n) = view::favorites_heading(self.list.favorites.len());
-                    d.child(self.section(label, Some(n), Some(icons::STAR_FILL))).children(self.list.favorites.iter().map(|r| self.row(r, cx)))
+                    d.child(self.section(label, Some(n), Some(icons::STAR_FILL), None)).children(self.list.favorites.iter().map(|r| self.row(r, cx)))
                 })
                 .children(self.list.folders.iter().map(|f| self.folder(f, cx)))
                 .map(|d| match &self.list.empty {
                     Empty::None => d,
-                    Empty::NoMatch { text, .. } => d.child(div().py(em(1.4)).text_center().text_color(c("txt3")).child(text.clone())),
+                    Empty::NoMatch { text, .. } => d.child(div().py(em(1.4)).px(em(0.6)).text_center().text_color(c("txt3")).child(text.clone())),
                     Empty::Blank => d.child(self.blank(cx)),
                 })
         });
@@ -592,27 +625,50 @@ impl Render for ChatsView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .scroll_bar(orbiterm_ui::scroll::NONE)
             .track_scroll(&self.scroll)
             .px(cpx(7.0))
             .pt(em(0.6))
             .pb(em(1.2))
-            .when(self.saved_shown, |d| d.child(self.search_field(cx)))
+            .when(self.saved_shown, |d| d.child(self.search_field(writes, cx)))
             .when(self.list.picked > 0, |d| d.child(self.bulk_bar(cx)))
             .when(!nothing_found, |d| {
-                d.child(
-                    self.section(t(if any { "chats.live.h" } else { "chats.live.none" }), any.then_some(live), None)
-                        .when(need > 0, |d| d.child(div().flex_none().text_color(c("warn")).font_weight(FontWeight::BOLD).child(ui::shape::upper(&tp("chats.live.need", &[("n", &need.to_string())]))))),
-                )
+                let need = (need > 0).then(|| tp("chats.live.need", &[("n", &need.to_string())]));
+                d.child(self.section(t(if any { "chats.live.h" } else { "chats.live.none" }), any.then_some(live), None, need))
             })
             .child(div().flex().flex_col().gap(cpx(7.0)).children(cards))
             .children(envs)
             .when(!self.list.fold_hidden, |d| d.child(self.fold_bar(cx)))
             .children(saved);
+        let button = |id: &'static str, sign: &str, label: String| {
+            div()
+                .id(id)
+                .group(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(em(2.0))
+                .h_full()
+                .cursor(ui::shape::pointer())
+                .hover(|s| s.bg(ca("accent", 0.14)))
+                .aria_label(label.clone())
+                .tooltip(ui::tip(label))
+                .child(saved::sign(sign, 1.15, c("txt3")).group_hover(id, |s| s.text_color(c("hi"))))
+        };
+        let find = tp("chats.find.title", &[("key", if cfg!(target_os = "macos") { "\u{2318}F" } else { "Ctrl+F" })]);
         let buttons = vec![
-            ui::header_button("chats-find", icons::FIND, tp("chats.find.title", &[("key", if cfg!(target_os = "macos") { "\u{2318}F" } else { "Ctrl+F" })])).on_click(cx.listener(|this, _, window, cx| this.find(window, cx))).into_any_element(),
-            ui::header_button("chats-open", icons::FOLDER_PLUS, t("chats.open.title")).mr(em(0.3)).on_click(cx.listener(|this, _, _, cx| this.open_folder(cx))).into_any_element(),
+            button("chats-find", icons::FIND, find).on_click(cx.listener(|this, _, window, cx| this.find(window, cx))).into_any_element(),
+            button("chats-open", icons::FOLDER_PLUS, t("chats.open.title")).mr(em(0.3)).on_click(cx.listener(|this, _, _, cx| this.open_folder(cx))).into_any_element(),
         ];
-        ui::panel_with(t("chats.tag"), meta, Some(1), buttons)
+        let tag = ui::shape::tag_filled(t("chats.tag"), Some(1))
+            .id("chats-tag")
+            .cursor(ui::shape::pointer())
+            .hover(|s| s.bg(c("accent-soft")))
+            .aria_label(self.fold_hint(cx))
+            .tooltip(ui::tip(self.fold_hint(cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_saved(cx)));
+        ui::panel_with(tag, meta, buttons)
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))

@@ -56,12 +56,13 @@ pub fn load(scene: &mut Scene, parent: NodeId, bytes: &[u8]) -> Result<Loaded> {
     f.check_required()?;
     f.decode_images()?;
     let materials = f.build_materials()?;
+    // The last one: for a mesh that names none.
     let default_material = {
         let m = Material::standard(Color::WHITE, 1.0, 0.0);
         m.write().side = Side::Double;
         m
     };
-    let (def_index, mut all_materials) = (materials.len(), materials);
+    let mut all_materials = materials;
     all_materials.push(default_material);
 
     // the node tree
@@ -85,56 +86,11 @@ pub fn load(scene: &mut Scene, parent: NodeId, bytes: &[u8]) -> Result<Loaded> {
             let jn = f.json["nodes"][ni].clone();
             let mut node = Node::group();
             node.name = jn["name"].as_str().unwrap_or("").to_string();
-            if let Some(m) = jn["matrix"].as_array() {
-                let v: Vec<f32> = m.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect();
-                ensure!(v.len() == 16, "gltf: node matrix");
-                let (s, r, t) = Mat4::from_cols_slice(&v).to_scale_rotation_translation();
-                (node.scale, node.rotation, node.position) = (s, r, t);
-            } else {
-                if let Some(t) = vec3_of(&jn["translation"]) {
-                    node.position = t;
-                }
-                if let Some(a) = jn["rotation"].as_array() {
-                    if a.len() == 4 {
-                        let q: Vec<f32> = a.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect();
-                        node.rotation = Quat::from_xyzw(q[0], q[1], q[2], q[3]).normalize();
-                    }
-                }
-                if let Some(s) = vec3_of(&jn["scale"]) {
-                    node.scale = s;
-                }
-            }
-            let mut children_prims: Vec<Drawable> = vec![];
-            let mut prim_names: Vec<String> = vec![];
-            if let Some(mi) = jn["mesh"].as_u64() {
-                let mi = mi as usize;
-                let mesh = f.json["meshes"].get(mi).ok_or_else(|| anyhow!("gltf: mesh {mi}"))?.clone();
-                let prims = mesh["primitives"].as_array().cloned().unwrap_or_default();
-                let node_w: Vec<f32> = f.floats(&jn["weights"]).or_else(|| f.floats(&mesh["weights"])).unwrap_or_default();
-                for (pi, p) in prims.iter().enumerate() {
-                    let (geo, mat_i) = match mesh_cache.get(&(mi, pi)) {
-                        Some(c) => c.clone(),
-                        None => {
-                            let c = f.build_primitive(&mesh, p)?;
-                            mesh_cache.insert((mi, pi), c.clone());
-                            c
-                        }
-                    };
-                    let material = all_materials.get(if p["material"].is_u64() { mat_i } else { def_index }).cloned().unwrap_or_else(|| all_materials[def_index].clone());
-                    let mut d = Drawable::new(geo, material);
-                    d.morph_weights = node_w.clone();
-                    let n_targets = p["targets"].as_array().map(|a| a.len()).unwrap_or(0);
-                    if d.morph_weights.len() < n_targets {
-                        d.morph_weights.resize(n_targets, 0.0);
-                    }
-                    children_prims.push(d);
-                    prim_names.push(mesh["name"].as_str().unwrap_or("").to_string());
-                }
-            }
-            let single = children_prims.len() == 1;
+            place(&mut node, &jn)?;
+            let (mut children_prims, prim_names) = drawables(&mut f, &jn, &mut mesh_cache, &all_materials)?;
+            let single = if children_prims.len() == 1 { children_prims.pop() } else { None };
             let id;
-            if single {
-                let d = children_prims.pop().unwrap();
+            if let Some(d) = single {
                 let mut n = Node::drawable(d);
                 (n.name, n.position, n.rotation, n.scale) = (node.name, node.position, node.rotation, node.scale);
                 id = scene.add_child(par, n);
@@ -161,7 +117,85 @@ pub fn load(scene: &mut Scene, parent: NodeId, bytes: &[u8]) -> Result<Loaded> {
     }
     scene.update_world();
 
-    // skins
+    bind_skins(scene, &mut f, &ids, skinned)?;
+    let animations = clips(&mut f, &ids)?;
+    let mut names = HashMap::new();
+    for (i, id) in ids.iter().enumerate() {
+        if let (Some(id), Some(n)) = (id, f.json["nodes"][i]["name"].as_str()) {
+            names.entry(n.to_string()).or_insert(*id);
+        }
+    }
+    let nodes: Vec<NodeId> = ids.into_iter().map(|i| i.unwrap_or(root)).collect();
+    Ok(Loaded {
+        root,
+        nodes,
+        names,
+        materials: all_materials,
+        animations,
+        extensions: f.json["extensions"].clone(),
+        json: f.json,
+    })
+}
+
+/// Where a node of the file stands.
+fn place(node: &mut Node, jn: &Value) -> Result<()> {
+    if let Some(m) = jn["matrix"].as_array() {
+        let v: Vec<f32> = m.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect();
+        ensure!(v.len() == 16, "gltf: node matrix");
+        let (s, r, t) = Mat4::from_cols_slice(&v).to_scale_rotation_translation();
+        (node.scale, node.rotation, node.position) = (s, r, t);
+    } else {
+        if let Some(t) = vec3_of(&jn["translation"]) {
+            node.position = t;
+        }
+        if let Some(a) = jn["rotation"].as_array() {
+            if a.len() == 4 {
+                let q: Vec<f32> = a.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect();
+                node.rotation = Quat::from_xyzw(q[0], q[1], q[2], q[3]).normalize();
+            }
+        }
+        if let Some(s) = vec3_of(&jn["scale"]) {
+            node.scale = s;
+        }
+    }
+    Ok(())
+}
+
+/// What a node draws: one for each primitive of its mesh, and the mesh's name. The last of `all_materials` is for those that name none.
+fn drawables(f: &mut File, jn: &Value, mesh_cache: &mut HashMap<(usize, usize), (Geometry, usize)>, all_materials: &[Material]) -> Result<(Vec<Drawable>, Vec<String>)> {
+    let def_index = all_materials.len() - 1;
+    let mut children_prims: Vec<Drawable> = vec![];
+    let mut prim_names: Vec<String> = vec![];
+    if let Some(mi) = jn["mesh"].as_u64() {
+        let mi = mi as usize;
+        let mesh = f.json["meshes"].get(mi).ok_or_else(|| anyhow!("gltf: mesh {mi}"))?.clone();
+        let prims = mesh["primitives"].as_array().cloned().unwrap_or_default();
+        let node_w: Vec<f32> = f.floats(&jn["weights"]).or_else(|| f.floats(&mesh["weights"])).unwrap_or_default();
+        for (pi, p) in prims.iter().enumerate() {
+            let (geo, mat_i) = match mesh_cache.get(&(mi, pi)) {
+                Some(c) => c.clone(),
+                None => {
+                    let c = f.build_primitive(&mesh, p)?;
+                    mesh_cache.insert((mi, pi), c.clone());
+                    c
+                }
+            };
+            let material = all_materials.get(if p["material"].is_u64() { mat_i } else { def_index }).cloned().unwrap_or_else(|| all_materials[def_index].clone());
+            let mut d = Drawable::new(geo, material);
+            d.morph_weights = node_w.clone();
+            let n_targets = p["targets"].as_array().map(|a| a.len()).unwrap_or(0);
+            if d.morph_weights.len() < n_targets {
+                d.morph_weights.resize(n_targets, 0.0);
+            }
+            children_prims.push(d);
+            prim_names.push(mesh["name"].as_str().unwrap_or("").to_string());
+        }
+    }
+    Ok((children_prims, prim_names))
+}
+
+/// Hangs the meshes that have a skin on its joints.
+fn bind_skins(scene: &mut Scene, f: &mut File, ids: &[Option<NodeId>], skinned: Vec<(NodeId, usize)>) -> Result<()> {
     let skins = f.json["skins"].as_array().cloned().unwrap_or_default();
     for (id, si) in skinned {
         let Some(sk) = skins.get(si) else { continue };
@@ -184,8 +218,11 @@ pub fn load(scene: &mut Scene, parent: NodeId, bytes: &[u8]) -> Result<Loaded> {
             }
         }
     }
+    Ok(())
+}
 
-    // animations
+/// The file's animations.
+fn clips(f: &mut File, ids: &[Option<NodeId>]) -> Result<Vec<Clip>> {
     let mut animations = vec![];
     for a in f.json["animations"].as_array().cloned().unwrap_or_default() {
         let samplers = a["samplers"].as_array().cloned().unwrap_or_default();
@@ -216,23 +253,7 @@ pub fn load(scene: &mut Scene, parent: NodeId, bytes: &[u8]) -> Result<Loaded> {
         }
         animations.push(Clip { name: a["name"].as_str().unwrap_or("").to_string(), duration, tracks });
     }
-
-    let mut names = HashMap::new();
-    for (i, id) in ids.iter().enumerate() {
-        if let (Some(id), Some(n)) = (id, f.json["nodes"][i]["name"].as_str()) {
-            names.entry(n.to_string()).or_insert(*id);
-        }
-    }
-    let nodes: Vec<NodeId> = ids.into_iter().map(|i| i.unwrap_or(root)).collect();
-    Ok(Loaded {
-        root,
-        nodes,
-        names,
-        materials: all_materials,
-        animations,
-        extensions: f.json["extensions"].clone(),
-        json: f.json,
-    })
+    Ok(animations)
 }
 
 fn vec3_of(v: &Value) -> Option<Vec3> {

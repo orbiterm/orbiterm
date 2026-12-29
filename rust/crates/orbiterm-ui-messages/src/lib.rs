@@ -7,9 +7,9 @@ pub mod chat;
 pub mod chat_window;
 pub mod data;
 pub mod emoji;
+pub mod flow;
 pub mod friends;
 pub mod native;
-pub mod shake;
 pub mod notice;
 pub mod parts;
 pub mod store;
@@ -35,7 +35,7 @@ pub struct Hooks {
     /// The rocket button on a friend's card, and its line in their menu.
     pub attack: Option<Rc<dyn Fn(&str, &mut App) -> AnyElement>>,
     pub attack_item: Option<Rc<dyn Fn(&str, &mut App) -> Option<orbiterm_ui::menu::Item>>>,
-    /// Your rocket at this friend: whether it locks on now (their buttons stay in sight then), and what it does to their card, whose
+    /// Your rocket at this friend: whether it locks on or flies now (their buttons stay in sight then), and what it does to their card, whose
     /// picture is at (left, top, side).
     pub locking: Option<fn(&str, &App) -> bool>,
     pub strike: Option<Rc<dyn Fn(&str, (f32, f32, f32), &mut App) -> Option<Strike>>>,
@@ -83,8 +83,6 @@ pub(crate) fn u(points: f32) -> Rems {
 
 pub(crate) use orbiterm_ui::sound::play as sfx;
 
-/// The font of messages and names: the system's, as messages.css has it. Emoji come from it too: it falls back to the
-/// system's colour emoji (naming that font itself loads no glyphs).
-pub fn sans() -> SharedString {
-    if cfg!(target_os = "macos") { ".SystemUIFont".into() } else { "Segoe UI".into() }
-}
+/// The font of messages and names. Emoji come from it too: it falls back to the system's colour emoji (naming that font itself
+/// loads no glyphs).
+pub use orbiterm_ui::shape::sans;

@@ -98,7 +98,7 @@ fn js_key_order<T>(items: Vec<(f64, T)>) -> Vec<(f64, T)> {
             rest.push((id, v));
         }
     }
-    idx.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    idx.sort_by(|a, b| a.0.total_cmp(&b.0));
     idx.extend(rest);
     idx
 }
