@@ -485,6 +485,7 @@ impl Leaderboard {
     }
 
     /// All time: a bar a week, everyone's and yours. Returns its cards and what the folded strip says.
+    #[allow(clippy::too_many_arguments)]
     fn all_time(&self, who: String, total: i64, place: Option<Div>, me: Option<&Row>, weeks: &[Value], room: f32, cx: &mut Context<Self>) -> (Div, String, String) {
         let cur = self.bounds().1;
         let shown = &weeks[weeks.len().saturating_sub(12)..];

@@ -2,7 +2,7 @@
 
 use crate::window::{BiggerText, DefaultText, SmallerText, ToggleChats, in_main, show_main};
 use crate::workspace::*;
-use crate::{accounts, cleanup, desk, joins, ui, worktrees};
+use crate::{accounts, cleanup, desk, joins, menustate, native, ui, worktrees};
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_model::shortcuts::{DASHBOARD_ONLY, PANE_ACTIONS, Platform, Shortcuts, TAB_ACTIONS, split};
@@ -15,7 +15,7 @@ actions!(
     app,
     [
         Quit, QuitEndAll, Hide, HideOthers, Minimize, Zoom, ToggleFullScreen, CloseWindow, MergeAllWindows, Dashboard, ReloadDashboard, Settings, CleanUp, NewTerminal, NewWorktree,
-        MoveToWorktree, CreatePr, MergeWorktree, DeleteWorktree, ClaudeAccount, NewFile, ShortcutsWheel, EnvFiles, ShowViktoria, KeyboardShortcuts, WhatsNew, Tips
+        MoveToWorktree, CreatePr, MergeWorktree, DeleteWorktree, ClaudeAccount, NewFile, ShortcutsWheel, EnvFiles, ShowViktoria, KeyboardShortcuts, WhatsNew, Tips, About, BringAllToFront, EndTerminal
     ]
 );
 
@@ -73,7 +73,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(move |_: &ShortcutsWheel, cx| on_window(cx, |window, cx| orbiterm_ui_overlay::open_ring(window.mouse_position(), window, cx)));
     cx.on_action(move |_: &EnvFiles, cx| {
         on_window(cx, |window, cx| {
-            let front = desk::Desk::global(cx).read(cx).front(cx);
+            let front = desk::Desk::global(cx).read(cx).in_window(window.window_handle());
             if let Some(w) = front {
                 w.update(cx, |w, cx| {
                     if let Some(id) = w.front().map(|p| p.view.entity_id()) {
@@ -84,6 +84,26 @@ pub fn init(cx: &mut App) {
         });
     });
     cx.on_action(move |_: &KeyboardShortcuts, cx| on_window(cx, orbiterm_ui_settings::open_cheatsheet));
+    #[cfg(target_os = "macos")]
+    cx.on_action(|_: &About, _| native::about());
+    // A box of the system's would hold the whole app up while it is open.
+    #[cfg(not(target_os = "macos"))]
+    cx.on_action(move |_: &About, cx| {
+        on_window(cx, |window, cx| ui::ask::say("Orbiterm", tp("messages.updated.on", &[("version", crate::server::VERSION)]), window, cx));
+    });
+    cx.on_action(|_: &BringAllToFront, cx| cx.defer(bring_all_to_front));
+    cx.on_action(move |_: &EndTerminal, cx| {
+        on_window(cx, |window, cx| {
+            let front = desk::Desk::global(cx).read(cx).in_window(window.window_handle());
+            if let Some(w) = front {
+                w.update(cx, |w, cx| {
+                    if let Some(id) = w.front().map(|p| p.view.entity_id()) {
+                        w.ask_end(id, window, cx);
+                    }
+                });
+            }
+        });
+    });
     macro_rules! of_tabs {
         ($($action:ty)*) => { $(cx.on_action(|a: &$action, cx| to_tabs(a.boxed_clone(), cx));)* };
     }
@@ -91,6 +111,16 @@ pub fn init(cx: &mut App) {
     of_tabs!(PaneAbove PaneBelow PaneLeft PaneRight DividerUp DividerDown DividerLeft DividerRight MaximizePane MoveTabToNewWindow CopyReply SpeedRead);
     let theirs = cx.key_bindings().borrow().bindings().cloned().collect();
     cx.set_global(Theirs(theirs));
+    // Which items can be used follows the engine's news, the windows and the tabs.
+    let hub = crate::hub::Hub::global(cx);
+    cx.subscribe(&hub, |_, event: &crate::hub::HubEvent, cx| {
+        if matches!(event, crate::hub::HubEvent::State) {
+            cx.defer(sync);
+        }
+    })
+    .detach();
+    let desk = desk::Desk::global(cx);
+    cx.subscribe(&desk, |_, _: &desk::DeskEvent, cx| cx.defer(sync)).detach();
     bind(cx);
 }
 
@@ -196,6 +226,10 @@ fn keystroke(combo: &str) -> Option<String> {
 fn context(id: &str) -> Option<&'static str> {
     if cfg!(target_os = "macos") {
         None
+    } else if id == "shortcutsWheel" {
+        // Antigravity approves its subagents' steps with Ctrl+K: while it runs in a terminal that key is its own (the Ring is
+        // still the middle mouse button away).
+        Some("!Agy")
     } else if DASHBOARD_ONLY.contains(&id) {
         Some("!Terminal")
     } else if TAB_ACTIONS.contains(&id) {
@@ -216,8 +250,8 @@ pub fn bind(cx: &mut App) {
         all.push(((if mac { on_mac } else { on_windows }).to_owned(), action, context));
     };
     let terminal = Some("Terminal");
-    add("cmd-q", "ctrl-shift-q", Quit.boxed_clone(), None);
-    add("cmd-m", "alt-f9", Minimize.boxed_clone(), None);
+    add("cmd-q", "ctrl-q", Quit.boxed_clone(), None);
+    add("cmd-m", "ctrl-m", Minimize.boxed_clone(), None);
     add("cmd-h", "", Hide.boxed_clone(), None);
     add("alt-cmd-h", "", HideOthers.boxed_clone(), None);
     add("cmd-c", "ctrl-shift-c", Copy.boxed_clone(), terminal);
@@ -246,10 +280,44 @@ pub fn bind(cx: &mut App) {
     cx.clear_key_bindings();
     cx.bind_keys(theirs);
     cx.bind_keys(bindings);
-    cx.set_menus(menus(cx));
+    rebuild(cx);
 }
 
-fn menus(cx: &App) -> Vec<Menu> {
+/// What the menus were made for: they are made again when it is not so any more.
+struct Shown(menustate::State);
+impl Global for Shown {}
+
+fn rebuild(cx: &mut App) {
+    let now = menustate::now(cx);
+    cx.set_global(Shown(now.clone()));
+    cx.set_menus(menus(&now, cx));
+    native::name_menus(&t("menu.title.window"), &t("menu.title.help"));
+}
+
+/// The menus' items can or can't be used: after the news of the engine, the windows and the tabs.
+pub fn sync(cx: &mut App) {
+    let now = menustate::now(cx);
+    if cx.try_global::<Shown>().is_some_and(|s| s.0 == now) {
+        return;
+    }
+    rebuild(cx);
+}
+
+fn bring_all_to_front(cx: &mut App) {
+    native::bring_all_to_front();
+    #[cfg(windows)]
+    {
+        let active = cx.active_window();
+        let others = cx.windows().into_iter().filter(|w| Some(*w) != active && !crate::corner::is(*w, cx)).chain(active);
+        for w in others.collect::<Vec<_>>() {
+            let _ = w.update(cx, |_, window, _| window.activate_window());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = cx;
+}
+
+fn menus(now: &menustate::State, cx: &App) -> Vec<Menu> {
     let m = |key: &str| SharedString::from(t(&format!("menu.{key}")));
     let menu = |name: SharedString, items: Vec<MenuItem>| Menu { name, items, disabled: false };
     // The items named after a shortcut's action; "-" is a line.
@@ -257,12 +325,38 @@ fn menus(cx: &App) -> Vec<Menu> {
         ids.iter()
             .filter_map(|id| match *id {
                 "-" => Some(MenuItem::separator()),
-                id => Some(MenuItem::Action { name: m(id), action: action(id)?, os_action: None, checked: false, disabled: false }),
+                id => {
+                    // Windows says left and right where the Mac says before and after.
+                    let word = if cfg!(windows) && matches!(id, "nextPane" | "previousPane" | "paneLeft" | "paneRight") { format!("{id}.win") } else { id.to_owned() };
+                    let disabled = match id {
+                        "moveTabToNewWindow" => !now.tab_out,
+                        "mergeAllWindows" => !now.merge_all,
+                        _ => false,
+                    };
+                    Some(MenuItem::Action { name: m(&word), action: action(id)?, os_action: None, checked: false, disabled })
+                }
             })
             .collect()
     };
     let mut chat = of(&["newTerminal", "newWorktree", "moveToWorktree", "-", "createPR"]);
-    chat.extend([MenuItem::action(m("mergeInto"), MergeWorktree), MenuItem::action(m("deleteWorktree"), DeleteWorktree), MenuItem::separator(), MenuItem::action(m("claudeAccount"), ClaudeAccount)]);
+    let off = |item: MenuItem, usable: bool| match item {
+        MenuItem::Action { name, action, os_action, checked, .. } => MenuItem::Action { name, action, os_action, checked, disabled: !usable },
+        other => other,
+    };
+    for item in &mut chat {
+        if let MenuItem::Action { action, disabled, .. } = item {
+            *disabled = match action.name() {
+                n if n == MoveToWorktree.name() => !now.to_worktree,
+                n if n == CreatePr.name() => !now.create,
+                _ => false,
+            };
+        }
+    }
+    chat.extend([off(MenuItem::action(now.merge_title.clone(), MergeWorktree), now.merge), off(MenuItem::action(m("deleteWorktree"), DeleteWorktree), now.delete)]);
+    // With one Claude account there is nothing to pick.
+    if now.accounts {
+        chat.extend([MenuItem::separator(), MenuItem::action(m("claudeAccount"), ClaudeAccount)]);
+    }
     chat.extend(of(&["-", "newFile", "newTab", "newTabNext", "splitVertically", "splitHorizontally", "shortcutsWheel", "-", "closePane", "closeWindow", "undoClose"]));
     let mut edit = vec![MenuItem::os_action(m("cut"), gpui_base::input::Cut, OsAction::Cut), MenuItem::os_action(m("copy"), Copy, OsAction::Copy)];
     edit.extend(of(&["envFiles", "copyReply", "speedRead"]));
@@ -274,28 +368,32 @@ fn menus(cx: &App) -> Vec<Menu> {
     let here = crate::companion::asset(cx).is_none_or(|a| a == orbiterm_ui_settings::MascotAsset::Ready);
     view.push(MenuItem::action(m(if here { "showViktoria" } else { "getViktoria" }), ShowViktoria).checked(here && orbiterm_web::mascot::stored_enabled()));
     view.extend(of(&["-", "biggerText", "smallerText", "defaultText", "-", "fullScreen", "-", "scrollLineUp", "scrollLineDown", "scrollPageUp", "scrollPageDown", "scrollTop", "scrollBottom"]));
-    let mut window = vec![MenuItem::action(m("minimize"), Minimize), MenuItem::action(m("zoom"), Zoom)];
+    let mut window = vec![MenuItem::action(m("minimize"), Minimize)];
+    window.extend((!cfg!(windows)).then(|| MenuItem::action(m("zoom"), Zoom)));
+    // Windows has the terminal's End here, asked first as its button.
+    window.extend(cfg!(windows).then(|| MenuItem::action(m("endTerminal"), EndTerminal)));
     window.extend(of(&[
         "-", "nextTab", "previousTab", "moveTabLeft", "moveTabRight", "moveTabToNewWindow", "mergeAllWindows", "nextPane", "previousPane", "paneAbove", "paneBelow", "paneLeft", "paneRight",
         "dividerUp", "dividerDown", "dividerLeft", "dividerRight", "maximizePane",
     ]));
     window.extend((1..=9usize).map(|n| MenuItem::action(tp("menu.selectTab", &[("n", &n.to_string())]), SelectTab(n))));
+    window.extend([MenuItem::separator(), MenuItem::action(m("bringAllToFront"), BringAllToFront)]);
     let mut help = vec![MenuItem::action(m("whatsNew"), WhatsNew), MenuItem::action(m("tips"), Tips)];
     help.extend(of(&["keyboardShortcuts"]));
+    // The Mac keeps it in its app menu, Windows apps in Help.
+    if cfg!(windows) {
+        help.extend([MenuItem::separator(), MenuItem::action(m("about"), About)]);
+    }
+    let mut app = vec![MenuItem::action(m("settings"), Settings), MenuItem::action(m("cleanUp"), CleanUp), MenuItem::separator()];
+    if cfg!(windows) {
+        // The terminals go on in the session host after a quit: the second ends them too. No key: it ends running work.
+        app.extend([MenuItem::action(m("quit.win"), Quit), MenuItem::action(m("quitEndAll"), QuitEndAll)]);
+    } else {
+        app.splice(0..0, [MenuItem::action(m("about"), About), MenuItem::separator()]);
+        app.extend([MenuItem::action(m("hide"), Hide), MenuItem::action(m("hideOthers"), HideOthers), MenuItem::separator(), MenuItem::action(m("quit"), Quit)]);
+    }
     vec![
-        menu("Orbiterm".into(), vec![
-            MenuItem::action(m("settings"), Settings),
-            MenuItem::action(m("cleanUp"), CleanUp),
-            MenuItem::separator(),
-            MenuItem::action(m("hide"), Hide),
-            MenuItem::action(m("hideOthers"), HideOthers),
-            MenuItem::separator(),
-            MenuItem::action(m("quit"), Quit),
-        ]
-        .into_iter()
-        // The terminals go on in the session host after a quit: this one ends them too. No key: it ends running work.
-        .chain(cfg!(windows).then(|| MenuItem::action(m("quitEndAll"), QuitEndAll)))
-        .collect()),
+        menu(if cfg!(windows) { m("title.file") } else { "Orbiterm".into() }, app),
         menu(m("title.chat"), chat),
         menu(m("title.edit"), edit),
         menu(m("title.view"), view),

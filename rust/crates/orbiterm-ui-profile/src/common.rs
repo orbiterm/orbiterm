@@ -8,6 +8,7 @@ use orbiterm_ui::online::{Online, OnlineEvent};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -186,25 +187,48 @@ pub fn svg_picture(svg: &str, side: u32, cx: &mut App) -> Option<Arc<RenderImage
 }
 
 fn rasterize(svg: &str, side: u32) -> Option<RenderImage> {
-    use image::Frame;
     let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default()).ok()?;
     let size = tree.size();
     let scale = side as f32 / size.width().max(1.0);
     let (w, h) = ((size.width() * scale).ceil().max(1.0) as u32, (size.height() * scale).ceil().max(1.0) as u32);
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
     resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
-    // The windows draw blue first.
-    let mut bytes = pixmap.take();
-    for p in bytes.chunks_exact_mut(4) {
+    image::RgbaImage::from_raw(w, h, pixmap.take()).map(drawable)
+}
+
+/// Pixels as something to draw: the windows draw blue first.
+pub fn drawable(mut pixels: image::RgbaImage) -> RenderImage {
+    for p in pixels.chunks_exact_mut(4) {
         p.swap(0, 2);
     }
-    let buffer = image::RgbaImage::from_raw(w, h, bytes)?;
-    Some(RenderImage::new(smallvec::SmallVec::from_elem(Frame::new(buffer), 1)))
+    RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(pixels), 1))
 }
 
 /// Picture bytes (PNG, JPEG...) as something to draw, at most `side` pixels on the longer side.
 pub fn picture_of(bytes: &[u8], side: u32) -> Option<Arc<RenderImage>> {
     orbiterm_ui::pictures::decode(bytes, side).ok().map(Arc::new)
+}
+
+/// A new file in Downloads with what `from` holds, " (2)" and on when the name is taken. Not on the window's thread.
+pub fn to_downloads(name: &str, mut from: impl std::io::Read) -> std::io::Result<PathBuf> {
+    let dir = orbiterm_base::paths::home().join("Downloads");
+    std::fs::create_dir_all(&dir)?;
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    for n in 1..1000 {
+        let path = dir.join(if n == 1 { name.to_owned() } else { format!("{stem} ({n}).{ext}") });
+        match std::fs::File::create_new(&path) {
+            Ok(mut f) => {
+                let kept = std::io::copy(&mut from, &mut f);
+                if kept.is_err() {
+                    let _ = std::fs::remove_file(&path);
+                }
+                return kept.map(|_| path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
 /// The app's language code ("en", "tr").

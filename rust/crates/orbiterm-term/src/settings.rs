@@ -51,7 +51,8 @@ impl Default for Settings {
             terminal_opacity: 1.0,
             pane_scrollbars: true,
             clipboard_write: true,
-            copy_on_select: false,
+            // Windows copies what the mouse selects as the button comes up; the Mac doesn't.
+            copy_on_select: cfg!(windows),
             cursor: CursorShape::Block,
             cursor_blink: true,
             minimum_contrast: 4.5,

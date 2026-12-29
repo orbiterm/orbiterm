@@ -22,6 +22,8 @@ pub struct HubPage {
     st: HubState,
     /// The "Add people" search.
     pub(crate) search: Entity<InputState>,
+    /// The language its hint is in.
+    hinted: &'static str,
     menu: Option<(Entity<Menu>, Subscription)>,
     focus: FocusHandle,
     list: ScrollHandle,
@@ -154,6 +156,7 @@ impl HubPage {
             model,
             st,
             search,
+            hinted: orbiterm_base::i18n::lang(),
             menu: None,
             focus: cx.focus_handle(),
             list: ScrollHandle::new(),
@@ -601,7 +604,8 @@ fn head(p: &SharePane, model: &Arc<HubModel>, cx: &mut App) -> Div {
 }
 
 impl Render for HubPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        orbiterm_ui::controls::hints(&mut self.hinted, &[(&self.search, "env.share.sheet.search")], window, cx);
         self.watch(cx);
         let detail = self.st.detail.clone();
         let whole = matches!(detail, Detail::Empty { .. });

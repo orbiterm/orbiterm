@@ -140,8 +140,8 @@ pub fn init(cx: &mut App) {
         loop {
             cx.background_executor().timer(Duration::from_secs(15)).await;
             let shells = cx.update(|cx| {
-                // An update by itself waits for a job in a terminal, a push or merge under way, and env edits not saved yet.
-                let busy = !window::interrupted(cx).is_empty() || orbiterm_git::model_source::ship().running() || orbiterm_ui_env::dirty(cx);
+                // An update by itself waits for a job in a terminal, a push or merge under way, and edits of files or envs not saved yet.
+                let busy = !window::interrupted(cx).is_empty() || orbiterm_git::model_source::ship().running() || orbiterm_ui_env::dirty(cx) || orbiterm_ui_git::fileedit::dirty(cx);
                 host.interrupts.store(busy, Ordering::Relaxed);
                 let hub = Hub::global(cx).read(cx);
                 let shells = hub.shell_pids();

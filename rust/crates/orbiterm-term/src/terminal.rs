@@ -10,7 +10,6 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::collections::HashMap;
 use std::task::Poll;
@@ -74,8 +73,20 @@ pub enum TerminalEvent {
     Ended,
     /// Right-click where the program doesn't take the mouse: the pane menu.
     ContextMenu(Point<Pixels>),
-    /// A Cmd/Ctrl-click on a file: the app's own editor may take it.
-    OpenFile(PathBuf),
+    /// A Cmd/Ctrl-click on a file: the app's own editor may take it, at the line and column the link names.
+    OpenFile { path: PathBuf, line: Option<u32>, column: Option<u32> },
+    /// A Cmd/Ctrl-click on anything else (a web address, another app's link, a folder): the app decides whether and how it opens.
+    OpenLink(links::Target),
+    /// Text landed on the clipboard from here: a copy of the selection, or a program's own (OSC 52).
+    Copied(String),
+}
+
+/// Whether the program in front of the shell with this pid is an AI (Claude, Codex, Antigravity...). The app knows which they
+/// are; set once at launch. Without it none is.
+static AI_IN_FRONT: std::sync::OnceLock<fn(i32) -> bool> = std::sync::OnceLock::new();
+
+pub fn set_ai_probe(probe: fn(i32) -> bool) {
+    let _ = AI_IN_FRONT.set(probe);
 }
 
 /// Rows of scrollback history as Ghostty's scrollbar reports them. `from_bottom`
@@ -88,16 +99,8 @@ pub struct ScrollMetrics {
     pub from_bottom: u64,
 }
 
-#[derive(Default)]
-struct ProgramPadding {
-    /// The chosen cell background, or no dominant color.
-    choice: Option<Option<Rgb>>,
-    background: Option<Rgb>,
-}
-
 /// What the canvas closures need, shared outside the entity so prepaint can resize.
 struct Grid {
-    padding: Option<ProgramPadding>,
     vt: Vt,
     session: Arc<Session>,
     cell: Size<Pixels>,
@@ -149,8 +152,13 @@ pub struct TerminalView {
     scrollbar_grab: Option<f32>,
     selection_pointer: Point<Pixels>,
     selection_scroll: Option<Task<()>>,
+    /// A drag that an AI's full-screen view has, held past the top or bottom edge: where the pointer is, and what turns the
+    /// view under it meanwhile.
+    edge_drag: Option<(Point<Pixels>, Task<()>)>,
     /// The terminal's folder, for links to relative paths.
     pub cwd: Option<PathBuf>,
+    /// Antigravity is the AI running here (the app knows): its own keys then win over the app's (Ctrl+K).
+    pub agy: bool,
     /// The link under the pointer while the link modifier is held.
     link: Option<links::Target>,
     /// Right-clicks go to the program when it takes the mouse (Shift: the menu).
@@ -158,10 +166,12 @@ pub struct TerminalView {
     grid: Rc<RefCell<Grid>>,
     focus: FocusHandle,
     was_focused: bool,
-    /// The window frame this terminal was last put on screen in (`FRAME`).
-    shown_in: Cell<u64>,
+    /// Whether its window draws it: not in a tab behind another, nor closed with ⌘W.
+    shown: Cell<bool>,
     /// When the person last typed or sent an active pointer event here.
     typed_at: Cell<Option<Instant>>,
+    /// When text, not a lone Esc or key sequence, last went to the program.
+    text_at: Cell<Option<Instant>>,
     /// The cursor's beat, and the key it began after.
     beat: Option<(Option<Instant>, Task<()>)>,
     /// Scrolled this gesture, in lines, toward the next whole one.
@@ -188,13 +198,6 @@ thread_local! {
     static OUTPUT_CLOCK: RefCell<Vec<WeakEntity<TerminalView>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The window's frame number, counted where the window renders.
-static FRAME: AtomicU64 = AtomicU64::new(0);
-
-pub fn next_frame() {
-    FRAME.fetch_add(1, Ordering::Relaxed);
-}
-
 pub fn flush_output_clock(cx: &mut gpui::App) {
     for view in OUTPUT_CLOCK.with(|c| std::mem::take(&mut *c.borrow_mut())) {
         let _ = view.update(cx, |_, cx| cx.notify());
@@ -204,22 +207,6 @@ pub fn flush_output_clock(cx: &mut gpui::App) {
 impl EventEmitter<TerminalEvent> for TerminalView {}
 
 impl Grid {
-    /// Resolve the color from the resized frame that this canvas will paint.
-    fn frame_for_padding(&mut self) -> Option<vt::Frame> {
-        let padding = self.padding.as_mut()?;
-        if padding.background.is_none() && !self.vt.might_render_alt() {
-            return None;
-        }
-        let frame = self.vt.frame();
-        padding.choice = frame.alt_screen.then(|| padding_background(&frame, padding.choice)).flatten();
-        padding.background = match padding.choice {
-            Some(Some(color)) => Some(color),
-            Some(None) if frame.bg != vt::theme().bg && crate::settings::get().terminal_opacity == 1. => Some(frame.bg),
-            _ => None,
-        };
-        Some(frame)
-    }
-
     fn fit(&mut self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
         (self.cell, self.scale) = (cell, scale);
         self.vt.set_theme(vt::theme());
@@ -300,11 +287,12 @@ impl TerminalView {
             scrollbar_grab: None,
             selection_pointer: Point::default(),
             selection_scroll: None,
+            edge_drag: None,
+            agy: false,
             cwd: Some(session.cwd()),
             link: None,
             right_click_to_program: false,
             grid: Rc::new(RefCell::new(Grid {
-                padding: None,
                 vt,
                 session,
                 cell: size(px(9.0), px(18.0)),
@@ -326,8 +314,9 @@ impl TerminalView {
             })),
             focus: cx.focus_handle(),
             was_focused: false,
-            shown_in: Cell::new(0),
+            shown: Cell::new(true),
             typed_at: Cell::new(None),
+            text_at: Cell::new(None),
             beat: None,
             scrolled: point(0.0, 0.0),
             search_open: false,
@@ -383,9 +372,16 @@ impl TerminalView {
             && self.search_input.as_ref().is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    /// A quiet line under what the program left, once it has ended.
+    pub fn note(&mut self, line: &str, cx: &mut Context<Self>) {
+        self.grid.borrow_mut().vt.write(format!("\r\n\x1b[2m{line}\x1b[0m\r\n").as_bytes());
+        cx.notify();
+    }
+
     /// Feeds relayed bytes in; returns false once the stream is over.
     fn ingest(&mut self, batch: impl IntoIterator<Item = Output>, cx: &mut Context<Self>) -> bool {
         let mut open = true;
+        let mut copied = None;
         let title = {
             let mut g = self.grid.borrow_mut();
             for item in batch {
@@ -395,7 +391,8 @@ impl TerminalView {
                         g.vt.write(&bytes);
                         let [clipboard, primary] = g.vt.take_clipboard();
                         if let Some(text) = clipboard {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            copied = Some(text);
                         }
                         #[cfg(target_os = "linux")]
                         if let Some(text) = primary {
@@ -419,6 +416,9 @@ impl TerminalView {
             self.set_title(&title, cx);
         }
         self.selection_changed(cx);
+        if let Some(text) = copied {
+            cx.emit(TerminalEvent::Copied(text));
+        }
         if !open {
             cx.emit(TerminalEvent::Ended);
         }
@@ -429,7 +429,7 @@ impl TerminalView {
             self._render_hold = deadline.map(|deadline| (deadline, cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(deadline.saturating_duration_since(Instant::now())).await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.on_screen_this_frame() {
+                    if this.shown.get() {
                         cx.notify();
                     }
                 });
@@ -438,13 +438,12 @@ impl TerminalView {
         // Output in a terminal nobody sees doesn't redraw the window; it's
         // drawn fresh when shown again. Nor does output that changed nothing
         // on screen (an agent spinning its title).
-        if self.on_screen_this_frame() {
-            if self.grid.borrow_mut().vt.take_bell() {
-                cx.emit(TerminalEvent::Bell);
-            }
-            if self.grid.borrow_mut().vt.shows_change() {
-                self.redraw_soon(cx);
-            }
+        if self.shown.get() && self.grid.borrow_mut().vt.shows_change() {
+            self.redraw_soon(cx);
+        }
+        // The bell rings from there too.
+        if self.grid.borrow_mut().vt.take_bell() {
+            cx.emit(TerminalEvent::Bell);
         }
         open
     }
@@ -473,34 +472,14 @@ impl TerminalView {
         }
     }
 
-    pub(crate) fn set_padding_extension(view: &Entity<Self>, extend: bool, cx: &mut App) -> Option<Rgb> {
-        let (background, redraw) = {
-            let mut grid = view.read(cx).grid.borrow_mut();
-            let changed = grid.padding.is_some() != extend;
-            if changed {
-                grid.padding = extend.then(ProgramPadding::default);
-            }
-            let redraw = changed && grid.vt.rendered_alt_screen();
-            (grid.padding.as_ref().and_then(|padding| padding.background), redraw)
-        };
-        if redraw {
-            let id = view.entity_id();
-            cx.defer(move |cx| cx.notify(id));
-        }
-        background
+    /// Told by its window with every frame.
+    pub fn set_shown(&self, shown: bool) {
+        self.shown.set(shown);
     }
 
-    pub(crate) fn program_background(&self) -> Option<Rgb> {
-        self.grid.borrow().padding.as_ref().and_then(|padding| padding.background)
-    }
-
-    /// The window puts this terminal on screen in the frame it's building.
-    pub fn mark_shown(&self) {
-        self.shown_in.set(FRAME.load(Ordering::Relaxed));
-    }
-
-    /// A hidden pane cannot render its focus loss.
+    /// It goes off the screen. A hidden pane cannot render its focus loss.
     pub fn blur(&mut self) {
+        self.shown.set(false);
         self.set_focused(false);
     }
 
@@ -545,15 +524,14 @@ impl TerminalView {
         self.grid.borrow_mut().fit(cols, rows, cell, scale);
     }
 
-    pub fn on_screen_this_frame(&self) -> bool {
-        self.shown_in.get() == FRAME.load(Ordering::Relaxed)
-    }
-
     fn send(&self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
         self.typed_at.set(Some(Instant::now()));
+        if bytes[0] != 0x1b || bytes.starts_with(b"\x1b[200~") {
+            self.text_at.set(Some(Instant::now()));
+        }
         let mut g = self.grid.borrow_mut();
         g.session.note_typed();
         g.vt.scroll_to_bottom();
@@ -619,7 +597,65 @@ impl TerminalView {
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         #[cfg(target_os = "linux")]
-        cx.write_to_primary(ClipboardItem::new_string(text));
+        cx.write_to_primary(ClipboardItem::new_string(text.clone()));
+        cx.emit(TerminalEvent::Copied(text));
+        true
+    }
+
+    /// Antigravity's prompt, at the bottom of the screen, is really empty: nothing typed, only its own placeholder. Anything
+    /// unclear is a no. (Text typed that starts like a placeholder must not count as one, so the cursor has to sit where the
+    /// placeholder starts.)
+    pub fn agy_prompt_empty(&self) -> bool {
+        // The status stays "idle" a moment after a prompt is sent: Esc Esc to stop that turn must not open the panel too.
+        if self.text_at.get().is_some_and(|t| t.elapsed() <= Duration::from_millis(1500)) {
+            return false;
+        }
+        static PLACEHOLDER: std::sync::LazyLock<fancy_regex::Regex> =
+            std::sync::LazyLock::new(|| fancy_regex::Regex::new(r"^[A-Za-z][A-Za-z0-9 \-]* mode: .*\(shift\+tab to cycle\)$").expect("placeholder pattern"));
+        let g = self.grid.borrow();
+        let (cx_, cy) = g.vt.cursor_cell();
+        let boxed = |c: char| matches!(c, '│' | '┃' | '|');
+        for y in (0..g.vt.rows).rev().take(30) {
+            let Some(cells) = g.vt.viewport_row(y) else { return false };
+            let chars: Vec<char> = cells.iter().map(|c| if c.text.is_empty() { ' ' } else { c.text.chars().next().unwrap_or(' ') }).collect();
+            let lead = chars.iter().take_while(|c| **c == ' ' || boxed(**c)).count();
+            if !chars.get(lead).is_some_and(|c| ">❯›!→".contains(*c)) {
+                continue;
+            }
+            // The bottom-most prompt line decides. Anything but ">" (bash mode: "!") is no.
+            if chars[lead] != '>' || cy != y || usize::from(cx_) > lead + 2 {
+                return false;
+            }
+            let mut rest: String = chars[lead + 1..].iter().collect();
+            rest = rest.trim().to_owned();
+            while rest.ends_with(boxed) {
+                rest.pop();
+                rest = rest.trim_end().to_owned();
+            }
+            return rest.is_empty() || PLACEHOLDER.is_match(&rest).unwrap_or(false);
+        }
+        false
+    }
+
+    /// An AI is the program in front here.
+    pub fn ai_front(&self) -> bool {
+        let pid = self.grid.borrow().session.pid();
+        pid.zip(AI_IN_FRONT.get()).is_some_and(|(pid, probe)| probe(pid))
+    }
+
+    /// An AI's full-screen view is in front: it follows the mouse, and its history is its own, not the terminal's.
+    fn ai_view(&self) -> bool {
+        self.grid.borrow().vt.mouse_tracking() && self.ai_front()
+    }
+
+    /// Copy with nothing selected here while an AI is in front: the selection is the AI's (a drag goes to it), so it is asked
+    /// to copy it with its own key (Ctrl+Shift+C in the kitty keyboard protocol). It answers with OSC 52, which lands on the
+    /// clipboard. Whether it was asked.
+    pub fn copy_ai_selection(&mut self) -> bool {
+        if self.selected_text().is_some() || !self.ai_front() {
+            return false;
+        }
+        self.send(b"\x1b[99;6u");
         true
     }
 
@@ -749,7 +785,7 @@ impl TerminalView {
                 if !this.search_open {
                     return None;
                 }
-                if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
+                if !this.shown.get() {
                     return Some(Duration::from_millis(250));
                 }
                 if this.search_query.is_empty() {
@@ -793,11 +829,33 @@ impl TerminalView {
 
     fn send_key_event(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let k = &ev.keystroke;
+        let m = k.modifiers;
+        // Windows: Ctrl+C with a selection copies it and ends it (without one it interrupts), Ctrl+V and Shift+Insert paste.
+        if cfg!(windows) && !m.alt && !m.platform {
+            if m.control && !m.shift && k.key == "c" && self.selection().is_some() && self.copy(cx) {
+                self.clear_selection(cx);
+                return true;
+            }
+            if (m.control && !m.shift && k.key == "v") || (m.shift && !m.control && k.key == "insert") {
+                self.paste(cx);
+                cx.emit(TerminalEvent::Typed);
+                return true;
+            }
+        }
         // Typing clears a selection, as in Herdr.
         if !k.key.starts_with("shift") && !k.key.starts_with("control") && !k.key.starts_with("alt") {
             self.clear_selection(cx);
         }
-        let bytes = key_bytes(&mut self.grid.borrow_mut().vt, ev);
+        // The AI's prompt gets the editing keys the Mac sends it: Shift+Enter a new line, Ctrl+Backspace a word back, Ctrl+Delete a
+        // word ahead. Only an AI: ConPTY hands a shell ESC CR as Alt+Enter, and reads the other two by itself.
+        let edit: Option<&[u8]> = match (k.key.as_str(), m.shift, m.control) {
+            ("enter", true, false) => Some(b"\x1b\r"),
+            ("backspace", false, true) => Some(b"\x1b\x7f"),
+            ("delete", false, true) => Some(b"\x1bd"),
+            _ => None,
+        };
+        let edit = edit.filter(|_| cfg!(windows) && !m.alt && !m.platform && self.ai_front());
+        let bytes = edit.map(<[u8]>::to_vec).or_else(|| key_bytes(&mut self.grid.borrow_mut().vt, ev));
         if let Some(bytes) = bytes {
             self.send(&bytes);
             cx.emit(TerminalEvent::Typed);
@@ -849,6 +907,24 @@ impl TerminalView {
     }
 
     pub fn scroll_history(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
+        // An AI's full-screen view keeps its own history (the terminal's is empty there): it gets its scroll keys, the wheel at
+        // the middle of the screen, Page Up and Down, Ctrl+Home and Ctrl+End.
+        if self.ai_view() {
+            let wheel = |this: &Self, steps: i32| {
+                let mut g = this.grid.borrow_mut();
+                let at = (f32::from(g.vt.cols / 2) + 0.5, f32::from(g.vt.rows / 2) + 0.5);
+                let size = (g.vt.cols as u32, g.vt.rows as u32, 1.0, 1.0);
+                scroll_mouse_bytes(&mut g.vt, point(0, steps), Modifiers::default(), at.0, at.1, size)
+            };
+            let bytes = match target {
+                ScrollTarget::Lines(n) => wheel(self, -(n.clamp(-5, 5) as i32)),
+                ScrollTarget::Pages(p) => if p < 0.0 { b"\x1b[5~".to_vec() } else { b"\x1b[6~".to_vec() },
+                ScrollTarget::Top => b"\x1b[1;5H".to_vec(),
+                ScrollTarget::Bottom => b"\x1b[1;5F".to_vec(),
+            };
+            self.send(&bytes);
+            return;
+        }
         let mut g = self.grid.borrow_mut();
         let rows = g.vt.rows;
 
@@ -902,7 +978,7 @@ impl TerminalView {
 
     /// The program tracks the mouse and Shift isn't held (Shift keeps the mouse the terminal's).
     fn takes_mouse(&self, mods: Modifiers) -> bool {
-        self.grid.borrow().vt.mouse_tracking() && !mods.shift
+        self.grid.borrow().vt.mouse_tracking() && !keeps_mouse(mods)
     }
 
     /// Sends a mouse event to a program that tracks the mouse. Returns whether it did
@@ -912,7 +988,7 @@ impl TerminalView {
         if !track_mouse_button(&mut g.buttons_down, action, button) {
             return false;
         }
-        if !g.vt.mouse_tracking() || mods.shift {
+        if !g.vt.mouse_tracking() || keeps_mouse(mods) {
             return false;
         }
         let b = button.map(|b| match b {
@@ -935,13 +1011,68 @@ impl TerminalView {
         true
     }
 
+    /// How far past the top (negative) or the bottom of the screen the pointer is, in px; 0 inside it.
+    fn edge_distance(&self, pos: Point<Pixels>) -> f32 {
+        let g = self.grid.borrow();
+        let (y, height) = (f32::from(pos.y - g.origin.y), f32::from(g.cell.height) * f32::from(g.vt.rows));
+        if y < 0.0 { y } else if y >= height { y - height + 1.0 } else { 0.0 }
+    }
+
+    /// A drag that an AI's full-screen view has (its selection), held past the top or bottom edge, turns that view under it:
+    /// the wheel a notch or more at a time, faster the farther past the edge, and the drag follows to the edge row, so the
+    /// selection grows with what comes into view. The mouse sends nothing while it is held still, so a timer drives it.
+    fn edge_drag_to(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.edge_distance(pos) == 0.0 {
+            self.edge_drag = None;
+        } else if let Some((at, _)) = &mut self.edge_drag {
+            *at = pos;
+        } else if self.ai_view() {
+            let task = cx.spawn(async move |this, cx| {
+                loop {
+                    if !this.update(cx, |this, _| this.edge_tick()).unwrap_or(false) {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(80)).await;
+                }
+            });
+            self.edge_drag = Some((pos, task));
+        }
+    }
+
+    fn edge_tick(&mut self) -> bool {
+        let Some(pos) = self.edge_drag.as_ref().map(|(p, _)| *p) else { return false };
+        if !self.shown.get() {
+            // A key brought another tab to the front meanwhile: the button is let go somewhere else.
+            self.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, Some(MouseButton::Left), pos, Modifiers::default());
+            self.edge_drag = None;
+            return false;
+        }
+        let d = self.edge_distance(pos);
+        let mut g = self.grid.borrow_mut();
+        let (cols, rows, s) = (g.vt.cols, g.vt.rows, g.scale);
+        if d == 0.0 || !g.vt.mouse_tracking() || !g.buttons_down.contains(&MouseButton::Left) {
+            drop(g);
+            self.edge_drag = None;
+            return false;
+        }
+        let (cw, ch) = (f32::from(g.cell.width) * s, f32::from(g.cell.height) * s);
+        let size = (cols as u32, rows as u32, cw, ch);
+        let col = ((f32::from(pos.x - g.origin.x) / f32::from(g.cell.width)) as i32).clamp(0, cols as i32 - 1);
+        let (x, y) = ((col as f32 + 0.5) * cw, if d < 0.0 { 0.5 * ch } else { (rows as f32 - 0.5) * ch });
+        let notches = (1 + (d.abs() / 30.0) as i32).min(4);
+        let mut bytes = scroll_mouse_bytes(&mut g.vt, point(0, if d < 0.0 { notches } else { -notches }), Modifiers::default(), x, y, size);
+        bytes.extend(g.vt.encode_mouse(GHOSTTY_MOUSE_ACTION_MOTION, Some(GHOSTTY_MOUSE_BUTTON_LEFT), 0, x, y, size, true));
+        self.send_pointer_input(&g, &bytes, true);
+        true
+    }
+
     /// The pointer is over the pane: pressing or letting go of the link key redraws it.
     pub fn hovered(&self) -> bool {
         self.grid.borrow().hover.is_some()
     }
 
-    /// The link at a window position, and where it shows.
-    fn link_at(&self, pos: Point<Pixels>) -> Option<(links::Target, vt::Spans)> {
+    /// The link at a window position, where it shows, and the text it was found as.
+    fn link_at(&self, pos: Point<Pixels>) -> Option<(links::Target, vt::Spans, String)> {
         let g = self.grid.borrow();
         let (x, y) = local(&g, pos);
         let (mut col, row) = ((x / f32::from(g.cell.width)) as u16, (y / f32::from(g.cell.height)) as u16);
@@ -955,6 +1086,7 @@ impl TerminalView {
         }
         let cwd = self.cwd.as_deref();
         let mut target = None;
+        let mut found = String::new();
         use vt::LinkScan;
         let hit = g.vt.link_at(col, row, |text, at, scan| {
             let range = links::find(text, at)?;
@@ -965,17 +1097,25 @@ impl TerminalView {
                 LinkScan::Unresolved => false,
             };
             eligible.then(|| target = Some(link))?;
+            found = text[range.clone()].to_owned();
             Some(range)
         })?;
         // OSC 8 bypasses text detection: the URI is already the full destination.
         let target = target.or_else(|| links::resolve(&hit.target, cwd))?;
-        Some((target, hit.spans))
+        if found.is_empty() {
+            found = hit.target;
+        }
+        Some((target, hit.spans, found))
     }
 
     fn click_link(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         match self.link_at(pos) {
-            Some((links::Target::File(path), _)) if path.is_file() => cx.emit(TerminalEvent::OpenFile(path)),
-            Some((target, _)) => links::open(&target),
+            Some((links::Target::File(path), _, text)) if path.is_file() => {
+                let (line, column) = links::position(&text, &path);
+                cx.emit(TerminalEvent::OpenFile { path, line, column });
+            }
+            // Which of these may open, and whether to ask first, is for the app (it has a window to ask in).
+            Some((target, ..)) => cx.emit(TerminalEvent::OpenLink(target)),
             None => return false,
         }
         true
@@ -997,7 +1137,7 @@ impl TerminalView {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 let keep = this.update(cx, |this, cx| {
                     if !this.selecting { return false; }
-                    if this.shown_in.get() != FRAME.load(Ordering::Relaxed) {
+                    if !this.shown.get() {
                         this.finish_selection(None, cx);
                         return false;
                     }
@@ -1241,6 +1381,11 @@ fn quote_paths(paths: &[PathBuf]) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Shift (and on the Mac Option, as in iTerm2) with the mouse keeps it the terminal's: selecting, the menu.
+fn keeps_mouse(m: Modifiers) -> bool {
+    m.shift || (cfg!(target_os = "macos") && m.alt)
+}
+
 fn mouse_mods(m: Modifiers) -> GhosttyMods {
     let mut mods = 0;
     if m.shift {
@@ -1395,6 +1540,23 @@ fn key_bytes(vt: &mut vt::Vt, ev: &KeyDownEvent) -> Option<Vec<u8>> {
     }
     let k = &ev.keystroke;
     let m = k.modifiers;
+    // The Mac's editing keys for a program that doesn't use the kitty keyboard protocol (a shell's line): Shift/Option+Return a
+    // new line (ESC CR), Option+Delete a word back (ESC DEL), Option+fn+Delete a word ahead (ESC d), Option+Left/Right a word
+    // either way (ESC b, ESC f). zsh binds none of what libghostty's encoder sends for them (ESC[1;3D, ESC[3;3~, ESC[27;2;13~).
+    #[cfg(target_os = "macos")]
+    if vt.kitty_keyboard_flags() == 0 && !m.control && !m.platform {
+        let edit: Option<&[u8]> = match (k.key.as_str(), m.shift, m.alt) {
+            ("enter", true, false) | ("enter", false, true) => Some(b"\x1b\r"),
+            ("backspace", false, true) => Some(b"\x1b\x7f"),
+            ("delete", false, true) => Some(b"\x1bd"),
+            ("left", false, true) => Some(b"\x1bb"),
+            ("right", false, true) => Some(b"\x1bf"),
+            _ => None,
+        };
+        if let Some(bytes) = edit {
+            return Some(bytes.to_vec());
+        }
+    }
     // libghostty leaves these aliases to fixterms, but GPUI drops their
     // control text. Legacy needs explicit aliases; negotiated modes keep the chord.
     if !vt.win32.on && vt.kitty_keyboard_flags() == 0 && m.control && !m.alt && !m.platform && !m.function {
@@ -2114,111 +2276,7 @@ fn find_input_style() -> InputEditorStyle {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GridEdge {
-    Top,
-    Bottom,
-    Left,
-    Right,
-}
-
-const BAND_CELLS: usize = 4;
-
-
-fn padding_background(frame: &vt::Frame, previous: Option<Option<Rgb>>) -> Option<Option<Rgb>> {
-    let (top, rest) = frame.rows.split_first()?;
-    if let Some(previous) = previous {
-        let (bottom, middle) = rest.split_last().map_or((&[][..], rest), |(row, rest)| (row.as_slice(), rest));
-        let perimeter = top.iter().chain(bottom).chain(middle.iter().flat_map(|row| {
-            row.first().into_iter().chain(row.last().filter(|_| row.len() > 1))
-        }));
-        let (matches, total) = perimeter.fold((0, 0), |(matches, total), cell| {
-            (matches + usize::from(cell.bg == previous), total + 1)
-        });
-        // A popup can cover the interior without changing the surrounding surface.
-        if matches >= BAND_CELLS && matches * 5 >= total * 4 {
-            return Some(previous);
-        }
-    }
-
-    let cells = || frame.rows.iter().flat_map(|row| row.iter());
-    let (mut candidate, mut votes, mut retained, mut total) = (None, 0, 0, 0);
-    for cell in cells() {
-        total += 1;
-        retained += usize::from(Some(cell.bg) == previous);
-        if votes == 0 {
-            (candidate, votes) = (cell.bg, 1);
-        } else if cell.bg == candidate {
-            votes += 1;
-        } else {
-            votes -= 1;
-        }
-    }
-    if retained >= BAND_CELLS && retained * 10 >= total * 7 {
-        return previous;
-    }
-    let matches = cells().filter(|cell| cell.bg == candidate).count();
-    (matches >= BAND_CELLS && matches * 5 >= total * 4).then_some(candidate)
-}
-
-fn padding_edge_band(len: usize, background: impl Fn(usize) -> Option<Rgb>, base: Option<Rgb>) -> Option<Option<Rgb>> {
-    let mut band = None;
-    let mut previous_accent = false;
-    let mut from = 0;
-    while from < len {
-        let color = background(from);
-        let mut end = from + 1;
-        while end < len && background(end) == color {
-            end += 1;
-        }
-        let accent = end - from < BAND_CELLS;
-        if accent {
-            // Gaps in an edge row separate controls, even if the controls share a color.
-            if color.is_none() || color == base || previous_accent {
-                return None;
-            }
-        } else if band.is_some_and(|band| band != color) {
-            return None;
-        } else {
-            band = Some(color);
-        }
-        previous_accent = accent;
-        from = end;
-    }
-    band
-}
-
-fn padding_runs(frame: &vt::Frame, base: Option<Rgb>, mut paint: impl FnMut(GridEdge, std::ops::Range<usize>, Hsla)) {
-    use GridEdge::*;
-    let Some(first) = frame.rows.first().filter(|row| !row.is_empty()) else { return };
-    let rows = frame.rows.len();
-    let cols = first.len();
-    let top = padding_edge_band(cols, |x| first[x].bg, base).unwrap_or(base);
-    let bottom = padding_edge_band(cols, |x| frame.rows[rows - 1].get(x).and_then(|cell| cell.bg), base).unwrap_or(base);
-    if let Some(color) = top {
-        paint(Top, 0..cols, hsla(color));
-    }
-    if let Some(color) = bottom {
-        paint(Bottom, 0..cols, hsla(color));
-    }
-    for (edge, x) in [(Left, 0), (Right, cols - 1)] {
-        // A full-width bar also covers the side margins beside its first or last row.
-        let start = usize::from(top != base);
-        let end = rows.saturating_sub(usize::from(bottom != base)).max(start);
-        let side = padding_edge_band(end - start, |y| frame.rows[start + y].get(x).and_then(|cell| cell.bg), base).unwrap_or(base);
-        if let Some(color) = top.filter(|_| start > 0) {
-            paint(edge, 0..start, hsla(color));
-        }
-        if let Some(color) = side.filter(|_| start < end) {
-            paint(edge, start..end, hsla(color));
-        }
-        if let Some(color) = bottom.filter(|_| end < rows) {
-            paint(edge, end..rows, hsla(color));
-        }
-    }
-}
-
-fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, frame: Option<vt::Frame>, window: &mut Window, cx: &mut App) {
+fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, window: &mut Window, cx: &mut App) {
     #[derive(PartialEq)]
     enum ImageLayer {
         BelowBackground,
@@ -2233,8 +2291,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     // Rows rarely fill the height exactly: split what's left above and below.
     let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
     let scale = window.scale_factor();
-    let frame = frame.unwrap_or_else(|| g.vt.frame());
-    let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
+    let frame = g.vt.frame();
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
     let origin = point(snap(origin.x), snap(origin.y));
@@ -2288,37 +2345,6 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         }
     };
     paint_images(ImageLayer::BelowBackground, window);
-    if let Some(padding_base) = padding {
-        // Match the base quad at the pane edges and the cell quads at the grid edges.
-        let snap_outer = |v: Pixels| {
-            let device = f32::from(v) * scale;
-            px((device.abs() - 0.5).ceil().copysign(device) / scale)
-        };
-        let pane = Bounds::from_corners(
-            point(snap_outer(bounds.left()), snap_outer(bounds.top())),
-            point(snap_outer(bounds.right()), snap_outer(bounds.bottom())),
-        );
-        let cols = frame.rows.first().map_or(0, |row| row.len());
-        let grid_end = at(cols, frame.rows.len());
-        let (left, right, top, bottom) = (pane.left(), pane.right(), pane.top(), pane.bottom());
-        padding_runs(&frame, padding_base, |edge, run, color| {
-            let (start, end) = (run.start, run.end);
-            let (a, b) = match edge {
-                GridEdge::Top | GridEdge::Bottom => {
-                    let x0 = if start == 0 { left } else { at(start, 0).x };
-                    let x1 = if end == cols { right } else { at(end, 0).x };
-                    let (y0, y1) = if edge == GridEdge::Top { (top, origin.y) } else { (grid_end.y, bottom) };
-                    (point(x0, y0), point(x1, y1))
-                }
-                GridEdge::Left => (point(left, at(0, start).y), point(origin.x, at(0, end).y)),
-                GridEdge::Right => (point(grid_end.x, at(0, start).y), point(right, at(0, end).y)),
-            };
-            if a.x < b.x && a.y < b.y {
-                let b = snap_box(Bounds::from_corners(a, b)).intersect(&pane);
-                window.paint_quad(fill(b, color));
-            }
-        });
-    }
 
     // Each row's drawing is built once and painted again while the row is the
     // same: an agent's spinner line, or a line of output scrolling the screen,
@@ -2628,7 +2654,7 @@ impl Render for TerminalView {
         let cell = cell_size(window);
         let hover = self.grid.borrow().hover;
         let found = hover.filter(|_| link_mods(&window.modifiers())).and_then(|pos| self.link_at(pos));
-        let (link, spans) = found.unzip();
+        let (link, spans) = found.map(|(link, spans, _)| (link, spans)).unzip();
         self.link = link;
         self.grid.borrow_mut().link_spans = spans.unwrap_or_default();
         let grid = self.grid.clone();
@@ -2653,13 +2679,13 @@ impl Render for TerminalView {
         div()
             .id(SharedString::from(format!("term-{name}")))
             .track_focus(&self.focus)
-            .key_context("Terminal")
+            .key_context(if self.agy { "Terminal Agy" } else { "Terminal" })
             .size_full()
             .relative()
             // Below 1, the layout's background shows through (cells a program colors stay solid).
             .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
             .on_action(cx.listener(|this, _: &Copy, window, cx| {
-                if this.find_field_focused(window, cx) || !this.copy(cx) {
+                if this.find_field_focused(window, cx) || !(this.copy(cx) || this.copy_ai_selection()) {
                     cx.propagate();
                 }
             }))
@@ -2762,11 +2788,10 @@ impl Render for TerminalView {
                         let (cols, rows) = grid_size(bounds.size, cell);
                         let mut grid = grid.borrow_mut();
                         grid.fit(cols, rows, cell, window.scale_factor());
-                        grid.frame_for_padding()
                     },
-                    move |bounds, frame, window, cx| {
+                    move |bounds, _, window, cx| {
                         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                            paint_grid(bounds, &grid_paint, focused, frame, window, cx);
+                            paint_grid(bounds, &grid_paint, focused, window, cx);
                         });
                         let view = selection_view.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
@@ -2788,6 +2813,9 @@ impl Render for TerminalView {
                                     }
                                     if !this.selecting && ev.pressed_button.is_some() && !this.grid.borrow().buttons_down.is_empty() {
                                         this.mouse(GHOSTTY_MOUSE_ACTION_MOTION, ev.pressed_button, ev.position, ev.modifiers);
+                                        if ev.pressed_button == Some(MouseButton::Left) {
+                                            this.edge_drag_to(ev.position, cx);
+                                        }
                                     }
                                     if this.selecting {
                                         this.selection_pointer = ev.position;
@@ -2810,6 +2838,9 @@ impl Render for TerminalView {
                                             cx.stop_propagation();
                                         }
                                         return;
+                                    }
+                                    if ev.button == MouseButton::Left {
+                                        this.edge_drag = None;
                                     }
                                     if (!this.selecting || ev.button != MouseButton::Left) && this.grid.borrow().buttons_down.contains(&ev.button) {
                                         this.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, Some(ev.button), ev.position, ev.modifiers);

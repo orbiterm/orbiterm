@@ -37,6 +37,8 @@ pub struct TopBar {
     accounts: Option<(Entity<AccountsPopover>, Subscription)>,
     /// The account menu, under your chip.
     menu: Option<(Entity<AccountMenu>, [Subscription; 2])>,
+    /// How often a theme was kept in this run.
+    kept: usize,
     _subs: Vec<Subscription>,
 }
 
@@ -73,7 +75,14 @@ impl TopBar {
             }
         })
         .detach();
-        TopBar { hub, layout, me: chip, orb: cx.new(OrbChip::new), update, panels: false, accounts: None, menu: None, _subs: subs }
+        let bus = orbiterm_ui_settings::bus(cx);
+        subs.push(cx.subscribe(&bus, |this, _, what: &orbiterm_ui_settings::Changed, cx| {
+            if matches!(what, orbiterm_ui_settings::Changed::Theme) {
+                this.kept += 1;
+                cx.notify();
+            }
+        }));
+        TopBar { hub, layout, me: chip, orb: cx.new(OrbChip::new), update, panels: false, accounts: None, menu: None, kept: 0, _subs: subs }
     }
 
     fn counters(&self, narrow: bool, cx: &App) -> Div {
@@ -363,9 +372,12 @@ impl Render for TopBar {
         let button = |id: &'static str, svg: &'static str, tip: String| {
             ui::icon_button(id, svg, tip).border_1().border_color(ui::line()).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
-        div()
+        // Windows draws the window's own buttons at the right end, outside the bar: the bar is what moves the window.
+        let bar = div()
             .id("top")
-            .size_full()
+            .h_full()
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(px(16.0))
@@ -376,6 +388,13 @@ impl Render for TopBar {
             .relative()
             .bg(c("panel"))
             .children(ui::shape::top_ground(waiting))
+            // A theme with a time ruler was kept: the playhead crosses the bar once.
+            .when(self.kept > 0 && ui::shape::current().ruler && !cx.reduce_motion(), |d| {
+                let cross = Animation::new(Duration::from_millis(900)).with_easing(ease_in_out);
+                d.child(div().absolute().top_0().bottom_0().w(px(1.0)).bg(c("accent")).with_animation(("playhead", self.kept), cross, |d, k| {
+                    d.left(relative(k)).opacity(if k < 1.0 { 1.0 - 0.6 * k } else { 0.0 })
+                }))
+            })
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |ev, window, _| {
                 if ev.click_count == 2 { window.titlebar_double_click() } else { window.start_window_move() }
@@ -418,7 +437,8 @@ impl Render for TopBar {
                             orbiterm_web::mascot::theme_chooser_opened(cx);
                         }
                     })),
-            )
+            );
+        ui::caption::with_buttons(bar, ui::caption::Controls::ALL, window, cx).size_full()
     }
 }
 

@@ -324,6 +324,11 @@ pub fn art(id: &str, tier: i64, side: u32, veil: bool, cx: &mut App) -> (Option<
     }
 }
 
+/// Whether the catalog has a picture for it, so that a drawn one (`art`) only stands in until it is here.
+pub fn pictured(id: &str, tier: i64) -> bool {
+    catalog_url(&clean_id(id), tier.clamp(0, 99)).is_some()
+}
+
 /// An element showing the badge, `side` em wide; grey when `tier` is 0.
 pub fn view(id: &str, tier: i64, side: f32, cx: &mut App) -> Div {
     art_view(id, tier, side, false, cx)

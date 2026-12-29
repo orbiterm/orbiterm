@@ -916,7 +916,7 @@ pub(crate) fn week_days(days: &[Option<i64>], days_end: Option<&str>, live: bool
 // ---------- drawing ----------
 
 /// The glass of what floats over the page: the bar's controls and the dock.
-fn glass(d: Div) -> Div {
+pub(crate) fn glass(d: Div) -> Div {
     d.rounded_full().border_1().border_color(ca("accent", 0.16)).bg(ca("glass-top", 0.55)).shadow(vec![BoxShadow { color: black().opacity(0.35), offset: point(px(0.0), px(6.0)), blur_radius: px(20.0), spread_radius: px(0.0), inset: false }])
 }
 
@@ -926,7 +926,7 @@ fn lit<T: Styled>(d: T) -> T {
 }
 
 /// A button inside one of the bar's controls.
-fn part(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+pub(crate) fn part(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex()

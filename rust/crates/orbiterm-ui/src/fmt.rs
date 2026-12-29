@@ -58,6 +58,24 @@ pub fn ago(at: f64) -> String {
     tp("app.ago", &[("dur", &duration(now_ms() - at))])
 }
 
+/// How long ago a time was, as the pages' `I18N.fmtRelative` says it: "3 min ago", "Yesterday", "Nov 5, 2026" after a month.
+pub fn since(ms: f64) -> String {
+    let count = |k: &str, n: i64| tp(k, &[("count", &n.to_string())]);
+    let min = ((now_ms() - ms).max(0.0) / 60000.0) as i64;
+    if min < 60 {
+        return if min < 1 { t("common.time.now") } else { count("common.time.min", min) };
+    }
+    if min < 1440 {
+        return count("common.time.hour", min / 60);
+    }
+    let day = |ms: f64| Local.timestamp_millis_opt(ms as i64).single().map(|d| d.date_naive()).unwrap_or_default();
+    match (day(now_ms()) - day(ms)).num_days() {
+        1 => t("common.time.yesterday"),
+        n if n < 30 => count("common.time.day", n.max(1)),
+        _ => day_year(day(ms)),
+    }
+}
+
 /// One decimal, as the user's language writes a percentage ("93.4%", "%93,4").
 pub fn percent(ratio: f64, digits: usize) -> String {
     let n = format!("{:.*}", digits, ratio * 100.0);

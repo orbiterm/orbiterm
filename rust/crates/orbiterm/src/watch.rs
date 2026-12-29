@@ -2,6 +2,7 @@
 //! a chat waits for them.
 
 use crate::home::panels::waiting_text;
+use crate::native;
 use crate::hub::{Hub, HubEvent};
 use crate::ui::online::Online;
 use crate::ui::sound;
@@ -31,6 +32,8 @@ pub struct Watch {
     /// The first state only says what already was so at launch.
     primed: bool,
     here: bool,
+    /// Each live chat's status as last seen, to call the user when one needs them or is done.
+    called: HashMap<String, String>,
 }
 
 struct Global_(Entity<Watch>);
@@ -49,6 +52,7 @@ pub fn init(cx: &mut App) {
             if matches!(event, HubEvent::State) {
                 this.pings(&hub, cx);
                 this.waits(&hub, cx);
+                this.attention(&hub, cx);
             }
         })
         .detach();
@@ -69,6 +73,11 @@ impl Watch {
         if here {
             for id in std::mem::take(&mut self.shown) {
                 cx.emit(WatchEvent::Over(id));
+            }
+            if changed {
+                for w in cx.windows() {
+                    let _ = w.update(cx, |_, window, _| native::stop_attending(Some(window)));
+                }
             }
         }
         changed
@@ -96,6 +105,29 @@ impl Watch {
         self.seen = now;
         if let Some(kind) = ping.filter(|_| !beside(cx)) {
             sound::ping(kind);
+        }
+    }
+
+    /// The number of chats that need the user on the Dock's icon or the taskbar button, and one call (the icon jumps once, the button
+    /// flashes) when a chat starts to wait or finishes in one of the app's terminals while the app is behind other windows.
+    fn attention(&mut self, hub: &Entity<Hub>, cx: &mut Context<Self>) {
+        let briefs: Vec<SessionBrief> = hub.read(cx).chats.briefs.values().filter(|b| b.live).cloned().collect();
+        let first = briefs.iter().find(|b| {
+            self.called.get(&b.id).is_some_and(|before| *before != b.status) && (b.status == "waiting" || (b.status == "idle" && b.host.as_deref() == Some("app")))
+        });
+        let call = first.filter(|_| !self.here).cloned();
+        self.called = briefs.iter().map(|b| (b.id.clone(), b.status.clone())).collect();
+        let waiting = briefs.iter().filter(|b| b.status == "waiting").count();
+        let main = crate::window::main_window(cx);
+        // The taskbar's number is on the dashboard's button.
+        if let Some(main) = main {
+            let _ = main.update(cx, |_, window, _| native::badge(Some(window), waiting));
+        }
+        let Some(b) = call else { return };
+        // The flashing button is the chat's own window's, else the dashboard's.
+        let own = b.tab.as_deref().and_then(|name| crate::desk::window_of(name, cx)).or(main);
+        if let Some(w) = own {
+            let _ = w.update(cx, |_, window, _| native::attend(Some(window)));
         }
     }
 

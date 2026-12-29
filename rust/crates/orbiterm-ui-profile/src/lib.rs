@@ -1,17 +1,18 @@
 //! Orbiterm's profile, leaderboard, account, share card and year-end Wrap screens, drawn with GPUI.
 //!
 //! Pages: `profile` (yours and anybody's, with `edit`, `stats`, `badges`, `ghcal`, `comments`), `leaderboard` (with `flame`),
-//! `account` (a settings pane and a sheet), `sharecard`, `wrapped`. Views for the top bar: `orb` (the ORB popover) and
-//! `level` (the level/XP chip). `common` holds what they share.
+//! `account` (a settings pane and a sheet), `sharecard`. `wrapped` is the season's story. Views for the top bar: `orb` (the ORB
+//! popover) and `level` (the level/XP chip). `common` holds what they share.
 
 // The server's error type is big; every call that returns it is on a background task, not a hot path.
-#![allow(clippy::result_large_err)]
+#![allow(clippy::result_large_err, clippy::type_complexity)]
 
 pub mod account;
 pub mod badge_art;
 mod board_rank;
 mod board_week;
 pub mod badges;
+mod card;
 pub mod comments;
 pub mod common;
 pub mod edit;
@@ -25,7 +26,9 @@ pub mod orb;
 mod privacy;
 pub mod profile;
 pub mod sharecard;
+pub mod slides;
 pub mod stats;
+mod story;
 mod wrap;
 pub mod wrapped;
 

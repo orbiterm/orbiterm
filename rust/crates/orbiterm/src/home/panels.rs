@@ -336,7 +336,8 @@ impl Home {
             .relative()
             .children(crate::companion::mark("scroll:log"))
             .child(rows);
-        (meta(t("app.log.m.live")), body.into_any_element())
+        let live = if from > 0.0 { tp("app.log.m.liveSince", &[("since", &since(from))]) } else { t("app.log.m.live") };
+        (meta(live), body.into_any_element())
     }
 
     fn workers(&self, s: &StateView, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
@@ -400,12 +401,13 @@ impl Home {
         };
         if need.is_empty() {
             let live = s.totals.live > 0;
+            let why = if live { Some("app.call.quiet.hint".to_owned()) } else { s.totals.live_hint.map(|w| format!("app.call.quiet.why.{w}")) };
             let body = div()
                 .px(px(10.0))
                 .py(px(12.0))
                 .text_color(c("green"))
                 .child(t(if live { "app.call.quiet.live" } else { "app.call.quiet.none" }))
-                .when(live, |d| d.child(div().mt(px(3.0)).text_color(c("dim2")).text_size(em(0.86)).child(t("app.call.quiet.hint"))));
+                .when_some(why, |d, why| d.child(div().mt(px(3.0)).text_color(c("dim2")).text_size(em(0.86)).child(t(&why))));
             return (head, body.into_any_element());
         }
         let rows = need.into_iter().enumerate().map(|(i, s)| {
@@ -509,7 +511,7 @@ impl Home {
             models_line(
                 models.iter().take(4).map(|m| {
                     let amount = if m.cost > 0.0 { fmt::usd(m.cost) } else { tp("app.spend.out", &[("n", &fmt::tokens(m.tok.out as f64))]) };
-                    (m.model.clone(), amount, (m.cost > 0.0).then(|| fmt::percent(m.cost / total, 0)))
+                    (m.model.clone(), amount, (m.cost > 0.0).then(|| fmt::percent(m.cost / total, 0)), model_tip(m.calls, m.tok.out))
                 }),
                 models.len().saturating_sub(4),
             )
@@ -596,7 +598,7 @@ impl Home {
             models_line(
                 models.iter().take(3).map(|m| {
                     let cost = m["cost"].as_f64().unwrap_or(0.0);
-                    (text(&m["model"]), if cost > 0.0 { fmt::usd(cost) } else { t("app.spend.noPrice") }, (cost > 0.0).then(|| fmt::percent(m["share"].as_f64().unwrap_or(0.0), 0)))
+                    (text(&m["model"]), if cost > 0.0 { fmt::usd(cost) } else { t("app.spend.noPrice") }, (cost > 0.0).then(|| fmt::percent(m["share"].as_f64().unwrap_or(0.0), 0)), model_tip(m["calls"].as_i64().unwrap_or(0), m["out"].as_i64().unwrap_or(0)))
                 }),
                 models.len().saturating_sub(3),
             )
@@ -639,6 +641,10 @@ fn kv_line() -> Div {
     div().flex().flex_wrap().gap_x(px(12.0)).mt(px(4.0)).text_size(em(0.86)).text_color(c("dim"))
 }
 
+fn model_tip(calls: i64, out: i64) -> String {
+    tp("app.spend.modelTip", &[("calls", &calls.to_string()), ("out", &fmt::tokens(out as f64))])
+}
+
 fn spend_row(name: Div, middle: String, cost: String, priced: bool) -> Div {
     div()
         .flex()
@@ -647,10 +653,15 @@ fn spend_row(name: Div, middle: String, cost: String, priced: bool) -> Div {
         .text_color(c("dim"))
         .child(name.flex_1())
         .child(div().flex_none().child(middle))
-        .child(div().flex_none().text_color(c(if priced { "accent-soft" } else { "dim" })).child(cost))
+        .child(if priced {
+            div().flex_none().text_color(c("accent-soft")).child(cost).into_any_element()
+        } else {
+            div().id(SharedString::from(cost.clone())).flex_none().tooltip(ui::tip(t("app.spend.noPriceTip"))).child(cost).into_any_element()
+        })
 }
 
-fn models_line(models: impl Iterator<Item = (String, String, Option<String>)>, more: usize) -> Div {
+/// Each model with its amount, its share and what its tooltip says.
+fn models_line(models: impl Iterator<Item = (String, String, Option<String>, String)>, more: usize) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -663,8 +674,8 @@ fn models_line(models: impl Iterator<Item = (String, String, Option<String>)>, m
         .text_size(em(0.86))
         .text_color(c("dim"))
         .child(div().text_color(c("accent-soft")).child(t("app.spend.models")))
-        .children(models.map(|(name, amount, share)| {
-            div().flex().gap(px(4.0)).child(div().text_color(c("txt")).font_weight(FontWeight::BOLD).child(name)).child(amount).children(share)
+        .children(models.map(|(name, amount, share, tip)| {
+            div().id(SharedString::from(name.clone())).flex().gap(px(4.0)).tooltip(ui::tip(tip)).child(div().text_color(c("txt")).font_weight(FontWeight::BOLD).child(name)).child(amount).children(share)
         }))
         .when(more > 0, |d| d.child(tp("app.spend.more", &[("n", &more.to_string())])))
 }

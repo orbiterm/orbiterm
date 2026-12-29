@@ -50,7 +50,7 @@ impl Keeper {
     fn write(&mut self, reason: &str, desk: &Entity<Desk>, hub: &Entity<Hub>, cx: &App) {
         let desk = desk.read(cx);
         let all = desk.workspaces();
-        let sessions: Vec<Arc<Session>> = all.iter().map(|w| w.read(cx)).flat_map(|w| w.panes.iter().chain(&w.parked)).map(|p| p.view.read(cx).session()).collect();
+        let sessions: Vec<Arc<Session>> = all.iter().map(|w| w.read(cx)).flat_map(|w| w.panes.iter().chain(&w.parked)).map(|p| p.view.read(cx).session()).filter(|s| !s.finished()).collect();
         self.states.retain(|name, _| sessions.iter().any(|s| s.name() == *name));
         let live = sessions.iter().filter_map(|s| self.look(s, hub.read(cx))).collect();
         let now = (session::current_snapshot(reason, live), desk.layout(cx));

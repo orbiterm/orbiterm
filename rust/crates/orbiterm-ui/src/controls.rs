@@ -3,6 +3,8 @@
 use super::{c, ca, em, hair, icon, icons, line, menu, one_line};
 use gpui::prelude::*;
 use gpui::*;
+use gpui_base::input::InputState;
+use orbiterm_base::{i18n, t};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Look {
@@ -14,6 +16,16 @@ pub enum Look {
     Danger,
     /// Text alone, for the lesser choice.
     Quiet,
+}
+
+/// The hints of fields that outlive a change of the language, called where they are drawn. `said`: the language they are in.
+pub fn hints(said: &mut &'static str, fields: &[(&Entity<InputState>, &str)], window: &mut Window, cx: &mut App) {
+    let now = i18n::lang();
+    if std::mem::replace(said, now) != now {
+        for (field, key) in fields {
+            field.update(cx, |f, cx| f.set_placeholder(t(key), window, cx));
+        }
+    }
 }
 
 /// A button with a text. Give it `.on_click`, and `.child(icon(…))` for an icon after it.

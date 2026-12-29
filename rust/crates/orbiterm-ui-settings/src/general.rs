@@ -83,7 +83,7 @@ fn status(s: &Cloud) -> Option<(String, Hsla)> {
     if s.checking {
         return Some((t("cloud.info.checking"), c("dim")));
     }
-    s.checked_at.map(|at| (tp("cloud.info.upToDate", &[("when", &fmt::ago(at))]), c("dim")))
+    s.checked_at.map(|at| (tp("cloud.info.upToDate", &[("when", &fmt::since(at))]), c("dim")))
 }
 
 /// What this system calls its battery saver.

@@ -108,13 +108,33 @@ pub fn all() -> Vec<Pid> {
 }
 
 pub fn children(pid: Pid) -> Vec<Pid> {
-    let Some(started) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| times(&h)).map(|t| t.0) else { return Vec::new() };
-    table()
-        .into_iter()
-        .filter(|p| p.1 == pid && p.0 != pid)
-        .filter(|p| open(p.0, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| times(&h)).is_some_and(|t| t.0 >= started))
-        .map(|p| p.0)
-        .collect()
+    descendants(pid, 1)
+}
+
+/// Everything under `pid`, down to `depth` levels, never itself. The list of all processes is read once for all levels.
+pub fn descendants(pid: Pid, depth: usize) -> Vec<Pid> {
+    let started = |pid: Pid| open(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|h| times(&h)).map(|t| t.0);
+    let Some(first) = started(pid) else { return Vec::new() };
+    let all = table();
+    let mut found: Vec<Pid> = Vec::new();
+    let mut level = vec![(pid, first)];
+    for _ in 0..depth {
+        let mut next = Vec::new();
+        for (parent, since) in &level {
+            for p in all.iter().filter(|p| p.1 == *parent && p.0 != pid) {
+                // A parent's number can belong to a later process by now.
+                if let Some(at) = started(p.0).filter(|at| at >= since && !found.contains(&p.0)) {
+                    found.push(p.0);
+                    next.push((p.0, at));
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    found
 }
 
 /// What runs in front in a shell, or the shell itself. Windows doesn't say: from the shell down it is the newest program at each

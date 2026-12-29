@@ -470,6 +470,7 @@ impl State {
         let agent_cost: f64 = self.agents.values().map(|a| a.t.cost).sum();
         let totals = Totals {
             live: list.iter().filter(|s| s.live).count() as i64,
+            live_hint: self.live_hint,
             sessions_today: sessions_today as i64,
             agents_today: agents_today as i64,
             running_agents,

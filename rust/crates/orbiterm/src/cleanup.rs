@@ -310,6 +310,10 @@ pub fn open_left(pid: i32, cx: &mut App) {
 }
 
 pub fn open_runaways(cx: &mut App) {
+    // The map, when it is open, turns to it too.
+    if let Some(worst) = found(cx).0.first() {
+        orbiterm_web::map::focus_runaway(worst.pid, cx);
+    }
     if let Some(alarm) = alarm(cx) {
         alarm.update(cx, |a, cx| a.open_runaways(cx));
     }

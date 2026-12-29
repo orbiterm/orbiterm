@@ -12,7 +12,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_ui_community::welcome::tips;
 use orbiterm_ui_community::{inbox, roadmap};
 use orbiterm_ui_messages::store::{Messages, MessagesEvent};
-use orbiterm_ui_profile::leaderboard;
+use orbiterm_ui_profile::{leaderboard, wrapped};
 
 pub struct Place {
     /// The page's key: its icon is lit while that tab is in front.
@@ -66,6 +66,8 @@ pub fn places() -> Vec<Place> {
 }
 
 pub struct Activity {
+    /// The year's story, once it was watched.
+    story: Entity<wrapped::EntryIcon>,
     _again: Vec<Subscription>,
 }
 
@@ -73,7 +75,9 @@ impl Activity {
     pub fn new(workspace: &Entity<Workspace>, cx: &mut Context<Self>) -> Self {
         let (store, inbox) = (roadmap::store(cx), inbox::Model::global(cx));
         let git = orbiterm_ui_git::last(cx);
+        let story = cx.new(wrapped::EntryIcon::new);
         let mut again = vec![
+            cx.observe(&story, |_, _, cx| cx.notify()),
             cx.observe(&git, |_, _, cx| cx.notify()),
             cx.observe(workspace, |_, _, cx| cx.notify()),
             cx.observe(&store, |_, _, cx| cx.notify()),
@@ -86,7 +90,7 @@ impl Activity {
                 }
             }));
         }
-        Activity { _again: again }
+        Activity { story, _again: again }
     }
 }
 
@@ -154,6 +158,7 @@ impl Render for Activity {
             .border_color(ui::line())
             .bg(c("panel"))
             .children(top.into_iter().map(|p| place(p, cx)).collect::<Vec<_>>())
+            .children(wrapped::EntryIcon::shown(cx).then(|| self.story.clone()))
             .child(div().flex_1())
             .children(foot.into_iter().map(|p| place(p, cx)).collect::<Vec<_>>())
     }

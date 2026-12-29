@@ -2,6 +2,7 @@
 //! icons, the buttons and the menus.
 
 pub mod ask;
+pub mod caption;
 pub mod chart;
 pub mod controls;
 pub mod fmt;

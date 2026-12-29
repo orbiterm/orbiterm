@@ -824,7 +824,7 @@ impl ChatPage {
         self.about(base, id, true, false, cx)
     }
 
-    fn bar(&self, cx: &mut Context<Self>) -> Div {
+    fn bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (tabs, front) = {
             let s = self.store.read(cx);
             (s.tabs.clone(), s.front.clone())
@@ -925,7 +925,9 @@ impl ChatPage {
                     .tooltip(ui::tip(t("messages.chat.closeAllTitle")))
                     .child(ui::icon(icons::CLOSE, 0.9, c("dim")))
                     .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |m, cx| m.close_all(cx)))),
-            );
+            )
+            // Windows: the window's own buttons at the top right (it can't be minimised, it is the chat's).
+            .children(self.own.then(|| ui::caption::buttons(ui::caption::Controls { minimize: false, maximize: true }, window, cx)).flatten().map(|b| b.self_start().mt(px(-4.0))));
         div().flex().flex_col().flex_none().child(bar).child(div().h(u(4.0)).bg(ca("glass-top", 0.95))).children(self.switcher(cx))
     }
 
@@ -1866,7 +1868,7 @@ impl Render for ChatPage {
                     cx.notify();
                 }
             }))
-            .child(self.bar(cx))
+            .child(self.bar(window, cx))
             .child(body)
             .children(card)
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))

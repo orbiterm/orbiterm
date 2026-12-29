@@ -127,7 +127,6 @@ pub struct Moments {
     corner_shown: bool,
     pub(crate) progress: Progress,
     pub(crate) attacks: Attacks,
-    pub(crate) orb_tick: Option<(i64, Instant)>,
     ticker: Option<(u64, Task<()>)>,
     watchers: usize,
     _live: Option<Subscription>,
@@ -272,7 +271,7 @@ impl Moments {
             "attack_cancel" => self.cancelled(&ev["from"]["id"], cx),
             "orb" => {
                 self.world.take_orb(&ev["orb"]);
-                self.orb_moved(ev, cx);
+                cx.notify();
             }
             "orb_settings" => {
                 self.world.take_orb(&ev["settings"]);
@@ -765,29 +764,6 @@ impl Moments {
     pub fn alarm_text(&self) -> (usize, i64) {
         let list = self.loud();
         (list.len(), list.iter().map(|r| r.cpu).fold(0.0, f64::max).round() as i64)
-    }
-
-    // ---------- your ORB ----------
-
-    /// Your ORB moved: the figure to tick over the top bar's chip (not for slow earning or tiny moves), for 1.1 s.
-    fn orb_moved(&mut self, ev: &Value, cx: &mut Context<Self>) {
-        let delta = int(ev, "delta");
-        if text(ev, "kind") == "earn" || delta.abs() < 100 {
-            return;
-        }
-        self.orb_tick = Some((delta, Instant::now()));
-        self.later(1150, cx, |m, cx| {
-            if m.orb_tick.is_some_and(|(_, at)| at.elapsed() >= Duration::from_millis(1100)) {
-                m.orb_tick = None;
-                cx.notify();
-            }
-        });
-        cx.notify();
-    }
-
-    /// The change to show now over the ORB chip (signed units), while it lasts.
-    pub fn orb_delta(&self) -> Option<i64> {
-        self.orb_tick.map(|(d, _)| d)
     }
 
     /// A ship is at you, or its DANGER is up.

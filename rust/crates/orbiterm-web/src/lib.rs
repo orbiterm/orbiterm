@@ -6,6 +6,6 @@ pub mod mascot;
 #[cfg(target_os = "macos")]
 mod native_mac;
 #[cfg(windows)]
-mod native_win;
+pub mod native_win;
 mod power;
 mod view;

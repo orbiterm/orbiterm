@@ -139,6 +139,8 @@ pub struct State {
     pub(crate) last_scan: f64,
     /// Registry file name to what it said last time: (mtime, session id, pid, chat).
     pub(crate) reg_cache: HashMap<String, (f64, String, i32, bool)>,
+    /// What the registries say about there being no live chat.
+    pub(crate) live_hint: Option<&'static str>,
     pub(crate) cpu_seen: HashMap<i32, (u64, f64)>,
     pub(crate) others: HashMap<String, OtherAI>,
     pub(crate) other_cpu: HashMap<i32, (u64, f64)>,
@@ -192,6 +194,7 @@ impl State {
             history: HashMap::new(),
             last_scan: 0.0,
             reg_cache: HashMap::new(),
+            live_hint: None,
             cpu_seen: HashMap::new(),
             others: HashMap::new(),
             other_cpu: HashMap::new(),

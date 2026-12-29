@@ -505,7 +505,9 @@ pub fn account_id(brief_account: &str) -> String {
 
 /// A folder that has to exist before a chat or terminal starts: None when it does, else the alert's two lines.
 pub fn folder_problem(cwd: &str) -> Option<(String, String)> {
-    (!is_dir(cwd)).then(|| (t("dialog.folderNotFound"), tildify(cwd)))
+    // Windows also says what may have happened to it.
+    let text = || if cfg!(windows) { tp("dialog.folderMoved", &[("path", &tildify(cwd))]) } else { tildify(cwd) };
+    (!is_dir(cwd)).then(|| (t("dialog.folderNotFound"), text()))
 }
 
 /// The default account when nothing is known of a chat's.

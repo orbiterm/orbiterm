@@ -3,8 +3,7 @@
 //! `ThemeSpec.ui` (`--font`, `--theme-id`). Every screen reads `current()`, so a theme's structure follows everywhere. The default
 //! look is `DEFAULT`; a theme with no entry here is the default look in its own colours.
 //!
-//! Not drawn: the mouse pointer's own picture (GPUI has only the system's, the nearest is taken) and Emir's playhead, which crosses
-//! the top bar once when the theme is kept. Text with letter spacing (`spaced`) is drawn letter by letter, so it is only for the few
+//! Not drawn: the mouse pointer's own picture (GPUI has only the system's, the nearest is taken). Text with letter spacing (`spaced`) is drawn letter by letter, so it is only for the few
 //! words of a tag or a mark.
 
 use super::{c, ca, em, mono};
@@ -74,6 +73,8 @@ pub struct Shape {
     pub numbered: bool,
     /// Frames of panels and buttons are the soft hairline, not the accent's line.
     pub soft_lines: bool,
+    /// What stands in a terminal's head in place of the hexagon, on the theme's header ground (MUR47's "47").
+    pub stamp: Option<&'static str>,
     /// Every clickable thing has the cross hair for a pointer (MUR47).
     pub crosshair: bool,
     pub watermark: Option<Watermark>,
@@ -95,6 +96,7 @@ pub const DEFAULT: Shape = Shape {
     tag_spacing: 0.0,
     numbered: false,
     soft_lines: false,
+    stamp: None,
     crosshair: false,
     watermark: None,
     ruler: false,
@@ -112,6 +114,7 @@ const MUR47: Shape = Shape {
     tag_upper: true,
     tag_font: Some("Black Ops One"),
     tag_spacing: 0.12,
+    stamp: Some("47"),
     crosshair: true,
     watermark: Some(Watermark {
         big: "47",

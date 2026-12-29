@@ -149,6 +149,11 @@ impl Flow {
         let start = online::ask(cx, account::github_start);
         self.wait = Some(cx.spawn(async move |this, cx| {
             match start.await {
+                // The browser is opened at GitHub's own page and nowhere else.
+                Ok(url) if !url.starts_with("https://github.com/login/oauth/authorize?") => {
+                    let _ = this.update(cx, |this, cx| this.say(t("notes.si.githubOff"), true, cx));
+                    return;
+                }
                 Ok(url) => _ = this.update(cx, |this, cx| {
                     cx.open_url(&url);
                     this.say(t("account.github.finish"), false, cx);
@@ -1105,8 +1110,6 @@ pub enum MenuEvent {
     Settings,
     /// Settings sync on or off.
     Sync(bool),
-    /// Not sent any more: the menu signs in with GitHub itself.
-    Github,
     /// Settings > Account, where the e-mail form is open.
     Email,
     /// online, idle, dnd or invisible.

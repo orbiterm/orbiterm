@@ -2,7 +2,7 @@
 //! time on the disk.
 
 use gpui::*;
-use image::{Frame, imageops::FilterType};
+use image::{DynamicImage, Frame, ImageDecoder, imageops::FilterType};
 use orbiterm_base::paths;
 use orbiterm_cloud::client::is_picture;
 use sha2::{Digest, Sha256};
@@ -132,9 +132,17 @@ fn load(url: &str, side: u32) -> Result<RenderImage, Box<dyn std::error::Error +
 pub fn decode(bytes: &[u8], side: u32) -> Result<RenderImage, Box<dyn std::error::Error + Send + Sync>> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
-    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(12_000), Some(12_000), Some(256 * 1024 * 1024));
+    const MOST: u64 = 256 * 1024 * 1024;
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(12_000), Some(12_000), Some(MOST));
     reader.limits(limits);
-    let image = reader.decode()?;
+    let mut decoder = reader.into_decoder()?;
+    // A phone writes which way it was held beside the pixels.
+    let held = decoder.orientation()?;
+    if decoder.total_bytes() > MOST {
+        return Err("too large a picture".into());
+    }
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(held);
     let image = if image.width().max(image.height()) > side { image.resize(side, side, FilterType::Triangle) } else { image };
     let mut pixels = image.into_rgba8();
     // The windows draw blue first.

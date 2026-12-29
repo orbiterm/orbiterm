@@ -787,8 +787,10 @@ impl State {
         let mut registries: HashSet<std::path::PathBuf> = HashSet::new();
         let dirs = self.account_dirs();
         set_account_dirs(dirs.iter().map(|d| d.1.clone()).collect());
+        let mut readable = false;
         for (account, dir) in dirs {
             let registry = Path::new(&dir).join("sessions");
+            readable |= cfg!(windows) && registry.is_dir();
             let real = std::fs::canonicalize(&registry).unwrap_or_else(|_| registry.clone());
             if !registries.insert(real) {
                 continue;
@@ -796,6 +798,17 @@ impl State {
             self.poll_registry_of(&account, &registry, &mut seen, &mut present);
         }
         self.reg_cache.retain(|n, _| present.contains(n));
+        self.live_hint = (cfg!(windows) && seen.is_empty()).then(|| {
+            let running = |chat: bool| self.reg_cache.values().any(|r| r.3 == chat && State::alive(r.2));
+            match () {
+                _ if !readable => Some("noFolder"),
+                _ if present.is_empty() => Some("noEntries"),
+                _ if running(false) => Some("notInteractive"),
+                // A chat that runs and isn't matched yet is no reason.
+                _ if !running(true) && self.reg_cache.values().any(|r| r.3) => Some("notRunning"),
+                _ => None,
+            }
+        }).flatten();
         let now = now_ms();
         let mut changed = false;
         for s in self.sessions.values_mut().filter(|s| s.live && !seen.contains(&s.id)) {

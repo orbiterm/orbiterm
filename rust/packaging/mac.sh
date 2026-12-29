@@ -2,7 +2,9 @@
 # Builds "Orbiterm.app" from the Rust build, as ../mac/build-app.sh does for the Swift one. It builds and bundles and nothing
 # else: it never opens the app, installs it, signs with a key it was not given, nor sends anything anywhere.
 #
-#   packaging/mac.sh                     the trial: "Orbiterm Rust", bundle id com.atalay.orbiterm-rust, beside the installed app
+#   packaging/mac.sh                     the trial: "Orbiterm Rust", bundle id com.atalay.orbiterm-rust, beside the installed app. It
+#                                        talks to the staging API, as ../mac's STAGING=1 build, with the same keys:
+#                                        ~/.atalay-terminal/client-key-staging and staging-access-key
 #   RELEASE=1 packaging/mac.sh           the real one: "Orbiterm", the installed app's bundle id; built with ORBITERM_RELEASE=1,
 #                                        which turns the trial limits off (crates/orbiterm/src/lib.rs TRIAL). It needs BUILD, and
 #                                        the key a release signs its API calls with: ORBITERM_CLIENT_KEY_FILE, or
@@ -31,12 +33,21 @@ if [ "${RELEASE:-}" = 1 ]; then
   NAME="Orbiterm"
   BUNDLE_ID="com.atalaykarahan.atalay-terminal"
   export ORBITERM_RELEASE=1
+  # A release never holds the staging API's key.
+  unset ORBITERM_ACCESS_KEY_FILE || true
+  FEATURES=()
   ICON_VARIANT=""
   SHORT="$VERSION"
 else
   NAME="Orbiterm Rust"
   BUNDLE_ID="com.atalay.orbiterm-rust"
   unset ORBITERM_RELEASE || true
+  export ORBITERM_CLIENT_KEY_FILE="${ORBITERM_CLIENT_KEY_FILE:-$HOME/.atalay-terminal/client-key-staging}"
+  export ORBITERM_ACCESS_KEY_FILE="${ORBITERM_ACCESS_KEY_FILE:-$HOME/.atalay-terminal/staging-access-key}"
+  for KEY in "$ORBITERM_CLIENT_KEY_FILE" "$ORBITERM_ACCESS_KEY_FILE"; do
+    [ -s "$KEY" ] || { echo "mac.sh: $KEY is missing or empty: the staging API answers only with its keys, and the trial would have no account, friends or leaderboard" >&2; exit 1; }
+  done
+  FEATURES=(--features orbiterm-cloud/staging)
   ICON_VARIANT="staging"
   SHORT="$VERSION-rust"
   BUILD="${BUILD:-1}"
@@ -64,7 +75,7 @@ for ARCH in $ARCHS; do
     *) echo "mac.sh: unknown architecture $ARCH" >&2; exit 1 ;;
   esac
   echo "mac.sh: building $T"
-  cargo build --release --offline -p orbiterm --target "$T"
+  cargo build --release --locked -p orbiterm ${FEATURES[@]+"${FEATURES[@]}"} --target "$T"
   BINS+=("$TARGET_DIR/$T/release/orbiterm")
 done
 

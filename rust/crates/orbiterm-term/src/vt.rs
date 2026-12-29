@@ -1165,6 +1165,16 @@ impl Vt {
         }
     }
 
+    /// The cursor's cell on the screen (its active area), drawn or not.
+    pub fn cursor_cell(&self) -> (u16, u16) {
+        let (mut col, mut row) = (0u16, 0u16);
+        unsafe {
+            ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_CURSOR_X, &mut col as *mut _ as *mut c_void);
+            ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &mut row as *mut _ as *mut c_void);
+        }
+        (col, row)
+    }
+
     fn cursor_position(&self) -> CellPosition {
         let (mut col, mut row) = (0u16, 0u16);
         unsafe {
@@ -1645,14 +1655,6 @@ impl Vt {
 
     pub fn mouse_tracking(&self) -> bool {
         self.get_bool(GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING)
-    }
-
-    pub(crate) fn rendered_alt_screen(&self) -> bool {
-        self.rendered_alt
-    }
-
-    pub(crate) fn might_render_alt(&self) -> bool {
-        self.rendered_alt || self.shared.captured_alt || self.alt_screen()
     }
 
     pub fn alt_screen(&self) -> bool {

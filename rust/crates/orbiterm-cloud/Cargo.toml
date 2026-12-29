@@ -7,7 +7,7 @@ publish.workspace = true
 build = "build.rs"
 
 [features]
-# A staging build: ATALAY_API_URL (and the access key) may point it at another API, as the Swift staging build's bundle
+# A staging build: it talks to the staging API, and ATALAY_API_URL (and the access key) may point it at another, as the Swift staging build's bundle
 # id ending in ".staging" lets it. Debug builds (cargo run, development) may too; a release build never does.
 staging = []
 

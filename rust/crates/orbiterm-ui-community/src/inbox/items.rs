@@ -168,7 +168,7 @@ pub fn week_word(start: &str, cap: bool) -> String {
 pub fn week_range(start: &str) -> String {
     let Ok(a) = chrono::NaiveDate::parse_from_str(start, "%Y-%m-%d") else { return String::new() };
     let b = a + chrono::Days::new(6);
-    if a.month() == b.month() { format!("{}–{} {}", a.day(), b.day(), fmt::month(a)) } else { format!("{} – {}", fmt::day(a), fmt::day(b)) }
+    fmt::range(a, b)
 }
 
 pub fn num(n: i64) -> String {

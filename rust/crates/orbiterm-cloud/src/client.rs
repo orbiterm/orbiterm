@@ -21,6 +21,8 @@ include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 
 /// The production API (Info.plist's AtalayAPIURL, cloud.js API).
 pub const PRODUCTION_API: &str = "https://terminal-api.atalaykarahan.com";
+/// The shared staging API, a trial's (packaging/): its own accounts and database. It answers only to its access key.
+pub const STAGING_API: &str = "https://api-staging.orbiterm.dev";
 /// What a run with no address given talks to while developing (AccessKey.swift's default).
 pub const LOCAL_API: &str = "http://127.0.0.1:4800";
 /// The environment variable that points a staging or development build at another API (AccessKey.api).
@@ -46,12 +48,12 @@ pub fn sha256_hex(data: &[u8]) -> String {
 // ---------------------------------------------------------------------------------------------------------------------
 // The address
 
-/// The API: the production one, unless this is a staging or development build and ATALAY_API_URL names another. In the
+/// The API: the production one, in a staging build the staging one, unless a staging or development build is told another by ATALAY_API_URL. In the
 /// released app that would let anyone point the app, and its signed calls, at a server of theirs (AccessKey.api).
 pub fn api_url() -> Url {
     let may_redirect = cfg!(debug_assertions) || cfg!(feature = "staging");
     let wanted = may_redirect.then(|| std::env::var(API_URL_ENV).ok()).flatten().filter(|v| !v.trim().is_empty());
-    let text = wanted.unwrap_or_else(|| PRODUCTION_API.to_owned());
+    let text = wanted.unwrap_or_else(|| if cfg!(feature = "staging") { STAGING_API } else { PRODUCTION_API }.to_owned());
     // Paths resolve against the base like links in a page, so it ends with a slash.
     Url::parse(&format!("{}/", text.trim().trim_end_matches('/'))).unwrap_or_else(|_| Url::parse(PRODUCTION_API).expect("a fixed address"))
 }

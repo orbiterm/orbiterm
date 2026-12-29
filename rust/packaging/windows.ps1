@@ -5,7 +5,9 @@
 
 .DESCRIPTION
   packaging\windows.ps1                 the trial: "Orbiterm Rust", installed in its own folder with its own shortcuts and uninstall
-                                        entry, so it stands beside the installed Orbiterm
+                                        entry, so it stands beside the installed Orbiterm. It talks to the staging API, as
+                                        ..\windows\scripts\staging.js, with the same keys: ~\.atalay-terminal\client-key-windows-staging
+                                        and staging-access-key
   packaging\windows.ps1 -Release        the real one: "Orbiterm". Its installer takes the Electron app out first, with that app's own
                                         uninstaller, and goes in the same folder under the same shortcut names. Built with
                                         ORBITERM_RELEASE=1, which turns the trial limits off (crates/orbiterm/src/lib.rs TRIAL), and with
@@ -47,6 +49,9 @@ if ($Release) {
   $OldApp = '115b33fd-756a-581f-8ae6-5c47193df066'
   $Aumid = 'com.atalaykarahan.atalay-terminal'
   $env:ORBITERM_RELEASE = '1'
+  # A release never holds the staging API's key.
+  Remove-Item Env:ORBITERM_ACCESS_KEY_FILE -ErrorAction SilentlyContinue
+  $Features = @()
   if (-not $env:ORBITERM_CLIENT_KEY_FILE) { $env:ORBITERM_CLIENT_KEY_FILE = Join-Path $HOME '.atalay-terminal\client-key-windows' }
   if (-not (Test-Path $env:ORBITERM_CLIENT_KEY_FILE)) { throw "no API key ($env:ORBITERM_CLIENT_KEY_FILE): a build without it can't reach the API, so it is no release" }
 } else {
@@ -55,12 +60,18 @@ if ($Release) {
   $OldApp = ''
   $Aumid = 'com.atalay.orbiterm-rust'
   Remove-Item Env:ORBITERM_RELEASE -ErrorAction SilentlyContinue
+  if (-not $env:ORBITERM_CLIENT_KEY_FILE) { $env:ORBITERM_CLIENT_KEY_FILE = Join-Path $HOME '.atalay-terminal\client-key-windows-staging' }
+  if (-not $env:ORBITERM_ACCESS_KEY_FILE) { $env:ORBITERM_ACCESS_KEY_FILE = Join-Path $HOME '.atalay-terminal\staging-access-key' }
+  foreach ($key in $env:ORBITERM_CLIENT_KEY_FILE, $env:ORBITERM_ACCESS_KEY_FILE) {
+    if (-not (Test-Path $key)) { throw "$key is missing: the staging API answers only with its keys, and the trial would have no account, friends or leaderboard" }
+  }
+  $Features = @('--features', 'orbiterm-cloud/staging')
 }
 if (-not $Out) { $Out = Join-Path ($(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root 'target' })) 'bundle' }
 $Stage = Join-Path $Out 'stage'
 
 Write-Host "windows.ps1: building $Name $Version ($Target)"
-cargo build --release -p orbiterm --target $Target
+cargo build --release -p orbiterm @Features --target $Target
 if ($LASTEXITCODE -ne 0) { throw 'the build failed' }
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root 'target' }
 $Exe = Join-Path $TargetDir "$Target\release\orbiterm.exe"

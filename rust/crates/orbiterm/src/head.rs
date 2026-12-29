@@ -4,7 +4,7 @@
 use crate::home::panels::{cat_color, cat_label, waiting_text};
 use crate::hub::Hub;
 use crate::{accounts, worktrees};
-use crate::ui::{self, c, ca, em, fmt, icon, icons, one_line};
+use crate::ui::{self, shape, c, ca, em, fmt, icon, icons, one_line};
 use crate::workspace::{PaneDrag, Workspace};
 use gpui::prelude::*;
 use gpui::*;
@@ -37,9 +37,6 @@ impl Facts {
         }
     }
 
-    fn chat(&self) -> Option<&str> {
-        self.brief.as_ref().map(|b| b.conv_id.as_deref().unwrap_or(&b.id))
-    }
 }
 
 pub fn status_color(status: &str) -> Hsla {
@@ -114,7 +111,7 @@ fn spark(values: &[i64], color: Hsla) -> Div {
     }))
 }
 
-fn counts(b: &SessionBrief) -> Div {
+pub fn counts(b: &SessionBrief) -> Div {
     let n = |n: i64, color: Hsla| div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(n.to_string());
     let word = |key: &str, end: &str| div().text_color(c("dim")).child(format!(" {}{end}", t(key)));
     div()
@@ -129,7 +126,7 @@ fn counts(b: &SessionBrief) -> Div {
         .when(b.agents_running > 0, |d| d.child(div().text_color(c("violet")).font_weight(FontWeight::SEMIBOLD).child(format!(" · ⤷{}", b.agents_running))))
 }
 
-fn context(b: &SessionBrief, width: f32) -> Div {
+pub fn context(b: &SessionBrief, width: f32) -> Div {
     let share = if b.ctx_max > 0.0 { (b.ctx as f64 / b.ctx_max).clamp(0.0, 1.0) as f32 } else { 0.0 };
     div().flex_none().w(px(width)).h(px(6.0)).bg(white().opacity(0.08)).child(
         div().h_full().w(relative(share)).bg(linear_gradient(90.0, linear_color_stop(c("accent"), 0.0), linear_color_stop(c("amber"), 1.0))),
@@ -179,19 +176,27 @@ pub fn head(f: &Facts, starred: bool, cx: &mut Context<Workspace>) -> Div {
         .when(blink, |d| d.opacity(0.45))
         .when_some(waits_for, |d, w| d.tooltip(ui::tip(w)))
         .child(format!("{}{}", status_label(status), since.unwrap_or_default()));
+    // MUR47: its mark in place of the hexagon, the name in stencil on the walnut.
+    let stamp = shape::current().stamp.filter(|_| shape::header_ground().is_some());
+    let stencil = |text: String, size: f32| div().flex_none().text_size(em(size)).when_some(shape::current().tag_font, |d, f| d.font_family(f)).child(text);
+    let (hi, dim) = if stamp.is_some() { (Hsla::from(rgb(0xf3e6d8)), Hsla::from(rgb(0xf3e6d8)).opacity(0.6)) } else { (c("hi"), c("dim2")) };
     let first = div()
+        .relative()
         .flex()
         .items_center()
         .gap(em(0.6))
         .h(em(2.4))
         .px(em(0.9))
         .bg(linear_gradient(180.0, linear_color_stop(color.opacity(0.14), 0.0), linear_color_stop(color.opacity(0.0), 1.0)))
-        .child(icon(icons::HEX, 0.95, color))
-        .child(div().flex_none().text_color(c("accent")).font_weight(FontWeight::BOLD).child(fmt::clip(&name, 40)))
+        .children(stamp.and_then(|_| shape::header_ground()))
+        .map(|d| match stamp {
+            Some(mark) => d.child(stencil(mark.into(), 1.15).text_color(c("accent"))).child(stencil(shape::upper(&fmt::clip(&name, 40)), 0.92).text_color(hi)),
+            None => d.child(icon(icons::HEX, 0.95, color)).child(div().flex_none().text_color(c("accent")).font_weight(FontWeight::BOLD).child(fmt::clip(&name, 40))),
+        })
         .children(worktree)
         .children(account)
-        .child(div().flex_none().text_color(c("dim2")).child("·"))
-        .child(one_line(title).flex_1().text_color(c("hi")))
+        .child(div().flex_none().text_color(dim).child("·"))
+        .child(one_line(title).flex_1().text_color(hi))
         .children(ship)
         .child(pill);
 
@@ -249,6 +254,8 @@ pub fn head(f: &Facts, starred: bool, cx: &mut Context<Workspace>) -> Div {
         let help = t(if starred { "chat.help.favRemove" } else { "chat.help.favAdd" });
         buttons = buttons.child(square("star", Ok(if starred { icons::STAR_FILL } else { icons::STAR }), starred, false, help, c("amber")).on_click(act(f.id, Workspace::star, cx)));
     }
+    let pinned = crate::pin::is(cx.entity_id(), cx);
+    buttons = buttons.child(square("pin", Ok(icons::PIN), pinned, false, t(if pinned { "chat.help.pinOff" } else { "chat.help.pinOn" }), color).on_click(act(f.id, pin, cx)));
     let end = t(if f.brief.is_some() { "chat.help.endChat" } else { "chat.help.endTerminal" });
     buttons = buttons.child(square("end", Ok(icons::POWER), false, false, end, c("red")).on_click(act(f.id, Workspace::ask_end, cx)));
     div().flex_none().w_full().child(first).child(row.child(buttons))
@@ -287,6 +294,7 @@ pub fn bar(f: &Facts, starred: bool, rename: Option<AnyElement>, cx: &mut Contex
             })
     };
     let env = env_facts(f, cx).0;
+    let pinned = crate::pin::is(cx.entity_id(), cx);
     let chips = [worktrees::chip(f, true, cx), accounts::chip(f, true, cx)].map(|c| c.filter(|_| f.width > 34.0));
     let drag = PaneDrag(id, title.clone().into());
     div()
@@ -332,7 +340,14 @@ pub fn bar(f: &Facts, starred: bool, rename: Option<AnyElement>, cx: &mut Contex
             let help = t(if starred { "tabs.favorite.remove" } else { "tabs.favorite.add" });
             d.child(small("star", Ok(if starred { icons::STAR_FILL } else { icons::STAR }), help, c(if starred { "amber" } else { "accent-soft" })).on_click(act(id, Workspace::star, cx)))
         })
+        .child(small("pin", Ok(icons::PIN), t(if pinned { "tabs.unpin" } else { "tabs.pin" }), c(if pinned { "accent" } else { "accent-soft" })).on_click(act(id, pin, cx)))
         .child(small("close", Ok(icons::CLOSE), t("tabs.endChat"), ink).on_click(act(id, Workspace::ask_close_pane, cx)))
+}
+
+/// The pin: the window keeps above every other app's.
+fn pin(_: &mut Workspace, _: EntityId, window: &mut Window, cx: &mut Context<Workspace>) {
+    crate::pin::toggle(cx.entity_id(), window, cx);
+    cx.notify();
 }
 
 /// The line under the terminals: what the AI in front is doing, and its last calls.
@@ -412,7 +427,7 @@ pub fn last_reply(hub: &Hub, b: &SessionBrief) -> impl FnOnce() -> Option<String
 }
 
 /// Whether the chat in a terminal is starred in the list.
-pub fn starred(f: &Facts, hub: &Hub) -> bool {
+pub fn starred(b: Option<&SessionBrief>, hub: &Hub) -> bool {
     let stars = hub.chats.favorites();
-    f.chat().is_some_and(|c| stars.contains(c)) || f.brief.as_ref().is_some_and(|b| stars.contains(&b.id))
+    b.is_some_and(|b| b.conv_id.as_ref().is_some_and(|c| stars.contains(c)) || stars.contains(&b.id))
 }

@@ -412,13 +412,15 @@ impl NotePanel {
         let tag = shape::tag(if own { name } else { t("app.panel.notes") }, None).max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis();
         let label = div().id("note-name").min_w_0().child(tag).when(own, |d| d.tooltip(orbiterm_ui::tip(hint)));
         if own {
-            return div()
+            let high = pt(28.0).to_pixels(window.rem_size()).max(px(if cfg!(windows) { orbiterm_ui::caption::HEIGHT } else { 0.0 }));
+            let bar = div()
                 .id("note-bar")
                 .flex()
-                .flex_none()
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap(pt(6.0))
-                .h(pt(28.0))
+                .h(high)
                 .pl(pt(12.0))
                 .pr(pt(6.0))
                 .border_b_1()
@@ -427,8 +429,8 @@ impl NotePanel {
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
                 .child(label.max_w(relative(0.55)).mr(pt(4.0)))
                 .child(div().flex_1().min_w_0().text_size(pt(10.5)).children(meta))
-                .children(items)
-                .into_any_element();
+                .children(items);
+            return orbiterm_ui::caption::with_buttons(bar, orbiterm_ui::caption::Controls::ALL, window, cx).h(high).flex_none().into_any_element();
         }
         div()
             .relative()

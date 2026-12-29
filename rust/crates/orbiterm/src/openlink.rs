@@ -15,8 +15,14 @@ pub fn open(target: &Target, window: &mut Window, cx: &mut App) {
         Target::Url(url) => url,
     };
     match safeopen::decide_url(url) {
+        // Windows opens web pages and nothing else: no mail, no other app's link, no question.
+        Action::Ask if cfg!(windows) => {}
         Action::Ask => ask_first(url, window, cx),
-        _ if safeopen::web(url) => cx.open_url(url),
+        _ if safeopen::web(url) => {
+            if !cfg!(windows) || ["http://", "https://"].iter().any(|p| url.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p))) {
+                cx.open_url(url);
+            }
+        }
         _ => {
             if let Some(path) = safeopen::file_path(url) {
                 file(&path, cx);
@@ -26,6 +32,9 @@ pub fn open(target: &Target, window: &mut Window, cx: &mut App) {
 }
 
 fn file(path: &Path, cx: &mut App) {
+    if !path.exists() {
+        return;
+    }
     if safeopen::decide_file(path) == Action::Open {
         cx.open_with_system(path);
     } else {
@@ -66,18 +75,7 @@ fn app_for(url: &str) -> Option<String> {
     }
 }
 
-#[cfg(windows)]
-fn app_for(url: &str) -> Option<String> {
-    use windows_sys::Win32::UI::Shell::{ASSOCF_IS_PROTOCOL, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
-    let scheme: Vec<u16> = url.split(':').next()?.encode_utf16().chain([0]).collect();
-    let mut out = [0u16; 260];
-    let mut n = out.len() as u32;
-    // SAFETY: `out` is `n` characters long, and all of them live through the call.
-    let r = unsafe { AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_FRIENDLYAPPNAME, scheme.as_ptr(), std::ptr::null(), out.as_mut_ptr(), &mut n) };
-    (r == 0 && n > 1).then(|| String::from_utf16_lossy(&out[..n as usize - 1]))
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 fn app_for(_: &str) -> Option<String> {
     None
 }

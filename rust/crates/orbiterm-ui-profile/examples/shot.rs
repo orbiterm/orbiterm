@@ -3,7 +3,7 @@
 //! `shot <out.png> <width> <height> <screen> [argument]`; screens: `profile <id|me>`, `edit`, `comments`, `board`, `chips`,
 //! `pane`, `sheet`, `menu`, `share`, `wrap`, `privacy`. Environment: `THEME`, `LANG_CODE`, `ATALAY_API_URL=http://127.0.0.1:<port>`,
 //! `HOME` and `ORBITERM_DATA_DIR` in the scratchpad, and `ACTS`, played before the picture, split by `;`: `click x y`,
-//! `move x y`, `drag x y x2 y2`, `scroll x y lines`, `key cmd-enter`, `type words`, `wait ms`, `live {json}`, `shot file.png`,
+//! `move x y`, `drag x y x2 y2`, `drop x y file`, `scroll x y lines`, `key cmd-enter`, `type words`, `wait ms`, `live {json}`, `shot file.png`,
 //! `idle ms` (prints how often the window was drawn in that time by itself).
 
 use gpui::prelude::*;
@@ -96,7 +96,6 @@ impl Bar {
                     cx.subscribe(&menu, |_, _, ev: &account::MenuEvent, _| match ev {
                         account::MenuEvent::Settings => println!("menu: settings"),
                         account::MenuEvent::Sync(on) => println!("menu: sync {on}"),
-                        account::MenuEvent::Github => println!("menu: github"),
                         account::MenuEvent::Email => println!("menu: email"),
                         account::MenuEvent::Status(s) => println!("menu: status {s}"),
                     }),
@@ -116,6 +115,15 @@ impl Render for Bar {
     }
 }
 
+/// Last week's card as the inbox holds it.
+struct Week(String);
+
+impl Render for Week {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().p(px(24.0)).child(sharecard::week_card(&self.0, window, cx))
+    }
+}
+
 fn server(cx: &mut App) {
     let base = api_url();
     assert!(base.as_str().starts_with("http://127.0.0.1:"), "not a local server");
@@ -123,14 +131,14 @@ fn server(cx: &mut App) {
     client.set_token(Some("test-token"));
     let (cloud, news) = Cloud::with_client(client, Arc::new(PlainHost));
     Online::init(cloud, news, cx);
-    let xp = serde_json::json!({ "level": 14, "rank": "chunin", "xp": 22000, "from": 20280, "to": 23520, "today": 9000, "week": 3, "goal": 3, "streak": 9, "bonus": 2, "total": 1200000, "showActivity": true, "onLeaderboard": true });
+    let xp = serde_json::json!({ "level": 14, "rank": "chunin", "xp": 22000, "from": 20280, "to": 23520, "today": 9000, "week": 3, "goal": 3, "streak": 9, "bonus": 2, "total": 1200000, "show": true, "board": true });
     if let Some(online) = Online::global(cx) {
         online.update(cx, |o, _| {
             o.state.registered = Some(true);
             o.state.link = if std::env::var("OFFLINE").is_ok() { Link::Unreachable } else { Link::Online };
             o.state.orb = serde_json::from_value(serde_json::json!({ "balance": 1284567, "ratePerHour": 1000, "dailyCapMin": 480, "earnedTodaySeconds": 9000, "earnedToday": 2500, "attackPrice": 423200, "nudgePrice": 20000, "shieldMin": 30, "hitsPerDayMax": 3 })).ok();
             o.state.working = Some(12);
-            o.state.hacker_name = Some("owen watts".into());
+            o.state.hacker_name = Some(std::env::var("NAME").unwrap_or("owen watts".into()));
             o.state.tag = Some(8049);
             o.state.xp = serde_json::from_value(xp).ok();
         });
@@ -138,6 +146,7 @@ fn server(cx: &mut App) {
 }
 
 fn main() {
+    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stdout).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let number = |i: usize, d: f32| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
     let (out, w, h) = (args[0].clone(), number(1, 1240.0), number(2, 780.0));
@@ -176,6 +185,8 @@ fn main() {
             .open_window(options, |window, cx| {
                 let view = match screen.as_str() {
                     "chips" => Some(cx.new(|cx| Bar::new(window, cx)).into()),
+                    "week" => Some(cx.new(|_| Week(extra.clone())).into()),
+                    "entry" => Some(cx.new(Entries::new).into()),
                     "pane" => Some(cx.new(|cx| account::AccountPane::new(window, cx)).into()),
                     _ => None,
                 };
@@ -197,6 +208,10 @@ fn main() {
                 "sheet" => account::open_sheet(window, cx),
                 "share" => sharecard::open(window, cx),
                 "wrap" => wrapped::open(window, cx),
+                "slides" => {
+                    let data = std::fs::read(&extra).expect("the season's numbers");
+                    orbiterm_ui_profile::slides::open("2026".into(), &serde_json::from_slice(&data).expect("json"), window, cx)
+                }
                 "privacy" => orbiterm_ui_settings::open_settings(Some("privacy"), window, cx),
                 _ => {}
             });
@@ -218,6 +233,11 @@ fn main() {
                         send(moved(at(2), true), window, cx);
                         wait(100, window, cx).await;
                         send(up(at(2)), window, cx);
+                    }
+                    "drop" => {
+                        let file = rest.splitn(3, ' ').nth(2).expect("a file").into();
+                        send(PlatformInput::FileDrop(FileDropEvent::Entered { position: at(0), paths: ExternalPaths(vec![file].into()) }), window, cx);
+                        send(PlatformInput::FileDrop(FileDropEvent::Submit { position: at(0) }), window, cx);
                     }
                     "scroll" => send(PlatformInput::Scroll(ScrollEvent { position: at(0), delta: ScrollDelta::Lines(point(0.0, n[2])), ..Default::default() }), window, cx),
                     "key" => key(rest, window, cx),
@@ -259,6 +279,22 @@ fn main() {
         })
         .detach();
     });
+}
+
+/// The season's card in columns of three widths, and its icon.
+struct Entries(Vec<(f32, Entity<wrapped::EntryCard>)>, Entity<wrapped::EntryIcon>);
+
+impl Entries {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Entries([330.0, 250.0, 640.0].map(|w| (w, cx.new(wrapped::EntryCard::new))).to_vec(), cx.new(wrapped::EntryIcon::new))
+    }
+}
+
+impl Render for Entries {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let cards = self.0.iter().map(|(w, card)| div().w(px(*w)).child(card.clone()));
+        div().size_full().flex().gap(px(24.0)).child(div().w(px(48.0)).h_full().flex().justify_center().pt(px(300.0)).bg(orbiterm_ui::c("panel")).child(self.1.clone())).child(div().flex().flex_col().gap(px(24.0)).pt(px(24.0)).children(cards))
+    }
 }
 
 async fn wait(ms: u64, window: AnyWindowHandle, cx: &mut AsyncApp) {

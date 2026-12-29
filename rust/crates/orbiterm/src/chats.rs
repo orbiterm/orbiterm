@@ -52,6 +52,8 @@ pub struct ChatsView {
     page: PageState,
     list: ListView,
     search: Entity<InputState>,
+    /// The language its hint is in.
+    hinted: &'static str,
     /// A chat being renamed: its id and its field.
     rename: Option<(String, Entity<InputState>, Subscription)>,
     /// Live cards folded to one line.
@@ -112,6 +114,7 @@ impl ChatsView {
             hub,
             page,
             search,
+            hinted: orbiterm_base::i18n::lang(),
             rename: None,
             collapsed: pref_set("cardsCollapsed"),
             saved_shown: !prefs::bool("sidebarHidden", false),
@@ -561,7 +564,9 @@ impl ChatsView {
         };
         let (close, fold, open) = (s.id.clone(), s.id.clone(), s.id.clone());
         let row = hub.list.rows.iter().find(|r| r.id == s.id || r.sid.as_ref() == Some(&s.id)).cloned();
-        let rename = row.as_ref().and_then(|r| self.rename_field(&r.id, cx));
+        // An ended chat has a row below too: the field is there.
+        let below = |id: &str| self.saved_shown && self.list.favorites.iter().chain(self.list.folders.iter().flat_map(|f| &f.items)).any(|r| r.row.id == id);
+        let rename = row.as_ref().filter(|r| !below(&r.id)).and_then(|r| self.rename_field(&r.id, cx));
         let head = div()
             .flex()
             .items_center()
@@ -659,7 +664,11 @@ impl ChatsView {
                 .child(number("app.card.tools", s.tools.to_string(), c("txt")))
                 .child(number("app.card.web", s.web.to_string(), c("txt")))
                 .child(number("app.card.err", s.errors.to_string(), c(if s.errors > 0 { "red" } else { "txt" })))
-                .when(memory >= 2 << 30, |d| d.child(number("app.card.mem", fmt::bytes(memory), c("amber"))))
+                .when(memory >= 2 << 30, |d| {
+                    let list: Vec<String> = s.mem_top.iter().flatten().map(|(name, bytes)| format!("{name} {}", fmt::bytes(*bytes))).collect();
+                    let tip = if list.is_empty() { t("app.mem.title") } else { tp("app.mem.title.top", &[("list", &list.join(" · "))]) };
+                    d.child(number("app.card.mem", fmt::bytes(memory), c("amber")).id("mem").tooltip(ui::tip(tip)))
+                })
                 .child(div().flex_1())
                 .when(s.tool.is_empty() || s.tool == "Claude Code", |d| {
                     d.child(div().text_color(c("accent-soft")).font_weight(FontWeight::BOLD).child(fmt::usd(s.cost)))
@@ -1151,6 +1160,7 @@ pub fn bars(values: &[i64], color: Hsla) -> Div {
 impl Render for ChatsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::companion::unmark("side:");
+        ui::controls::hints(&mut self.hinted, &[(&self.search, "chats.search.placeholder")], window, cx);
         self.keyboard = self.focus.is_focused(window) && self.menu.is_none();
         let all = self.hub.read(cx).sessions();
         let (live, any) = (all.iter().filter(|s| s.live).count(), !all.is_empty());

@@ -7,7 +7,7 @@ use crate::desk::{self, Desk, DeskEvent};
 use crate::home::Home;
 use crate::home::layout::Layout;
 use crate::hub::{Hub, HubEvent, Shell};
-use crate::{look, outside};
+use crate::{look, native, outside};
 use crate::pages::{Frame, Handle};
 use crate::restore::{self, Keeper};
 use crate::top::{self, TopBar};
@@ -138,6 +138,44 @@ fn open_file(path: &Path, line: Option<u32>, terminal: bool, window: &mut Window
     orbiterm_ui_git::fileedit::open_file(&path.to_string_lossy(), line, &[], terminal, &cwd, window, cx);
 }
 
+/// The bell of a terminal in `window`: the system's beep, and on Windows (at most once a second, as a program spilling bells
+/// would be heard otherwise) the window's taskbar button flashes while another window has the keys.
+pub fn bell(window: &Window) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        unsafe extern "C" {
+            fn NSBeep();
+        }
+        // SAFETY: AppKit's own function, which takes nothing.
+        unsafe { NSBeep() };
+    }
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use std::cell::Cell;
+        use std::time::Instant;
+        use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx};
+        thread_local! {
+            static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+        }
+        if LAST.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            LAST.set(Some(Instant::now()));
+            // SAFETY: MB_OK (0) is the system's default sound.
+            unsafe { MessageBeep(0) };
+        }
+        if !window.is_window_active()
+            && let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::Win32(h) = handle.as_raw()
+        {
+            let info = FLASHWINFO { cbSize: size_of::<FLASHWINFO>() as u32, hwnd: h.hwnd.get() as _, dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG, uCount: u32::MAX, dwTimeout: 0 };
+            // SAFETY: `info` is filled in whole, for a window that lives.
+            unsafe { FlashWindowEx(&info) };
+        }
+    }
+}
+
 /// ⌘F outside a terminal: the search of the chats, on Friends the search of the friends. False: the screen in front has a
 /// search of its own.
 pub fn find(cx: &mut App) -> bool {
@@ -219,10 +257,12 @@ fn order_out(window: &Window) {
 /// The bar at the top of a window that holds it: it moves the window, a double click enlarges it.
 pub fn window_title_bar(id: &'static str, window: &Window) -> Stateful<Div> {
     let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { px(78.0) } else { px(10.0) };
+    // The window's own buttons go after it (`caption::with_buttons`), so it has the row's rest, at the row's height.
     div()
         .id(id)
-        .w_full()
-        .flex_none()
+        .h_full()
+        .flex_1()
+        .min_w_0()
         .flex()
         .items_center()
         .pl(left)
@@ -347,6 +387,7 @@ pub struct MainWindow {
     covered: bool,
     /// Somebody asks to be friends, under the top bar.
     request: Entity<RequestBanner>,
+    title: String,
     _subs: Vec<Subscription>,
 }
 
@@ -392,6 +433,7 @@ impl MainWindow {
                     this.name_tabs(cx);
                     this.tell_shells(cx);
                     this.keep(cx);
+                    this.name_window(cx);
                 }
                 HubEvent::Renamed(chat) => {
                     for w in this.desk.read(cx).workspaces() {
@@ -412,7 +454,7 @@ impl MainWindow {
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
                 orbiterm_web::mascot::main_moved(cx);
-                let place = window.window_bounds();
+                let place = native::kept_place(window);
                 this.moved = Some(cx.background_spawn({
                     let rest = cx.background_executor().timer(Duration::from_secs(1));
                     async move {
@@ -442,7 +484,7 @@ impl MainWindow {
                 });
             });
         });
-        MainWindow { workspace, chats, top, activity, layout, hub, desk, handle, keeper: Keeper::default(), moved: None, covered: false, request, _subs: subs }
+        MainWindow { workspace, chats, top, activity, layout, hub, desk, handle, keeper: Keeper::default(), title: String::new(), moved: None, covered: false, request, _subs: subs }
     }
 
     fn keep(&mut self, cx: &mut Context<Self>) {
@@ -530,6 +572,22 @@ impl MainWindow {
     }
 
     /// A chat of the list: shown where it runs, else resumed in a new terminal.
+    /// The window's title, for the window lists: how many chats need the user, or wait for the next prompt.
+    fn name_window(&mut self, cx: &mut Context<Self>) {
+        let status = |s: &str| self.hub.read(cx).sessions().iter().filter(|x| x.status == s).count();
+        let (needs, turns) = (status("waiting"), status("idle"));
+        let title = match needs + turns {
+            0 => "Orbiterm".to_owned(),
+            _ if needs > 0 => tp("app.title.need", &[("n", &needs.to_string())]),
+            n => tp("app.title.turn", &[("n", &n.to_string())]),
+        };
+        if self.title != title {
+            self.title.clone_from(&title);
+            let handle = self.handle;
+            cx.defer(move |cx| _ = handle.update(cx, |_, window, _| window.set_window_title(&title)));
+        }
+    }
+
     pub fn open_chat(&mut self, id: &str, fork: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Another AI has no conversation to take over from its terminal: that comes to the front.
         if !fork && id.starts_with("ai:") && show_outside(id, cx) {
@@ -776,7 +834,7 @@ impl Render for MainWindow {
             cx.defer(move |cx| crate::joins::step_aside(covered, cx));
         }
         let chats_w = self.layout.read(cx).chats_width(window.viewport_size());
-        div()
+        let root = div()
             .key_context("Main")
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<ChatsLine>, window, cx| {
                 let screen = window.viewport_size();
@@ -815,6 +873,8 @@ impl Render for MainWindow {
             .children(ui::shape::watermark(window))
             .children(crate::start::welcome(cx))
             .children(ui::layer::layers(window, cx))
-            .children(ask::layer(window, cx))
+            .children(ask::layer(window, cx));
+        // Windows: Alt or F10 shows the menus here.
+        crate::menubar::attach(root, window, cx)
     }
 }

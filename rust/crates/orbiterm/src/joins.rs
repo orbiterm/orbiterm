@@ -230,6 +230,7 @@ pub fn init(cx: &mut App) {
             open_chat: Some(Rc::new(chat_with)),
             open_note: Some(Rc::new(notes::open_shared)),
             env_invite: Some(Rc::new(env::invite)),
+            week_card: Some(Rc::new(orbiterm_ui_profile::sharecard::week_card)),
             replay_badge: Some(Rc::new(|id, tier, _, cx| {
                 if let Some(m) = orbiterm_ui_moments::Moments::global(cx) {
                     m.update(cx, |m, cx| m.reveal(id, tier, 1, cx));
@@ -266,6 +267,7 @@ pub fn looked_at(cx: &mut App) {
         cleanup::set_active(here, cx);
         env::set_active(here, cx);
         worktrees::look(cx);
+        crate::keys::sync(cx);
         if here && changed {
             notes::focused(cx);
             env::kick(cx);

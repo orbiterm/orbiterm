@@ -1,489 +1,694 @@
-//! Orbited, the season's story (the year's Wrap): a start card, then one slide for each part of your season, drawn natively from
-//! the API's numbers (`GET v1/wrapped`, `orbs::Wrapped.data`). Ports wrapped.js's in-app story; what of the video
-//! (`OrbitedVideo`) is left: see the report.
-//!
-//! The slides' words are today's own (Turkish, written in wrapped.js with no catalog keys): each reads `orbited.slide.<name>`
-//! first and keeps today's Turkish text where the catalogs have none yet.
+//! Orbited, the season's story (the year's Wrap; wrapped.js, OrbitedVideo.swift): whether the server sent one, its video, and
+//! how it is reached. Nothing opens by itself: a card on the dashboard until the story was watched once (`EntryCard`), then an
+//! icon on the activity bar (`EntryIcon`). The story itself is `story`.
 
-use crate::common::{self, Load};
+use crate::common::{self, r, u};
+use crate::story::{self, Film, Given, Story};
+use crate::slides;
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{i18n, t, tp};
-use orbiterm_cloud::orbs::{self, Wrapped};
-use orbiterm_ui::controls::{self, Look};
-use orbiterm_ui::{self as ui, ca, em, layer, online, pictures};
+use orbiterm_base::{prefs, t, tp};
+use orbiterm_cloud::client::Client;
+use orbiterm_cloud::orbs::{self, Wrapped, WrappedVideo};
+use orbiterm_cloud::{orbited as files, updates};
+use orbiterm_ui::online::{self, Online};
+use orbiterm_ui::{c, ca, layer, mono, tip};
 use serde_json::Value;
+use std::cell::Cell;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-/// The card colours of the story (wrapped.js `C`).
-const INK: u32 = 0x0c0a12;
-const CREAM: u32 = 0xfff4e6;
-const AMBER: u32 = 0xff9a1f;
-const GOLD: u32 = 0xffd23f;
-const EMBER: u32 = 0xff5a1f;
-const ICE: u32 = 0x9fd0ff;
-const VIOLET: u32 = 0x5b3cf5;
-const ROSE: u32 = 0xff6b8b;
-const LIME: u32 = 0xc8f25a;
-const NIGHT: u32 = 0x0b1030;
-const TEAL: u32 = 0x2ee6c5;
-
-/// A text of the story: the catalog's when it has one, else today's Turkish.
-fn tx(key: &str, fallback: &str, params: &[(&str, &str)]) -> String {
-    let full = format!("orbited.slide.{key}");
-    let found = tp(&full, params);
-    if found != full {
-        return found;
-    }
-    let mut out = fallback.to_owned();
-    for (k, v) in params {
-        out = out.replace(&format!("{{{k}}}"), v);
-    }
-    out
-}
-
-const MONTHS_TR: [&str; 12] = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
-
-fn date_tr(iso: &str) -> String {
-    match chrono::NaiveDate::parse_from_str(iso.get(..10).unwrap_or(iso), "%Y-%m-%d") {
-        Ok(d) => {
-            use chrono::Datelike;
-            format!("{} {}", d.day(), MONTHS_TR[d.month0() as usize])
-        }
-        Err(_) => String::new(),
-    }
-}
-
-fn big(n: f64) -> String {
-    let (div, unit) = if n >= 1e9 {
-        (1e9, " milyar")
-    } else if n >= 1e6 {
-        (1e6, " milyon")
-    } else if n >= 1e4 {
-        (1e3, " bin")
-    } else {
-        (1.0, "")
-    };
-    let v = n / div;
-    let text = if (v - v.round()).abs() < 0.05 { format!("{}", v.round() as i64) } else { format!("{v:.1}").replace('.', ",") };
-    format!("{text}{unit}")
-}
-
-fn grouped(n: f64) -> String {
-    i18n::grouped(n.round() as i64)
-}
-
-/// One slide: its colours and what it says.
-struct Slide {
-    id: &'static str,
-    bg: u32,
-    fg: u32,
-    accent: u32,
-    kicker: Option<String>,
-    head: String,
-    /// The big number or word.
-    hero: Option<String>,
-    lines: Vec<String>,
-    chart: Chart,
-}
-
-enum Chart {
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Entry {
     None,
-    /// Share of the day for each hour (24).
-    Hours(Vec<f64>, usize),
-    /// Hours worked in each of the last days.
-    Days(Vec<f64>),
-    /// Place on the board for each week; lower is better.
-    Places(Vec<f64>),
-    /// Share of each model, name and 0 to 1.
-    Models(Vec<(String, f64)>),
+    Card,
+    Icon,
 }
 
-fn cards(d: &Value) -> Vec<Slide> {
-    let hours = common::n(d, "hours");
-    let name = common::s(d, "name");
-    let active = common::int(d, "activeDays");
-    let tokens = common::n(d, "tokens");
-    let models = common::list(d, "models");
-    let top = d.get("topModel").filter(|m| m.is_object() && !common::s(m, "name").is_empty());
-    let weeks = common::list(d, "weeks");
-    let attacks = d.get("attacks").cloned().unwrap_or(Value::Null);
-    let fired = common::int(&attacks, "fired");
-    let received = common::int(&attacks, "received");
-    let mut out = Vec::new();
+struct Live {
+    /// The answer as it came: the story reads it whole.
+    raw: Value,
+    w: Wrapped,
+    /// Whether the server has a story of its own to play.
+    story: bool,
+}
 
-    out.push(Slide {
-        id: "intro",
-        bg: INK,
-        fg: CREAM,
-        accent: AMBER,
-        kicker: (!name.is_empty()).then(|| name.clone()),
-        head: tx("intro.head", "Senin ilk sezonun.", &[]),
-        hero: None,
-        lines: vec![
-            common::opt(d, "joined").map(|j| tx("intro.joined", "{date} geldin.", &[("date", &date_tr(&j))])).unwrap_or_default(),
-            if active > 0 { tx("intro.days", "Sezonda {n} gün buradaydın.", &[("n", &active.to_string())]) } else { String::new() },
-        ],
-        chart: Chart::None,
-    });
-    out.push(Slide {
-        id: "hours",
-        bg: AMBER,
-        fg: INK,
-        accent: INK,
-        kicker: Some(tx("hours.kicker", "Bu sezon Orbiterm'de", &[])),
-        head: tx("hours.head", "saat çalıştın.", &[]),
-        hero: Some(grouped(hours)),
-        lines: vec![
-            tx("hours.days", "Kesintisiz {n} gün eder.", &[("n", &format!("{:.1}", hours / 24.0).replace('.', ","))]),
-            tx("hours.films", "{n} film izleyebilirdin.", &[("n", &grouped(hours / 2.0))]),
-        ],
-        chart: Chart::Days(common::list(d, "daySeries").iter().map(|v| v.as_f64().unwrap_or(0.0)).collect()),
-    });
-    let fire_days = common::int(d, "fireDays");
-    if fire_days > 0 || common::int(d, "streak") > 0 {
-        let best = d.get("bestDay").cloned().unwrap_or(Value::Null);
-        out.push(Slide {
-            id: "fire",
-            bg: coal(),
-            fg: CREAM,
-            accent: EMBER,
-            kicker: None,
-            head: tx("fire.head", "Alevli günlerin", &[]),
-            hero: Some(fire_days.to_string()),
-            lines: vec![
-                common::opt(&best, "day").map(|day| tx("fire.best", "En uzun günün: {date} · {h} saat", &[("date", &date_tr(&day)), ("h", &format!("{:.1}", common::n(&best, "hours")).replace('.', ","))])).unwrap_or_default(),
-                tx("fire.streak", "En uzun serin: {n} gün üst üste", &[("n", &common::int(d, "streak").to_string())]),
-            ],
-            chart: Chart::None,
-        });
+/// The way to the season's story, for the whole app.
+pub struct Orbited {
+    live: Option<Live>,
+    /// The video that is here and whole. One from before stays until a newer one is.
+    film: Option<Film>,
+    /// The video being fetched, by its hash.
+    fetching: Option<(String, Task<()>)>,
+    entry: Entry,
+    /// The story is open: the card stays until it closes.
+    open: bool,
+    /// Watched, and the account doesn't know yet: the season, the video's version, the send it belongs to.
+    untold: Option<(String, Option<i64>, Option<String>)>,
+    /// When the icon took the card's place: it is lit for a while.
+    fresh: Option<Instant>,
+    /// Where the card's light was last, in the window.
+    light: Rc<Cell<Point<Pixels>>>,
+    _asking: Option<Task<()>>,
+    _calm: Option<Task<()>>,
+    _live: Option<Subscription>,
+}
+
+struct Current(Entity<Orbited>);
+impl Global for Current {}
+
+fn orbited(cx: &mut App) -> Entity<Orbited> {
+    if let Some(o) = cx.try_global::<Current>() {
+        return o.0.clone();
     }
-    if let Some(m) = top {
-        let share = common::n(m, "share");
-        let effort = common::s(d, "topEffort");
-        out.push(Slide {
-            id: "model",
-            bg: VIOLET,
-            fg: CREAM,
-            accent: GOLD,
-            kicker: Some(tx("model.kicker", "Bu sezon en çok hangi modelle çalıştın?", &[])),
-            head: common::s(m, "name"),
-            hero: Some(format!("{}%", (share * if share <= 1.0 { 100.0 } else { 1.0 }).round() as i64)),
-            lines: vec![if effort.is_empty() { String::new() } else { tx("model.effort", "En sevdiğin ayar: {e} effort.", &[("e", &effort)]) }],
-            chart: Chart::Models(models.iter().take(4).map(|m| (common::s(m, "name"), common::n(m, "share"))).collect()),
+    let o = cx.new(Orbited::new);
+    cx.set_global(Current(o.clone()));
+    o
+}
+
+impl Orbited {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let live = common::on_live(cx, |me: &mut Self, kind, _, cx| match kind {
+            "wrapped_live" | "hello" => me.check(cx),
+            "account" => {
+                me.untold = None;
+                me.check(cx);
+            }
+            _ => {}
         });
-    }
-    if tokens > 0.0 {
-        out.push(Slide {
-            id: "tokens",
-            bg: LIME,
-            fg: INK,
-            accent: INK,
-            kicker: Some(tx("tokens.kicker", "Modeller senin için", &[])),
-            head: tx("tokens.head", "token düşündü.", &[]),
-            hero: Some(big(if common::n(d, "reasoning") > 0.0 { common::n(d, "reasoning") } else { tokens })),
-            lines: vec![tx("tokens.total", "Toplamda {n} token yaktın.", &[("n", &big(tokens))]), tx("tokens.novels", "Bu kadar metin {n} roman eder.", &[("n", &grouped(tokens / 120_000.0))])],
-            chart: Chart::None,
-        });
-    }
-    if !weeks.is_empty() && d.get("bestPlace").is_some_and(|p| !p.is_null()) {
-        let first = common::int(d, "weeksFirst");
-        out.push(Slide {
-            id: "ranking",
-            bg: NIGHT,
-            fg: CREAM,
-            accent: GOLD,
-            kicker: None,
-            head: tx("ranking.head", "Sıralama yolculuğun", &[]),
-            hero: Some(format!("#{}", common::int(d, "bestPlace"))),
-            lines: vec![
-                if first > 0 { tx("ranking.first", "{n} hafta birinci oldun.", &[("n", &first.to_string())]) } else { tx("ranking.best", "En iyi haftanın yeri.", &[]) },
-                tx("ranking.top", "{n} hafta ilk 10'daydın.", &[("n", &common::int(d, "weeksTop").to_string())]),
-            ],
-            chart: Chart::Places(weeks.iter().map(|w| w.get("place").and_then(Value::as_f64).or_else(|| w.as_f64()).unwrap_or(0.0)).collect()),
-        });
-    }
-    if fired + received > 0 {
-        out.push(Slide {
-            id: "attacks",
-            bg: ROSE,
-            fg: INK,
-            accent: INK,
-            kicker: None,
-            head: tx("attacks.head", "Uzay savaşların", &[]),
-            hero: Some(fired.to_string()),
-            lines: vec![
-                tx("attacks.fired", "{n} atış yaptın, {m} kez vuruldun.", &[("n", &fired.to_string()), ("m", &received.to_string())]),
-                tx("attacks.orb", "Savaşa {n} ORB harcadın.", &[("n", &grouped(common::n(&attacks, "orbSpent")))]),
-            ],
-            chart: Chart::None,
-        });
-    }
-    let hod: Vec<f64> = common::list(d, "hod").iter().map(|v| v.as_f64().unwrap_or(0.0)).collect();
-    if hod.len() == 24 {
-        let peak = common::int(d, "peakHour").clamp(0, 23) as usize;
-        let persona = d.get("persona").cloned().unwrap_or(Value::Null);
-        let pbg = match common::s(&persona, "id").as_str() {
-            "marathon" => 0xff5a3c,
-            "sunset" => 0xff7a59,
-            "night" => 0x3b35c9,
-            "morning" => GOLD,
-            _ => TEAL,
+        let mut me = Orbited {
+            live: None,
+            film: None,
+            fetching: None,
+            entry: Entry::None,
+            open: false,
+            untold: None,
+            fresh: None,
+            light: Rc::default(),
+            _asking: None,
+            _calm: None,
+            _live: live,
         };
-        out.push(Slide {
-            id: "persona",
-            bg: pbg,
-            fg: if pbg == GOLD || pbg == TEAL { INK } else { CREAM },
-            accent: if pbg == GOLD || pbg == TEAL { INK } else { CREAM },
-            kicker: Some(tx("persona.kicker", "Senin çalışma kişiliğin", &[])),
-            head: tx("persona.peak", "En çok saat {h}:00'da çalışıyorsun.", &[("h", &format!("{peak:02}"))]),
-            hero: common::opt(&persona, "name").or_else(|| common::opt(&persona, "title")),
-            lines: vec![common::opt(&persona, "line").or_else(|| common::opt(&persona, "text")).unwrap_or_default()],
-            chart: Chart::Hours(hod, peak),
-        });
+        me.check(cx);
+        me
     }
-    let rank = common::s(d, "rank");
-    let badges = common::list(d, "badges").len();
-    out.push(Slide {
-        id: "rank",
-        bg: GOLD,
-        fg: INK,
-        accent: INK,
-        kicker: Some(tx("rank.start", "Academy Student olarak başladın.", &[])),
-        head: if !rank.is_empty() && rank != "Academy Student" { tx("rank.now", "Şimdi {rank}.", &[("rank", &rank)]) } else { tx("rank.level", "Seviye {n}.", &[("n", &common::int(d, "level").to_string())]) },
-        hero: Some(common::int(d, "level").to_string()),
-        lines: vec![if badges > 0 { tx("rank.badges", "{n} rozet topladın.", &[("n", &badges.to_string())]) } else { tx("rank.none", "İlk rozetin seni bekliyor.", &[]) }],
-        chart: Chart::None,
-    });
-    out.retain(|s| !s.head.is_empty());
-    out
+
+    /// Asks whether there is a story. Any error, a 404 of an older API included, means there is none.
+    fn check(&mut self, cx: &mut Context<Self>) {
+        let task = online::ask(cx, |c| c.get::<Value>("v1/wrapped"));
+        self._asking = Some(cx.spawn(async move |this, cx| {
+            let got = task.await.ok();
+            let _ = this.update(cx, |me, cx| me.take(got, cx));
+        }));
+    }
+
+    fn take(&mut self, got: Option<Value>, cx: &mut Context<Self>) {
+        self.live = got.and_then(|mut raw| {
+            let mut w: Wrapped = serde_json::from_value(raw.clone()).ok().filter(|w: &Wrapped| w.live)?;
+            w.data = w.data.filter(Value::is_object);
+            // An offer that can't be downloaded is none.
+            w.video = w.video.filter(|v| files::offer_ok(&w.season, v));
+            if w.video.is_none() {
+                raw["video"] = Value::Null;
+            }
+            if let (Some(v), true) = (&w.video, w.watched) {
+                w.watched_version = w.watched_version.max(Some(v.version));
+            }
+            let story = w.story.as_ref().is_some_and(|s| story::story_allowed(&s.url));
+            (w.data.is_some() || w.video.is_some()).then_some(Live { raw, w, story })
+        });
+        match &self.live {
+            Some(live) => {
+                let w = &live.w;
+                // What the account wasn't told goes again while it still says not watched, unless it was sent anew.
+                if let Some((season, version, sent)) = self.untold.take()
+                    && (&season, &sent) == (&w.season, &w.sent_at)
+                    && !(w.watched || version.is_some_and(|v| w.watched_version >= Some(v)))
+                {
+                    self.tell(season, version, sent, cx);
+                }
+                self.fetch(cx);
+            }
+            None => (self.film, self.fetching) = (None, None),
+        }
+        self.settle(cx);
+    }
+
+    /// The version of the video that plays, or that is on its way.
+    fn version(&self) -> i64 {
+        let offered = || self.live.as_ref()?.w.video.as_ref().map(|v| v.version);
+        self.film.as_ref().map(|f| f.version).or_else(offered).unwrap_or(0)
+    }
+
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        if self.open {
+            return;
+        }
+        let version = self.version();
+        self.entry = match &self.live {
+            // Something to play: the server's story, the video once it is here, or the numbers for the app's own.
+            Some(l) if (l.story && l.w.data.is_some()) || if l.w.video.is_some() { self.film.is_some() } else { l.w.data.is_some() } => {
+                if orbs::is_watched(&l.w, version, |key| prefs::bool(key, false)) { Entry::Icon } else { Entry::Card }
+            }
+            _ => Entry::None,
+        };
+        cx.notify();
+    }
+
+    fn watched(&mut self, cx: &mut Context<Self>) {
+        let version = self.version();
+        let Some(Live { w, .. }) = &mut self.live else { return };
+        let sent = w.sent_at.as_deref().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map_or(0, |d| d.timestamp_millis());
+        let suffix = if sent != 0 { format!(".s{sent}") } else { String::new() };
+        let version = w.video.is_some().then_some(version);
+        prefs::set(&format!("orbited.opened.{}{}{suffix}", w.season, version.map(|v| format!(".v{v}")).unwrap_or_default()), true);
+        w.watched = true;
+        w.watched_version = w.watched_version.max(version);
+        let (season, sent) = (w.season.clone(), w.sent_at.clone());
+        self.tell(season, version, sent, cx);
+        self.settle(cx);
+    }
+
+    /// Tells the account; what didn't go through is told again at the next look.
+    fn tell(&mut self, season: String, version: Option<i64>, sent: Option<String>, cx: &mut Context<Self>) {
+        self.untold = Some((season.clone(), version, sent));
+        let task = online::ask(cx, move |c| orbs::mark_watched(c, &season, version));
+        cx.spawn(async move |this, cx| {
+            if task.await.is_ok() {
+                let _ = this.update(cx, |me, _| me.untold = None);
+            }
+        })
+        .detach();
+    }
+
+    fn closed(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        let before = self.entry;
+        self.settle(cx);
+        if (before, self.entry) == (Entry::Card, Entry::Icon) {
+            self.fresh = Some(Instant::now());
+            // Lit until it is touched, or for as long as wrapped.js keeps it.
+            self._calm = Some(cx.spawn(async move |this, cx| {
+                for wait in [FLIGHT, COACH, Duration::from_secs(14)] {
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }
+                let _ = this.update(cx, |me, cx| me.calm(cx));
+            }));
+        }
+    }
+
+    fn calm(&mut self, cx: &mut Context<Self>) {
+        if self.fresh.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    // ---------- the video ----------
+
+    /// Downloads the video the server offers, unless it is here: its size and hash are checked, and a try that failed goes again
+    /// after 30 s, 2 and 10 minutes.
+    fn fetch(&mut self, cx: &mut Context<Self>) {
+        let Some(v) = self.live.as_ref().and_then(|l| l.w.video.clone()) else {
+            (self.film, self.fetching) = (None, None);
+            return;
+        };
+        if let Some(film) = self.film.as_mut().filter(|f| f.sha == v.sha256) {
+            film.version = v.version;
+            return;
+        }
+        if self.fetching.as_ref().is_some_and(|f| f.0 == v.sha256) {
+            return;
+        }
+        let sha = v.sha256.clone();
+        let task = cx.spawn(async move |this, cx| {
+            for wait in std::iter::once(Duration::ZERO).chain(files::RETRY) {
+                cx.background_executor().timer(wait).await;
+                // The address lasts an hour: each try takes the last one.
+                let Ok(Some(task)) = this.update(cx, |me, cx| {
+                    let w = &me.live.as_ref()?.w;
+                    let (season, v) = (w.season.clone(), w.video.clone()?);
+                    Some(online::ask(cx, move |c| Ok(files::ready(&v).map_or_else(|| files::download(c, &season, &v, &mut |_| {}), Ok).map(|path| (path, v)))))
+                }) else {
+                    return;
+                };
+                match task.await {
+                    Ok(Ok((path, v))) => {
+                        let poster = path.with_extension("png");
+                        let film = Film { sha: v.sha256.clone(), version: v.version, path, poster };
+                        let _ = this.update(cx, |me, cx| {
+                            me.film = Some(film);
+                            me.fetching = None;
+                            me.settle(cx);
+                            keep_poster(v, cx);
+                        });
+                        return;
+                    }
+                    Ok(Err(e)) => tracing::warn!("the season's video: {e:?}"),
+                    Err(e) => tracing::warn!("the season's video: {e:?}"),
+                }
+            }
+            let _ = this.update(cx, |me, _| me.fetching = None);
+        });
+        self.fetching = Some((sha, task));
+    }
 }
 
-fn coal() -> u32 {
-    0x170b07
+/// The video's share picture beside it (its address lasts an hour, "Save image" may come days later); older videos go.
+fn keep_poster(v: WrappedVideo, cx: &App) {
+    online::ask(cx, move |c| {
+        files::tidy(Some(&v.sha256));
+        let path = files::video_path(&v.sha256).with_extension("png");
+        if let (Some(url), false) = (&v.poster_url, path.is_file()) {
+            fetch_poster(c, url, &path);
+        }
+        Ok(())
+    })
+    .detach();
+}
+
+/// A PNG from where the videos come from. Not on the window's thread.
+pub(crate) fn fetch_poster(c: &Client, url: &str, path: &Path) -> bool {
+    use std::io::Read;
+    if !files::url_allowed(url) {
+        return false;
+    }
+    let part = path.with_extension("part");
+    let png = |p: &Path| {
+        let mut head = [0; 4];
+        std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == *b"\x89PNG"
+    };
+    let ok = updates::download(c, url, &part, files::POSTER_MAX_BYTES, &mut |_| {}).is_ok() && png(&part) && std::fs::rename(&part, path).is_ok();
+    if !ok {
+        let _ = std::fs::remove_file(&part);
+    }
+    ok
+}
+
+/// The story was started: from now on it is watched, on this computer and on the account.
+pub(crate) fn watched(cx: &mut App) {
+    orbited(cx).update(cx, |o, cx| o.watched(cx));
+}
+
+pub(crate) fn closed(cx: &mut App) {
+    orbited(cx).update(cx, |o, cx| o.closed(cx));
+}
+
+/// Plays the season's story, if there is one.
+pub fn open(window: &mut Window, cx: &mut App) {
+    let o = orbited(cx);
+    let me = o.read(cx);
+    let Some(live) = me.live.as_ref().filter(|_| !me.open && me.entry != Entry::None) else { return };
+    let season = live.w.season.clone();
+    if !story::available() {
+        match &live.w.data {
+            Some(data) => slides::open(season, &data.clone(), window, cx),
+            None => layer::toast_error(t("system.webview.missing"), cx),
+        }
+        return;
+    }
+    let name = Online::global(cx).and_then(|on| on.read(cx).state.hacker_name.clone()).unwrap_or_default();
+    let given = Given { season, name, wrapped: live.raw.clone(), film: me.film.clone() };
+    o.update(cx, |o, _| o.open = true);
+    let view = cx.new(|cx| Story::new(given, window, cx));
+    layer::sheet_bare(view, window, cx);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// How it is reached
 
-pub struct WrappedView {
-    w: Load<Wrapped>,
-    slides: Vec<Slide>,
-    /// None: the start card.
-    at: Option<usize>,
-    focus: FocusHandle,
-    /// Nothing is asked of the server.
-    seeded: bool,
+/// The light's way from the card to the bar; how long the word beside the icon stays.
+const FLIGHT: Duration = Duration::from_millis(760);
+const COACH: Duration = Duration::from_secs(6);
+
+/// `k` of `a` in `b`, as CSS mixes them (`color-mix(in srgb, …)`).
+fn mix(a: Hsla, k: f32, b: Hsla) -> Hsla {
+    let (a, b) = (Rgba::from(a), Rgba::from(b));
+    let m = |x: f32, y: f32| x * k + y * (1.0 - k);
+    Rgba { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: 1.0 }.into()
 }
 
-impl WrappedView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let task = online::ask(cx, orbs::wrapped);
-        cx.spawn_in(window, async move |this, cx| {
-            let got = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.w = match got {
-                    Ok(w) if w.live && w.data.is_some() => {
-                        this.slides = cards(w.data.as_ref().unwrap_or(&Value::Null));
-                        Load::Ready(w)
-                    }
-                    Ok(_) => Load::Failed("not_live".into()),
-                    Err(e) => Load::Failed(e.code),
-                };
-                cx.notify();
-            });
-        })
-        .detach();
-        WrappedView { w: Load::Loading, slides: Vec::new(), at: None, focus: cx.focus_handle(), seeded: false }
-    }
+fn hex(color: Hsla) -> String {
+    let v = Rgba::from(color);
+    let n = |x: f32| (x * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", n(v.r), n(v.g), n(v.b))
+}
 
-    /// With the numbers given (pictures of one screen); `at`: the slide to show (None: the start card).
-    pub fn with_data(w: Wrapped, at: Option<usize>, cx: &mut Context<Self>) -> Self {
-        let slides = cards(w.data.as_ref().unwrap_or(&Value::Null));
-        WrappedView { w: Load::Ready(w), slides, at, focus: cx.focus_handle(), seeded: true }
-    }
+/// The accent hotter and deeper: the sun's core, its body, its dark limb.
+struct Heat {
+    hot: Hsla,
+    warm: Hsla,
+    deep: Hsla,
+}
 
-    /// How many slides there are.
-    pub fn len(&self) -> usize {
-        self.slides.len()
-    }
+fn heat() -> Heat {
+    let a = c("accent");
+    Heat { hot: mix(a, 0.14, white()), warm: mix(a, 0.64, white()), deep: mix(a, 0.56, black()) }
+}
 
-    pub fn is_empty(&self) -> bool {
-        self.slides.is_empty()
+/// A place on a tilted orbit after `share` of its way round: from its left end along the near side, then back along the far one.
+fn on_orbit(share: f32, (x, y): (f32, f32), (rx, ry): (f32, f32), tilt: f32) -> (f32, f32) {
+    const STEPS: usize = 96;
+    let at = |i: usize| {
+        let a = std::f32::consts::PI * (1.0 - 2.0 * i as f32 / STEPS as f32);
+        (rx * a.cos(), ry * a.sin())
+    };
+    let step = |i: usize| (at(i + 1).0 - at(i).0).hypot(at(i + 1).1 - at(i).1);
+    let mut left = share.rem_euclid(1.0) * (0..STEPS).map(step).sum::<f32>();
+    let mut i = 0;
+    while i + 1 < STEPS && left > step(i) {
+        left -= step(i);
+        i += 1;
     }
+    let (a, b, k) = (at(i), at(i + 1), (left / step(i)).min(1.0));
+    let (px, py) = (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
+    let (sin, cos) = tilt.to_radians().sin_cos();
+    (x + px * cos - py * sin, y + px * sin + py * cos)
+}
 
-    pub fn go(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
-        self.at = at;
-        cx.notify();
-    }
+const SUN: (f32, f32) = (306.0, 84.0);
+const ORBIT: (f32, f32) = (104.0, 27.0);
 
-    fn start(&mut self, cx: &mut Context<Self>) {
-        if self.slides.is_empty() {
-            return;
+/// The sun low in the corner and the orbit round it: 328 × 114 units, the card at its usual size.
+fn sky() -> String {
+    const STARS: [(u32, u32, f32, f32); 14] = [
+        (18, 14, 0.5, 0.2), (64, 9, 0.6, 0.28), (112, 20, 0.5, 0.18), (150, 10, 0.7, 0.4), (176, 30, 0.5, 0.28), (208, 12, 0.8, 0.55), (232, 34, 0.5, 0.35),
+        (258, 8, 0.6, 0.5), (284, 22, 0.5, 0.3), (312, 10, 0.7, 0.45), (196, 52, 0.5, 0.3), (222, 104, 0.5, 0.25), (170, 100, 0.5, 0.2), (44, 104, 0.5, 0.14),
+    ];
+    let Heat { hot, warm, deep } = heat();
+    let (accent, txt, hot, warm, deep) = (hex(c("accent")), hex(c("txt")), hex(hot), hex(warm), hex(deep));
+    let stars: String = STARS.iter().map(|(x, y, r, o)| format!(r#"<circle cx="{x}" cy="{y}" r="{r}" fill="{txt}" opacity="{o}"/>"#)).collect();
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 328 114"><defs>
+<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(315 89) scale(176 128)"><stop offset="0" stop-color="{accent}" stop-opacity=".28"/><stop offset=".7" stop-color="{accent}" stop-opacity="0"/></radialGradient>
+<radialGradient id="s" cx=".34" cy=".26" r=".86"><stop offset="0" stop-color="{hot}"/><stop offset=".26" stop-color="{warm}"/><stop offset=".6" stop-color="{accent}"/><stop offset="1" stop-color="{deep}"/></radialGradient>
+<radialGradient id="b"><stop offset=".5" stop-color="{accent}" stop-opacity=".46"/><stop offset="1" stop-color="{accent}" stop-opacity="0"/></radialGradient>
+<clipPath id="c"><circle cx="306" cy="84" r="64"/></clipPath></defs>
+<rect width="328" height="114" fill="url(#g)"/>{stars}<circle cx="306" cy="84" r="112" fill="url(#b)"/>
+<g transform="rotate(14 306 84)"><ellipse cx="306" cy="84" rx="104" ry="27" fill="none" stroke="{warm}" stroke-opacity=".58"/></g>
+<circle cx="306" cy="84" r="64" fill="url(#s)"/>
+<g clip-path="url(#c)" fill="{deep}" fill-opacity=".26"><path d="M236 62q40-9 100-2v9q-60-7-100 2z"/><path d="M236 86q44-8 100-1v6q-56-7-100 1z"/><path d="M240 104q40-6 96 0v5q-56-6-96 0z"/></g>
+<path d="M246.5 60.5A64 64 0 0 1 300 20.3" fill="none" stroke="{hot}" stroke-opacity=".6" stroke-width=".8"/>
+<g transform="rotate(14 306 84)" fill="none"><path d="M202 84a104 27 0 1 0 208 0" stroke="{hot}" stroke-opacity=".82" stroke-width="1.1"/><path d="M202 84a104 27 0 1 0 208 0" stroke="{deep}" stroke-opacity=".78" stroke-width="1.3" clip-path="url(#c)"/></g></svg>"##
+    )
+}
+
+/// The same planet small, for the card of one line.
+fn planet() -> String {
+    let Heat { hot, warm, deep } = heat();
+    let (accent, hot, warm, deep) = (hex(c("accent")), hex(hot), hex(warm), hex(deep));
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs><radialGradient id="s" cx=".34" cy=".26" r=".86"><stop offset="0" stop-color="{hot}"/><stop offset=".26" stop-color="{warm}"/><stop offset=".6" stop-color="{accent}"/><stop offset="1" stop-color="{deep}"/></radialGradient></defs>
+<g transform="rotate(-20 16 16)"><ellipse cx="16" cy="16" rx="14.5" ry="5" fill="none" stroke="{warm}" stroke-opacity=".58"/></g><circle cx="16" cy="16" r="8.2" fill="url(#s)"/>
+<g transform="rotate(-20 16 16)"><path d="M1.5 16a14.5 5 0 1 0 29 0" fill="none" stroke="{hot}" stroke-opacity=".82" stroke-width="1.1"/><circle cx="6.4" cy="19.6" r="1.9" fill="{hot}"/></g></svg>"##
+    )
+}
+
+const PLAY: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 10"><path fill="#000" d="M1.2.5 8.3 4.6a.46.46 0 0 1 0 .8L1.2 9.5A.47.47 0 0 1 .5 9.1V.9a.47.47 0 0 1 .7-.4z"/></svg>"##;
+const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12.2" r="5.5"/><path d="M5.2 12.34A10.4 4-30 0 0 2.99 17.4 10.4 4-30 0 0 21.01 7 10.4 4-30 0 0 15.52 6.38"/></svg>"##;
+
+/// "10 cards · 2 min": the video's own, or the story's cards this account has (wrapped.js `buildCards`).
+fn subline(w: &Wrapped) -> String {
+    let (count, seconds) = match (&w.video, &w.data) {
+        (Some(v), _) => (v.chapters.len(), v.duration_ms as f64 / 1000.0),
+        (None, Some(d)) => {
+            let shots = &d["attacks"];
+            let some = [
+                (d["topModel"].is_object(), 11.0),
+                (common::n(d, "tokens") > 0.0, 9.0),
+                (!common::list(d, "weeks").is_empty() && !d["bestPlace"].is_null(), 9.0),
+                (common::int(shots, "fired") + common::int(shots, "received") > 0, 9.5),
+            ];
+            some.iter().filter(|c| c.0).fold((6, 51.0), |(n, s), c| (n + 1, s + c.1))
         }
-        self.at = Some(0);
-        if let (false, Some(w)) = (self.seeded, self.w.ready()) {
-            // Started: from now on it is watched on the account too.
-            let (season, version) = (w.season.clone(), w.video.as_ref().map(|v| v.version));
-            let task = online::ask(cx, move |c| orbs::mark_watched(c, &season, version));
-            cx.spawn(async move |_, _| {
-                let _ = task.await;
-            })
-            .detach();
-        }
-        cx.notify();
+        _ => (0, 0.0),
+    };
+    if count == 0 || seconds <= 0.0 {
+        return String::new();
+    }
+    tp("orbited.card.sub", &[("count", &count.to_string()), ("min", &format!("{:.0}", (seconds / 60.0).ceil().max(1.0)))])
+}
+
+/// The card on the dashboard, right under "research": put it there and leave it, it draws nothing when there is nothing to
+/// watch. It brings its own height, not the space around it.
+pub struct EntryCard {
+    width: Rc<Cell<f32>>,
+    _again: Subscription,
+}
+
+impl EntryCard {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let o = orbited(cx);
+        EntryCard { width: Rc::default(), _again: cx.observe(&o, |_, _, cx| cx.notify()) }
     }
 
-    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let last = self.slides.len() as isize - 1;
-        match self.at {
-            None if by > 0 => self.start(cx),
-            None => {}
-            Some(i) => {
-                let n = i as isize + by;
-                if n < 0 {
-                    self.at = None;
-                } else if n > last {
-                    layer::close_sheet(window, cx);
-                    return;
-                } else {
-                    self.at = Some(n as usize);
-                }
-                cx.notify();
-            }
-        }
+    /// Whether there is a card now, for the space around it.
+    pub fn shown(cx: &mut App) -> bool {
+        orbited(cx).read(cx).entry == Entry::Card
     }
 
-    fn start_card(&self, w: &Wrapped, cx: &mut Context<Self>) -> Div {
-        let count = self.slides.len();
-        let poster = w.video.as_ref().and_then(|v| v.poster_url.clone()).and_then(|u| pictures::picture(&u, 800, cx));
-        let minutes = ((count as f64) * 0.12).ceil().max(1.0) as i64;
+    fn action(small: bool) -> Div {
+        let accent = c("accent");
         div()
-            .size_full()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(u(if small { 5.0 } else { 6.0 }))
+            .h(r(if small { 1.625 } else { 1.75 }))
+            .pl(r(if small { 0.5 } else { 0.6875 }))
+            .pr(r(if small { 0.625 } else { 0.8125 }))
+            .rounded_full()
+            .bg(linear_gradient(180.0, linear_color_stop(mix(accent, 0.76, white()), 0.0), linear_color_stop(accent, 1.0)))
+            .text_color(c("ink"))
+            .text_size(r(if small { 0.75 } else { 0.8125 }))
+            .font_weight(FontWeight::BOLD)
+            .whitespace_nowrap()
+            .shadow(vec![BoxShadow { color: accent.opacity(0.4), offset: point(px(0.0), px(2.0)), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }])
+            .child(svg().data(PLAY.as_bytes()).w(r(0.5625)).h(r(0.625)).text_color(c("ink")))
+            .child(t("orbited.card.watch"))
+    }
+
+    /// You on the orbit, one lap in 18 seconds: a bright head and what trails behind it.
+    fn you(scale: f32) -> impl Iterator<Item = Div> {
+        let Heat { hot, warm, .. } = heat();
+        let gone = 0.09 + common::clock() / 18.0;
+        let dot = move |back: f32, r: f32, color: Hsla| {
+            let share = (gone - back).rem_euclid(1.0);
+            let (x, y) = on_orbit(share, SUN, ORBIT, 14.0);
+            // The far half of the orbit is behind the sun.
+            (share < 0.5 || (x - SUN.0).hypot(y - SUN.1) > 64.0)
+                .then(|| div().absolute().right(u((328.0 - x - r) * scale)).top(u((y - r) * scale)).size(u(2.0 * r * scale)).rounded_full().bg(color))
+        };
+        let tail = (1..12).map(move |i| dot(i as f32 * 0.0045, 1.7 * (1.0 - i as f32 / 12.0), hot.opacity(0.5 * (1.0 - i as f32 / 12.0))));
+        tail.chain([dot(0.0, 4.6, warm.opacity(0.46)), dot(0.0, 2.1, hot)]).flatten()
+    }
+}
+
+impl Render for EntryCard {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let o = orbited(cx);
+        let o = o.read(cx);
+        let (Entry::Card, Some(live)) = (o.entry, &o.live) else { return div() };
+        let (season, sub, light) = (live.w.season.clone(), subline(&live.w), o.light.clone());
+        let title = tp("orbited.card.ready", &[("season", &season)]);
+        let width = self.width.get();
+        let view = window.viewport_size();
+        let line = width < 272.0 || (view.height <= px(800.0) && view.width >= px(921.0));
+        let wide = !line && width >= 480.0;
+        let accent = c("accent");
+        let night = mix(c("bg"), 0.88, accent);
+        let edge = accent.opacity(0.42);
+        let card = div()
+            .id("orbited-card")
+            .role(Role::Button)
+            .aria_label(title.clone())
+            .tab_index(0)
+            .relative()
+            .w_full()
+            .overflow_hidden()
+            .rounded(r(0.625))
+            .border_1()
+            .border_color(edge)
+            .bg(linear_gradient(100.0, linear_color_stop(night, 0.0), linear_color_stop(c("panel"), 1.0)))
+            .font_family(common::sans())
+            .text_color(c("txt"))
+            .cursor_pointer()
+            .hover(move |s| s.border_color(accent).shadow(vec![BoxShadow { color: accent.opacity(0.16), offset: point(px(0.0), px(6.0)), blur_radius: px(20.0), spread_radius: px(0.0), inset: false }]))
+            .focus_visible(|s| s.border_color(c("hi")))
+            .on_click(|_, window, cx| open(window, cx));
+        let name = div().font_weight(FontWeight::BOLD).child(title);
+        let card = if line {
+            let art = common::svg_picture(&planet(), 96, cx);
+            card.flex()
+                .items_center()
+                .gap(r(0.4375))
+                .h(r(3.25))
+                .pl(r(0.5))
+                .pr(r(0.5625))
+                .children(art.map(|p| img(p).flex_none().size(r(1.75))))
+                .child(name.flex_1().min_w_0().text_size(r(0.8125)).line_height(r(0.975)).line_clamp(2))
+                .child(Self::action(true))
+        } else {
+            let high = if wide { 6.5 } else { 7.5 };
+            let scale = high * 16.0 / 114.0;
+            let art = common::svg_picture(&sky(), 984, cx);
+            card.flex()
+                .flex_col()
+                .justify_center()
+                .items_start()
+                .h(r(high))
+                .pl(r(if wide { 1.125 } else { 0.875 }))
+                .pr(r(0.875))
+                .children(art.map(|p| img(p).absolute().right_0().top_0().h_full().w(u(328.0 * scale)).object_fit(ObjectFit::Fill).rounded_tr(r(0.55)).rounded_br(r(0.55))))
+                .children(Self::you(scale))
+                .child(div().text_color(accent).font_family(mono()).font_weight(FontWeight::BOLD).text_size(r(0.625)).line_height(r(0.625)).child(format!("ORBITED · {season}")))
+                .child(name.mt(r(0.4375)).when(!wide, |d| d.max_w(r(11.25))).text_size(r(if wide { 1.375 } else { 1.0625 })).line_height(relative(1.15)))
+                .child(div().flex().items_center().gap(r(0.5625)).mt(r(0.625)).child(Self::action(false)).child(div().whitespace_nowrap().text_color(c("txt3")).font_weight(FontWeight::MEDIUM).text_size(r(0.6875)).child(sub)))
+                .child(common::tick(66))
+        };
+        // Where the light flies from when the icon takes over.
+        let spot = canvas(move |b, _, _| light.set(point(b.right() - b.size.height * 0.5, b.top() + b.size.height * 0.6)), |_, _, _, _| ()).absolute().inset_0();
+        div().relative().w_full().child(card.child(spot)).child(common::measure(&self.width))
+    }
+}
+
+/// The icon on the activity bar, right under the bell: put it there and leave it, it draws nothing while there is no story or
+/// it wasn't watched yet.
+pub struct EntryIcon {
+    /// The pointer came over it: the moon runs a lap.
+    lap: usize,
+    middle: Rc<Cell<Point<Pixels>>>,
+    _again: Subscription,
+}
+
+impl EntryIcon {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let o = orbited(cx);
+        EntryIcon { lap: 0, middle: Rc::default(), _again: cx.observe(&o, |_, _, cx| cx.notify()) }
+    }
+
+    pub fn shown(cx: &mut App) -> bool {
+        orbited(cx).read(cx).entry == Entry::Icon
+    }
+
+    /// The moon after `share` of a lap from where it rests; behind the planet it is out of sight.
+    fn moon(share: f32, color: Hsla) -> Div {
+        const PX: f32 = 26.0 / 24.0;
+        let (x, y) = on_orbit(0.5 + share, (12.0, 12.2), (10.4, 4.0), -30.0);
+        let hidden = (0.11..0.39).contains(&share.rem_euclid(1.0));
+        div().absolute().left(px((x - 2.8) * PX)).top(px((y - 2.8) * PX)).size(px(5.6 * PX)).rounded_full().border(px(0.8 * PX)).border_color(c("panel")).bg(color).when(hidden, |d| d.opacity(0.0))
+    }
+
+    /// The card's light on its way here, five lights in an arc, and then the word that says where the story went.
+    fn arrival(&self, since: Duration, from: Point<Pixels>, still: bool) -> Option<AnyElement> {
+        let middle = self.middle.clone();
+        if since < FLIGHT {
+            if still {
+                return None;
+            }
+            let Heat { hot, warm, .. } = heat();
+            let lights = (0..5).map(move |i| {
+                let middle = middle.clone();
+                let size = 10.0 * (1.0 - i as f32 * 0.17);
+                div()
+                    .absolute()
+                    .rounded_full()
+                    .bg(hot)
+                    .shadow(vec![BoxShadow { color: warm, offset: Point::default(), blur_radius: px(8.0), spread_radius: px(2.0), inset: false }])
+                    .size(px(size))
+                    .with_animation(("orbited-light", i as usize), Animation::new(FLIGHT + Duration::from_millis(i * 34)).with_easing(ease_in_out), move |d, k| {
+                        let to = middle.get();
+                        let top = point(from.x + (to.x - from.x) * 0.45, from.y.min(to.y) - px(70.0));
+                        // A curve that leaves upward and falls to the bar.
+                        let at = |a: Pixels, b: Pixels, c: Pixels| a * ((1.0 - k) * (1.0 - k)) + b * (2.0 * k * (1.0 - k)) + c * (k * k);
+                        d.left(at(from.x, top.x, to.x) - px(size / 2.0)).top(at(from.y, top.y, to.y) - px(size / 2.0)).opacity((k * 8.0).min(1.0) * (1.0 - i as f32 * 0.2))
+                    })
+            });
+            // Over everything, counted from the window's corner.
+            return Some(deferred(anchored().position(Point::default()).child(div().relative().size(px(1.0)).children(lights))).with_priority(3).into_any_element());
+        }
+        (since < FLIGHT + COACH).then(|| {
+            let word = div()
+                .absolute()
+                .left(px(48.0))
+                .top(px(3.0))
+                .h(px(30.0))
+                .flex()
+                .items_center()
+                .px(r(0.75))
+                .rounded(r(0.5))
+                .border_1()
+                .border_color(c("accent").opacity(0.42))
+                .bg(c("panel"))
+                .shadow_lg()
+                .font_family(common::sans())
+                .text_color(c("txt2"))
+                .text_size(r(0.75))
+                .whitespace_nowrap()
+                .child(common::rich(&t("orbited.coach"), FontWeight::SEMIBOLD));
+            deferred(word).with_priority(3).into_any_element()
+        })
+    }
+}
+
+impl Render for EntryIcon {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let o = orbited(cx);
+        let me = o.read(cx);
+        let (Entry::Icon, Some(live)) = (me.entry, &me.live) else { return div().into_any_element() };
+        let season = live.w.season.clone();
+        let (fresh, from) = (me.fresh.map(|f| f.elapsed()), me.light.get());
+        let still = cx.reduce_motion();
+        let lit = fresh.is_some();
+        // Out of sight until its light has landed.
+        let landed = still || fresh.is_none_or(|f| f >= FLIGHT);
+        let moon = if lit && landed && !still {
+            Self::moon(common::clock() / 3.2, heat().hot).into_any_element()
+        } else if self.lap > 0 && !still {
+            let lap = Animation::new(Duration::from_secs(1));
+            div().absolute().inset_0().with_animation(("orbited-lap", self.lap), lap, |d, k| d.child(Self::moon(k, heat().warm))).into_any_element()
+        } else {
+            Self::moon(0.0, c("accent")).into_any_element()
+        };
+        let middle = self.middle.clone();
+        let cell = div()
+            .id("orbited-open")
+            .role(Role::Button)
+            .aria_label(tp("orbited.icon.label", &[("season", &season)]))
+            .tooltip(tip(tp("orbited.icon.title", &[("season", &season)])))
+            .tab_index(0)
             .relative()
             .flex()
-            .flex_col()
+            .flex_none()
             .items_center()
             .justify_center()
-            .gap(em(1.0))
-            .p(em(2.0))
-            .bg(rgb(INK))
-            .when_some(poster, |d, p| d.child(img(p).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).opacity(0.5)))
-            .child(div().text_color(rgb(AMBER)).font_weight(FontWeight::BOLD).text_size(em(0.95)).child("ORBITED"))
-            .child(div().text_color(rgb(CREAM)).font_weight(FontWeight::BOLD).text_size(em(2.4)).text_center().child(tp("orbited.card.ready", &[("season", &w.season)])))
-            .child(div().text_color(rgb(CREAM)).opacity(0.7).child(tp("orbited.card.sub", &[("count", &count.to_string()), ("min", &minutes.to_string())])))
-            .child(controls::button("watch", t("orbited.card.watch"), Look::Main).on_click(cx.listener(|this, _, _, cx| this.start(cx))))
-    }
-
-    fn slide(&self, s: &Slide, i: usize) -> Div {
-        let (fg, accent): (Hsla, Hsla) = (rgb(s.fg).into(), rgb(s.accent).into());
-        let mut body = div().size_full().relative().flex().flex_col().justify_center().gap(em(0.9)).px(em(2.0)).pt(em(3.0)).pb(em(2.0)).bg(rgb(s.bg));
-        if let Some(k) = &s.kicker {
-            body = body.child(div().text_color(fg).opacity(0.8).font_weight(FontWeight::SEMIBOLD).text_size(em(1.15)).child(k.clone()));
-        }
-        if let Some(hero) = &s.hero {
-            body = body.child(div().text_color(accent).font_weight(FontWeight::EXTRA_BOLD).text_size(em(if hero.chars().count() > 8 { 3.4 } else { 4.8 })).line_height(relative(1.0)).child(hero.clone()));
-        }
-        body = body.child(div().text_color(fg).font_weight(FontWeight::EXTRA_BOLD).text_size(em(if s.hero.is_some() { 1.8 } else { 2.9 })).line_height(relative(1.05)).child(s.head.clone()));
-        body = body.children(s.lines.iter().filter(|l| !l.is_empty()).map(|l| div().text_color(fg).font_weight(FontWeight::SEMIBOLD).text_size(em(1.1)).opacity(0.9).child(l.clone())));
-        body = body.child(self.chart(&s.chart, fg, accent));
-        body.child(div().absolute().bottom(em(1.0)).left(em(2.0)).text_color(fg).opacity(0.4).text_size(em(0.8)).child(format!("orbiterm.dev · {}/{}", i + 1, self.slides.len())))
-    }
-
-    fn chart(&self, chart: &Chart, fg: Hsla, accent: Hsla) -> Div {
-        match chart {
-            Chart::None => div(),
-            Chart::Hours(v, peak) => {
-                let top = v.iter().copied().fold(1e-9, f64::max);
-                div().flex().items_end().gap(em(0.15)).h(em(5.0)).mt(em(1.0)).children(v.iter().enumerate().map(|(h, x)| div().flex_1().h(relative((x / top).clamp(0.04, 1.0) as f32)).rounded_t(px(2.0)).bg(if h == *peak { accent } else { fg.opacity(0.35) })))
-            }
-            Chart::Days(v) if !v.is_empty() => {
-                let top = v.iter().copied().fold(1e-9, f64::max);
-                let take = v.len().min(60);
-                let tail = &v[v.len() - take..];
-                div().flex().items_end().gap(px(1.0)).h(em(4.0)).mt(em(1.0)).children(tail.iter().map(|x| div().flex_1().h(relative((x / top).clamp(0.03, 1.0) as f32)).bg(accent.opacity(if *x > 0.0 { 0.9 } else { 0.2 }))))
-            }
-            Chart::Places(v) if !v.is_empty() => {
-                let worst = v.iter().copied().fold(1.0, f64::max);
-                div().flex().items_end().gap(em(0.2)).h(em(5.0)).mt(em(1.0)).children(v.iter().map(|p| div().flex_1().h(relative((1.0 - (p - 1.0) / worst.max(2.0)).clamp(0.08, 1.0) as f32)).rounded_t(px(2.0)).bg(if *p <= 3.0 { accent } else { fg.opacity(0.4) })))
-            }
-            Chart::Models(v) => div().flex().flex_col().gap(em(0.35)).mt(em(1.0)).children(v.iter().map(|(name, share)| {
-                let frac = if *share <= 1.0 { *share } else { *share / 100.0 };
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(em(0.6))
-                    .child(div().w(em(9.0)).flex_none().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(em(0.9)).text_color(fg).child(name.clone()))
-                    .child(div().flex_1().h(em(0.5)).rounded_full().bg(fg.opacity(0.18)).child(div().h_full().w(relative(frac.clamp(0.0, 1.0) as f32)).rounded_full().bg(accent)))
-            })),
-            _ => div(),
-        }
-    }
-}
-
-impl Focusable for WrappedView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Render for WrappedView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (card_w, card_h) = (em(24.0), em(42.0));
-        let inner = match &self.w {
-            Load::Loading => div().size_full().flex().items_center().justify_center().bg(rgb(INK)).text_color(rgb(CREAM)).child(t("account.loading")),
-            Load::Failed(code) => div().size_full().flex().items_center().justify_center().p(em(2.0)).bg(rgb(INK)).text_color(rgb(CREAM)).text_center().child(if code == "not_live" { t("orbited.card.watch") } else { common::error_text(code) }),
-            Load::Ready(w) => match self.at {
-                None => self.start_card(&w.clone(), cx),
-                Some(i) => match self.slides.get(i) {
-                    Some(s) => self.slide(s, i),
-                    None => div(),
-                },
-            },
-        };
-        let bars = self.at.map(|at| {
-            div().absolute().top(em(0.8)).left(em(1.0)).right(em(1.0)).flex().gap(em(0.25)).children((0..self.slides.len()).map(|i| {
-                let fg = self.slides.get(at).map_or(0xffffff, |s| s.fg);
-                div().flex_1().h(px(3.0)).rounded_full().bg(rgb(fg).opacity(if i <= at { 0.95 } else { 0.25 }))
-            }))
-        });
-        let _ = window;
-        let tap = |id: &'static str, by: isize, cx: &mut Context<Self>| div().id(id).absolute().top_0().bottom_0().w(relative(if by < 0 { 0.3 } else { 0.7 })).map(|d| if by < 0 { d.left_0() } else { d.right_0() }).on_click(cx.listener(move |this, _, window, cx| this.step(by, window, cx)));
-        // The story is modal: arrows, space and Enter step it, Esc closes it.
-        div()
-            .id("wrapped")
-            .track_focus(&self.focus)
-            .key_context("Wrapped")
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                match ev.keystroke.key.as_str() {
-                    "right" | "space" | "enter" | "down" => this.step(1, window, cx),
-                    "left" | "up" => this.step(-1, window, cx),
-                    "escape" => layer::close_sheet(window, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
-            .relative()
-            .w(card_w)
-            .h(card_h)
-            .overflow_hidden()
-            .rounded(em(1.0))
+            .size(px(36.0))
+            .rounded(px(6.0))
             .border_1()
-            .border_color(ca("accent", 0.4))
-            .shadow_lg()
-            .child(inner)
-            .children(bars)
-            .when(self.at.is_some(), |d| d.child(tap("prev", -1, cx)).child(tap("next", 1, cx)))
-            .child(div().absolute().top(em(1.4)).right(em(0.8)).child(ui::icon_button("close", ui::icons::CLOSE, t("common.close")).on_click(|_, window, cx| layer::close_sheet(window, cx))))
+            .border_color(transparent_black())
+            .cursor_pointer()
+            .when(lit, |d| d.rounded_full().bg(ca("accent", 0.14)).shadow(vec![BoxShadow { color: ca("accent", 0.4), offset: Point::default(), blur_radius: px(12.0), spread_radius: px(1.0), inset: false }]))
+            .hover(|s| s.bg(ca("accent", 0.1)))
+            .focus_visible(|s| s.border_color(c("accent")))
+            .on_hover(cx.listener(|me, over: &bool, _, cx| {
+                // The next look begins at rest.
+                me.lap = if *over { me.lap + 1 } else { 0 };
+                orbited(cx).update(cx, |o, cx| o.calm(cx));
+                cx.notify();
+            }))
+            .on_click(|_, window, cx| {
+                orbited(cx).update(cx, |o, cx| o.calm(cx));
+                open(window, cx);
+            })
+            .child(div().relative().size(px(26.0)).child(svg().data(ICON.as_bytes()).size_full().text_color(if lit { heat().warm } else { c("txt3") })).child(moon))
+            .child(canvas(move |b, _, _| middle.set(b.center()), |_, _, _, _| ()).absolute().inset_0())
+            .when(!landed, |d| d.opacity(0.0));
+        div()
+            .relative()
+            .child(cell)
+            .children(fresh.and_then(|since| self.arrival(since, from, still)))
+            .when(lit && landed && !still, |d| d.child(common::tick(50)))
+            .into_any_element()
     }
-}
-
-/// Opens the story in a sheet over the window.
-pub fn open(window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| WrappedView::new(window, cx));
-    layer::sheet(view, window, cx);
-}
-
-/// The same over numbers that are given.
-pub fn open_with(w: Wrapped, at: Option<usize>, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| WrappedView::with_data(w, at, cx));
-    layer::sheet(view, window, cx);
 }

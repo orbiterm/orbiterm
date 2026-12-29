@@ -16,12 +16,14 @@ use orbiterm_model::streamer;
 use orbiterm_ui::{modes, party, shape};
 use orbiterm_ui_community::welcome::tips;
 use orbiterm_ui_notes::NotePanel;
+use orbiterm_ui_profile::wrapped;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
 
 /// Where a panel's counters stood when it was cleared, to count on from there until midnight.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Cleared {
     at: f64,
     day: f64,
@@ -88,6 +90,8 @@ pub struct Home {
     drop: Option<(Area, Option<&'static str>)>,
     menu: Option<(Entity<menu::Menu>, Subscription)>,
     notes: Option<Entity<NotePanel>>,
+    /// The year's story, under the first panel while it waits to be watched.
+    story: Entity<wrapped::EntryCard>,
     _subs: Vec<Subscription>,
 }
 
@@ -153,7 +157,8 @@ impl Home {
         cx.set_global(Here(cx.weak_entity()));
         let hub = Hub::global(cx);
         let layout = Layout::global(cx);
-        let subs = vec![cx.subscribe(&hub, |_, _, _: &HubEvent, cx| cx.notify()), cx.observe(&layout, |_, _, cx| cx.notify())];
+        let story = cx.new(wrapped::EntryCard::new);
+        let subs = vec![cx.subscribe(&hub, |_, _, _: &HubEvent, cx| cx.notify()), cx.observe(&layout, |_, _, cx| cx.notify()), cx.observe(&story, |_, _, cx| cx.notify())];
         // The clocks and ages. Nothing is drawn while another tab is in front.
         cx.spawn(async move |this, cx| {
             loop {
@@ -174,7 +179,7 @@ impl Home {
             hub,
             layout,
             focus: cx.focus_handle(),
-            cleared: HashMap::new(),
+            cleared: kept_clearings(),
             range,
             history: None,
             asked: 0.0,
@@ -186,6 +191,7 @@ impl Home {
             drop: None,
             menu: None,
             notes: None,
+            story,
             _subs: subs,
         }
     }
@@ -217,6 +223,8 @@ impl Home {
                 },
             );
         }
+        let kept: HashMap<&str, serde_json::Value> = self.cleared.iter().filter_map(|(id, c)| Some((*id, serde_json::to_value(c).ok()?))).collect();
+        prefs::set("radar.cleared", serde_json::json!(kept));
         cx.notify();
     }
 
@@ -229,6 +237,10 @@ impl Home {
             })
         };
         let mut items = Vec::new();
+        if id == "p-notes" {
+            items.push(menu::Item::new(t("app.menu.notesAi"), orbiterm_ui_notes::open_ai));
+            items.push(menu::Item::Separator);
+        }
         if CLEARABLE.contains(&id) {
             items.push(with("app.menu.clear", |h, id, cx| h.clear(id, true, cx)));
             if self.cleared(id, cx).is_some() {
@@ -471,11 +483,16 @@ impl Home {
             return None;
         }
         let mut out = div().flex().min_w_0().min_h_0().size_full().when(area == Area::Right, |d| d.flex_col());
+        let mut story = (area == Area::Right && wrapped::EntryCard::shown(cx)).then(|| div().flex_none().pt(px(GAP)).child(self.story.clone()));
+        let under = if shown.contains(&"p-research") { Some("p-research") } else { shown.first().copied() };
         for (i, id) in shown.iter().enumerate() {
             if i > 0 {
                 out = out.child(self.line(LineDrag::Between(area, shown[i - 1], id), t("layout.sash.title"), cx));
             }
             out = out.child(if *id == "p-notes" { self.note(area, window, cx) } else { self.panel(id, area, cx) });
+            if under == Some(*id) {
+                out = out.children(story.take());
+            }
         }
         if self.drop == Some((area, None)) {
             out = out.child(div().flex_none().map(|d| if area == Area::Right { d.h(px(60.0)).w_full().mt(px(GAP)) } else { d.w(px(60.0)).h_full().ml(px(GAP)) }).border_1().border_dashed().border_color(c("accent")).bg(ca("accent", 0.07)));
@@ -576,6 +593,12 @@ impl Home {
     }
 }
 
+/// The panels cleared before a restart; `cleared` drops the ones of another day.
+fn kept_clearings() -> HashMap<&'static str, Cleared> {
+    let kept = prefs::get("radar.cleared").unwrap_or_default();
+    CLEARABLE.into_iter().filter_map(|id| Some((id, serde_json::from_value(kept.get(id)?.clone()).ok()?))).collect()
+}
+
 fn at_least(p: Pixels) -> Pixels {
     p.max(px(0.0))
 }
@@ -612,6 +635,14 @@ impl Render for Home {
         div()
             .track_focus(&self.focus)
             .key_context("Home")
+            // Not while something is written: a field keeps the key for itself.
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let k = &ev.keystroke;
+                if this.focus.is_focused(window) && k.key_char.as_deref().unwrap_or(&k.key) == "?" && !k.modifiers.platform && !k.modifiers.control {
+                    cx.stop_propagation();
+                    orbiterm_ui_settings::open_cheatsheet(window, cx);
+                }
+            }))
             .relative()
             .size_full()
             .flex()

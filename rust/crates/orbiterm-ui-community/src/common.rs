@@ -1,6 +1,5 @@
 //! What the screens of this crate share: reading the server's JSON, loading states, error texts and pictures drawn from SVG.
 
-use chrono::{Local, TimeZone};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, now_ms, t, tp};
@@ -89,14 +88,11 @@ pub fn tokens(n: f64) -> String {
     format!("{text}{unit}")
 }
 
-/// An ISO date or time as the language writes it ("5 Nov 2026").
+/// An ISO date or time as the language writes it ("Nov 5, 2026").
 pub fn date_of(iso: &str) -> String {
     let day = iso.get(..10).unwrap_or(iso);
     match chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d") {
-        Ok(d) => {
-            use chrono::Datelike;
-            format!("{} {} {}", d.day(), orbiterm_ui::fmt::month(d), d.year())
-        }
+        Ok(d) => orbiterm_ui::fmt::day_year(d),
         Err(_) => String::new(),
     }
 }
@@ -135,23 +131,7 @@ pub fn ago(iso: &str) -> String {
     }
 }
 
-/// How long ago a time was, as the pages' `I18N.fmtRelative` says it: "3 min ago", "Yesterday", "5 Nov 2026" after a month.
-pub fn since(ms: f64) -> String {
-    let count = |k: &str, n: i64| tp(k, &[("count", &n.to_string())]);
-    let min = ((now_ms() - ms).max(0.0) / 60000.0) as i64;
-    if min < 60 {
-        return if min < 1 { t("common.time.now") } else { count("common.time.min", min) };
-    }
-    if min < 1440 {
-        return count("common.time.hour", min / 60);
-    }
-    let day = |ms: f64| Local.timestamp_millis_opt(ms as i64).single().map(|d| d.date_naive()).unwrap_or_default();
-    match (day(now_ms()) - day(ms)).num_days() {
-        1 => t("common.time.yesterday"),
-        n if n < 30 => count("common.time.day", n.max(1)),
-        _ => date_of(&day(ms).to_string()),
-    }
-}
+pub use orbiterm_ui::fmt::since;
 
 /// Opens a web address in the browser, when it is one that is safe to open.
 pub fn open_url(url: &str, cx: &mut App) {

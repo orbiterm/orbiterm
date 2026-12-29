@@ -74,12 +74,12 @@ pub fn error_text(code: &str, until: Option<&str>) -> String {
     err_msg(code)
 }
 
-/// "11 Dec 2026 · 15:20", or empty for no date.
+/// "Dec 11, 2026 · 15:20", or empty for no date.
 pub fn long_date(iso: &str) -> String {
-    use chrono::{Datelike, Local, TimeZone, Timelike};
+    use chrono::{Local, TimeZone, Timelike};
     let Some(ms) = crate::common::iso_ms(iso) else { return String::new() };
     let Some(d) = Local.timestamp_millis_opt(ms as i64).single() else { return String::new() };
-    format!("{} {} {} · {:02}:{:02}", d.day(), ui::fmt::month(d.date_naive()), d.year(), d.hour(), d.minute())
+    format!("{} · {:02}:{:02}", ui::fmt::day_year(d.date_naive()), d.hour(), d.minute())
 }
 
 /// A text with one `{name}` that is drawn in an element of its own (a bold file name, a key): the text before, the element,

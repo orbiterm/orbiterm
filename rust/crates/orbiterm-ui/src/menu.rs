@@ -35,6 +35,8 @@ pub struct Menu {
     items: Vec<Item>,
     at: Point<Pixels>,
     focus: FocusHandle,
+    /// What had the keys: they go back to it.
+    before: Option<FocusHandle>,
     picked: Option<usize>,
 }
 
@@ -42,11 +44,21 @@ impl EventEmitter<DismissEvent> for Menu {}
 
 impl Menu {
     pub fn open(items: Vec<Item>, at: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<Menu> {
-        let menu = cx.new(|cx| Menu { items, at, focus: cx.focus_handle(), picked: None });
+        let before = window.focused(cx);
+        let menu = cx.new(|cx| Menu { items, at, focus: cx.focus_handle(), before, picked: None });
         window.focus(&menu.read(cx).focus.clone(), cx);
         // Else the click that opens it gives the keys to the view it lies over.
         window.prevent_default();
         menu
+    }
+
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus.is_focused(window)
+            && let Some(before) = self.before.take()
+        {
+            window.focus(&before, cx);
+        }
+        cx.emit(DismissEvent);
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -75,7 +87,12 @@ impl Menu {
             .text_color(color)
             .when(self.picked == Some(i), |d| d.bg(ca("accent", 0.22)).text_color(c("hi")))
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                this.picked = over.then_some(i);
+                // The row the pointer came to may hear of it before the one it left.
+                if *over {
+                    this.picked = Some(i);
+                } else if this.picked == Some(i) {
+                    this.picked = None;
+                }
                 cx.notify();
             }))
             .on_click(cx.listener(move |this, _, window, cx| this.run(i, window, cx)))
@@ -84,7 +101,7 @@ impl Menu {
     fn run(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Item::Action { act, .. } | Item::Choice { act, .. }) = self.items.get(i) else { return };
         let act = act.clone();
-        cx.emit(DismissEvent);
+        self.leave(window, cx);
         window.defer(cx, move |window, cx| act(window, cx));
     }
 }
@@ -96,7 +113,7 @@ impl Focusable for Menu {
 }
 
 impl Render for Menu {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows: Vec<AnyElement> = self.items.iter().enumerate().map(|(i, item)| match item {
             Item::Off(label) => div().px(em(0.8)).py(em(0.35)).whitespace_nowrap().text_color(c("dim")).child(label.clone()).into_any_element(),
             Item::Separator => div().h(px(1.0)).my(em(0.35)).bg(ca("accent", 0.18)).into_any_element(),
@@ -127,13 +144,16 @@ impl Render for Menu {
                             this.run(i, window, cx);
                         }
                     }
-                    "escape" => cx.emit(DismissEvent),
+                    "escape" => this.leave(window, cx),
                     _ => return,
                 }
                 cx.stop_propagation();
             }))
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.leave(window, cx)))
             .occlude()
+            .id("menu")
+            .max_h(window.viewport_size().height - px(16.0))
+            .overflow_y_scroll()
             .min_w(em(14.0))
             .p(em(0.35))
             .flex()

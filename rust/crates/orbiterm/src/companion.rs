@@ -129,6 +129,11 @@ pub fn toggle(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// The user's own profile shows her as she is here, not as the server last heard.
+fn tell_profile(cx: &mut App) {
+    orbiterm_ui_profile::profile::set_own_mascot(Some(if mascot::stored_enabled() { i64::from(mascot::mischief()) } else { -1 }), cx);
+}
+
 pub fn init(window: &mut Window, cx: &mut App) {
     mascot::init(
         Rc::new(Hands),
@@ -140,10 +145,17 @@ pub fn init(window: &mut Window, cx: &mut App) {
         cx,
     );
     mascot::set_main(window, cx);
+    tell_profile(cx);
     let bus = settings::bus(cx);
     cx.subscribe(&bus, |_, what: &Changed, cx| match what {
-        Changed::Pref("mascotEnabled") => mascot::switched(cx),
-        Changed::Pref("mascotMischief") => mascot::set_mischief(mascot::mischief(), cx),
+        Changed::Pref("mascotEnabled") => {
+            mascot::switched(cx);
+            tell_profile(cx);
+        }
+        Changed::Pref("mascotMischief") => {
+            mascot::set_mischief(mascot::mischief(), cx);
+            tell_profile(cx);
+        }
         _ => {}
     })
     .detach();

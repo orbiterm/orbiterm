@@ -58,6 +58,7 @@ pub fn init(cx: &mut App) {
                 cx.update(|cx| {
                     git::on_ship_event(&event, cx);
                     accounts::draw_again(cx);
+                    crate::keys::sync(cx);
                 });
             }
         })
@@ -501,7 +502,7 @@ impl git::Host for ForGit {
         });
         let mut out: Vec<git::Live> = chats.collect();
         for (name, cwd, brief) in terminals(cx) {
-            if brief.is_none() && under(&cwd, top) {
+            if brief.is_none() && under(&cwd, top) && session::named(&name).is_some_and(|s| !s.finished()) {
                 out.push(git::Live { id: name, name: "terminal".into(), chat: false, status: "idle".into(), in_app: true });
             }
         }
@@ -517,7 +518,7 @@ impl git::Host for ForGit {
                 if let Some(main) = main {
                     let _ = main.update(cx, |_, window, cx| {
                         for name in &names {
-                            desk::with(name, window, cx, |w, id, window, cx| w.close(id, window, cx));
+                            desk::with(name, window, cx, |w, id, window, cx| w.end_deleted(id, &top, window, cx));
                         }
                     });
                 }
@@ -554,7 +555,14 @@ impl git::Host for ForGit {
         orbiterm_ui::pages::open_chat(sid, window, cx);
     }
 
-    fn deleted(&self, top: &str, _: &str, _: &str, _: bool, cx: &mut App) {
+    fn deleted(&self, top: &str, branch: &str, sha: &str, kept: bool, cx: &mut App) {
+        let hidden = streamer::on();
+        let branch = if hidden { streamer::fake("branch", branch) } else { branch.to_owned() };
+        let key = format!("dialog.wtDeleted.{}{}", if kept { "kept" } else { "was" }, if cfg!(windows) { ".win" } else { "" });
+        let line = tp(&key, &[("branch", &branch), ("sha", if hidden { "…" } else { sha })]);
+        for w in Desk::global(cx).read(cx).workspaces() {
+            w.update(cx, |w, cx| w.note_deleted(top, &line, cx));
+        }
         let top = top.to_owned();
         state(cx).offers.retain(|_, o| o.top != top);
         look(cx);

@@ -476,6 +476,7 @@ fn act(id: String, svg: &'static str, label: &str, tip: &str, danger: bool) -> S
         .child(t(label))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn item(cm: &Comment, scope: &'static str, first: bool, filter: bool, revealed: &HashSet<(i64, usize)>, doing: &Doing, color: Hsla, cx: &mut App) -> AnyElement {
     let by = &cm.by;
     let group = SharedString::from(format!("cmg-{scope}-{}", cm.id));

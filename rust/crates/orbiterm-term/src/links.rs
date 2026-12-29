@@ -34,6 +34,11 @@ static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 
 /// The link in `text` that covers byte `at`.
 pub fn find(text: &str, at: usize) -> Option<Range<usize>> {
+    if cfg!(windows)
+        && let Some(path) = windows_path(text, at)
+    {
+        return Some(path);
+    }
     for m in PATTERN.find_iter(text) {
         let m = m.ok()?;
         if m.start() > at {
@@ -44,6 +49,23 @@ pub fn find(text: &str, at: usize) -> Option<Range<usize>> {
         }
     }
     None
+}
+
+/// Windows' own way of writing a path, which Ghostty's pattern doesn't know: the word at `at` when it has a backslash or a drive in
+/// it, without the brackets and quotes around it.
+fn windows_path(text: &str, at: usize) -> Option<Range<usize>> {
+    let start = text[..at].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+    let end = text[at..].find(char::is_whitespace).map_or(text.len(), |i| at + i);
+    let word = text[start..end].trim_start_matches(['(', '[', '{', '<', '\'', '"', '`']);
+    let start = end - word.len();
+    let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '\'', '"', '`']);
+    let drive = matches!(word.as_bytes(), [d, b':', b'/', ..] if d.is_ascii_alphabetic());
+    ((drive || word.contains('\\')) && !word.contains("://") && (start..start + word.len()).contains(&at)).then(|| start..start + word.len())
+}
+
+/// Another computer's file (`\\host\share`): Windows would sign in there only to look whether it exists.
+fn elsewhere(path: &str) -> bool {
+    cfg!(windows) && path.len() > 1 && path.bytes().take(2).all(|b| b == b'/' || b == b'\\')
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +85,9 @@ pub fn resolve(link: &str, cwd: Option<&Path>) -> Option<Target> {
     if has_scheme(link) {
         return Some(existing_file_url(link).map_or_else(|| Target::Url(link.to_owned()), Target::File));
     }
+    if elsewhere(link) {
+        return None;
+    }
     let full = expand_file(link, cwd)?;
     // Windows ignores a trailing period when checking whether a path exists.
     if !(cfg!(windows) && full.extension().is_some_and(|ext| ext.is_empty())) && full.exists() {
@@ -73,10 +98,42 @@ pub fn resolve(link: &str, cwd: Option<&Path>) -> Option<Target> {
     (bare != full && Path::new(bare).exists()).then(|| Target::File(PathBuf::from(bare)))
 }
 
+/// The line and column a path link names ("file.rs:12", "file.rs:12:4", "file.rs#L12", "file.rs:5-12"), when `path`, the file it
+/// resolved to, doesn't itself end that way.
+pub fn position(link: &str, path: &Path) -> (Option<u32>, Option<u32>) {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if has_scheme(link) || link.ends_with(name) {
+        return (None, None);
+    }
+    let bare = link.strip_suffix('.').unwrap_or(link);
+    let first = |lines: &str| line_range(lines).filter(|l| *l > 0);
+    if let Some((_, lines)) = bare.rsplit_once("#L").filter(|(_, l)| first(l).is_some()).or_else(|| bare.rsplit_once(':').filter(|(_, l)| l.contains('-'))) {
+        return (first(lines), None);
+    }
+    let (mut rest, mut numbers) = (bare, Vec::new());
+    for _ in 0..2 {
+        match rest.rsplit_once(':') {
+            Some((head, n)) if is_number(n) => {
+                numbers.push(n.parse::<u32>().ok().filter(|n| *n > 0));
+                rest = head;
+            }
+            _ => break,
+        }
+    }
+    numbers.reverse();
+    (numbers.first().copied().flatten(), numbers.get(1).copied().flatten())
+}
+
 fn expand_file(link: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     let home = orbiterm_base::paths::home();
-    let expanded = if let Some(rest) = link.strip_prefix("~/") {
+    let expanded = if let Some(rest) = link.strip_prefix("~/").or_else(|| link.strip_prefix("~\\").filter(|_| cfg!(windows))) {
         home.join(rest)
+    } else if cfg!(windows)
+        && let [b'/', drive, b'/', ..] = link.as_bytes()
+        && drive.is_ascii_alphabetic()
+    {
+        // Git Bash's way of writing C:\...
+        PathBuf::from(format!("{}:{}", char::from(*drive), &link[2..]))
     } else if let Some(var) = link.strip_prefix('$') {
         let (name, rest) = var.split_once('/').unwrap_or((var, ""));
         let base = match name {
@@ -142,7 +199,11 @@ fn existing_file_url(link: &str) -> Option<PathBuf> {
         return None;
     }
     let path = rest.split(['?', '#']).next()?;
-    let exact = file_url_path(&decode_file_url_path(path)?);
+    let decoded = decode_file_url_path(path)?;
+    if elsewhere(&decoded) {
+        return None;
+    }
+    let exact = file_url_path(&decoded);
     if exact.exists() {
         return Some(exact);
     }

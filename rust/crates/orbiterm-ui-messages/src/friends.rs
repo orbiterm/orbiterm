@@ -49,6 +49,8 @@ enum Card {
 pub struct FriendsPage {
     store: Entity<Messages>,
     search: Entity<InputState>,
+    /// The language the fields' hints are in.
+    hinted: &'static str,
     add: Entity<InputState>,
     online: bool,
     said: Option<Said>,
@@ -153,6 +155,7 @@ impl FriendsPage {
         FriendsPage {
             store,
             search,
+            hinted: orbiterm_base::i18n::lang(),
             add,
             online: false,
             said: None,
@@ -1011,6 +1014,7 @@ fn skeleton(grid: Div) -> Div {
 
 impl Render for FriendsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        orbiterm_ui::controls::hints(&mut self.hinted, &[(&self.search, "cloud.friends.search"), (&self.add, "cloud.friends.addPlaceholder")], window, cx);
         let (list, loaded, offline, unread, fresh) = {
             let s = self.store.read(cx);
             (s.list.clone(), s.loaded, s.offline, s.unread(), !s.fresh.is_empty())

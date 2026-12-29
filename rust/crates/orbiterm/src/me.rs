@@ -89,6 +89,7 @@ pub fn init(cx: &mut App) {
     let me = global(cx);
     let Some(line) = Online::global(cx) else { return };
     sync::init(cx);
+    orbiterm_ui_profile::account::set_sync(switch_sync, cx);
     let look = |me: &Entity<Me>, cx: &mut App| {
         let known = registered(cx);
         me.update(cx, |me, cx| match (known, me.account.is_some()) {
@@ -118,27 +119,16 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+fn switch_sync(on: bool, cx: &mut App) {
+    let account = global(cx).read(cx).account.clone();
+    sync::enable(on, account.as_ref(), cx);
+}
+
 /// Picked in the account menu.
 pub fn chosen(event: &MenuEvent, window: &mut Window, cx: &mut App) {
     match event {
         MenuEvent::Settings | MenuEvent::Email => settings::open_settings(Some("account"), window, cx),
-        MenuEvent::Sync(on) => {
-            let account = global(cx).read(cx).account.clone();
-            sync::enable(*on, account.as_ref(), cx);
-        }
-        MenuEvent::Github => {
-            let ask = online::ask(cx, account::github_start);
-            cx.spawn(async move |cx| {
-                let got = ask.await;
-                cx.update(|cx| match got {
-                    // The browser does the rest; the line tells when it is done.
-                    Ok(url) if url.starts_with("https://github.com/login/oauth/authorize?") => cx.open_url(&url),
-                    Ok(_) => {}
-                    Err(e) => layer::toast_error(err_text(&e.code), cx),
-                });
-            })
-            .detach();
-        }
+        MenuEvent::Sync(on) => switch_sync(*on, cx),
         MenuEvent::Status(status) => {
             let status = status.clone();
             let ask = online::ask(cx, move |c| orbiterm_cloud::leaderboard::set_status(c, &status));

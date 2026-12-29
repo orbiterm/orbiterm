@@ -38,6 +38,11 @@ pub fn listens(pid: Pid) -> bool {
 }
 
 /// Everything under `pid`, down to `depth` levels, never itself.
+#[cfg(windows)]
+pub use sys::descendants;
+
+/// Everything under `pid`, down to `depth` levels, never itself.
+#[cfg(target_os = "macos")]
 pub fn descendants(pid: Pid, depth: usize) -> Vec<Pid> {
     let mut all = Vec::new();
     let mut level = children(pid);

@@ -224,6 +224,9 @@ pub struct SessionView {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Totals {
     pub live: i64,
+    /// Why no chat is live, on Windows: "noFolder", "noEntries", "notInteractive" or "notRunning".
+    #[serde(rename = "liveHint")]
+    pub live_hint: Option<&'static str>,
     #[serde(rename = "sessionsToday")]
     pub sessions_today: i64,
     #[serde(rename = "agentsToday")]

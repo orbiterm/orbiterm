@@ -63,7 +63,8 @@ mod system {
 
     /// The number on the Dock's icon; none takes it off.
     pub fn badge(_: Option<&Window>, n: usize) {
-        if hidden() {
+        thread_local!(static LAST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+        if hidden() || LAST.replace(n) == n {
             return;
         }
         unsafe {
@@ -127,36 +128,92 @@ mod system {
         }
     }
 
+    /// Whether the key that is being handled is one held down, sent again.
+    pub fn repeats() -> bool {
+        const KEY_DOWN: usize = 10;
+        unsafe {
+            let event: *mut AnyObject = msg_send![app(), currentEvent];
+            if event.is_null() {
+                return false;
+            }
+            // Only a key's event can be asked for it.
+            let kind: usize = msg_send![event, type];
+            kind == KEY_DOWN && msg_send![event, isARepeat]
+        }
+    }
+
     /// Whether the left mouse button is down, anywhere.
     pub fn left_down() -> bool {
         let pressed: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
         pressed & 1 != 0
     }
 
-    /// Where the pointer is, in the points GPUI uses for the screen (y down from the top of the first display).
-    pub fn pointer() -> Option<Point<Pixels>> {
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct Pair(f64, f64);
-        unsafe impl objc2::encode::Encode for Pair {
-            const ENCODING: objc2::encode::Encoding = objc2::encode::Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
-        }
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct Rect(Pair, Pair);
-        unsafe impl objc2::encode::Encode for Rect {
-            const ENCODING: objc2::encode::Encoding = objc2::encode::Encoding::Struct("CGRect", &[Pair::ENCODING, Pair::ENCODING]);
-        }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Pair(f64, f64);
+    unsafe impl objc2::encode::Encode for Pair {
+        const ENCODING: objc2::encode::Encoding = objc2::encode::Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect(Pair, Pair);
+    unsafe impl objc2::encode::Encode for Rect {
+        const ENCODING: objc2::encode::Encoding = objc2::encode::Encoding::Struct("CGRect", &[Pair::ENCODING, Pair::ENCODING]);
+    }
+
+    /// How high the first display is: the Mac's places count up from its bottom, GPUI's down from its top.
+    fn high() -> Option<f64> {
         unsafe {
-            let at: Pair = msg_send![class!(NSEvent), mouseLocation];
             let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
             let first: *mut AnyObject = msg_send![screens, firstObject];
             if first.is_null() {
                 return None;
             }
             let frame: Rect = msg_send![first, frame];
-            Some(point(px(at.0 as f32), px((frame.1.1 - at.1) as f32)))
+            Some(frame.1.1)
         }
+    }
+
+    /// Where the pointer is, in the points GPUI uses for the screen (y down from the top of the first display).
+    pub fn pointer() -> Option<Point<Pixels>> {
+        let at: Pair = unsafe { msg_send![class!(NSEvent), mouseLocation] };
+        Some(point(px(at.0 as f32), px((high()? - at.1) as f32)))
+    }
+
+    /// `window.bounds()` counts from the display the window is on, this from the first one, on whichever it is.
+    pub fn place(window: &Window) -> Option<Bounds<Pixels>> {
+        let frame: Rect = unsafe { msg_send![ns_window(window)?, frame] };
+        let (at, size_of) = (frame.0, frame.1);
+        Some(Bounds::new(point(px(at.0 as f32), px((high()? - at.1 - size_of.1) as f32)), size(px(size_of.0 as f32), px(size_of.1 as f32))))
+    }
+
+    /// The displays, counted as `place` counts.
+    pub fn screens() -> Option<Vec<Bounds<Pixels>>> {
+        let high = high()?;
+        let screens: *mut AnyObject = unsafe { msg_send![class!(NSScreen), screens] };
+        let count: usize = unsafe { msg_send![screens, count] };
+        let one = |i: usize| {
+            let frame: Rect = unsafe {
+                let screen: *mut AnyObject = msg_send![screens, objectAtIndex: i];
+                msg_send![screen, frame]
+            };
+            let (at, size_of) = (frame.0, frame.1);
+            Bounds::new(point(px(at.0 as f32), px((high - at.1 - size_of.1) as f32)), size(px(size_of.0 as f32), px(size_of.1 as f32)))
+        };
+        Some((0..count).map(one).collect())
+    }
+
+    pub fn number(window: &Window) -> Option<isize> {
+        unsafe { Some(msg_send![ns_window(window)?, windowNumber]) }
+    }
+
+    /// The number of the window seen at a place of the screen, ours or another app's, as if this one weren't there: a pinned
+    /// one lies over it, not under.
+    pub fn below(window: &Window, at: Point<Pixels>) -> Option<isize> {
+        let (own, at) = (number(window)?, Pair(f64::from(at.x), high()? - f64::from(at.y)));
+        let seen = |under: isize| -> isize { unsafe { msg_send![class!(NSWindow), windowNumberAtPoint: at, belowWindowWithWindowNumber: under] } };
+        let first = seen(0);
+        Some(if first == own { seen(own) } else { first }).filter(|n| *n > 0)
     }
 }
 
@@ -166,13 +223,14 @@ mod system {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::cell::RefCell;
     use std::ffi::c_void;
+    use orbiterm_web::native_win::{cloaked, edge, on_screen, style};
     use windows_sys::Win32::Foundation::{HWND, POINT};
     use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
     use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON, VK_SHIFT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, DestroyIcon, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetCursorPos, HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, IsWindow,
-        MB_OK, MessageBoxW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+        CreateIconIndirect, DestroyIcon, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetCursorPos, GetSystemMetrics, HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO,
+        IsWindow, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_EX_TRANSPARENT,
     };
     use windows_sys::core::GUID;
 
@@ -299,16 +357,16 @@ mod system {
             return;
         }
         let Some(h) = window.and_then(hwnd) else { return };
-        if CARRYING.with(|c| c.borrow().iter().any(|(w, shown)| *w == h as isize && *shown == n.min(10))) {
+        let now = CARRYING.with(|c| c.borrow().iter().find(|(w, _)| *w == h as isize).map_or(0, |(_, shown)| *shown));
+        if now == n.min(10) {
             return;
         }
         let done = TASKBAR.with(|t| {
             let mut t = t.borrow_mut();
-            let list = t.get_or_insert_with(|| Taskbar::make().unwrap_or(Taskbar(std::ptr::null_mut())));
-            if list.0.is_null() {
-                *t = None;
-                return false;
+            if t.is_none() {
+                *t = Taskbar::make();
             }
+            let Some(list) = t.as_ref() else { return false };
             if n == 0 {
                 return list.overlay(h, std::ptr::null_mut(), "");
             }
@@ -320,7 +378,7 @@ mod system {
         // The button may not exist yet: the next state asks again.
         CARRYING.with(|c| {
             let mut c = c.borrow_mut();
-            c.retain(|(w, _)| *w != h as isize && unsafe { IsWindow(*w as HWND) } != 0);
+            c.retain(|(w, _)| (*w != h as isize || !done) && unsafe { IsWindow(*w as HWND) } != 0);
             if done && n > 0 {
                 c.push((h as isize, n.min(10)));
             }
@@ -348,13 +406,25 @@ mod system {
 
     pub fn bring_all_to_front() {}
 
-    pub fn about(version: &str) {
-        let (text, title) = (wide(&format!("Orbiterm\nVersion {version}")), wide("Orbiterm"));
-        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK) };
+    /// The button that drags: the right one of a mouse whose buttons are swapped, which is what is asked for here.
+    pub fn left_down() -> bool {
+        unsafe { GetAsyncKeyState(i32::from(if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON })) < 0 }
     }
 
-    pub fn left_down() -> bool {
-        unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 }
+    pub fn shift_down() -> bool {
+        unsafe { GetAsyncKeyState(i32::from(VK_SHIFT)) < 0 }
+    }
+
+    pub fn number(window: &Window) -> Option<isize> {
+        hwnd(window).map(|h| h as isize)
+    }
+
+    /// The window seen at a place of the screen (in the points of `window`) as if this one weren't there, ours or another app's.
+    pub fn below(window: &Window, at: Point<Pixels>) -> Option<isize> {
+        let (own, scale) = (hwnd(window)?, window.scale_factor());
+        let (x, y) = ((f32::from(at.x) * scale) as i32, (f32::from(at.y) * scale) as i32);
+        let hit = |h: HWND| style(h) & WS_EX_TRANSPARENT == 0 && !cloaked(h) && edge(h).is_some_and(|r| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y));
+        on_screen().into_iter().find(|h| *h != own && hit(*h)).map(|h| h as isize)
     }
 
     /// Where the pointer is, in the points GPUI uses for the screen. Physical pixels over the scale of the display it is on.
@@ -399,13 +469,68 @@ pub fn bring_all_to_front() {
     system::bring_all_to_front();
 }
 
+#[cfg(target_os = "macos")]
 pub fn about() {
     system::about(crate::server::VERSION);
+}
+
+/// Whether the key that is being handled is one held down, sent again.
+#[cfg(target_os = "macos")]
+pub fn repeats() -> bool {
+    system::repeats()
 }
 
 /// Whether the left button is down, wherever the pointer is.
 pub fn left_down() -> bool {
     system::left_down()
+}
+
+/// Whether Shift is down. While Windows moves a window the keys don't come to it, so the keyboard is asked.
+pub fn shift_down(window: &Window) -> bool {
+    #[cfg(windows)]
+    if system::shift_down() {
+        return true;
+    }
+    window.modifiers().shift
+}
+
+/// Where a window is, in the points GPUI opens windows by, whichever display it is on.
+pub fn place(window: &Window) -> Bounds<Pixels> {
+    #[cfg(target_os = "macos")]
+    if let Some(b) = system::place(window) {
+        return b;
+    }
+    window.bounds()
+}
+
+/// Where a window goes back to when it is neither maximised nor full screen, counted as `place` counts, and which of them it is.
+pub fn kept_place(window: &Window) -> WindowBounds {
+    let shift = place(window).origin - window.bounds().origin;
+    let moved = |b: Bounds<Pixels>| Bounds::new(b.origin + shift, b.size);
+    match window.window_bounds() {
+        WindowBounds::Windowed(b) => WindowBounds::Windowed(moved(b)),
+        WindowBounds::Maximized(b) => WindowBounds::Maximized(moved(b)),
+        WindowBounds::Fullscreen(b) => WindowBounds::Fullscreen(moved(b)),
+    }
+}
+
+/// The displays, counted as `place` counts.
+pub fn screens(cx: &App) -> Vec<Bounds<Pixels>> {
+    #[cfg(target_os = "macos")]
+    if let Some(all) = system::screens() {
+        return all;
+    }
+    cx.displays().iter().map(|d| d.bounds()).collect()
+}
+
+/// What the system knows a window by.
+pub fn number(window: &Window) -> Option<isize> {
+    system::number(window)
+}
+
+/// The number of the window seen at a place of the screen, ours or another app's, as if this one weren't there.
+pub fn below(window: &Window, at: Point<Pixels>) -> Option<isize> {
+    system::below(window, at)
 }
 
 /// The pointer in the screen's points as GPUI has them.

@@ -1,10 +1,10 @@
 //! The windows with terminals: the main one, and those a tab or a terminal was moved to.
 
-use crate::look;
 use crate::ui::{self, ask, c, em, mono, one_line};
 use crate::window::{BiggerText, DefaultText, SmallerText, window_title_bar};
 use crate::workspace::{Cargo, Side, Workspace, WorkspaceEvent};
 use crate::window_options;
+use crate::{look, native};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_model::session::Restored;
@@ -66,7 +66,7 @@ impl Desk {
             }
             WorkspaceEvent::OpenFile(path, line) => cx.emit(DeskEvent::OpenFile(path.clone(), *line)),
         });
-        self.places.push(Place { window: window.window_handle(), workspace: workspace.clone(), bounds: window.bounds(), _events: events });
+        self.places.push(Place { window: window.window_handle(), workspace: workspace.clone(), bounds: native::place(window), _events: events });
     }
 
     pub fn workspaces(&self) -> Vec<Entity<Workspace>> {
@@ -86,7 +86,7 @@ impl Desk {
 
     fn look_at_bounds(&mut self, cx: &mut App) {
         for p in self.places.iter_mut().skip(1) {
-            if let Ok(b) = p.window.update(cx, |_, window, _| window.window_bounds().get_bounds()) {
+            if let Ok(b) = p.window.update(cx, |_, window, _| native::kept_place(window).get_bounds()) {
                 p.bounds = b;
             }
         }
@@ -116,14 +116,17 @@ impl Desk {
         self.places.iter().find(|p| p.workspace == *workspace).map(|p| p.window)
     }
 
-    /// The window at a place of the screen, the one in front first, and the place in it.
-    pub fn under(&self, at: Point<Pixels>, not: AnyWindowHandle, cx: &mut App) -> Option<(Entity<Workspace>, Point<Pixels>)> {
-        let order = cx.window_stack().unwrap_or_default();
-        let mut places: Vec<_> = self.places.iter().filter(|p| p.window != not).map(|p| (p.window, p.workspace.clone())).collect();
-        places.sort_by_key(|(w, _)| order.iter().position(|o| o == w).unwrap_or(usize::MAX));
-        places.into_iter().find_map(|(w, workspace)| {
-            let b = w.update(cx, |_, window, _| window.bounds()).ok()?;
-            b.contains(&at).then(|| (workspace, at - b.origin))
+    /// The window at a place of the screen as if `from` weren't there, and the place in it. None: another app's is seen there, or nothing.
+    pub fn under(&self, at: Point<Pixels>, from: &Window, cx: &mut App) -> Option<(Entity<Workspace>, Point<Pixels>)> {
+        let seen = native::below(from, at)?;
+        let (not, scale) = (from.window_handle(), from.scale_factor());
+        self.places.iter().filter(|p| p.window != not).find_map(|p| {
+            let inside = p.window.update(cx, |_, window, _| {
+                // On Windows a place is in the points of the window it is told by.
+                let by = if cfg!(windows) { scale / window.scale_factor() } else { 1.0 };
+                (native::number(window) == Some(seen)).then(|| at * by - native::place(window).origin)
+            });
+            Some((p.workspace.clone(), inside.ok()??))
         })
     }
 }
@@ -137,6 +140,19 @@ pub fn with(name: &str, window: &mut Window, cx: &mut App, f: impl FnOnce(&mut W
         return true;
     }
     place.update(cx, |_, window, cx| workspace.update(cx, |w, cx| f(w, id, window, cx))).is_ok()
+}
+
+/// The windows with terminals, as the Window menu lists them: the main one is Orbiterm.
+pub fn titles(cx: &mut App) -> Vec<(String, AnyWindowHandle)> {
+    let desk = Desk::global(cx);
+    let desk = desk.read(cx);
+    desk.places.iter().enumerate().map(|(i, p)| (if i == 0 { "Orbiterm".to_owned() } else { p.workspace.read(cx).front_title(cx) }, p.window)).collect()
+}
+
+/// The window the terminal of this session is in.
+pub fn window_of(name: &str, cx: &App) -> Option<AnyWindowHandle> {
+    let desk = cx.try_global::<Global_>()?.0.read(cx);
+    desk.places.iter().find(|p| p.workspace.read(cx).by_session(name, cx).is_some()).map(|p| p.window)
 }
 
 pub fn has(name: &str, cx: &mut App) -> bool {
@@ -177,6 +193,15 @@ pub fn hand_over(cargo: Cargo, to: &Entity<Workspace>, spot: Spot, cx: &mut App)
     });
 }
 
+/// Brings a terminal that was handed over to the front of the window it is in now.
+pub fn bring(id: EntityId, to: &Entity<Workspace>, cx: &mut App) {
+    let Some(window) = Desk::global(cx).read(cx).of(to) else { return };
+    let to = to.clone();
+    cx.defer(move |cx| {
+        let _ = window.update(cx, |_, window, cx| to.update(cx, |w, cx| w.focus_pane(id, window, cx)));
+    });
+}
+
 /// A window of its own for what was taken out of another.
 pub fn open(cargo: Cargo, bounds: Bounds<Pixels>, cx: &mut App) {
     open_with(bounds, cx, move |w, window, cx| w.load(cargo, Spot::Tab(None), window, cx));
@@ -190,7 +215,7 @@ pub fn numbers(b: Bounds<Pixels>) -> Value {
 pub fn placed(saved: &Value, cx: &App) -> Option<Bounds<Pixels>> {
     let n: Vec<f32> = saved.as_array()?.iter().filter_map(|v| v.as_f64().map(|v| v as f32)).collect();
     let [x, y, w, h] = n[..] else { return None };
-    let seen = cx.displays().iter().any(|d| d.bounds().contains(&point(px(x + w / 2.0), px(y + 20.0))));
+    let seen = native::screens(cx).iter().any(|d| d.contains(&point(px(x + w / 2.0), px(y + 20.0))));
     (seen && w > 200.0 && h > 150.0).then(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
 }
 
@@ -214,8 +239,13 @@ pub fn reopen(restored: Vec<Restored>, layout: Value, cx: &mut App) {
 fn open_with(bounds: Bounds<Pixels>, cx: &mut App, fill: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) {
     let mut options = window_options(bounds);
     options.window_min_size = Some(size(px(360.0), px(220.0)));
+    // What is torn off a pinned window is pinned too.
+    let pinned = cx.active_window().and_then(|a| Desk::global(cx).read(cx).in_window(a)).is_some_and(|w| crate::pin::is(w.entity_id(), cx));
     let opened = cx.open_window(options, |window, cx| {
         let workspace = cx.new(Workspace::new);
+        if pinned {
+            crate::pin::set(workspace.entity_id(), true, window, cx);
+        }
         workspace.update(cx, |w, cx| fill(w, window, cx));
         Desk::global(cx).update(cx, |d, cx| {
             d.add(&workspace, window, cx);
@@ -230,7 +260,13 @@ fn open_with(bounds: Bounds<Pixels>, cx: &mut App, fill: impl FnOnce(&mut Worksp
         let view = cx.new(|cx| {
             let looked = cx.observe_window_activation(window, |_, _, cx| crate::joins::looked_at(cx));
             let lost = cx.on_focus_lost(window, |this: &mut TabsWindow, window, cx| this.workspace.update(cx, |w, cx| w.catch_focus(window, cx)));
-            TabsWindow { _subs: [cx.observe(&workspace, |_, _, cx| cx.notify()), looked, lost], workspace }
+            let moved = cx.observe_window_bounds(window, |this: &mut TabsWindow, window, cx| {
+                let was = std::mem::replace(&mut this.place, native::place(window));
+                if was.origin != this.place.origin && was.size == this.place.size {
+                    crate::windrag::moved(&this.workspace, was, window, cx);
+                }
+            });
+            TabsWindow { _subs: [cx.observe(&workspace, |_, _, cx| cx.notify()), looked, lost, moved], place: native::place(window), workspace }
         });
         cx.new(|cx| gpui_base::Root::new(view, window, cx))
     });
@@ -247,8 +283,9 @@ fn close(workspace: &Entity<Workspace>, cx: &mut App) {
     if own.update(cx, |_, window, cx| workspace.update(cx, |w, cx| w.holds_env(window, cx))).unwrap_or(false) {
         return;
     }
+    crate::pin::forget(workspace.entity_id(), cx);
     let place = desk.update(cx, |d, _| d.places.remove(at));
-    let bounds = own.update(cx, |_, window, _| window.bounds()).unwrap_or_default();
+    let bounds = own.update(cx, |_, window, _| native::place(window)).unwrap_or_default();
     let (shape, panes) = workspace.update(cx, |w, _| (w.shape(bounds), w.empty()));
     let main = desk.read(cx).places.first().map(|p| (p.window, p.workspace.clone()));
     if let Some((window, main)) = main {
@@ -281,7 +318,7 @@ pub fn merge_all(cx: &mut App) {
     let Some((_, main)) = places.first().cloned() else { return };
     for (window, workspace) in places.into_iter().skip(1) {
         let cargos = window.update(cx, |_, window, cx| {
-            workspace.update(cx, |w, cx| std::iter::from_fn(|| w.unload_tab(0, window, cx)).collect::<Vec<_>>())
+            workspace.update(cx, |w, cx| w.unload_all(window, cx))
         });
         for cargo in cargos.unwrap_or_default() {
             hand_over(cargo, &main, Spot::Tab(None), cx);
@@ -291,7 +328,9 @@ pub fn merge_all(cx: &mut App) {
 
 struct TabsWindow {
     workspace: Entity<Workspace>,
-    _subs: [Subscription; 3],
+    /// Where it was last.
+    place: Bounds<Pixels>,
+    _subs: [Subscription; 4],
 }
 
 impl Render for TabsWindow {
@@ -299,8 +338,13 @@ impl Render for TabsWindow {
         window.set_rem_size(px(ui::TEXT * look::ui_scale()));
         let title = self.workspace.read(cx).front_title(cx);
         window.set_window_title(&title);
-        div()
+        let root = div()
             .key_context("Tabs")
+            .capture_key_down(|ev, window, cx| {
+                if ev.keystroke.key == "escape" && crate::windrag::escape(window.window_handle(), cx) {
+                    cx.stop_propagation();
+                }
+            })
             .on_action(|_: &BiggerText, window, cx| look::text_size(Some(1.0), window, cx))
             .on_action(|_: &SmallerText, window, cx| look::text_size(Some(-1.0), window, cx))
             .on_action(|_: &DefaultText, window, cx| look::text_size(None, window, cx))
@@ -312,9 +356,19 @@ impl Render for TabsWindow {
             .text_color(c("txt"))
             .text_size(em(1.0))
             .font_family(mono())
-            .child(window_title_bar("tabs-top", window).h(px(36.0)).child(one_line(title).flex_1().text_center().text_color(c("txt3"))).child(div().w(px(64.0)).flex_none()))
+            .child(
+                ui::caption::with_buttons(
+                    window_title_bar("tabs-top", window).child(one_line(title).flex_1().text_center().text_color(c("txt3"))).child(div().w(px(64.0)).flex_none()),
+                    ui::caption::Controls::ALL,
+                    window,
+                    cx,
+                )
+                .h(px(36.0))
+                .flex_none(),
+            )
             .child(div().flex_1().min_h_0().child(self.workspace.clone()))
             .children(ui::layer::layers(window, cx))
-            .children(ask::layer(window, cx))
+            .children(ask::layer(window, cx));
+        crate::menubar::attach(root, window, cx)
     }
 }

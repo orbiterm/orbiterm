@@ -7,7 +7,7 @@ use crate::hub::{Hub, HubEvent};
 use crate::ui::{self, ask, c, em, icon, icons, menu, mono, one_line};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{now_ms, proc, t};
+use orbiterm_base::{tp, now_ms, proc, t};
 use orbiterm_engine::view::SessionBrief;
 use orbiterm_model::accounts::{ClaudeAccount, ClaudeAccounts, DEFAULT_ID};
 use orbiterm_model::acct_chat::{self as acct, AcctAction, AcctHud, AcctMark, AcctNoteKind, AcctWindows, LowSeen, PaneBrief, SwitchEntry};
@@ -286,6 +286,13 @@ fn disc(m: &AcctMark, size: f32) -> Div {
         .text_color(c("ink"))
         .font_weight(FontWeight::EXTRA_BOLD)
         .child(div().text_size(em(size * 0.6)).child(m.initial.clone()))
+}
+
+/// The account's letter alone, for a tab.
+pub fn on_tab(session: &str, cx: &App) -> Option<AnyElement> {
+    let state = cx.try_global::<Accounts>()?.0.get(session)?.chip.as_ref()?;
+    let label = tp("tabs.claudeAccount", &[("label", &state.mark.label)]);
+    Some(div().id("account").flex_none().tooltip(ui::tip(label)).child(disc(&state.mark, 1.15)).into_any_element())
 }
 
 /// The chip in a terminal's head: the account, and what matters of it now.

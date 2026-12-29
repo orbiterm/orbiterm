@@ -27,8 +27,9 @@ tracing.workspace = true
 uuid.workspace = true
 regex.workspace = true
 url = "2"
-resvg = { version = "0.46", default-features = false }
-usvg = { version = "0.46", default-features = false, features = ["text"] }
+resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+ttf-parser = "0.25"
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 
 [dev-dependencies]
 orbiterm-term.workspace = true

@@ -5,7 +5,7 @@ use crate::head::{self, Facts};
 use crate::hub::Hub;
 use crate::{accounts, outside, pages, worktrees};
 use crate::reader::{self, Reader};
-use crate::ui::{self, c, ca, em, icon, icons, line, menu, mono, one_line};
+use crate::ui::{self, c, ca, em, fmt, icon, icons, line, menu, mono, one_line};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{paths, proc, t, tp};
@@ -49,12 +49,15 @@ const STARTING: Duration = Duration::from_secs(15);
 pub const HOME: &str = "home";
 
 thread_local! {
-    /// The last Esc that closed a terminal, or came right after one.
+    /// The last Esc that closed a terminal.
     static ESC_AT: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// The last ⌘W that became an Esc.
+    /// The last Ctrl+W that became an Esc, until its key is let go (Windows).
+    #[cfg(windows)]
     static ESC_ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
     /// That Esc is on its way to the terminal: it isn't one to close it.
     static ESC_SENT: Cell<bool> = const { Cell::new(false) };
+    /// Antigravity's rewind: the Esc before this one.
+    static REWIND: std::cell::RefCell<orbiterm_engine::agy_rewind::AgyRewind> = std::cell::RefCell::default();
 }
 
 /// What ending a copy says while the Claude it was copied from still runs in its iTerm2 tab: that one ends too.
@@ -64,9 +67,19 @@ pub fn copied_text(ids: &[EntityId], cx: &mut App) -> Option<String> {
     Some(tp("chat.copiedStops", &[("busy", &if busy { t("chat.copiedStops.busy") } else { String::new() })]))
 }
 
+/// Whether an AI (Claude, Codex, Antigravity...) is the program in front of the shell with this pid.
+fn ai_in_front(shell: i32) -> bool {
+    proc::foreground_group(shell).filter(|g| *g != shell).is_some_and(|g| orbiterm_engine::support::is_claude(g) || orbiterm_engine::support::other_ai(g).is_some())
+}
+
 /// A real Esc to the terminal that has the keys. A held ⌘W doesn't go on sending it: twice opens the AI's rewind.
 fn send_esc(window: &mut Window, cx: &mut App) {
-    if ESC_ASKED.replace(Some(Instant::now())).is_some_and(|at| at.elapsed() < Duration::from_millis(120)) {
+    #[cfg(target_os = "macos")]
+    let held = crate::native::repeats();
+    // The first repeat comes up to a second after the press.
+    #[cfg(windows)]
+    let held = ESC_ASKED.replace(Some(Instant::now())).is_some_and(|at| at.elapsed() < Duration::from_millis(1100));
+    if held {
         return;
     }
     window.defer(cx, |window, cx| {
@@ -85,6 +98,8 @@ pub struct Pane {
     opened: Instant,
     /// The env files of its folder, over it.
     env: Option<(Entity<EnvEditor>, Subscription)>,
+    /// The worktree that is deleted under it: it stays here, ended.
+    deleted: Option<String>,
     _events: Subscription,
 }
 
@@ -94,6 +109,13 @@ pub enum Side {
     Right,
     Up,
     Down,
+}
+
+/// Where a window dragged over this one would go: its tabs beside these, or its tab in front beside this terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    Tabs,
+    Beside(EntityId, Side),
 }
 
 impl Side {
@@ -230,7 +252,7 @@ pub struct Tab {
     /// The active terminal alone, over the others.
     maximized: bool,
     /// A screen that isn't a terminal: then `root` is only its place.
-    page: Option<pages::Handle>,
+    pub(crate) page: Option<pages::Handle>,
 }
 
 impl Tab {
@@ -274,6 +296,8 @@ pub struct Workspace {
     /// Where each terminal was drawn last: the way to the one above, below or beside.
     drawn: Vec<(EntityId, Bounds<Pixels>)>,
     strip: ScrollHandle,
+    /// How wide the row of tabs is, in em.
+    strip_width: f32,
     hub: Entity<Hub>,
     /// The speed reader, over the terminal it reads the reply of.
     reader: Option<(EntityId, Entity<Reader>, Subscription)>,
@@ -286,6 +310,10 @@ pub struct Workspace {
     tick: Option<Task<()>>,
     /// Where a dragged tab or terminal would go: beside this terminal, at this side of it.
     zone: Option<(EntityId, Side)>,
+    /// The same for a whole window dragged over this one.
+    landing: Option<Landing>,
+    /// Where the row of tabs is, from the last frame.
+    strip_at: Rc<Cell<Bounds<Pixels>>>,
     /// What is being dragged and where on the screen it is: a terminal, or its whole tab.
     carried: Option<(EntityId, bool, Point<Pixels>)>,
     /// How large what a tab shows is, from the last frame.
@@ -297,6 +325,13 @@ pub struct Cargo {
     root: Node,
     active: EntityId,
     panes: Vec<Pane>,
+}
+
+/// The side of `b` nearest to `at`.
+fn side_near(at: Point<Pixels>, b: &Bounds<Pixels>) -> Side {
+    let (x, y) = ((at.x - b.left()) / b.size.width, (at.y - b.top()) / b.size.height);
+    let sides = [(x, Side::Left), (1.0 - x, Side::Right), (y, Side::Up), (1.0 - y, Side::Down)];
+    sides.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).map_or(Side::Right, |s| s.1)
 }
 
 /// A shell in a folder, with the Claude account new terminals there start with.
@@ -351,6 +386,7 @@ impl Render for PaneDrag {
 
 impl Workspace {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        orbiterm_term::terminal::set_ai_probe(ai_in_front);
         Workspace {
             panes: Vec::new(),
             tabs: Vec::new(),
@@ -361,6 +397,7 @@ impl Workspace {
             menu: None,
             drawn: Vec::new(),
             strip: ScrollHandle::new(),
+            strip_width: 60.0,
             hub: Hub::global(cx),
             reader: None,
             rename: None,
@@ -368,6 +405,8 @@ impl Workspace {
             badge_gone: None,
             tick: None,
             zone: None,
+            landing: None,
+            strip_at: Rc::default(),
             carried: None,
             room: Rc::default(),
         }
@@ -416,7 +455,7 @@ impl Workspace {
         let view = cx.new(|cx| TerminalView::new(session, history, cx));
         let events = cx.subscribe_in(&view, window, Self::on_terminal);
         let id = view.entity_id();
-        self.panes.push(Pane { view, brief: None, named: None, opened: Instant::now(), env: None, _events: events });
+        self.panes.push(Pane { view, brief: None, named: None, opened: Instant::now(), env: None, deleted: None, _events: events });
         id
     }
 
@@ -426,6 +465,7 @@ impl Workspace {
             TerminalEvent::TitleChanged => cx.notify(),
             // Env edits over it that aren't saved keep its place until the user is done with them.
             TerminalEvent::Ended if self.env_dirty(id, cx) => {}
+            TerminalEvent::Ended if self.pane(id).is_some_and(|p| p.deleted.is_some()) => cx.notify(),
             // `exit` or Ctrl-D: the terminal goes, as in every terminal app.
             TerminalEvent::Ended => {
                 outside::copy_gone(id, false, cx);
@@ -435,7 +475,9 @@ impl Workspace {
             TerminalEvent::OpenFile { path, line, .. } => cx.emit(WorkspaceEvent::OpenFile(path.clone(), *line)),
             TerminalEvent::OpenLink(target) => crate::openlink::open(target, window, cx),
             TerminalEvent::SelectionChanged => self.show_selection(id, view.read(cx).selected_text(), cx),
-            TerminalEvent::Bell | TerminalEvent::Typed | TerminalEvent::Copied(_) => {}
+            TerminalEvent::Copied(text) => self.copied(id, text, cx),
+            TerminalEvent::Bell => crate::window::bell(window),
+            TerminalEvent::Typed => {}
         }
     }
 
@@ -447,10 +489,18 @@ impl Workspace {
     pub fn open_with_history(&mut self, launch: Launch, history: &str, next: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
         let id = self.start(launch, history, window, cx)?;
         let at = if next && !self.tabs.is_empty() { self.active + 1 } else { self.tabs.len() };
-        self.tabs.insert(at, Tab::terminal(id));
+        self.insert_tab(at, Tab::terminal(id));
         self.select(at, window, cx);
         cx.emit(WorkspaceEvent::Changed);
         Some(id)
+    }
+
+    /// The tab in front stays the one in front, also when another comes before it.
+    fn insert_tab(&mut self, at: usize, tab: Tab) {
+        if at <= self.active && !self.tabs.is_empty() {
+            self.active += 1;
+        }
+        self.tabs.insert(at, tab);
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
@@ -484,6 +534,24 @@ impl Workspace {
         }
     }
 
+    /// Ends a terminal of a worktree that is being deleted. Its tab stays, to say what became of the folder.
+    pub fn end_deleted(&mut self, id: EntityId, top: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.pane_mut(id) {
+            Some(pane) => {
+                pane.deleted = Some(top.to_owned());
+                pane.view.read(cx).session().end();
+            }
+            None => self.close(id, window, cx),
+        }
+    }
+
+    pub fn note_deleted(&self, top: &str, line: &str, cx: &mut Context<Self>) {
+        for pane in self.panes.iter().filter(|p| p.deleted.as_deref() == Some(top)) {
+            pane.view.update(cx, |v, cx| v.note(line, cx));
+        }
+        cx.notify();
+    }
+
     /// The same from the chats list or the clean up. False: unsaved env edits over it are asked about first.
     pub fn close_at(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let go = !self.env_holds(&[id], window, cx);
@@ -497,6 +565,10 @@ impl Workspace {
     pub fn park(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.tabs.iter().position(|t| t.panes().contains(&id)).map(|tab| Shut::Pane { id, root: self.tabs[tab].root.clone(), tab });
         if let Some(pane) = self.take_off(id, window, cx) {
+            // It stood there ended, for its note: nothing of it goes on.
+            if pane.view.read(cx).session().finished() {
+                return outside::copy_gone(id, false, cx);
+            }
             self.remember(place);
             pane.view.clone().update(cx, |v, _| v.blur());
             self.parked.push(pane);
@@ -582,7 +654,7 @@ impl Workspace {
         };
         if !back {
             let first = usize::from(self.tabs.first().is_some_and(|t| t.page.as_ref().is_some_and(|p| p.key == HOME)));
-            self.tabs.insert(tab.clamp(first, self.tabs.len()), Tab::terminal(id));
+            self.insert_tab(tab.clamp(first, self.tabs.len()), Tab::terminal(id));
         }
         self.focus_pane(id, window, cx);
         cx.emit(WorkspaceEvent::Changed);
@@ -621,9 +693,10 @@ impl Workspace {
         Some(pane)
     }
 
-    /// The terminals on the screen in this window, and where.
-    pub fn shown(&self) -> &[(EntityId, Bounds<Pixels>)] {
-        if self.front_page().is_some() { &[] } else { &self.drawn }
+    /// The terminals on the screen in this window, and where: only the one that fills its tab, while one does.
+    pub fn shown(&self) -> Vec<(EntityId, Bounds<Pixels>)> {
+        let Some(tab) = self.tabs.get(self.active).filter(|t| t.page.is_none()) else { return Vec::new() };
+        self.drawn.iter().filter(|(id, _)| !tab.maximized || *id == tab.active).copied().collect()
     }
 
     /// The key of the page in front, if a page is.
@@ -647,10 +720,7 @@ impl Workspace {
     pub fn open_page(&mut self, page: pages::Handle, window: &mut Window, cx: &mut Context<Self>) {
         let id = page.view.entity_id();
         let at = if page.key == HOME { 0 } else { self.tabs.len() };
-        if at < self.tabs.len() && self.active >= at {
-            self.active += 1;
-        }
-        self.tabs.insert(at, Tab { page: Some(page), ..Tab::terminal(id) });
+        self.insert_tab(at, Tab { page: Some(page), ..Tab::terminal(id) });
         self.select(at, window, cx);
     }
 
@@ -758,7 +828,7 @@ impl Workspace {
     /// What had the keys is gone from the window (a menu, a field): they go to the front, or no shortcut works until a click.
     pub fn catch_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Nothing has them on purpose after `window.blur`. Under a sheet or a question they would reach the AI behind it.
-        if window.focused(cx).is_some() && !ui::layer::has_sheet(window, cx) && ui::ask::layer(window, cx).is_none() {
+        if !window.focus_was_yielded() && !ui::layer::has_sheet(window, cx) && ui::ask::layer(window, cx).is_none() {
             self.focus_front(window, cx);
         }
     }
@@ -769,16 +839,40 @@ impl Workspace {
     }
 
     /// Settings > Shortcuts > Swap Esc and Close: Esc does in a terminal what ⌘W does, and ⌘W sends it an Esc.
+    /// Also Esc Esc in an idle Antigravity chat with an empty prompt: it types `/rewind` (agy has no key for it), the second Esc
+    /// swallowed. With the swap on, only the Esc ⌘W sends counts, so ⌘W ⌘W.
     fn esc_closes(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if ESC_SENT.get() || ev.keystroke.key != "escape" || ev.keystroke.modifiers.modified() || !Shortcuts::esc_closes() {
+        if ev.keystroke.key != "escape" || ev.keystroke.modifiers.modified() {
             return;
         }
         let Some(id) = self.typing(window, cx) else { return };
+        if !Shortcuts::esc_closes() || ESC_SENT.get() {
+            if !ev.is_held {
+                self.agy_rewind(id, cx);
+            }
+            return;
+        }
+        REWIND.with(|r| r.borrow_mut().reset());
         cx.stop_propagation();
         // Held, or pressed again right after, it would stop the AI that comes in front next.
-        let soon = ESC_AT.replace(Some(Instant::now())).is_some_and(|at| at.elapsed() < Duration::from_millis(500));
+        let soon = ESC_AT.get().is_some_and(|at| at.elapsed() < Duration::from_millis(500));
         if !ev.is_held && !soon {
+            ESC_AT.set(Some(Instant::now()));
             self.park(id, window, cx);
+        }
+    }
+
+    /// An Esc that may count for the rewind came to this terminal: types `/rewind` when it is the second one.
+    fn agy_rewind(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        let Some(pane) = self.pane(id) else { return };
+        let (view, brief) = (pane.view.clone(), pane.brief.as_ref());
+        let idle = brief.is_some_and(|b| b.live && b.status == "idle" && worktrees::ai_name(b) == "Antigravity");
+        let ready = idle && view.read(cx).ai_front() && view.read(cx).agy_prompt_empty();
+        let now = orbiterm_base::now_ms() / 1000.0;
+        // Every second Esc starts over, swallowed or not: a third one never rewinds. The double-click interval is 0.5 s.
+        if REWIND.with(|r| r.borrow_mut().on_esc(now, id.as_u64(), ready, 0.5)) {
+            cx.stop_propagation();
+            view.update(cx, |v, _| v.type_text("/rewind\r"));
         }
     }
 
@@ -815,6 +909,8 @@ impl Workspace {
             && p.brief != brief
         {
             p.brief = brief;
+            let agy = p.brief.as_ref().is_some_and(|b| worktrees::ai_name(b) == "Antigravity");
+            p.view.update(cx, |v, _| v.agy = agy);
             cx.notify();
         }
     }
@@ -835,8 +931,22 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Text from a terminal landed on the clipboard: the Mac counts its lines, Windows its characters.
+    fn copied(&mut self, id: EntityId, text: &str, cx: &mut Context<Self>) {
+        let said = if cfg!(windows) {
+            tp("chat.copied.chars", &[("count", &text.chars().count().to_string())])
+        } else {
+            tp("chat.copied.lines", &[("count", &text.trim_end_matches('\n').lines().count().max(1).to_string())])
+        };
+        self.say(id, said, cx);
+    }
+
     fn say_copied(&mut self, id: EntityId, lines: usize, cx: &mut Context<Self>) {
-        self.badge = Some((id, tp("chat.copied.lines", &[("count", &lines.to_string())]).into()));
+        self.say(id, tp("chat.copied.lines", &[("count", &lines.to_string())]), cx);
+    }
+
+    fn say(&mut self, id: EntityId, said: String, cx: &mut Context<Self>) {
+        self.badge = Some((id, said.into()));
         self.badge_gone = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(2600)).await;
             let _ = this.update(cx, |w, cx| {
@@ -1100,7 +1210,7 @@ impl Workspace {
         self.lift(id);
         let first = usize::from(self.tabs.first().is_some_and(|t| t.page.as_ref().is_some_and(|p| p.key == HOME)));
         let at = slot.unwrap_or(from + 1).clamp(first, self.tabs.len());
-        self.tabs.insert(at, Tab::terminal(id));
+        self.insert_tab(at, Tab::terminal(id));
         self.select(at, window, cx);
         cx.emit(WorkspaceEvent::Changed);
     }
@@ -1135,18 +1245,42 @@ impl Workspace {
 
     /// The side of a terminal nearest to the pointer, for what is dragged over it.
     fn drag_over(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let zone = self.drawn.iter().find(|(_, b)| b.contains(&at)).map(|(id, b)| {
-            let (x, y) = ((at.x - b.left()) / b.size.width, (at.y - b.top()) / b.size.height);
-            let sides = [(x, Side::Left), (1.0 - x, Side::Right), (y, Side::Up), (1.0 - y, Side::Down)];
-            (*id, sides.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).map_or(Side::Right, |s| s.1))
-        });
+        let zone = self.shown().iter().find(|(_, b)| b.contains(&at)).map(|(id, b)| (*id, side_near(at, b)));
         if zone != self.zone {
             self.zone = zone;
             cx.notify();
         }
     }
 
+    /// What a window let go at `at` would become here.
+    pub fn landing(&self, at: Point<Pixels>) -> Option<Landing> {
+        let mut tabs = self.strip_at.get();
+        // The window's own header right over them counts with them.
+        if tabs.top() <= px(40.0) {
+            tabs = Bounds::from_corners(point(tabs.left(), px(0.0)), tabs.bottom_right());
+        }
+        if tabs.contains(&at) {
+            return Some(Landing::Tabs);
+        }
+        // Well inside a terminal, not skimming its edge.
+        let (id, b) = self.shown().into_iter().find(|(_, b)| b.inset(px(24.0)).contains(&at))?;
+        Some(Landing::Beside(id, side_near(at, &b)))
+    }
+
+    /// Shows, or no longer shows, where the window dragged over this one would go.
+    pub fn land(&mut self, landing: Option<Landing>, cx: &mut Context<Self>) {
+        if self.landing != landing {
+            self.landing = landing;
+            cx.notify();
+        }
+    }
+
     // ---------- to other windows ----------
+
+    /// Every tab with its terminals, taken out of this window. A page's stays, and one held by env edits.
+    pub fn unload_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Cargo> {
+        std::iter::from_fn(|| self.unload_tab(0, window, cx)).collect()
+    }
 
     /// A tab can go to another window: a terminal's, when something else stays here.
     /// Another tab stays here, and no env edits that aren't saved are in it: they belong to this window.
@@ -1211,7 +1345,7 @@ impl Workspace {
         if let Some(root) = left {
             let first = usize::from(self.tabs.first().is_some_and(|t| t.page.as_ref().is_some_and(|p| p.key == HOME)));
             let at = if let Spot::Tab(Some(at)) = spot { at.clamp(first, self.tabs.len()) } else { self.tabs.len() };
-            self.tabs.insert(at, Tab { root, active, maximized: false, page: None });
+            self.insert_tab(at, Tab { root, active, maximized: false, page: None });
         }
         self.zone = None;
         self.focus_pane(active, window, cx);
@@ -1244,7 +1378,7 @@ impl Workspace {
 
     /// A window as large as this one, a little down and right of it.
     fn beside_window(&self, window: &Window) -> Bounds<Pixels> {
-        let b = window.bounds();
+        let b = crate::native::place(window);
         Bounds::new(b.origin + point(px(30.0), px(30.0)), b.size.min(&size(px(1100.0), px(760.0))))
     }
 
@@ -1259,7 +1393,7 @@ impl Workspace {
 
     /// A dragged tab or terminal is here now: over one of ours, or over another window.
     fn carry(&mut self, id: EntityId, whole_tab: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let on_screen = window.bounds().origin + at;
+        let on_screen = crate::native::place(window).origin + at;
         self.carried = Some((id, whole_tab, on_screen));
         let inside = Bounds::new(Point::default(), window.viewport_size()).contains(&at);
         if inside {
@@ -1268,7 +1402,7 @@ impl Workspace {
         if self.zone.take().is_some() {
             cx.notify();
         }
-        let over = Desk::global(cx).update(cx, |d, cx| d.under(on_screen, window.window_handle(), cx));
+        let over = Desk::global(cx).update(cx, |d, cx| d.under(on_screen, window, cx));
         let (all, me) = (Desk::global(cx).read(cx).workspaces(), cx.entity_id());
         for w in all.into_iter().filter(|w| w.entity_id() != me) {
             let here = over.as_ref().filter(|(o, _)| *o == w).map(|(_, at)| *at);
@@ -1287,7 +1421,7 @@ impl Workspace {
             return;
         }
         let whole_tab = whole_tab || self.tabs[i].panes().len() == 1;
-        let over = Desk::global(cx).update(cx, |d, cx| d.under(on_screen, window.window_handle(), cx));
+        let over = Desk::global(cx).update(cx, |d, cx| d.under(on_screen, window, cx));
         // The only tab of a window that is dropped on nothing stays where it is.
         if over.is_none() && whole_tab && !self.can_leave(i, cx) {
             return;
@@ -1408,14 +1542,25 @@ impl Workspace {
             })
         };
         let mut items = Vec::new();
-        if view.read(cx).selection().is_some() {
+        // With an AI in front Copy also works with nothing selected here: its own selection is asked to copy itself.
+        if view.read(cx).selection().is_some() || view.read(cx).ai_front() {
             items.push(on("chat.menu.copy", |v, _, cx| {
-                v.copy(cx);
+                if !v.copy(cx) {
+                    v.copy_ai_selection();
+                }
             }));
         }
         items.push(on("chat.menu.paste", |v, _, cx| v.paste(cx)));
+        items.push(on("chat.menu.selectAll", |v, _, cx| v.select_all(cx)));
         items.push(menu::Item::Separator);
         items.push(on("chat.menu.find", |v, window, cx| v.open_search(window, cx)));
+        // On Windows too, named for the AI that runs here (Codex's, Antigravity's).
+        if cfg!(windows) && let Some(ai) = self.brief(id).map(|b| worktrees::ai_name(b).to_owned()) {
+            let this = this.clone();
+            items.push(menu::Item::new(tp("chat.menu.copyReply", &[("tool", &ai)]), move |window, cx| {
+                let _ = this.update(cx, |w, cx| w.copy_reply(id, window, cx));
+            }));
+        }
         items.push(on("chat.menu.clearBuffer", |v, _, cx| v.clear_buffer(cx)));
         items.push(menu::Item::Separator);
         items.push(with("chat.menu.splitV", |w, id, window, cx| {
@@ -1488,24 +1633,53 @@ impl Workspace {
         if cwd == paths::home() { "~".into() } else { cwd.file_name().map_or_else(|| cwd.display().to_string(), |n| n.to_string_lossy().into_owned()) }
     }
 
+    /// Every tab by its name: the » at the end of a row they don't fit in.
+    fn all_tabs(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let items = (0..self.tabs.len()).filter_map(|i| {
+            let (this, inside) = (this.clone(), self.tabs[i].active);
+            let label = format!("{}  {}", i + 1, fmt::clip(&self.tab_title(&self.tabs[i], cx)?, 60));
+            Some(menu::Item::choice(label, "", i == self.active, move |window, cx| {
+                let _ = this.update(cx, |w, cx| {
+                    if let Some(i) = w.tabs.iter().position(|t| t.active == inside) {
+                        w.select(i, window, cx);
+                    }
+                });
+            }))
+        });
+        let items = items.collect();
+        self.show_menu(items, at, window, cx);
+    }
+
+    fn tab_title(&self, tab: &Tab, cx: &App) -> Option<SharedString> {
+        if let Some(page) = &tab.page {
+            return Some(page.title(cx));
+        }
+        // A name typed for the tab stays with its first terminal, whichever is in front.
+        if let Some(named) = tab.panes().first().and_then(|id| self.pane(*id)?.named.clone()) {
+            return Some(named.into());
+        }
+        let pane = self.pane(tab.active)?;
+        let title = self.title(pane, cx);
+        Some(if !streamer::on() { title.into() } else { streamer::fake(if pane.brief.is_some() { "title" } else { "project" }, &title).into() })
+    }
+
     fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        const WIDEST: f32 = 22.0;
+        const NARROWEST: f32 = 9.5;
+        const HOME_TAB: f32 = 11.0;
+        let many = self.tabs.iter().filter(|t| t.page.as_ref().is_none_or(|p| p.key != HOME)).count();
+        let room = self.strip_width - 2.6 - if many < self.tabs.len() { HOME_TAB } else { 0.0 };
+        let crowded = many as f32 * NARROWEST > room;
+        let each = ((room - if crowded { 2.0 } else { 0.0 }) / many.max(1) as f32).clamp(NARROWEST, WIDEST);
         let tabs = self.tabs.iter().enumerate().filter_map(|(i, tab)| {
             let front = i == self.active;
-            let title = match &tab.page {
-                Some(page) => page.title(cx),
-                None => {
-                    // A name typed for the tab stays with its first terminal, whichever is in front.
-                    let named = tab.panes().first().and_then(|id| self.pane(*id)?.named.clone());
-                    match named {
-                        Some(n) => n.into(),
-                        None => {
-                            let pane = self.pane(tab.active)?;
-                            let title = self.title(pane, cx);
-                            if !streamer::on() { title.into() } else if pane.brief.is_some() { streamer::fake("title", &title).into() } else { streamer::fake("project", &title).into() }
-                        }
-                    }
-                }
-            };
+            let title = self.tab_title(tab, cx)?;
+            let pane = self.pane(tab.active);
+            let brief = pane.and_then(|p| p.brief.as_ref());
+            let account = pane.and_then(|p| accounts::on_tab(&p.view.read(cx).session().name(), cx)).filter(|_| each > NARROWEST);
+            let starred = head::starred(brief, self.hub.read(cx));
+            let (meter, counted) = (brief.filter(|_| each >= 13.0), brief.filter(|_| each >= 18.0));
             let home = tab.page.as_ref().is_some_and(|p| p.key == HOME);
             // The most urgent of its terminals: one that needs you shows whichever is in front.
             let statuses: Vec<&str> = tab.panes().iter().filter_map(|id| Some(self.pane(*id)?.brief.as_ref()?.status.as_str())).collect();
@@ -1530,8 +1704,7 @@ impl Workspace {
                     .items_center()
                     .gap(em(0.55))
                     .h_full()
-                    .when(!home, |d| d.min_w(em(9.0)))
-                    .max_w(em(20.0))
+                    .map(|d| if home { d.max_w(em(20.0)) } else { d.w(em(each)) })
                     .pl(em(0.9))
                     .pr(em(if home { 0.9 } else { 0.4 }))
                     .border_r_1()
@@ -1542,15 +1715,11 @@ impl Workspace {
                     .when(!front, |d| d.hover(|s| s.bg(ca("accent", 0.07)).text_color(c("txt"))))
                     .tooltip(ui::tip(title.clone()))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        if ev.is_middle_click() {
-                            this.close_tab(i, window, cx);
-                        } else {
-                            this.select(i, window, cx);
-                            if ev.click_count() == 2
-                                && let Some(id) = named_by
-                            {
-                                this.start_rename(id, true, window, cx);
-                            }
+                        this.select(i, window, cx);
+                        if ev.click_count() == 2
+                            && let Some(id) = named_by
+                        {
+                            this.start_rename(id, true, window, cx);
                         }
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.tab_menu(i, ev.position, window, cx)))
@@ -1564,12 +1733,46 @@ impl Workspace {
                     }))
                     .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| this.pane_to_tab(drag.0, Some(i + 1), window, cx)))
                     .child(mark)
+                    .children(account)
                     .map(|d| match named_by.and_then(|id| self.rename_field(id, true, cx)) {
-                        Some(field) => d.child(div().flex_1().min_w(em(8.0)).child(field)),
-                        None => d.child(one_line(title).flex_1()),
+                        Some(field) => d.child(div().flex_1().min_w(em(6.0)).child(field)),
+                        None => d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div().flex().items_center().gap(em(0.5)).child(one_line(title).flex_1()).when_some(meter, |d, b| {
+                                        d.child(head::context(b, 40.0)).child(div().flex_none().text_size(em(0.8)).text_color(c("txt")).child(fmt::tokens(b.ctx as f64)))
+                                    }),
+                                )
+                                .when_some(counted, |d, b| d.child(div().overflow_hidden().text_size(em(0.75)).child(head::counts(b)))),
+                        ),
                     })
                     .when(tab.page.as_ref().is_some_and(|p| p.dirty(cx)), |d| d.child(div().flex_none().size(em(0.5)).rounded_full().bg(c("amber"))))
                     .when(count > 1, |d| d.child(div().flex_none().text_color(c("dim")).text_size(em(0.85)).child(count.to_string())))
+                    .when(brief.is_some(), |d| {
+                        let help = t(if starred { "tabs.favorite.remove" } else { "tabs.favorite.add" });
+                        d.child(
+                            div()
+                                .id("star")
+                                .flex_none()
+                                .p(em(0.2))
+                                .rounded(em(0.3))
+                                .invisible()
+                                .group_hover("tab", |s| s.visible())
+                                .when(front || starred, |d| d.visible())
+                                .hover(|s| s.bg(ca("amber", 0.2)))
+                                .aria_label(SharedString::from(help.clone()))
+                                .tooltip(ui::tip(help))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.star(front_pane, window, cx);
+                                }))
+                                .child(icon(if starred { icons::STAR_FILL } else { icons::STAR }, 0.85, c(if starred { "amber" } else { "accent-soft" }))),
+                        )
+                    })
                     .when(!home, |d| d.child(
                         ui::icon_button(("tab-close", i), icons::CLOSE, tp("tabs.endTabN", &[("n", &(i + 1).to_string())]))
                             .size(em(1.5))
@@ -1584,20 +1787,64 @@ impl Workspace {
                     )),
             )
         });
+        let tabs: Vec<_> = tabs.collect();
+        let this = cx.weak_entity();
+        let (seen, rem, strip_at) = (self.strip_width, ui::TEXT * crate::look::ui_scale(), self.strip_at.clone());
         div()
+            .relative()
             .flex()
             .flex_none()
             .h(em(2.9))
             .border_b_1()
             .border_color(ui::hair())
             .bg(c("surface"))
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        strip_at.set(bounds);
+                        let wide = f32::from(bounds.size.width) / rem;
+                        if (wide - seen).abs() > 0.1 {
+                            let this = this.clone();
+                            window.defer(cx, move |_, cx| {
+                                let _ = this.update(cx, |w, cx| {
+                                    w.strip_width = wide;
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(div().id("tabs").flex().min_w_0().overflow_x_scroll().track_scroll(&self.strip).children(tabs))
+            // The place the tabs of a window dragged here would take.
+            .when(self.landing == Some(Landing::Tabs), |d| d.child(div().flex_none().w(em(8.0)).h_full().bg(ca("accent", 0.2)).border_1().border_dashed().border_color(c("accent"))))
             .child(
                 div().flex().items_center().px(em(0.4)).child(
                     ui::icon_button("new-tab", icons::PLUS, t("menu.newTab"))
                         .on_click(cx.listener(|this, _, window, cx| this.new_tab(false, window, cx))),
                 ),
             )
+            .when(crowded, |d| {
+                d.child(
+                    div().flex().flex_none().items_center().child(
+                        div()
+                            .id("all-tabs")
+                            .px(em(0.4))
+                            .cursor_pointer()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(em(1.2))
+                            .text_color(c("accent-soft"))
+                            .hover(|s| s.text_color(c("hi")))
+                            .aria_label(SharedString::from(t("tabs.allTabs")))
+                            .tooltip(ui::tip(t("tabs.allTabs")))
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| this.all_tabs(ev.position(), window, cx)))
+                            .child("»"),
+                    ),
+                )
+            })
     }
 
     /// The tabs as they stand, by the terminals' session names, for the next launch.
@@ -1715,11 +1962,15 @@ impl Workspace {
                 let (view, session) = (pane.view.clone(), pane.view.read(cx).name.clone());
                 let (id, this) = (*id, cx.weak_entity());
                 let Some(facts) = self.facts(id, id == front, window, cx) else { return div().into_any_element() };
-                let starred = head::starred(&facts, self.hub.read(cx));
+                let starred = head::starred(facts.brief.as_ref(), self.hub.read(cx));
                 let rename = self.rename_field(id, false, cx);
                 let head = if many { head::bar(&facts, starred, rename, cx).into_any_element() } else { head::head(&facts, starred, cx).into_any_element() };
                 let note = accounts::note(&session, facts.width, cx).or_else(|| worktrees::note(&session, facts.width, cx));
-                let zone = self.zone.filter(|z| z.0 == id && cx.has_active_drag()).map(|z| z.1);
+                let zone = self.zone.filter(|_| cx.has_active_drag()).or(match self.landing {
+                    Some(Landing::Beside(at, side)) => Some((at, side)),
+                    _ => None,
+                });
+                let zone = zone.filter(|z| z.0 == id).map(|z| z.1);
                 let env = pane.env.as_ref().map(|e| div().absolute().inset_0().child(e.0.clone()));
                 let reader = self.reader.as_ref().filter(|r| r.0 == id).map(|r| r.1.clone());
                 let badge = self.badge.as_ref().filter(|b| b.0 == id).map(|b| b.1.clone());
@@ -1918,10 +2169,14 @@ impl Render for Workspace {
                 )
                 .into_any_element(),
         };
-        // An env view that isn't on screen leaves its file alone.
+        // What a terminal nobody sees prints draws nothing, and an env view that isn't on screen leaves its file alone.
+        let alone = self.tabs.get(self.active).filter(|t| t.maximized).map(|t| t.active);
         for p in self.panes.iter().chain(&self.parked) {
+            let id = p.view.entity_id();
+            let seen = shown.contains(&id) && alone.is_none_or(|a| a == id);
+            p.view.read(cx).set_shown(seen);
             if let Some((env, _)) = &p.env {
-                env.read(cx).set_visible(shown.contains(&p.view.entity_id()));
+                env.read(cx).set_visible(seen);
             }
         }
         let room = self.room.clone();
@@ -1946,6 +2201,10 @@ impl Render for Workspace {
             // A click on a bar or a button leaves the keys with the terminal.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .capture_key_down(cx.listener(Self::esc_closes))
+            .capture_key_up(|_, _, _| {
+                #[cfg(windows)]
+                ESC_ASKED.set(None);
+            })
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
                 if Shortcuts::esc_closes() && this.typing(window, cx).is_some() {
                     return send_esc(window, cx);
@@ -1995,10 +2254,14 @@ impl Render for Workspace {
                     this.speed_read(id, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &MaximizePane, _, cx| {
-                if let Some(tab) = this.tabs.get_mut(this.active) {
-                    tab.maximized = !tab.maximized && tab.panes().len() > 1;
+            .on_action(cx.listener(|this, _: &MaximizePane, window, cx| {
+                let Some(tab) = this.tabs.get_mut(this.active) else { return };
+                if tab.panes().len() > 1 {
+                    tab.maximized = !tab.maximized;
                     cx.notify();
+                } else {
+                    // Alone in its tab: the window fills the screen, and back.
+                    window.zoom_window();
                 }
             }))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DividerDrag>, _, cx| this.drag_divider(ev, cx)))
@@ -2010,7 +2273,9 @@ impl Render for Workspace {
                 let id = ev.drag(cx).0;
                 this.carry(id, false, ev.event.position, window, cx);
             }))
-            .capture_any_mouse_up(cx.listener(|this, ev: &MouseUpEvent, window, cx| this.put_down(ev.position, window, cx)))
+            // Let go in here: the tab strip and the terminals take it, and a later drag of something else must not find it.
+            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, _| this.carried = None))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.put_down(ev.position, window, cx)))
             .child(self.tab_strip(cx))
             .child(div().relative().flex_1().min_h_0().bg(c(if self.tabs.get(self.active).is_some_and(|t| t.page.is_some()) { "bg" } else { "code-bg" })).child(body).child(canvas(move |b, _, _| room.set(Some(b.size)), |_, _, _, _| {}).absolute().size_full()))
             .children(foot)

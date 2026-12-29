@@ -9,7 +9,7 @@ use crate::profile::error_text;
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
-use image::DynamicImage;
+use image::{DynamicImage, ImageDecoder};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::account::{self, AccountInfo};
 use orbiterm_cloud::cloud::Outcome;
@@ -751,9 +751,18 @@ fn open_picture(bytes: Vec<u8>) -> Result<Opened, String> {
         return Err("bad_type".into());
     }
     // A GIF's first frame: a picture moving on every card is too much.
-    let img = image::load_from_memory(&bytes).map_err(|_| "bad_image")?;
-    let preview = common::picture_of(&bytes, 900).ok_or("bad_image")?;
-    Ok((img, preview))
+    let img = upright(&bytes, kind).map_err(|_| "bad_image")?;
+    let small = if img.width().max(img.height()) > 900 { img.resize(900, 900, image::imageops::FilterType::Triangle) } else { img.clone() };
+    Ok((img, Arc::new(common::drawable(small.into_rgba8()))))
+}
+
+/// A phone writes which way it was held beside the pixels.
+fn upright(bytes: &[u8], kind: image::ImageFormat) -> image::ImageResult<DynamicImage> {
+    let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), kind).into_decoder()?;
+    let held = decoder.orientation()?;
+    let mut img = DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(held);
+    Ok(img)
 }
 
 /// Over the picture of the page while it is edited: one dropped there is taken.

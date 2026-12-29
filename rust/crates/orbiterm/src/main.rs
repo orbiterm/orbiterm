@@ -29,7 +29,7 @@ fn main() {
     app.on_reopen(window::show_main);
     app.run(|cx| {
         // The installed Orbiterm owns the AIs' hooks and status line for as long as this one is a trial.
-        init(true, cx);
+        init(orbiterm_app::TRIAL, cx);
         server::init(cx);
         let place = window::last_place(cx);
         let options = WindowOptions { window_bounds: Some(place), ..window_options(place.get_bounds()) };
