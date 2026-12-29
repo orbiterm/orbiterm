@@ -19,11 +19,3 @@ parking_lot.workspace = true
 serde_json.workspace = true
 smallvec.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
-gpui_platform.workspace = true
-tracing-subscriber.workspace = true
-orbiterm-term.workspace = true
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui_macos.workspace = true
